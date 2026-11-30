@@ -15,11 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rejects non-finite JSON. Existing analysis sidecars are invalidated because
   the SDK and adapter versions bind the reuse key: rerunning against an
   occupied output path is refused with `analysis_output_mismatch` and makes
-  no provider request, so remove the sidecar or use a new output path. Saved
-  evaluation run trees still load and score.
+  no provider request, so remove the sidecar or use a new output path.
 - The development lock moves to mail-parser 4.12.0, html-to-markdown 3.24.0
   and httpx 0.29.0, with other locked dependencies refreshed. Package
-  requirement ranges are unchanged.
+  requirement ranges are unchanged. The analysis `state_sha256` covers the
+  installed mail-parser and html-to-markdown versions, so it changes for every
+  message under the new lock: the evaluation scorer reports a run tree saved
+  under the previous lock as malformed (`state hash mismatch`) unless it is
+  scored in the environment that produced it.
 - Claude plugin 0.4.14 pins package 0.4.11 (`dead-letter==0.4.11`) and relocks
   `plugin/uv.lock`, which moves icalendar from 7.3.0 to 7.3.2. Plugin users
   get the 0.4.11 calendar fix: a calendar part is parsed as data and is never

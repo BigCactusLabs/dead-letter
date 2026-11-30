@@ -47,7 +47,8 @@ fork PR since September 30. No submission was made in that run. Later that day, 
 new directories is recorded there as early signals, not recommendations.
 
 **November 30 refresh:** the [November 30 record](../project/2026-11-30-distribution-refresh.md)
-is a read-only pass with direct API, `gh` and `curl -I` reads. GitHub's MCP
+reads the catalogs with direct API, `gh` and `curl -I` calls and submits
+nothing; its Cursor check made two local installs. GitHub's MCP
 Registry grew to 922 entries without dead-letter, and Agent Finder's HEAD moved
 to `efd4ac2` with 2,046 entries and no change in policy. Cline merged nothing.
 Cursor's documentation now redirects to docs.grok.com. The Cursor skill

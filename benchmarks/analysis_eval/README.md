@@ -415,7 +415,12 @@ tie-breaks and review-band policy. No profile or production threshold is modifie
 The loader accepts per-identity output subtrees directly, matching the globally
 unique case basename (`CASE.analysis.json` or `CASE.eml.analysis.json`). No manual
 flattening or manifest argument is needed. It checks source, state and profile
-hashes and the requested model. Invalid successes are counted as malformed;
+hashes and the requested model. The state hash covers the Python version and
+the installed versions of dead-letter, mail-parser, mail-parser-reply,
+html-to-markdown, nh3, selectolax and pyyaml, so score a saved run tree in the
+environment that produced it; after a lock refresh that moves one of them,
+every saved result fails with `state hash mismatch`. Invalid successes are
+counted as malformed;
 missing/skipped/failed cases are excluded from accuracy and counted. Attempt
 records are counted separately and never replace a success. Unknown cases,
 duplicate matches and wrong profile runs fail explicitly.
