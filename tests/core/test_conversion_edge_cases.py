@@ -1,8 +1,9 @@
-"""Synthetic regressions for directory intent and retained inline images."""
+"""Synthetic regressions for directory intent, retained inline images and parse failures."""
 
 from __future__ import annotations
 
 import base64
+import sys
 from email import policy
 from email.message import EmailMessage
 from pathlib import Path
@@ -237,4 +238,46 @@ def test_signature_only_image_is_still_removed(tmp_path: Path) -> None:
     assert "data:image/png;base64," not in result.markdown.read_text(encoding="utf-8")
     assert diagnostics is not None
     assert diagnostics["attachments"] == {"referenced": 1, "retained": 0}
+    assert source.read_bytes() == raw
+
+
+def _write_deeply_nested_multipart(path: Path) -> bytes:
+    # Deeper than the interpreter recursion limit, so the MIME parser cannot
+    # build the tree. mail-parser reports this as MailParserRecursionError.
+    depth = sys.getrecursionlimit() * 2
+    lines = ["From: sender@example.com", "To: reader@example.com",
+             "Subject: Deep nesting", "MIME-Version: 1.0"]
+    for level in range(depth):
+        lines += [f'Content-Type: multipart/mixed; boundary="b{level}"', "", f"--b{level}"]
+    lines += ["Content-Type: text/plain", "", "Synthetic deeply nested body."]
+    lines += [f"--b{level}--" for level in reversed(range(depth))]
+    raw = "\r\n".join(lines).encode("ascii")
+    path.write_bytes(raw)
+    return raw
+
+
+def test_too_deeply_nested_message_is_a_conversion_failure(tmp_path: Path) -> None:
+    source = tmp_path / "deep.eml"
+    raw = _write_deeply_nested_multipart(source)
+
+    result = convert(source, output=tmp_path / "out")
+
+    assert result.success is False
+    assert result.error and "too deep" in result.error
+    assert result.output is None
+    assert not (tmp_path / "out").exists()
+    assert source.read_bytes() == raw
+
+
+def test_too_deeply_nested_message_is_a_bundle_failure(tmp_path: Path) -> None:
+    source = tmp_path / "deep.eml"
+    raw = _write_deeply_nested_multipart(source)
+
+    result, _diagnostics = convert_to_bundle_with_diagnostics(
+        source, bundle_root=tmp_path / "bundles", source_handling="copy",
+    )
+
+    assert result.success is False
+    assert result.error and "too deep" in result.error
+    assert result.bundle is None
     assert source.read_bytes() == raw
