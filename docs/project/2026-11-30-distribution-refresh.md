@@ -34,7 +34,7 @@ attempted and was blocked before any prompt was sent.
 | GitHub MCP Registry (#150) | **not listed**: 922 entries over 10 pages at limit 100; only text match is the same false positive as 11-18; direct lookup returns 404 | Count 896 to 922; dead-letter state and onboarding route unchanged | The partnerships email is still the only owner-documented route; a draft exists and nothing was sent | direct API (listing); reported (onboarding) |
 | Agent Finder (#160) | not listed; HEAD `efd4ac2` (2,046 entries) | Yes: HEAD `b8f7aa4` to `efd4ac2`, 1,843 to 2,046 entries; policy and dead-letter state unchanged | Unchanged: the owner's hold on the fork PR stands | direct observation; reported (reading of #108) |
 | Cline (#151) | not listed in either catalog; nothing merged since 2026-09-18 | Backlog only: 453 to 525 open PRs in `cline/marketplace` | Unchanged; the README-only install observation is still not done | consensus |
-| Cursor skills (#157) | vendor docs moved; project skill locations differ by surface; runtime use **not observed** | Yes | An updated, signed-in desktop app or a signed-in CLI (owner steps) | direct observation (blocker); reported (docs) |
+| Cursor skills (#157) | vendor docs moved; project skill locations differ by surface; runtime use **not observed** | Yes | None planned: recorded as untested and #157 closed; results welcome in #315 | direct observation (blocker); reported (docs) |
 | mcp.directory | submitted 2026-11-18; no listing visible | No new state | None | early signal |
 | New surfaces (hunt) | Skills over MCP (beta); PulseMCP submissions paused; no new self-serve directory found | Yes | None recommended | reported |
 
@@ -88,6 +88,7 @@ observed file placement only.
 - **CLI:** `cursor-agent` was not installed beforehand. Running `cursor agent --help` through the CLI bundled with Cursor 2.4.28 printed "cursor-agent not found, installing via https://cursor.com/install" and installed version 2026.11.22-e9042b2 without asking. That install was not intended; a help flag on that wrapper is not a read-only probe. `cursor-agent status` then reports "Not logged in". No prompt was sent.
 - **Result:** **blocked, not a pass.** Runtime skill selection and conversion in Cursor or Grok Build were not observed. This is a blocker record, not an "unsupported host" finding. Unblocking it needs an updated, signed-in desktop app or a signed-in CLI. Both are owner steps.
 - **Existing passes:** the Codex (2026-09-24) and Copilot CLI (2026-11-18) passes are unchanged and are not evidence for Cursor.
+- **Maintainer decision (2026-11-30):** Cursor is recorded as **untested** and #157 is closed on that basis. No maintainer run is planned. Results from anyone who runs the check are welcome in [#315](https://github.com/BigCactusLabs/dead-letter/issues/315).
 
 **Surfaces, from vendor documentation read the same day (reported, not run):**
 
@@ -116,7 +117,7 @@ Two web searches, plus direct fetches. Nothing here is a recommendation.
 
 - #150: the owner's partnerships email draft exists and nothing was sent.
 - #151: the README-only install observation is still open.
-- #157: Cursor runtime check blocked; see above. Existing Codex and Copilot CLI results are unchanged.
+- #157: Cursor runtime check blocked; see above. Closed with Cursor recorded as untested; #315 invites results. Existing Codex and Copilot CLI results are unchanged.
 - #160: the owner's hold on the Agent Finder fork PR stands.
 - #152 (closed as not planned) and #153 (closed as completed) were not rechecked.
 

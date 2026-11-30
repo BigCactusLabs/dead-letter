@@ -53,7 +53,9 @@ Registry grew to 922 entries without dead-letter, and Agent Finder's HEAD moved
 to `efd4ac2` with 2,046 entries and no change in policy. Cline merged nothing.
 Cursor's documentation now redirects to docs.grok.com. The Cursor skill
 runtime check (#157) was blocked by an out-of-date desktop app and a signed-out
-CLI, so runtime use there was not observed. No submission was made in that run.
+CLI, so runtime use there was not observed. Cursor is recorded as untested and
+[#315](https://github.com/BigCactusLabs/dead-letter/issues/315) invites results.
+No submission was made in that run.
 
 **Earlier checkpoint (September 23):** the [September 23 evidence report](../project/discovery/2026-09-23T165452Z.json),
 written by `scripts/audit_mcp_discovery.py` at 16:54:52 UTC (12:54 in New
