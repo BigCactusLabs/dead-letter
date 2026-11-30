@@ -273,7 +273,8 @@ see [client installation](client-installation.md).
 
 GitHub's curated registry (`api.mcp.github.com/v0.1/servers`) was enumerated
 completely on September 23 (288 entries), September 30 (339 entries),
-November 10 (771 entries) and November 18 (896 entries); no snapshot contains
+November 10 (771 entries), November 18 (896 entries) and November 30
+(922 entries); no snapshot contains
 dead-letter. The onboarding
 route is contested. GitHub's
 [October 24, 2025 post](https://github.blog/ai-and-ml/generative-ai/how-to-find-install-and-manage-mcp-servers-with-the-github-mcp-registry/)

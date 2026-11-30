@@ -6,8 +6,10 @@ surfaces. Observations ran 2026-11-30 from about 20:46 UTC. Every request was
 an HTTP GET, a read-only `gh api` GET or GraphQL query, or `curl -I`. The
 lookups executed no upstream code. No sign-in, claim, form, fork, PR, comment,
 payment, publish, or catalog edit was made, and **no submission was made to
-any directory**. The one local install, of the portable skill into a scratch
-git repository, is described under the Cursor section and touched no catalog.
+any directory**. Two local installs happened during the Cursor check and are
+described in that section: the portable skill went into a scratch git
+repository, and Cursor's own CLI wrapper installed `cursor-agent` as an
+unrequested side effect. Neither touched a catalog.
 The baseline is the [November 18 refresh](2026-11-18-distribution-refresh.md)
 and the [distribution ledger](../reference/mcp-distribution.md).
 
@@ -83,7 +85,7 @@ observed file placement only.
 
 - **Install:** gh 2.106.0 on macOS (arm64). `gh skill install BigCactusLabs/dead-letter dead-letter@v0.4.11 --agent cursor --scope project` resolved commit `7d591269e00d8beaf7679c1ff7e0618f121bd41a` and placed `.agents/skills/dead-letter/SKILL.md`. Two synthetic fixtures from `tests/core/fixtures/` were staged: `gmail_quote.eml` and `html_only.eml`.
 - **Desktop app:** Cursor 2.4.28 opened the scratch project, but on the first chat input it showed "Update required: This version of Cursor is no longer supported. Please update to continue." No prompt was sent and the app was not updated.
-- **CLI:** `cursor-agent` 2026.11.22-e9042b2 reports "Not logged in". No prompt was sent.
+- **CLI:** `cursor-agent` was not installed beforehand. Running `cursor agent --help` through the CLI bundled with Cursor 2.4.28 printed "cursor-agent not found, installing via https://cursor.com/install" and installed version 2026.11.22-e9042b2 without asking. That install was not intended; a help flag on that wrapper is not a read-only probe. `cursor-agent status` then reports "Not logged in". No prompt was sent.
 - **Result:** **blocked, not a pass.** Runtime skill selection and conversion in Cursor or Grok Build were not observed. This is a blocker record, not an "unsupported host" finding. Unblocking it needs an updated, signed-in desktop app or a signed-in CLI. Both are owner steps.
 - **Existing passes:** the Codex (2026-09-24) and Copilot CLI (2026-11-18) passes are unchanged and are not evidence for Cursor.
 
@@ -116,7 +118,7 @@ Two web searches, plus direct fetches. Nothing here is a recommendation.
 - #151: the README-only install observation is still open.
 - #157: Cursor runtime check blocked; see above. Existing Codex and Copilot CLI results are unchanged.
 - #160: the owner's hold on the Agent Finder fork PR stands.
-- Closing or deferring #152, and closing or updating #153, remain the maintainer's decisions from 11-18.
+- #152 (closed as not planned) and #153 (closed as completed) were not rechecked.
 
 ## Unresolved
 
