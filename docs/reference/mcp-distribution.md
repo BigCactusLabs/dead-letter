@@ -46,6 +46,14 @@ its gallery is off by default. Agent Finder merged refresh PR #89 and its first
 fork PR since September 30. No submission was made in that run. Later that day, on the maintainer's go-ahead, the free mcp.directory form was submitted (**submitted, not listed**; review promised within 24 hours) and Copilot CLI 1.0.114 passed the portable-skill runtime check on both the CLI and MCP paths. Its hunt for
 new directories is recorded there as early signals, not recommendations.
 
+**November 30 refresh:** the [November 30 record](../project/2026-11-30-distribution-refresh.md)
+is a read-only pass with direct API, `gh` and `curl -I` reads. GitHub's MCP
+Registry grew to 922 entries without dead-letter, and Agent Finder's HEAD moved
+to `efd4ac2` with 2,046 entries and no change in policy. Cline merged nothing.
+Cursor's documentation now redirects to docs.grok.com. The Cursor skill
+runtime check (#157) was blocked by an out-of-date desktop app and a signed-out
+CLI, so runtime use there was not observed. No submission was made in that run.
+
 **Earlier checkpoint (September 23):** the [September 23 evidence report](../project/discovery/2026-09-23T165452Z.json),
 written by `scripts/audit_mcp_discovery.py` at 16:54:52 UTC (12:54 in New
 York). It was run locally, not in CI, so no Actions run backs it. The script
