@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -100,6 +101,29 @@ def test_pipeline_exception_isolated_and_does_not_leak_email(tmp_path, monkeypat
     assert [r.success for r in rows] == [True, False, True]
     assert "PRIVATE" not in str(rows[1].error)
     assert rows[1].error["code"] == "conversion_error"
+
+
+def test_too_deeply_nested_message_is_isolated(tmp_path):
+    # Deeper than the interpreter recursion limit, so the MIME parser cannot
+    # build the tree for the middle message.
+    depth = sys.getrecursionlimit() * 2
+    lines = ["From: alice@example.test", "Subject: Deep", "MIME-Version: 1.0"]
+    for level in range(depth):
+        lines += [f'Content-Type: multipart/mixed; boundary="b{level}"', "", f"--b{level}"]
+    lines += ["Content-Type: text/plain", "", "Synthetic deeply nested body."]
+    lines += [f"--b{level}--" for level in reversed(range(depth))]
+    deep = "\n".join(lines).encode("ascii") + b"\n\n"
+    path = tmp_path / "mail.mbox"
+    path.write_bytes(POSTMARK + MESSAGE + POSTMARK + deep + POSTMARK + MESSAGE)
+    original = path.read_bytes()
+
+    rows = list(convert_mbox(path, output=tmp_path / "out"))
+
+    assert [r.success for r in rows] == [True, False, True]
+    assert rows[1].error["code"] == "conversion_error"
+    assert rows[1].output is None
+    assert len(list((tmp_path / "out").glob("*.md"))) == 2
+    assert path.read_bytes() == original
 
 
 def test_dry_run_no_outputs_and_source_preserved(tmp_path):

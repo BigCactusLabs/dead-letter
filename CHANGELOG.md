@@ -34,8 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A message nested too deeply for the MIME parser is a conversion failure
   (`success=False`, "message nesting too deep to parse") for single-file and
   bundle conversion instead of raising mail-parser's
-  `MailParserRecursionError`. MBOX imports record it as a per-message
-  `conversion_error` and continue with the next message.
+  `MailParserRecursionError`. MBOX imports already isolated such a message
+  as a per-message `conversion_error` and continued with the next message;
+  that behavior is unchanged and now has a regression test.
 
 ## [0.4.11] - 2026-11-27
 
