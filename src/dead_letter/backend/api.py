@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import hmac
+import os
 import secrets
 import shutil
 import subprocess
 import sys
-from contextlib import asynccontextmanager
+import threading
+from collections.abc import Callable
+from contextlib import asynccontextmanager, suppress
+from io import BufferedWriter
 from pathlib import Path
 from typing import Protocol, cast
 from uuid import uuid4
@@ -112,54 +117,132 @@ def _batch_import_target_path(batch_dir: Path, filename: str, *, index: int = 1)
     return (batch_dir / f"{stem}{suffix}.eml").resolve()
 
 
-async def _stream_upload_to_file(candidate: Path, upload: _UploadReader) -> None:
-    written = 0
-    with candidate.open("xb") as handle:
-        while True:
-            chunk = await upload.read(_IMPORT_STREAM_CHUNK_SIZE)
-            if not chunk:
-                return
-            written += len(chunk)
-            if written > _MAX_IMPORT_FILE_BYTES:
-                raise UploadTooLargeError(
-                    f"uploaded file exceeds 100 MB limit ({_MAX_IMPORT_FILE_BYTES} bytes)"
-                )
-            handle.write(chunk)
+# Serializes every upload publish in this process; the no-hard-link fallback
+# relies on it for its existence check.
+_UPLOAD_PUBLISH_LOCK = threading.Lock()
+_LINK_UNSUPPORTED_ERRNOS = frozenset({errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS})
 
 
-async def _write_import_file(settings: WorkflowSettings, filename: str, content: _UploadReader) -> Path:
-    settings.inbox_path.mkdir(parents=True, exist_ok=True)
-    index = 1
-    while index <= _MAX_IMPORT_COLLISION_INDEX:
-        candidate = _import_target_path(settings, filename, index=index)
-        try:
-            await _stream_upload_to_file(candidate, content)
-            return candidate
-        except FileExistsError:
-            index += 1
-        except Exception:
-            candidate.unlink(missing_ok=True)
+def _write_chunk(handle: BufferedWriter, data: bytes) -> None:
+    handle.write(data)
+
+
+async def _stream_upload_to_part(directory: Path, upload: _UploadReader) -> Path:
+    """Stream an upload into a private part file created exclusively in ``directory``.
+
+    The hidden ``.part`` name never matches Watch's ``.eml`` filter or the job
+    directory scan. Chunks are written in a worker thread. The part file is
+    removed on every failure, including cancellation.
+    """
+    part = directory / f".upload-{uuid4().hex}.part"
+    try:
+        with part.open("xb") as handle:
+            written = 0
+            while True:
+                chunk = await upload.read(_IMPORT_STREAM_CHUNK_SIZE)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > _MAX_IMPORT_FILE_BYTES:
+                    raise UploadTooLargeError(
+                        f"uploaded file exceeds 100 MB limit ({_MAX_IMPORT_FILE_BYTES} bytes)"
+                    )
+                await asyncio.to_thread(_write_chunk, handle, chunk)
+    except BaseException:
+        with suppress(OSError):
+            part.unlink(missing_ok=True)
+        raise
+    return part
+
+
+def _link_no_replace(part: Path, candidate: Path) -> None:
+    """Give the complete part file its final name; raise FileExistsError if taken.
+
+    The caller removes the part file's own name afterwards.
+    """
+    try:
+        os.link(part, candidate)
+    except FileExistsError:
+        raise
+    except OSError as exc:
+        if exc.errno not in _LINK_UNSUPPORTED_ERRNOS:
             raise
+        # No hard links here (an exFAT or FAT Inbox, say). Under the publish
+        # lock no other upload in this server can take the name between the
+        # check and the rename, but another process can: against writers
+        # outside this server this path is best-effort no-overwrite. The final
+        # name still only ever holds a complete file.
+        if os.path.lexists(candidate):
+            raise FileExistsError(errno.EEXIST, "upload target exists", str(candidate)) from exc
+        os.rename(part, candidate)
+
+
+def _publish_upload(
+    part: Path,
+    target_for_index: Callable[[int], Path],
+    on_publish: Callable[[Path], None] | None = None,
+) -> Path:
+    """Publish ``part`` under the first free ``<stem>[-n].eml`` name, never replacing a file.
+
+    Runs synchronously on the event loop, and ``on_publish`` runs in the same
+    step, so no coroutine (Watch included) can observe the published name first.
+    """
+    with _UPLOAD_PUBLISH_LOCK:
+        for index in range(1, _MAX_IMPORT_COLLISION_INDEX + 1):
+            candidate = target_for_index(index)
+            try:
+                _link_no_replace(part, candidate)
+            except FileExistsError:
+                continue
+            if on_publish is not None:
+                try:
+                    on_publish(candidate)
+                except BaseException:
+                    with suppress(OSError):
+                        candidate.unlink(missing_ok=True)
+                    raise
+            return candidate
     raise RuntimeError(
         f"could not find unique filename after {_MAX_IMPORT_COLLISION_INDEX} attempts"
     )
 
 
+async def _write_upload(
+    directory: Path,
+    content: _UploadReader,
+    target_for_index: Callable[[int], Path],
+    on_publish: Callable[[Path], None] | None = None,
+) -> Path:
+    part = await _stream_upload_to_part(directory, content)
+    try:
+        return _publish_upload(part, target_for_index, on_publish)
+    finally:
+        with suppress(OSError):
+            part.unlink(missing_ok=True)
+
+
+async def _write_import_file(
+    settings: WorkflowSettings,
+    filename: str,
+    content: _UploadReader,
+    *,
+    on_publish: Callable[[Path], None] | None = None,
+) -> Path:
+    settings.inbox_path.mkdir(parents=True, exist_ok=True)
+    return await _write_upload(
+        settings.inbox_path,
+        content,
+        lambda index: _import_target_path(settings, filename, index=index),
+        on_publish,
+    )
+
+
 async def _write_batch_import_file(batch_dir: Path, filename: str, content: _UploadReader) -> Path:
     batch_dir.mkdir(parents=True, exist_ok=True)
-    index = 1
-    while index <= _MAX_IMPORT_COLLISION_INDEX:
-        candidate = _batch_import_target_path(batch_dir, filename, index=index)
-        try:
-            await _stream_upload_to_file(candidate, content)
-            return candidate
-        except FileExistsError:
-            index += 1
-        except Exception:
-            candidate.unlink(missing_ok=True)
-            raise
-    raise RuntimeError(
-        f"could not find unique filename after {_MAX_IMPORT_COLLISION_INDEX} attempts"
+    return await _write_upload(
+        batch_dir,
+        content,
+        lambda index: _batch_import_target_path(batch_dir, filename, index=index),
     )
 
 
@@ -730,13 +813,35 @@ def create_app(
                 path=filename,
             )
 
+        def suppress_if_watched(path: Path) -> None:
+            watch_status = watcher.status()
+            if watch_status.active and watch_status.path:
+                watch_path = Path(watch_status.path).expanduser().resolve()
+                if path.is_relative_to(watch_path) and hasattr(watcher, "suppress_path"):
+                    watcher.suppress_path(path)
+
         imported_path: Path | None = None
         try:
-            imported_path = await _write_import_file(configured, filename, file)
-            job = await app.state.job_manager.create_job(
-                JobCreateRequest(mode="file", input_path=str(imported_path), options=parsed_options),
-                origin="import",
+            # Watch suppression is applied in the same synchronous step that
+            # publishes the .eml, so Watch never sees it unsuppressed.
+            imported_path = await _write_import_file(
+                configured, filename, file, on_publish=suppress_if_watched,
             )
+            try:
+                job = await app.state.job_manager.create_job(
+                    JobCreateRequest(mode="file", input_path=str(imported_path), options=parsed_options),
+                    origin="import",
+                )
+            except BaseException as exc:
+                # No job took the file: withdraw the suppression. When cancelled
+                # (client gone, server stopping) also remove the file rather than
+                # leave an orphan; other exceptions keep their existing handling.
+                if hasattr(watcher, "release_suppressed_path"):
+                    watcher.release_suppressed_path(imported_path)
+                if not isinstance(exc, Exception):
+                    with suppress(OSError):
+                        imported_path.unlink(missing_ok=True)
+                raise
         except UploadTooLargeError as exc:
             if imported_path is not None:
                 try:
@@ -763,12 +868,6 @@ def create_app(
                 path=filename,
                 stage="backend",
             )
-
-        watch_status = watcher.status()
-        if watch_status.active and watch_status.path:
-            watch_path = Path(watch_status.path).expanduser().resolve()
-            if imported_path.is_relative_to(watch_path) and hasattr(watcher, "suppress_path"):
-                watcher.suppress_path(imported_path)
 
         return ImportStartResponse(
             imported_path=str(imported_path),
@@ -877,6 +976,11 @@ def create_app(
                 path="files",
                 stage="backend",
             )
+        except BaseException as exc:
+            # A cancelled batch leaves no batch directory behind.
+            if not isinstance(exc, Exception):
+                shutil.rmtree(batch_dir, ignore_errors=True)
+            raise
 
         return BatchImportStartResponse(
             imported_paths=imported_paths,

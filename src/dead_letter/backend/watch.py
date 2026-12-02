@@ -84,6 +84,10 @@ class WatchManager:
     def suppress_path(self, path: str | Path) -> None:
         self._remember_recent_path(Path(path).expanduser().resolve())
 
+    def release_suppressed_path(self, path: str | Path) -> None:
+        """Withdraw a suppression whose upload did not become a job."""
+        self._recent_paths.pop(Path(path).expanduser().resolve(), None)
+
     async def start(self, path: str, options: dict[str, object], job_manager: _JobCreator) -> None:
         if self._status.active:
             raise RuntimeError("watch session already active")

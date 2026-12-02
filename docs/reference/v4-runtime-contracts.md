@@ -1031,12 +1031,14 @@ Rules:
 - Only `.eml` filenames are accepted.
 - Invalid `options` payloads return `400` with the standard error envelope and `path="options"`.
 - Uploaded files larger than 100 MB are rejected with `413`.
-- The uploaded file is copied into Inbox using a collision-safe filename (`name.eml`, `name-2.eml`, ...), capped at 10,000 attempts. Exceeding the cap returns `500` with `backend_error`.
+- The upload is streamed into a hidden `.upload-<id>.part` file in Inbox, which neither Watch nor directory scans pick up, then published under a collision-safe filename (`name.eml`, `name-2.eml`, ...) without replacing an existing file, capped at 10,000 attempts. Exceeding the cap returns `500` with `backend_error`. The `.eml` name only ever holds the complete upload. Where the Inbox filesystem has no hard links (exFAT or FAT, for example), publication falls back to an existence check and rename serialized within the server; against writers outside the server that fallback is best-effort no-overwrite.
+- A cancelled or failed upload removes its part file. A server crash during an upload can leave a stale `.upload-*.part` file in Inbox; nothing removes it automatically.
 - Import immediately creates a file-mode job using the imported Inbox path and the provided options.
-- If an active watcher already covers the imported path and supports suppression, that path is suppressed only after the import job has been accepted, to avoid a duplicate watch-created job.
+- If an active watcher already covers the imported path and supports suppression, that path is suppressed in the same step that publishes it, before the import job is created, so Watch does not also submit it. If no job is created, the suppression is withdrawn.
+- If the request is cancelled after the file is published but before the job is created, the published file is removed.
 - With the default backend source-handling mode, the imported Inbox copy is moved into the resulting Cabinet bundle after successful conversion.
 - If the import job fails, the copied Inbox file remains in Inbox.
-- If import setup fails before the job is created, the copied Inbox file is removed and no watch suppression is recorded.
+- If import setup fails before the job is created, the copied Inbox file is removed and no watch suppression remains.
 
 All non-2xx responses use the standard top-level error envelope.
 
@@ -1075,10 +1077,10 @@ Rules:
 - Every uploaded filename must end with `.eml`; any non-`.eml` filename is rejected with `422`.
 - Uploaded files larger than 100 MB are rejected with `413`.
 - The aggregate staged batch payload is capped at 100 MB. If the total exceeds the cap after staging a file, the reserved `_batch-*` directory is removed and the endpoint returns `413`.
-- Uploaded files are copied into `Inbox/_batch-<uuid>/` using collision-safe filenames (`name.eml`, `name-2.eml`, ...), capped at 10,000 attempts. Exceeding the cap returns `500` with `backend_error`.
+- Uploaded files are streamed through hidden part files into `Inbox/_batch-<uuid>/` and published under collision-safe filenames (`name.eml`, `name-2.eml`, ...) the same way as single imports, capped at 10,000 attempts. Exceeding the cap returns `500` with `backend_error`.
 - Import immediately creates one directory-mode job using the reserved batch directory and the provided options.
 - Active watch sessions ignore `_batch-*` directories, so batch imports do not create duplicate watch-origin jobs.
-- If batch import setup fails before the job is created, the reserved `_batch-*` directory is removed.
+- If batch import setup fails or is cancelled before the job is created, the reserved `_batch-*` directory is removed.
 - After the batch job reaches a terminal state, the reserved `_batch-*` directory is removed only when it is empty. If retained source `.eml` files remain, the directory is preserved.
 
 All non-2xx responses use the standard top-level error envelope.
