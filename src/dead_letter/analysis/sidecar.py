@@ -349,6 +349,34 @@ def _reuse(path: Path, prepared: PreparedEmail, alias_max_age: float) -> dict:
     return result
 
 
+async def _settle(function, /, *args, **kwargs):
+    """Run blocking local work in a worker thread and wait until it has finished.
+
+    Returns the finished task and any cancellation received meanwhile. Started
+    disk work (probes, fsync, atomic publish) is never abandoned midway, so a
+    cancellation propagates only after its outcome is known, as when it ran inline.
+    """
+    task = asyncio.ensure_future(asyncio.to_thread(function, *args, **kwargs))
+    interrupted = None
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError as exc:
+            interrupted = interrupted or exc
+        except Exception:
+            pass  # The task's own outcome is read by the caller.
+    return task, interrupted
+
+
+async def _off_loop(function, /, *args, **kwargs):
+    task, interrupted = await _settle(function, *args, **kwargs)
+    if interrupted is not None:
+        if not task.cancelled():
+            task.exception()  # Retrieved; cancellation takes precedence.
+        raise interrupted
+    return task.result()
+
+
 def _record_attempt(target: Path, result: dict) -> None:
     attempts = target.with_name(target.name + ".attempts")
     attempts.mkdir(mode=0o700, exist_ok=True)
@@ -378,7 +406,9 @@ async def analyze_to_sidecar(
     Remote work still requires allow_remote=True. Existing outputs are never
     replaced. Execution failures/skips go to output + '.attempts/'. New inference
     requires preflight before source reads; reuse needs no SDK/key. A vanished
-    reusable output can restart the absent-output flow once and reread the source.
+    reusable output can restart the absent-output flow once, with preflight, and
+    then uses the source already prepared for reuse. Source preparation and disk
+    work run in worker threads, so concurrent directory workers keep running.
     """
     if provider != "typesafe":
         raise AnalysisError("unsupported_analysis_provider")
@@ -392,17 +422,20 @@ async def analyze_to_sidecar(
     options = dict(profile_name=profile_name, focus_identity=focus_identity,
                    max_context_segments=max_context_segments, model=model,
                    base_url=effective.base_url)
+    prepared = None
     for check in range(2):
-        if not _validate_destination(target):
+        if not await _off_loop(_validate_destination, target):
             (_preflight or preflight)(allow_remote=allow_remote)
             break
-        prepared = prepare_eml(path, **options)
+        if prepared is None:
+            prepared = await _off_loop(prepare_eml, path, **options)
         try:
-            return _reuse(target, prepared, alias_max_age)
+            return await _off_loop(_reuse, target, prepared, alias_max_age)
         except FileNotFoundError:
             if check:
                 raise AnalysisError("analysis_output_corrupt") from None
-    prepared = prepare_eml(path, **options)
+    if prepared is None:
+        prepared = await _off_loop(prepare_eml, path, **options)
     try:
         result = await analyze_prepared(prepared, allow_remote=True, config=effective,
                                         on_disclosure=on_disclosure, _provider=_provider)
@@ -410,15 +443,28 @@ async def analyze_to_sidecar(
         result = getattr(exc, "dead_letter_result", None)
         if result is not None:
             result.update(created_at=_now().isoformat(), reuse_key=_reuse_key(result))
-            try:
-                _record_attempt(target, result)
-            except Exception:
+            task, _ = await _settle(_record_attempt, target, result)
+            if task.cancelled() or task.exception() is not None:
                 result["sidecar"] = {"outcome": "write_failed", "error_code": "analysis_output_write_failed"}
         raise
     except AnalysisError as exc:
         result = _result_envelope(prepared)
         result.update(execution_status="failed", assessment_status=None, error_code=exc.code)
     result.update(created_at=_now().isoformat(), reuse_key=_reuse_key(result))
+    task, interrupted = await _settle(_persist, target, result, prepared, alias_max_age)
+    if interrupted is not None:
+        # The write finished before cancellation propagates; report its outcome.
+        if not task.cancelled():
+            error = task.exception()
+            if error is None:
+                interrupted.dead_letter_result = task.result()
+            else:
+                interrupted.dead_letter_error = error
+        raise interrupted
+    return task.result()
+
+
+def _persist(target: Path, result: dict, prepared: PreparedEmail, alias_max_age: float) -> dict:
     try:
         if result["execution_status"] != "succeeded":
             _record_attempt(target, result)

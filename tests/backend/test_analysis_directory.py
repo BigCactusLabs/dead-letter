@@ -233,7 +233,8 @@ def test_preflight_missing_key_stops_before_source_read(tmp_path, monkeypatch, w
     result = run(source, output)
     assert result["stop_reason"] == "preflight_failed"
     assert result["counts"]["failed"] == 1 and result["counts"]["not_started"] == 1
-    assert result["items"][0]["error_code"] == "typesafe_api_key_missing"
+    # Either queued item can reach preflight first; the other is never started.
+    assert sorted(str(item["error_code"]) for item in result["items"]) == ["None", "typesafe_api_key_missing"]
     assert result["billing_status"] == "not_attempted"
     assert not wire["calls"] and not list(output.rglob("*.json"))
 
@@ -318,13 +319,15 @@ def test_external_cancel_preserves_success_and_attempts(tmp_path, wire):
             on_disclosure=lambda value: None,
         ))
         await asyncio.wait_for(active.wait(), 5)
-        saved = (output / "0.analysis.json").read_bytes()
+        # Preparation runs in worker threads, so the first sender can be any of 0-2.
+        [written] = output.glob("*.analysis.json")
+        saved = written.read_bytes()
         task.cancel()
         with pytest.raises(asyncio.CancelledError) as caught:
             await task
         assert task.cancelled()
         assert type(caught.value) is asyncio.CancelledError
-        assert (output / "0.analysis.json").read_bytes() == saved
+        assert written.read_bytes() == saved
         return caught.value.dead_letter_summary
 
     result = asyncio.run(scenario())
@@ -332,8 +335,11 @@ def test_external_cancel_preserves_success_and_attempts(tmp_path, wire):
     assert result["counts"] == dict(discovered=7, succeeded=1, reused=0, skipped=0, failed=3, not_started=3)
     assert result["billing_status"] == "unknown"
     assert result["items_with_unknown_usage"] == 3
-    for item in result["items"][1:4]:
-        assert item["outcome"] == "failed" and item["error_code"] == "analysis_interrupted"
+    started = result["items"][:4]
+    assert [item["outcome"] for item in started].count("succeeded") == 1
+    for item in started:
+        if item["outcome"] != "succeeded":
+            assert item["outcome"] == "failed" and item["error_code"] == "analysis_interrupted"
     for item in result["items"][4:]:
         assert item["outcome"] == "not_started" and item["error_code"] is None
     assert all(client.is_closed for client in wire["clients"])
@@ -347,7 +353,9 @@ def test_external_cancel_preserves_success_and_attempts(tmp_path, wire):
         assert "Please reply" not in raw and KEY not in raw
     assert not list(output.rglob("*.tmp"))
     # The completed sidecar passes the same strict resume validator.
-    reused = asyncio.run(analyze_to_sidecar(source / "0.eml", output / "0.analysis.json", provider="typesafe"))
+    [written] = output.glob("*.analysis.json")
+    eml = source / written.name.replace(".analysis.json", ".eml")
+    reused = asyncio.run(analyze_to_sidecar(eml, written, provider="typesafe"))
     assert reused["sidecar"]["outcome"] == "reused"
     wire["handler"] = success
     resumed = run(source, output)
@@ -386,7 +394,9 @@ def test_auth_cancels_inflight_and_closes_clients(tmp_path, wire):
     assert result["status"] == "stopped" and result["stop_reason"] == "authentication_failed"
     assert result["counts"]["failed"] == 3 and result["counts"]["not_started"] == 3
     assert result["items_with_unknown_usage"] == 3
-    assert [item["error_code"] for item in result["items"][:3]] == ["provider_authentication_failed", "analysis_interrupted", "analysis_interrupted"]
+    # Preparation runs in worker threads, so which queued item sends first can vary.
+    assert sorted(item["error_code"] for item in result["items"][:3]) == [
+        "analysis_interrupted", "analysis_interrupted", "provider_authentication_failed"]
     assert all(client.is_closed for client in wire["clients"])
 
 
@@ -534,7 +544,9 @@ def test_preflight_sdk_version_failure_is_once_and_safe(tmp_path, monkeypatch, w
     assert cli.main(["analyze", str(source), "--provider", "typesafe", "--output-dir", str(output)]) == 1
     result = json.loads(capsys.readouterr().out)
     assert result["stop_reason"] == "preflight_failed"
-    assert result["items"][0]["error_code"] == "unsupported_typesafe_sdk_version"
+    # Either queued item can reach preflight first; the other is never started.
+    assert sorted(str(item["error_code"]) for item in result["items"]) == [
+        "None", "unsupported_typesafe_sdk_version"]
     assert checks == ["typesafe-sdk"] and not wire["calls"]
 
 

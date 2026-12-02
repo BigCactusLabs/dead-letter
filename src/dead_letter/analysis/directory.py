@@ -23,6 +23,10 @@ _THROTTLED = {
 }
 
 
+class _NotStarted(Exception):
+    """An item stopped before preflight and any source read; it stays not_started."""
+
+
 def _path_key(path: Path) -> str:
     return os.path.normcase(str(path)).casefold()
 
@@ -187,7 +191,7 @@ async def analyze_directory(
     refused = collisions | outside
 
     stop = asyncio.Event()
-    checked = False
+    checked = preflight_failed = False
     workers = []
     first_outcomes = []
     throttle_streak = 0
@@ -198,11 +202,15 @@ async def analyze_directory(
         stop.set()
 
     def check_preflight(*, allow_remote: bool) -> None:
-        nonlocal checked
+        nonlocal checked, preflight_failed
+        if preflight_failed:
+            # A concurrent item's preflight failed first: this one read no source.
+            raise _NotStarted
         if not checked:
             try:
                 preflight(allow_remote=allow_remote)
             except AnalysisError:
+                preflight_failed = True
                 stop_run("preflight_failed")
                 raise
             checked = True
@@ -263,6 +271,13 @@ async def analyze_directory(
         elif throttle_streak >= 3:
             stop_run("provider_throttled")
 
+    def fail(index: int, exc: Exception) -> None:
+        code = exc.code if isinstance(exc, AnalysisError) else "analysis_item_failed"
+        items[index].update(outcome="failed", error_code=code)
+        if getattr(exc, "discarded_fresh_result", False):
+            summary["billing_status"] = "unknown"
+            summary["items_with_unknown_usage"] += 1
+
     async def worker() -> None:
         while not stop.is_set():
             try:
@@ -285,13 +300,14 @@ async def analyze_directory(
                 result = getattr(exc, "dead_letter_result", None)
                 if result is not None:
                     record(index, result)
+                elif isinstance(getattr(exc, "dead_letter_error", None), Exception):
+                    # Persistence finished with an error before cancellation propagated.
+                    fail(index, exc.dead_letter_error)
                 raise
+            except _NotStarted:
+                pass
             except Exception as exc:
-                code = exc.code if isinstance(exc, AnalysisError) else "analysis_item_failed"
-                items[index].update(outcome="failed", error_code=code)
-                if getattr(exc, "discarded_fresh_result", False):
-                    summary["billing_status"] = "unknown"
-                    summary["items_with_unknown_usage"] += 1
+                fail(index, exc)
             else:
                 record(index, result)
             finally:

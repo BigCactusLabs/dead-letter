@@ -146,7 +146,8 @@ Source location alone does not change identity. Stdout `source.reference` report
 the current invocation's source basename; `sidecar.stored_source_name` reports
 the original basename. The stored file remains unchanged. If PATH vanishes
 between the existence check and read, destination validation is retried once.
-An absent PATH then follows the normal preflight-before-read inference path.
+An absent PATH then runs the normal preflight and inference path, reusing the
+source already prepared for reuse validation instead of reading it again.
 Repeated disappearance is refused as corrupt rather than retrying indefinitely.
 An unknown or invalid schema, truncated/corrupt JSON, or malformed
 answers produces `analysis_output_corrupt`. A valid non-success envelope or a
@@ -271,6 +272,9 @@ A fixed pool of `jobs` async workers consumes a bounded queue. The workers share
 one guarded HTTP client, so connections are reused across messages; it opens on
 the first fresh request and closes on every exit, including stops, errors and
 cancellation. Single-message analysis opens and closes its own client per call.
+Source preparation, destination probes, reuse reads and fsync-backed publishing
+run in worker threads, so one item's local work does not stall other workers'
+HTTP calls. Started disk work finishes before a cancellation propagates.
 Preflight runs once,
 lazily before the first fresh item: authorization is checked before discovery,
 and key/SDK checks precede reading a fresh source. A run that only reuses valid
