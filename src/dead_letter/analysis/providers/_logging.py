@@ -18,6 +18,7 @@ class _PrivateCallFilter(logging.Filter):
 
 
 _FILTER = _PrivateCallFilter()
+_SCANNED = -1  # Logger registry size after the last complete scan.
 
 
 def install_filters() -> None:
@@ -26,20 +27,32 @@ def install_filters() -> None:
     Filters stay attached but are inert outside this call's context. Do not
     change global logging levels, handlers, environment, or other threads' logs.
     The pinned SDK emits all wire/body logs at the typesafe_sdk source logger.
+    The registry only grows, so an unchanged size means no new logger to cover;
+    any new logger, including one created after the first call, triggers a rescan.
     """
+    global _SCANNED
+    registry = logging.Logger.manager.loggerDict
+    if len(registry) == _SCANNED:
+        return
     with _LOCK:
-        names = set(_ROOTS)
-        # HTTP transports may create these loggers lazily.
-        for root in ("httpcore", "httpcore2"):
-            names.update(f"{root}.{part}" for part in (
-                "connection", "connection_pool", "http11", "http2", "proxy", "socks",
-            ))
-        names.update(name for name in tuple(logging.Logger.manager.loggerDict)
-                     if any(name.startswith(root + ".") for root in _ROOTS))
-        for name in names:
-            logger = logging.getLogger(name)
-            if _FILTER not in logger.filters:
-                logger.addFilter(_FILTER)
+        while True:
+            size = len(registry)
+            names = set(_ROOTS)
+            # HTTP transports may create these loggers lazily.
+            for root in ("httpcore", "httpcore2"):
+                names.update(f"{root}.{part}" for part in (
+                    "connection", "connection_pool", "http11", "http2", "proxy", "socks",
+                ))
+            names.update(name for name in tuple(registry)
+                         if any(name.startswith(root + ".") for root in _ROOTS))
+            for name in names:
+                logger = logging.getLogger(name)
+                if _FILTER not in logger.filters:
+                    logger.addFilter(_FILTER)
+            # Loggers created during the scan (ours or another thread's) repeat it.
+            if len(registry) == size:
+                _SCANNED = size
+                return
 
 
 @contextmanager

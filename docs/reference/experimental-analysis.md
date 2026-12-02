@@ -267,7 +267,11 @@ Existing targets use the same strict reuse/refusal rules as single-message
 sidecars. Corrupt, mismatched or
 stale-alias results are never overwritten. Other items can continue.
 
-A fixed pool of `jobs` async workers consumes a bounded queue. Preflight runs once,
+A fixed pool of `jobs` async workers consumes a bounded queue. The workers share
+one guarded HTTP client, so connections are reused across messages; it opens on
+the first fresh request and closes on every exit, including stops, errors and
+cancellation. Single-message analysis opens and closes its own client per call.
+Preflight runs once,
 lazily before the first fresh item: authorization is checked before discovery,
 and key/SDK checks precede reading a fresh source. A run that only reuses valid
 sidecars needs no key or SDK import. Failed preflight stops scheduling with

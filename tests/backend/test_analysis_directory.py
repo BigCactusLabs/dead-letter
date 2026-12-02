@@ -1101,3 +1101,14 @@ def test_differently_normalized_in_root_link_is_allowed(tmp_path, wire):
     result = run(source, output)
     assert result["items"][0]["outcome"] == "succeeded"
     assert (output / "real" / "x.analysis.json").is_file()
+
+
+def test_directory_run_shares_one_closed_wire_client(tmp_path, wire):
+    source, output = tree(tmp_path, [f"{i}.eml" for i in range(5)])
+    result = run(source, output, jobs=2)
+    assert result["counts"]["succeeded"] == 5 and len(wire["calls"]) == 5
+    assert len(wire["clients"]) == 1 and wire["clients"][0].is_closed
+    sequence(wire, [401])
+    result = run(source, tmp_path / "denied", jobs=2)
+    assert result["stop_reason"] == "authentication_failed"
+    assert len(wire["clients"]) == 2 and all(client.is_closed for client in wire["clients"])

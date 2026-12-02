@@ -14,7 +14,9 @@ import math
 import os
 import re
 import sys
-from dataclasses import dataclass
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version
 from time import monotonic
 from typing import Callable
@@ -34,6 +36,40 @@ ADAPTER_VERSION = "typesafe-sdk-0.7.6-v1"
 SYSTEM_ONE_PATH = "/v1/systemone"
 MAX_RESPONSE_BYTES = 512_000
 _SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}\Z")
+_RUNTIME = None  # (sdk, httpx2, wire projection), imported once per process.
+
+
+@dataclass(slots=True)
+class _Call:
+    """One evaluate() call's wire bookkeeping; a shared client reads it per request."""
+
+    key: str
+    attempts: list = field(default_factory=list)
+
+
+_CALL: ContextVar[_Call | None] = ContextVar("dead_letter_typesafe_call", default=None)
+
+
+def _runtime():
+    """Import the optional SDK and build the wire projection once.
+
+    Call only inside private_provider_logs(), which covers the first import.
+    """
+    global _RUNTIME
+    if _RUNTIME is None:
+        sdk = importlib.import_module("typesafe_sdk")
+        httpx = importlib.import_module("httpx2")
+        pydantic = importlib.import_module("pydantic")
+        # A custom strict model preserves unknown answer kinds for our own
+        # completeness validator, instead of the SDK silently skipping them.
+        projection = pydantic.create_model(
+            "DeadLetterWireProjection",
+            __config__=pydantic.ConfigDict(strict=True, extra="ignore"),
+            answers=(dict, ...), model=(str | None, None), usage=(dict | None, None),
+        )
+        _RUNTIME = (sdk, httpx, projection)
+    install_filters()
+    return _RUNTIME
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,18 +184,23 @@ def _strict_json(data: bytes) -> None:
         raise AnalysisError("invalid_provider_response") from None
 
 
-def _guarded_http_client(httpx, config, request, key, attempts, transport):
+def _guarded_http_client(httpx, config, transport):
     """Use public client injection, streaming reads and a single exact URL.
 
     Decompressed response bytes are bounded. Cookies and redirect locations are
     not passed back into the SDK. No raw response/request object leaves the adapter.
+    The client can serve several evaluate() calls; each request is recorded on
+    the calling task's _Call, and a request outside any call is refused.
     """
     expected_url = config.base_url + SYSTEM_ONE_PATH
 
     class GuardedClient(httpx.AsyncClient):
         async def send(self, wire_request, **kwargs):
-            if wire_request.method != "POST" or str(wire_request.url) != expected_url:
+            call = _CALL.get()
+            if (call is None or wire_request.method != "POST"
+                    or str(wire_request.url) != expected_url):
                 raise AnalysisError("provider_destination_refused")
+            key, attempts = call.key, call.attempts
             wire = await wire_request.aread()
             if len(wire) > MAX_REQUEST_BYTES:
                 raise AnalysisError("request_byte_limit_exceeded")
@@ -224,6 +265,14 @@ def _failure_code(exc, sdk) -> str:
     return "provider_failed"
 
 
+class _Pool:
+    """Clients shared by one provider session: one wire client, SDK clients per key/model."""
+
+    def __init__(self) -> None:
+        self.http = None
+        self.clients: dict = {}
+
+
 class TypeSafeProvider:
     """One prepared message per call, SDK-owned retries, bounded wall-clock budget."""
 
@@ -231,6 +280,53 @@ class TypeSafeProvider:
         self.config = config or TypeSafeConfig.from_environment()
         self._preflight = _preflight
         self._transport = _transport  # Trusted Python test injection, never CLI/email data.
+        self._pool: _Pool | None = None
+
+    @asynccontextmanager
+    async def session(self):
+        """Share one guarded HTTP client, and its connections, across evaluate() calls.
+
+        The client opens lazily on the first request, after preflight and SDK
+        import, and closes on every exit: success, exception or cancellation.
+        Without a session each call opens and closes its own client.
+        """
+        if self._pool is not None:
+            raise RuntimeError("provider session already active")
+        pool = self._pool = _Pool()
+        try:
+            yield self
+        finally:
+            self._pool = None
+            if pool.http is not None:
+                await pool.http.aclose()
+
+    def _sdk_client(self, sdk, http_client, key: str, model: str):
+        # The SDK alone owns retries. No outer retry loop, no
+        # fallback model/provider, and no invisible environment proxy.
+        return sdk.AsyncTypeSafeClient(
+            api_key=key, base_url=self.config.base_url, model=model,
+            # Request fingerprints and fake-HTTP contracts require plain JSON.
+            http_client=http_client, compression=False,
+            retry=sdk.RetryPolicy(max_retries=self.config.max_retries,
+                                  timeout=self.config.budget_seconds,
+                                  backoff_initial=0.25, backoff_max=2.0),
+        )
+
+    @asynccontextmanager
+    async def _client(self, sdk, httpx, key: str, model: str):
+        pool = self._pool
+        if pool is None:
+            async with _guarded_http_client(httpx, self.config, self._transport) as http_client:
+                async with self._sdk_client(sdk, http_client, key, model) as client:
+                    yield client
+            return
+        if pool.http is None:
+            pool.http = _guarded_http_client(httpx, self.config, self._transport)
+        client = pool.clients.get((key, model))
+        if client is None:
+            # Never exit this SDK client: its exit closes the shared wire client.
+            client = pool.clients[(key, model)] = self._sdk_client(sdk, pool.http, key, model)
+        yield client
 
     async def evaluate(
         self, request: PreparedRequest, *, allow_remote: bool = False,
@@ -245,50 +341,30 @@ class TypeSafeProvider:
         except Exception:
             raise AnalysisError("remote_disclosure_failed") from None
         key = _api_key()
-        attempts = []
+        call = _Call(key=key)
+        attempts = call.attempts
         checked = None
         error_code = None
         with private_provider_logs():
             try:
-                sdk = importlib.import_module("typesafe_sdk")
-                httpx = importlib.import_module("httpx2")
-                pydantic = importlib.import_module("pydantic")
-                install_filters()
+                sdk, httpx, projection = _runtime()
             except Exception:
                 raise AnalysisError("typesafe_sdk_import_failed") from None
-            # A custom strict model preserves unknown answer kinds for our own
-            # completeness validator, instead of the SDK silently skipping them.
-            projection = pydantic.create_model(
-                "DeadLetterWireProjection",
-                __config__=pydantic.ConfigDict(strict=True, extra="ignore"),
-                answers=(dict, ...), model=(str | None, None), usage=(dict | None, None),
-            )
+            token = _CALL.set(call)
             try:
                 async with asyncio.timeout(self.config.budget_seconds):
-                    async with _guarded_http_client(
-                        httpx, self.config, request, key, attempts, self._transport,
-                    ) as http_client:
-                        # The SDK alone owns retries. No outer retry loop, no
-                        # fallback model/provider, and no invisible environment proxy.
-                        async with sdk.AsyncTypeSafeClient(
-                            api_key=key, base_url=self.config.base_url, model=request.model,
-                            # Request fingerprints and fake-HTTP contracts require plain JSON.
-                            http_client=http_client, compression=False,
-                            retry=sdk.RetryPolicy(max_retries=self.config.max_retries,
-                                                  timeout=self.config.budget_seconds,
-                                                  backoff_initial=0.25, backoff_max=2.0),
-                        ) as client:
-                            response = await client.system_one(
-                                payload["state"], payload["questions"], response_model=projection,
-                            )
-                            raw = response.model_dump(exclude_none=True)
-                            # Null usage means unknown, not zero or an invalid count.
-                            if isinstance(raw.get("usage"), dict):
-                                raw["usage"] = {k: v for k, v in raw["usage"].items() if v is not None}
-                            raw["request_id"] = attempts[-1]["request_id"] if attempts else None
-                            if isinstance(raw.get("model"), str) and key in raw["model"]:
-                                raise AnalysisError("invalid_response_metadata")
-                            checked = validate_response(request, raw)
+                    async with self._client(sdk, httpx, key, request.model) as client:
+                        response = await client.system_one(
+                            payload["state"], payload["questions"], response_model=projection,
+                        )
+                        raw = response.model_dump(exclude_none=True)
+                        # Null usage means unknown, not zero or an invalid count.
+                        if isinstance(raw.get("usage"), dict):
+                            raw["usage"] = {k: v for k, v in raw["usage"].items() if v is not None}
+                        raw["request_id"] = attempts[-1]["request_id"] if attempts else None
+                        if isinstance(raw.get("model"), str) and key in raw["model"]:
+                            raise AnalysisError("invalid_response_metadata")
+                        checked = validate_response(request, raw)
             except asyncio.CancelledError as exc:
                 if attempts:
                     exc.dead_letter_outcome = {
@@ -305,6 +381,8 @@ class TypeSafeProvider:
                 error_code = "provider_budget_exceeded"
             except Exception as exc:
                 error_code = _failure_code(exc, sdk)
+            finally:
+                _CALL.reset(token)
         return {
             "execution_status": "succeeded" if error_code is None else "failed",
             "response": checked if error_code is None else None,

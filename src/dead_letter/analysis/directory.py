@@ -309,7 +309,8 @@ async def analyze_directory(
         return summary
 
     try:
-        async with asyncio.TaskGroup() as group:
+        # One wire client serves every worker and closes before this returns or raises.
+        async with remote.session(), asyncio.TaskGroup() as group:
             for _ in range(jobs):
                 workers.append(group.create_task(worker()))
     except asyncio.CancelledError as exc:
