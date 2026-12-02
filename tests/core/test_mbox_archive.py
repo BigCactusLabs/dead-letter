@@ -710,3 +710,105 @@ def test_tgz_refused_when_reader_bypasses_tarfile_hook(tmp_path, monkeypatch):
     monkeypatch.setattr(tarfile.TarFile, "next", bypass)
     row = fatal(tmp_path, source, "unsupported")
     assert "header hooks" in row.error["message"]
+
+
+class _CountingInflater:
+    def __init__(self, inner, counter):
+        self.inner, self.counter = inner, counter
+
+    def decompress(self, data, *args):
+        expanded = self.inner.decompress(data, *args)
+        self.counter["bytes"] += len(expanded)
+        return expanded
+
+    def __getattr__(self, name):
+        return getattr(self.inner, name)
+
+
+def _count_inflation(monkeypatch):
+    import zlib
+
+    counter = {"objects": 0, "bytes": 0}
+    real = zlib.decompressobj
+
+    def counting(*args, **kwargs):
+        counter["objects"] += 1
+        return _CountingInflater(real(*args, **kwargs), counter)
+
+    monkeypatch.setattr(zlib, "decompressobj", counting)
+    return counter
+
+
+def _tar_bytes(entries):
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as out:
+        for name, data in entries:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            out.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+def _multi_mb_mailbox(count=2000):
+    body = b"Synthetic line for inflation accounting.\n" * 40
+    return b"".join(
+        b"From sender@example.test Thu Jun 11 00:38:38 2020\nSubject: m%d\n\n" % index + body
+        for index in range(count)
+    )
+
+
+def test_tgz_staging_inflates_each_tar_byte_once(tmp_path, monkeypatch):
+    import gzip
+
+    mailbox = _multi_mb_mailbox()
+    tar = _tar_bytes([("mail.mbox", mailbox), ("ignored.json", b"{}" * 50_000)])
+    source = tmp_path / "mail.tgz"
+    source.write_bytes(gzip.compress(tar))
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    counter = _count_inflation(monkeypatch)
+    summary = {}
+    staged = []
+
+    def capture(path, **kwargs):
+        staged.append(path.read_bytes())
+        yield from ()
+
+    monkeypatch.setattr(archive, "_convert_mbox", capture)
+    assert list(archive._convert_mbox_archive(
+        source, staging_dir=stage, output=tmp_path / "out", archive_summary=summary,
+    )) == []
+    assert staged == [mailbox]
+    assert summary["member_sha256"] == hashlib.sha256(mailbox).hexdigest()
+    # One gzip inflater, and every expanded TAR byte (padding included) once.
+    assert counter == {"objects": 1, "bytes": len(tar)}
+
+
+@pytest.mark.parametrize("damage", ["crc", "isize", "trailing_garbage", "truncated_trailer"])
+def test_tgz_trailer_damage_after_large_member_never_converts(tmp_path, monkeypatch, damage):
+    import gzip
+
+    tar = _tar_bytes([("mail.mbox", _multi_mb_mailbox(500))])
+    data = bytearray(gzip.compress(tar))
+    if damage == "crc":
+        data[-8] ^= 1
+    elif damage == "isize":
+        data[-1] ^= 1
+    elif damage == "trailing_garbage":
+        data += b"not gzip"
+    else:
+        del data[-3:]
+    source = tmp_path / "mail.tgz"
+    source.write_bytes(bytes(data))
+    monkeypatch.setattr(archive, "_convert_mbox", lambda *a, **k: pytest.fail("damaged gzip reached conversion"))
+    fatal(tmp_path, source, "corrupt")
+
+
+def test_tgz_expansion_limit_counts_the_single_inflation(tmp_path, monkeypatch):
+    import gzip
+
+    tar = _tar_bytes([("mail.mbox", _multi_mb_mailbox(500))])
+    source = tmp_path / "mail.tgz"
+    source.write_bytes(gzip.compress(tar))
+    monkeypatch.setattr(archive, "_convert_mbox", lambda *a, **k: pytest.fail("over-limit gzip reached conversion"))
+    fatal(tmp_path, source, "limit_exceeded", archive_limits=ArchiveLimits(max_decompressed_bytes=len(tar) - 1))
