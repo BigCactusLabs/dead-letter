@@ -1310,3 +1310,27 @@ def test_rate_limit_cooldowns_recorded_out_of_order_each_count(tmp_path, monkeyp
     assert result["status"] == "stopped" and result["stop_reason"] == "provider_throttled"
     assert [item["error_code"] for item in result["items"][:3]] == ["provider_rate_limited"] * 3
     assert result["counts"]["not_started"] == 1
+
+
+@pytest.mark.parametrize("order", ["natural", "reversed"])
+def test_alias_retention_keeps_the_real_files_sidecar_path(tmp_path, monkeypatch, wire, order):
+    from dead_letter.core import _pipeline
+
+    source, output = tree(tmp_path, ["second/message.eml"])
+    (source / "first" / "deep").mkdir(parents=True)
+    (source / "first" / "deep" / "alias.eml").symlink_to(source / "second" / "message.eml")
+    if order == "reversed":
+        real_walk = _pipeline._iter_tree_entries
+
+        def reversed_walk(root):
+            yield from reversed(list(real_walk(root)))
+
+        monkeypatch.setattr(_pipeline, "_iter_tree_entries", reversed_walk)
+    result = run(source, output)
+    assert [(item["source"], item["output"]) for item in result["items"]] == [
+        ("second/message.eml", "second/message.analysis.json"),
+    ]
+    assert (output / "second" / "message.analysis.json").is_file()
+    assert not (output / "first").exists()
+    assert len(wire["calls"]) == 1
+
