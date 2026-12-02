@@ -717,3 +717,50 @@ class TestI321InlineImageRewrite:
         # 10x the references cost ~100x. One pass stays near 10x.
         small, large = self._rewrite_seconds(30), self._rewrite_seconds(300)
         assert large < small * 30, (small, large)
+
+
+
+def _per_character_format_whitespace(text: str) -> str:
+    """The pre-#321 implementation, kept as the reference for equivalence."""
+    import unicodedata
+
+    if text.isascii():
+        return text
+    return "".join(
+        " " if char == "­" or unicodedata.category(char) == "Cf" else char
+        for char in text
+    )
+
+
+class TestI321FormatWhitespaceClass:
+    """#321 item 3: format characters are replaced by one precompiled class."""
+
+    def test_matches_per_character_reference_on_every_format_code_point(self) -> None:
+        import sys
+        import unicodedata
+
+        format_points = [
+            chr(point)
+            for point in range(sys.maxunicode + 1)
+            if unicodedata.category(chr(point)) == "Cf"
+        ]
+        assert format_points  # the interpreter's database defines Cf
+        samples = [*format_points, "­"]
+        # Non-Cf neighbours, other control/space categories, and astral text.
+        samples += [
+            "é", " ", "\u2028", "　", "﻿é", "\U0001f600", "\ud800",
+            "\U000e0080", "؛", "⁣x", "a­b", "\x00", "\x7f", "\x85",
+            "日本語", "\U00020000",
+        ]
+        samples += [chr(ord(char) + 1) for char in format_points]
+        samples += [chr(ord(char) - 1) for char in format_points]
+        for text in samples:
+            assert html_conv_mod._format_whitespace(text) == _per_character_format_whitespace(text), (
+                hex(ord(text[0]))
+            )
+        joined = "x".join(samples)
+        assert html_conv_mod._format_whitespace(joined) == _per_character_format_whitespace(joined)
+
+    def test_ascii_text_is_returned_unchanged(self) -> None:
+        text = "plain ascii -- text"
+        assert html_conv_mod._format_whitespace(text) is text

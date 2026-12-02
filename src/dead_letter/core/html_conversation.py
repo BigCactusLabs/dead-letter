@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 import unicodedata
 from bisect import bisect_right
 from dataclasses import dataclass, field
@@ -148,13 +149,34 @@ def _is_separator_label(text: str) -> bool:
     return _is_dashed_label(text) and is_outlook_separator_line(text)
 
 
+def _format_characters_re() -> re.Pattern[str]:
+    """Soft hyphen plus every format (Cf) code point this interpreter knows.
+
+    Consecutive code points collapse into ranges: a class of single members
+    outside Latin-1 is slower than the per-character loop it replaces.
+    """
+    category = unicodedata.category
+    points = [0xAD, *(point for point in range(sys.maxunicode + 1) if category(chr(point)) == "Cf")]
+    ranges: list[list[int]] = []
+    for point in sorted(set(points)):
+        if ranges and ranges[-1][1] == point - 1:
+            ranges[-1][1] = point
+        else:
+            ranges.append([point, point])
+    members = "".join(
+        re.escape(chr(start)) if start == end else f"{re.escape(chr(start))}-{re.escape(chr(end))}"
+        for start, end in ranges
+    )
+    return re.compile(f"[{members}]")
+
+
+_FORMAT_CHARACTERS_RE = _format_characters_re()
+
+
 def _format_whitespace(text: str) -> str:
     if text.isascii():
         return text
-    return "".join(
-        " " if char == "\u00ad" or unicodedata.category(char) == "Cf" else char
-        for char in text
-    )
+    return _FORMAT_CHARACTERS_RE.sub(" ", text)
 
 
 def _recognized_attribution(text: str) -> bool:
