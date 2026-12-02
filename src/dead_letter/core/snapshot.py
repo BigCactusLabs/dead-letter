@@ -9,15 +9,13 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
-import os
 import platform
-import stat
 from dataclasses import asdict, dataclass, field
 from importlib import metadata
 from pathlib import Path
 
 from dead_letter.core._pipeline import HtmlMarkdownFailure, _build_pipeline_snapshot
-from dead_letter.core.mime import parse_eml_bytes
+from dead_letter.core.mime import NotRegularFileError, _open_regular_file, parse_eml_bytes
 from dead_letter.core.types import ConvertOptions, ThreadMode, ZoneKind
 
 SNAPSHOT_VERSION = "core-eml-snapshot-v1"
@@ -135,23 +133,18 @@ def _read_source(path: str | Path, max_source_bytes: int) -> tuple[Path, bytes]:
     source = Path(path).expanduser().resolve()
     if source.suffix.lower() != ".eml":
         raise SnapshotError("expected_eml_file")
-    # Nonblocking open avoids hanging on a FIFO named .eml on POSIX. Validate
-    # the opened descriptor, not merely a pre-open path stat that can race.
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-    descriptor = os.open(source, flags)
+    # The shared reader opens without blocking on a FIFO named .eml and
+    # validates the opened descriptor, not a pre-open path stat that can race.
     try:
-        file_stat = os.fstat(descriptor)
-        if not stat.S_ISREG(file_stat.st_mode):
-            raise SnapshotError("expected_regular_eml_file")
-        if file_stat.st_size > max_source_bytes:
-            raise SnapshotError("source_byte_limit_exceeded")
-        with os.fdopen(descriptor, "rb", closefd=False) as handle:
+        with _open_regular_file(source) as (handle, file_stat):
+            if file_stat.st_size > max_source_bytes:
+                raise SnapshotError("source_byte_limit_exceeded")
             raw = handle.read(max_source_bytes + 1)
-        if len(raw) > max_source_bytes:
-            raise SnapshotError("source_byte_limit_exceeded")
-        return source, raw
-    finally:
-        os.close(descriptor)
+    except NotRegularFileError:
+        raise SnapshotError("expected_regular_eml_file") from None
+    if len(raw) > max_source_bytes:
+        raise SnapshotError("source_byte_limit_exceeded")
+    return source, raw
 
 
 def read_snapshot(

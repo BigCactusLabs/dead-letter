@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import threading
 from pathlib import Path
 
 import pytest
@@ -678,6 +679,197 @@ def test_convert_directory_never_opens_non_regular_file_after_admission(
     assert result["total"] == 2
     assert result["successes"] == 1
     assert result["errors"] == [{"file": str(fifo), "error_code": "conversion_error"}]
+
+
+def _run_bounded(call, fifo: Path, timeout: float = 10.0):
+    """Run ``call`` in a thread; fail loudly if it is still blocked on ``fifo``."""
+    outcome: dict[str, object] = {}
+
+    def _target() -> None:
+        try:
+            outcome["value"] = call()
+        except BaseException as exc:  # re-raised in the test thread
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=_target, daemon=True)
+    thread.start()
+    thread.join(timeout)
+    if thread.is_alive():
+        # Give a blocked reader end-of-file so the daemon thread can finish.
+        for _ in range(100):
+            try:
+                os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+            except OSError:
+                pass
+            thread.join(0.05)
+            if not thread.is_alive():
+                break
+        pytest.fail(f"blocked on the FIFO {fifo.name} for {timeout} s")
+    if "error" in outcome:
+        raise outcome["error"]  # type: ignore[misc]
+    return outcome["value"]
+
+
+def _swap_after_validation(monkeypatch, target: Path, swap) -> list[Path]:
+    """Swap ``target`` once, after conversion validated its path and before the read."""
+    from dead_letter.core import _pipeline
+
+    real = _pipeline._validate_source
+    key = target.resolve()
+    swapped: list[Path] = []
+
+    def _validate_then_swap(path):
+        source = real(path)
+        if source == key and not swapped:
+            swap()
+            swapped.append(source)
+        return source
+
+    monkeypatch.setattr(_pipeline, "_validate_source", _validate_then_swap)
+    return swapped
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO requires POSIX")
+def test_convert_directory_fifo_swapped_in_before_the_read_fails_without_blocking(
+    monkeypatch, tmp_path: Path
+):
+    from dead_letter.backend import mcp_server
+
+    eml_dir = tmp_path / "emails"
+    eml_dir.mkdir()
+    _write_minimal_eml(eml_dir / "a.eml")
+    fifo = eml_dir / "b.eml"
+    _write_minimal_eml(fifo)
+
+    def _swap_for_fifo():
+        fifo.unlink()
+        os.mkfifo(fifo)
+
+    swapped = _swap_after_validation(monkeypatch, fifo, _swap_for_fifo)
+
+    result = json.loads(
+        _run_bounded(
+            lambda: mcp_server.convert_directory(
+                directory=str(eml_dir), output_directory=str(tmp_path / "output")
+            ),
+            fifo,
+        )
+    )
+
+    assert swapped
+    assert result["total"] == 2
+    assert result["successes"] == 1
+    assert result["errors"] == [{"file": str(fifo), "error_code": "conversion_error"}]
+
+
+def test_convert_directory_escape_swapped_in_before_the_read_is_never_read(
+    monkeypatch, tmp_path: Path
+):
+    from dead_letter.backend import mcp_server
+
+    eml_dir = tmp_path / "emails"
+    eml_dir.mkdir()
+    _write_minimal_eml(eml_dir / "a.eml", body="inside")
+    escaped = eml_dir / "b.eml"
+    _write_minimal_eml(escaped, body="inside")
+    outside = tmp_path / "outside.eml"
+    _write_minimal_eml(outside, body="OUTSIDE-SECRET")
+
+    def _swap_for_escape():
+        escaped.unlink()
+        escaped.symlink_to(outside)
+
+    swapped = _swap_after_validation(monkeypatch, escaped, _swap_for_escape)
+    out_dir = tmp_path / "output"
+
+    summary = mcp_server.convert_directory(directory=str(eml_dir), output_directory=str(out_dir))
+    result = json.loads(summary)
+
+    assert swapped
+    assert result["total"] == 2
+    assert result["successes"] == 1
+    assert result["errors"] == [{"file": str(escaped), "error_code": "conversion_error"}]
+    assert "OUTSIDE-SECRET" not in summary
+    written = [p.read_text(encoding="utf-8") for p in out_dir.rglob("*") if p.is_file()]
+    assert len(written) == 1
+    assert not any("OUTSIDE-SECRET" in text for text in written)
+
+
+def test_convert_directory_atomic_replace_after_admission_is_a_per_file_failure(
+    monkeypatch, tmp_path: Path
+):
+    from dead_letter.backend import mcp_server
+
+    eml_dir = tmp_path / "emails"
+    eml_dir.mkdir()
+    _write_minimal_eml(eml_dir / "a.eml", body="inside")
+    replaced = eml_dir / "b.eml"
+    _write_minimal_eml(replaced, body="inside")
+
+    def _replace_atomically(_source_dir, _files):
+        staged = eml_dir / ".b.eml.staged"
+        _write_minimal_eml(staged, body="REPLACED-AFTER-ADMISSION")
+        os.replace(staged, replaced)
+
+    _spy_enumerator(monkeypatch, after_admission=_replace_atomically)
+    out_dir = tmp_path / "output"
+
+    result = json.loads(
+        mcp_server.convert_directory(directory=str(eml_dir), output_directory=str(out_dir))
+    )
+
+    assert result["total"] == 2
+    assert result["successes"] == 1
+    assert result["errors"] == [{"file": str(replaced), "error_code": "conversion_error"}]
+    written = [p.read_text(encoding="utf-8") for p in out_dir.rglob("*") if p.is_file()]
+    assert len(written) == 1
+    assert not any("REPLACED-AFTER-ADMISSION" in text for text in written)
+    assert "REPLACED-AFTER-ADMISSION" in replaced.read_text(encoding="utf-8")
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO requires POSIX")
+@pytest.mark.parametrize("tool", ["convert_eml", "convert_eml_to_bundle", "get_diagnostics"])
+def test_single_file_tools_fail_promptly_on_a_fifo_named_eml(tmp_path: Path, tool: str):
+    from dead_letter.backend import mcp_server
+
+    fifo = tmp_path / "pipe.eml"
+    os.mkfifo(fifo)
+    calls = {
+        "convert_eml": lambda: mcp_server.convert_eml(eml_path=str(fifo)),
+        "convert_eml_to_bundle": lambda: mcp_server.convert_eml_to_bundle(
+            eml_path=str(fifo), bundle_root=str(tmp_path / "bundles")
+        ),
+        "get_diagnostics": lambda: mcp_server.get_diagnostics(eml_path=str(fifo)),
+    }
+
+    def _call():
+        with pytest.raises(ToolError) as excinfo:
+            calls[tool]()
+        return str(excinfo.value)
+
+    assert _run_bounded(_call, fifo) == "Conversion failed: conversion_error"
+
+
+def test_convert_directory_alias_keeps_the_real_files_layout(tmp_path: Path):
+    from dead_letter.backend import mcp_server
+
+    eml_dir = tmp_path / "emails"
+    (eml_dir / "first" / "deep").mkdir(parents=True)
+    (eml_dir / "second").mkdir()
+    real = eml_dir / "second" / "message.eml"
+    _write_minimal_eml(real)
+    (eml_dir / "first" / "deep" / "alias.eml").symlink_to(real)
+    out_dir = tmp_path / "output"
+
+    result = json.loads(
+        mcp_server.convert_directory(directory=str(eml_dir), output_directory=str(out_dir))
+    )
+
+    assert result["total"] == 1
+    assert result["successes"] == 1
+    assert [Path(p).parent.relative_to(out_dir).as_posix() for p in result["output_paths"]] == [
+        "second"
+    ]
 
 
 def test_convert_directory_keeps_layout_and_alias_dedup(tmp_path: Path):

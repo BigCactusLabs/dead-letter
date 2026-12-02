@@ -226,12 +226,14 @@ digits representing 1–16; signs, whitespace and underscores are rejected
 alias-age, timeout, budget and retry options apply separately to each message.
 Per-request disclosures still go to stderr. No messages are merged into one state.
 
-Discovery uses the exact `convert_dir` helper: recursive `Path.rglob("*")`,
+Discovery uses the exact `convert_dir` helper: a recursive walk of the tree,
 case-insensitive `.eml` suffix matching, regular-file checks, exclusion of resolved
 paths outside the source root, deduplication by resolved path and final path
 sorting. File symlinks inside the root can be selected; symlink directories are
-not traversed by this glob. The first encountered alias supplies the retained
-path, before sorting. Output must be outside the resolved source tree; a nested
+not traversed. When several paths resolve to one file, the file's own path is
+retained if it is among them, otherwise the alias that sorts first, so the
+retained path (and its sidecar path) does not depend on directory listing order
+or Python version. Output must be outside the resolved source tree; a nested
 output (including symlink or case aliases and missing path components) returns
 `analysis_output_inside_source`, exit 2. Existing ancestors are checked by
 filesystem identity as well as normalized path keys. An existing output root

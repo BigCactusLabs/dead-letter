@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import errno
 import inspect
 import os
 import re
 import shutil
+import stat
 from collections import Counter
 from collections.abc import Iterator
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -18,7 +20,7 @@ from dead_letter.core.forwarding import split_forward_marker
 from dead_letter.core.html import html_has_italic_nodes, html_to_markdown, unwrap_italic_tags
 from dead_letter.core.html_conversation import segment_html_conversation
 from dead_letter.core.image_filter import filter_images_with_remaining_cids
-from dead_letter.core.mime import parse_eml
+from dead_letter.core.mime import NotRegularFileError, _open_regular_file, parse_eml, parse_eml_bytes
 from dead_letter.core.render import render_markdown, serialize_markdown
 from dead_letter.core.sanitize import sanitize_html
 from dead_letter.core.slugs import slugify_subject
@@ -708,12 +710,7 @@ def _build_pipeline_snapshot(
     still use the four-value compatibility wrapper below. Neither path writes.
     """
     if parsed is None:
-        parsed = parse_eml(
-            source,
-            include_attachment_payloads=include_attachment_payloads,
-            include_inline_data_uris=options.embed_inline_images,
-            include_calendar_parts=not options.no_calendar_summary,
-        )
+        parsed = parse_eml(source, **_parse_options(options, include_attachment_payloads))
     referenced_attachments = len(parsed.attachments)
 
     stripped_images: list[StrippedImage] = []
@@ -950,25 +947,98 @@ def _build_pipeline_snapshot(
     return result, parsed, rendered, diagnostics, threaded
 
 
+def _parse_options(options: ConvertOptions, include_attachment_payloads: bool) -> dict[str, bool]:
+    return {
+        "include_attachment_payloads": include_attachment_payloads,
+        "include_inline_data_uris": options.embed_inline_images,
+        "include_calendar_parts": not options.no_calendar_summary,
+    }
+
+
 def _build_rendered_markdown(
     source: Path,
     options: ConvertOptions,
     *,
     include_attachment_payloads: bool = True,
+    parsed: ParsedEmail | None = None,
 ) -> tuple[ConvertResult, ParsedEmail, RenderedMarkdown, dict[str, Any] | None]:
     result, parsed, rendered, diagnostics, _threaded = _build_pipeline_snapshot(
-        source, options, include_attachment_payloads=include_attachment_payloads,
+        source, options, include_attachment_payloads=include_attachment_payloads, parsed=parsed,
     )
     return result, parsed, rendered, diagnostics
 
 
-def _run_pipeline(source: Path, options: ConvertOptions) -> tuple[ConvertResult, str]:
+def _run_pipeline(source: Path, options: ConvertOptions, parsed: ParsedEmail) -> tuple[ConvertResult, str]:
     result, _parsed, rendered, _diagnostics = _build_rendered_markdown(
         source,
         options,
         include_attachment_payloads=False,
+        parsed=parsed,
     )
     return result, serialize_markdown(rendered)
+
+
+@dataclass(frozen=True)
+class _Admission:
+    """An entry admitted by ``_iter_source_eml_files(source_dir)``, as it was then."""
+
+    source_dir: Path
+    listed: Path
+    identity: tuple[int, int] | None
+
+    def accepts(self, opened: os.stat_result) -> bool:
+        """Return whether an opened descriptor is still the admitted file.
+
+        With an admission identity, the descriptor must have that device and
+        inode. Without one, the listed path is resolved again after the open
+        and must still lead, inside ``source_dir``, to the opened file.
+        """
+        if self.identity is not None:
+            return (opened.st_dev, opened.st_ino) == self.identity
+        try:
+            current = self.listed.resolve()
+            return current.is_relative_to(self.source_dir) and os.path.samestat(os.stat(current), opened)
+        except (OSError, RuntimeError):
+            return False
+
+
+def _read_source(source: Path, admission: _Admission | None = None) -> tuple[bytes, os.stat_result] | None:
+    """Read ``source`` once through one checked descriptor; return its bytes and ``fstat``.
+
+    A FIFO, device or other non-regular file raises NotRegularFileError without
+    a read. For an admitted entry, None means the descriptor is not the
+    admitted file (or not a regular file) and nothing was read from it.
+    """
+    try:
+        with _open_regular_file(source) as (handle, opened):
+            if admission is not None and not admission.accepts(opened):
+                return None
+            return handle.read(), opened
+    except NotRegularFileError:
+        if admission is None:
+            raise
+        return None
+
+
+def _require_unchanged_source(source: Path, opened: os.stat_result) -> None:
+    """Refuse to delete or move ``source`` unless its name still leads to the file that was read."""
+    if not os.path.samestat(os.stat(source), opened):
+        raise OSError(f"Source changed after it was read; left in place: {source}")
+
+
+def _write_source_artifact(raw: bytes, opened: os.stat_result, target: Path) -> None:
+    """Copy the bytes that were parsed, with the metadata copy2 kept, from the read descriptor."""
+    target.write_bytes(raw)
+    os.utime(target, ns=(opened.st_atime_ns, opened.st_mtime_ns))
+    os.chmod(target, stat.S_IMODE(opened.st_mode))
+    flags = getattr(opened, "st_flags", None)
+    if flags is not None and hasattr(os, "chflags"):
+        try:
+            os.chflags(target, flags)
+        except OSError as exc:
+            # As shutil.copystat: file systems without flag support are not an error.
+            if exc.errno not in {getattr(errno, "EOPNOTSUPP", None), getattr(errno, "ENOTSUP", None)}:
+                raise
 
 
 def _bundle_slug(source: Path) -> str:
@@ -1024,38 +1094,64 @@ def _iter_tree_entries(root: Path) -> Iterator[Path]:
         pending.extend(reversed(subdirectories))
 
 
-def _iter_source_eml_files(source_dir: Path, *, limit: int | None = None) -> list[Path]:
+class _AdmittedEmlFiles(list[Path]):
+    """Sorted admitted paths, plus the identity each file had at admission.
+
+    ``identities`` maps each path to the ``(st_dev, st_ino)`` that ``os.stat``
+    (following links) reported, or None when the file system reports no file
+    index (``st_ino`` 0).
+    """
+
+    def __init__(self, paths: list[Path], identities: dict[Path, tuple[int, int] | None]) -> None:
+        super().__init__(paths)
+        self.identities = identities
+
+
+def _iter_source_eml_files(source_dir: Path, *, limit: int | None = None) -> _AdmittedEmlFiles:
     """Return the sorted .eml files under ``source_dir``, one per resolved target.
+
+    When several in-tree paths resolve to one file, the retained path does not
+    depend on walk order: it is the file's own path when that is a candidate,
+    otherwise the alias that sorts first.
 
     With ``limit``, the walk stops reading directory entries as soon as
     ``limit + 1`` files are admitted, so a caller can reject an oversized tree
     without enumerating all of it. Both forms share one walk, so a tree at or
     under the limit admits exactly the files the unlimited form does.
     """
-    files: list[Path] = []
-    seen_resolved: set[Path] = set()
+    retained: dict[Path, Path] = {}
+    identities: dict[Path, tuple[int, int] | None] = {}
 
     entries = _iter_tree_entries(source_dir)
     try:
         for candidate in entries:
-            if candidate.suffix.lower() != ".eml" or not candidate.is_file():
+            if candidate.suffix.lower() != ".eml":
                 continue
             try:
+                # Follows links. DirEntry.stat() reports st_ino 0 on Windows.
+                info = os.stat(candidate)
+                if not stat.S_ISREG(info.st_mode):
+                    continue
                 resolved_candidate = candidate.resolve()
-                if not resolved_candidate.is_relative_to(source_dir):
-                    continue
-                if resolved_candidate in seen_resolved:
-                    continue
-            except OSError:
+            except (OSError, RuntimeError):
                 continue
-            seen_resolved.add(resolved_candidate)
-            files.append(candidate)
-            if limit is not None and len(files) > limit:
-                break
+            if not resolved_candidate.is_relative_to(source_dir):
+                continue
+            kept = retained.get(resolved_candidate)
+            if kept is None:
+                retained[resolved_candidate] = candidate
+                identities[resolved_candidate] = (info.st_dev, info.st_ino) if info.st_ino else None
+                if limit is not None and len(retained) > limit:
+                    break
+            elif kept != resolved_candidate and (candidate == resolved_candidate or candidate < kept):
+                retained[resolved_candidate] = candidate
     finally:
         entries.close()
 
-    return sorted(files)
+    return _AdmittedEmlFiles(
+        sorted(retained.values()),
+        {path: identities[resolved] for resolved, path in retained.items()},
+    )
 
 
 def convert(
@@ -1065,6 +1161,16 @@ def convert(
     options: ConvertOptions | None = None,
 ) -> ConvertResult:
     """Convert one .eml file into markdown according to the v4 contract."""
+    return _convert(path, output=output, options=options)
+
+
+def _convert(
+    path: str | Path,
+    *,
+    output: str | Path | None,
+    options: ConvertOptions | None,
+    admission: _Admission | None = None,
+) -> ConvertResult:
     source_hint = _source_hint(path)
     try:
         source = _validate_source(path)
@@ -1087,7 +1193,14 @@ def convert(
     created_target: Path | None = None
 
     try:
-        result, markdown_document = _run_pipeline(source, opts)
+        read = _read_source(source, admission)
+        if read is None:
+            assert admission is not None
+            return _admitted_file_failure(admission.source_dir, admission.listed, opts)
+        raw, opened = read
+        parsed = parse_eml_bytes(raw, source=source, **_parse_options(opts, False))
+        del raw, read
+        result, markdown_document = _run_pipeline(source, opts, parsed)
 
         target = _resolve_output_target(source, result.subject, output)
 
@@ -1096,6 +1209,7 @@ def convert(
             with handle:
                 handle.write(markdown_document)
             if opts.delete_eml:
+                _require_unchanged_source(source, opened)
                 source.unlink()
             result.output = created_target
 
@@ -1177,7 +1291,14 @@ def convert_to_bundle_with_diagnostics(
     diagnostics: dict[str, Any] | None = None
 
     try:
-        result, parsed, rendered, diagnostics = _build_rendered_markdown(source, opts)
+        read = _read_source(source)
+        assert read is not None
+        raw, opened = read
+        parsed = parse_eml_bytes(raw, source=source, **_parse_options(opts, True))
+        # Only a copy keeps the bytes: the artifact is what was parsed, not a re-read.
+        source_bytes = raw if source_handling == "copy" and not opts.dry_run else None
+        del raw, read
+        result, parsed, rendered, diagnostics = _build_rendered_markdown(source, opts, parsed=parsed)
         attachment_counts = diagnostics.get("attachments") if diagnostics is not None else None
         if (
             source_handling == "delete"
@@ -1210,12 +1331,15 @@ def convert_to_bundle_with_diagnostics(
             markdown_target.write_text(serialize_markdown(rendered), encoding="utf-8")
 
             if source_handling == "copy":
+                assert source_bytes is not None
                 source_artifact = bundle_dir / source.name
-                shutil.copy2(source, source_artifact)
+                _write_source_artifact(source_bytes, opened, source_artifact)
             elif source_handling == "move":
+                _require_unchanged_source(source, opened)
                 source_artifact = bundle_dir / source.name
                 shutil.move(str(source), str(source_artifact))
             else:
+                _require_unchanged_source(source, opened)
                 source.unlink()
                 source_artifact = None
 
@@ -1308,7 +1432,7 @@ def _admitted_file_failure(source_dir: Path, file_path: Path, options: ConvertOp
         date=None,
         attachments=[],
         success=False,
-        error=f"Source is no longer a file inside the input directory: {file_path}",
+        error=f"Source is no longer the regular file admitted from the input directory: {file_path}",
         dry_run=options.dry_run,
     )
     failure.source = file_path
@@ -1317,7 +1441,7 @@ def _admitted_file_failure(source_dir: Path, file_path: Path, options: ConvertOp
 
 def _convert_admitted_eml_files(
     source_dir: Path,
-    files: list[Path],
+    files: _AdmittedEmlFiles,
     *,
     output: str | Path,
     options: ConvertOptions,
@@ -1325,9 +1449,11 @@ def _convert_admitted_eml_files(
     """Convert a snapshot already taken by ``_iter_source_eml_files(source_dir)``.
 
     The tree is not walked again, so files added after admission are not
-    converted. Each path is re-checked at use: one that no longer resolves to
-    a regular file inside ``source_dir`` becomes a per-file failure and is
-    not opened.
+    converted. A path that visibly no longer resolves to a regular file inside
+    ``source_dir`` is a per-file failure and is not opened. Otherwise the
+    bytes come from one nonblocking descriptor that must be a regular file
+    with the device and inode recorded at admission, so an entry swapped
+    after these checks is a per-file failure and none of its bytes are read.
     """
     output_root = Path(output).expanduser()
     results: list[ConvertResult] = []
@@ -1335,7 +1461,6 @@ def _convert_admitted_eml_files(
     for file_path in files:
         try:
             resolved = file_path.resolve()
-            # Never open what is no longer a regular file (a FIFO would block).
             contained = resolved.is_relative_to(source_dir) and resolved.is_file()
         except (OSError, RuntimeError):
             contained = False
@@ -1343,10 +1468,11 @@ def _convert_admitted_eml_files(
             results.append(_admitted_file_failure(source_dir, file_path, options))
             continue
         results.append(
-            convert(
+            _convert(
                 resolved,
                 output=_dir_file_output(source_dir, file_path, output_root),
                 options=options,
+                admission=_Admission(source_dir, file_path, files.identities[file_path]),
             )
         )
 

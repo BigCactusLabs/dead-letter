@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import base64
 import binascii
+import os
+import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 import quopri
 from email import policy
 from email.message import Message
 from email.parser import BytesParser
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import mailparser
 from mailparser.exceptions import MailParserRecursionError
@@ -28,6 +32,42 @@ from dead_letter.core.slugs import slugify_subject
 from dead_letter.core.types import ParsedEmail, PartDefect
 
 _MAX_EMBEDDED_MESSAGE_SLUG_LENGTH = 100
+_O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+_SOURCE_OPEN_FLAGS = (
+    os.O_RDONLY
+    | _O_NONBLOCK
+    | getattr(os, "O_NOCTTY", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+    | getattr(os, "O_BINARY", 0)
+)
+
+
+class NotRegularFileError(OSError):
+    """The opened source is a FIFO, device, directory or other non-regular file."""
+
+
+@contextmanager
+def _open_regular_file(path: str | Path) -> Iterator[tuple[BinaryIO, os.stat_result]]:
+    """Open ``path`` once; yield a binary reader and its ``fstat`` for a regular file.
+
+    The open is nonblocking, so a FIFO or device named like a source returns at
+    once and is rejected from the descriptor's own type before any read. A
+    regular file is yielded in blocking mode. Callers check identity and read
+    through this same descriptor, never through the path again.
+    """
+    descriptor = os.open(path, _SOURCE_OPEN_FLAGS)
+    try:
+        opened = os.fstat(descriptor)
+        if not stat.S_ISREG(opened.st_mode):
+            raise NotRegularFileError(f"Expected a regular file: {path}")
+        if _O_NONBLOCK:
+            os.set_blocking(descriptor, True)
+        handle = os.fdopen(descriptor, "rb")
+    except BaseException:
+        os.close(descriptor)
+        raise
+    with handle:
+        yield handle, opened
 
 
 def _normalize_header_value(value: Any) -> str:
@@ -403,10 +443,15 @@ def parse_eml(
     include_inline_data_uris: bool = True,
     include_calendar_parts: bool = True,
 ) -> ParsedEmail:
-    """Parse a single .eml file into the pipeline ParsedEmail contract."""
+    """Parse a single .eml file into the pipeline ParsedEmail contract.
+
+    The bytes come from one descriptor that was checked to be a regular file.
+    """
     source = Path(path).resolve()
+    with _open_regular_file(source) as (handle, _opened):
+        raw = handle.read()
     return parse_eml_bytes(
-        source.read_bytes(),
+        raw,
         source=source,
         include_attachment_payloads=include_attachment_payloads,
         include_inline_data_uris=include_inline_data_uris,

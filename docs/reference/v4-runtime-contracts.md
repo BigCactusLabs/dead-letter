@@ -31,8 +31,9 @@ Rules:
 - `output` is treated as the Markdown filename when it ends in `.md`, unless it ends with a path separator or names an existing directory; otherwise it is a directory and the slugified filename is written inside it.
 - With `strip_signature_images` or `strip_tracking_pixels`, a stripped inline asset is omitted from rendered Markdown and attachment output only when no remaining body image references its Content-ID. With `embed_inline_images`, rendered data URIs count as references, so embedded images keep their attachment files and metadata.
 - If output path collides, appends incrementing suffix (`-2`, `-3`, ...).
-- If `delete_eml=True`, source deletion occurs only after successful write.
-- If source deletion fails after writing markdown, the written markdown file is removed and conversion returns failure.
+- The source is opened once without blocking and must be a regular file; the bytes parsed are read through that same descriptor. A FIFO, device or directory named `.eml` returns a failed `ConvertResult` at once instead of blocking.
+- If `delete_eml=True`, source deletion occurs only after successful write, and only while the source name still leads (following links) to the file that was read. A source replaced after the read is not deleted.
+- If source deletion fails or is refused after writing markdown, the written markdown file is removed and conversion returns failure.
 - `delete_eml` is disabled when `dry_run=True`.
 - If the source file is missing at conversion time, conversion returns a failed `ConvertResult` instead of raising.
 
@@ -45,7 +46,7 @@ Rules:
 - Processes files in sorted order.
 - Matches `.eml` suffixes case-insensitively.
 - Skips symlinked files whose resolved paths escape the requested directory tree.
-- Deduplicates in-tree alias paths that resolve to the same source file.
+- Deduplicates in-tree alias paths that resolve to the same source file. The retained path is the file's own path when it is among the candidates, otherwise the alias path that sorts first, so it does not depend on directory listing order or Python version.
 - Does not follow symlinked directories. Skips unreadable directories; a directory whose listing fails partway keeps the entries read before the failure.
 - Returns one `ConvertResult` per file.
 - In directory mode with `output` set, source-relative subdirectories are mirrored under output root.
@@ -65,9 +66,11 @@ Rules:
 - A named attachment with an empty payload is written as a zero-byte file. A metadata-only part with no payload creates no file. A text attachment whose declared charset cannot encode it (unknown, non-text, `idna`, `undefined`) is written as UTF-8.
 - An embedded `message/rfc822` part (e.g. Outlook/Apple Mail "Forward as Attachment") is recorded as an attachment with content type `message/rfc822`; its filename is the part's own filename if present, else the embedded message's slugified `Subject` plus `.eml`, else `forwarded-message.eml`. Parts with `Content-Transfer-Encoding: base64` or `quoted-printable` are decoded first, so the attachment payload is the original embedded-message bytes rather than a double-encoded copy; otherwise the part is re-serialized as-is. That payload is written under `attachments/` like any other attachment. Body text (plain and HTML) is collected only from the top-level entity, so the embedded message never replaces or leaks into the outer body; this also applies to `multipart/digest` containers.
 - When retained attachments are written, markdown front matter includes relative `attachment_files` entries such as `attachments/logo.png`.
+- The source is opened once without blocking and must be a regular file; a FIFO, device or directory named `.eml` returns a failed `BundleResult` at once.
 - `source_handling="move"` moves the original `.eml` into the bundle root.
-- `source_handling="copy"` copies the original `.eml` into the bundle root and leaves the source in place.
+- `source_handling="copy"` writes the bytes that were parsed into the bundle root and leaves the source in place. The copy keeps the access and modification times, permission bits and (where the platform has them) file flags read from the same descriptor; it does not re-read the source path.
 - `source_handling="delete"` removes the source after successful bundle creation and leaves no `.eml` artifact in the bundle.
+- `move` and `delete` act only while the source name still leads (following links) to the file that was read. Otherwise nothing is moved or deleted, the bundle is removed, and conversion returns failure.
 - `source_handling` is the only retained-source control for this API; `ConvertOptions.delete_eml` does not change bundle behavior.
 - In `dry_run=True`, planned bundle paths are returned but no bundle directory, attachments, markdown, or source moves/copies/deletes are performed.
 - If bundle creation fails after filesystem work has started, any partial bundle directory is removed.
@@ -1356,10 +1359,23 @@ These differ from the CLI and the Python API:
   directory is rejected before any conversion runs. The tree is walked once:
   the walk stops at the 51st `.eml` file, and the admitted files are the ones
   converted, so files added during the call are not picked up. Each admitted
-  path is re-checked before it is read; one that no longer resolves to a
+  path is re-checked before it is opened; one that no longer resolves to a
   regular file inside `directory` (for example, swapped for an escaping
   symlink, a symlink loop or a FIFO), or that has disappeared, is a per-file
   `conversion_error`, is not opened, and the rest of the batch continues.
+  Admission also records each file's device and inode (`os.stat`, following
+  links). The file is read through one nonblocking descriptor that must be a
+  regular file with that identity, so an entry swapped after the re-check (a
+  FIFO, an escaping symlink, or a different file, including an editor's
+  atomic save) is a per-file `conversion_error` and none of its bytes are
+  read. Where the file system reports no inode number (`st_ino` 0), there is
+  no identity to compare: the descriptor must still be a regular file, and the
+  path is resolved again after the open and must still lead, inside
+  `directory`, to the opened file, so a different regular file put under the
+  same name inside `directory` is converted. Not detected on any file system:
+  inode reuse after the admitted file is deleted, hard links to the admitted
+  file, in-place edits of the same file, and an entry swapped during the
+  admission walk itself.
 - **`convert_mbox` is bounded (0.4.5 and later, #145).** It reuses the CLI's MBOX
   importer with the default `preserve` unescape mode and default per-message
   limits. It exposes only `bundles` plus the conversion options above

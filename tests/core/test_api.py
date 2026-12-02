@@ -47,7 +47,7 @@ def test_convert_handles_internal_errors_without_raise(copy_fixture, monkeypatch
     def boom(_path: Path, **_kwargs: object) -> object:
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(pipeline, "parse_eml", boom)
+    monkeypatch.setattr(pipeline, "parse_eml_bytes", boom)
     result = convert(source)
 
     assert result.success is False
@@ -63,7 +63,7 @@ def test_convert_propagates_programming_errors(copy_fixture, monkeypatch) -> Non
     def boom(_path: Path, **_kwargs: object) -> object:
         raise TypeError("unexpected type bug")
 
-    monkeypatch.setattr(pipeline, "parse_eml", boom)
+    monkeypatch.setattr(pipeline, "parse_eml_bytes", boom)
 
     with pytest.raises(TypeError, match="unexpected type bug"):
         convert(source)
