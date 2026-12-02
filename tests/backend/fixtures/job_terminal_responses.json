@@ -1,0 +1,694 @@
+{
+  "history": {
+    "jobs": [
+      {
+        "cancel_requested": true,
+        "created_at": "<time>",
+        "diagnostics": null,
+        "errors": [],
+        "finished_at": "<time>",
+        "id": "<queued_cancel>",
+        "kind": "eml",
+        "mbox": null,
+        "origin": "manual",
+        "output_location": {
+          "bundle_path": null,
+          "cabinet_path": "<tmp>/Cabinet",
+          "job_path": null,
+          "strategy": "cabinet"
+        },
+        "progress": {
+          "completed": 0,
+          "current": null,
+          "failed": 0,
+          "total": 2
+        },
+        "recovery_actions": [],
+        "report_path": null,
+        "resumable": false,
+        "started_at": null,
+        "status": "cancelled",
+        "summary": {
+          "errors": 0,
+          "skipped": 0,
+          "written": 0
+        }
+      },
+      {
+        "cancel_requested": true,
+        "created_at": "<time>",
+        "diagnostics": null,
+        "errors": [],
+        "finished_at": "<time>",
+        "id": "<running_cancel>",
+        "kind": "eml",
+        "mbox": null,
+        "origin": "manual",
+        "output_location": {
+          "bundle_path": null,
+          "cabinet_path": "<tmp>/Cabinet",
+          "job_path": null,
+          "strategy": "cabinet"
+        },
+        "progress": {
+          "completed": 1,
+          "current": null,
+          "failed": 0,
+          "total": 3
+        },
+        "recovery_actions": [],
+        "report_path": "<tmp>/Cabinet/.dead-letter-report-<running_cancel>.json",
+        "resumable": false,
+        "started_at": "<time>",
+        "status": "cancelled",
+        "summary": {
+          "errors": 0,
+          "skipped": 0,
+          "written": 1
+        }
+      },
+      {
+        "cancel_requested": false,
+        "created_at": "<time>",
+        "diagnostics": null,
+        "errors": [
+          {
+            "code": "conversion_error",
+            "message": "conversion failed",
+            "path": "<tmp>/n/bad3.eml",
+            "stage": "core"
+          }
+        ],
+        "finished_at": "<time>",
+        "id": "<no_report>",
+        "kind": "eml",
+        "mbox": null,
+        "origin": "manual",
+        "output_location": {
+          "bundle_path": null,
+          "cabinet_path": "<tmp>/Cabinet",
+          "job_path": null,
+          "strategy": "cabinet"
+        },
+        "progress": {
+          "completed": 1,
+          "current": null,
+          "failed": 1,
+          "total": 2
+        },
+        "recovery_actions": [],
+        "report_path": null,
+        "resumable": false,
+        "started_at": "<time>",
+        "status": "completed_with_errors",
+        "summary": {
+          "errors": 1,
+          "skipped": 0,
+          "written": 1
+        }
+      },
+      {
+        "cancel_requested": false,
+        "created_at": "<time>",
+        "diagnostics": null,
+        "errors": [
+          {
+            "code": "conversion_error",
+            "message": "conversion failed",
+            "path": "<tmp>/f/bad2.eml",
+            "stage": "core"
+          }
+        ],
+        "finished_at": "<time>",
+        "id": "<file_failed>",
+        "kind": "eml",
+        "mbox": null,
+        "origin": "manual",
+        "output_location": {
+          "bundle_path": "<tmp>/Cabinet/bad2",
+          "cabinet_path": "<tmp>/Cabinet",
+          "job_path": null,
+          "strategy": "cabinet"
+        },
+        "progress": {
+          "completed": 0,
+          "current": null,
+          "failed": 1,
+          "total": 1
+        },
+        "recovery_actions": [],
+        "report_path": "<tmp>/Cabinet/.dead-letter-report-<file_failed>.json",
+        "resumable": false,
+        "started_at": "<time>",
+        "status": "failed",
+        "summary": {
+          "errors": 1,
+          "skipped": 0,
+          "written": 0
+        }
+      },
+      {
+        "cancel_requested": false,
+        "created_at": "<time>",
+        "diagnostics": null,
+        "errors": [
+          {
+            "code": "conversion_error",
+            "message": "conversion failed",
+            "path": "<tmp>/e/bad1.eml",
+            "stage": "core"
+          },
+          {
+            "code": "backend_exception",
+            "message": "backend blew up on raise1.eml",
+            "path": "<tmp>/e/raise1.eml",
+            "stage": "backend"
+          }
+        ],
+        "finished_at": "<time>",
+        "id": "<with_errors>",
+        "kind": "eml",
+        "mbox": null,
+        "origin": "manual",
+        "output_location": {
+          "bundle_path": null,
+          "cabinet_path": "<tmp>/Cabinet",
+          "job_path": null,
+          "strategy": "cabinet"
+        },
+        "progress": {
+          "completed": 1,
+          "current": null,
+          "failed": 2,
+          "total": 3
+        },
+        "recovery_actions": [],
+        "report_path": "<tmp>/Cabinet/.dead-letter-report-<with_errors>.json",
+        "resumable": false,
+        "started_at": "<time>",
+        "status": "completed_with_errors",
+        "summary": {
+          "errors": 2,
+          "skipped": 0,
+          "written": 1
+        }
+      },
+      {
+        "cancel_requested": false,
+        "created_at": "<time>",
+        "diagnostics": null,
+        "errors": [],
+        "finished_at": "<time>",
+        "id": "<succeeded>",
+        "kind": "eml",
+        "mbox": null,
+        "origin": "manual",
+        "output_location": {
+          "bundle_path": null,
+          "cabinet_path": "<tmp>/Cabinet",
+          "job_path": null,
+          "strategy": "cabinet"
+        },
+        "progress": {
+          "completed": 2,
+          "current": null,
+          "failed": 0,
+          "total": 2
+        },
+        "recovery_actions": [],
+        "report_path": "<tmp>/Cabinet/.dead-letter-report-<succeeded>.json",
+        "resumable": false,
+        "started_at": "<time>",
+        "status": "succeeded",
+        "summary": {
+          "errors": 0,
+          "skipped": 0,
+          "written": 2
+        }
+      }
+    ],
+    "totals": {
+      "jobs_completed": 6,
+      "total_errors": 4,
+      "total_skipped": 0,
+      "total_written": 5
+    }
+  },
+  "jobs": {
+    "<file_failed>": {
+      "body": {
+        "cancel_requested": false,
+        "created_at": "<time>",
+        "diagnostics": null,
+        "errors": [
+          {
+            "code": "conversion_error",
+            "message": "conversion failed",
+            "path": "<tmp>/f/bad2.eml",
+            "stage": "core"
+          }
+        ],
+        "finished_at": "<time>",
+        "id": "<file_failed>",
+        "kind": "eml",
+        "mbox": null,
+        "origin": "manual",
+        "output_location": {
+          "bundle_path": "<tmp>/Cabinet/bad2",
+          "cabinet_path": "<tmp>/Cabinet",
+          "job_path": null,
+          "strategy": "cabinet"
+        },
+        "progress": {
+          "completed": 0,
+          "current": null,
+          "failed": 1,
+          "total": 1
+        },
+        "recovery_actions": [],
+        "report_path": "<tmp>/Cabinet/.dead-letter-report-<file_failed>.json",
+        "resumable": false,
+        "started_at": "<time>",
+        "status": "failed",
+        "summary": {
+          "errors": 1,
+          "skipped": 0,
+          "written": 0
+        }
+      },
+      "status_code": 200
+    },
+    "<no_report>": {
+      "body": {
+        "cancel_requested": false,
+        "created_at": "<time>",
+        "diagnostics": null,
+        "errors": [
+          {
+            "code": "conversion_error",
+            "message": "conversion failed",
+            "path": "<tmp>/n/bad3.eml",
+            "stage": "core"
+          }
+        ],
+        "finished_at": "<time>",
+        "id": "<no_report>",
+        "kind": "eml",
+        "mbox": null,
+        "origin": "manual",
+        "output_location": {
+          "bundle_path": null,
+          "cabinet_path": "<tmp>/Cabinet",
+          "job_path": null,
+          "strategy": "cabinet"
+        },
+        "progress": {
+          "completed": 1,
+          "current": null,
+          "failed": 1,
+          "total": 2
+        },
+        "recovery_actions": [],
+        "report_path": null,
+        "resumable": false,
+        "started_at": "<time>",
+        "status": "completed_with_errors",
+        "summary": {
+          "errors": 1,
+          "skipped": 0,
+          "written": 1
+        }
+      },
+      "status_code": 200
+    },
+    "<queued_cancel>": {
+      "body": {
+        "cancel_requested": true,
+        "created_at": "<time>",
+        "diagnostics": null,
+        "errors": [],
+        "finished_at": "<time>",
+        "id": "<queued_cancel>",
+        "kind": "eml",
+        "mbox": null,
+        "origin": "manual",
+        "output_location": {
+          "bundle_path": null,
+          "cabinet_path": "<tmp>/Cabinet",
+          "job_path": null,
+          "strategy": "cabinet"
+        },
+        "progress": {
+          "completed": 0,
+          "current": null,
+          "failed": 0,
+          "total": 2
+        },
+        "recovery_actions": [],
+        "report_path": null,
+        "resumable": false,
+        "started_at": null,
+        "status": "cancelled",
+        "summary": {
+          "errors": 0,
+          "skipped": 0,
+          "written": 0
+        }
+      },
+      "status_code": 200
+    },
+    "<running_cancel>": {
+      "body": {
+        "cancel_requested": true,
+        "created_at": "<time>",
+        "diagnostics": null,
+        "errors": [],
+        "finished_at": "<time>",
+        "id": "<running_cancel>",
+        "kind": "eml",
+        "mbox": null,
+        "origin": "manual",
+        "output_location": {
+          "bundle_path": null,
+          "cabinet_path": "<tmp>/Cabinet",
+          "job_path": null,
+          "strategy": "cabinet"
+        },
+        "progress": {
+          "completed": 1,
+          "current": null,
+          "failed": 0,
+          "total": 3
+        },
+        "recovery_actions": [],
+        "report_path": "<tmp>/Cabinet/.dead-letter-report-<running_cancel>.json",
+        "resumable": false,
+        "started_at": "<time>",
+        "status": "cancelled",
+        "summary": {
+          "errors": 0,
+          "skipped": 0,
+          "written": 1
+        }
+      },
+      "status_code": 200
+    },
+    "<succeeded>": {
+      "body": {
+        "cancel_requested": false,
+        "created_at": "<time>",
+        "diagnostics": null,
+        "errors": [],
+        "finished_at": "<time>",
+        "id": "<succeeded>",
+        "kind": "eml",
+        "mbox": null,
+        "origin": "manual",
+        "output_location": {
+          "bundle_path": null,
+          "cabinet_path": "<tmp>/Cabinet",
+          "job_path": null,
+          "strategy": "cabinet"
+        },
+        "progress": {
+          "completed": 2,
+          "current": null,
+          "failed": 0,
+          "total": 2
+        },
+        "recovery_actions": [],
+        "report_path": "<tmp>/Cabinet/.dead-letter-report-<succeeded>.json",
+        "resumable": false,
+        "started_at": "<time>",
+        "status": "succeeded",
+        "summary": {
+          "errors": 0,
+          "skipped": 0,
+          "written": 2
+        }
+      },
+      "status_code": 200
+    },
+    "<with_errors>": {
+      "body": {
+        "cancel_requested": false,
+        "created_at": "<time>",
+        "diagnostics": null,
+        "errors": [
+          {
+            "code": "conversion_error",
+            "message": "conversion failed",
+            "path": "<tmp>/e/bad1.eml",
+            "stage": "core"
+          },
+          {
+            "code": "backend_exception",
+            "message": "backend blew up on raise1.eml",
+            "path": "<tmp>/e/raise1.eml",
+            "stage": "backend"
+          }
+        ],
+        "finished_at": "<time>",
+        "id": "<with_errors>",
+        "kind": "eml",
+        "mbox": null,
+        "origin": "manual",
+        "output_location": {
+          "bundle_path": null,
+          "cabinet_path": "<tmp>/Cabinet",
+          "job_path": null,
+          "strategy": "cabinet"
+        },
+        "progress": {
+          "completed": 1,
+          "current": null,
+          "failed": 2,
+          "total": 3
+        },
+        "recovery_actions": [],
+        "report_path": "<tmp>/Cabinet/.dead-letter-report-<with_errors>.json",
+        "resumable": false,
+        "started_at": "<time>",
+        "status": "completed_with_errors",
+        "summary": {
+          "errors": 2,
+          "skipped": 0,
+          "written": 1
+        }
+      },
+      "status_code": 200
+    }
+  },
+  "reports": {
+    "<file_failed>": {
+      "created_at": "<time>",
+      "generator": {
+        "name": "dead-letter",
+        "version": "0.4.11"
+      },
+      "job": {
+        "duration_ms": "<duration>",
+        "id": "<file_failed>",
+        "input_mode": "file",
+        "input_path": "<tmp>/f/bad2.eml",
+        "status": "failed"
+      },
+      "options": {
+        "allow_fallback_on_html_error": false,
+        "allow_html_repair_on_panic": false,
+        "delete_eml": false,
+        "dry_run": false,
+        "embed_inline_images": false,
+        "include_all_headers": false,
+        "include_raw_html": false,
+        "no_calendar_summary": false,
+        "strip_disclaimers": false,
+        "strip_quoted_headers": false,
+        "strip_signature_images": false,
+        "strip_signatures": false,
+        "strip_tracking_pixels": false,
+        "thread_mode": "latest",
+        "thread_order": "oldest-first"
+      },
+      "results": [
+        {
+          "error": {
+            "code": "html_markdown_failed",
+            "message": "conversion failed",
+            "stage": "core"
+          },
+          "output": null,
+          "source": "bad2.eml",
+          "success": false
+        }
+      ],
+      "schema_version": 1,
+      "summary": {
+        "errors": 1,
+        "skipped": 0,
+        "total": 1,
+        "written": 0
+      }
+    },
+    "<running_cancel>": {
+      "created_at": "<time>",
+      "generator": {
+        "name": "dead-letter",
+        "version": "0.4.11"
+      },
+      "job": {
+        "duration_ms": "<duration>",
+        "id": "<running_cancel>",
+        "input_mode": "directory",
+        "input_path": "<tmp>/c",
+        "status": "cancelled"
+      },
+      "options": {
+        "allow_fallback_on_html_error": false,
+        "allow_html_repair_on_panic": false,
+        "delete_eml": false,
+        "dry_run": false,
+        "embed_inline_images": false,
+        "include_all_headers": false,
+        "include_raw_html": false,
+        "no_calendar_summary": false,
+        "strip_disclaimers": false,
+        "strip_quoted_headers": false,
+        "strip_signature_images": false,
+        "strip_signatures": false,
+        "strip_tracking_pixels": false,
+        "thread_mode": "latest",
+        "thread_order": "oldest-first"
+      },
+      "results": [
+        {
+          "output": "a2-slow",
+          "source": "a2-slow.eml",
+          "success": true
+        }
+      ],
+      "schema_version": 1,
+      "summary": {
+        "errors": 0,
+        "skipped": 0,
+        "total": 3,
+        "written": 1
+      }
+    },
+    "<succeeded>": {
+      "created_at": "<time>",
+      "generator": {
+        "name": "dead-letter",
+        "version": "0.4.11"
+      },
+      "job": {
+        "duration_ms": "<duration>",
+        "id": "<succeeded>",
+        "input_mode": "directory",
+        "input_path": "<tmp>/s",
+        "status": "succeeded"
+      },
+      "options": {
+        "allow_fallback_on_html_error": false,
+        "allow_html_repair_on_panic": false,
+        "delete_eml": false,
+        "dry_run": false,
+        "embed_inline_images": false,
+        "include_all_headers": false,
+        "include_raw_html": false,
+        "no_calendar_summary": false,
+        "strip_disclaimers": false,
+        "strip_quoted_headers": false,
+        "strip_signature_images": false,
+        "strip_signatures": false,
+        "strip_tracking_pixels": false,
+        "thread_mode": "latest",
+        "thread_order": "oldest-first"
+      },
+      "results": [
+        {
+          "output": "one",
+          "source": "one.eml",
+          "success": true
+        },
+        {
+          "output": "two",
+          "source": "two.eml",
+          "success": true
+        }
+      ],
+      "schema_version": 1,
+      "summary": {
+        "errors": 0,
+        "skipped": 0,
+        "total": 2,
+        "written": 2
+      }
+    },
+    "<with_errors>": {
+      "created_at": "<time>",
+      "generator": {
+        "name": "dead-letter",
+        "version": "0.4.11"
+      },
+      "job": {
+        "duration_ms": "<duration>",
+        "id": "<with_errors>",
+        "input_mode": "directory",
+        "input_path": "<tmp>/e",
+        "status": "completed_with_errors"
+      },
+      "options": {
+        "allow_fallback_on_html_error": false,
+        "allow_html_repair_on_panic": false,
+        "delete_eml": false,
+        "dry_run": false,
+        "embed_inline_images": false,
+        "include_all_headers": false,
+        "include_raw_html": false,
+        "no_calendar_summary": false,
+        "strip_disclaimers": false,
+        "strip_quoted_headers": false,
+        "strip_signature_images": false,
+        "strip_signatures": false,
+        "strip_tracking_pixels": false,
+        "thread_mode": "latest",
+        "thread_order": "oldest-first"
+      },
+      "results": [
+        {
+          "error": {
+            "code": "html_markdown_failed",
+            "message": "conversion failed",
+            "stage": "core"
+          },
+          "output": null,
+          "source": "bad1.eml",
+          "success": false
+        },
+        {
+          "output": "good",
+          "source": "good.eml",
+          "success": true
+        },
+        {
+          "error": {
+            "code": "backend_exception",
+            "message": "backend blew up on raise1.eml",
+            "stage": "backend"
+          },
+          "output": null,
+          "source": "raise1.eml",
+          "success": false
+        }
+      ],
+      "schema_version": 1,
+      "summary": {
+        "errors": 2,
+        "skipped": 0,
+        "total": 3,
+        "written": 1
+      }
+    }
+  }
+}

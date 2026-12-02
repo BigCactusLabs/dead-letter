@@ -133,6 +133,41 @@ def report_source_for_path(path: Path, *, input_path: str, mode: str) -> str:
     return path.name
 
 
+def _build_and_write_report(
+    job_id: str,
+    *,
+    entries: list,
+    options: dict[str, object],
+    job_status: str,
+    duration_ms: int,
+    input_path: str,
+    input_mode: str,
+    total: int,
+    cabinet_root: Path,
+) -> Path | None:
+    from dead_letter.core.report import build_report, write_report
+
+    try:
+        report_data = build_report(
+            entries=entries,
+            options=ConvertOptions(**options),
+            job_id=job_id,
+            job_status=job_status,
+            duration_ms=duration_ms,
+            input_path=input_path,
+            input_mode=input_mode,
+            total=total,
+        )
+    except Exception:
+        logger.warning("Report build failed for job %s", job_id, exc_info=True)
+        return None
+    try:
+        return write_report(report_data, cabinet_root, filename=_report_filename_for_job(job_id))
+    except Exception:
+        logger.warning("Report write failed for job %s", job_id, exc_info=True)
+        return None
+
+
 def run_bundle_conversion(
     path: str | Path,
     *,
@@ -646,6 +681,11 @@ class JobManager:
         if new_status in TERMINAL_STATUSES:
             record.finished_at = now
             record.progress.current = None
+            # Nothing reads the admitted file list or per-file report entries
+            # after a job ends (the report is written before this transition),
+            # so retained history keeps only what responses serve.
+            record.files = []
+            record.report_entries = []
             self._prune_terminal_jobs_locked()
 
     def _prune_terminal_jobs_locked(self) -> None:
@@ -782,20 +822,14 @@ class JobManager:
                 return
             self._transition(record, "running")
 
-        queue: asyncio.Queue[Path | None] = asyncio.Queue()
-
         async with self._lock:
-            record = self._jobs[job_id]
-            files = list(record.files)
-
-        for item in files:
-            await queue.put(item)
-        for _ in range(self._worker_count):
-            await queue.put(None)
+            # Workers share one iterator over the admitted list rather than a
+            # queue holding a second copy of it.
+            pending = iter(self._jobs[job_id].files)
 
         async def worker() -> None:
             while True:
-                item = await queue.get()
+                item = next(pending, None)
                 if item is None:
                     return
 
@@ -930,47 +964,29 @@ class JobManager:
             else:
                 final_status = "succeeded"
 
-        # Write report if enabled
-        report_data = None
-        cabinet_root = None
-        report_filename = None
+        # Write report if enabled. The inputs are captured under the lock; the
+        # report is built and written in a worker thread without it. The job
+        # stays non-terminal until the locked section below records the report
+        # path and applies the terminal status together.
+        report_inputs: dict[str, object] | None = None
         report_file = None
         async with self._lock:
             record = self._jobs[job_id]
             if record.request.options.report:
-                try:
-                    from dead_letter.core.report import build_report
+                started = record.started_at or record.created_at
+                report_inputs = {
+                    "entries": record.report_entries,
+                    "options": record.request.options.model_dump(),
+                    "job_status": final_status or record.status,
+                    "duration_ms": int((datetime.now(UTC) - started).total_seconds() * 1000),
+                    "input_path": record.request.input_path,
+                    "input_mode": record.request.mode,
+                    "total": record.progress.total,
+                    "cabinet_root": Path(record.cabinet_root),
+                }
 
-                    core_opts = ConvertOptions(**record.request.options.model_dump())
-                    started = record.started_at or record.created_at
-                    duration_ms = int((datetime.now(UTC) - started).total_seconds() * 1000)
-                    report_data = build_report(
-                        entries=record.report_entries,
-                        options=core_opts,
-                        job_id=record.id,
-                        job_status=final_status or record.status,
-                        duration_ms=duration_ms,
-                        input_path=record.request.input_path,
-                        input_mode=record.request.mode,
-                        total=record.progress.total,
-                    )
-                    cabinet_root = Path(record.cabinet_root)
-                    report_filename = _report_filename_for_job(record.id)
-                except Exception:
-                    logger.warning("Report build failed for job %s", job_id, exc_info=True)
-
-        if report_data is not None and cabinet_root is not None and report_filename is not None:
-            try:
-                from dead_letter.core.report import write_report
-
-                report_file = await asyncio.to_thread(
-                    write_report,
-                    report_data,
-                    cabinet_root,
-                    filename=report_filename,
-                )
-            except Exception:
-                logger.warning("Report write failed for job %s", job_id, exc_info=True)
+        if report_inputs is not None:
+            report_file = await asyncio.to_thread(_build_and_write_report, job_id, **report_inputs)
 
         async with self._lock:
             record = self._jobs.get(job_id)
