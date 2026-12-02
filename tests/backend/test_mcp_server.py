@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -619,6 +620,7 @@ def test_convert_directory_symlink_loop_after_admission_is_a_per_file_failure(
     assert result["errors"] == [{"file": str(looped), "error_code": "conversion_error"}]
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO requires POSIX")
 def test_convert_directory_never_opens_non_regular_file_after_admission(
     monkeypatch, tmp_path: Path
 ):
@@ -668,7 +670,9 @@ def test_convert_directory_never_opens_non_regular_file_after_admission(
         )
     finally:
         done.set()
-        watcher.join(timeout=5)
+        # The watcher starts only after the FIFO exists; setup may have failed first.
+        if watcher.ident is not None:
+            watcher.join(timeout=5)
 
     assert not opened.is_set()
     assert result["total"] == 2
