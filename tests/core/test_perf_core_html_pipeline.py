@@ -475,3 +475,53 @@ class TestHtmlSanitizationSecurityBoundaries:
 
         conv = html_conv_mod.segment_html_conversation(unsafe)
         assert all("script" not in z.content.lower() for z in conv.zones)
+
+    def test_deeply_nested_separate_signature_wrappers_stay_linear(self) -> None:
+        # REV-01 regression: deep non-signature nesting with many leaf signature
+        # containers in separate wrappers must stay O(N), not O(D * M).
+        depth = 4000
+        count = 4000
+        html = "<div>" * depth + '<div><b class="gmail_signature"></b></div>' * count + "</div>" * depth
+        start = time.perf_counter()
+        _out, stripped = image_filter_mod.filter_images(
+            html, strip_signature_images=True, strip_tracking_pixels=False
+        )
+        elapsed = time.perf_counter() - start
+        assert stripped == []
+        assert elapsed < 0.25, f"Deep-nested separate signature wrappers took {elapsed:.3f}s"
+
+    def test_threaded_content_sanitizes_fallback_parsed_html_when_filtered_is_none(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # REV-04 regression: already_sanitized=True must not skip sanitization when
+        # filtered_html_body is None and the helper falls back to parsed.html_body.
+        from dead_letter.core.types import ParsedEmail
+
+        sanitize_calls: list[str] = []
+        orig_sanitize = pipeline_mod.sanitize_html
+
+        def spy_sanitize(html: str) -> str:
+            sanitize_calls.append(html)
+            return orig_sanitize(html)
+
+        monkeypatch.setattr(pipeline_mod, "sanitize_html", spy_sanitize)
+        parsed = ParsedEmail(
+            source=Path("/tmp/rev04.eml"),
+            subject="Test",
+            sender="a@example.com",
+            date=None,
+            text_body="",
+            html_body='<script>alert(1)</script><p>Hi</p><div class="gmail_quote">Old</div>',
+            headers={},
+            attachments=[],
+            attachment_parts=[],
+            inline_cid_to_filename={},
+            inline_cid_to_data_uri={},
+            calendar_parts=[],
+            selected_body_kind="html",
+        )
+        pipeline_mod._threaded_content_from_conversation(
+            parsed, ConvertOptions(), filtered_html_body=None, already_sanitized=True
+        )
+        assert len(sanitize_calls) == 1
+        assert "<script>" in sanitize_calls[0]

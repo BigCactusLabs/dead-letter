@@ -71,9 +71,25 @@ def filter_images(
     return filtered_html, stripped
 
 
+def _mark_subtree_covered(root: LexborNode, covered: set[int]) -> None:
+    """Record ``mem_id`` for ``root`` and all non-covered element descendants iteratively."""
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        node_id = node.mem_id
+        if node_id in covered:
+            continue
+        covered.add(node_id)
+        child = node.child
+        while child is not None:
+            if child.tag and child.tag != "-text":
+                stack.append(child)
+            child = child.next
+
+
 def _strip_signature_wrappers(tree, stripped: list[StrippedImage]) -> None:
     """Strip Layer 1 signature wrappers and Layer 4 subsequent-sibling images in O(N)."""
-    processed_containers: set[int] = set()
+    covered: set[int] = set()
     visited_siblings: set[int] = set()
     for reason, selectors in _SIGNATURE_WRAPPER_SELECTORS.items():
         for selector in selectors:
@@ -81,18 +97,7 @@ def _strip_signature_wrappers(tree, stripped: list[StrippedImage]) -> None:
                 if container.parent is None:
                     continue
                 container_id = container.mem_id
-                if container_id in processed_containers or container_id in visited_siblings:
-                    continue
-                ancestor = container.parent
-                nested_in_seen = False
-                while ancestor is not None:
-                    ancestor_id = ancestor.mem_id
-                    if ancestor_id in processed_containers or ancestor_id in visited_siblings:
-                        nested_in_seen = True
-                        break
-                    ancestor = ancestor.parent
-                processed_containers.add(container_id)
-                if nested_in_seen:
+                if container_id in covered:
                     continue
 
                 for img in container.css("img"):
@@ -102,6 +107,8 @@ def _strip_signature_wrappers(tree, stripped: list[StrippedImage]) -> None:
                         reference=img.attributes.get("src", "") or "",
                     ))
                     img.decompose()
+                _mark_subtree_covered(container, covered)
+
                 # Layer 4: strip images that are subsequent siblings of the wrapper.
                 sibling = container.next
                 while sibling is not None:
@@ -132,6 +139,7 @@ def _strip_signature_wrappers(tree, stripped: list[StrippedImage]) -> None:
                                 reference=nested_img.attributes.get("src", "") or "",
                             ))
                             nested_img.decompose()
+                        _mark_subtree_covered(sibling, covered)
                     visited_siblings.add(sibling_id)
                     sibling = sibling.next
 

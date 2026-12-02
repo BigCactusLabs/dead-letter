@@ -31,9 +31,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The MBOX import benchmark helper reports the largest reaped worker's peak
   RSS on macOS, and the validation guide has a dated synthetic 2.5 GiB and
   4.5 GiB record for macOS. Real-export validation is still open (#138).
+- Core `.eml` conversion shares a single stdlib MIME parse, defers unused
+  stdlib attachment and outer-body decoding, eliminates redundant HTML
+  sanitization and DOM parse passes (while continuing to re-sanitize
+  reconstructed thread fragments and repaired HTML), caches runtime package
+  metadata in `read_snapshot()`, and uses LibYAML's `CSafeDumper` (with
+  automatic `SafeDumper` fallback on lone surrogates) for YAML front matter.
 
 ### Fixed
 
+- Plain-text reply sentinel selection (`_indentation_sentinel`) and signature
+  image sibling stripping (`filter_images`) now run in linear time instead of
+  quadratic time on adversarial or high-count inputs.
 - A message nested too deeply for the MIME parser is a conversion failure
   (`success=False`, "message nesting too deep to parse") for single-file and
   bundle conversion instead of raising mail-parser's

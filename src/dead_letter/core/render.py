@@ -223,12 +223,21 @@ def _escaped_metadata(zone: Zone, key: str) -> str | None:
 
 def serialize_markdown(rendered: RenderedMarkdown) -> str:
     """Serialize a rendered markdown object to final document text."""
-    yaml_block = yaml.dump(
-        rendered.front_matter,
-        Dumper=_YAML_DUMPER,
-        sort_keys=False,
-        allow_unicode=True,
-    ).strip()
+    try:
+        yaml_block = yaml.dump(
+            rendered.front_matter,
+            Dumper=_YAML_DUMPER,
+            sort_keys=False,
+            allow_unicode=True,
+        ).strip()
+    except UnicodeEncodeError:
+        # LibYAML's CSafeDumper rejects lone surrogates (e.g. surrogateescape filenames
+        # or malformed address octets); fall back to pure-Python SafeDumper which escapes them.
+        yaml_block = yaml.safe_dump(
+            rendered.front_matter,
+            sort_keys=False,
+            allow_unicode=True,
+        ).strip()
     body = rendered.body.strip()
 
     if body:

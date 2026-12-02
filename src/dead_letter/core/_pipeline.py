@@ -330,11 +330,16 @@ def _threaded_content_from_conversation(
     html_warnings: list[dict[str, str]] | None = None,
     already_sanitized: bool = False,
 ) -> tuple[ThreadedContent | None, str | None, dict[str, str] | None]:
-    html_body = filtered_html_body if filtered_html_body is not None else parsed.html_body
+    if filtered_html_body is not None:
+        html_body = filtered_html_body
+        body_already_sanitized = already_sanitized
+    else:
+        html_body = parsed.html_body
+        body_already_sanitized = False
     if not html_body:
         return None, None, None
 
-    sanitized_html_body = html_body if already_sanitized else sanitize_html(html_body)
+    sanitized_html_body = html_body if body_already_sanitized else sanitize_html(html_body)
     conversation = _call_with_optional_flags(
         segment_html_conversation,
         _DEFAULT_SEGMENT_HTML_CONVERSATION,

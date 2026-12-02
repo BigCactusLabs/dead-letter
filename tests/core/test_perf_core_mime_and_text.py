@@ -448,3 +448,23 @@ def test_core12_serialize_markdown_matches_safe_dump_on_unicode_multiline_and_sp
 
     parsed_front_matter = yaml.safe_load(serialized.split("---\n", 2)[1])
     assert parsed_front_matter == rendered.front_matter
+
+
+def test_core12_serialize_markdown_handles_lone_surrogates_via_safe_dumper_fallback() -> None:
+    # REV-02 regression: libyaml CSafeDumper raises UnicodeEncodeError on lone
+    # surrogates (e.g. surrogateescape non-UTF-8 filenames or malformed addresses);
+    # serialize_markdown must fall back to pure-Python SafeDumper cleanly.
+    rendered = render_module.RenderedMarkdown(
+        front_matter={
+            "source": "non-utf8-\udcff.eml",
+            "sender": "user\udcfe@example.com",
+            "subject": "Plain",
+        },
+        body="Body text.",
+    )
+    serialized = serialize_markdown(rendered)
+    expected_yaml = yaml.safe_dump(
+        rendered.front_matter, sort_keys=False, allow_unicode=True
+    ).strip()
+    assert serialized == f"---\n{expected_yaml}\n---\n\nBody text.\n"
+    assert r"\uDCFF" in serialized or r"\udcff" in serialized.lower()
