@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
@@ -188,7 +189,7 @@ class WatchManager:
 
             startup_paths = await asyncio.to_thread(self._snapshot_existing_eml_files, directory)
             snapshot_taken.set()
-            for candidate in startup_paths:
+            for candidate in self._drop_recent_duplicates(startup_paths):
                 if stop_event.is_set():
                     break
                 await self._enqueue_candidate(candidate, queue, pending, in_flight)
@@ -219,10 +220,13 @@ class WatchManager:
             debounce=300,
             step=75,
         ):
-            for change_type, changed_path in sorted(changes, key=lambda item: item[1]):
-                if change_type not in {Change.added, Change.modified}:
-                    continue
-                await self._enqueue_candidate(Path(changed_path).resolve(), queue, pending, in_flight)
+            received = [
+                Path(changed_path).resolve()
+                for change_type, changed_path in sorted(changes, key=lambda item: item[1])
+                if change_type in {Change.added, Change.modified}
+            ]
+            for candidate in self._drop_recent_duplicates(received):
+                await self._enqueue_candidate(candidate, queue, pending, in_flight)
 
     async def _enqueue_candidate(
         self,
@@ -231,11 +235,8 @@ class WatchManager:
         pending: set[Path],
         in_flight: dict[Path, bool],
     ) -> None:
-        # Suppression (an upload /api/import already turned into a job) and the
-        # dedupe window are judged when the event is received, so a long queue
-        # cannot outlast them.
-        if self._is_recent_duplicate(candidate):
-            return
+        # Callers have already judged suppression for the batch this path came
+        # in; the wait for queue space below does not judge it again.
         if candidate in pending:
             # A check already running may have sampled the file before this
             # change; flag it so the worker checks again if it does not submit.
@@ -253,27 +254,42 @@ class WatchManager:
         options: JobOptions,
         job_manager: _JobCreator,
     ) -> None:
+        recheck: Path | None = None
         while True:
-            candidate = await queue.get()
+            if recheck is not None and queue.full():
+                # Rescheduling never waits for queue space: take the head of the
+                # full queue, and the recheck takes the slot that frees.
+                candidate = queue.get_nowait()
+                queue.put_nowait(recheck)
+            else:
+                if recheck is not None:
+                    queue.put_nowait(recheck)
+                candidate = await queue.get()
+            recheck = None
             if candidate is None:
                 return
             try:
-                # One check per received event: a check that ends without
-                # submitting runs again only if an event arrived during it.
-                in_flight[candidate] = True
-                while in_flight[candidate]:
-                    in_flight[candidate] = False
-                    if self._stop_event is None or self._stop_event.is_set():
-                        break
-                    if await self._process_candidate(candidate, options, job_manager):
-                        break
+                # One check per dequeue. A check that ends without submitting
+                # runs again only if an event arrived during it, and then from
+                # the back of the queue (still pending, so never queued twice),
+                # so a file that keeps changing cannot hold this worker while
+                # other candidates wait. A failed check has already waited a
+                # poll interval after its last sample, so a recheck taken
+                # straight back off the queue does not sample any sooner.
+                in_flight[candidate] = False
+                if self._stop_event is None or self._stop_event.is_set():
+                    continue
+                submitted = await self._process_candidate(candidate, options, job_manager)
+                if not submitted and in_flight[candidate]:
+                    recheck = candidate
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 self._record_failure(candidate, exc)
             finally:
                 in_flight.pop(candidate, None)
-                pending.discard(candidate)
+                if recheck is None:
+                    pending.discard(candidate)
 
     async def _shutdown_workers(
         self,
@@ -292,7 +308,8 @@ class WatchManager:
         else:
             # Drop queued candidates, then let each worker finish its in-flight
             # candidate (stability checks return early once stop is requested)
-            # and exit on a sentinel.
+            # and exit on a sentinel; a recheck it reschedules lands behind the
+            # sentinels and is dropped too.
             while not queue.empty():
                 queue.get_nowait()
             for _ in workers:
@@ -382,6 +399,16 @@ class WatchManager:
                 startup_paths.append(candidate.resolve())
 
         return startup_paths
+
+    def _drop_recent_duplicates(self, paths: Iterable[Path]) -> list[Path]:
+        """Judge a received batch: drop paths suppressed or inside the dedupe window.
+
+        Suppression (an upload /api/import already turned into a job) is judged
+        for every path of the batch before any of them waits for queue space, so
+        a path suppressed on receipt stays dropped even if its window ends while
+        an earlier path of the batch waits.
+        """
+        return [path for path in paths if not self._is_recent_duplicate(path)]
 
     def _is_recent_duplicate(self, path: Path) -> bool:
         now = monotonic()

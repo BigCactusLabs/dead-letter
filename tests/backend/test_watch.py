@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -795,3 +796,369 @@ async def test_watch_manager_drops_event_suppressed_when_received_despite_queue_
 
     assert jobs.paths == [str(blocker.resolve())]
 
+
+
+async def _wait_first(*events: asyncio.Event) -> None:
+    """Wait until any of ``events`` is set."""
+    waiters = [asyncio.ensure_future(event.wait()) for event in events]
+    try:
+        await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for waiter in waiters:
+            waiter.cancel()
+
+
+class _FakeClock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class _ChangingWhileChecked:
+    """Fake live events and stability checks for files that keep changing.
+
+    Until ``settled()`` is true, a check of one of ``paths`` waits until every
+    one of them is being checked; one live batch then reports a change to each,
+    and those checks fail as unstable. Every other check finds its file stable.
+    """
+
+    def __init__(self, paths: list[Path], settled: Callable[[], bool]) -> None:
+        self.paths = {path.resolve() for path in paths}
+        self.settled = settled
+        self.checks: list[str] = []
+        self._changed: dict[Path, asyncio.Event] = {}
+        self._all_checking = asyncio.Event()
+
+    async def awatch(self, _directory: Path, *, stop_event: asyncio.Event, **_kwargs):
+        while True:
+            await _wait_first(self._all_checking, stop_event)
+            if stop_event.is_set():
+                return
+            self._all_checking.clear()
+            changed, self._changed = self._changed, {}
+            yield {(Change.modified, str(path)) for path in changed}
+            for event in changed.values():
+                event.set()
+
+    async def check(self, path: Path) -> Path | None:
+        self.checks.append(path.name)
+        if path not in self.paths or self.settled():
+            return path
+        changed = self._changed[path] = asyncio.Event()
+        if self._changed.keys() == self.paths:
+            self._all_checking.set()
+        await changed.wait()
+        return None
+
+    def install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import dead_letter.backend.watch as watch_mod
+
+        files = self
+
+        async def fake_wait_for_stable_file(_manager: WatchManager, path: Path) -> Path | None:
+            return await files.check(path)
+
+        monkeypatch.setattr(watch_mod, "awatch", self.awatch)
+        monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+
+
+async def _wait_for_job(jobs: _RecordingJobManager, path: Path, *, timeout: float) -> None:
+    async def _wait() -> None:
+        while str(path.resolve()) not in jobs.paths:
+            jobs.changed.clear()
+            await jobs.changed.wait()
+
+    await asyncio.wait_for(_wait(), timeout=timeout)
+
+
+@pytest.mark.anyio
+async def test_watch_manager_judges_suppression_for_whole_batch_before_waiting_for_queue_space(
+    browser: FilesystemBrowser, monkeypatch
+) -> None:
+    mail = browser.root / "mail"
+    held, queued, blocker, imported, last = (
+        mail / name
+        for name in ("a-held.eml", "b-queued.eml", "c-blocker.eml", "d-imported.eml", "e-last.eml")
+    )
+    clock = _FakeClock()
+    held_checking = asyncio.Event()
+    release_held = asyncio.Event()
+    emit_rest = asyncio.Event()
+    batch_received = asyncio.Event()
+
+    async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
+        yield {(Change.added, str(held))}
+        await emit_rest.wait()
+        # The worker holds the first file, so this one fills the one-slot queue.
+        yield {(Change.added, str(queued))}
+        # The consumer handles a batch in the same step as the yield, up to its
+        # first wait for queue space: here, the blocker's.
+        batch_received.set()
+        yield {(Change.added, str(blocker)), (Change.added, str(imported))}
+        yield {(Change.added, str(last))}
+        await stop_event.wait()
+
+    async def fake_wait_for_stable_file(self, path: Path) -> Path:
+        if path == held.resolve():
+            held_checking.set()
+            await release_held.wait()
+        return path
+
+    import dead_letter.backend.watch as watch_mod
+
+    monkeypatch.setattr(watch_mod, "monotonic", clock)
+    monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
+    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+
+    jobs = _RecordingJobManager()
+    manager = WatchManager(
+        browser=browser, dedupe_window_seconds=5.0, max_concurrent_checks=1, max_pending_paths=1
+    )
+    await manager.start("mail", {}, jobs)
+    try:
+        await asyncio.wait_for(held_checking.wait(), timeout=1.0)
+        for path in (held, queued, blocker, imported, last):
+            _write_eml(path, path.stem)
+        manager.suppress_path(imported)
+        emit_rest.set()
+        await asyncio.wait_for(batch_received.wait(), timeout=1.0)
+        # The batch sits behind a full queue while the upload's suppression
+        # window ends.
+        clock.now += 10.0
+        release_held.set()
+        await _wait_for_job(jobs, last, timeout=2.0)
+    finally:
+        await manager.stop()
+
+    assert jobs.paths == [str(path.resolve()) for path in (held, queued, blocker, last)]
+
+
+@pytest.mark.anyio
+async def test_watch_manager_judges_suppression_for_startup_snapshot_before_waiting_for_queue_space(
+    browser: FilesystemBrowser, monkeypatch
+) -> None:
+    mail = browser.root / "mail"
+    held, queued, blocker, imported, last = (
+        mail / name
+        for name in ("a-held.eml", "b-queued.eml", "c-blocker.eml", "d-imported.eml", "e-last.eml")
+    )
+    for path in (held, queued, blocker, imported, last):
+        _write_eml(path, path.stem)
+    clock = _FakeClock()
+    release_held = asyncio.Event()
+    original_snapshot = WatchManager._snapshot_existing_eml_files
+
+    def snapshot_during_upload(self, directory: Path) -> list[Path]:
+        # An upload is published, and suppressed, while the startup snapshot runs.
+        self.suppress_path(imported)
+        return original_snapshot(self, directory)
+
+    async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
+        await stop_event.wait()
+        if False:  # pragma: no cover - async generator marker
+            yield set()
+
+    async def fake_wait_for_stable_file(self, path: Path) -> Path:
+        if path == held.resolve():
+            await release_held.wait()
+        return path
+
+    import dead_letter.backend.watch as watch_mod
+
+    monkeypatch.setattr(watch_mod, "monotonic", clock)
+    monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
+    monkeypatch.setattr(WatchManager, "_snapshot_existing_eml_files", snapshot_during_upload)
+    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+
+    jobs = _RecordingJobManager()
+    manager = WatchManager(
+        browser=browser, dedupe_window_seconds=5.0, max_concurrent_checks=1, max_pending_paths=1
+    )
+    await manager.start("mail", {}, jobs)
+    try:
+        # The worker holds the first file, so the rest of the snapshot waits
+        # behind a full queue while the upload's suppression window ends.
+        clock.now += 10.0
+        release_held.set()
+        await _wait_for_job(jobs, last, timeout=2.0)
+    finally:
+        await manager.stop()
+
+    assert jobs.paths == [str(path.resolve()) for path in (held, queued, blocker, last)]
+
+
+@pytest.mark.anyio
+async def test_watch_manager_changing_file_does_not_starve_stable_file_with_one_worker(
+    browser: FilesystemBrowser, monkeypatch
+) -> None:
+    mail = browser.root / "mail"
+    changing = mail / "a-changing.eml"
+    stable = mail / "b-stable.eml"
+    _write_eml(changing, "changing")
+    _write_eml(stable, "stable")
+    jobs = _RecordingJobManager()
+    # The changing file gets a live change during each of its checks until the
+    # stable file queued behind it has been submitted.
+    files = _ChangingWhileChecked([changing], settled=lambda: str(stable.resolve()) in jobs.paths)
+    files.install(monkeypatch)
+
+    manager = WatchManager(browser=browser, max_concurrent_checks=1, max_pending_paths=1)
+    await manager.start("mail", {}, jobs)
+    try:
+        await jobs.wait_for_count(2, timeout=2.0)
+    finally:
+        await manager.stop()
+
+    assert jobs.paths == [str(stable.resolve()), str(changing.resolve())]
+    assert files.checks == [changing.name, stable.name, changing.name]
+
+
+@pytest.mark.anyio
+async def test_watch_manager_reschedules_without_deadlock_when_every_worker_holds_a_changing_file(
+    browser: FilesystemBrowser, monkeypatch
+) -> None:
+    mail = browser.root / "mail"
+    changing = [mail / "a-changing.eml", mail / "b-changing.eml"]
+    stable = [mail / "c-stable.eml", mail / "d-stable.eml"]
+    for path in (*changing, *stable):
+        _write_eml(path, path.stem)
+    jobs = _RecordingJobManager()
+    stable_jobs = {str(path.resolve()) for path in stable}
+    files = _ChangingWhileChecked(changing, settled=lambda: stable_jobs <= set(jobs.paths))
+    files.install(monkeypatch)
+
+    # Both workers hold a changing file while the stable files fill the queue,
+    # so both failed checks reschedule into a full queue.
+    manager = WatchManager(browser=browser, max_concurrent_checks=2, max_pending_paths=2)
+    await manager.start("mail", {}, jobs)
+    try:
+        await jobs.wait_for_count(4, timeout=2.0)
+    finally:
+        await manager.stop()
+
+    assert set(jobs.paths[:2]) == stable_jobs
+    assert sorted(jobs.paths) == sorted(str(path.resolve()) for path in (*changing, *stable))
+    assert sorted(files.checks) == sorted(path.name for path in (*changing, *changing, *stable))
+
+
+@pytest.mark.anyio
+async def test_watch_manager_merges_live_event_for_rescheduled_path(
+    browser: FilesystemBrowser, monkeypatch
+) -> None:
+    mail = browser.root / "mail"
+    changing = mail / "a-changing.eml"
+    blocker = mail / "b-blocker.eml"
+    last = mail / "c-last.eml"
+    _write_eml(changing, "changing")
+    _write_eml(blocker, "blocker")
+    changing_checking = asyncio.Event()
+    change_reported = asyncio.Event()
+    blocker_checking = asyncio.Event()
+    release_blocker = asyncio.Event()
+    events_sent = asyncio.Event()
+    checks: list[str] = []
+
+    async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
+        await changing_checking.wait()
+        yield {(Change.modified, str(changing))}
+        change_reported.set()
+        await blocker_checking.wait()
+        # The changing file now waits in the queue for its recheck: this event
+        # must merge with it instead of queueing the path a second time.
+        yield {(Change.modified, str(changing))}
+        _write_eml(last, "last")
+        yield {(Change.added, str(last))}
+        events_sent.set()
+        await stop_event.wait()
+
+    async def fake_wait_for_stable_file(self, path: Path) -> Path | None:
+        checks.append(path.name)
+        if path == changing.resolve() and not change_reported.is_set():
+            changing_checking.set()
+            await change_reported.wait()
+            return None
+        if path == blocker.resolve():
+            blocker_checking.set()
+            await release_blocker.wait()
+        return path
+
+    import dead_letter.backend.watch as watch_mod
+
+    monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
+    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+
+    jobs = _RecordingJobManager()
+    # No dedupe window: only the pending set can merge the event. One worker,
+    # so jobs follow queue order and the last file's job comes after any other;
+    # room in the queue for a second copy, so one would show up as a job.
+    manager = WatchManager(
+        browser=browser, dedupe_window_seconds=0.0, max_concurrent_checks=1, max_pending_paths=3
+    )
+    await manager.start("mail", {}, jobs)
+    try:
+        await asyncio.wait_for(events_sent.wait(), timeout=1.0)
+        release_blocker.set()
+        await _wait_for_job(jobs, last, timeout=2.0)
+    finally:
+        await manager.stop()
+
+    assert jobs.paths == [str(path.resolve()) for path in (blocker, changing, last)]
+    assert checks == [changing.name, blocker.name, changing.name, last.name]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("shutdown", ["stop", "cancel"])
+async def test_watch_manager_shuts_down_cleanly_with_rescheduled_candidates_queued(
+    browser: FilesystemBrowser, monkeypatch, shutdown: str
+) -> None:
+    mail = browser.root / "mail"
+    changing = [mail / "a-changing.eml", mail / "b-changing.eml"]
+    stalled = [mail / "c-stalled.eml", mail / "d-stalled.eml"]
+    for path in (*changing, *stalled):
+        _write_eml(path, path.stem)
+    files = _ChangingWhileChecked(changing, settled=lambda: False)
+    files.install(monkeypatch)
+    stalled_paths = {path.resolve() for path in stalled}
+    stalled_checking: set[Path] = set()
+    both_stalled = asyncio.Event()
+
+    async def fake_wait_for_stable_file(self, path: Path) -> Path | None:
+        if path not in stalled_paths:
+            return await files.check(path)
+        # Like the real check, a stalled one gives up once stop is requested.
+        stalled_checking.add(path)
+        if stalled_checking == stalled_paths:
+            both_stalled.set()
+        await self._stop_event.wait()
+        return None
+
+    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+
+    jobs = _RecordingJobManager()
+    tasks_before = asyncio.all_tasks()
+    manager = WatchManager(browser=browser, max_concurrent_checks=2, max_pending_paths=2)
+    await manager.start("mail", {}, jobs)
+    # Both changing files failed a check and were rescheduled into the queue,
+    # behind the stalled files the workers now hold.
+    await asyncio.wait_for(both_stalled.wait(), timeout=2.0)
+
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    if shutdown == "cancel":
+        task = manager._task
+        assert task is not None
+        task.cancel()
+        await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=2.0)
+    await manager.stop()
+    elapsed = loop.time() - started
+
+    assert elapsed < 2.0
+    assert jobs.paths == []
+    assert files.checks == [path.name for path in changing]
+    assert manager.status().active is False
+    assert manager._task is None
+    assert manager._stop_event is None
+    leaked = {task for task in asyncio.all_tasks() - tasks_before if not task.done()}
+    assert leaked == set()
