@@ -103,7 +103,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Watch mode registers live filesystem watching before it reconciles `.eml`
   files already in the folder, so mail that arrives during startup is no longer
   missed, and it checks backlog and new files for stability concurrently
-  instead of one at a time (#316).
+  instead of one at a time. It also no longer misses a file whose last write
+  lands while its stability check is running, and no longer loses its stop
+  handle when started again during a stop (#316).
 - Web UI: EML uploads stream into a hidden part file and appear in the Inbox
   only when complete, so Watch can no longer pick up a paused upload as a
   second job, and a cancelled upload leaves no partial `.eml` behind (#317).
@@ -111,8 +113,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - MCP `convert_directory` re-checks each admitted file before reading it; a
-  file swapped for a symlink that escapes the directory after admission is
-  reported as a per-file `conversion_error` and is not converted (#318).
+  file that no longer resolves to a regular file inside the directory (swapped
+  for an escaping symlink, a symlink loop or a FIFO) is reported as a per-file
+  `conversion_error` and is not opened (#318).
 
 ## [0.4.11] - 2026-11-27
 
