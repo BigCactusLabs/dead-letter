@@ -15,6 +15,7 @@ import {
 const REQUIRED_JOB_KEYS = ["status", "cancel_requested", "output_location", "progress", "summary", "errors"];
 const MAX_TRANSIENT_POLL_ERRORS = 3;
 const POLL_INTERVAL_MS = 800;
+const UPLOAD_PROGRESS_INTERVAL_MS = 100;
 const RETRY_START_MESSAGES = Object.freeze({
   retry_with_html_repair: "Retry started with HTML repair enabled.",
   retry_with_html_fallback: "Retry started with plain-text fallback enabled.",
@@ -260,15 +261,38 @@ export function registerJobStore(Alpine) {
         xhr.setRequestHeader(CSRF_HEADER_NAME, token);
         xhr.setRequestHeader("X-Dead-Letter-Filename", encodeURIComponent(file.name));
         xhr.setRequestHeader("X-Dead-Letter-Upload-Length", String(file.size));
+        // Browsers fire progress many times a second; apply at most one update per interval and the latest value last.
+        let pendingProgress = null;
+        let progressTimer = null;
+        let lastProgressAt = -Infinity;
+        const flushProgress = () => {
+          if (progressTimer !== null) {
+            clearTimeout(progressTimer);
+            progressTimer = null;
+          }
+          if (!pendingProgress) return;
+          const { loaded, total } = pendingProgress;
+          pendingProgress = null;
+          lastProgressAt = Date.now();
+          if (this.upload) this.upload = { ...this.upload, loaded, total };
+        };
         xhr.upload.onprogress = (event) => {
           if (!this.upload) return;
-          this.upload = { ...this.upload, loaded: event.loaded, total: event.lengthComputable ? event.total : file.size };
+          pendingProgress = { loaded: event.loaded, total: event.lengthComputable ? event.total : file.size };
+          const wait = UPLOAD_PROGRESS_INTERVAL_MS - (Date.now() - lastProgressAt);
+          if (wait <= 0) {
+            flushProgress();
+          } else if (progressTimer === null) {
+            progressTimer = setTimeout(flushProgress, wait);
+          }
         };
         xhr.upload.onload = () => {
+          flushProgress();
           // Every byte is sent; from here the server may already be starting the job.
           if (this.upload) this.upload = { ...this.upload, loaded: this.upload.total, sent: true };
         };
         xhr.onload = () => {
+          flushProgress();
           let payload = null;
           try {
             payload = JSON.parse(xhr.responseText);
@@ -278,8 +302,14 @@ export function registerJobStore(Alpine) {
           resolve({ status: xhr.status, payload });
         };
         // After the last byte, a lost connection says nothing about whether the server started the job.
-        xhr.onerror = () => resolve({ status: 0, payload: null, sent: Boolean(this.upload?.sent) });
-        xhr.onabort = () => resolve({ status: 0, payload: null, aborted: true });
+        xhr.onerror = () => {
+          flushProgress();
+          resolve({ status: 0, payload: null, sent: Boolean(this.upload?.sent) });
+        };
+        xhr.onabort = () => {
+          flushProgress();
+          resolve({ status: 0, payload: null, aborted: true });
+        };
         xhr.send(file);
       });
     },

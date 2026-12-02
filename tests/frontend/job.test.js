@@ -1450,3 +1450,73 @@ test("a poll with unchanged data keeps every field's reference", async () => {
     assert.equal(job[field], first[field], `${field} keeps its reference when only progress changed`);
   }
 });
+
+test("upload progress updates at most every 100 ms and always ends on the latest value", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const { job } = await createUploadStore();
+  job.startPolling = () => {};
+  const assigned = [];
+  let upload = null;
+  Object.defineProperty(job, "upload", {
+    configurable: true,
+    get() { return upload; },
+    set(value) { upload = value; assigned.push(value ? { ...value } : value); },
+  });
+
+  const pending = job.uploadMbox(ARCHIVE_FILE, {});
+  const xhr = await nextXhr();
+  assigned.length = 0;
+
+  xhr.upload.onprogress({ loaded: 1, total: 10, lengthComputable: true });
+  assert.equal(job.upload.loaded, 1, "the first event applies at once");
+  xhr.upload.onprogress({ loaded: 2, total: 10, lengthComputable: true });
+  xhr.upload.onprogress({ loaded: 3, total: 10, lengthComputable: true });
+  assert.equal(job.upload.loaded, 1, "events inside the interval wait");
+  assert.equal(assigned.length, 1);
+
+  t.mock.timers.tick(100);
+  assert.equal(job.upload.loaded, 3, "the latest waiting value applies when the interval ends");
+  assert.equal(assigned.length, 2);
+
+  t.mock.timers.tick(40);
+  xhr.upload.onprogress({ loaded: 6, total: 10, lengthComputable: true });
+  assert.equal(job.upload.loaded, 3);
+  xhr.upload.onload();
+  assert.equal(job.upload.loaded, 10);
+  assert.equal(job.upload.sent, true);
+  assert.deepEqual(assigned.map(({ loaded }) => loaded), [1, 3, 6, 10], "load flushes the waiting value first");
+
+  t.mock.timers.tick(1000);
+  assert.equal(assigned.length, 4, "no timer fires after the flush");
+
+  xhr.respond(202, mboxStatus({ status: "queued" }));
+  assert.deepEqual(await pending, { ok: true });
+});
+
+test("upload progress waiting in the throttle is applied before an error or abort resolves", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  for (const finish of ["error", "abort"]) {
+    const { job } = await createUploadStore();
+    const assigned = [];
+    let upload = null;
+    Object.defineProperty(job, "upload", {
+      configurable: true,
+      get() { return upload; },
+      set(value) { upload = value; assigned.push(value ? { ...value } : value); },
+    });
+    const pending = job.uploadMbox(ARCHIVE_FILE, {});
+    const xhr = await nextXhr();
+    xhr.upload.onprogress({ loaded: 2, total: 10, lengthComputable: true });
+    xhr.upload.onprogress({ loaded: 7, total: 10, lengthComputable: true });
+    assert.equal(job.upload.loaded, 2);
+
+    if (finish === "error") xhr.onerror(); else job.cancelUpload();
+    await pending;
+    const values = assigned.filter(Boolean).map(({ loaded }) => loaded);
+    assert.equal(values.at(-1), 7, `${finish} flushes the latest progress`);
+    assert.equal(job.upload, null);
+    const count = assigned.length;
+    t.mock.timers.tick(1000);
+    assert.equal(assigned.length, count, `no timer fires after ${finish}`);
+  }
+});
