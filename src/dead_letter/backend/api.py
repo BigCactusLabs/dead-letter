@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import secrets
 import shutil
@@ -667,7 +668,7 @@ def create_app(
     )
     async def list_directory(path: str = "", filter: str | None = None) -> FsListResponse | JSONResponse:
         try:
-            entries = fs_browser.list_dir(path, filter_ext=filter)
+            entries = await asyncio.to_thread(fs_browser.list_dir, path, filter_ext=filter)
             normalized_path = fs_browser.normalize_relative(path)
         except PermissionError as exc:
             return _error_response(403, code="invalid_request", message=str(exc), path=path)

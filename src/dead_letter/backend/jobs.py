@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
 from contextvars import copy_context
 from dataclasses import dataclass, field
@@ -189,9 +190,11 @@ class JobManager:
         self._cabinet_root = Path(cabinet_root).expanduser().resolve()
 
     async def create_job(self, request: JobCreateRequest, *, origin: str = "manual") -> JobCreateResponse:
-        files = self._resolve_files(request)
-        job_id = uuid4().hex
+        # Capture the root before the scan leaves the loop, so a settings change
+        # during the scan cannot give one job two different Cabinets.
         cabinet_root = self._cabinet_root
+        files = await asyncio.to_thread(self._resolve_files, request, cabinet_root=cabinet_root)
+        job_id = uuid4().hex
         output_location = self._output_location_for_request(request, cabinet_root=cabinet_root)
         record = _JobRecord(
             id=job_id,
@@ -574,9 +577,10 @@ class JobManager:
 
             await asyncio.sleep(0.01)
 
-    def _resolve_files(self, request: JobCreateRequest) -> list[Path]:
+    @staticmethod
+    def _resolve_files(request: JobCreateRequest, *, cabinet_root: Path) -> list[Path]:
         input_path = Path(request.input_path).expanduser().resolve()
-        if input_path.is_relative_to(self._cabinet_root):
+        if input_path.is_relative_to(cabinet_root):
             raise ValueError(f"Cabinet sources are not allowed: {input_path}")
 
         if request.mode == "file":
@@ -591,21 +595,28 @@ class JobManager:
 
         files: list[Path] = []
         seen_resolved: set[Path] = set()
-        for candidate in input_path.rglob("*"):
-            if candidate.suffix.lower() != ".eml" or not candidate.is_file():
-                continue
-            try:
-                resolved_candidate = candidate.resolve()
-                if not resolved_candidate.is_relative_to(input_path):
+        # os.walk does not follow directory symlinks, so every directory it
+        # descends is a real path under input_path and a Cabinet subtree can be
+        # pruned before it is read.
+        for dirpath, dirnames, filenames in os.walk(input_path):
+            current = Path(dirpath)
+            dirnames[:] = [name for name in dirnames if not (current / name).is_relative_to(cabinet_root)]
+            for name in filenames:
+                candidate = current / name
+                if candidate.suffix.lower() != ".eml" or not candidate.is_file():
                     continue
-                if resolved_candidate.is_relative_to(self._cabinet_root):
+                try:
+                    resolved_candidate = candidate.resolve()
+                    if not resolved_candidate.is_relative_to(input_path):
+                        continue
+                    if resolved_candidate.is_relative_to(cabinet_root):
+                        continue
+                    if resolved_candidate in seen_resolved:
+                        continue
+                except OSError:
                     continue
-                if resolved_candidate in seen_resolved:
-                    continue
-            except OSError:
-                continue
-            seen_resolved.add(resolved_candidate)
-            files.append(resolved_candidate)
+                seen_resolved.add(resolved_candidate)
+                files.append(resolved_candidate)
         return sorted(files)
 
     def _output_location_for_request(
