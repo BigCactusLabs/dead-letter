@@ -752,11 +752,31 @@ def test_cancel_in_taskgroup_body_is_original_cancelled_error(tmp_path, wire):
 
 def test_outer_wait_for_directory_keeps_completed_sidecars(tmp_path, wire):
     source, output = tree(tmp_path, ["0.eml", "1.eml", "2.eml"])
+    probe = asyncio.new_event_loop()
+    probe.close()
+
+    class HeldClock(type(probe)):
+        # The loop clock stands still until item 1's request is on the wire, so
+        # wait_for's deadline cannot pass while item 0 or item 1 is still preparing.
+        released = False
+
+        def __init__(self):
+            self.held_at = None
+            super().__init__()
+
+        def time(self):
+            now = super().time()
+            if self.released:
+                return now + 3600
+            if self.held_at is None:
+                self.held_at = now
+            return self.held_at
 
     async def scenario():
         async def handler(request):
             if len(wire["calls"]) == 1:
                 return success(request)
+            asyncio.get_running_loop().released = True
             await asyncio.Event().wait()
 
         wire["handler"] = handler
@@ -768,7 +788,8 @@ def test_outer_wait_for_directory_keeps_completed_sidecars(tmp_path, wire):
         assert type(caught.value.__cause__) is asyncio.CancelledError
         return caught.value.__cause__.dead_letter_summary
 
-    result = asyncio.run(scenario())
+    result = asyncio.run(scenario(), loop_factory=HeldClock)
+    assert len(wire["calls"]) == 2
     assert result["status"] == "interrupted"
     assert result["counts"] == dict(discovered=3, succeeded=1, reused=0, skipped=0, failed=1, not_started=1)
     saved = (output / "0.analysis.json").read_bytes()
