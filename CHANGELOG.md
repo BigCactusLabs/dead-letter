@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `benchmarks/perf.py`: a manual, stdlib-only runtime and memory benchmark for
+  performance PRs. It times `convert()`, large attachments, adversarial inputs
+  and MBOX streaming/resume in fresh child processes, records tracemalloc and
+  RSS peaks, writes JSON with a Markdown table, and compares two runs with
+  `--compare` (#323).
+
 ### Changed
 
 - Experimental analysis now pins TypeSafe SDK 0.7.6 with adapter version
@@ -37,6 +45,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reconstructed thread fragments and repaired HTML), caches runtime package
   metadata in `read_snapshot()`, and uses LibYAML's `CSafeDumper` (with
   automatic `SafeDumper` fallback on lone surrogates) for YAML front matter.
+- MCP `convert_directory` walks the source tree once: it stops enumerating at
+  the first file past the 50-file cap and converts exactly the admitted files,
+  so files added during a call are no longer picked up past the cap. The
+  over-cap error now ends "found more than 50." instead of reporting the full
+  count (#318).
+- Web UI: directory job creation and folder browsing no longer block other
+  requests while scanning, the job scan skips Cabinet subtrees without reading
+  them, and finished jobs release their per-file working data (#317).
+- MBOX resume no longer writes a temporary EML for records it reuses; a
+  record's EML is staged from its verified byte range only when its receipt
+  cannot be reused. Compressed (ZIP/TGZ) resume reuses the SHA-256 computed
+  while staging the member instead of hashing it again, unless the staged
+  file's identity changed. TGZ staging inflates the archive once instead of
+  twice; the gzip CRC, length, trailing-data and expansion limits are
+  unchanged. The MBOX report spool no longer flushes or rewinds after every
+  record (#319).
+- Experimental directory analysis shares one HTTP connection pool across
+  workers and runs source preparation and sidecar fsync work off the event
+  loop. The SDK and its response model are loaded once per process (#320).
+- Experimental directory analysis honours a provider `Retry-After` across all
+  workers: one shared cooldown with jitter delays the next request, without
+  adding attempts. A requested wait above 120 seconds stops the run as
+  `provider_throttled`, and a burst of concurrent 429s counts once toward the
+  throttle stop (#320).
+- When a saved analysis result disappears between validation and reuse,
+  analysis no longer reads the source email a second time (#320).
+- Calendar summaries skip `text/calendar` parts larger than 2 MiB of decoded
+  data. The part stays listed and written as an attachment, and diagnostics
+  report a `calendar_summary_skipped` warning (#321).
+- Inline CID image rewriting runs in a single pass. A data URI spliced into the
+  Markdown is no longer rewritten or stripped a second time, even when its
+  content type contains "(cid:" (#321).
+- Deeply nested Outlook history splits in time linear in depth plus size,
+  inline image embedding and stripping no longer copy the Markdown once per
+  CID, and calendar payloads are not decoded when calendar summaries are
+  disabled (#321).
+- The web UI stops polling job and watch status while its tab is hidden and
+  refreshes once when the tab is visible again. It renders collapsed error,
+  history and stopped-import lists only when they are shown, skips unchanged
+  job fields on each poll, and limits archive upload progress updates to about
+  ten a second (#322).
+- The active Watch card border animates with a compositor-friendly rotation
+  instead of repainting a gradient every frame (#322).
 
 ### Fixed
 
@@ -49,6 +100,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `MailParserRecursionError`. MBOX imports already isolated such a message
   as a per-message `conversion_error` and continued with the next message;
   that behavior is unchanged and now has a regression test.
+- Watch mode registers live filesystem watching before it reconciles `.eml`
+  files already in the folder, so mail that arrives during startup is no longer
+  missed, and it checks backlog and new files for stability concurrently
+  instead of one at a time (#316).
+- Web UI: EML uploads stream into a hidden part file and appear in the Inbox
+  only when complete, so Watch can no longer pick up a paused upload as a
+  second job, and a cancelled upload leaves no partial `.eml` behind (#317).
+
+### Security
+
+- MCP `convert_directory` re-checks each admitted file before reading it; a
+  file swapped for a symlink that escapes the directory after admission is
+  reported as a per-file `conversion_error` and is not converted (#318).
 
 ## [0.4.11] - 2026-11-27
 
