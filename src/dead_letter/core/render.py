@@ -31,6 +31,7 @@ _SECTION_KINDS = _FORWARD_KINDS | {ZoneKind.QUOTED}
 # A reply zone holding only Outlook's separator line, which mail-parser-reply
 # splits off ahead of the From/Sent block it introduces.
 _SEPARATOR_ONLY_RE = re.compile(r"\\?-{3,}[ \t]*Original Message[ \t]*-{3,}", re.IGNORECASE)
+_YAML_DUMPER = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
 
 
 def render_markdown(
@@ -222,7 +223,12 @@ def _escaped_metadata(zone: Zone, key: str) -> str | None:
 
 def serialize_markdown(rendered: RenderedMarkdown) -> str:
     """Serialize a rendered markdown object to final document text."""
-    yaml_block = yaml.safe_dump(rendered.front_matter, sort_keys=False, allow_unicode=True).strip()
+    yaml_block = yaml.dump(
+        rendered.front_matter,
+        Dumper=_YAML_DUMPER,
+        sort_keys=False,
+        allow_unicode=True,
+    ).strip()
     body = rendered.body.strip()
 
     if body:

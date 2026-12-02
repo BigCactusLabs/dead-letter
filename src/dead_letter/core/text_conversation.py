@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 import re
+import secrets
 import warnings
 
 from mailparser_reply import EmailReply
@@ -87,15 +88,16 @@ _NESTED_SCAN_BUDGET_FACTOR = 4
 _NESTED_SCAN_BUDGET_FLOOR = 1_000_000
 _INDENT_SENTINEL_PREFIX = "\ue000dead-letter-indent-"
 _INDENT_SENTINEL_SUFFIX = "\ue001"
+_DEFAULT_INDENT_SENTINEL = f"{_INDENT_SENTINEL_PREFIX}0{_INDENT_SENTINEL_SUFFIX}"
 
 
 def _indentation_sentinel(text: str) -> str:
-    index = 0
+    if _DEFAULT_INDENT_SENTINEL not in text:
+        return _DEFAULT_INDENT_SENTINEL
     while True:
-        sentinel = f"{_INDENT_SENTINEL_PREFIX}{index}{_INDENT_SENTINEL_SUFFIX}"
+        sentinel = f"{_INDENT_SENTINEL_PREFIX}{secrets.token_hex(16)}{_INDENT_SENTINEL_SUFFIX}"
         if sentinel not in text:
             return sentinel
-        index += 1
 
 
 def _protect_leading_indentation(text: str, *, sentinel: str) -> str:

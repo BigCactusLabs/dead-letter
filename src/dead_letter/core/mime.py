@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+from dataclasses import dataclass
 import quopri
 from email import policy
 from email.message import Message
@@ -89,10 +90,16 @@ def _attachment_parser_disagreement_defect(
     )
 
 
-def _extract_raw_attachments_from_stdlib(raw: bytes) -> list[dict[str, Any]]:
-    message = BytesParser(policy=policy.default).parsebytes(raw)
-    extracted: list[dict[str, Any]] = []
+@dataclass(slots=True)
+class _StdlibAttachmentCandidate:
+    part: Message
+    filename: str
+    content_id: str
+    disposition: str
 
+
+def _collect_stdlib_attachment_candidates(message: Message) -> list[_StdlibAttachmentCandidate]:
+    candidates: list[_StdlibAttachmentCandidate] = []
     for part in message.walk():
         if part.is_multipart():
             continue
@@ -104,39 +111,92 @@ def _extract_raw_attachments_from_stdlib(raw: bytes) -> list[dict[str, Any]]:
         if disposition != "attachment" and not filename and not content_id:
             continue
 
-        charset = str(part.get_content_charset() or "utf-8").strip() or "utf-8"
-        payload = part.get_payload(decode=True)
-        if payload is None:
-            raw_payload = part.get_payload()
-            if isinstance(raw_payload, bytes):
-                payload = raw_payload
-            elif isinstance(raw_payload, str):
-                try:
-                    payload = raw_payload.encode(charset, errors="replace")
-                except LookupError:
-                    payload = raw_payload.encode("utf-8", errors="replace")
-            else:
-                payload = b""
+        candidates.append(
+            _StdlibAttachmentCandidate(
+                part=part,
+                filename=filename,
+                content_id=content_id,
+                disposition=disposition,
+            )
+        )
+    return candidates
 
-        if not isinstance(payload, bytes):
+
+def _encode_stdlib_part_payload(part: Message, *, charset: str) -> str:
+    payload = part.get_payload(decode=True)
+    if payload is None:
+        raw_payload = part.get_payload()
+        if isinstance(raw_payload, bytes):
+            payload = raw_payload
+        elif isinstance(raw_payload, str):
+            try:
+                payload = raw_payload.encode(charset, errors="replace")
+            except (LookupError, UnicodeError):
+                payload = raw_payload.encode("utf-8", errors="replace")
+        else:
             payload = b""
 
-        # Keep empty attachments: zero bytes is a valid payload, not absence.
-        encoded_payload = base64.b64encode(payload).decode("ascii")
+    if not isinstance(payload, bytes):
+        payload = b""
 
+    # Keep empty attachments: zero bytes is a valid payload, not absence.
+    return base64.b64encode(payload).decode("ascii")
+
+
+def _materialize_stdlib_attachments(
+    candidates: list[_StdlibAttachmentCandidate],
+    *,
+    include_attachment_payloads: bool = True,
+    include_inline_data_uris: bool = True,
+) -> list[dict[str, Any]]:
+    extracted: list[dict[str, Any]] = []
+    for candidate in candidates:
+        part = candidate.part
+        mail_content_type = str(part.get_content_type() or "").strip().lower()
+        charset = str(part.get_content_charset() or "utf-8").strip() or "utf-8"
+        needs_payload = (
+            include_attachment_payloads
+            or (include_inline_data_uris and bool(candidate.content_id))
+            or ("text/calendar" in mail_content_type)
+        )
+        encoded_payload = (
+            _encode_stdlib_part_payload(part, charset=charset)
+            if needs_payload
+            else None
+        )
         extracted.append(
             {
-                "filename": filename,
-                "content-id": content_id,
-                "mail_content_type": str(part.get_content_type() or "").strip().lower(),
+                "filename": candidate.filename,
+                "content-id": candidate.content_id,
+                "mail_content_type": mail_content_type,
                 "content_transfer_encoding": "base64",
                 "payload": encoded_payload,
-                "content-disposition": str(part.get("Content-Disposition") or disposition).strip(),
+                "content-disposition": str(
+                    part.get("Content-Disposition") or candidate.disposition
+                ).strip(),
                 "charset": charset,
             }
         )
-
     return extracted
+
+
+def _extract_raw_attachments_from_stdlib(
+    raw: bytes | None = None,
+    *,
+    message: Message | None = None,
+    include_attachment_payloads: bool = True,
+    include_inline_data_uris: bool = True,
+) -> list[dict[str, Any]]:
+    if message is None:
+        if raw is None:
+            raise TypeError("expected raw bytes or parsed Message")
+        message = BytesParser(policy=policy.default).parsebytes(raw)
+    candidates = _collect_stdlib_attachment_candidates(message)
+    return _materialize_stdlib_attachments(
+        candidates,
+        include_attachment_payloads=include_attachment_payloads,
+        include_inline_data_uris=include_inline_data_uris,
+    )
 
 
 def _decode_text_part(part: Message) -> str:
@@ -151,15 +211,21 @@ def _decode_text_part(part: Message) -> str:
         return payload.decode("utf-8", errors="replace")
 
 
-def _is_body_text_part(part: Message) -> bool:
+def _is_body_text_part(
+    part: Message,
+    *,
+    maintype: str | None = None,
+    subtype: str | None = None,
+) -> bool:
+    if maintype is None or subtype is None:
+        maintype, _, subtype = part.get_content_type().partition("/")
+    if maintype != "text" or subtype not in {"plain", "html"}:
+        return False
     if str(part.get_content_disposition() or "").strip().lower() == "attachment":
         return False
     if str(part.get_filename() or "").strip():
         return False
-    return part.get_content_maintype() == "text" and part.get_content_subtype() in {
-        "plain",
-        "html",
-    }
+    return True
 
 
 def _embedded_message_content(part: Message) -> tuple[bytes, Message | None]:
@@ -233,54 +299,69 @@ def _walk_top_level_entity(
     part: Message,
     *,
     embedded: bool,
-    plain_bodies: list[str],
-    html_bodies: list[str],
+    plain_parts: list[Message],
+    html_parts: list[Message],
     embedded_messages: list[Message],
 ) -> None:
-    if part.get_content_type() == "message/rfc822":
+    content_type = part.get_content_type()
+    if content_type == "message/rfc822":
         embedded_messages.append(part)
         return
 
     if part.is_multipart():
-        nested = embedded or part.get_content_type() == "multipart/digest"
+        nested = embedded or content_type == "multipart/digest"
         for child in part.get_payload():
             if isinstance(child, Message):
                 _walk_top_level_entity(
                     child,
                     embedded=nested,
-                    plain_bodies=plain_bodies,
-                    html_bodies=html_bodies,
+                    plain_parts=plain_parts,
+                    html_parts=html_parts,
                     embedded_messages=embedded_messages,
                 )
         return
 
-    if embedded or not _is_body_text_part(part):
+    if embedded:
         return
 
-    content = _decode_text_part(part)
-    if part.get_content_subtype() == "html":
-        html_bodies.append(content)
+    maintype, _, subtype = content_type.partition("/")
+    if not _is_body_text_part(part, maintype=maintype, subtype=subtype):
+        return
+
+    if subtype == "html":
+        html_parts.append(part)
     else:
-        plain_bodies.append(content)
+        plain_parts.append(part)
 
 
 def _collect_top_level_entity(
-    raw: bytes,
+    raw: bytes | None = None,
+    *,
+    message: Message | None = None,
+    decode_if_no_embedded: bool = True,
 ) -> tuple[bool, list[str], list[str], list[dict[str, Any]]]:
     """Collect body text scoped to the outer message plus its embedded messages."""
-    message = BytesParser(policy=policy.default).parsebytes(raw)
+    if message is None:
+        if raw is None:
+            raise TypeError("expected raw bytes or parsed Message")
+        message = BytesParser(policy=policy.default).parsebytes(raw)
 
-    plain_bodies: list[str] = []
-    html_bodies: list[str] = []
+    plain_parts: list[Message] = []
+    html_parts: list[Message] = []
     embedded_messages: list[Message] = []
     _walk_top_level_entity(
         message,
         embedded=False,
-        plain_bodies=plain_bodies,
-        html_bodies=html_bodies,
+        plain_parts=plain_parts,
+        html_parts=html_parts,
         embedded_messages=embedded_messages,
     )
 
+    if not embedded_messages and not decode_if_no_embedded:
+        return False, [], [], []
+
+    plain_bodies = [_decode_text_part(part) for part in plain_parts]
+    html_bodies = [_decode_text_part(part) for part in html_parts]
     embedded_attachments = [
         attachment
         for attachment in (_embedded_message_attachment(part) for part in embedded_messages)
@@ -364,12 +445,16 @@ def parse_eml_bytes(
         headers = parsed.headers or {}
         date_value = parse_date(_normalize_header_value(headers.get("Date", "")))
 
+    stdlib_message = BytesParser(policy=policy.default).parsebytes(raw)
     (
         has_embedded_messages,
         top_level_plain,
         top_level_html,
         embedded_attachments,
-    ) = _collect_top_level_entity(raw)
+    ) = _collect_top_level_entity(
+        message=stdlib_message,
+        decode_if_no_embedded=False,
+    )
 
     if has_embedded_messages:
         # mailparser flattens text parts across the whole tree, so an embedded
@@ -386,15 +471,21 @@ def parse_eml_bytes(
     selected_body_kind = selected_candidate.kind if selected_candidate is not None else None
 
     mailparser_attachments = list(parsed.attachments or [])
-    stdlib_attachments = _extract_raw_attachments_from_stdlib(raw)
+    stdlib_candidates = _collect_stdlib_attachment_candidates(stdlib_message)
 
     mailparser_attachment_names = collect_attachment_names(mailparser_attachments)
-    stdlib_attachment_names = collect_attachment_names(stdlib_attachments)
+    stdlib_attachment_names = collect_attachment_names(
+        [{"filename": candidate.filename} for candidate in stdlib_candidates]
+    )
     mailparser_attachment_count = len(mailparser_attachment_names)
     stdlib_attachment_count = len(stdlib_attachment_names)
 
     if stdlib_attachment_count > mailparser_attachment_count:
-        raw_attachments = stdlib_attachments
+        raw_attachments = _materialize_stdlib_attachments(
+            stdlib_candidates,
+            include_attachment_payloads=include_attachment_payloads,
+            include_inline_data_uris=include_inline_data_uris,
+        )
         defects.append(
             _attachment_parser_disagreement_defect(
                 mailparser_count=mailparser_attachment_count,

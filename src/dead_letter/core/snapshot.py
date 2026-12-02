@@ -6,6 +6,7 @@ judgments; apparent authors, headers and attribution remain untrusted claims.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -106,17 +107,22 @@ def _options() -> ConvertOptions:
     )
 
 
-def _normalization_json(options: ConvertOptions) -> str:
-    versions = {}
+@functools.lru_cache(maxsize=None)
+def _dependency_versions() -> tuple[tuple[str, str | None], ...]:
+    versions: list[tuple[str, str | None]] = []
     for package in _RUNTIME_PACKAGES:
         try:
-            versions[package] = metadata.version(package)
+            versions.append((package, metadata.version(package)))
         except metadata.PackageNotFoundError:
-            versions[package] = None
+            versions.append((package, None))
+    return tuple(versions)
+
+
+def _normalization_json(options: ConvertOptions) -> str:
     return json.dumps({
         "snapshot_version": SNAPSHOT_VERSION,
         "options": asdict(options),
-        "runtime_packages": versions,
+        "runtime_packages": dict(_dependency_versions()),
         "python": f"{platform.python_implementation()}-{platform.python_version()}",
         "timestamp_policy": "source_date_header_without_inferred_timezone",
         "zone_order": "pipeline_order_not_verified_chronology",
