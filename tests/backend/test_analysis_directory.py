@@ -1234,13 +1234,27 @@ def test_over_limit_retry_after_stops_dequeuing_before_its_item_records(tmp_path
 
 def test_rate_limit_cooldowns_recorded_out_of_order_each_count(tmp_path, monkeypatch, wire):
     import threading
-    import time
     source, output = tree(tmp_path, [f"{i}.eml" for i in range(5)])
-    first_limited = threading.Event()
+    observed = {cooldown: threading.Event() for cooldown in (1, 2, 3)}
+    counted = {cooldown: threading.Event() for cooldown in (1, 2, 3)}
+    record_order = []
+
+    class Gate(CooldownGate):
+        def observe(self, *args):
+            cooldown = super().observe(*args)
+            if cooldown in observed:
+                observed[cooldown].set()
+            return cooldown
+
+        def joined(self, owner):
+            # The run reads the joined cooldown once per item, as it counts it.
+            cooldown = super().joined(owner)
+            if cooldown is not None:
+                record_order.append(cooldown)
+                counted[cooldown].set()
+            return cooldown
 
     def handler(request):
-        if len(wire["calls"]) == 1:
-            first_limited.set()
         if len(wire["calls"]) <= 3:
             return httpx.Response(429, headers={"retry-after-ms": "0"}, json={})
         return success(request)
@@ -1249,25 +1263,28 @@ def test_rate_limit_cooldowns_recorded_out_of_order_each_count(tmp_path, monkeyp
 
     def staggered_prepare(path, **kwargs):
         if Path(path).name == "1.eml":
-            # Item 1 sends only after item 0's 429 began cooldown 1, so it joins cooldown 2.
-            first_limited.wait(5)
-            time.sleep(0.1)
+            # Item 1 sends only after item 0's 429 began cooldown 1, so it starts cooldown 2.
+            assert observed[1].wait(5)
         return prepare(path, **kwargs)
 
     # Records arrive as cooldown 2, then 1, then 3, then any success.
-    delays = {"0": 0.3, "2": 0.6, "3": 1.0, "4": 1.0}
+    after = {"0": counted[2], "2": counted[1], "3": counted[3], "4": counted[3]}
 
     def staggered(write):
         def persist(target, result):
-            time.sleep(delays.get(target.name.split(".")[0], 0))
+            event = after.get(target.name.split(".")[0])
+            if event is not None:
+                assert event.wait(5)
             return write(target, result)
         return persist
 
     wire["handler"] = handler
+    monkeypatch.setattr(directory, "CooldownGate", Gate)
     monkeypatch.setattr(sidecar, "prepare_eml", staggered_prepare)
     monkeypatch.setattr(sidecar, "_record_attempt", staggered(record_attempt))
     monkeypatch.setattr(sidecar, "_publish", staggered(publish))
     result = run(source, output, jobs=2)
+    assert record_order == [2, 1, 3]
     # Three distinct cooldowns are three throttle events, whatever their record order.
     assert result["status"] == "stopped" and result["stop_reason"] == "provider_throttled"
     assert [item["error_code"] for item in result["items"][:3]] == ["provider_rate_limited"] * 3
