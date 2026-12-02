@@ -70,6 +70,7 @@ from dead_letter.backend.uploads import (
     stage_mbox_upload,
 )
 from dead_letter.backend.watch import WatchManager
+from dead_letter.core._rename import NoReplaceRenameUnavailable, rename_noreplace
 
 ERROR_RESPONSES = {
     400: {"description": "Bad request"},
@@ -117,10 +118,12 @@ def _batch_import_target_path(batch_dir: Path, filename: str, *, index: int = 1)
     return (batch_dir / f"{stem}{suffix}.eml").resolve()
 
 
-# Serializes every upload publish in this process; the no-hard-link fallback
-# relies on it for its existence check.
+# Serializes every upload publish in this process.
 _UPLOAD_PUBLISH_LOCK = threading.Lock()
 _LINK_UNSUPPORTED_ERRNOS = frozenset({errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS})
+# rename_noreplace errnos meaning the filesystem rejects the no-replace flag:
+# EINVAL on Linux, ENOTSUP on macOS FAT and exFAT, ENOSYS without renameat2.
+_RENAME_UNSUPPORTED_ERRNOS = frozenset({errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS})
 
 
 def _write_chunk(handle: BufferedWriter, data: bytes) -> None:
@@ -158,7 +161,10 @@ async def _stream_upload_to_part(directory: Path, upload: _UploadReader) -> Path
 def _link_no_replace(part: Path, candidate: Path) -> None:
     """Give the complete part file its final name; raise FileExistsError if taken.
 
-    The caller removes the part file's own name afterwards.
+    Tries a hard link, then an atomic no-replace rename, then an exclusive copy,
+    each only when the filesystem does not support the one before. None of them
+    replaces an existing file. The caller removes the part file's own name
+    afterwards, if it still has one.
     """
     try:
         os.link(part, candidate)
@@ -167,19 +173,54 @@ def _link_no_replace(part: Path, candidate: Path) -> None:
     except OSError as exc:
         if exc.errno not in _LINK_UNSUPPORTED_ERRNOS:
             raise
-        # No hard links here (an exFAT or FAT Inbox, say). Claim the name with an
-        # exclusive create, which fails for any existing file whoever made it,
-        # then replace only that empty placeholder with the complete part file.
-        # Both steps run in this synchronous call, so no coroutine here (Watch
-        # included) can run between them; another process can see the empty
-        # placeholder for that instant, but no existing file is ever replaced.
-        os.close(os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
-        try:
-            os.replace(part, candidate)
-        except BaseException:
+    else:
+        return
+    # No hard links here (an exFAT or FAT Inbox, say). Move the complete part
+    # file onto the name with a rename that fails if the name exists, so the
+    # name never holds a partial file and no existing file is replaced.
+    try:
+        rename_noreplace(part, candidate)
+    except FileExistsError:
+        raise
+    except NoReplaceRenameUnavailable:
+        pass
+    except OSError as exc:
+        if exc.errno not in _RENAME_UNSUPPORTED_ERRNOS:
+            raise
+    else:
+        return
+    _copy_no_replace(part, candidate)
+
+
+def _copy_no_replace(part: Path, candidate: Path) -> None:
+    """Copy the part file into a name this call creates exclusively.
+
+    For filesystems with neither hard links nor a no-replace rename (FAT and
+    exFAT on macOS). The exclusive create fails for any existing file, whoever
+    made it. The copy runs inside the synchronous publish step, so Watch in this
+    server cannot see the name before it is suppressed, but other processes can
+    see a partial file while it runs, and a server exit mid-copy leaves a
+    partial ``.eml`` that Watch can submit after a restart.
+    """
+    fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o666)
+    try:
+        with os.fdopen(fd, "wb", closefd=False) as target, part.open("rb") as source:
+            shutil.copyfileobj(source, target, _IMPORT_STREAM_CHUNK_SIZE)
+    except BaseException:
+        # Remove the name only while it still holds the file created above,
+        # never a file another process has put there since. Identity is
+        # compared now, not at create: FAT and exFAT on macOS give a file its
+        # lasting inode number only when its first data is written.
+        ours = False
+        with suppress(OSError):
+            ours = os.path.samestat(os.fstat(fd), os.lstat(candidate))
+        with suppress(OSError):
+            os.close(fd)
+        if ours:
             with suppress(OSError):
                 os.unlink(candidate)
-            raise
+        raise
+    os.close(fd)
 
 
 def _publish_upload(

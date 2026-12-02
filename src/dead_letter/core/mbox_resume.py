@@ -20,6 +20,8 @@ from importlib.metadata import version
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from dead_letter.core._rename import NoReplaceRenameUnavailable, rename_noreplace
+
 MAX_RECEIPT_BYTES = 1024 * 1024
 _HEX = re.compile(r"[0-9a-f]{64}\Z")
 # os.link errnos meaning the output filesystem cannot provide no-clobber links.
@@ -177,32 +179,10 @@ _LIMIT_MESSAGES = frozenset({"Resume receipt exceeds 1 MiB", "Resume bundle exce
 
 def _rename_directory_noreplace(source: Path, target: Path) -> None:
     """Publish a complete directory without replacing even an empty destination."""
-    if os.name == "nt":
-        os.rename(source, target)  # Windows rename never replaces an existing path.
-        return
-    import ctypes
-    import errno
-
     try:
-        libc = ctypes.CDLL(None, use_errno=True)
-        if sys.platform == "linux":
-            rename = libc.renameat2
-            rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-            args = (-100, os.fsencode(source), -100, os.fsencode(target), 1)  # AT_FDCWD, RENAME_NOREPLACE
-        elif sys.platform == "darwin":
-            rename = libc.renamex_np
-            rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
-            args = (os.fsencode(source), os.fsencode(target), 4)  # RENAME_EXCL
-        else:
-            raise AttributeError("No supported exclusive directory rename")
-    except (AttributeError, OSError) as exc:
+        rename_noreplace(source, target)
+    except NoReplaceRenameUnavailable as exc:
         raise MboxResumeError("mbox_resume_unsupported", "Exclusive bundle publication is unavailable") from exc
-    rename.restype = ctypes.c_int
-    # ctypes calls must not bypass the Python audit event used by os.rename.
-    sys.audit("os.rename", os.fspath(source), os.fspath(target), -1, -1)
-    if rename(*args):
-        code = ctypes.get_errno() or errno.EIO
-        raise OSError(code, os.strerror(code))
 
 
 def _probe_bundle_publication(state: Path) -> None:

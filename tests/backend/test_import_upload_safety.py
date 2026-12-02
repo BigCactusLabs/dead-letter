@@ -4,9 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import os
+import stat as stat_module
+import sys
 import threading
-from contextlib import suppress
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
+from typing import Any
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -65,6 +70,45 @@ def _visible_eml(directory: Path) -> list[Path]:
 
 def _leftovers(directory: Path) -> list[str]:
     return sorted(path.name for path in directory.iterdir())
+
+
+def _no_links(code: int) -> Callable[[object, object], None]:
+    def no_links(_src: object, _dst: object) -> None:
+        raise OSError(code, "hard links unsupported")
+
+    return no_links
+
+
+def _is_eml(value: object) -> bool:
+    return isinstance(value, (str, bytes, os.PathLike)) and os.fsdecode(value).lower().endswith(".eml")
+
+
+_AUDIT: dict[str, object] = {"hooked": False, "observer": None}
+
+
+def _dispatch_audit(event: str, args: tuple[Any, ...]) -> None:
+    observer = _AUDIT["observer"]
+    if callable(observer):
+        observer(event, args)
+
+
+@contextmanager
+def _observe_audit(observer: Callable[[str, tuple[Any, ...]], None]) -> Iterator[None]:
+    """Run ``observer`` on audit events inside the block, whatever API raises them.
+
+    os.open, open(), os.rename, os.replace and the ctypes no-replace rename all
+    raise audit events, so a test can watch or interfere with the publish step
+    without depending on how it is implemented. Audit hooks cannot be removed,
+    so one dispatcher is installed once and disarmed after each block.
+    """
+    if not _AUDIT["hooked"]:
+        sys.addaudithook(_dispatch_audit)
+        _AUDIT["hooked"] = True
+    _AUDIT["observer"] = observer
+    try:
+        yield
+    finally:
+        _AUDIT["observer"] = None
 
 
 def _pause_upload_reads(monkeypatch: pytest.MonkeyPatch, *, pause_on_call: int) -> tuple[asyncio.Event, asyncio.Event]:
@@ -299,14 +343,48 @@ def test_watch_manager_release_suppressed_path(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
+async def test_publish_uses_a_hard_link_where_the_filesystem_has_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def not_reached(*_args: object) -> None:
+        raise AssertionError("a working hard link needs no fallback")
+
+    monkeypatch.setattr(api_mod, "rename_noreplace", not_reached)
+    monkeypatch.setattr(api_mod, "_copy_no_replace", not_reached)
+    inbox = tmp_path / "Inbox"
+    inbox.mkdir()
+    (inbox / "hello.eml").write_bytes(b"existing")
+    settings = WorkflowSettings(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
+
+    imported = await api_mod._write_import_file(
+        settings, "hello.eml", _PausingReader([b"new ", b"mail"], pause_at=-1),
+    )
+
+    assert imported == (inbox / "hello-2.eml").resolve()
+    assert imported.read_bytes() == b"new mail"
+    assert (inbox / "hello.eml").read_bytes() == b"existing"
+    assert _leftovers(inbox) == ["hello-2.eml", "hello.eml"]
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("code", [errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS])
-async def test_publish_falls_back_to_checked_rename_without_hard_links(
+async def test_publish_falls_back_to_no_replace_rename_without_hard_links(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int,
 ) -> None:
-    def no_links(_src: object, _dst: object) -> None:
-        raise OSError(code, "hard links unsupported")
+    monkeypatch.setattr(api_mod.os, "link", _no_links(code))
+    real_rename = api_mod.rename_noreplace
+    attempts: list[tuple[str, list[str], bytes]] = []
 
-    monkeypatch.setattr(api_mod.os, "link", no_links)
+    def observed_rename(source: Path, target: Path) -> None:
+        # What any other process could see in the Inbox at each attempt.
+        attempts.append((target.name, _leftovers(target.parent), source.read_bytes()))
+        real_rename(source, target)
+
+    def not_reached(*_args: object) -> None:
+        raise AssertionError("a working no-replace rename needs no copy")
+
+    monkeypatch.setattr(api_mod, "rename_noreplace", observed_rename)
+    monkeypatch.setattr(api_mod, "_copy_no_replace", not_reached)
     inbox = tmp_path / "Inbox"
     inbox.mkdir()
     (inbox / "hello.eml").write_bytes(b"existing")
@@ -317,11 +395,53 @@ async def test_publish_falls_back_to_checked_rename_without_hard_links(
         settings, "hello.eml", _PausingReader([b"new ", b"mail"], pause_at=-1), on_publish=published.append,
     )
 
+    # The real rename refused the taken name, then moved the complete part file
+    # onto the free one; neither name held anything of this upload beforehand.
+    assert [name for name, _, _ in attempts] == ["hello.eml", "hello-2.eml"]
+    for _, listing, content in attempts:
+        assert len(listing) == 2 and listing[1] == "hello.eml"
+        assert listing[0].startswith(".upload-") and listing[0].endswith(".part")
+        assert content == b"new mail"
     assert imported == (inbox / "hello-2.eml").resolve()
     assert imported.read_bytes() == b"new mail"
     assert (inbox / "hello.eml").read_bytes() == b"existing"
     assert published == [imported]
     assert _leftovers(inbox) == ["hello-2.eml", "hello.eml"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("code", [errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS])
+async def test_link_fallback_puts_nothing_at_the_name_before_the_complete_upload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int,
+) -> None:
+    # A server exit at any instant must not leave an empty or partial .eml that
+    # Watch would submit on restart: the name may only appear by moving the
+    # complete part file onto it, so nothing opens or creates the .eml name.
+    monkeypatch.setattr(api_mod.os, "link", _no_links(code))
+    inbox = tmp_path / "Inbox"
+    settings = WorkflowSettings(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
+    opened: list[str] = []
+    moves: list[tuple[str, str, bool]] = []
+
+    def observe(event: str, args: tuple[Any, ...]) -> None:
+        if event == "open" and _is_eml(args[0]):
+            opened.append(os.fsdecode(args[0]))
+        elif event == "os.rename" and _is_eml(args[1]):
+            target = os.fsdecode(args[1])
+            moves.append((Path(os.fsdecode(args[0])).name, Path(target).name, os.path.lexists(target)))
+
+    with _observe_audit(observe):
+        imported = await api_mod._write_import_file(
+            settings, "hello.eml", _PausingReader([b"new ", b"mail"], pause_at=-1),
+        )
+
+    assert opened == []
+    assert len(moves) == 1
+    source, target, existed = moves[0]
+    assert source.startswith(".upload-") and source.endswith(".part")
+    assert (target, existed) == ("hello.eml", False)
+    assert imported.read_bytes() == b"new mail"
+    assert _leftovers(inbox) == ["hello.eml"]
 
 
 @pytest.mark.anyio
@@ -391,62 +511,207 @@ async def test_publish_never_replaces_existing_file_and_cleans_part_on_collision
 async def test_fallback_publish_never_replaces_a_file_another_writer_creates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int,
 ) -> None:
-    def no_links(_src: object, _dst: object) -> None:
-        raise OSError(code, "hard links unsupported")
+    monkeypatch.setattr(api_mod.os, "link", _no_links(code))
+    taken: list[str] = []
 
-    competitor_wrote: list[Path] = []
+    def take_first_name(event: str, args: tuple[Any, ...]) -> None:
+        # Another process writes the name just as the first move starts.
+        if event == "os.rename" and _is_eml(args[1]) and not taken:
+            target = Path(os.fsdecode(args[1]))
+            taken.append(target.name)
+            target.write_bytes(b"other writer")
 
-    def race_then(real):
-        def wrapper(src: object, dst: object) -> None:
-            # Another process creates the name exclusively just before the move.
-            target = Path(dst)
-            if target.name.endswith(".eml"):
-                try:
-                    with open(target, "xb") as handle:
-                        handle.write(b"other writer")
-                    competitor_wrote.append(target)
-                except FileExistsError:
-                    pass
-            real(src, dst)
-
-        return wrapper
-
-    monkeypatch.setattr(api_mod.os, "link", no_links)
-    monkeypatch.setattr(api_mod.os, "rename", race_then(api_mod.os.rename))
-    monkeypatch.setattr(api_mod.os, "replace", race_then(api_mod.os.replace))
     inbox = tmp_path / "Inbox"
     settings = WorkflowSettings(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
 
-    imported = await api_mod._write_import_file(
-        settings, "hello.eml", _PausingReader([b"new ", b"mail"], pause_at=-1),
-    )
-    monkeypatch.undo()
+    with _observe_audit(take_first_name):
+        imported = await api_mod._write_import_file(
+            settings, "hello.eml", _PausingReader([b"new ", b"mail"], pause_at=-1),
+        )
 
+    assert taken == ["hello.eml"]
+    assert (inbox / "hello.eml").read_bytes() == b"other writer"
+    assert imported == (inbox / "hello-2.eml").resolve()
     assert imported.read_bytes() == b"new mail"
-    for path in competitor_wrote:
-        assert path != imported
-        assert path.read_bytes() == b"other writer"
-    assert not any(name.endswith(".part") for name in _leftovers(inbox))
+    assert _leftovers(inbox) == ["hello-2.eml", "hello.eml"]
 
 
 @pytest.mark.anyio
-async def test_fallback_publish_removes_placeholder_when_replace_fails(
+async def test_failed_fallback_move_never_removes_a_file_at_the_name(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def no_links(_src: object, _dst: object) -> None:
-        raise OSError(errno.EPERM, "hard links unsupported")
+    monkeypatch.setattr(api_mod.os, "link", _no_links(errno.EPERM))
 
-    def broken_move(_src: object, _dst: object) -> None:
-        raise OSError(errno.EIO, "I/O error")
+    def take_name_then_fail(event: str, args: tuple[Any, ...]) -> None:
+        # Another process writes the name as the move starts; the move then fails.
+        if event == "os.rename" and _is_eml(args[1]):
+            Path(os.fsdecode(args[1])).write_bytes(b"other writer")
+            raise OSError(errno.EIO, "I/O error")
 
-    monkeypatch.setattr(api_mod.os, "link", no_links)
-    monkeypatch.setattr(api_mod.os, "rename", broken_move)
-    monkeypatch.setattr(api_mod.os, "replace", broken_move)
     inbox = tmp_path / "Inbox"
     settings = WorkflowSettings(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
 
-    with pytest.raises(OSError, match="I/O error"):
+    with pytest.raises(OSError, match="I/O error"), _observe_audit(take_name_then_fail):
         await api_mod._write_import_file(settings, "hello.eml", _PausingReader([b"mail"], pause_at=-1))
-    monkeypatch.undo()
 
-    assert _leftovers(inbox) == []
+    assert _leftovers(inbox) == ["hello.eml"]
+    assert (inbox / "hello.eml").read_bytes() == b"other writer"
+
+
+def _no_exclusive_rename(failure: str) -> Callable[[Path, Path], None]:
+    def no_exclusive_rename(_source: Path, _target: Path) -> None:
+        # Fails whether or not the name is taken, so the copy's own exclusive
+        # create is what keeps an existing file.
+        if failure == "unavailable":
+            raise api_mod.NoReplaceRenameUnavailable("Atomic no-replace rename is unavailable")
+        code = getattr(errno, failure)
+        raise OSError(code, os.strerror(code))
+
+    return no_exclusive_rename
+
+
+# The no-replace rename is missing (no symbol, other platform) or the filesystem
+# rejects its flag: EINVAL on Linux, ENOTSUP from macOS FAT and exFAT, ENOSYS
+# from a kernel without renameat2.
+NO_EXCLUSIVE_RENAME = ["unavailable", "EINVAL", "ENOTSUP", "EOPNOTSUPP", "ENOSYS"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failure", NO_EXCLUSIVE_RENAME)
+async def test_publish_copies_into_an_exclusive_name_without_link_or_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str,
+) -> None:
+    monkeypatch.setattr(api_mod.os, "link", _no_links(errno.ENOTSUP))
+    monkeypatch.setattr(api_mod, "rename_noreplace", _no_exclusive_rename(failure))
+    inbox = tmp_path / "Inbox"
+    inbox.mkdir()
+    (inbox / "hello.eml").write_bytes(b"existing")
+    settings = WorkflowSettings(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
+    published: list[tuple[Path, bytes]] = []
+
+    imported = await api_mod._write_import_file(
+        settings, "hello.eml", _PausingReader([b"new ", b"mail"], pause_at=-1),
+        on_publish=lambda path: published.append((path, path.read_bytes())),
+    )
+
+    assert imported == (inbox / "hello-2.eml").resolve()
+    assert published == [(imported, b"new mail")]
+    assert (inbox / "hello.eml").read_bytes() == b"existing"
+    assert _leftovers(inbox) == ["hello-2.eml", "hello.eml"]
+
+
+@pytest.mark.anyio
+async def test_copy_fallback_never_replaces_a_file_another_writer_creates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(api_mod.os, "link", _no_links(errno.ENOTSUP))
+    monkeypatch.setattr(api_mod, "rename_noreplace", _no_exclusive_rename("ENOTSUP"))
+    taken: list[str] = []
+
+    def take_first_name(event: str, args: tuple[Any, ...]) -> None:
+        # Another process creates the name just before the exclusive create.
+        if event == "open" and _is_eml(args[0]) and not taken:
+            target = Path(os.fsdecode(args[0]))
+            taken.append(target.name)
+            with open(target, "xb") as handle:
+                handle.write(b"other writer")
+
+    inbox = tmp_path / "Inbox"
+    settings = WorkflowSettings(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
+
+    with _observe_audit(take_first_name):
+        imported = await api_mod._write_import_file(
+            settings, "hello.eml", _PausingReader([b"new ", b"mail"], pause_at=-1),
+        )
+
+    assert taken == ["hello.eml"]
+    assert (inbox / "hello.eml").read_bytes() == b"other writer"
+    assert imported == (inbox / "hello-2.eml").resolve()
+    assert imported.read_bytes() == b"new mail"
+    assert _leftovers(inbox) == ["hello-2.eml", "hello.eml"]
+
+
+def _fat_style_inode_numbers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Report a stand-in inode number for empty files.
+
+    FAT and exFAT on macOS do this until a file's first data is written, so an
+    identity taken at create differs from the same file's identity later.
+    """
+    def stand_in(real: Callable[..., os.stat_result]) -> Callable[..., os.stat_result]:
+        def stat(*args: object, **kwargs: object) -> os.stat_result:
+            result = real(*args, **kwargs)
+            if not stat_module.S_ISREG(result.st_mode) or result.st_size:
+                return result
+            fields = list(result)
+            fields[1] = 2**64 - 1 - result.st_ino
+            return os.stat_result(fields)
+
+        return stat
+
+    monkeypatch.setattr(api_mod.os, "fstat", stand_in(os.fstat))
+    monkeypatch.setattr(api_mod.os, "lstat", stand_in(os.lstat))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("fat_inodes", [False, True])
+@pytest.mark.parametrize("swapped", [
+    False,
+    pytest.param(True, marks=pytest.mark.skipif(
+        os.name == "nt", reason="Windows cannot replace a file that is open for writing",
+    )),
+])
+async def test_failed_copy_removes_only_the_file_it_created(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, swapped: bool, fat_inodes: bool,
+) -> None:
+    monkeypatch.setattr(api_mod.os, "link", _no_links(errno.ENOTSUP))
+    monkeypatch.setattr(api_mod, "rename_noreplace", _no_exclusive_rename("ENOTSUP"))
+    if fat_inodes:
+        _fat_style_inode_numbers(monkeypatch)
+    inbox = tmp_path / "Inbox"
+
+    def copy_then_fail(source, target, *args: object) -> None:
+        target.write(source.read(4))
+        target.flush()
+        if swapped:
+            # Another process replaces the name with its own file mid-copy.
+            other = inbox / "other.tmp"
+            other.write_bytes(b"other writer")
+            os.replace(other, inbox / "hello.eml")
+        raise OSError(errno.EIO, "I/O error")
+
+    monkeypatch.setattr(api_mod.shutil, "copyfileobj", copy_then_fail)
+    settings = WorkflowSettings(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
+
+    with pytest.raises(OSError, match="I/O error"):
+        await api_mod._write_import_file(settings, "hello.eml", _PausingReader([b"new ", b"mail"], pause_at=-1))
+
+    if swapped:
+        assert _leftovers(inbox) == ["hello.eml"]
+        assert (inbox / "hello.eml").read_bytes() == b"other writer"
+    else:
+        assert _leftovers(inbox) == []
+
+
+@pytest.mark.anyio
+async def test_import_endpoint_publishes_by_copy_without_link_or_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(api_mod.os, "link", _no_links(errno.ENOTSUP))
+    monkeypatch.setattr(api_mod, "rename_noreplace", _no_exclusive_rename("ENOTSUP"))
+    inbox = tmp_path / "Inbox"
+    manager = _RecordingJobManager()
+    app = create_app(
+        browser=FilesystemBrowser(root=tmp_path), settings_path=tmp_path / "settings.json",
+        manager=manager, worker_count=1,
+    )
+    app.state.settings.save(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+        response = await client.post(
+            "/api/import", headers=await csrf_headers(client),
+            files={"file": ("hello.eml", PAYLOAD, "message/rfc822")},
+        )
+
+    assert response.status_code == 202
+    assert (inbox / "hello.eml").read_bytes() == PAYLOAD
+    assert _leftovers(inbox) == ["hello.eml"]
+    assert manager.requests == [("import", str((inbox / "hello.eml").resolve()))]
