@@ -108,14 +108,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   handle when started again during a stop (#316).
 - Web UI: EML uploads stream into a hidden part file and appear in the Inbox
   only when complete, so Watch can no longer pick up a paused upload as a
-  second job, and a cancelled upload leaves no partial `.eml` behind (#317).
+  second job, and a cancelled upload leaves no partial `.eml` behind. An
+  Inbox without hard links publishes with a rename that never replaces an
+  existing file. Where the filesystem has neither (FAT or exFAT on macOS), the
+  upload is copied into a newly created, exclusively claimed name, and a crash
+  during that copy can leave a partial `.eml` (#317).
+- Watch no longer creates a second job for a file uploaded through the web UI
+  when its event waits behind a full queue, and a file that keeps changing no
+  longer blocks stable files queued behind it: Watch rechecks the changing
+  file after the waiting work and submits it once it stops changing (#316).
+- Conversion, bundle and snapshot reads open each `.eml` once without
+  blocking and read from that same descriptor. A FIFO or device named `.eml`
+  now fails at once instead of hanging the CLI, API or MCP tool (#318).
+- `delete_eml` and bundle `move`/`delete` leave the source in place and
+  fail if it was replaced after it was read. Bundle `copy` writes the bytes
+  that were converted (#318).
+- When several paths in an input tree point to one file, directory conversion
+  and directory analysis keep the file's own path, or the alias that sorts
+  first, instead of whichever path the walk found first. An analysis sidecar
+  written under a different alias by an earlier version is not reused (#318).
+- Directory discovery keeps going when a directory listing fails partway
+  (#318).
 
 ### Security
 
-- MCP `convert_directory` re-checks each admitted file before reading it; a
-  file that no longer resolves to a regular file inside the directory (swapped
-  for an escaping symlink, a symlink loop or a FIFO) is reported as a per-file
-  `conversion_error` and is not opened (#318).
+- MCP `convert_directory` binds each admitted file to the device and inode
+  seen at admission and reads it through one nonblocking descriptor. An entry
+  swapped afterwards (a FIFO, a symlink escaping the directory, a symlink loop
+  or a replaced file) is reported as a per-file `conversion_error`, and none
+  of its bytes are read (#318).
 
 ## [0.4.11] - 2026-11-27
 
