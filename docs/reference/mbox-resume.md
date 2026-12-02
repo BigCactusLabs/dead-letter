@@ -91,7 +91,10 @@ this changed converter, not silently migrated.
 
 Each record binds the scanner's ordinal, original stored-byte hash and offsets.
 The archive is hashed with bounded reads before each run, then scanned in source
-order; every completed output file is also hashed before reuse. Resume saves MIME
+order; every completed output file is also hashed before reuse. A record with a
+saved receipt is framed and hashed without writing its temporary EML; the EML is
+staged from the same byte range, re-read and re-hashed, only if the receipt
+cannot be reused. Resume saves MIME
 conversion work, not the full-source verification/framing pass. It is not a
 constant-time seek checkpoint. The source must remain immutable during a run;
 metadata checks detect ordinary replacement/mutation, not adversarial restoration

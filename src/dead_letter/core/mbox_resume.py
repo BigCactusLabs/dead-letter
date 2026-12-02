@@ -15,7 +15,7 @@ import sqlite3
 import stat
 import sys
 from contextlib import ExitStack, closing, contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -521,6 +521,16 @@ class ResumeJournal:
                 (receipt, size, digest, identity["index"]),
             )
 
+    def receipt_hint(self, index: int) -> bool:
+        """Whether recover() may reuse this index; a framing hint, not a check.
+
+        True only selects hash-only framing for the record. recover() still
+        validates the full identity, receipt and output bytes, and a miss
+        stages the record from its validated byte range before conversion.
+        """
+        row = self.db.execute("SELECT phase FROM records WHERE id=?", (index,)).fetchone()
+        return row is not None and row[0] in ("prepared", "complete")
+
     def recover(self, identity: dict[str, Any]) -> tuple[Path, dict[str, Any], str, int] | None:
         row = self.load(identity)
         if row is None or row["phase"] not in {"prepared", "complete"}:
@@ -657,7 +667,7 @@ def convert_mbox_resumable(
     ``MboxCancelled`` between bounded reads or while a worker runs; the record
     in progress stays unprepared and is retried by the next run.
     """
-    from dead_letter.core.mbox import MboxFormatError, _raise_if_cancelled, iter_mbox
+    from dead_letter.core.mbox import MboxFormatError, _frame_mbox, _raise_if_cancelled
     from dead_letter.core.mbox_import import MboxConversion, _convert_record
     from dead_letter.core.mbox_isolation import MboxBudgetError, convert_record_isolated
 
@@ -692,8 +702,10 @@ def convert_mbox_resumable(
         with ResumeJournal(root, contract, bundles=bundles) as journal:
             if _signature(source.stat()) != before:
                 raise _conflict("MBOX changed before framing")
-            with closing(iter_mbox(source, limits=limits, unescape=unescape, **cancel_options)) as records:
-                for record in records:
+            with closing(_frame_mbox(
+                source, limits=limits, unescape=unescape, defer=journal.receipt_hint, **cancel_options,
+            )) as records:
+                for record, materialize in records:
                     _raise_if_cancelled(cancel_requested)
                     # The staged member name is fixed, so the journal identity
                     # is stable across reruns that stage it again.
@@ -706,6 +718,9 @@ def convert_mbox_resumable(
                             locator, output, True, provenance(record), receipt["diagnostics"],
                         )
                     else:
+                        if materialize is not None:
+                            # A likely hit missed: stage the EML only now.
+                            record = replace(record, path=materialize())
                         retained = journal.retained_limit(identity)
                         attempt = journal.start(identity)
                         outcome = "new" if attempt == 1 else "retried"

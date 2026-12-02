@@ -7,7 +7,9 @@ import os
 import re
 import stat
 from collections.abc import Callable, Iterator
+from contextlib import closing
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import BinaryIO, Literal
@@ -242,6 +244,41 @@ def iter_mbox(
     yielding. A true value raises ``MboxCancelled`` and removes private staging;
     it does not interrupt a blocked filesystem call or alter the source.
     """
+    with closing(_frame_mbox(
+        path, limits=limits, unescape=unescape, cancel_requested=cancel_requested,
+    )) as frames:
+        for record, _materialize in frames:
+            yield record
+
+
+def _stored_line(fragment: bytes, in_headers: bool, line_start: bool, unescape: UnescapeMode) -> bytes:
+    """The bytes a stored line contributes to the staged EML."""
+    if not in_headers and line_start:
+        if unescape == "mboxrd" and _RD_QUOTE.match(fragment):
+            return fragment[1:]
+        if unescape in ("mboxo", "mboxcl") and fragment.startswith(b">From "):
+            return fragment[1:]
+    return fragment
+
+
+def _frame_mbox(
+    path: str | Path,
+    *,
+    limits: MboxLimits | None = None,
+    unescape: UnescapeMode = "preserve",
+    cancel_requested: Callable[[], bool] | None = None,
+    defer: Callable[[int], bool] | None = None,
+) -> Iterator[tuple[MboxRecord, Callable[[], Path] | None]]:
+    """The ``iter_mbox`` framer, yielding ``(record, materialize)`` pairs.
+
+    When ``defer(index)`` is true, that record is framed and hashed without
+    writing its EML: it is yielded with ``path=None`` and, if it is admitted
+    (no error, non-empty), a ``materialize`` callable. Calling it before the
+    iterator advances re-reads the record's byte range from the same open
+    source, applies the same unescaping, requires the same SHA-256, and returns
+    the staged path exactly as an eager record would carry it. Otherwise
+    ``materialize`` is None and the record is the one ``iter_mbox`` yields.
+    """
     if cancel_requested is not None and not callable(cancel_requested):
         raise ValueError("MBOX cancel_requested must be callable")
     _raise_if_cancelled(cancel_requested)
@@ -275,7 +312,42 @@ def iter_mbox(
         framing: str | None = None
         # Validated end of a length-framed record; its body is never scanned.
         record_end: int | None = None
+        deferred = False
+        # Identifies the record a materialize() call may still stage.
+        current = 0
         with staged.open("wb") as output:
+
+            def replay(begin: int, end: int, expected: str, token: int) -> Path:
+                if token != current:
+                    raise RuntimeError("MBOX record can only be materialized before the iterator advances")
+                _check_source(fd, source, initial, initial_path)
+                resume_at = stream.tell()
+                try:
+                    stream.seek(begin)
+                    output.seek(0)
+                    output.truncate()
+                    hasher = hashlib.sha256()
+                    position, headers = begin, True
+                    while position < end:
+                        _raise_if_cancelled(cancel_requested)
+                        # An admitted record has only complete lines within the
+                        # line limit, so these reads repeat the framing reads.
+                        line = stream.readline(min(limits.max_line_bytes + 1, end - position))
+                        if not line:
+                            raise MboxFormatError("MBOX changed during import; use an immutable export and rerun")
+                        position += len(line)
+                        hasher.update(line)
+                        output.write(_stored_line(line, headers, True, unescape))
+                        if headers and line in {b"\n", b"\r\n"}:
+                            headers = False
+                    if hasher.hexdigest() != expected:
+                        raise MboxFormatError("MBOX changed during import; use an immutable export and rerun")
+                    output.flush()
+                finally:
+                    stream.seek(resume_at)
+                _check_source(fd, source, initial, initial_path)
+                return staged
+
             while True:
                 _raise_if_cancelled(cancel_requested)
                 start = offset
@@ -306,12 +378,18 @@ def iter_mbox(
                     if index:
                         output.flush()
                         _raise_if_cancelled(cancel_requested)
+                        admitted = error is None and size > 0
+                        materialize = None
+                        if deferred and admitted:
+                            materialize = partial(replay, message_offset, start, digest.hexdigest(), index)
+                        current = index
                         yield MboxRecord(
                             index, envelope_offset, message_offset, start,
-                            digest.hexdigest(), staged if error is None and size else None,
+                            digest.hexdigest(), staged if admitted and not deferred else None,
                             error or ("mbox_empty_message" if not size else None),
                             framing,
-                        )
+                        ), materialize
+                        current = 0
                         _raise_if_cancelled(cancel_requested)
                         _check_source(fd, source, initial, initial_path)
                         output.seek(0)
@@ -327,6 +405,7 @@ def iter_mbox(
                     line_start = True
                     lengths = _ContentLength()
                     framing = None
+                    deferred = defer is not None and bool(defer(index))
                     continue
                 if not index:
                     raise MboxFormatError("Non-empty MBOX must begin with a supported From postmark")
@@ -356,14 +435,8 @@ def iter_mbox(
                 elif in_headers and framed:
                     # A folded continuation, or the rest of an over-long line.
                     lengths.feed(fragment)
-                if error is None:
-                    data = fragment
-                    if not in_headers and line_start:
-                        if unescape == "mboxrd" and _RD_QUOTE.match(data):
-                            data = data[1:]
-                        elif unescape in ("mboxo", "mboxcl") and data.startswith(b">From "):
-                            data = data[1:]
-                    output.write(data)
+                if error is None and not deferred:
+                    output.write(_stored_line(fragment, in_headers, line_start, unescape))
                 if in_headers and fragment in {b"\n", b"\r\n"} and line_start:
                     in_headers = False
                     if framed:
