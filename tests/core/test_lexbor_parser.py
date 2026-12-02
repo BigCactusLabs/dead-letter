@@ -273,7 +273,7 @@ def test_node_identity_holds_across_separate_queries() -> None:
     assert tree.css("img")[0].mem_id == tree.css("img")[0].mem_id
     assert tree.css_first("p").mem_id != queried.mem_id
 
-    body_html, quoted_html, found = _split_node_html(tree.body, queried.mem_id)
+    body_html, quoted_html, found = _split_node_html(tree.body, queried)
     assert found is True
     assert body_html == "<body><div><p>a</p></div></body>"
     assert quoted_html == '<body><div><div id="divRplyFwdMsg">q</div></div><img src="x"></body>'

@@ -525,3 +525,104 @@ class TestHtmlSanitizationSecurityBoundaries:
         )
         assert len(sanitize_calls) == 1
         assert "<script>" in sanitize_calls[0]
+
+
+def _best_of(run, repeats: int = 3) -> float:
+    return min(run() for _ in range(repeats))
+
+
+class TestI321DeepNestingHtmlSplit:
+    """#321 item 1: Outlook splits join per-level tags once, O(depth + size)."""
+
+    DEPTH = 1500
+
+    @staticmethod
+    def _top_level_outlook(depth: int, payload: int) -> str:
+        return (
+            "<div>" * depth
+            + "<p>" + "x" * payload + "</p>"
+            + '<div id="divRplyFwdMsg"><p>From: A</p></div>'
+            + "<p>" + "q" * payload + "</p>"
+            + "</div>" * depth
+        )
+
+    @staticmethod
+    def _scoped_outlook(depth: int, payload: int) -> str:
+        return (
+            '<div class="gmail_quote"><blockquote>hi</blockquote>'
+            + "<div>" * depth
+            + "<p>" + "x" * payload + "</p>"
+            + '<div id="divRplyFwdMsg"><p>From: A</p></div>'
+            + "<p>" + "q" * payload + "</p>"
+            + "</div>" * depth
+            + "</div>"
+        )
+
+    def _split_seconds(self, payload: int) -> float:
+        tree = html_parser_mod.parse_html(self._top_level_outlook(self.DEPTH, payload))
+        root, boundary = tree.body, tree.css_first("#divRplyFwdMsg")
+
+        def run() -> float:
+            started = time.perf_counter()
+            html_conv_mod._split_node_html(root, boundary)
+            return time.perf_counter() - started
+
+        return _best_of(run)
+
+    def _scoped_seconds(self, payload: int) -> float:
+        html = self._scoped_outlook(self.DEPTH, payload)
+
+        def run() -> float:
+            tree = html_parser_mod.parse_html(html)
+            boundary = tree.css_first("#divRplyFwdMsg")
+            scope = tree.css_first("div.gmail_quote")
+            started = time.perf_counter()
+            html_conv_mod._extract_scoped_history(boundary, scope)
+            return time.perf_counter() - started
+
+        return _best_of(run)
+
+    def test_top_level_split_cost_does_not_multiply_payload_by_depth(self) -> None:
+        # Re-wrapping per level made a 100x payload ~40x slower at this depth;
+        # a single join keeps it within a small constant of the depth cost.
+        small, large = self._split_seconds(10_000), self._split_seconds(1_000_000)
+        assert large < small * 10, (small, large)
+
+    def test_scoped_history_cost_does_not_multiply_payload_by_depth(self) -> None:
+        small, large = self._scoped_seconds(10_000), self._scoped_seconds(1_000_000)
+        assert large < small * 10, (small, large)
+
+    def test_split_drops_ancestors_whose_half_is_empty(self) -> None:
+        tree = html_parser_mod.parse_html(
+            '<div class="a"><div><div id="divRplyFwdMsg">Q</div></div><p>after</p></div>'
+        )
+        body, quoted, found = html_conv_mod._split_node_html(
+            tree.body, tree.css_first("#divRplyFwdMsg")
+        )
+        assert found is True
+        assert body == ""
+        assert quoted == (
+            '<body><div class="a"><div><div id="divRplyFwdMsg">Q</div></div>'
+            "<p>after</p></div></body>"
+        )
+
+    def test_split_reports_absent_quote_as_unsplit(self) -> None:
+        tree = html_parser_mod.parse_html("<p>body</p>")
+        other = html_parser_mod.parse_html('<div id="divRplyFwdMsg">Q</div>')
+        assert html_conv_mod._split_node_html(
+            tree.body, other.css_first("#divRplyFwdMsg")
+        ) == ("<body><p>body</p></body>", "", False)
+
+    def test_scoped_history_keeps_intermediate_wrappers_and_trailing_siblings(self) -> None:
+        tree = html_parser_mod.parse_html(
+            '<div class="gmail_quote"><p>keep</p><div class="mid">'
+            '<div id="divRplyFwdMsg">B</div><p>tail1</p></div><p>tail2</p></div>'
+        )
+        fragment = html_conv_mod._extract_scoped_history(
+            tree.css_first("#divRplyFwdMsg"), tree.css_first("div.gmail_quote")
+        )
+        assert fragment == (
+            '<div class="gmail_quote"><div class="mid"><div id="divRplyFwdMsg">B</div>'
+            "<p>tail1</p></div><p>tail2</p></div>"
+        )
+        assert tree.body.html == '<body><div class="gmail_quote"><p>keep</p><div class="mid"></div></div></body>'
