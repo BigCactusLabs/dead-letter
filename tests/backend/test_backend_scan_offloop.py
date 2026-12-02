@@ -166,12 +166,14 @@ async def test_directory_job_scan_results_and_order_are_pinned(
 
     resolved_root = root.resolve()
     assert terminal.status == "succeeded"
+    # The job sorts Path objects, whose order is case-insensitive on Windows;
+    # sort the expected Paths the same way before converting them to strings.
+    expected = sorted(
+        resolved_root / relative
+        for relative in (".hidden/h.eml", "A/nested/n.Eml", "Upper.EML", "b/m.eml", "z.eml")
+    )
     assert [Path(path).relative_to(resolved_root).as_posix() for path in converted] == [
-        ".hidden/h.eml",
-        "A/nested/n.Eml",
-        "Upper.EML",
-        "b/m.eml",
-        "z.eml",
+        path.relative_to(resolved_root).as_posix() for path in expected
     ]
 
 
