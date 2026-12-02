@@ -466,15 +466,33 @@ def test_convert_directory_over_cap_stops_walking_early(monkeypatch, tmp_path: P
     for index in range(80):
         _write_minimal_eml(eml_dir / f"{index:02d}.eml")
 
-    real_rglob = Path.rglob
-    yielded: list[Path] = []
+    import os
 
-    def _counting_rglob(self, pattern, *args, **kwargs):
-        for item in real_rglob(self, pattern, *args, **kwargs):
-            yielded.append(item)
-            yield item
+    real_scandir = os.scandir
+    consumed: list[str] = []
 
-    monkeypatch.setattr(Path, "rglob", _counting_rglob)
+    class _CountingScandir:
+        def __init__(self, path):
+            self._entries = real_scandir(path)
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            entry = next(self._entries)
+            consumed.append(entry.name)
+            return entry
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            self.close()
+
+        def close(self):
+            self._entries.close()
+
+    monkeypatch.setattr(os, "scandir", _CountingScandir)
 
     with pytest.raises(ToolError) as excinfo:
         mcp_server.convert_directory(
@@ -484,8 +502,9 @@ def test_convert_directory_over_cap_stops_walking_early(monkeypatch, tmp_path: P
     assert str(excinfo.value) == (
         "MCP directory conversion supports at most 50 .eml files; found more than 50."
     )
-    # The walk stops at the first file past the cap instead of listing all 80.
-    assert len(yielded) == 51
+    # The walk stops reading entries at the first file past the cap instead of
+    # reading all 80.
+    assert len(consumed) == 51
     assert not (tmp_path / "output").exists()
 
 

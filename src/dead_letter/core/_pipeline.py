@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
@@ -985,30 +986,65 @@ def _write_attachment_parts(parts: list[AttachmentPart], target_dir: Path) -> li
     return written
 
 
+def _iter_tree_entries(root: Path) -> Iterator[Path]:
+    """Yield every entry below ``root`` lazily, without following directory symlinks.
+
+    Each directory's entries are read one at a time from an open
+    ``os.scandir`` iterator, so a consumer that stops early does not read
+    the rest of a large directory; closing the generator closes the iterator.
+    Subdirectories are visited depth-first, in the order they were listed.
+    Unreadable directories are skipped, as with ``Path.rglob``.
+    """
+    pending = [root]
+    while pending:
+        directory = pending.pop()
+        subdirectories: list[Path] = []
+        try:
+            entries = os.scandir(directory)
+        except OSError:
+            continue
+        with entries:
+            for entry in entries:
+                path = directory / entry.name
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        subdirectories.append(path)
+                except OSError:
+                    pass
+                yield path
+        pending.extend(reversed(subdirectories))
+
+
 def _iter_source_eml_files(source_dir: Path, *, limit: int | None = None) -> list[Path]:
     """Return the sorted .eml files under ``source_dir``, one per resolved target.
 
-    With ``limit``, the walk stops as soon as ``limit + 1`` files are admitted,
-    so a caller can reject an oversized tree without enumerating all of it.
+    With ``limit``, the walk stops reading directory entries as soon as
+    ``limit + 1`` files are admitted, so a caller can reject an oversized tree
+    without enumerating all of it. Both forms share one walk, so a tree at or
+    under the limit admits exactly the files the unlimited form does.
     """
     files: list[Path] = []
     seen_resolved: set[Path] = set()
 
-    for candidate in source_dir.rglob("*"):
-        if candidate.suffix.lower() != ".eml" or not candidate.is_file():
-            continue
-        try:
-            resolved_candidate = candidate.resolve()
-            if not resolved_candidate.is_relative_to(source_dir):
+    entries = _iter_tree_entries(source_dir)
+    try:
+        for candidate in entries:
+            if candidate.suffix.lower() != ".eml" or not candidate.is_file():
                 continue
-            if resolved_candidate in seen_resolved:
+            try:
+                resolved_candidate = candidate.resolve()
+                if not resolved_candidate.is_relative_to(source_dir):
+                    continue
+                if resolved_candidate in seen_resolved:
+                    continue
+            except OSError:
                 continue
-        except OSError:
-            continue
-        seen_resolved.add(resolved_candidate)
-        files.append(candidate)
-        if limit is not None and len(files) > limit:
-            break
+            seen_resolved.add(resolved_candidate)
+            files.append(candidate)
+            if limit is not None and len(files) > limit:
+                break
+    finally:
+        entries.close()
 
     return sorted(files)
 
