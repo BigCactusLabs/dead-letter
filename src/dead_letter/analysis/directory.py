@@ -290,6 +290,10 @@ async def analyze_directory(
 
     async def worker() -> None:
         while not stop.is_set():
+            if gate.exceeded:
+                # An over-limit Retry-After was observed; start no new message.
+                stop_run("provider_throttled")
+                return
             try:
                 index = queue.get_nowait()
             except asyncio.QueueEmpty:

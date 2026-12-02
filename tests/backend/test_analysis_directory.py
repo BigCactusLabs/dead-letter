@@ -1194,3 +1194,39 @@ def test_retry_after_delays_the_next_message(tmp_path, wire):
     result = run(source, output, jobs=1)
     assert result["counts"]["failed"] == 1 and result["counts"]["succeeded"] == 1
     assert sent[1] - sent[0] >= 0.3
+
+
+def test_over_limit_retry_after_stops_dequeuing_before_its_item_records(tmp_path, monkeypatch, wire):
+    import threading
+    import time
+    source, output = tree(tmp_path, [f"{i}.eml" for i in range(5)])
+    output.mkdir()
+    (output / "1.analysis.json").write_text("corrupt")  # A local-only completion.
+    limited = threading.Event()
+
+    def handler(request):
+        if not limited.is_set():
+            limited.set()
+            return httpx.Response(429, headers={"retry-after": "121"}, json={})
+        return success(request)
+
+    reuse, record_attempt = sidecar._reuse, sidecar._record_attempt
+
+    def reuse_after_limit(*args):
+        limited.wait(5)  # The local refusal completes after the over-limit 429.
+        return reuse(*args)
+
+    def slow_record(*args):
+        time.sleep(0.3)  # The over-limit item records late; its peer keeps running.
+        return record_attempt(*args)
+
+    wire["handler"] = handler
+    monkeypatch.setattr(sidecar, "_reuse", reuse_after_limit)
+    monkeypatch.setattr(sidecar, "_record_attempt", slow_record)
+    result = run(source, output, jobs=2)
+    assert result["status"] == "stopped" and result["stop_reason"] == "provider_throttled"
+    # No worker dequeues a new message once the over-limit wait was observed.
+    assert len(wire["calls"]) == 1
+    assert [item["error_code"] for item in result["items"][:2]] == [
+        "provider_rate_limited", "analysis_output_corrupt"]
+    assert result["counts"]["not_started"] == 3
