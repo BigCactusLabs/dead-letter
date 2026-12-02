@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 from dead_letter.core._html_parser import parse_html
+
+if TYPE_CHECKING:
+    from selectolax.lexbor import LexborHTMLParser
 
 _ON_WROTE_RE = re.compile(r"\bon\s+.+\bwrote:\s*$", re.IGNORECASE)
 
@@ -44,13 +48,9 @@ def _detect_element_patterns(tag: str, attrs: dict[str, str], patterns: set[str]
             patterns.add("apple_mail")
 
 
-def detect_quote_patterns(html: str) -> set[str]:
-    """Detect known quoted-content patterns in HTML email bodies."""
-    if not html:
-        return set()
-
+def detect_quote_patterns_from_tree(parser: LexborHTMLParser) -> set[str]:
+    """Detect known quoted-content patterns in a pre-parsed HTML DOM tree."""
     patterns: set[str] = set()
-    parser = parse_html(html)
     root = parser.root
     if root is None:
         return patterns
@@ -63,3 +63,10 @@ def detect_quote_patterns(html: str) -> set[str]:
             patterns.add("generic")
 
     return patterns
+
+
+def detect_quote_patterns(html: str) -> set[str]:
+    """Detect known quoted-content patterns in HTML email bodies."""
+    if not html:
+        return set()
+    return detect_quote_patterns_from_tree(parse_html(html))

@@ -63,8 +63,91 @@ def filter_images(
 
     Returns the cleaned HTML and a list of stripped image records for diagnostics.
     """
+    filtered_html, stripped, _remaining_cids = filter_images_with_remaining_cids(
+        html,
+        strip_signature_images=strip_signature_images,
+        strip_tracking_pixels=strip_tracking_pixels,
+    )
+    return filtered_html, stripped
+
+
+def _strip_signature_wrappers(tree, stripped: list[StrippedImage]) -> None:
+    """Strip Layer 1 signature wrappers and Layer 4 subsequent-sibling images in O(N)."""
+    processed_containers: set[int] = set()
+    visited_siblings: set[int] = set()
+    for reason, selectors in _SIGNATURE_WRAPPER_SELECTORS.items():
+        for selector in selectors:
+            for container in tree.css(selector):
+                if container.parent is None:
+                    continue
+                container_id = container.mem_id
+                if container_id in processed_containers or container_id in visited_siblings:
+                    continue
+                ancestor = container.parent
+                nested_in_seen = False
+                while ancestor is not None:
+                    ancestor_id = ancestor.mem_id
+                    if ancestor_id in processed_containers or ancestor_id in visited_siblings:
+                        nested_in_seen = True
+                        break
+                    ancestor = ancestor.parent
+                processed_containers.add(container_id)
+                if nested_in_seen:
+                    continue
+
+                for img in container.css("img"):
+                    stripped.append(StrippedImage(
+                        category=StrippedImageCategory.SIGNATURE_IMAGE,
+                        reason=reason,
+                        reference=img.attributes.get("src", "") or "",
+                    ))
+                    img.decompose()
+                # Layer 4: strip images that are subsequent siblings of the wrapper.
+                sibling = container.next
+                while sibling is not None:
+                    sibling_id = sibling.mem_id
+                    # If a prior container already walked past this sibling, it
+                    # also walked all following siblings up to the next block stop.
+                    if sibling_id in visited_siblings:
+                        break
+                    if sibling.tag == "img":
+                        stripped.append(StrippedImage(
+                            category=StrippedImageCategory.SIGNATURE_IMAGE,
+                            reason="structural_boundary_extension",
+                            reference=sibling.attributes.get("src", "") or "",
+                        ))
+                        next_sib = sibling.next
+                        sibling.decompose()
+                        sibling = next_sib
+                        continue
+                    if sibling.tag and sibling.tag != "-text":
+                        if sibling.tag in _BLOCK_TAGS:
+                            text_content = sibling.text(separator="", strip=True)
+                            if text_content:
+                                break
+                        for nested_img in sibling.css("img"):
+                            stripped.append(StrippedImage(
+                                category=StrippedImageCategory.SIGNATURE_IMAGE,
+                                reason="structural_boundary_extension",
+                                reference=nested_img.attributes.get("src", "") or "",
+                            ))
+                            nested_img.decompose()
+                    visited_siblings.add(sibling_id)
+                    sibling = sibling.next
+
+
+def filter_images_with_remaining_cids(
+    html: str,
+    *,
+    strip_signature_images: bool,
+    strip_tracking_pixels: bool,
+) -> tuple[str, list[StrippedImage], set[str]]:
+    """Remove noise images and also report surviving ``cid:`` references.
+
+    When both flags are false, filtering is skipped and ``remaining_cids`` is empty.
+    """
     if not strip_signature_images and not strip_tracking_pixels:
-        return html, []
+        return html, [], set()
 
     tree = parse_html(html)
     stripped: list[StrippedImage] = []
@@ -73,45 +156,11 @@ def filter_images(
     # Layer 1: strip images inside signature wrappers and decompose immediately.
     # Decomposing before the main loop ensures these nodes don't appear in
     # subsequent tree.css("img") calls (selectolax returns different Python
-    # objects per query, so id()-based dedup doesn't work).
+    # objects per query, so id()-based dedup doesn't work; mem_id tracks DOM identity).
     if strip_signature_images:
-        for reason, selectors in _SIGNATURE_WRAPPER_SELECTORS.items():
-            for selector in selectors:
-                for container in tree.css(selector):
-                    for img in container.css("img"):
-                        stripped.append(StrippedImage(
-                            category=StrippedImageCategory.SIGNATURE_IMAGE,
-                            reason=reason,
-                            reference=img.attributes.get("src", "") or "",
-                        ))
-                        img.decompose()
-                    # Layer 4: strip images that are subsequent siblings of the wrapper.
-                    sibling = container.next
-                    while sibling is not None:
-                        if sibling.tag == "img":
-                            stripped.append(StrippedImage(
-                                category=StrippedImageCategory.SIGNATURE_IMAGE,
-                                reason="structural_boundary_extension",
-                                reference=sibling.attributes.get("src", "") or "",
-                            ))
-                            next_sib = sibling.next
-                            sibling.decompose()
-                            sibling = next_sib
-                            continue
-                        if sibling.tag and sibling.tag != "-text":
-                            if sibling.tag in _BLOCK_TAGS:
-                                text_content = sibling.text(separator="", strip=True)
-                                if text_content:
-                                    break
-                            for nested_img in sibling.css("img"):
-                                stripped.append(StrippedImage(
-                                    category=StrippedImageCategory.SIGNATURE_IMAGE,
-                                    reason="structural_boundary_extension",
-                                    reference=nested_img.attributes.get("src", "") or "",
-                                ))
-                                nested_img.decompose()
-                        sibling = sibling.next
+        _strip_signature_wrappers(tree, stripped)
 
+    remaining_cids: set[str] = set()
     for img in tree.css("img"):
 
         src = img.attributes.get("src", "") or ""
@@ -139,11 +188,17 @@ def filter_images(
                 to_remove.append(img)
                 continue
 
+        if src.startswith("cid:"):
+            remaining_cids.add(src.removeprefix("cid:"))
+
     for node in to_remove:
         node.decompose()
 
     body = tree.body
-    return (body.html if body else tree.html) or "", stripped
+    html_out = (body.html if body else tree.html) or ""
+    if not html_out:
+        remaining_cids.clear()
+    return html_out, stripped, remaining_cids
 
 
 def _detect_signature_image(img: LexborNode, src: str, alt: str) -> str | None:

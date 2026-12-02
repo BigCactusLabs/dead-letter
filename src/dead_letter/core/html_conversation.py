@@ -756,11 +756,16 @@ def _extract_quote_html(
             sibling = sibling.next
 
     fragments = [node.html or node.text(separator="\n", strip=True) for node in nodes]
-    boundary = parse_html("<br>").body.child
+    boundary = None
     for node in nodes:
         if _needs_quote_boundary(node):
             # Keep the removed block's boundary between authored inline runs.
-            node.replace_with("\n" if _inside_pre(node) else boundary)
+            if _inside_pre(node):
+                node.replace_with("\n")
+            else:
+                if boundary is None:
+                    boundary = parse_html("<br>").body.child
+                node.replace_with(boundary)
         else:
             node.decompose()
 
@@ -788,10 +793,11 @@ def _extract_scoped_history(boundary, scope) -> str:
 
 
 def segment_html_conversation(
-    html: str, *, client_hint: str | None = None
+    html: str, *, client_hint: str | None = None, already_sanitized: bool = False
 ) -> ConversationResult:
     """Classify the unchanged tree, then extract only positively identified history."""
-    tree = parse_html(sanitize_html(html))
+    cleaned = html if already_sanitized else sanitize_html(html)
+    tree = parse_html(cleaned)
     root = tree.body or tree.css_first("html")
     if root is None:
         return ConversationResult(zones=[], client_hint=client_hint, rules_triggered=[])

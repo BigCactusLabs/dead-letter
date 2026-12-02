@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 import re
 import shutil
@@ -10,13 +11,12 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
 
-from dead_letter.core._html_parser import parse_html
 from dead_letter.core.attribution import annotate_quoted_zones
 from dead_letter.core.calendar import summarize_calendar_parts
 from dead_letter.core.forwarding import split_forward_marker
 from dead_letter.core.html import html_has_italic_nodes, html_to_markdown, unwrap_italic_tags
 from dead_letter.core.html_conversation import segment_html_conversation
-from dead_letter.core.image_filter import filter_images
+from dead_letter.core.image_filter import filter_images_with_remaining_cids
 from dead_letter.core.mime import parse_eml
 from dead_letter.core.render import render_markdown, serialize_markdown
 from dead_letter.core.sanitize import sanitize_html
@@ -282,6 +282,45 @@ def _retain_referenced_inline_attachments(
     )
 
 
+_DEFAULT_SEGMENT_HTML_CONVERSATION = segment_html_conversation
+_DEFAULT_HTML_TO_MARKDOWN = html_to_markdown
+_DEFAULT_HTML_HAS_ITALIC_NODES = html_has_italic_nodes
+_DEFAULT_UNWRAP_ITALIC_TAGS = unwrap_italic_tags
+
+
+def _accepted_optional_kwargs(func: Any, optional_kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Filter optional optimization flags when a helper is monkeypatched in tests."""
+    try:
+        params = inspect.signature(func).parameters.values()
+    except (TypeError, ValueError):
+        return {}
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params):
+        return optional_kwargs
+    accepted_names = {
+        p.name
+        for p in params
+        if p.kind in (inspect.Parameter.KEYWORD_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    }
+    return {k: v for k, v in optional_kwargs.items() if k in accepted_names}
+
+
+def _call_with_optional_flags(
+    func: Any,
+    default_func: Any,
+    html: str,
+    *,
+    fixed_kwargs: dict[str, Any] | None = None,
+    **optional_kwargs: Any,
+) -> Any:
+    """Invoke a pipeline helper, filtering optional optimization flags only if monkeypatched."""
+    kwargs = dict(fixed_kwargs) if fixed_kwargs else {}
+    if func is default_func:
+        kwargs.update(optional_kwargs)
+        return func(html, **kwargs)
+    kwargs.update(_accepted_optional_kwargs(func, optional_kwargs))
+    return func(html, **kwargs)
+
+
 def _threaded_content_from_conversation(
     parsed: ParsedEmail,
     options: ConvertOptions,
@@ -289,12 +328,19 @@ def _threaded_content_from_conversation(
     filtered_html_body: str | None = None,
     stripped_cids: set[str] | None = None,
     html_warnings: list[dict[str, str]] | None = None,
+    already_sanitized: bool = False,
 ) -> tuple[ThreadedContent | None, str | None, dict[str, str] | None]:
     html_body = filtered_html_body if filtered_html_body is not None else parsed.html_body
     if not html_body:
         return None, None, None
 
-    conversation = segment_html_conversation(html_body)
+    sanitized_html_body = html_body if already_sanitized else sanitize_html(html_body)
+    conversation = _call_with_optional_flags(
+        segment_html_conversation,
+        _DEFAULT_SEGMENT_HTML_CONVERSATION,
+        sanitized_html_body,
+        already_sanitized=True,
+    )
     if not conversation.rules_triggered:
         return None, None, None
 
@@ -305,7 +351,16 @@ def _threaded_content_from_conversation(
     for zone in conversation.zones:
         content = zone.content
         if zone.source_kind == "html":
-            html_result = html_to_markdown(zone.content, include_raw_html=False)
+            # Zone fragments were reconstructed via DOM slicing/wrapping; always re-sanitize.
+            # Quote patterns are discarded by Path A, so skip quote-pattern traversal.
+            html_result = _call_with_optional_flags(
+                html_to_markdown,
+                _DEFAULT_HTML_TO_MARKDOWN,
+                zone.content,
+                fixed_kwargs={"include_raw_html": False},
+                already_sanitized=False,
+                detect_quotes=False,
+            )
             content = html_result.markdown
             render_warnings.extend(html_result.warnings)
             content = _rewrite_inline_image_refs(
@@ -381,7 +436,7 @@ def _threaded_content_from_conversation(
 
     if html_warnings is not None:
         html_warnings.extend(render_warnings)
-    raw_html = sanitize_html(html_body) if options.include_raw_html else None
+    raw_html = sanitized_html_body if options.include_raw_html else None
     return (
         ThreadedContent(zones=zones),
         raw_html,
@@ -609,8 +664,9 @@ def _build_pipeline_snapshot(
 
     stripped_images: list[StrippedImage] = []
     filtered_html_body = parsed.html_body
+    remaining_cids: set[str] = set()
     if parsed.html_body and (options.strip_signature_images or options.strip_tracking_pixels):
-        filtered_html_body, stripped_images = filter_images(
+        filtered_html_body, stripped_images, remaining_cids = filter_images_with_remaining_cids(
             parsed.html_body,
             strip_signature_images=options.strip_signature_images,
             strip_tracking_pixels=options.strip_tracking_pixels,
@@ -623,13 +679,14 @@ def _build_pipeline_snapshot(
     if stripped_cids and filtered_html_body:
         # Filtering removes image occurrences, not necessarily the whole asset.
         # A body image may share a CID with a removed signature image.
-        remaining_tree = parse_html(filtered_html_body)
-        for image in remaining_tree.css("img"):
-            reference = image.attributes.get("src") or ""
-            if reference.startswith("cid:"):
-                stripped_cids.discard(reference.removeprefix("cid:"))
+        stripped_cids -= remaining_cids
     if stripped_cids:
         parsed = _exclude_stripped_inline_attachments(parsed, stripped_cids=stripped_cids)
+
+    # Sanitize the filtered HTML once here; downstream helpers that consume this
+    # exact unmodified string pass already_sanitized=True. Reconstructed or
+    # mutated HTML fragments must keep already_sanitized=False.
+    sanitized_html_body = sanitize_html(filtered_html_body) if filtered_html_body else filtered_html_body
 
     raw_html: str | None = None
     threaded: ThreadedContent | None = None
@@ -640,8 +697,12 @@ def _build_pipeline_snapshot(
     if parsed.selected_body_kind == "html":
         try:
             threaded, raw_html, html_context = _threaded_content_from_conversation(
-                parsed, options, filtered_html_body=filtered_html_body, stripped_cids=stripped_cids,
+                parsed,
+                options,
+                filtered_html_body=sanitized_html_body,
+                stripped_cids=stripped_cids,
                 html_warnings=html_warnings,
+                already_sanitized=True,
             )
         except RuntimeError as exc:
             html_context = None
@@ -669,18 +730,42 @@ def _build_pipeline_snapshot(
 
         if filtered_html_body:
             html_result = None
-            html_repair_available = html_has_italic_nodes(filtered_html_body)
+            sanitized_for_fallback = sanitized_html_body or ""
             if html_failure_message is None:
                 try:
-                    html_result = html_to_markdown(filtered_html_body, include_raw_html=options.include_raw_html)
+                    html_result = _call_with_optional_flags(
+                        html_to_markdown,
+                        _DEFAULT_HTML_TO_MARKDOWN,
+                        sanitized_for_fallback,
+                        fixed_kwargs={"include_raw_html": options.include_raw_html},
+                        already_sanitized=True,
+                        detect_quotes=True,
+                    )
                 except RuntimeError as exc:
                     html_failure_message = str(exc)
+            if html_failure_message is not None:
+                html_repair_available = _call_with_optional_flags(
+                    html_has_italic_nodes,
+                    _DEFAULT_HTML_HAS_ITALIC_NODES,
+                    sanitized_for_fallback,
+                    already_sanitized=True,
+                )
             if html_failure_message is not None and options.allow_html_repair_on_panic and html_repair_available:
                 original_failure_message = html_failure_message
                 try:
-                    html_result = html_to_markdown(
-                        unwrap_italic_tags(filtered_html_body),
-                        include_raw_html=options.include_raw_html,
+                    repaired_html = _call_with_optional_flags(
+                        unwrap_italic_tags,
+                        _DEFAULT_UNWRAP_ITALIC_TAGS,
+                        sanitized_for_fallback,
+                        already_sanitized=True,
+                    )
+                    html_result = _call_with_optional_flags(
+                        html_to_markdown,
+                        _DEFAULT_HTML_TO_MARKDOWN,
+                        repaired_html,
+                        fixed_kwargs={"include_raw_html": options.include_raw_html},
+                        already_sanitized=False,
+                        detect_quotes=True,
                     )
                 except RuntimeError:
                     pass
@@ -697,7 +782,7 @@ def _build_pipeline_snapshot(
                         plain_text_fallback_available=plain_text_available,
                         html_repair_available=html_repair_available,
                     )
-                raw_html = sanitize_html(filtered_html_body) if options.include_raw_html else None
+                raw_html = sanitized_for_fallback if options.include_raw_html else None
                 client_hint = "generic"
                 confidence = "low"
                 fallback_used = "html_failure_plain_text_fallback"
