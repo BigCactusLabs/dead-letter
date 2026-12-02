@@ -162,6 +162,12 @@ def _collision_safe_bundle_dir(target: Path) -> Path:
             index += 1
 
 
+_CID_TARGET_RE = re.compile(r"\(cid:(?P<cid>[^)]*)\)")
+_CID_REFERENCE_RE = re.compile(
+    r"(?P<image>!\[[^\]]*\]\(cid:(?P<image_cid>[^)]*)\)\s*)|\(cid:(?P<cid>[^)]*)\)"
+)
+
+
 def _rewrite_inline_image_refs(
     markdown: str,
     parsed: ParsedEmail,
@@ -169,15 +175,37 @@ def _rewrite_inline_image_refs(
     embed_inline_images: bool,
     stripped_cids: set[str] | None = None,
 ) -> str:
-    updated = markdown
     _stripped = stripped_cids or set()
-    if embed_inline_images:
-        for cid, data_uri in parsed.inline_cid_to_data_uri.items():
-            if cid not in _stripped:
-                updated = updated.replace(f"(cid:{cid})", f"({data_uri})")
-    for cid in _stripped:
-        updated = re.sub(rf"!\[[^\]]*\]\(cid:{re.escape(cid)}\)\s*", "", updated)
-    return updated
+    data_uris = (
+        {
+            cid: data_uri
+            for cid, data_uri in parsed.inline_cid_to_data_uri.items()
+            if cid not in _stripped
+        }
+        if embed_inline_images
+        else {}
+    )
+    if not (data_uris or _stripped) or "cid:" not in markdown:
+        return markdown
+
+    def embed(match: re.Match[str]) -> str:
+        data_uri = data_uris.get(match.group("cid"))
+        return match.group(0) if data_uri is None else f"({data_uri})"
+
+    def substitute(match: re.Match[str]) -> str:
+        image = match.group("image")
+        if image is None:
+            return embed(match)
+        if match.group("image_cid") in _stripped:
+            return ""
+        # Not stripped: its alt text and target are still embedding candidates.
+        return _CID_TARGET_RE.sub(embed, image) if data_uris else image
+
+    # One pass over the original text with dict lookups: a spliced data URI is
+    # never searched again, so a value containing ``(cid:`` cannot cascade.
+    # The converter escapes parentheses in destinations, so a CID never
+    # contains ``)`` where it appears as an image target.
+    return _CID_REFERENCE_RE.sub(substitute, markdown)
 
 
 def _exclude_stripped_inline_attachments(

@@ -626,3 +626,94 @@ class TestI321DeepNestingHtmlSplit:
             "<p>tail1</p></div><p>tail2</p></div>"
         )
         assert tree.body.html == '<body><div class="gmail_quote"><p>keep</p><div class="mid"></div></div></body>'
+
+
+def _parsed_with_data_uris(uris: dict[str, str]):
+    from dead_letter.core.types import ParsedEmail
+
+    return ParsedEmail(
+        source=Path("/tmp/i321.eml"),
+        subject="s",
+        sender="a@example.com",
+        date=None,
+        text_body="",
+        html_body=None,
+        headers={},
+        attachments=[],
+        inline_cid_to_data_uri=uris,
+    )
+
+
+class TestI321InlineImageRewrite:
+    """#321 item 2: one re.sub pass with dict lookups rewrites CID references."""
+
+    def test_embeds_strips_and_leaves_unknown_references(self) -> None:
+        parsed = _parsed_with_data_uris(
+            {"logo": "data:image/png;base64,TE9HTw==", "sig": "data:image/png;base64,U0lH"}
+        )
+        markdown = (
+            "A ![logo](cid:logo) B ![logo again](cid:logo)\n"
+            "![signature](cid:sig)  \nC ![x](cid:unknown) [link](cid:sig) "
+            "![alt (cid:logo)](cid:other)"
+        )
+        rewritten = pipeline_mod._rewrite_inline_image_refs(
+            markdown, parsed, embed_inline_images=True, stripped_cids={"sig"}
+        )
+        assert rewritten == (
+            "A ![logo](data:image/png;base64,TE9HTw==) B ![logo again](data:image/png;base64,TE9HTw==)\n"
+            "C ![x](cid:unknown) [link](cid:sig) "
+            "![alt (data:image/png;base64,TE9HTw==)](cid:other)"
+        )
+
+    def test_without_embedding_only_stripped_images_change(self) -> None:
+        parsed = _parsed_with_data_uris({"logo": "data:image/png;base64,TE9HTw=="})
+        rewritten = pipeline_mod._rewrite_inline_image_refs(
+            "![logo](cid:logo) ![t](cid:pixel)\nend",
+            parsed,
+            embed_inline_images=False,
+            stripped_cids={"pixel"},
+        )
+        assert rewritten == "![logo](cid:logo) end"
+
+    def test_spliced_data_uri_containing_cid_reference_is_not_rewritten_again(self) -> None:
+        # A hostile content type can put "(cid:...)" inside a data URI.
+        hostile = "data:image/png(cid:b);base64,QUFB"
+        parsed = _parsed_with_data_uris({"a": hostile, "b": "data:image/png;base64,QkJC"})
+        rewritten = pipeline_mod._rewrite_inline_image_refs(
+            "![a](cid:a) ![b](cid:b)", parsed, embed_inline_images=True
+        )
+        assert rewritten == f"![a]({hostile}) ![b](data:image/png;base64,QkJC)"
+
+    def test_spliced_data_uri_containing_stripped_image_is_not_removed(self) -> None:
+        hostile = "data:x![t](cid:pixel);base64,QUFB"
+        parsed = _parsed_with_data_uris({"a": hostile})
+        rewritten = pipeline_mod._rewrite_inline_image_refs(
+            "![a](cid:a) ![t](cid:pixel)",
+            parsed,
+            embed_inline_images=True,
+            stripped_cids={"pixel"},
+        )
+        assert rewritten == f"![a]({hostile}) "
+
+    @staticmethod
+    def _rewrite_seconds(count: int) -> float:
+        uris = {f"img{i}@example.test": "data:image/png;base64," + "A" * 20_000 for i in range(count)}
+        markdown = "\n".join(f"line {i} ![i](cid:img{i}@example.test)" for i in range(count))
+        stripped = {f"sig{i}@example.test" for i in range(count)}
+        markdown += "\n" + "\n".join(f"![s](cid:sig{i}@example.test)" for i in range(count))
+        parsed = _parsed_with_data_uris(uris)
+
+        def run() -> float:
+            started = time.perf_counter()
+            pipeline_mod._rewrite_inline_image_refs(
+                markdown, parsed, embed_inline_images=True, stripped_cids=stripped
+            )
+            return time.perf_counter() - started
+
+        return _best_of(run)
+
+    def test_cost_grows_linearly_with_embedded_and_stripped_references(self) -> None:
+        # Per-CID str.replace and per-CID regex scans grew ~quadratically:
+        # 10x the references cost ~100x. One pass stays near 10x.
+        small, large = self._rewrite_seconds(30), self._rewrite_seconds(300)
+        assert large < small * 30, (small, large)
