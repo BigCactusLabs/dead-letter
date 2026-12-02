@@ -932,7 +932,12 @@ def _write_attachment_parts(parts: list[AttachmentPart], target_dir: Path) -> li
     return written
 
 
-def _iter_source_eml_files(source_dir: Path) -> list[Path]:
+def _iter_source_eml_files(source_dir: Path, *, limit: int | None = None) -> list[Path]:
+    """Return the sorted .eml files under ``source_dir``, one per resolved target.
+
+    With ``limit``, the walk stops as soon as ``limit + 1`` files are admitted,
+    so a caller can reject an oversized tree without enumerating all of it.
+    """
     files: list[Path] = []
     seen_resolved: set[Path] = set()
 
@@ -949,6 +954,8 @@ def _iter_source_eml_files(source_dir: Path) -> list[Path]:
             continue
         seen_resolved.add(resolved_candidate)
         files.append(candidate)
+        if limit is not None and len(files) > limit:
+            break
 
     return sorted(files)
 
@@ -1172,20 +1179,69 @@ def convert_dir(
     files = _iter_source_eml_files(source_dir)
 
     for file_path in files:
-        file_output: str | Path | None
-        if output_root is None:
-            file_output = None
-        else:
-            relative_parent = file_path.relative_to(source_dir).parent
-            # This API always receives a directory, even if its final component
-            # ends in .md. Do not create it here: dry runs must remain read-only.
-            file_output = f"{output_root / relative_parent}{os.sep}"
-
         result = convert(
             file_path,
-            output=file_output,
+            output=_dir_file_output(source_dir, file_path, output_root),
             options=opts,
         )
         results.append(result)
+
+    return results
+
+
+def _dir_file_output(source_dir: Path, file_path: Path, output_root: Path | None) -> str | None:
+    if output_root is None:
+        return None
+    relative_parent = file_path.relative_to(source_dir).parent
+    # This API always receives a directory, even if its final component
+    # ends in .md. Do not create it here: dry runs must remain read-only.
+    return f"{output_root / relative_parent}{os.sep}"
+
+
+def _convert_admitted_eml_files(
+    source_dir: Path,
+    files: list[Path],
+    *,
+    output: str | Path,
+    options: ConvertOptions,
+) -> list[ConvertResult]:
+    """Convert a snapshot already taken by ``_iter_source_eml_files(source_dir)``.
+
+    The tree is not walked again, so files added after admission are not
+    converted. Containment is re-checked at use: a path that no longer
+    resolves inside ``source_dir`` becomes a per-file failure.
+    """
+    output_root = Path(output).expanduser()
+    results: list[ConvertResult] = []
+
+    for file_path in files:
+        try:
+            resolved = file_path.resolve()
+            contained = resolved.is_relative_to(source_dir)
+        except (OSError, RuntimeError):
+            contained = False
+        if not contained:
+            escaped = ConvertResult(
+                source=file_path,
+                output=None,
+                subject="",
+                sender="unknown",
+                date=None,
+                attachments=[],
+                success=False,
+                error=f"Source resolves outside the input directory: {file_path}",
+                dry_run=options.dry_run,
+            )
+            # Report the admitted path, not the outside target the result resolved to.
+            escaped.source = file_path
+            results.append(escaped)
+            continue
+        results.append(
+            convert(
+                resolved,
+                output=_dir_file_output(source_dir, file_path, output_root),
+                options=options,
+            )
+        )
 
     return results

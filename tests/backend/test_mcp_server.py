@@ -336,10 +336,10 @@ def test_convert_directory_rejects_more_than_fifty_files_before_writes(
     for index in range(51):
         _write_minimal_eml(eml_dir / f"{index:02d}.eml")
 
-    def _fail_convert_dir(*_args, **_kwargs):
-        pytest.fail("convert_dir should not be called when the MCP cap is exceeded")
+    def _fail_convert(*_args, **_kwargs):
+        pytest.fail("conversion should not start when the MCP cap is exceeded")
 
-    monkeypatch.setattr(mcp_server, "convert_dir", _fail_convert_dir)
+    monkeypatch.setattr(mcp_server, "_convert_admitted_eml_files", _fail_convert)
 
     with pytest.raises(ToolError, match="at most 50"):
         mcp_server.convert_directory(
@@ -354,7 +354,6 @@ def test_convert_directory_counts_with_core_file_scan_before_cap(
     monkeypatch, tmp_path: Path
 ):
     from dead_letter.backend import mcp_server
-    from dead_letter.core._pipeline import _iter_source_eml_files
 
     eml_dir = tmp_path / "emails"
     eml_dir.mkdir()
@@ -364,8 +363,7 @@ def test_convert_directory_counts_with_core_file_scan_before_cap(
     _write_minimal_eml(outside)
     (eml_dir / "outside-link.eml").symlink_to(outside)
 
-    def _fake_convert_dir(directory, *, output, options):
-        files = _iter_source_eml_files(Path(directory).resolve())
+    def _fake_convert(directory, files, *, output, options):
         return [
             ConvertResult(
                 source=file_path,
@@ -381,7 +379,7 @@ def test_convert_directory_counts_with_core_file_scan_before_cap(
             for file_path in files
         ]
 
-    monkeypatch.setattr(mcp_server, "convert_dir", _fake_convert_dir)
+    monkeypatch.setattr(mcp_server, "_convert_admitted_eml_files", _fake_convert)
 
     result = json.loads(
         mcp_server.convert_directory(
@@ -392,6 +390,208 @@ def test_convert_directory_counts_with_core_file_scan_before_cap(
 
     assert result["total"] == 50
     assert result["successes"] == 50
+
+
+
+def _spy_enumerator(monkeypatch, after_admission=None) -> list[list[Path]]:
+    """Wrap the source walk in both modules; record each call's snapshot."""
+    from dead_letter.backend import mcp_server
+    from dead_letter.core import _pipeline
+
+    real = _pipeline._iter_source_eml_files
+    calls: list[list[Path]] = []
+
+    def _spy(source_dir, **kwargs):
+        files = real(source_dir, **kwargs)
+        calls.append(list(files))
+        if after_admission is not None:
+            after_admission(source_dir, files)
+        return files
+
+    monkeypatch.setattr(mcp_server, "_iter_source_eml_files", _spy)
+    monkeypatch.setattr(_pipeline, "_iter_source_eml_files", _spy)
+    return calls
+
+
+def test_convert_directory_walks_source_tree_once(monkeypatch, tmp_path: Path):
+    from dead_letter.backend import mcp_server
+
+    eml_dir = _make_eml_dir(tmp_path, count=3)
+    calls = _spy_enumerator(monkeypatch)
+
+    result = json.loads(
+        mcp_server.convert_directory(
+            directory=str(eml_dir), output_directory=str(tmp_path / "output")
+        )
+    )
+
+    assert len(calls) == 1
+    assert result["total"] == 3
+    assert result["successes"] == 3
+
+
+def test_convert_directory_converts_only_the_admitted_snapshot(monkeypatch, tmp_path: Path):
+    from dead_letter.backend import mcp_server
+
+    eml_dir = _make_eml_dir(tmp_path, count=2)
+    late = eml_dir / "late.eml"
+
+    def _add_late_file(_source_dir, _files):
+        _write_minimal_eml(late)
+
+    _spy_enumerator(monkeypatch, after_admission=_add_late_file)
+    out_dir = tmp_path / "output"
+
+    result = json.loads(
+        mcp_server.convert_directory(directory=str(eml_dir), output_directory=str(out_dir))
+    )
+
+    assert late.exists()
+    assert result["total"] == 2
+    assert result["successes"] == 2
+    assert len(list(out_dir.glob("*.md"))) == 2
+    # Copy-only: every admitted source is left in place.
+    assert sorted(p.name for p in eml_dir.iterdir()) == [
+        "html_only.eml",
+        "late.eml",
+        "plain_text.eml",
+    ]
+
+
+def test_convert_directory_over_cap_stops_walking_early(monkeypatch, tmp_path: Path):
+    from dead_letter.backend import mcp_server
+
+    eml_dir = tmp_path / "emails"
+    eml_dir.mkdir()
+    for index in range(80):
+        _write_minimal_eml(eml_dir / f"{index:02d}.eml")
+
+    real_rglob = Path.rglob
+    yielded: list[Path] = []
+
+    def _counting_rglob(self, pattern, *args, **kwargs):
+        for item in real_rglob(self, pattern, *args, **kwargs):
+            yielded.append(item)
+            yield item
+
+    monkeypatch.setattr(Path, "rglob", _counting_rglob)
+
+    with pytest.raises(ToolError) as excinfo:
+        mcp_server.convert_directory(
+            directory=str(eml_dir), output_directory=str(tmp_path / "output")
+        )
+
+    assert str(excinfo.value) == (
+        "MCP directory conversion supports at most 50 .eml files; found more than 50."
+    )
+    # The walk stops at the first file past the cap instead of listing all 80.
+    assert len(yielded) == 51
+    assert not (tmp_path / "output").exists()
+
+
+def test_convert_directory_empty_tree_returns_empty_summary(tmp_path: Path):
+    from dead_letter.backend import mcp_server
+
+    eml_dir = tmp_path / "emails"
+    (eml_dir / "nested").mkdir(parents=True)
+    (eml_dir / "notes.txt").write_text("not mail", encoding="utf-8")
+
+    result = json.loads(
+        mcp_server.convert_directory(
+            directory=str(eml_dir), output_directory=str(tmp_path / "output")
+        )
+    )
+
+    assert result == {
+        "total": 0,
+        "successes": 0,
+        "failures": 0,
+        "output_paths": [],
+        "errors": [],
+    }
+
+
+def test_convert_directory_rejects_symlink_escape_after_admission(
+    monkeypatch, tmp_path: Path
+):
+    from dead_letter.backend import mcp_server
+
+    eml_dir = tmp_path / "emails"
+    eml_dir.mkdir()
+    _write_minimal_eml(eml_dir / "a.eml", body="inside")
+    swapped = eml_dir / "b.eml"
+    _write_minimal_eml(swapped, body="inside")
+    outside = tmp_path / "outside.eml"
+    _write_minimal_eml(outside, body="OUTSIDE-SECRET")
+    outside_before = outside.read_bytes()
+
+    def _swap_for_escape(_source_dir, _files):
+        swapped.unlink()
+        swapped.symlink_to(outside)
+
+    _spy_enumerator(monkeypatch, after_admission=_swap_for_escape)
+    out_dir = tmp_path / "output"
+
+    result = json.loads(
+        mcp_server.convert_directory(directory=str(eml_dir), output_directory=str(out_dir))
+    )
+
+    assert result["total"] == 2
+    assert result["successes"] == 1
+    assert result["errors"] == [{"file": str(swapped), "error_code": "conversion_error"}]
+    written = [p.read_text(encoding="utf-8") for p in out_dir.rglob("*.md")]
+    assert len(written) == 1
+    assert not any("OUTSIDE-SECRET" in text for text in written)
+    assert outside.read_bytes() == outside_before
+
+
+def test_convert_directory_vanished_file_is_a_per_file_failure(monkeypatch, tmp_path: Path):
+    from dead_letter.backend import mcp_server
+
+    eml_dir = tmp_path / "emails"
+    eml_dir.mkdir()
+    _write_minimal_eml(eml_dir / "a.eml")
+    gone = eml_dir / "b.eml"
+    _write_minimal_eml(gone)
+    _write_minimal_eml(eml_dir / "c.eml")
+
+    def _remove(_source_dir, _files):
+        gone.unlink()
+
+    _spy_enumerator(monkeypatch, after_admission=_remove)
+
+    result = json.loads(
+        mcp_server.convert_directory(
+            directory=str(eml_dir), output_directory=str(tmp_path / "output")
+        )
+    )
+
+    assert result["total"] == 3
+    assert result["successes"] == 2
+    assert result["errors"] == [{"file": str(gone.resolve()), "error_code": "conversion_error"}]
+
+
+def test_convert_directory_keeps_layout_and_alias_dedup(tmp_path: Path):
+    from dead_letter.backend import mcp_server
+
+    eml_dir = tmp_path / "emails"
+    nested = eml_dir / "clients" / "acme"
+    nested.mkdir(parents=True)
+    _write_minimal_eml(eml_dir / "top.eml")
+    _write_minimal_eml(nested / "deep.eml")
+    (eml_dir / "alias.eml").symlink_to(nested / "deep.eml")
+    out_dir = tmp_path / "output"
+
+    result = json.loads(
+        mcp_server.convert_directory(directory=str(eml_dir), output_directory=str(out_dir))
+    )
+
+    assert result["total"] == 2
+    assert result["successes"] == 2
+    parents = sorted(Path(p).parent.relative_to(out_dir).as_posix() for p in result["output_paths"])
+    assert parents[0] == "."
+    assert parents[1] in {".", "clients/acme"}
+    assert (eml_dir / "top.eml").exists() and (nested / "deep.eml").exists()
 
 
 def test_get_diagnostics_returns_json():
@@ -622,7 +822,7 @@ async def test_mcp_client_directory_over_cap_is_reported(tmp_path: Path):
 
     assert result.is_error is True
     assert (
-        "MCP directory conversion supports at most 50 .eml files; found 51."
+        "MCP directory conversion supports at most 50 .eml files; found more than 50."
         in result.content[0].text
     )
     assert not (tmp_path / "output").exists()
@@ -827,13 +1027,13 @@ def test_convert_eml_threads_options_to_core(monkeypatch, tmp_path) -> None:
 
 def test_convert_directory_threads_options_to_core(monkeypatch, tmp_path) -> None:
     captured: list[ConvertOptions] = []
-    real = mcp_server.convert_dir
+    real = mcp_server._convert_admitted_eml_files
 
-    def _spy(directory, *, output, options):
+    def _spy(directory, files, *, output, options):
         captured.append(options)
-        return real(directory, output=output, options=options)
+        return real(directory, files, output=output, options=options)
 
-    monkeypatch.setattr(mcp_server, "convert_dir", _spy)
+    monkeypatch.setattr(mcp_server, "_convert_admitted_eml_files", _spy)
     _make_eml(tmp_path)
 
     mcp_server.convert_directory(

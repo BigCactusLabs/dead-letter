@@ -68,14 +68,15 @@ async def test_directory_failure_details_stay_in_server_logs(
     good_output = output / "good.md"
     success = _result(good_source, output=good_output, success=True, dry_run=dry_run)
 
-    def _convert_dir(directory, *, output, options):
+    def _convert_files(directory, files, *, output, options):
         assert directory == source.resolve()
+        assert sorted(files) == sorted(source.glob("*.eml"))
         assert output == good_output.parent
         assert options.dry_run is dry_run
         # A success between failures must not suppress later failures or logs.
         return [failures[0], success, *failures[1:]]
 
-    monkeypatch.setattr(mcp_server, "convert_dir", _convert_dir)
+    monkeypatch.setattr(mcp_server, "_convert_admitted_eml_files", _convert_files)
     with caplog.at_level(logging.WARNING, logger=mcp_server.__name__):
         async with Client(mcp_server.mcp) as client:
             result = await client.call_tool(
@@ -121,7 +122,7 @@ async def test_directory_failure_without_details_uses_generic_code(
     source = tmp_path / "message.eml"
     source.write_text("Subject: Synthetic\n\nBody\n", encoding="utf-8")
     failure = _result(source, error=error)
-    monkeypatch.setattr(mcp_server, "convert_dir", lambda *args, **kwargs: [failure])
+    monkeypatch.setattr(mcp_server, "_convert_admitted_eml_files", lambda *args, **kwargs: [failure])
 
     with caplog.at_level(logging.WARNING, logger=mcp_server.__name__):
         async with Client(mcp_server.mcp) as client:
@@ -153,7 +154,7 @@ async def test_directory_without_failures_keeps_summary_and_does_not_log(
         source = tmp_path / f"message-{index}.eml"
         source.write_text("Subject: Synthetic\n\nBody\n", encoding="utf-8")
         results.append(_result(source, output=tmp_path / "out" / f"{index}.md", success=True))
-    monkeypatch.setattr(mcp_server, "convert_dir", lambda *args, **kwargs: results)
+    monkeypatch.setattr(mcp_server, "_convert_admitted_eml_files", lambda *args, **kwargs: results)
 
     with caplog.at_level(logging.WARNING, logger=mcp_server.__name__):
         async with Client(mcp_server.mcp) as client:

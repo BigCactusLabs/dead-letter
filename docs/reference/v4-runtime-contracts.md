@@ -1350,7 +1350,13 @@ These differ from the CLI and the Python API:
   has no in-place default. The inputSchema lists it as required, and an empty
   string is rejected.
 - **Directory batches cap at 50 files.** `MCP_MAX_DIRECTORY_FILES = 50`; a larger
-  directory is rejected before any conversion runs.
+  directory is rejected before any conversion runs. The tree is walked once:
+  the walk stops at the 51st `.eml` file, and the admitted files are the ones
+  converted, so files added during the call are not picked up. Each admitted
+  path is re-checked before it is read; one that now resolves outside
+  `directory` (for example, swapped for an escaping symlink), or that has
+  disappeared, is a per-file `conversion_error` and the rest of the batch
+  continues.
 - **`convert_mbox` is bounded (0.4.5 and later, #145).** It reuses the CLI's MBOX
   importer with the default `preserve` unescape mode and default per-message
   limits. It exposes only `bundles` plus the conversion options above
@@ -1458,7 +1464,9 @@ check that the text contains one of these messages:
   is not sent to the client, because it can quote email content.
   `convert_directory` uses the per-file codes in the success-JSON contract
   above rather than raising for per-file failures.
-- `MCP directory conversion supports at most 50 .eml files; found <n>.`
+- `MCP directory conversion supports at most 50 .eml files; found more than 50.`
+  (before #318 the message ended `found <n>.` with the full count; the walk
+  now stops at the first file past the cap, so the total is not known)
 - `MCP convert_eml_to_bundle only supports source_handling='copy'; use the CLI/API for move/delete.`
 - `output_directory is required for MCP directory conversion`
 
