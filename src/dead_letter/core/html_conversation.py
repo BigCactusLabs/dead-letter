@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 import sys
 import unicodedata
@@ -149,11 +150,13 @@ def _is_separator_label(text: str) -> bool:
     return _is_dashed_label(text) and is_outlook_separator_line(text)
 
 
+@functools.cache
 def _format_characters_re() -> re.Pattern[str]:
     """Soft hyphen plus every format (Cf) code point this interpreter knows.
 
-    Consecutive code points collapse into ranges: a class of single members
-    outside Latin-1 is slower than the per-character loop it replaces.
+    Built on first non-ASCII use, not at import: scanning every code point
+    costs ~35 ms. Consecutive code points collapse into ranges: a class of
+    single members outside Latin-1 is slower than the per-character loop.
     """
     category = unicodedata.category
     points = [0xAD, *(point for point in range(sys.maxunicode + 1) if category(chr(point)) == "Cf")]
@@ -170,13 +173,10 @@ def _format_characters_re() -> re.Pattern[str]:
     return re.compile(f"[{members}]")
 
 
-_FORMAT_CHARACTERS_RE = _format_characters_re()
-
-
 def _format_whitespace(text: str) -> str:
     if text.isascii():
         return text
-    return _FORMAT_CHARACTERS_RE.sub(" ", text)
+    return _format_characters_re().sub(" ", text)
 
 
 def _recognized_attribution(text: str) -> bool:

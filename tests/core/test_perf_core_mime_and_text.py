@@ -574,3 +574,24 @@ def test_i321_oversized_calendar_keeps_attachment_and_warns(tmp_path: Path) -> N
     codes = [warning["code"] for warning in diagnostics["warnings"]]
     assert codes == ["calendar_summary_skipped"]
     assert diagnostics["state"] == "degraded"
+
+
+def test_i321_snapshot_skips_calendar_decode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "invite.eml"
+    source.write_bytes(_calendar_eml_bytes(_SMALL_ICS))
+    calls: list[int] = []
+    original = mime_module.extract_calendar_parts
+
+    def spy(raw_attachments):
+        calls.append(len(raw_attachments))
+        return original(raw_attachments)
+
+    monkeypatch.setattr(mime_module, "extract_calendar_parts", spy)
+
+    snapshot = read_snapshot(source)
+
+    assert calls == []
+    assert snapshot.attachment_count == 1
+    assert "Sync" not in snapshot.diagnostics_json

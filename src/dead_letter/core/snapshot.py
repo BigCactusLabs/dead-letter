@@ -170,9 +170,11 @@ def read_snapshot(
         source, raw = _read_source(path, max_source_bytes)
         source_sha256 = hashlib.sha256(raw).hexdigest()
         source_size_bytes = len(raw)
+        # Snapshot options disable calendar summaries, so nothing reads
+        # calendar_parts here; skip decoding them.
         parsed = parse_eml_bytes(
             raw, source=source, include_attachment_payloads=False,
-            include_inline_data_uris=False,
+            include_inline_data_uris=False, include_calendar_parts=False,
         )
         del raw
         options = _options()

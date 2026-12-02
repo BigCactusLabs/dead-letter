@@ -765,6 +765,25 @@ class TestI321FormatWhitespaceClass:
         text = "plain ascii -- text"
         assert html_conv_mod._format_whitespace(text) is text
 
+    def test_class_is_built_on_first_non_ascii_use_not_at_import(self) -> None:
+        import subprocess
+        import sys
+
+        script = (
+            "import dead_letter.core.html_conversation as m\n"
+            "builder = m._format_characters_re\n"
+            "assert builder.cache_info().misses == 0, builder.cache_info()\n"
+            "assert m._format_whitespace('ascii only') == 'ascii only'\n"
+            "assert builder.cache_info().misses == 0, builder.cache_info()\n"
+            "assert m._format_whitespace('a\\u200bb\\u00adc') == 'a b c'\n"
+            "assert m._format_whitespace('d\\u2060e') == 'd e'\n"
+            "assert builder.cache_info().misses == 1, builder.cache_info()\n"
+        )
+        completed = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True, timeout=60
+        )
+        assert completed.returncode == 0, completed.stderr
+
 
 
 class TestI321HotPathCleanups:
