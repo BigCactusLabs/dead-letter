@@ -74,15 +74,35 @@ function assertWorkspacePanelHasInertBinding(html, panelClass) {
   );
 }
 
-test("watch card uses conic-gradient border animation", () => {
+function cssRule(css, selector) {
+  const match = css.match(new RegExp(`(?:^|\\n)${escapeRegex(selector)}\\s*\\{([^}]*)\\}`));
+  assert.ok(match, `missing rule ${selector}`);
+  return match[1];
+}
+
+test("watch card border animation rotates a pre-painted conic gradient with transform", () => {
   const html = readHtml();
   const css = readStyles();
 
   assert.doesNotMatch(html, /watch-trace-line/);
   assert.doesNotMatch(html, /<svg[^>]*class="[^"]*watch-trace/);
-  assert.match(css, /@property\s+--border-angle/);
-  assert.match(css, /@keyframes\s+border-rotate/);
-  assert.match(css, /conic-gradient/);
+  // Animating a custom property inside conic-gradient repaints every frame; transform is composited.
+  assert.doesNotMatch(css, /--border-angle/);
+  const keyframes = css.match(/@keyframes\s+border-rotate\s*\{([\s\S]*?\})\s*\}/);
+  assert.ok(keyframes, "border-rotate keyframes exist");
+  assert.match(keyframes[1], /to\s*\{\s*transform:[^;]*rotate\(360deg\)/);
+  assert.doesNotMatch(keyframes[1], /background|--/);
+  const active = cssRule(css, ".watch-card.active::before");
+  assert.match(active, /conic-gradient\(/);
+  assert.match(active, /animation:\s*border-rotate 5s linear infinite/);
+  assert.doesNotMatch(css, /will-change/);
+  // The rotated square covers the card's diagonal and the card clips it.
+  const before = cssRule(css, ".watch-card::before");
+  assert.match(before, /min-width:\s*150%/);
+  assert.match(before, /min-height:\s*150%/);
+  assert.match(before, /aspect-ratio:\s*1/);
+  assert.match(cssRule(css, ".stat-card-button"), /overflow:\s*hidden/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.watch-card\.active::before\s*\{\s*animation:\s*none;/);
 });
 
 test("index.html loads app.js as ES module", () => {
