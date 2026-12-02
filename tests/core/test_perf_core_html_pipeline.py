@@ -861,3 +861,36 @@ class TestI321HotPathCleanups:
         assert sorted(retained.inline_cid_to_filename) == ["img0", "img1"]
         # At most a cid: search and a data-URI search per CID, not per pass.
         assert CountingText.searches <= 2 * len(cids)
+
+
+
+class TestI321CidReferenceBoundaries:
+    """A CID reference match covers one link destination only (#321 review C1)."""
+
+    def test_literal_cid_text_does_not_hide_a_later_embedded_image(self) -> None:
+        parsed = _parsed_with_data_uris({"logo": "data:image/png;base64,TE9HTw=="})
+        markdown = "Notes mention (cid: something unclosed\n\n![logo](cid:logo) after"
+        rewritten = pipeline_mod._rewrite_inline_image_refs(
+            markdown, parsed, embed_inline_images=True
+        )
+        assert rewritten == (
+            "Notes mention (cid: something unclosed\n\n"
+            "![logo](data:image/png;base64,TE9HTw==) after"
+        )
+
+    def test_literal_cid_text_does_not_hide_a_later_bare_reference(self) -> None:
+        parsed = _parsed_with_data_uris({"logo": "data:image/png;base64,TE9HTw=="})
+        rewritten = pipeline_mod._rewrite_inline_image_refs(
+            "see (cid:(cid:logo) and (cid:logo)", parsed, embed_inline_images=True
+        )
+        assert rewritten == (
+            "see (cid:(data:image/png;base64,TE9HTw==) and (data:image/png;base64,TE9HTw==)"
+        )
+
+    def test_literal_cid_text_does_not_hide_a_later_stripped_image(self) -> None:
+        parsed = _parsed_with_data_uris({})
+        markdown = "Literal (cid: text\n![t](cid:pixel)\nend"
+        rewritten = pipeline_mod._rewrite_inline_image_refs(
+            markdown, parsed, embed_inline_images=False, stripped_cids={"pixel"}
+        )
+        assert rewritten == "Literal (cid: text\nend"

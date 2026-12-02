@@ -163,9 +163,13 @@ def _collision_safe_bundle_dir(target: Path) -> Path:
             index += 1
 
 
-_CID_TARGET_RE = re.compile(r"\(cid:(?P<cid>[^)]*)\)")
+# A CID capture stops at whitespace and parentheses, so one match covers one
+# link destination: unrelated literal "(cid:" text cannot swallow a later
+# reference. The converter escapes parentheses and angle-wraps whitespace in
+# destinations, so a real image target never contains them.
+_CID_TARGET_RE = re.compile(r"\(cid:(?P<cid>[^()\s]*)\)")
 _CID_REFERENCE_RE = re.compile(
-    r"(?P<image>!\[[^\]]*\]\(cid:(?P<image_cid>[^)]*)\)\s*)|\(cid:(?P<cid>[^)]*)\)"
+    r"(?P<image>!\[[^\]]*\]\(cid:(?P<image_cid>[^()\s]*)\)\s*)|\(cid:(?P<cid>[^()\s]*)\)"
 )
 
 
@@ -204,8 +208,6 @@ def _rewrite_inline_image_refs(
 
     # One pass over the original text with dict lookups: a spliced data URI is
     # never searched again, so a value containing ``(cid:`` cannot cascade.
-    # The converter escapes parentheses in destinations, so a CID never
-    # contains ``)`` where it appears as an image target.
     return _CID_REFERENCE_RE.sub(substitute, markdown)
 
 
