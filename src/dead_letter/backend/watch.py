@@ -89,7 +89,9 @@ class WatchManager:
         self._recent_paths.pop(Path(path).expanduser().resolve(), None)
 
     async def start(self, path: str, options: dict[str, object], job_manager: _JobCreator) -> None:
-        if self._status.active:
+        # A previous session whose task is still shutting down (an unfinished
+        # stop(), or awatch() ending on its own) still owns this manager's state.
+        if self._status.active or (self._task is not None and not self._task.done()):
             raise RuntimeError("watch session already active")
 
         raw_path = Path(path).expanduser()
@@ -139,6 +141,10 @@ class WatchManager:
             except Exception as exc:  # pragma: no cover - defensive shutdown guard
                 self._record_failure(None, exc)
 
+        # A newer session may have started while this stop() was awaiting the
+        # old task; its state is not this stop()'s to clear.
+        if self._task is not task or self._stop_event is not stop_event:
+            return
         self._status.active = False
         self._task = None
         self._stop_event = None
@@ -153,6 +159,7 @@ class WatchManager:
         if self._stop_event is None:
             raise RuntimeError("watch stop event is not initialized")
         stop_event = self._stop_event
+        status = self._status
         queue: asyncio.Queue[Path | None] = asyncio.Queue(maxsize=self._max_pending_paths)
         pending: set[Path] = set()
         in_flight: dict[Path, bool] = {}
@@ -192,7 +199,7 @@ class WatchManager:
         except Exception as exc:  # pragma: no cover - defensive watcher guard
             self._record_failure(None, exc)
         finally:
-            self._status.active = False
+            status.active = False
             await self._shutdown_workers(queue, workers, live_task, cancel=cancelled)
 
     async def _consume_live_events(

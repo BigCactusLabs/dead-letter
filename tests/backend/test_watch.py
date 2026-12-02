@@ -638,3 +638,106 @@ async def test_watch_manager_does_not_recheck_unstable_path_without_new_event(
 
     assert checks == [source.resolve()]
     assert jobs.paths == []
+
+
+@pytest.mark.anyio
+async def test_watch_manager_start_during_unfinished_stop_raises_and_keeps_handles(
+    browser: FilesystemBrowser, monkeypatch
+) -> None:
+    source = browser.root / "mail" / "existing.eml"
+    _write_eml(source, "existing")
+    in_create = asyncio.Event()
+    release = asyncio.Event()
+
+    class SlowJobManager:
+        async def create_job(self, request: JobCreateRequest, *, origin: str = "manual") -> object:
+            _ = request, origin
+            in_create.set()
+            await release.wait()
+            return object()
+
+    async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
+        await stop_event.wait()
+        if False:  # pragma: no cover - async generator marker
+            yield set()
+
+    async def fake_wait_for_stable_file(self, path: Path) -> Path:
+        return path
+
+    import dead_letter.backend.watch as watch_mod
+
+    monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
+    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+
+    manager = WatchManager(browser=browser)
+    await manager.start("mail", {}, SlowJobManager())
+    await asyncio.wait_for(in_create.wait(), timeout=1.0)
+
+    # stop() now waits for the in-flight create_job of the first session.
+    first_stop = asyncio.create_task(manager.stop())
+    await asyncio.sleep(0.05)
+    assert not first_stop.done()
+
+    with pytest.raises(RuntimeError, match="watch session already active"):
+        await manager.start("mail", {}, _NoopJobManager())
+
+    release.set()
+    await asyncio.wait_for(first_stop, timeout=2.0)
+    assert manager._task is None
+    assert manager._stop_event is None
+
+    # Once the first stop has finished, a new session starts and stays stoppable.
+    await manager.start("mail", {}, _NoopJobManager())
+    second_task = manager._task
+    assert second_task is not None
+    assert manager.status().active is True
+    await manager.stop()
+    assert second_task.done()
+    assert manager._task is None
+    assert manager.status().active is False
+
+
+@pytest.mark.anyio
+async def test_watch_manager_stop_does_not_clear_state_of_newer_session(
+    browser: FilesystemBrowser, monkeypatch
+) -> None:
+    async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
+        await stop_event.wait()
+        if False:  # pragma: no cover - async generator marker
+            yield set()
+
+    import dead_letter.backend.watch as watch_mod
+
+    monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
+
+    manager = WatchManager(browser=browser)
+    await manager.start("mail", {}, _NoopJobManager())
+    first_task = manager._task
+    assert first_task is not None
+    second_start: list[asyncio.Task[None]] = []
+    loop = asyncio.get_running_loop()
+
+    def start_second_session(_task: asyncio.Task[None]) -> None:
+        # Start the next session as soon as the first task ends, before the
+        # pending stop() resumes. The eager task runs start() up to its first
+        # suspension here, after it has installed the new session's state.
+        second_start.append(
+            asyncio.eager_task_factory(loop, manager.start("mail", {}, _NoopJobManager()))
+        )
+
+    first_task.add_done_callback(start_second_session)
+    await manager.stop()
+
+    assert len(second_start) == 1
+    await asyncio.wait_for(second_start[0], timeout=1.0)
+    second_task = manager._task
+    assert second_task is not None
+    assert second_task is not first_task
+    assert manager._stop_event is not None
+    assert manager.status().active is True
+
+    await manager.stop()
+    assert second_task.done()
+    assert manager._task is None
+    assert manager.status().active is False
+
