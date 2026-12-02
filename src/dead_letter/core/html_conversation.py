@@ -154,8 +154,9 @@ def _is_separator_label(text: str) -> bool:
 def _format_characters_re() -> re.Pattern[str]:
     """Soft hyphen plus every format (Cf) code point this interpreter knows.
 
-    Built on first non-ASCII use, not at import: scanning every code point
-    costs ~35 ms. Consecutive code points collapse into ranges: a class of
+    Built only once enough non-ASCII text has gone through the per-character
+    path (see _format_whitespace): scanning every code point costs ~35-55 ms.
+    Consecutive code points collapse into ranges: a class of
     single members outside Latin-1 is slower than the per-character loop.
     """
     category = unicodedata.category
@@ -173,9 +174,28 @@ def _format_characters_re() -> re.Pattern[str]:
     return re.compile(f"[{members}]")
 
 
+# Building the compiled class costs ~35-55 ms; the per-character loop costs
+# ~65-75 ns/char and the class ~18-21 ns/char (measured). Non-ASCII text uses
+# the loop until about this many characters have gone through it, roughly the
+# build cost, then builds the class once. A short message never pays the scan,
+# and the loop's total cost stays within about twice the best fixed choice.
+_FORMAT_CLASS_BUDGET_CHARS = 1 << 20
+_format_per_character_chars = 0
+
+
 def _format_whitespace(text: str) -> str:
+    global _format_per_character_chars
     if text.isascii():
         return text
+    if (
+        not _format_characters_re.cache_info().currsize
+        and _format_per_character_chars + len(text) < _FORMAT_CLASS_BUDGET_CHARS
+    ):
+        _format_per_character_chars += len(text)
+        category = unicodedata.category
+        return "".join(
+            " " if char == "\u00ad" or category(char) == "Cf" else char for char in text
+        )
     return _format_characters_re().sub(" ", text)
 
 

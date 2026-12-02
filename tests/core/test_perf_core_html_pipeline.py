@@ -765,17 +765,23 @@ class TestI321FormatWhitespaceClass:
         text = "plain ascii -- text"
         assert html_conv_mod._format_whitespace(text) is text
 
-    def test_class_is_built_on_first_non_ascii_use_not_at_import(self) -> None:
+    def test_class_is_not_built_at_import_or_for_short_non_ascii_text(self) -> None:
         import subprocess
         import sys
 
+        # Review C2: a fresh process converting one short non-ASCII message
+        # must not pay the full code-point scan; long text still builds it.
         script = (
             "import dead_letter.core.html_conversation as m\n"
             "builder = m._format_characters_re\n"
             "assert builder.cache_info().misses == 0, builder.cache_info()\n"
             "assert m._format_whitespace('ascii only') == 'ascii only'\n"
-            "assert builder.cache_info().misses == 0, builder.cache_info()\n"
             "assert m._format_whitespace('a\\u200bb\\u00adc') == 'a b c'\n"
+            "assert m._format_whitespace('d\\u2060e') == 'd e'\n"
+            "assert builder.cache_info().misses == 0, builder.cache_info()\n"
+            "long = 'é\\u200b' * (m._FORMAT_CLASS_BUDGET_CHARS // 2 + 1)\n"
+            "assert m._format_whitespace(long) == 'é ' * (m._FORMAT_CLASS_BUDGET_CHARS // 2 + 1)\n"
+            "assert builder.cache_info().misses == 1, builder.cache_info()\n"
             "assert m._format_whitespace('d\\u2060e') == 'd e'\n"
             "assert builder.cache_info().misses == 1, builder.cache_info()\n"
         )
@@ -784,6 +790,38 @@ class TestI321FormatWhitespaceClass:
         )
         assert completed.returncode == 0, completed.stderr
 
+    def test_compiled_class_matches_reference_on_every_format_code_point(self) -> None:
+        import sys
+        import unicodedata
+
+        format_points = [
+            chr(point)
+            for point in range(sys.maxunicode + 1)
+            if unicodedata.category(chr(point)) == "Cf"
+        ]
+        neighbours = [chr(ord(char) + 1) for char in format_points]
+        neighbours += [chr(ord(char) - 1) for char in format_points]
+        text = "x".join([*format_points, "­", "é", " ", "\U0001f600", *neighbours])
+        compiled = html_conv_mod._format_characters_re()
+        assert compiled.sub(" ", text) == _per_character_format_whitespace(text)
+
+    def test_paths_agree_across_the_budget(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        unit = "Réunion​会議­\U000e0041 "
+        budget = 1000
+        monkeypatch.setattr(html_conv_mod, "_FORMAT_CLASS_BUDGET_CHARS", budget)
+        for length in (budget - 1, budget, budget + 1):
+            text = (unit * (length // len(unit) + 1))[:length]
+            assert not text.isascii()
+            html_conv_mod._format_characters_re.cache_clear()
+            monkeypatch.setattr(html_conv_mod, "_format_per_character_chars", 0)
+            assert html_conv_mod._format_whitespace(text) == _per_character_format_whitespace(text)
+            built = html_conv_mod._format_characters_re.cache_info().currsize == 1
+            assert built is (length >= budget), length
+            # Once built (or once the budget is spent) every later call uses
+            # the compiled class and still agrees with the reference.
+            short = text[:37]
+            assert html_conv_mod._format_whitespace(short) == _per_character_format_whitespace(short)
+        html_conv_mod._format_characters_re.cache_clear()
 
 
 class TestI321HotPathCleanups:
