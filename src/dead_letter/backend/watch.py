@@ -231,6 +231,11 @@ class WatchManager:
         pending: set[Path],
         in_flight: dict[Path, bool],
     ) -> None:
+        # Suppression (an upload /api/import already turned into a job) and the
+        # dedupe window are judged when the event is received, so a long queue
+        # cannot outlast them.
+        if self._is_recent_duplicate(candidate):
+            return
         if candidate in pending:
             # A check already running may have sampled the file before this
             # change; flag it so the worker checks again if it does not submit.

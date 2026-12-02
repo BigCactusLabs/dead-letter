@@ -741,3 +741,57 @@ async def test_watch_manager_stop_does_not_clear_state_of_newer_session(
     assert manager._task is None
     assert manager.status().active is False
 
+
+@pytest.mark.anyio
+async def test_watch_manager_drops_event_suppressed_when_received_despite_queue_delay(
+    browser: FilesystemBrowser, monkeypatch
+) -> None:
+    mail = browser.root / "mail"
+    blocker = mail / "blocker.eml"
+    uploaded = mail / "uploaded.eml"
+    blocker_checking = asyncio.Event()
+    release_blocker = asyncio.Event()
+    emit_upload = asyncio.Event()
+    upload_emitted = asyncio.Event()
+
+    async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
+        yield {(Change.added, str(blocker))}
+        await emit_upload.wait()
+        yield {(Change.added, str(uploaded))}
+        upload_emitted.set()
+        await stop_event.wait()
+
+    async def fake_wait_for_stable_file(self, path: Path) -> Path:
+        if path == blocker.resolve():
+            blocker_checking.set()
+            await release_blocker.wait()
+        return path
+
+    import dead_letter.backend.watch as watch_mod
+
+    monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
+    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+
+    jobs = _RecordingJobManager()
+    # One worker, so the upload event queues behind the blocker for longer than
+    # the dedupe window.
+    manager = WatchManager(
+        browser=browser, dedupe_window_seconds=0.2, max_concurrent_checks=1, max_pending_paths=2
+    )
+    await manager.start("mail", {}, jobs)
+    try:
+        await asyncio.wait_for(blocker_checking.wait(), timeout=1.0)
+        _write_eml(blocker, "blocker")
+        _write_eml(uploaded, "uploaded")
+        manager.suppress_path(uploaded)
+        emit_upload.set()
+        await asyncio.wait_for(upload_emitted.wait(), timeout=1.0)
+        await asyncio.sleep(0.35)
+        release_blocker.set()
+        await jobs.wait_for_count(1, timeout=1.0)
+        await asyncio.sleep(0.1)
+    finally:
+        await manager.stop()
+
+    assert jobs.paths == [str(blocker.resolve())]
+
