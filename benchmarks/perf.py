@@ -333,8 +333,17 @@ def _tree_bytes(root: Path) -> int:
 
 def _operation(
     scenario: Scenario, source: Path
-) -> tuple[Callable[[Path], None], Callable[[Path], dict[str, Any]]]:
-    """Return (untimed setup, timed operation); each call gets a fresh empty directory."""
+) -> tuple[
+    Callable[[Path], None],
+    Callable[[Path], dict[str, Any]],
+    Callable[[Path], dict[str, Any]],
+]:
+    """Return (untimed setup, timed operation, untimed observation).
+
+    Each operation gets a fresh empty directory. The observation runs only in
+    a separate untimed, untraced pass (see `_observation`), never around a
+    timed or traced call.
+    """
     from dead_letter.core import (
         ConvertOptions,
         convert,
@@ -347,6 +356,9 @@ def _operation(
     def nothing(_: Path) -> None:
         return None
 
+    def no_observation(_: Path) -> dict[str, Any]:
+        return {}
+
     if scenario.kind == "convert":
 
         def op(target: Path) -> dict[str, Any]:
@@ -355,7 +367,7 @@ def _operation(
                 raise RuntimeError(f"conversion failed: {result.error}")
             return {}
 
-        return nothing, op
+        return nothing, op, no_observation
 
     if scenario.kind == "bundle":
 
@@ -367,7 +379,7 @@ def _operation(
                 raise RuntimeError(f"bundle conversion failed: {result.error}")
             return {}
 
-        return nothing, op
+        return nothing, op, no_observation
 
     def run_mbox(target: Path, resume: bool) -> dict[str, Any]:
         statuses: dict[str, int] = {}
@@ -387,39 +399,47 @@ def _operation(
         return {"recovery_status": statuses}
 
     if scenario.kind == "mbox":
-        return nothing, lambda target: run_mbox(target, False)
+        return nothing, lambda target: run_mbox(target, False), no_observation
     if scenario.kind == "mbox-resume-fresh":
-        return nothing, lambda target: run_mbox(target, True)
+        return nothing, lambda target: run_mbox(target, True), no_observation
     if scenario.kind == "mbox-resume-rerun":
 
         def prime(target: Path) -> None:
             run_mbox(target, True)
 
-        def rerun(target: Path) -> dict[str, Any]:
-            before = _tree_bytes(target)
-            observed = run_mbox(target, True)
+        def tree(target: Path) -> dict[str, Any]:
             # Only the final tree is observable through the public API; bytes
             # written to temporary files and removed again are not counted.
-            observed["output_tree_bytes_before"] = before
-            observed["output_tree_bytes_after"] = _tree_bytes(target)
-            return observed
+            return {"output_tree_bytes": _tree_bytes(target)}
 
-        return prime, rerun
+        return prime, lambda target: run_mbox(target, True), tree
     raise ValueError(f"unknown scenario kind {scenario.kind}")
 
 
-def _run_ops(setup, op, scratch: Path, count: int) -> tuple[int, dict[str, Any]]:
-    """Run `count` operations, timing only `op`; return total ns and the last observation."""
+def _run_ops(setup, op, scratch: Path, count: int) -> int:
+    """Run `count` operations, timing only `op`; return total ns."""
     total = 0
-    observed: dict[str, Any] = {}
     for _ in range(count):
         target = Path(tempfile.mkdtemp(dir=scratch))
         setup(target)
         started = time.perf_counter_ns()
-        observed = op(target)
+        op(target)
         total += time.perf_counter_ns() - started
         shutil.rmtree(target)
-    return total, observed
+    return total
+
+
+def _observation(setup, op, observe, scratch: Path) -> dict[str, Any]:
+    """One extra untimed, untraced operation that records what it observed."""
+    target = Path(tempfile.mkdtemp(dir=scratch))
+    setup(target)
+    before = observe(target)
+    observed = op(target)
+    after = observe(target)
+    shutil.rmtree(target)
+    observed.update({f"{key}_before": value for key, value in before.items()})
+    observed.update({f"{key}_after": value for key, value in after.items()})
+    return observed
 
 
 def _maxrss_bytes() -> int | None:
@@ -442,7 +462,7 @@ def child(spec: dict[str, Any]) -> dict[str, Any]:
     }
     try:
         mode = spec["mode"]
-        setup, op = _operation(scenario, source)
+        setup, op, observe = _operation(scenario, source)
         if mode == "rss":
             # Fresh process: the high-water mark before the call covers the
             # interpreter, imports and setup; nothing else has run yet.
@@ -470,12 +490,12 @@ def child(spec: dict[str, Any]) -> dict[str, Any]:
             _run_ops(setup, op, scratch, 1)
             loops = 1
             while True:
-                total, observed = _run_ops(setup, op, scratch, loops)
+                total = _run_ops(setup, op, scratch, loops)
                 if total >= spec["min_time_ns"] or loops >= spec["max_loops"]:
                     break
                 estimate = int(loops * spec["min_time_ns"] / max(total, 1)) + 1
                 loops = min(spec["max_loops"], max(loops * 2, estimate))
-            out.update(loops=loops, observed=observed)
+            out.update(loops=loops, observed=_observation(setup, op, observe, scratch))
             return out
 
         if mode == "time":
@@ -483,11 +503,11 @@ def child(spec: dict[str, Any]) -> dict[str, Any]:
             for _ in range(spec["warmups"]):
                 _run_ops(setup, op, scratch, loops)
             values = []
-            observed = {}
             for _ in range(spec["values"]):
-                total, observed = _run_ops(setup, op, scratch, loops)
-                values.append(total / loops)
-            out.update(values_ns=values, observed=observed)
+                values.append(_run_ops(setup, op, scratch, loops) / loops)
+            out.update(
+                values_ns=values, observed=_observation(setup, op, observe, scratch)
+            )
             return out
         raise ValueError(f"unknown mode {mode}")
     finally:

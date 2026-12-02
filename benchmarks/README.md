@@ -184,8 +184,10 @@ thermal state or background load. They support relative before/after
 statements on the same host. They are not throughput targets, not a
 prediction for real archives, and not comparable across machines. A
 `--quick` run is for a first look; use the full run for numbers you report.
-The MBOX resume rerun reports wall-clock time and the size of the final output
-tree; the public API does not expose bytes written to temporary storage, so
+The MBOX resume rerun reports wall-clock time and the output tree size before
+and after a rerun. The sizes come from one extra rerun that is neither timed
+nor traced, so the timed and traced region is the `convert_mbox()` call only.
+The public API does not expose bytes written to temporary storage, so
 the harness does not report them.
 
 ## Offline profile evaluation

@@ -102,3 +102,55 @@ def test_perf_harness_rejects_unknown_scenario() -> None:
     proc = _run("--scenario", "no-such-scenario", "--loops", "1")
     assert proc.returncode != 0
     assert "No scenario matches" in proc.stderr
+
+
+def _load_perf():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("dead_letter_perf_bench", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_resume_rerun_timed_operation_is_only_the_public_call(
+    tmp_path: Path, monkeypatch
+) -> None:
+    perf = _load_perf()
+    scenario = perf.SCENARIOS["mbox/resume-rerun"]
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    source = scenario.build(inputs)
+    parts = perf._operation(scenario, source)
+    setup, op = parts[0], parts[1]
+
+    target = tmp_path / "run"
+    target.mkdir()
+    setup(target)
+
+    scans: list[Path] = []
+    real_tree_bytes = perf._tree_bytes
+    monkeypatch.setattr(
+        perf, "_tree_bytes", lambda root: scans.append(root) or real_tree_bytes(root)
+    )
+    # The timed and traced callable must not scan the output tree.
+    observed = op(target)
+    assert scans == []
+    assert observed["recovery_status"] == {"reused": scenario.messages}
+
+
+def test_resume_rerun_reports_tree_bytes_from_untimed_observation(
+    tmp_path: Path,
+) -> None:
+    perf = _load_perf()
+    scenario = perf.SCENARIOS["mbox/resume-rerun"]
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    source = scenario.build(inputs)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    observed = perf._observation(*perf._operation(scenario, source), scratch)
+    assert observed["recovery_status"] == {"reused": scenario.messages}
+    assert observed["output_tree_bytes_before"] > 0
+    assert observed["output_tree_bytes_after"] >= observed["output_tree_bytes_before"]
