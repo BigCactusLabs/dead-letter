@@ -1,5 +1,7 @@
 import { apiFetch } from "../lib/api.js";
-import { firstErrorMessage, isTerminalStatus } from "../lib/helpers.js";
+import { firstErrorMessage, isTerminalStatus, pageHidden } from "../lib/helpers.js";
+
+const POLL_INTERVAL_MS = 2000;
 
 export function registerWatchStore(Alpine) {
   Alpine.store("watch", {
@@ -11,6 +13,8 @@ export function registerWatchStore(Alpine) {
     latestJobId: "",
     latestJobStatus: "",
     pollHandle: null,
+    // Polling is wanted but its timer is stopped while the page is hidden.
+    pollPaused: false,
     sessionId: 0,
     pollInFlight: false,
     pollErrorCount: 0,
@@ -86,9 +90,12 @@ export function registerWatchStore(Alpine) {
       jobStore.pendingWatchJobId = "";
       jobStore.pendingWatchJobStatus = "";
       jobStore?.setOpInfo?.("New watch job detected.");
-      jobStore?.startPolling?.();
       if (isTerminalStatus(initialStatus)) {
+        // A finished job needs one fetch for its details, not a poll timer.
+        jobStore?.refreshFinished?.();
         Alpine.store("history")?.load?.();
+      } else {
+        jobStore?.startPolling?.();
       }
     },
 
@@ -257,7 +264,31 @@ export function registerWatchStore(Alpine) {
     startPolling(sessionId = this.sessionId) {
       this.stopPolling();
       this.pollErrorCount = 0;
-      this.pollHandle = window.setInterval(() => this.poll(sessionId), 2000);
+      this.schedulePolling(sessionId);
+    },
+
+    // Start the poll timer, or leave polling paused until the page is visible again.
+    schedulePolling(sessionId = this.sessionId) {
+      if (pageHidden()) {
+        this.pollPaused = true;
+        return;
+      }
+      this.pollPaused = false;
+      this.pollHandle = window.setInterval(() => this.poll(sessionId), POLL_INTERVAL_MS);
+    },
+
+    // A hidden page stops its poll timer; a visible one polls at once and resumes the timer.
+    handleVisibilityChange(hidden) {
+      if (hidden) {
+        if (!this.pollHandle) return;
+        window.clearInterval(this.pollHandle);
+        this.pollHandle = null;
+        this.pollPaused = true;
+        return;
+      }
+      if (!this.pollPaused || this.pollHandle) return;
+      this.poll(this.sessionId);
+      this.schedulePolling(this.sessionId);
     },
 
     stopPolling() {
@@ -265,6 +296,7 @@ export function registerWatchStore(Alpine) {
         window.clearInterval(this.pollHandle);
         this.pollHandle = null;
       }
+      this.pollPaused = false;
       if (this.activePollController) {
         this.activePollController.abort();
         this.activePollController = null;
@@ -312,8 +344,8 @@ export function registerWatchStore(Alpine) {
         this.pollErrorCount = 0;
         this.applyStatus(payload);
 
-        if (this.active && !this.pollHandle) {
-          this.pollHandle = window.setInterval(() => this.poll(sessionId), 2000);
+        if (this.active && !this.pollHandle && !this.pollPaused) {
+          this.schedulePolling(sessionId);
         }
         if (!this.active) {
           this.stopPolling();

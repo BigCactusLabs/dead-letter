@@ -23,7 +23,7 @@ function readStyles() {
   return fs.readFileSync(STYLES_PATH, "utf8");
 }
 
-function createApp(jobOverrides = {}) {
+function createApp(jobOverrides = {}, globals = {}) {
   let factory;
   const calls = [];
   const watchers = new Map();
@@ -36,6 +36,7 @@ function createApp(jobOverrides = {}) {
     ...helpers, Alpine, apiFetch: () => assert.fail("Unexpected app API request"),
     registerSettingsStore: noop, registerJobStore: noop,
     registerWatchStore: noop, registerHistoryStore: noop, registerAboutStore: noop,
+    ...globals,
   }, { filename: APP_PATH });
   const app = factory();
   app.$store = {
@@ -567,4 +568,32 @@ test("init loads the running package version without blocking the workflow", () 
   app.init();
   assert.equal(app.$store.about.loads, 1);
   assert.deepEqual(calls, []);
+});
+
+test("page visibility changes pause and resume both stores, and destroy removes the listener", () => {
+  const listeners = new Map();
+  const document = {
+    hidden: false,
+    addEventListener(type, handler) { listeners.set(type, handler); },
+    removeEventListener(type, handler) { if (listeners.get(type) === handler) listeners.delete(type); },
+  };
+  const seen = [];
+  const { app } = createApp({
+    handleVisibilityChange(hidden) { seen.push(["job", hidden]); },
+    stopPolling() {},
+    activeCancelController: null,
+  }, { document });
+  app.$store.watch.handleVisibilityChange = (hidden) => seen.push(["watch", hidden]);
+  app.$store.watch.cancelRequests = () => {};
+  app.init();
+  assert.equal(typeof listeners.get("visibilitychange"), "function");
+
+  document.hidden = true;
+  listeners.get("visibilitychange")();
+  document.hidden = false;
+  listeners.get("visibilitychange")();
+  assert.deepEqual(seen, [["job", true], ["watch", true], ["job", false], ["watch", false]]);
+
+  app.destroy();
+  assert.equal(listeners.has("visibilitychange"), false);
 });

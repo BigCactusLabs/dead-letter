@@ -9,6 +9,12 @@ export function isTerminalStatus(status) {
   return TERMINAL_STATUSES.has(status);
 }
 
+// True while the page is in a background tab or minimised window.
+export function pageHidden() {
+  return typeof document !== "undefined" && document.hidden === true;
+}
+
+
 export function normalizeErrors(payload) {
   if (!payload) return [];
   if (Array.isArray(payload.errors)) return payload.errors;

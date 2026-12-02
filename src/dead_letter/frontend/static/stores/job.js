@@ -8,10 +8,12 @@ import {
   normalizeDiagnostics,
   normalizeErrors,
   normalizeRecoveryActions,
+  pageHidden,
 } from "../lib/helpers.js";
 
 const REQUIRED_JOB_KEYS = ["status", "cancel_requested", "output_location", "progress", "summary", "errors"];
 const MAX_TRANSIENT_POLL_ERRORS = 3;
+const POLL_INTERVAL_MS = 800;
 const RETRY_START_MESSAGES = Object.freeze({
   retry_with_html_repair: "Retry started with HTML repair enabled.",
   retry_with_html_fallback: "Retry started with plain-text fallback enabled.",
@@ -43,6 +45,8 @@ export function registerJobStore(Alpine) {
     errors: [],
     timestamps: { created_at: null, started_at: null, finished_at: null },
     pollHandle: null,
+    // Polling is wanted but its timer is stopped while the page is hidden.
+    pollPaused: false,
     pollSessionId: 0,
     pollInFlight: false,
     activePollController: null,
@@ -142,6 +146,12 @@ export function registerJobStore(Alpine) {
     },
 
     noteTransientPollFailure(message) {
+      if (!this.pollHandle && !this.pollPaused) {
+        // A one-off fetch has no timer to retry it.
+        this.setOpError(message);
+        this.stopPolling();
+        return;
+      }
       this.pollErrorCount += 1;
       if (this.pollErrorCount < MAX_TRANSIENT_POLL_ERRORS) {
         this.setOpError(`${message} Retrying (${this.pollErrorCount}/${MAX_TRANSIENT_POLL_ERRORS - 1}).`);
@@ -308,10 +318,41 @@ export function registerJobStore(Alpine) {
 
     startPolling() {
       this.stopPolling();
-      const sessionId = this.pollSessionId;
       this.pollErrorCount = 0;
-      this.poll(sessionId);
-      this.pollHandle = window.setInterval(() => this.poll(sessionId), 800);
+      this.poll(this.pollSessionId);
+      this.schedulePolling();
+    },
+
+    // Start the poll timer, or leave polling paused until the page is visible again.
+    schedulePolling() {
+      if (pageHidden()) {
+        this.pollPaused = true;
+        return;
+      }
+      const sessionId = this.pollSessionId;
+      this.pollPaused = false;
+      this.pollHandle = window.setInterval(() => this.poll(sessionId), POLL_INTERVAL_MS);
+    },
+
+    // A hidden page stops its poll timer; a visible one polls at once and resumes the timer.
+    handleVisibilityChange(hidden) {
+      if (hidden) {
+        if (!this.pollHandle) return;
+        window.clearInterval(this.pollHandle);
+        this.pollHandle = null;
+        this.pollPaused = true;
+        return;
+      }
+      if (!this.pollPaused || this.pollHandle) return;
+      this.poll(this.pollSessionId);
+      this.schedulePolling();
+    },
+
+    // Fetch a finished job's details once; it has no further state to poll for.
+    refreshFinished() {
+      this.stopPolling();
+      this.pollErrorCount = 0;
+      this.poll(this.pollSessionId);
     },
 
     resumePolling() {
@@ -328,6 +369,7 @@ export function registerJobStore(Alpine) {
         window.clearInterval(this.pollHandle);
         this.pollHandle = null;
       }
+      this.pollPaused = false;
       if (this.activePollController) {
         this.activePollController.abort();
         this.activePollController = null;

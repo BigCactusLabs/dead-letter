@@ -1294,3 +1294,127 @@ test("loadResumable() keeps the previous list when the refresh fails", async () 
   await job.loadResumable();
   assert.equal(job.resumableImports.length, 1);
 });
+
+
+async function settle() {
+  for (let turn = 0; turn < 5; turn += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+function setPageHidden(t, hidden) {
+  globalThis.document = { hidden };
+  t.after(() => { delete globalThis.document; });
+}
+
+test("a hidden page stops the job poll timer and a visible one polls at once and resumes it", async (t) => {
+  setPageHidden(t, false);
+  const requests = [];
+  const { job, intervals } = await createJobStore(
+    () => Promise.resolve(makeResponse({ jsonData: mboxStatus() })), requests
+  );
+  job.id = "archive-1";
+  job.startPolling();
+  await settle();
+  assert.equal(requests.length, 1);
+  assert.equal(intervals.size, 1);
+
+  globalThis.document.hidden = true;
+  job.handleVisibilityChange(true);
+  assert.equal(intervals.size, 0, "no timer runs while the page is hidden");
+  assert.equal(job.pollHandle, null);
+  assert.equal(job.pollPaused, true);
+
+  globalThis.document.hidden = false;
+  job.handleVisibilityChange(false);
+  await settle();
+  assert.equal(requests.length, 2, "returning to the page polls immediately");
+  assert.equal(intervals.size, 1);
+  assert.equal([...intervals.values()][0].delay, 800);
+  assert.equal(job.pollPaused, false);
+});
+
+test("a job that finishes while the page is hidden shows its final state on return", async (t) => {
+  setPageHidden(t, false);
+  const snapshots = [
+    mboxStatus(),
+    mboxStatus({ status: "succeeded", summary: { written: 3, skipped: 0, errors: 0 }, finished_at: "2026-10-27T10:05:00Z" }),
+  ];
+  const requests = [];
+  const { job, stores, intervals } = await createJobStore((url) => {
+    if (url === "/api/mbox/resumable") return Promise.resolve(makeResponse({ jsonData: { jobs: [] } }));
+    return Promise.resolve(makeResponse({ jsonData: snapshots.shift() }));
+  }, requests);
+  let historyLoads = 0;
+  stores.history = { load() { historyLoads += 1; } };
+  job.id = "archive-1";
+  job.startPolling();
+  await settle();
+
+  globalThis.document.hidden = true;
+  job.handleVisibilityChange(true);
+  // The interval would have fired here; with the page hidden nothing polls.
+  assert.equal(intervals.size, 0);
+  assert.equal(requests.length, 1);
+  assert.equal(job.status, "running");
+
+  globalThis.document.hidden = false;
+  job.handleVisibilityChange(false);
+  await settle();
+  assert.equal(job.status, "succeeded");
+  assert.equal(job.summary.written, 3);
+  assert.equal(job.timestamps.finished_at, "2026-10-27T10:05:00Z");
+  assert.equal(historyLoads, 1);
+  assert.equal(intervals.size, 0, "a finished job stops polling");
+  assert.equal(job.pollHandle, null);
+  assert.equal(job.pollPaused, false);
+});
+
+test("startPolling() on a hidden page polls once and waits for the page to be visible", async (t) => {
+  setPageHidden(t, true);
+  const requests = [];
+  const { job, intervals } = await createJobStore(
+    () => Promise.resolve(makeResponse({ jsonData: mboxStatus() })), requests
+  );
+  job.id = "archive-1";
+  job.startPolling();
+  await settle();
+  assert.equal(requests.length, 1);
+  assert.equal(intervals.size, 0);
+  assert.equal(job.pollPaused, true);
+
+  job.stopPolling();
+  globalThis.document.hidden = false;
+  job.handleVisibilityChange(false);
+  await settle();
+  assert.equal(requests.length, 1, "polling stopped while hidden stays stopped");
+  assert.equal(intervals.size, 0);
+});
+
+test("a finished watch job is fetched once without a poll timer", async () => {
+  const requests = [];
+  const { job, intervals } = await createJobStore(
+    () => Promise.resolve(makeResponse({ jsonData: mboxStatus({ status: "succeeded" }) })), requests
+  );
+  job.id = "watch-job-1";
+  job.status = "succeeded";
+  job.refreshFinished();
+  assert.equal(intervals.size, 0);
+  await settle();
+  assert.equal(requests.filter(({ url }) => url === "/api/jobs/watch-job-1").length, 1);
+  assert.equal(job.summary.written, 2);
+  assert.equal(intervals.size, 0);
+});
+
+test("a failed one-off fetch reports the failure without promising a retry", async () => {
+  const { job, intervals } = await createJobStore(
+    () => Promise.resolve(makeResponse({ ok: false, status: 503 }))
+  );
+  job.id = "watch-job-1";
+  job.status = "failed";
+  job.refreshFinished();
+  await settle();
+  assert.deepEqual(job.opErrors, ["Backend is temporarily unavailable."]);
+  assert.equal(intervals.size, 0);
+  assert.equal(job.pollHandle, null);
+});

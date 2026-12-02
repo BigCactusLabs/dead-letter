@@ -200,12 +200,16 @@ test("applyStatus() adopts latest watch job", async () => {
   const { watch, stores } = await createWatchStore();
   let startPollingCalls = 0;
   let stopPollingCalls = 0;
+  let refreshCalls = 0;
 
   stores.job.startPolling = () => {
     startPollingCalls += 1;
   };
   stores.job.stopPolling = () => {
     stopPollingCalls += 1;
+  };
+  stores.job.refreshFinished = () => {
+    refreshCalls += 1;
   };
 
   watch.applyStatus({
@@ -224,8 +228,25 @@ test("applyStatus() adopts latest watch job", async () => {
   assert.equal(stores.job.status, "failed");
   assert.equal(stores.job.opInfo[0], "New watch job detected.");
   assert.equal(stores.job.pendingWatchJobId, "");
-  assert.equal(startPollingCalls, 1);
+  // A job that is already finished is fetched once; it needs no poll timer.
+  assert.equal(startPollingCalls, 0);
+  assert.equal(refreshCalls, 1);
   assert.equal(stopPollingCalls, 1);
+
+  stores.job.status = "succeeded";
+  watch.applyStatus({
+    active: true,
+    path: "/tmp/Inbox",
+    files_detected: 2,
+    jobs_created: 2,
+    failed_events: 0,
+    last_error: null,
+    latest_job_id: "watch-job-2",
+    latest_job_status: "running",
+  });
+  assert.equal(stores.job.id, "watch-job-2");
+  assert.equal(startPollingCalls, 1);
+  assert.equal(refreshCalls, 1);
 });
 
 test("applyStatus() queues when job running", async () => {
@@ -424,4 +445,77 @@ test("watch jobs wait while an archive upload has no job id yet", async () => {
   watch.maybeSurfaceLatestWatchJob();
   assert.equal(job.id, "watch-1");
   assert.equal(starts, 1);
+});
+
+
+async function settleWatch() {
+  for (let turn = 0; turn < 5; turn += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+const ACTIVE_WATCH = {
+  active: true, path: "/tmp/Inbox", files_detected: 0, jobs_created: 0, failed_events: 0, last_error: null,
+};
+
+test("a hidden page stops the watch poll timer and a visible one polls at once and resumes it", async (t) => {
+  globalThis.document = { hidden: false };
+  t.after(() => { delete globalThis.document; });
+  const requests = [];
+  const { watch, intervals } = await createWatchStore(
+    () => Promise.resolve(makeResponse({ jsonData: ACTIVE_WATCH })), requests
+  );
+  watch.active = true;
+  watch.startPolling();
+  assert.equal(intervals.size, 1);
+
+  globalThis.document.hidden = true;
+  watch.handleVisibilityChange(true);
+  assert.equal(intervals.size, 0);
+  assert.equal(watch.pollHandle, null);
+  assert.equal(watch.pollPaused, true);
+
+  globalThis.document.hidden = false;
+  watch.handleVisibilityChange(false);
+  await settleWatch();
+  assert.equal(requests.filter(({ url }) => url === "/api/watch").length, 1, "returning to the page polls immediately");
+  assert.equal(intervals.size, 1, "exactly one timer runs after the immediate poll");
+  assert.equal([...intervals.values()][0].delay, 2000);
+  assert.equal(watch.pollPaused, false);
+});
+
+test("the first watch poll on a hidden page starts no timer until the page is visible", async (t) => {
+  globalThis.document = { hidden: true };
+  t.after(() => { delete globalThis.document; });
+  const requests = [];
+  const { watch, intervals } = await createWatchStore(
+    () => Promise.resolve(makeResponse({ jsonData: ACTIVE_WATCH })), requests
+  );
+  await watch.poll();
+  assert.equal(watch.active, true);
+  assert.equal(intervals.size, 0);
+  assert.equal(watch.pollPaused, true);
+
+  globalThis.document.hidden = false;
+  watch.handleVisibilityChange(false);
+  await settleWatch();
+  assert.equal(requests.length, 2);
+  assert.equal(intervals.size, 1);
+});
+
+test("a visible page does not restart watch polling that was stopped", async (t) => {
+  globalThis.document = { hidden: false };
+  t.after(() => { delete globalThis.document; });
+  const requests = [];
+  const { watch, intervals } = await createWatchStore(
+    () => Promise.resolve(makeResponse({ jsonData: ACTIVE_WATCH })), requests
+  );
+  watch.active = true;
+  watch.startPolling();
+  watch.handleVisibilityChange(true);
+  watch.stopPolling();
+  watch.handleVisibilityChange(false);
+  await settleWatch();
+  assert.equal(requests.length, 0);
+  assert.equal(intervals.size, 0);
 });
