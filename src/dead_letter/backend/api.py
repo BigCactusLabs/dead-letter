@@ -167,14 +167,19 @@ def _link_no_replace(part: Path, candidate: Path) -> None:
     except OSError as exc:
         if exc.errno not in _LINK_UNSUPPORTED_ERRNOS:
             raise
-        # No hard links here (an exFAT or FAT Inbox, say). Under the publish
-        # lock no other upload in this server can take the name between the
-        # check and the rename, but another process can: against writers
-        # outside this server this path is best-effort no-overwrite. The final
-        # name still only ever holds a complete file.
-        if os.path.lexists(candidate):
-            raise FileExistsError(errno.EEXIST, "upload target exists", str(candidate)) from exc
-        os.rename(part, candidate)
+        # No hard links here (an exFAT or FAT Inbox, say). Claim the name with an
+        # exclusive create, which fails for any existing file whoever made it,
+        # then replace only that empty placeholder with the complete part file.
+        # Both steps run in this synchronous call, so no coroutine here (Watch
+        # included) can run between them; another process can see the empty
+        # placeholder for that instant, but no existing file is ever replaced.
+        os.close(os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666))
+        try:
+            os.replace(part, candidate)
+        except BaseException:
+            with suppress(OSError):
+                os.unlink(candidate)
+            raise
 
 
 def _publish_upload(

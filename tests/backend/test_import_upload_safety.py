@@ -384,3 +384,69 @@ async def test_publish_never_replaces_existing_file_and_cleans_part_on_collision
 
     assert _leftovers(inbox) == ["hello-2.eml", "hello.eml"]
     assert (inbox / "hello.eml").read_bytes() == b"one"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("code", [errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS])
+async def test_fallback_publish_never_replaces_a_file_another_writer_creates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int,
+) -> None:
+    def no_links(_src: object, _dst: object) -> None:
+        raise OSError(code, "hard links unsupported")
+
+    competitor_wrote: list[Path] = []
+
+    def race_then(real):
+        def wrapper(src: object, dst: object) -> None:
+            # Another process creates the name exclusively just before the move.
+            target = Path(dst)
+            if target.name.endswith(".eml"):
+                try:
+                    with open(target, "xb") as handle:
+                        handle.write(b"other writer")
+                    competitor_wrote.append(target)
+                except FileExistsError:
+                    pass
+            real(src, dst)
+
+        return wrapper
+
+    monkeypatch.setattr(api_mod.os, "link", no_links)
+    monkeypatch.setattr(api_mod.os, "rename", race_then(api_mod.os.rename))
+    monkeypatch.setattr(api_mod.os, "replace", race_then(api_mod.os.replace))
+    inbox = tmp_path / "Inbox"
+    settings = WorkflowSettings(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
+
+    imported = await api_mod._write_import_file(
+        settings, "hello.eml", _PausingReader([b"new ", b"mail"], pause_at=-1),
+    )
+    monkeypatch.undo()
+
+    assert imported.read_bytes() == b"new mail"
+    for path in competitor_wrote:
+        assert path != imported
+        assert path.read_bytes() == b"other writer"
+    assert not any(name.endswith(".part") for name in _leftovers(inbox))
+
+
+@pytest.mark.anyio
+async def test_fallback_publish_removes_placeholder_when_replace_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def no_links(_src: object, _dst: object) -> None:
+        raise OSError(errno.EPERM, "hard links unsupported")
+
+    def broken_move(_src: object, _dst: object) -> None:
+        raise OSError(errno.EIO, "I/O error")
+
+    monkeypatch.setattr(api_mod.os, "link", no_links)
+    monkeypatch.setattr(api_mod.os, "rename", broken_move)
+    monkeypatch.setattr(api_mod.os, "replace", broken_move)
+    inbox = tmp_path / "Inbox"
+    settings = WorkflowSettings(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
+
+    with pytest.raises(OSError, match="I/O error"):
+        await api_mod._write_import_file(settings, "hello.eml", _PausingReader([b"mail"], pause_at=-1))
+    monkeypatch.undo()
+
+    assert _leftovers(inbox) == []
