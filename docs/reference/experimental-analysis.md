@@ -272,6 +272,8 @@ A fixed pool of `jobs` async workers consumes a bounded queue. The workers share
 one guarded HTTP client, so connections are reused across messages; it opens on
 the first fresh request and closes on every exit, including stops, errors and
 cancellation. Single-message analysis opens and closes its own client per call.
+The client never stores or sends cookies, so no provider-set state crosses
+messages.
 Source preparation, destination probes, reuse reads and fsync-backed publishing
 run in worker threads, so one item's local work does not stall other workers'
 HTTP calls. Started disk work finishes before a cancellation propagates.

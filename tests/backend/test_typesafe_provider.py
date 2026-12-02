@@ -609,3 +609,23 @@ def test_filter_install_does_not_rescan_an_unchanged_registry(monkeypatch):
     _logging.install_filters()
     assert Lock.entered == 1
     assert _logging._FILTER in logging.getLogger("typesafe_sdk.dead_letter_registry_growth_test").filters
+
+
+def test_session_never_stores_or_sends_provider_cookies(monkeypatch):
+    seen = []
+    def handler(request):
+        seen.append(request.headers.get("cookie"))
+        response = success(request)
+        response.headers["set-cookie"] = f"track={len(seen)}x; Path=/; Secure"
+        return response
+    clients = counting_clients(monkeypatch, handler)
+    provider = TypeSafeProvider(TypeSafeConfig())
+    async def run():
+        call = dict(allow_remote=True, on_disclosure=lambda value: None)
+        async with provider.session():
+            for _ in range(3):
+                assert (await provider.evaluate(prepared_request(), **call))["execution_status"] == "succeeded"
+            assert seen == [None, None, None]
+            # Connections stay shared; provider-set state does not.
+            assert len(clients) == 1 and not list(clients[0].cookies.jar)
+    asyncio.run(run())

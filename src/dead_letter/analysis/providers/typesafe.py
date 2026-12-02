@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import http.cookiejar
 import importlib
 import json
 import math
@@ -189,7 +190,7 @@ def _guarded_http_client(httpx, config, transport):
     """Use public client injection, streaming reads and a single exact URL.
 
     Decompressed response bytes are bounded. Cookies and redirect locations are
-    not passed back into the SDK. No raw response/request object leaves the adapter.
+    not passed back into the SDK, and no cookie is stored or sent. No raw response/request object leaves the adapter.
     The client can serve several evaluate() calls; each request is recorded on
     the calling task's _Call, and a request outside any call is refused.
     """
@@ -202,6 +203,8 @@ def _guarded_http_client(httpx, config, transport):
                     or str(wire_request.url) != expected_url):
                 raise AnalysisError("provider_destination_refused")
             key, attempts = call.key, call.attempts
+            # Provider-set state must not cross messages or credentials.
+            wire_request.headers.pop("cookie", None)
             wire = await wire_request.aread()
             if len(wire) > MAX_REQUEST_BYTES:
                 raise AnalysisError("request_byte_limit_exceeded")
@@ -249,8 +252,10 @@ def _guarded_http_client(httpx, config, transport):
                 if response is not None:
                     await response.aclose()
 
+    # A jar whose policy accepts no domain: Set-Cookie responses are never stored.
+    refuse_all = http.cookiejar.CookieJar(http.cookiejar.DefaultCookiePolicy(allowed_domains=[]))
     return GuardedClient(timeout=config.timeout_seconds, trust_env=False,
-                         follow_redirects=False, transport=transport)
+                         follow_redirects=False, transport=transport, cookies=refuse_all)
 
 
 def _failure_code(exc, sdk) -> str:
