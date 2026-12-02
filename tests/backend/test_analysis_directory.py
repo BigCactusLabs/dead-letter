@@ -109,7 +109,7 @@ def test_nested_success_summary_reuse_and_single_preflight(tmp_path, monkeypatch
     before = {path: path.read_bytes() for path in output.rglob("*.json")}
     assert len(before) == 3
     for item in result["items"]:
-        assert item["output"] == str(Path(item["source"]).with_suffix(".analysis.json"))
+        assert item["output"] == Path(item["source"]).with_suffix(".analysis.json").as_posix()
         stored = json.loads((output / item["output"]).read_text())
         assert stored["execution_status"] == "succeeded"
         assert stored["source"]["reference"] == Path(item["source"]).name
@@ -177,7 +177,7 @@ def test_local_refusals_do_not_change_provider_streak(tmp_path, wire):
 
 def test_mixed_success_skip_failure_and_cli_exit(tmp_path, wire, capsys):
     source, output = tree(tmp_path, ["0.eml", "1.eml", "2.eml"])
-    email_file(source, '<div class="gmail_quote"><blockquote>Old request</blockquote></div>', html=True).rename(source / "1.eml")
+    email_file(source, '<div class="gmail_quote"><blockquote>Old request</blockquote></div>', html=True).replace(source / "1.eml")
     sequence(wire, [200, 404])
     code = cli.main(["analyze", str(source), "--output-dir", str(output), "--provider", "typesafe", "--jobs", "1", "--max-retries", "0"])
     result = json.loads(capsys.readouterr().out)
