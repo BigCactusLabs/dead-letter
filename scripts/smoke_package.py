@@ -12,7 +12,8 @@ import tempfile
 from package_artifacts import validate, verify_checksums
 
 ROOT = Path(__file__).resolve().parents[1]
-SDK_TESTS = ("test_typesafe_provider.py", "test_analysis_contracts.py", "test_analysis_eml.py")
+SDK_TESTS = ("test_typesafe_provider.py", "test_analysis_contracts.py", "test_analysis_eml.py",
+             "test_analysis_directory.py")
 
 
 def isolated_environment() -> dict[str, str]:
