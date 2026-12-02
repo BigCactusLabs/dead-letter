@@ -51,12 +51,20 @@ class WatchManager:
         stable_poll_interval: float = 0.2,
         stable_observations_required: int = 2,
         stable_timeout_seconds: float = 5.0,
+        max_concurrent_checks: int = 32,
+        max_pending_paths: int = 1024,
     ) -> None:
+        if max_concurrent_checks < 1:
+            raise ValueError("max_concurrent_checks must be at least 1")
+        if max_pending_paths < max_concurrent_checks:
+            raise ValueError("max_pending_paths must be at least max_concurrent_checks")
         self._browser = browser
         self._dedupe_window_seconds = dedupe_window_seconds
         self._stable_poll_interval = stable_poll_interval
         self._stable_observations_required = stable_observations_required
         self._stable_timeout_seconds = stable_timeout_seconds
+        self._max_concurrent_checks = max_concurrent_checks
+        self._max_pending_paths = max_pending_paths
         self._task: asyncio.Task[None] | None = None
         self._stop_event: asyncio.Event | None = None
         self._status = WatchStatus()
@@ -91,12 +99,21 @@ class WatchManager:
         if not resolved.is_dir():
             raise ValueError(f"path is not a directory: {path}")
 
-        startup_paths = self._snapshot_existing_eml_files(resolved)
+        job_options = JobOptions.model_validate(options)
         self._recent_paths.clear()
         self._stop_event = asyncio.Event()
         self._status = WatchStatus(active=True, path=str(resolved))
-        job_options = JobOptions.model_validate(options)
-        self._task = asyncio.create_task(self._watch_loop(resolved, startup_paths, job_options, job_manager))
+        snapshot_taken = asyncio.Event()
+        task = asyncio.create_task(self._watch_loop(resolved, job_options, job_manager, snapshot_taken))
+        self._task = task
+        # Return once live monitoring is registered and the startup snapshot has
+        # been taken after it, so a file created after start() returns is seen by
+        # the live watcher rather than falling between the snapshot and awatch().
+        snapshot_wait = asyncio.create_task(snapshot_taken.wait())
+        try:
+            await asyncio.wait({snapshot_wait, task}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            snapshot_wait.cancel()
 
     async def stop(self) -> None:
         task = self._task
@@ -125,49 +142,136 @@ class WatchManager:
     async def _watch_loop(
         self,
         directory: Path,
-        startup_paths: list[Path],
         options: JobOptions,
         job_manager: _JobCreator,
+        snapshot_taken: asyncio.Event,
     ) -> None:
         if self._stop_event is None:
             raise RuntimeError("watch stop event is not initialized")
         stop_event = self._stop_event
+        queue: asyncio.Queue[Path | None] = asyncio.Queue(maxsize=self._max_pending_paths)
+        pending: set[Path] = set()
+        workers = [
+            asyncio.create_task(self._stability_worker(queue, pending, options, job_manager))
+            for _ in range(self._max_concurrent_checks)
+        ]
+        live_task: asyncio.Task[None] | None = None
+        cancelled = False
 
         try:
+            # watchfiles registers the OS watch in RustNotify's constructor, which
+            # awatch() calls synchronously on its first step, before its first
+            # suspension. live_started is set in that same step, so once it is
+            # set (or the task has ended) live monitoring is registered and the
+            # startup snapshot below cannot miss a file the watcher also misses.
+            live_started = asyncio.Event()
+            live_task = asyncio.create_task(
+                self._consume_live_events(directory, queue, pending, stop_event, live_started)
+            )
+            while not live_started.is_set() and not live_task.done():
+                await asyncio.sleep(0)
+            if live_task.done():
+                await live_task
+                return
+
+            startup_paths = await asyncio.to_thread(self._snapshot_existing_eml_files, directory)
+            snapshot_taken.set()
             for candidate in startup_paths:
                 if stop_event.is_set():
-                    return
-                try:
-                    await self._process_candidate(candidate, options, job_manager)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    self._record_failure(candidate, exc)
+                    break
+                await self._enqueue_candidate(candidate, queue, pending)
 
-            async for changes in awatch(
-                directory,
-                watch_filter=_EmlFilter(),
-                stop_event=stop_event,
-                debounce=300,
-                step=75,
-            ):
-                for change_type, changed_path in sorted(changes, key=lambda item: item[1]):
-                    if change_type not in {Change.added, Change.modified}:
-                        continue
-
-                    candidate = Path(changed_path).resolve()
-                    try:
-                        await self._process_candidate(candidate, options, job_manager)
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as exc:
-                        self._record_failure(candidate, exc)
+            await live_task
         except asyncio.CancelledError:
-            pass
+            cancelled = True
         except Exception as exc:  # pragma: no cover - defensive watcher guard
             self._record_failure(None, exc)
         finally:
             self._status.active = False
+            await self._shutdown_workers(queue, workers, live_task, cancel=cancelled)
+
+    async def _consume_live_events(
+        self,
+        directory: Path,
+        queue: asyncio.Queue[Path | None],
+        pending: set[Path],
+        stop_event: asyncio.Event,
+        started: asyncio.Event,
+    ) -> None:
+        started.set()
+        async for changes in awatch(
+            directory,
+            watch_filter=_EmlFilter(),
+            stop_event=stop_event,
+            debounce=300,
+            step=75,
+        ):
+            for change_type, changed_path in sorted(changes, key=lambda item: item[1]):
+                if change_type not in {Change.added, Change.modified}:
+                    continue
+                await self._enqueue_candidate(Path(changed_path).resolve(), queue, pending)
+
+    async def _enqueue_candidate(
+        self,
+        candidate: Path,
+        queue: asyncio.Queue[Path | None],
+        pending: set[Path],
+    ) -> None:
+        if candidate in pending:
+            return
+        pending.add(candidate)
+        await queue.put(candidate)
+
+    async def _stability_worker(
+        self,
+        queue: asyncio.Queue[Path | None],
+        pending: set[Path],
+        options: JobOptions,
+        job_manager: _JobCreator,
+    ) -> None:
+        while True:
+            candidate = await queue.get()
+            if candidate is None:
+                return
+            try:
+                if self._stop_event is not None and not self._stop_event.is_set():
+                    await self._process_candidate(candidate, options, job_manager)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self._record_failure(candidate, exc)
+            finally:
+                pending.discard(candidate)
+
+    async def _shutdown_workers(
+        self,
+        queue: asyncio.Queue[Path | None],
+        workers: list[asyncio.Task[None]],
+        live_task: asyncio.Task[None] | None,
+        *,
+        cancel: bool,
+    ) -> None:
+        children = [*workers, *([live_task] if live_task is not None else [])]
+        if live_task is not None:
+            live_task.cancel()
+        if cancel:
+            for child in children:
+                child.cancel()
+        else:
+            # Drop queued candidates, then let each worker finish its in-flight
+            # candidate (stability checks return early once stop is requested)
+            # and exit on a sentinel.
+            while not queue.empty():
+                queue.get_nowait()
+            for _ in workers:
+                queue.put_nowait(None)
+        try:
+            await asyncio.gather(*children, return_exceptions=True)
+        except asyncio.CancelledError:
+            for child in children:
+                child.cancel()
+            await asyncio.gather(*children, return_exceptions=True)
+            raise
 
     async def _wait_for_stable_file(self, path: Path) -> Path | None:
         deadline = monotonic() + self._stable_timeout_seconds

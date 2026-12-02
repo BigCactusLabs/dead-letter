@@ -378,3 +378,180 @@ async def test_watch_manager_freezes_startup_snapshot_at_start_time(
 
     assert len(created) == 1
     assert created[0].input_path == str(late.resolve())
+
+def _write_eml(path: Path, subject: str) -> None:
+    path.write_text(f"From: a@b\nSubject: {subject}\n\nHello\n", encoding="utf-8")
+
+
+class _RecordingJobManager:
+    def __init__(self) -> None:
+        self.paths: list[str] = []
+        self.changed = asyncio.Event()
+
+    async def create_job(self, request: JobCreateRequest, *, origin: str = "manual") -> object:
+        assert origin == "watch"
+        self.paths.append(request.input_path)
+        self.changed.set()
+        return object()
+
+    async def wait_for_count(self, count: int, *, timeout: float) -> None:
+        async def _wait() -> None:
+            while len(self.paths) < count:
+                self.changed.clear()
+                await self.changed.wait()
+
+        await asyncio.wait_for(_wait(), timeout=timeout)
+
+
+@pytest.mark.anyio
+async def test_watch_manager_sees_new_file_written_right_after_start_with_backlog(
+    browser: FilesystemBrowser,
+) -> None:
+    # Real watchfiles watcher. With 300 backlog files and one 20 ms stability
+    # sleep per file, serial reconciliation before awatch() leaves a window of
+    # about 6 s in which a new file produces no live event.
+    mail = browser.root / "mail"
+    backlog = [mail / f"backlog-{index:03d}.eml" for index in range(300)]
+    for index, path in enumerate(backlog):
+        _write_eml(path, f"backlog {index}")
+    jobs = _RecordingJobManager()
+    manager = WatchManager(browser=browser, stable_poll_interval=0.02, dedupe_window_seconds=60.0)
+
+    await manager.start("mail", {}, jobs)
+    arrival = mail / "arrival.eml"
+    _write_eml(arrival, "arrival")
+    try:
+        await jobs.wait_for_count(len(backlog) + 1, timeout=10.0)
+        # Let any late or duplicate live event batch through before counting.
+        await asyncio.sleep(0.6)
+    finally:
+        await manager.stop()
+
+    expected = sorted(str(path.resolve()) for path in [*backlog, arrival])
+    assert sorted(jobs.paths) == expected
+    status = manager.status()
+    assert status.files_detected == len(expected)
+    assert status.jobs_created == len(expected)
+    assert status.failed_events == 0
+
+
+@pytest.mark.anyio
+async def test_watch_manager_stop_during_backlog_reconciliation_cancels_cleanly(
+    browser: FilesystemBrowser,
+) -> None:
+    mail = browser.root / "mail"
+    backlog = [mail / f"backlog-{index:03d}.eml" for index in range(300)]
+    for index, path in enumerate(backlog):
+        _write_eml(path, f"backlog {index}")
+    jobs = _RecordingJobManager()
+    manager = WatchManager(browser=browser, stable_poll_interval=0.05)
+    tasks_before = asyncio.all_tasks()
+
+    await manager.start("mail", {}, jobs)
+    await jobs.wait_for_count(1, timeout=5.0)
+    loop = asyncio.get_running_loop()
+    stop_started = loop.time()
+    await manager.stop()
+    stop_elapsed = loop.time() - stop_started
+    submitted_at_stop = len(jobs.paths)
+    await asyncio.sleep(0.3)
+
+    assert stop_elapsed < 2.0
+    assert 0 < submitted_at_stop < len(backlog)
+    assert len(jobs.paths) == submitted_at_stop
+    assert manager.status().active is False
+    assert manager._task is None
+    assert manager._stop_event is None
+    leaked = {task for task in asyncio.all_tasks() - tasks_before if not task.done()}
+    assert leaked == set()
+
+@pytest.mark.anyio
+async def test_watch_manager_bounds_concurrent_stability_checks(
+    browser: FilesystemBrowser, monkeypatch
+) -> None:
+    mail = browser.root / "mail"
+    for index in range(10):
+        _write_eml(mail / f"backlog-{index}.eml", f"backlog {index}")
+    in_flight = 0
+    peak = 0
+    release = asyncio.Event()
+
+    async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
+        await stop_event.wait()
+        if False:  # pragma: no cover - async generator marker
+            yield set()
+
+    async def fake_wait_for_stable_file(self, path: Path) -> Path:
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        try:
+            await release.wait()
+        finally:
+            in_flight -= 1
+        return path
+
+    import dead_letter.backend.watch as watch_mod
+
+    monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
+    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+
+    jobs = _RecordingJobManager()
+    manager = WatchManager(browser=browser, max_concurrent_checks=3, max_pending_paths=4)
+    await manager.start("mail", {}, jobs)
+    for _ in range(50):
+        if in_flight == 3:
+            break
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)
+    assert peak == 3
+
+    release.set()
+    await jobs.wait_for_count(10, timeout=2.0)
+    await manager.stop()
+
+    assert peak == 3
+    assert len(jobs.paths) == 10
+
+
+@pytest.mark.anyio
+async def test_watch_manager_merges_live_event_for_pending_startup_path(
+    browser: FilesystemBrowser, monkeypatch
+) -> None:
+    existing = browser.root / "mail" / "existing.eml"
+    _write_eml(existing, "existing")
+    checking = asyncio.Event()
+    release = asyncio.Event()
+    emitted = asyncio.Event()
+    checks: list[Path] = []
+
+    async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
+        await checking.wait()
+        yield {(Change.modified, str(existing))}
+        emitted.set()
+        await stop_event.wait()
+
+    async def fake_wait_for_stable_file(self, path: Path) -> Path:
+        checks.append(path)
+        checking.set()
+        await release.wait()
+        return path
+
+    import dead_letter.backend.watch as watch_mod
+
+    monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
+    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+
+    jobs = _RecordingJobManager()
+    # No dedupe window: only the pending set can merge the live event.
+    manager = WatchManager(browser=browser, dedupe_window_seconds=0.0)
+    await manager.start("mail", {}, jobs)
+    await asyncio.wait_for(emitted.wait(), timeout=1.0)
+    await asyncio.sleep(0.05)
+    release.set()
+    await jobs.wait_for_count(1, timeout=1.0)
+    await asyncio.sleep(0.05)
+    await manager.stop()
+
+    assert checks == [existing.resolve()]
+    assert jobs.paths == [str(existing.resolve())]

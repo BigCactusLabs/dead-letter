@@ -1125,7 +1125,7 @@ Rules:
 - Non-empty `path` may be either an absolute path or a browser-root-relative path.
 - Only one watch session is active at a time.
 - Watch targets inside Cabinet are rejected.
-- Stable `.eml` files already present when watch starts are auto-submitted once before live event watching begins.
+- Live event watching is registered before the start request returns; `.eml` files already present are then snapshotted and auto-submitted once alongside live events, so a file created during startup is not missed.
 - New `.eml` files are auto-submitted as file-mode jobs using the provided options.
 - Paths inside reserved `_batch-*` directories are ignored.
 - Symlinked `.eml` files whose resolved targets escape the active watch directory are ignored.
