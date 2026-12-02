@@ -219,9 +219,8 @@ def _metadata(value: object) -> None:
         raise ValueError("invalid metadata")
 
 
-def _validate(result: dict, prepared: PreparedEmail) -> None:
-    """Validate the complete safe envelope, including native answer distributions."""
-    template = _result_envelope(prepared)
+def _validate(result: dict, prepared: PreparedEmail, template: dict) -> None:
+    """Validate the complete safe envelope against the caller's expected template."""
     dynamic = {"answers", "usage", "returned_model", "request_id", "attempts", "error_code",
                "evaluated_at", "assessment_status", "focus_identity"}
     required = set(template) | {"reuse_key", "created_at"}
@@ -315,7 +314,8 @@ def _reuse(path: Path, prepared: PreparedEmail, alias_max_age: float) -> dict:
             raise ValueError("oversized sidecar")
         result = json.loads(raw, object_pairs_hook=_pairs)
         canonical_json(result)  # Reject non-finite values and excessive nesting.
-        _validate(result, prepared)
+        expected = _result_envelope(prepared)
+        _validate(result, prepared, expected)
         created = _timestamp(result["created_at"])
         age = (_now() - created).total_seconds()
         if age < -300:
@@ -330,7 +330,6 @@ def _reuse(path: Path, prepared: PreparedEmail, alias_max_age: float) -> dict:
         raise AnalysisError("analysis_output_corrupt") from None
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
         raise AnalysisError("analysis_output_corrupt") from None
-    expected = _result_envelope(prepared)
     expected["sdk_version"] = SDK_VERSION
     if (result["execution_status"] != "succeeded" or result["reuse_key"] != _reuse_key(result)
             or result["reuse_key"] != _reuse_key(expected)):

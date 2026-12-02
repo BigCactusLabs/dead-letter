@@ -439,3 +439,57 @@ def test_synthetic_seed_is_explicitly_unreviewed_and_builds_both_candidates():
         # Structural checks only: no model was asked to predict these labels.
     assert len(ids) == 22
     assert all(len(splits) == 1 for splits in family_splits.values())
+
+
+def _recomputed_fingerprint(request):
+    import hashlib
+    profile = hashlib.sha256(json.dumps(request.profile.as_dict(), sort_keys=True,
+                                        separators=(",", ":")).encode("utf-8")).hexdigest()
+    state = hashlib.sha256(request.state_json.encode("utf-8")).hexdigest()
+    body = canonical_json({
+        "schema_version": 1, "provider": "typesafe", "base_url": request.base_url,
+        "model": request.model, "profile_sha256": profile, "state_sha256": state,
+    })
+    return profile, state, hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def test_cached_hashes_equal_recomputed_values_and_are_computed_once(monkeypatch):
+    from dead_letter.analysis import contracts, profiles
+
+    request = prepare_request(message())
+    profile_sha, state_sha, fingerprint = _recomputed_fingerprint(request)
+    assert request.profile.sha256 == profile_sha
+    assert request.state_sha256 == state_sha
+    assert request.fingerprint == fingerprint
+    digests, dumps = [], []
+    original_digest, original_dumps = contracts.digest, profiles.json.dumps
+    monkeypatch.setattr(contracts, "digest", lambda value: digests.append(1) or original_digest(value))
+    monkeypatch.setattr(profiles.json, "dumps", lambda *a, **k: dumps.append(1) or original_dumps(*a, **k))
+    for _ in range(5):
+        assert request.state_sha256 == state_sha and request.fingerprint == fingerprint
+        assert request.profile.sha256 == profile_sha
+        assert get_profile(request.profile.name).sha256 == profile_sha
+    assert digests == [] and dumps == []
+
+
+def test_hash_cache_cannot_outlive_a_changed_input():
+    import dataclasses
+
+    request = prepare_request(message())
+    assert request.fingerprint  # Populate the cache before deriving a new request.
+    for changed in (replace(request, model="jev-other"),
+                    replace(request, profile=get_profile("triage-choice-v1")),
+                    replace(request, state_json=request.state_json.replace("approval", "approvals"))):
+        assert changed.fingerprint != request.fingerprint
+        assert (changed.profile.sha256, changed.state_sha256, changed.fingerprint) == (
+            _recomputed_fingerprint(changed))
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        request.model = "jev-other"
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        request.profile.questions_json = "{}"
+    # The cache is not identity: equal inputs compare and hash equal either way.
+    twin = prepare_request(message())
+    assert twin == request and hash(twin) == hash(request)
+    assert get_profile("triage-v1") is get_profile("triage-v1")
+    with pytest.raises(ValueError, match="unknown_analysis_profile"):
+        get_profile(["triage-v1"])

@@ -121,19 +121,27 @@ class PreparedRequest:
     model: str
     base_url: str
     state_json: str = field(repr=False)
+    # Hashes of the frozen fields above; replace() starts a new, empty cache.
+    _digests: dict = field(default_factory=dict, init=False, repr=False, compare=False)
 
     @property
     def state_sha256(self) -> str:
-        return digest(self.state_json)
+        value = self._digests.get("state")
+        if value is None:
+            value = self._digests["state"] = digest(self.state_json)
+        return value
 
     @property
     def fingerprint(self) -> str:
-        return digest(canonical_json({
-            "schema_version": REQUEST_SCHEMA_VERSION,
-            "provider": "typesafe", "base_url": self.base_url,
-            "model": self.model, "profile_sha256": self.profile.sha256,
-            "state_sha256": self.state_sha256,
-        }))
+        value = self._digests.get("fingerprint")
+        if value is None:
+            value = self._digests["fingerprint"] = digest(canonical_json({
+                "schema_version": REQUEST_SCHEMA_VERSION,
+                "provider": "typesafe", "base_url": self.base_url,
+                "model": self.model, "profile_sha256": self.profile.sha256,
+                "state_sha256": self.state_sha256,
+            }))
+        return value
 
     def payload(self) -> dict:
         """Explicit sensitive inspection/export; returned objects are detached."""

@@ -70,9 +70,8 @@ async def analyze_prepared(
     if not isinstance(prepared, PreparedEmail):
         raise AnalysisError("invalid_prepared_email")
     result = _result_envelope(prepared)
-    state = prepared.request.payload()["state"]
     request = prepared.request
-    if not state["coverage"]["authored_text_available"]:
+    if not result["coverage"]["authored_text_available"]:
         result["reason"] = "no_authored_text"
         return result
     provider = _provider or TypeSafeProvider(config)
