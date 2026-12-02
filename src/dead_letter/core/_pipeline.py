@@ -1251,6 +1251,25 @@ def _dir_file_output(source_dir: Path, file_path: Path, output_root: Path | None
     return f"{output_root / relative_parent}{os.sep}"
 
 
+def _admitted_file_failure(source_dir: Path, file_path: Path, options: ConvertOptions) -> ConvertResult:
+    # ConvertResult resolves its source, which would follow an escaping symlink
+    # or raise on a symlink loop; build it on the resolved root, then report
+    # the admitted path as it was listed.
+    failure = ConvertResult(
+        source=source_dir,
+        output=None,
+        subject="",
+        sender="unknown",
+        date=None,
+        attachments=[],
+        success=False,
+        error=f"Source is no longer a file inside the input directory: {file_path}",
+        dry_run=options.dry_run,
+    )
+    failure.source = file_path
+    return failure
+
+
 def _convert_admitted_eml_files(
     source_dir: Path,
     files: list[Path],
@@ -1274,20 +1293,7 @@ def _convert_admitted_eml_files(
         except (OSError, RuntimeError):
             contained = False
         if not contained:
-            escaped = ConvertResult(
-                source=file_path,
-                output=None,
-                subject="",
-                sender="unknown",
-                date=None,
-                attachments=[],
-                success=False,
-                error=f"Source resolves outside the input directory: {file_path}",
-                dry_run=options.dry_run,
-            )
-            # Report the admitted path, not the outside target the result resolved to.
-            escaped.source = file_path
-            results.append(escaped)
+            results.append(_admitted_file_failure(source_dir, file_path, options))
             continue
         results.append(
             convert(

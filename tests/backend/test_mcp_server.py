@@ -571,6 +571,35 @@ def test_convert_directory_vanished_file_is_a_per_file_failure(monkeypatch, tmp_
     assert result["errors"] == [{"file": str(gone.resolve()), "error_code": "conversion_error"}]
 
 
+def test_convert_directory_symlink_loop_after_admission_is_a_per_file_failure(
+    monkeypatch, tmp_path: Path
+):
+    from dead_letter.backend import mcp_server
+
+    eml_dir = tmp_path / "emails"
+    eml_dir.mkdir()
+    _write_minimal_eml(eml_dir / "a.eml")
+    looped = eml_dir / "b.eml"
+    _write_minimal_eml(looped)
+    _write_minimal_eml(eml_dir / "c.eml")
+
+    def _swap_for_loop(_source_dir, _files):
+        looped.unlink()
+        looped.symlink_to(looped)
+
+    _spy_enumerator(monkeypatch, after_admission=_swap_for_loop)
+
+    result = json.loads(
+        mcp_server.convert_directory(
+            directory=str(eml_dir), output_directory=str(tmp_path / "output")
+        )
+    )
+
+    assert result["total"] == 3
+    assert result["successes"] == 2
+    assert result["errors"] == [{"file": str(looped), "error_code": "conversion_error"}]
+
+
 def test_convert_directory_keeps_layout_and_alias_dedup(tmp_path: Path):
     from dead_letter.backend import mcp_server
 
