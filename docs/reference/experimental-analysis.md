@@ -294,7 +294,8 @@ request, outside that message's budget, plus random jitter of up to a quarter of
 its wait, so released workers do not fire together. The cooldown sends nothing
 by itself and adds no attempts; retries within one message stay with the SDK,
 which honors the same headers. A wait above 120 seconds sets no cooldown and
-stops the run as `provider_throttled`. Rate-limit failures whose 429s were all
+stops the run as `provider_throttled`: from the moment it is seen, no worker
+starts another message, and in-flight work finishes. Rate-limit failures whose 429s were all
 sent before the same cooldown began count once toward the throttle streak, in
 whatever order they finish; a
 429 without a valid wait header counts individually, as before. Concurrency is
