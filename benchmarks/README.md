@@ -114,6 +114,76 @@ Review regenerated fixtures/output before committing. Keep the table markers
 so the report remains reproducible, and preserve the rows where a simpler
 representation is cheaper.
 
+## Runtime and memory benchmark
+
+[`perf.py`](perf.py) is a separate, manual harness for before/after numbers
+in performance PRs. It times the public conversion API and records memory. It
+uses only the standard library and the project's own dependencies, and it is
+not part of CI or `scripts/verify.py`.
+
+```bash
+uv run python benchmarks/perf.py --list                     # scenario names
+uv run python benchmarks/perf.py --quick                    # about 2 minutes
+uv run python benchmarks/perf.py                            # full run, 20 processes per scenario
+uv run python benchmarks/perf.py --scenario convert --scenario 'adversarial/*'
+uv run python benchmarks/perf.py --json before.json         # choose the JSON path
+uv run python benchmarks/perf.py --compare before.json after.json
+```
+
+The Markdown table goes to stdout and the JSON path to stderr. Without
+`--json`, results go to a new file under the system temp directory, not into
+the checkout.
+
+**Scenarios.** All inputs are synthetic and built at run time with a fixed
+seed in a temporary directory; nothing is fetched.
+
+| Group | What runs |
+| --- | --- |
+| `convert/` | `convert()` on the plain, HTML-only, Gmail thread and newsletter fixtures |
+| `attachment/` | One 5 MB and one 25 MB random binary attachment (base64): `convert()`, which does not request decoded payloads, versus `convert_to_bundle(source_handling="copy")`, which decodes and writes them |
+| `adversarial/` | 4,000 nested `<div>`s; 2,500 adjacent signature spans with signature stripping on; 10,000 lines containing the indentation sentinel; long space, newline and tab runs |
+| `mbox/` | `convert_mbox()` over 100 messages cycled from four fixtures: without resume, a first `resume=True` run, and a `resume=True` rerun over a completed journal |
+
+**Method.** This follows pyperf's defaults without depending on pyperf. For
+each scenario, one calibration child picks how many operations make up a
+value (at least 0.1 s, or 0.05 s with `--quick`). Then 20 fresh child
+processes (5 with `--quick`), started with `python -I`, each discard one
+warm-up value and record three timed values with `time.perf_counter_ns`. GC
+stays enabled, as in real use, and the JSON records that. Each operation
+writes into a fresh empty directory; directory setup, a resume run's priming
+conversion and cleanup are outside the timed region. The table reports median,
+p10–p90, and min over all values, plus messages per second at the median.
+
+Memory comes from separate children so tracing never slows the timed runs:
+
+- **tracemalloc peak** wraps one call after an untraced warm-up. It covers
+  Python-level allocations only, not memory allocated inside Rust or C
+  extensions.
+- **RSS peak** is `ru_maxrss` of a fresh child that imported dead-letter,
+  ran setup, and made one call. It is the whole process's high-water mark,
+  including the interpreter and imports (`rss_before_call_bytes` in the JSON
+  shows that baseline). It is normalised to bytes (macOS reports bytes, Linux
+  KiB) and is `null` where `resource` is unavailable, such as Windows.
+
+The JSON keeps every raw value, per-scenario statistics, and metadata: Python
+version, platform, CPU, git SHA and whether tracked files were modified,
+package and dependency versions, loop counts and GC state.
+
+**Comparing.** Run both variants on the same machine in one session, with
+the same settings. `--compare A.json B.json` prints B/A ratios for the median
+time and the tracemalloc peak, and marks a difference `no` when the medians
+differ by less than the wider of the two p10–p90 spreads.
+
+**What the numbers mean.** They are wall-clock costs of these synthetic
+inputs on one machine, with a warm file cache and no control of CPU frequency,
+thermal state or background load. They support relative before/after
+statements on the same host. They are not throughput targets, not a
+prediction for real archives, and not comparable across machines. A
+`--quick` run is for a first look; use the full run for numbers you report.
+The MBOX resume rerun reports wall-clock time and the size of the final output
+tree; the public API does not expose bytes written to temporary storage, so
+the harness does not report them.
+
 ## Offline profile evaluation
 
 The separate [analysis evaluation corpus](analysis_eval/README.md) contains
