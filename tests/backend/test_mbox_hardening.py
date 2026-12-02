@@ -53,7 +53,7 @@ def test_ctrl_c_inside_report_append_publishes_valid_prefix(tmp_path, monkeypatc
 
     def partial_append(self, entry):
         if self.total == 1:
-            self._entries.write(',\n{"source":"unfinished')
+            self._entries.write(b',\n{"source":"unfinished')
             raise KeyboardInterrupt
         original(self, entry)
 
