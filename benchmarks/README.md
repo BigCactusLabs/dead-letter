@@ -172,7 +172,11 @@ package and dependency versions, loop counts and GC state.
 **Comparing.** Run both variants on the same machine in one session, with
 the same settings. `--compare A.json B.json` prints B/A ratios for the median
 time and the tracemalloc peak, and marks a difference `no` when the medians
-differ by less than the wider of the two p10–p90 spreads.
+differ by less than the wider of the two p10–p90 spreads. That spread only
+captures noise within each run. Drift between runs, such as other work on the
+machine, is not in it: two quick runs of the same commit on a loaded laptop
+differed by up to 28% and were marked `yes`. Repeat or alternate the A and B
+runs before treating a `yes` as a real change.
 
 **What the numbers mean.** They are wall-clock costs of these synthetic
 inputs on one machine, with a warm file cache and no control of CPU frequency,
