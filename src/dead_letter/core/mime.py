@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import mailparser
+from mailparser.exceptions import MailParserRecursionError
 
 from dead_letter.core.attachments import (
     collect_attachment_parts,
@@ -345,7 +346,13 @@ def parse_eml_bytes(
     if type(raw) is not bytes:
         raise TypeError("expected_eml_bytes")
     source = Path(source).resolve()
-    parsed = mailparser.parse_from_bytes(raw)
+    try:
+        parsed = mailparser.parse_from_bytes(raw)
+    except MailParserRecursionError as exc:
+        # mail-parser wraps the email package's RecursionError in an Exception
+        # subclass. Restore the RecursionError (a RuntimeError) that conversion
+        # and MBOX callers already report as a per-message failure.
+        raise RecursionError("message nesting too deep to parse") from exc
 
     subject = parse_subject(_normalize_header_value(parsed.subject))
     sender = _resolve_sender(parsed)

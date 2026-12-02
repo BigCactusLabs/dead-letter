@@ -18,6 +18,9 @@ def test_docs_link_check_workflow_configuration(tmp_path: Path) -> None:
     checker = next(step for step in steps if step.get("name") == "Check markdown links")
     assert checker["with"]["failIfEmpty"] is True
     assert "--files-from" in checker["with"]["args"]
+    assert "--max-concurrency" in checker["with"]["args"]
+    assert "--host-concurrency" in checker["with"]["args"]
+    assert "--host-request-interval" in checker["with"]["args"]
     assert "--exclude-path 'docs/internal/**'" not in checker["with"]["args"]
 
     # Exercise the actual inventory command rather than duplicating its glob.

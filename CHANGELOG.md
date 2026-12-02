@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Experimental analysis now pins TypeSafe SDK 0.7.6 with adapter version
+  `typesafe-sdk-0.7.6-v1`. The SDK change (non-finite numbers in question
+  models serialize as strings) does not reach the adapter, which already
+  rejects non-finite JSON. Existing analysis sidecars are invalidated because
+  the SDK and adapter versions bind the reuse key: rerunning against an
+  occupied output path is refused with `analysis_output_mismatch` and makes
+  no provider request, so remove the sidecar or use a new output path.
+- The development lock moves to mail-parser 4.12.0, html-to-markdown 3.24.0
+  and httpx 0.29.0, with other locked dependencies refreshed. Package
+  requirement ranges are unchanged. The analysis `state_sha256` covers the
+  installed mail-parser and html-to-markdown versions, so it changes for every
+  message under the new lock: the evaluation scorer reports a run tree saved
+  under the previous lock as malformed (`state hash mismatch`) unless it is
+  scored in the environment that produced it.
 - Claude plugin 0.4.14 pins package 0.4.11 (`dead-letter==0.4.11`) and relocks
   `plugin/uv.lock`, which moves icalendar from 7.3.0 to 7.3.2. Plugin users
   get the 0.4.11 calendar fix: a calendar part is parsed as data and is never
@@ -17,6 +31,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The MBOX import benchmark helper reports the largest reaped worker's peak
   RSS on macOS, and the validation guide has a dated synthetic 2.5 GiB and
   4.5 GiB record for macOS. Real-export validation is still open (#138).
+
+### Fixed
+
+- A message nested too deeply for the MIME parser is a conversion failure
+  (`success=False`, "message nesting too deep to parse") for single-file and
+  bundle conversion instead of raising mail-parser's
+  `MailParserRecursionError`. MBOX imports already isolated such a message
+  as a per-message `conversion_error` and continued with the next message;
+  that behavior is unchanged and now has a regression test.
 
 ## [0.4.11] - 2026-11-27
 

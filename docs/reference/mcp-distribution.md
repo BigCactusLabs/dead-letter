@@ -46,6 +46,17 @@ its gallery is off by default. Agent Finder merged refresh PR #89 and its first
 fork PR since September 30. No submission was made in that run. Later that day, on the maintainer's go-ahead, the free mcp.directory form was submitted (**submitted, not listed**; review promised within 24 hours) and Copilot CLI 1.0.114 passed the portable-skill runtime check on both the CLI and MCP paths. Its hunt for
 new directories is recorded there as early signals, not recommendations.
 
+**November 30 refresh:** the [November 30 record](../project/2026-11-30-distribution-refresh.md)
+reads the catalogs with direct API, `gh` and `curl -I` calls and submits
+nothing; its Cursor check made two local installs. GitHub's MCP
+Registry grew to 922 entries without dead-letter, and Agent Finder's HEAD moved
+to `efd4ac2` with 2,046 entries and no change in policy. Cline merged nothing.
+Cursor's documentation now redirects to docs.grok.com. The Cursor skill
+runtime check (#157) was blocked by an out-of-date desktop app and a signed-out
+CLI, so runtime use there was not observed. Cursor is recorded as untested and
+[#315](https://github.com/BigCactusLabs/dead-letter/issues/315) invites results.
+No submission was made in that run.
+
 **Earlier checkpoint (September 23):** the [September 23 evidence report](../project/discovery/2026-09-23T165452Z.json),
 written by `scripts/audit_mcp_discovery.py` at 16:54:52 UTC (12:54 in New
 York). It was run locally, not in CI, so no Actions run backs it. The script
@@ -265,7 +276,8 @@ see [client installation](client-installation.md).
 
 GitHub's curated registry (`api.mcp.github.com/v0.1/servers`) was enumerated
 completely on September 23 (288 entries), September 30 (339 entries),
-November 10 (771 entries) and November 18 (896 entries); no snapshot contains
+November 10 (771 entries), November 18 (896 entries) and November 30
+(922 entries); no snapshot contains
 dead-letter. The onboarding
 route is contested. GitHub's
 [October 24, 2025 post](https://github.blog/ai-and-ml/generative-ai/how-to-find-install-and-manage-mcp-servers-with-the-github-mcp-registry/)

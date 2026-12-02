@@ -113,6 +113,15 @@ synthetic conversion—not merely file presence. Recorded host results live in
 [the #109 discovery evidence record](../project/2026-09-24-issue-109-discovery-evidence.md);
 a result covers only the host and version it names.
 
+Runtime use is recorded for Claude Code, Codex CLI
+([September 24](../project/2026-09-24-issue-109-discovery-evidence.md)) and
+Copilot CLI ([November 18](../project/2026-11-18-distribution-refresh.md)).
+Cursor, now Grok Build, is **untested**: the
+[November 30 attempt](../project/2026-11-30-distribution-refresh.md#cursor-skill-runtime-check-157)
+observed file placement only, and no maintainer run is planned. Results from
+anyone who runs it are welcome in
+[#315](https://github.com/BigCactusLabs/dead-letter/issues/315).
+
 ## The ARD catalog
 
 [`.well-known/ard.json`](../../.well-known/ard.json) is the repository's

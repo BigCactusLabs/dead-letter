@@ -48,6 +48,9 @@ jobs:
           args: >-
             --no-progress
             --verbose
+            --max-concurrency 16
+            --host-concurrency 2
+            --host-request-interval 250ms
             --max-retries 4
             --retry-wait-time 5
             --root-dir .
