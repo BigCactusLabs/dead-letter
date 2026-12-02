@@ -64,7 +64,10 @@ def _normalize(value: object, *, tmp: str, ids: dict[str, str]) -> object:
     if isinstance(value, str):
         for job_id, label in ids.items():
             value = value.replace(job_id, label)
-        return value.replace(tmp, "<tmp>")
+        if tmp in value:
+            # Path-valued fields: compare with the golden copy's separators on every OS.
+            value = value.replace(tmp, "<tmp>").replace("\\", "/")
+        return value
     return value
 
 
