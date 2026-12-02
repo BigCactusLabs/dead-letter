@@ -1355,10 +1355,10 @@ These differ from the CLI and the Python API:
   directory is rejected before any conversion runs. The tree is walked once:
   the walk stops at the 51st `.eml` file, and the admitted files are the ones
   converted, so files added during the call are not picked up. Each admitted
-  path is re-checked before it is read; one that now resolves outside
-  `directory` (for example, swapped for an escaping symlink), or that has
-  disappeared, is a per-file `conversion_error` and the rest of the batch
-  continues.
+  path is re-checked before it is read; one that no longer resolves to a
+  regular file inside `directory` (for example, swapped for an escaping
+  symlink, a symlink loop or a FIFO), or that has disappeared, is a per-file
+  `conversion_error`, is not opened, and the rest of the batch continues.
 - **`convert_mbox` is bounded (0.4.5 and later, #145).** It reuses the CLI's MBOX
   importer with the default `preserve` unescape mode and default per-message
   limits. It exposes only `bundles` plus the conversion options above

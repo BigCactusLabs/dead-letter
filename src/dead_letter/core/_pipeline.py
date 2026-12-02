@@ -1280,8 +1280,9 @@ def _convert_admitted_eml_files(
     """Convert a snapshot already taken by ``_iter_source_eml_files(source_dir)``.
 
     The tree is not walked again, so files added after admission are not
-    converted. Containment is re-checked at use: a path that no longer
-    resolves inside ``source_dir`` becomes a per-file failure.
+    converted. Each path is re-checked at use: one that no longer resolves to
+    a regular file inside ``source_dir`` becomes a per-file failure and is
+    not opened.
     """
     output_root = Path(output).expanduser()
     results: list[ConvertResult] = []
@@ -1289,7 +1290,8 @@ def _convert_admitted_eml_files(
     for file_path in files:
         try:
             resolved = file_path.resolve()
-            contained = resolved.is_relative_to(source_dir)
+            # Never open what is no longer a regular file (a FIFO would block).
+            contained = resolved.is_relative_to(source_dir) and resolved.is_file()
         except (OSError, RuntimeError):
             contained = False
         if not contained:

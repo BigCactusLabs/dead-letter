@@ -600,6 +600,63 @@ def test_convert_directory_symlink_loop_after_admission_is_a_per_file_failure(
     assert result["errors"] == [{"file": str(looped), "error_code": "conversion_error"}]
 
 
+def test_convert_directory_never_opens_non_regular_file_after_admission(
+    monkeypatch, tmp_path: Path
+):
+    import errno
+    import os
+    import threading
+
+    from dead_letter.backend import mcp_server
+
+    eml_dir = tmp_path / "emails"
+    eml_dir.mkdir()
+    _write_minimal_eml(eml_dir / "a.eml")
+    fifo = eml_dir / "b.eml"
+    _write_minimal_eml(fifo)
+
+    # A writer can open the FIFO without blocking only while a reader has it
+    # open. Poll for that during the call: a success means conversion opened
+    # the FIFO (and is released by this writer instead of hanging the test).
+    opened = threading.Event()
+    done = threading.Event()
+
+    def _watch_for_reader():
+        while not done.is_set():
+            try:
+                fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError as exc:
+                if exc.errno not in (errno.ENXIO, errno.ENOENT):
+                    raise
+            else:
+                opened.set()
+                os.close(fd)
+            done.wait(0.01)
+
+    watcher = threading.Thread(target=_watch_for_reader, daemon=True)
+
+    def _swap_for_fifo(_source_dir, _files):
+        fifo.unlink()
+        os.mkfifo(fifo)
+        watcher.start()
+
+    _spy_enumerator(monkeypatch, after_admission=_swap_for_fifo)
+    try:
+        result = json.loads(
+            mcp_server.convert_directory(
+                directory=str(eml_dir), output_directory=str(tmp_path / "output")
+            )
+        )
+    finally:
+        done.set()
+        watcher.join(timeout=5)
+
+    assert not opened.is_set()
+    assert result["total"] == 2
+    assert result["successes"] == 1
+    assert result["errors"] == [{"file": str(fifo), "error_code": "conversion_error"}]
+
+
 def test_convert_directory_keeps_layout_and_alias_dedup(tmp_path: Path):
     from dead_letter.backend import mcp_server
 
