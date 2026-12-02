@@ -995,7 +995,9 @@ def _iter_tree_entries(root: Path) -> Iterator[Path]:
     ``os.scandir`` iterator, so a consumer that stops early does not read
     the rest of a large directory; closing the generator closes the iterator.
     Subdirectories are visited depth-first, in the order they were listed.
-    Unreadable directories are skipped, as with ``Path.rglob``.
+    Unreadable directories are skipped, as with ``Path.rglob``. A listing
+    that fails partway keeps the entries it already yielded, skips the rest of
+    that directory, and still visits the subdirectories it had listed.
     """
     pending = [root]
     while pending:
@@ -1006,7 +1008,12 @@ def _iter_tree_entries(root: Path) -> Iterator[Path]:
         except OSError:
             continue
         with entries:
-            for entry in entries:
+            while True:
+                try:
+                    entry = next(entries)
+                except (StopIteration, OSError):
+                    # The end of the listing, or a listing that failed partway.
+                    break
                 path = directory / entry.name
                 try:
                     if entry.is_dir(follow_symlinks=False):

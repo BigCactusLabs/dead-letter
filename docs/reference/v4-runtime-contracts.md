@@ -46,6 +46,7 @@ Rules:
 - Matches `.eml` suffixes case-insensitively.
 - Skips symlinked files whose resolved paths escape the requested directory tree.
 - Deduplicates in-tree alias paths that resolve to the same source file.
+- Does not follow symlinked directories. Skips unreadable directories; a directory whose listing fails partway keeps the entries read before the failure.
 - Returns one `ConvertResult` per file.
 - In directory mode with `output` set, source-relative subdirectories are mirrored under output root.
 - `output` is always a directory, even when a component ends in `.md`; output subdirectories are created only when a file is written, so `dry_run=True` creates nothing.
