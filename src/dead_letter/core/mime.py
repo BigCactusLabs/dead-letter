@@ -148,6 +148,7 @@ def _materialize_stdlib_attachments(
     *,
     include_attachment_payloads: bool = True,
     include_inline_data_uris: bool = True,
+    include_calendar_parts: bool = True,
 ) -> list[dict[str, Any]]:
     extracted: list[dict[str, Any]] = []
     for candidate in candidates:
@@ -157,7 +158,7 @@ def _materialize_stdlib_attachments(
         needs_payload = (
             include_attachment_payloads
             or (include_inline_data_uris and bool(candidate.content_id))
-            or ("text/calendar" in mail_content_type)
+            or (include_calendar_parts and "text/calendar" in mail_content_type)
         )
         encoded_payload = (
             _encode_stdlib_part_payload(part, charset=charset)
@@ -400,6 +401,7 @@ def parse_eml(
     *,
     include_attachment_payloads: bool = True,
     include_inline_data_uris: bool = True,
+    include_calendar_parts: bool = True,
 ) -> ParsedEmail:
     """Parse a single .eml file into the pipeline ParsedEmail contract."""
     source = Path(path).resolve()
@@ -408,6 +410,7 @@ def parse_eml(
         source=source,
         include_attachment_payloads=include_attachment_payloads,
         include_inline_data_uris=include_inline_data_uris,
+        include_calendar_parts=include_calendar_parts,
     )
 
 
@@ -417,12 +420,16 @@ def parse_eml_bytes(
     source: str | Path,
     include_attachment_payloads: bool = True,
     include_inline_data_uris: bool = True,
+    include_calendar_parts: bool = True,
 ) -> ParsedEmail:
     """Parse already-read bytes using the same MIME path as ``parse_eml``.
 
     ``source`` is provenance only: its contents are never read here. This lets
     bounded readers hash exactly the bytes that were parsed, without a second
     read of a potentially changing file or a second MIME implementation.
+    ``include_calendar_parts=False`` skips decoding ``text/calendar`` payloads
+    for callers that will not summarize them; the parts stay listed as
+    attachments.
     """
     if type(raw) is not bytes:
         raise TypeError("expected_eml_bytes")
@@ -485,6 +492,7 @@ def parse_eml_bytes(
             stdlib_candidates,
             include_attachment_payloads=include_attachment_payloads,
             include_inline_data_uris=include_inline_data_uris,
+            include_calendar_parts=include_calendar_parts,
         )
         defects.append(
             _attachment_parser_disagreement_defect(
@@ -516,7 +524,9 @@ def parse_eml_bytes(
         inline_cid_to_data_uri=collect_inline_cid_data_uris(raw_attachments)
         if include_inline_data_uris
         else {},
-        calendar_parts=extract_calendar_parts(raw_attachments),
+        calendar_parts=extract_calendar_parts(raw_attachments)
+        if include_calendar_parts
+        else [],
         body_candidates=mime_model.body_candidates,
         selected_body_kind=selected_body_kind,
         defects=defects,

@@ -113,7 +113,7 @@ cancellation limitations.
 - `embed_inline_images`
 - `include_all_headers`
 - `include_raw_html`
-- `no_calendar_summary`
+- `no_calendar_summary` — omits the front matter `calendar` summaries of `text/calendar` parts; their payloads are then not decoded. Calendar parts stay listed (and written in bundles) as attachments either way. With summaries enabled, a part larger than 2 MiB (2,097,152 decoded bytes) is not parsed or summarized, and diagnostics add a `calendar_summary_skipped` warning.
 - `allow_fallback_on_html_error`
 - `allow_html_repair_on_panic`
 - `delete_eml`

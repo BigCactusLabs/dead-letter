@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from dead_letter.core.attribution import annotate_quoted_zones
-from dead_letter.core.calendar import summarize_calendar_parts
+from dead_letter.core.calendar import MAX_CALENDAR_PARSE_BYTES, summarize_calendar_parts_within_cap
 from dead_letter.core.forwarding import split_forward_marker
 from dead_letter.core.html import html_has_italic_nodes, html_to_markdown, unwrap_italic_tags
 from dead_letter.core.html_conversation import segment_html_conversation
@@ -661,6 +661,17 @@ def _attachment_reference_without_attachments_warning(body: str) -> dict[str, st
     }
 
 
+def _calendar_summary_skipped_warning(count: int) -> dict[str, str]:
+    return {
+        "code": "calendar_summary_skipped",
+        "message": (
+            f"{count} calendar part(s) over {MAX_CALENDAR_PARSE_BYTES} decoded bytes "
+            "were not summarized; attachment listing is unchanged"
+        ),
+        "severity": "warning",
+    }
+
+
 def _attachment_discarded_with_source_deleted_warning() -> dict[str, str]:
     return {
         "code": "attachment_discarded_with_source_deleted",
@@ -692,6 +703,7 @@ def _build_pipeline_snapshot(
             source,
             include_attachment_payloads=include_attachment_payloads,
             include_inline_data_uris=options.embed_inline_images,
+            include_calendar_parts=not options.no_calendar_summary,
         )
     referenced_attachments = len(parsed.attachments)
 
@@ -863,8 +875,11 @@ def _build_pipeline_snapshot(
             )
 
     calendar_summaries: list[str] = []
+    oversized_calendar_parts = 0
     if not options.no_calendar_summary:
-        calendar_summaries = summarize_calendar_parts(parsed.calendar_parts)
+        calendar_summaries, oversized_calendar_parts = summarize_calendar_parts_within_cap(
+            parsed.calendar_parts
+        )
 
     rendered = render_markdown(
         parsed,
@@ -885,12 +900,16 @@ def _build_pipeline_snapshot(
         )
         rendered.front_matter["attachments"] = list(parsed.attachments)
 
-    attachment_reference_warning: dict[str, str] | None = None
+    added_warnings: list[dict[str, str]] = []
+    if oversized_calendar_parts:
+        added_warnings.append(_calendar_summary_skipped_warning(oversized_calendar_parts))
     if not parsed.attachments:
         attachment_reference_warning = _attachment_reference_without_attachments_warning(rendered.body)
-    if diagnostics is not None and attachment_reference_warning is not None:
+        if attachment_reference_warning is not None:
+            added_warnings.append(attachment_reference_warning)
+    if diagnostics is not None and added_warnings:
         summary_warnings = list(diagnostics.get("warnings") or [])
-        summary_warnings.append(attachment_reference_warning)
+        summary_warnings.extend(added_warnings)
         diagnostics["warnings"] = summary_warnings
         diagnostics["state"] = _quality_state(
             confidence=str(diagnostics.get("confidence") or "medium"),
