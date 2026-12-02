@@ -106,7 +106,8 @@ Alpine.data("deadLetterApp", () => ({
     });
     this.$watch("$store.job.mbox", () => {
       if (this.workspaceState === "converting" && this.$store.job.kind === "mbox") {
-        this.liveAnnouncement = this.progressCountLabel + ". " + this.progressView.detail;
+        const msg = this.progressCountLabel + ". " + this.progressView.detail;
+        if (msg !== this.liveAnnouncement) this.liveAnnouncement = msg;
       }
     });
     // Upload progress fires many times a second; announce it in tenths.

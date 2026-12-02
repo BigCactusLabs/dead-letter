@@ -1418,3 +1418,35 @@ test("a failed one-off fetch reports the failure without promising a retry", asy
   assert.equal(intervals.size, 0);
   assert.equal(job.pollHandle, null);
 });
+
+test("a poll with unchanged data keeps every field's reference", async () => {
+  const diagnostics = {
+    state: "degraded", selected_body: "html", segmentation_path: "html", client_hint: "gmail",
+    confidence: "medium", fallback_used: null, warnings: [{ code: "w", message: "warn" }],
+  };
+  const recovery = [{ kind: "retry_with_html_repair", label: "Retry", message: "retry me" }];
+  // Each response is a fresh object graph, as JSON parsing produces.
+  const snapshot = (overrides = {}) => JSON.parse(JSON.stringify(
+    mboxStatus({ diagnostics, recovery_actions: recovery, ...overrides })
+  ));
+  const snapshots = [snapshot(), snapshot(), snapshot({ progress: { total: 0, completed: 3, failed: 1, current: null } })];
+  const { job } = await createJobStore(() => Promise.resolve(makeResponse({ jsonData: snapshots.shift() })));
+  job.id = "archive-1";
+  const fields = ["progress", "summary", "errors", "timestamps", "diagnostics", "recoveryActions", "mbox", "outputLocation"];
+
+  await job.poll();
+  const first = Object.fromEntries(fields.map((field) => [field, job[field]]));
+  for (const field of fields) assert.ok(first[field], `${field} is set`);
+
+  await job.poll();
+  for (const field of fields) {
+    assert.equal(job[field], first[field], `${field} keeps its reference when unchanged`);
+  }
+
+  await job.poll();
+  assert.notEqual(job.progress, first.progress, "a changed field is replaced");
+  assert.equal(job.progress.completed, 3);
+  for (const field of fields.filter((name) => name !== "progress")) {
+    assert.equal(job[field], first[field], `${field} keeps its reference when only progress changed`);
+  }
+});

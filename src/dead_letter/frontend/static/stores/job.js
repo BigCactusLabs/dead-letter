@@ -2,6 +2,7 @@ import { CSRF_HEADER_NAME, apiFetch, clearCachedCsrfToken, getCsrfToken, isCsrfF
 import {
   firstErrorMessage,
   isTerminalStatus,
+  keepIfSame,
   mboxResumeErrorMessage,
   mboxUploadErrorMessage,
   mboxUploadUrl,
@@ -70,14 +71,15 @@ export function registerJobStore(Alpine) {
         outputLocation.strategy === "cabinet" &&
         typeof outputLocation.cabinet_path === "string"
       ) {
-        this.outputLocation = {
+        const next = {
           strategy: "cabinet",
           cabinet_path: outputLocation.cabinet_path,
           bundle_path: typeof outputLocation.bundle_path === "string" ? outputLocation.bundle_path : null,
         };
         if (typeof outputLocation.job_path === "string") {
-          this.outputLocation.job_path = outputLocation.job_path;
+          next.job_path = outputLocation.job_path;
         }
+        this.outputLocation = keepIfSame(this.outputLocation, next);
         return;
       }
       this.outputLocation = null;
@@ -425,30 +427,31 @@ export function registerJobStore(Alpine) {
 
         this.status = payload.status;
         this.kind = payload.kind === "mbox" ? "mbox" : "eml";
-        this.mbox = this.kind === "mbox" && payload.mbox ? payload.mbox : null;
+        this.mbox = keepIfSame(this.mbox, this.kind === "mbox" && payload.mbox ? payload.mbox : null);
         this.cancelRequested = Boolean(payload.cancel_requested);
         this.resumable = this.kind === "mbox" && Boolean(payload.resumable);
         this.applyOutputLocation(payload.output_location);
-        this.progress = {
+        // Unchanged fields keep their reference so watchers and bindings do not rerun on every poll.
+        this.progress = keepIfSame(this.progress, {
           total: Number(payload.progress.total || 0),
           completed: Number(payload.progress.completed || 0),
           failed: Number(payload.progress.failed || 0),
           current: payload.progress.current || null,
-        };
-        this.summary = {
+        });
+        this.summary = keepIfSame(this.summary, {
           written: Number(payload.summary.written || 0),
           skipped: Number(payload.summary.skipped || 0),
           errors: Number(payload.summary.errors || 0),
-        };
-        this.errors = Array.isArray(payload.errors) ? payload.errors : [];
-        this.timestamps = {
+        });
+        this.errors = keepIfSame(this.errors, Array.isArray(payload.errors) ? payload.errors : []);
+        this.timestamps = keepIfSame(this.timestamps, {
           created_at: payload.created_at || null,
           started_at: payload.started_at || null,
           finished_at: payload.finished_at || null,
-        };
-        this.diagnostics = normalizeDiagnostics(payload.diagnostics);
+        });
+        this.diagnostics = keepIfSame(this.diagnostics, normalizeDiagnostics(payload.diagnostics));
         this.reportPath = typeof payload.report_path === "string" ? payload.report_path : null;
-        this.recoveryActions = normalizeRecoveryActions(payload.recovery_actions);
+        this.recoveryActions = keepIfSame(this.recoveryActions, normalizeRecoveryActions(payload.recovery_actions));
         if (!this.diagnostics) {
           this.diagnosticsOpen = false;
         }

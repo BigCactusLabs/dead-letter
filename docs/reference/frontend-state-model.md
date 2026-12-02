@@ -217,6 +217,7 @@ All mutating `/api/*` requests are sent through `static/lib/api.js`. The helper 
 - Session/job-id guards reject stale responses.
 - Overlapping poll calls are prevented with `$store.job.pollInFlight`.
 - Polling stops on terminal status; reaching terminal triggers `$store.history.load()` to refresh aggregate counters and the job list.
+- A poll keeps the existing object for `progress`, `summary`, `errors`, `timestamps`, `diagnostics`, `recoveryActions`, `mbox` and `outputLocation` when the new value is structurally equal (`keepIfSame()`), so watchers and bindings do not rerun on unchanged polls.
 - File-job failures can populate `recoveryActions`; the current UI consumes `retry_with_html_repair` first and may later consume `retry_with_html_fallback` on a subsequent eligible failure.
 
 Terminal statuses:
@@ -295,7 +296,7 @@ Terminal statuses:
   - Watch card is interactive and remains visible outside Settings; disabled with tooltip when unconfigured
   - active Watch state uses an accent edge plus animated perimeter trace
 
-`liveAnnouncement` is updated on workspace transitions and in-progress polling updates to support aria-live feedback.
+`liveAnnouncement` is updated on workspace transitions and in-progress polling updates to support aria-live feedback; it is written only when its text changes.
 
 ## Safety Rules
 

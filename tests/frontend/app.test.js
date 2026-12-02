@@ -597,3 +597,39 @@ test("page visibility changes pause and resume both stores, and destroy removes 
   app.destroy();
   assert.equal(listeners.has("visibilitychange"), false);
 });
+
+test("unchanged archive progress does not reassign the live announcement", () => {
+  const { app, job, watchers } = createApp({
+    id: "archive-1", kind: "mbox", status: "running",
+    mbox: { records_total: null, records_processed: 1, bytes_total: 8192, bytes_processed: 1024 },
+  });
+  app.init();
+  watchers.get("workspaceState")("converting");
+  let writes = 0;
+  let announcement = app.liveAnnouncement;
+  Object.defineProperty(app, "liveAnnouncement", {
+    configurable: true,
+    get() { return announcement; },
+    set(value) { writes += 1; announcement = value; },
+  });
+  watchers.get("$store.job.mbox")();
+  assert.equal(writes, 1);
+  watchers.get("$store.job.mbox")();
+  watchers.get("$store.job.mbox")();
+  assert.equal(writes, 1, "the same message is not written again");
+  Object.assign(job.mbox, { records_processed: 2, bytes_processed: 2048 });
+  watchers.get("$store.job.mbox")();
+  assert.equal(writes, 2);
+  assert.equal(app.liveAnnouncement, "2 messages processed. 2.0 KiB of 8.0 KiB archive bytes processed");
+});
+
+test("collapsed detail lists and the inactive panel's stopped imports are not rendered", () => {
+  const html = readHtml();
+  assert.match(html, /<template x-if="errorsExpanded && \(\$store\.job\.errors\.length[^"]*">\s*<div class="error-detail">/);
+  assert.match(html, /<template x-if="\$store\.history\.open">\s*<div class="history-detail brume-scroll">/);
+  assert.match(html, /<template x-if="workspaceState === 'idle' && otherResumableImports\.length">\s*<section class="mbox-resume-list" aria-labelledby="mbox-resume-heading-idle">/);
+  assert.match(html, /<template x-if="workspaceState === 'done' && otherResumableImports\.length">\s*<section class="mbox-resume-list" aria-labelledby="mbox-resume-heading-done">/);
+  assert.doesNotMatch(html, /class="(?:error-detail|history-detail[^"]*)"\s+x-show/);
+  // The toggles sit outside the rendered content, so toggling keeps focus on them.
+  assert.match(html, /<button class="diag-trigger"\s+@click="\$store\.history\.open = !\$store\.history\.open">/);
+});

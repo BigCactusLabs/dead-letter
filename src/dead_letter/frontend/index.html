@@ -192,27 +192,28 @@
                   :disabled="!$store.settings.configured || $store.settings.loading || $store.job.isSubmitting">
             Import a local MBOX archive
           </button>
-          <section class="mbox-resume-list" x-show="otherResumableImports.length"
-                   aria-labelledby="mbox-resume-heading-idle" x-cloak>
-            <h2 class="mbox-resume-heading" id="mbox-resume-heading-idle">Stopped archive imports</h2>
-            <ul>
-              <template x-for="item in otherResumableImports" :key="item.id">
-                <li class="mbox-resume-row">
-                  <div class="mbox-resume-text">
-                    <span class="mbox-resume-name" x-text="resumableView(item).name" :title="item.job_path"></span>
-                    <span class="mbox-resume-meta" x-text="resumableView(item).meta"></span>
-                  </div>
-                  <button type="button" class="btn-ghost mbox-resume-button"
-                          @click="$store.job.resumeMbox(item.id)"
-                          :disabled="!$store.settings.configured || $store.settings.loading || $store.job.isSubmitting"
-                          :aria-label="'Resume ' + resumableView(item).name">Resume</button>
-                </li>
-              </template>
-            </ul>
-            <p class="mbox-resume-error" role="alert"
-               x-show="$store.job.resumeError && $store.job.resumeErrorId !== $store.job.id"
-               x-text="$store.job.resumeError"></p>
-          </section>
+          <template x-if="workspaceState === 'idle' && otherResumableImports.length">
+            <section class="mbox-resume-list" aria-labelledby="mbox-resume-heading-idle">
+              <h2 class="mbox-resume-heading" id="mbox-resume-heading-idle">Stopped archive imports</h2>
+              <ul>
+                <template x-for="item in otherResumableImports" :key="item.id">
+                  <li class="mbox-resume-row">
+                    <div class="mbox-resume-text">
+                      <span class="mbox-resume-name" x-text="resumableView(item).name" :title="item.job_path"></span>
+                      <span class="mbox-resume-meta" x-text="resumableView(item).meta"></span>
+                    </div>
+                    <button type="button" class="btn-ghost mbox-resume-button"
+                            @click="$store.job.resumeMbox(item.id)"
+                            :disabled="!$store.settings.configured || $store.settings.loading || $store.job.isSubmitting"
+                            :aria-label="'Resume ' + resumableView(item).name">Resume</button>
+                  </li>
+                </template>
+              </ul>
+              <p class="mbox-resume-error" role="alert"
+                 x-show="$store.job.resumeError && $store.job.resumeErrorId !== $store.job.id"
+                 x-text="$store.job.resumeError"></p>
+            </section>
+          </template>
         </div>
 
         <!-- State: Converting -->
@@ -328,29 +329,29 @@
              x-text="$store.job.resumeError" x-cloak></p>
 
           <!-- Error Detail (inline expansion) -->
-          <div class="error-detail"
-               x-show="errorsExpanded && ($store.job.errors.length || $store.job.opErrors.length || $store.job.opInfo.length)"
-               x-cloak>
-            <template x-for="(error, idx) in $store.job.errors" :key="idx">
-              <div class="error-row">
-                <span class="error-code" x-text="error.code"></span>
-                <span class="error-message" x-text="error.message"></span>
-                <span class="error-path" x-show="error.path" x-text="error.path"></span>
+          <template x-if="errorsExpanded && ($store.job.errors.length || $store.job.opErrors.length || $store.job.opInfo.length)">
+            <div class="error-detail">
+              <template x-for="(error, idx) in $store.job.errors" :key="idx">
+                <div class="error-row">
+                  <span class="error-code" x-text="error.code"></span>
+                  <span class="error-message" x-text="error.message"></span>
+                  <span class="error-path" x-show="error.path" x-text="error.path"></span>
+                </div>
+              </template>
+              <p class="mbox-note" x-show="$store.job.mbox?.failures_omitted > 0"
+                 x-text="($store.job.mbox?.failures_omitted || 0) + ' additional errors are omitted from this summary.'" x-cloak></p>
+              <div class="op-error-list" x-show="$store.job.opErrors.length">
+                <template x-for="(msg, idx) in $store.job.opErrors" :key="`operr-${idx}`">
+                  <div class="op-error-item" x-text="msg"></div>
+                </template>
               </div>
-            </template>
-            <p class="mbox-note" x-show="$store.job.mbox?.failures_omitted > 0"
-               x-text="($store.job.mbox?.failures_omitted || 0) + ' additional errors are omitted from this summary.'" x-cloak></p>
-            <div class="op-error-list" x-show="$store.job.opErrors.length">
-              <template x-for="(msg, idx) in $store.job.opErrors" :key="`operr-${idx}`">
-                <div class="op-error-item" x-text="msg"></div>
-              </template>
+              <div class="op-notice-list" x-show="$store.job.opInfo.length">
+                <template x-for="(msg, idx) in $store.job.opInfo" :key="`opinfo-${idx}`">
+                  <div class="op-notice-item" x-text="msg"></div>
+                </template>
+              </div>
             </div>
-            <div class="op-notice-list" x-show="$store.job.opInfo.length">
-              <template x-for="(msg, idx) in $store.job.opInfo" :key="`opinfo-${idx}`">
-                <div class="op-notice-item" x-text="msg"></div>
-              </template>
-            </div>
-          </div>
+          </template>
 
           <div class="done-info-pair">
             <div class="done-info-row">
@@ -438,44 +439,45 @@
               </span>
               <span class="diag-chevron" :class="{ open: $store.history.open }">&#9656;</span>
             </button>
-            <div class="history-detail brume-scroll"
-                 x-show="$store.history.open" x-cloak>
-              <template x-for="(hjob, idx) in $store.history.jobs" :key="hjob.id">
-                <div class="job-row" @click="hjob._expanded = !hjob._expanded">
-                  <span class="job-status-dot"
-                        :class="hjob.status === 'succeeded' ? 'ok' : hjob.status === 'completed_with_errors' ? 'warn' : 'err'"></span>
-                  <span class="job-name" x-text="jobDisplayName(hjob.output_location)"></span>
-                  <span class="job-err-badge" x-text="hjob.summary.errors > 0 ? hjob.summary.errors + 'e' : ''"></span>
-                  <span class="job-time" x-text="relativeTime(hjob.finished_at)"></span>
-                  <template x-if="hjob._expanded">
-                    <div class="job-expanded" @click.stop>
-                      <div class="job-expanded-output">
-                        <span class="je-label">Output</span>
-                        <span x-text="hjob.output_location?.job_path || hjob.output_location?.bundle_path || hjob.output_location?.cabinet_path || '\u2014'"></span>
+            <template x-if="$store.history.open">
+              <div class="history-detail brume-scroll">
+                <template x-for="(hjob, idx) in $store.history.jobs" :key="hjob.id">
+                  <div class="job-row" @click="hjob._expanded = !hjob._expanded">
+                    <span class="job-status-dot"
+                          :class="hjob.status === 'succeeded' ? 'ok' : hjob.status === 'completed_with_errors' ? 'warn' : 'err'"></span>
+                    <span class="job-name" x-text="jobDisplayName(hjob.output_location)"></span>
+                    <span class="job-err-badge" x-text="hjob.summary.errors > 0 ? hjob.summary.errors + 'e' : ''"></span>
+                    <span class="job-time" x-text="relativeTime(hjob.finished_at)"></span>
+                    <template x-if="hjob._expanded">
+                      <div class="job-expanded" @click.stop>
+                        <div class="job-expanded-output">
+                          <span class="je-label">Output</span>
+                          <span x-text="hjob.output_location?.job_path || hjob.output_location?.bundle_path || hjob.output_location?.cabinet_path || '\u2014'"></span>
+                        </div>
+                        <template x-for="(err, eidx) in hjob.errors || []" :key="eidx">
+                          <div class="job-expanded-error">
+                            <span class="je-code" x-text="err.code"></span>
+                            <span class="je-msg" x-text="err.message"></span>
+                          </div>
+                        </template>
+                        <p class="mbox-note" x-show="hjob.mbox?.failures_omitted > 0"
+                           x-text="(hjob.mbox?.failures_omitted || 0) + ' additional errors omitted.'"></p>
+                        <template x-if="hjob.diagnostics">
+                          <div class="job-expanded-diag">
+                            <span class="je-diag-label">State</span>
+                            <span class="je-diag-value"
+                                  :class="hjob.diagnostics.state === 'normal' ? 'state-ok' : hjob.diagnostics.state === 'degraded' ? 'state-warn' : 'state-err'"
+                                  x-text="hjob.diagnostics.state"></span>
+                            <span class="je-diag-label">Fallback</span>
+                            <span class="je-diag-value" x-text="hjob.diagnostics.fallback_used || 'none'"></span>
+                          </div>
+                        </template>
                       </div>
-                      <template x-for="(err, eidx) in hjob.errors || []" :key="eidx">
-                        <div class="job-expanded-error">
-                          <span class="je-code" x-text="err.code"></span>
-                          <span class="je-msg" x-text="err.message"></span>
-                        </div>
-                      </template>
-                      <p class="mbox-note" x-show="hjob.mbox?.failures_omitted > 0"
-                         x-text="(hjob.mbox?.failures_omitted || 0) + ' additional errors omitted.'"></p>
-                      <template x-if="hjob.diagnostics">
-                        <div class="job-expanded-diag">
-                          <span class="je-diag-label">State</span>
-                          <span class="je-diag-value"
-                                :class="hjob.diagnostics.state === 'normal' ? 'state-ok' : hjob.diagnostics.state === 'degraded' ? 'state-warn' : 'state-err'"
-                                x-text="hjob.diagnostics.state"></span>
-                          <span class="je-diag-label">Fallback</span>
-                          <span class="je-diag-value" x-text="hjob.diagnostics.fallback_used || 'none'"></span>
-                        </div>
-                      </template>
-                    </div>
-                  </template>
-                </div>
-              </template>
-            </div>
+                    </template>
+                  </div>
+                </template>
+              </div>
+            </template>
           </div>
 
           <!-- Drop hint for next batch -->
@@ -492,27 +494,28 @@
                   :disabled="!$store.settings.configured || $store.settings.loading || $store.job.isSubmitting">
             Import a local MBOX archive
           </button>
-          <section class="mbox-resume-list" x-show="otherResumableImports.length"
-                   aria-labelledby="mbox-resume-heading-done" x-cloak>
-            <h2 class="mbox-resume-heading" id="mbox-resume-heading-done">Stopped archive imports</h2>
-            <ul>
-              <template x-for="item in otherResumableImports" :key="item.id">
-                <li class="mbox-resume-row">
-                  <div class="mbox-resume-text">
-                    <span class="mbox-resume-name" x-text="resumableView(item).name" :title="item.job_path"></span>
-                    <span class="mbox-resume-meta" x-text="resumableView(item).meta"></span>
-                  </div>
-                  <button type="button" class="btn-ghost mbox-resume-button"
-                          @click="$store.job.resumeMbox(item.id)"
-                          :disabled="!$store.settings.configured || $store.settings.loading || $store.job.isSubmitting"
-                          :aria-label="'Resume ' + resumableView(item).name">Resume</button>
-                </li>
-              </template>
-            </ul>
-            <p class="mbox-resume-error" role="alert"
-               x-show="$store.job.resumeError && $store.job.resumeErrorId !== $store.job.id"
-               x-text="$store.job.resumeError"></p>
-          </section>
+          <template x-if="workspaceState === 'done' && otherResumableImports.length">
+            <section class="mbox-resume-list" aria-labelledby="mbox-resume-heading-done">
+              <h2 class="mbox-resume-heading" id="mbox-resume-heading-done">Stopped archive imports</h2>
+              <ul>
+                <template x-for="item in otherResumableImports" :key="item.id">
+                  <li class="mbox-resume-row">
+                    <div class="mbox-resume-text">
+                      <span class="mbox-resume-name" x-text="resumableView(item).name" :title="item.job_path"></span>
+                      <span class="mbox-resume-meta" x-text="resumableView(item).meta"></span>
+                    </div>
+                    <button type="button" class="btn-ghost mbox-resume-button"
+                            @click="$store.job.resumeMbox(item.id)"
+                            :disabled="!$store.settings.configured || $store.settings.loading || $store.job.isSubmitting"
+                            :aria-label="'Resume ' + resumableView(item).name">Resume</button>
+                  </li>
+                </template>
+              </ul>
+              <p class="mbox-resume-error" role="alert"
+                 x-show="$store.job.resumeError && $store.job.resumeErrorId !== $store.job.id"
+                 x-text="$store.job.resumeError"></p>
+            </section>
+          </template>
         </div>
 
         <!-- State: Settings (Workspace Takeover) -->
