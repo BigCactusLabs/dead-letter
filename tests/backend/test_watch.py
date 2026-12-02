@@ -555,3 +555,86 @@ async def test_watch_manager_merges_live_event_for_pending_startup_path(
 
     assert checks == [existing.resolve()]
     assert jobs.paths == [str(existing.resolve())]
+
+
+@pytest.mark.anyio
+async def test_watch_manager_rechecks_path_modified_during_unsuccessful_check(
+    browser: FilesystemBrowser, monkeypatch
+) -> None:
+    source = browser.root / "mail" / "arrival.eml"
+    _write_eml(source, "arrival")
+    checking = asyncio.Event()
+    release = asyncio.Event()
+    emitted = asyncio.Event()
+    checks: list[Path] = []
+
+    async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
+        await checking.wait()
+        yield {(Change.modified, str(source))}
+        emitted.set()
+        await stop_event.wait()
+
+    async def fake_wait_for_stable_file(self, path: Path) -> Path | None:
+        checks.append(path)
+        if len(checks) == 1:
+            # The first check is still in flight when the final write lands,
+            # and then gives up (as on a stability timeout).
+            checking.set()
+            await release.wait()
+            return None
+        return path
+
+    import dead_letter.backend.watch as watch_mod
+
+    monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
+    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+
+    jobs = _RecordingJobManager()
+    manager = WatchManager(browser=browser, dedupe_window_seconds=60.0)
+    await manager.start("mail", {}, jobs)
+    try:
+        await asyncio.wait_for(emitted.wait(), timeout=1.0)
+        await asyncio.sleep(0.05)
+        release.set()
+        await jobs.wait_for_count(1, timeout=1.0)
+        await asyncio.sleep(0.05)
+    finally:
+        await manager.stop()
+
+    assert checks == [source.resolve(), source.resolve()]
+    assert jobs.paths == [str(source.resolve())]
+
+
+@pytest.mark.anyio
+async def test_watch_manager_does_not_recheck_unstable_path_without_new_event(
+    browser: FilesystemBrowser, monkeypatch
+) -> None:
+    source = browser.root / "mail" / "partial.eml"
+    _write_eml(source, "partial")
+    checks: list[Path] = []
+    checked = asyncio.Event()
+
+    async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
+        await stop_event.wait()
+        if False:  # pragma: no cover - async generator marker
+            yield set()
+
+    async def fake_wait_for_stable_file(self, path: Path) -> Path | None:
+        checks.append(path)
+        checked.set()
+        return None
+
+    import dead_letter.backend.watch as watch_mod
+
+    monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
+    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+
+    jobs = _RecordingJobManager()
+    manager = WatchManager(browser=browser)
+    await manager.start("mail", {}, jobs)
+    await asyncio.wait_for(checked.wait(), timeout=1.0)
+    await asyncio.sleep(0.1)
+    await manager.stop()
+
+    assert checks == [source.resolve()]
+    assert jobs.paths == []

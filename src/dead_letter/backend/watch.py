@@ -155,8 +155,9 @@ class WatchManager:
         stop_event = self._stop_event
         queue: asyncio.Queue[Path | None] = asyncio.Queue(maxsize=self._max_pending_paths)
         pending: set[Path] = set()
+        in_flight: dict[Path, bool] = {}
         workers = [
-            asyncio.create_task(self._stability_worker(queue, pending, options, job_manager))
+            asyncio.create_task(self._stability_worker(queue, pending, in_flight, options, job_manager))
             for _ in range(self._max_concurrent_checks)
         ]
         live_task: asyncio.Task[None] | None = None
@@ -170,7 +171,7 @@ class WatchManager:
             # startup snapshot below cannot miss a file the watcher also misses.
             live_started = asyncio.Event()
             live_task = asyncio.create_task(
-                self._consume_live_events(directory, queue, pending, stop_event, live_started)
+                self._consume_live_events(directory, queue, pending, in_flight, stop_event, live_started)
             )
             while not live_started.is_set() and not live_task.done():
                 await asyncio.sleep(0)
@@ -183,7 +184,7 @@ class WatchManager:
             for candidate in startup_paths:
                 if stop_event.is_set():
                     break
-                await self._enqueue_candidate(candidate, queue, pending)
+                await self._enqueue_candidate(candidate, queue, pending, in_flight)
 
             await live_task
         except asyncio.CancelledError:
@@ -199,6 +200,7 @@ class WatchManager:
         directory: Path,
         queue: asyncio.Queue[Path | None],
         pending: set[Path],
+        in_flight: dict[Path, bool],
         stop_event: asyncio.Event,
         started: asyncio.Event,
     ) -> None:
@@ -213,15 +215,20 @@ class WatchManager:
             for change_type, changed_path in sorted(changes, key=lambda item: item[1]):
                 if change_type not in {Change.added, Change.modified}:
                     continue
-                await self._enqueue_candidate(Path(changed_path).resolve(), queue, pending)
+                await self._enqueue_candidate(Path(changed_path).resolve(), queue, pending, in_flight)
 
     async def _enqueue_candidate(
         self,
         candidate: Path,
         queue: asyncio.Queue[Path | None],
         pending: set[Path],
+        in_flight: dict[Path, bool],
     ) -> None:
         if candidate in pending:
+            # A check already running may have sampled the file before this
+            # change; flag it so the worker checks again if it does not submit.
+            if candidate in in_flight:
+                in_flight[candidate] = True
             return
         pending.add(candidate)
         await queue.put(candidate)
@@ -230,6 +237,7 @@ class WatchManager:
         self,
         queue: asyncio.Queue[Path | None],
         pending: set[Path],
+        in_flight: dict[Path, bool],
         options: JobOptions,
         job_manager: _JobCreator,
     ) -> None:
@@ -238,13 +246,21 @@ class WatchManager:
             if candidate is None:
                 return
             try:
-                if self._stop_event is not None and not self._stop_event.is_set():
-                    await self._process_candidate(candidate, options, job_manager)
+                # One check per received event: a check that ends without
+                # submitting runs again only if an event arrived during it.
+                in_flight[candidate] = True
+                while in_flight[candidate]:
+                    in_flight[candidate] = False
+                    if self._stop_event is None or self._stop_event.is_set():
+                        break
+                    if await self._process_candidate(candidate, options, job_manager):
+                        break
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 self._record_failure(candidate, exc)
             finally:
+                in_flight.pop(candidate, None)
                 pending.discard(candidate)
 
     async def _shutdown_workers(
@@ -308,17 +324,18 @@ class WatchManager:
         candidate: Path,
         options: JobOptions,
         job_manager: _JobCreator,
-    ) -> None:
+    ) -> bool:
+        """Check one candidate; return True once it no longer needs a recheck."""
         if self._is_recent_duplicate(candidate):
-            return
+            return True
 
         stable_path = await self._wait_for_stable_file(candidate)
         if stable_path is None:
-            return
+            return False
         if not self._is_within_active_watch_root(stable_path):
-            return
+            return True
         if self._is_recent_duplicate(stable_path):
-            return
+            return True
 
         self._remember_recent_path(stable_path)
         self._status.files_detected += 1
@@ -332,6 +349,7 @@ class WatchManager:
         latest_job_id = getattr(created_job, "id", None)
         if isinstance(latest_job_id, str) and latest_job_id:
             self._status.latest_job_id = latest_job_id
+        return True
 
     def _snapshot_existing_eml_files(self, directory: Path) -> list[Path]:
         dir_filter = DefaultFilter()
