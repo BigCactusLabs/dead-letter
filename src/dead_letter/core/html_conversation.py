@@ -181,6 +181,25 @@ def _format_characters_re() -> re.Pattern[str]:
 # and the loop's total cost stays within about twice the best fixed choice.
 _FORMAT_CLASS_BUDGET_CHARS = 1 << 20
 _format_per_character_chars = 0
+# The per-character loop holds one string object per character of its input
+# (~70 bytes each for CJK), so long text goes through it in slices this long.
+_FORMAT_LOOP_CHUNK_CHARS = 4096
+
+
+def _format_per_character(text: str) -> str:
+    category = unicodedata.category
+    pieces: list[str] | None = None
+    for start in range(0, len(text), _FORMAT_LOOP_CHUNK_CHARS):
+        chunk = text[start : start + _FORMAT_LOOP_CHUNK_CHARS]
+        replaced = "".join(
+            " " if char == "\u00ad" or category(char) == "Cf" else char for char in chunk
+        )
+        if pieces is not None:
+            pieces.append(replaced)
+        elif replaced != chunk:
+            # Unchanged text so far is kept only as one prefix slice.
+            pieces = [text[:start], replaced]
+    return text if pieces is None else "".join(pieces)
 
 
 def _format_whitespace(text: str) -> str:
@@ -192,10 +211,7 @@ def _format_whitespace(text: str) -> str:
         and _format_per_character_chars + len(text) < _FORMAT_CLASS_BUDGET_CHARS
     ):
         _format_per_character_chars += len(text)
-        category = unicodedata.category
-        return "".join(
-            " " if char == "\u00ad" or category(char) == "Cf" else char for char in text
-        )
+        return _format_per_character(text)
     return _format_characters_re().sub(" ", text)
 
 

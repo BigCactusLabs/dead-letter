@@ -823,6 +823,71 @@ class TestI321FormatWhitespaceClass:
             assert html_conv_mod._format_whitespace(short) == _per_character_format_whitespace(short)
         html_conv_mod._format_characters_re.cache_clear()
 
+    @staticmethod
+    def _per_character_path(monkeypatch: pytest.MonkeyPatch) -> None:
+        html_conv_mod._format_characters_re.cache_clear()
+        monkeypatch.setattr(html_conv_mod, "_format_per_character_chars", 0)
+
+    def test_chunked_loop_matches_reference_at_every_chunk_boundary(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import random
+
+        # Codex review F7: long text goes through the loop in slices; a
+        # replacement on either side of any slice edge must land where the
+        # unsliced loop puts it.
+        alphabet = [
+            "a", "é", "ÿ", "会", "議", "日", "\U0001f600", "\U00020000", "\U000e0041",
+            "\u00ad", "\u200b", "\u2060", "\ufeff", "\u0600", "\U000e0001", " ", "\u3000",
+        ]
+        rng = random.Random(7)
+        texts = ["".join(rng.choice(alphabet) for _ in range(rng.randrange(1, 60))) for _ in range(300)]
+        for size in (1, 2, 3, 5, 8):
+            for position in range(3 * size + 2):
+                for mark in ("\u00ad", "\u200b", "\U000e0041"):
+                    texts.append("会" * position + mark + "\U0001f600" * (3 * size - position + 1))
+        texts += ["é" * 40, "\u200b" * 40, "会" * 39 + "\u00ad"]
+        try:
+            for size in (1, 2, 3, 5, 8, 4096):
+                monkeypatch.setattr(html_conv_mod, "_FORMAT_LOOP_CHUNK_CHARS", size)
+                for text in texts:
+                    self._per_character_path(monkeypatch)
+                    assert html_conv_mod._format_whitespace(text) == _per_character_format_whitespace(text), (
+                        size, text,
+                    )
+                    assert html_conv_mod._format_characters_re.cache_info().currsize == 0
+        finally:
+            html_conv_mod._format_characters_re.cache_clear()
+
+    def test_long_non_ascii_text_keeps_loop_memory_bounded(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import tracemalloc
+
+        # Codex review F7: one unsliced join over 500,000 CJK characters held
+        # one string object per character, a 33.5 MiB traced peak.
+        cases = {
+            "unchanged": "会" * 500_000,
+            "late format character": "会" * 499_999 + "\u200b",
+        }
+        try:
+            for name, text in cases.items():
+                self._per_character_path(monkeypatch)
+                tracemalloc.start()
+                try:
+                    result = html_conv_mod._format_whitespace(text)
+                    _, peak = tracemalloc.get_traced_memory()
+                finally:
+                    tracemalloc.stop()
+                assert html_conv_mod._format_characters_re.cache_info().currsize == 0
+                assert result == _per_character_format_whitespace(text)
+                # When anything changed, the unchanged prefix slice and the
+                # result are ~1 MiB of UCS-2 each (the regex route: 1.9 MiB).
+                limit = 2 << 20 if name == "unchanged" else 3 << 20
+                assert peak < limit, (name, peak)
+        finally:
+            html_conv_mod._format_characters_re.cache_clear()
+
 
 class TestI321HotPathCleanups:
     """#321 item 5: scoped-range filtering, CID reference memo, node creation."""
