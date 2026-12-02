@@ -259,13 +259,19 @@ def _retain_referenced_inline_attachments(
     if not reference_text:
         return parsed
 
+    referenced: dict[str, bool] = {}
+
     def is_referenced(cid: str) -> bool:
-        if f"cid:{cid}" in reference_text:
-            return True
+        # Each search scans the whole body (and raw HTML); answer once per CID.
+        cached = referenced.get(cid)
+        if cached is not None:
+            return cached
         # Embedding happens before this retention pass. A data URI in the
         # rendered body still references the same attachment, not an orphan.
         data_uri = parsed.inline_cid_to_data_uri.get(cid)
-        return bool(data_uri and data_uri in reference_text)
+        result = f"cid:{cid}" in reference_text or bool(data_uri and data_uri in reference_text)
+        referenced[cid] = result
+        return result
 
     removed_name_counts: Counter[str] = Counter()
     filtered_parts: list[AttachmentPart] = []

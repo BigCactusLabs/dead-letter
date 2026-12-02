@@ -526,6 +526,7 @@ def _scoped_history_nodes(boundary, scope) -> list:
 
 def _plan_extraction(root, wrappers: dict[int, _Wrapper], lines: _Lines):
     forwards, replies, body_wrappers, scoped_outlooks = [], [], [], []
+    scoped_ranges: list[tuple[int, int]] = []
     skipped: set[int] = set()
     wrapper_orders = sorted(lines.order[mem_id] for mem_id in wrappers)
     outlook = None
@@ -575,12 +576,9 @@ def _plan_extraction(root, wrappers: dict[int, _Wrapper], lines: _Lines):
                     scoped = _scoped_history_nodes(node, scope)
                     skipped.update(child.mem_id for child in scoped)
                     # The scope's own reply plan can fall after the boundary;
-                    # that history now belongs to the Outlook range.
-                    start, end = lines.order[node.mem_id], lines.end[scope.mem_id]
-                    replies = [
-                        reply for reply in replies
-                        if not start <= lines.order[reply[1][0].mem_id] < end
-                    ]
+                    # that history now belongs to the Outlook range. Ranges are
+                    # disjoint and in document order; replies are filtered once.
+                    scoped_ranges.append((lines.order[node.mem_id], lines.end[scope.mem_id]))
                     scoped_outlooks.append((wrapper, scope))
                     continue
                 if (
@@ -598,6 +596,16 @@ def _plan_extraction(root, wrappers: dict[int, _Wrapper], lines: _Lines):
                 body_wrappers.append(node)
         if node.child is not None:
             stack.append((node.child, forward_line))
+    if scoped_ranges:
+        starts = [start for start, _ in scoped_ranges]
+
+        def in_scoped_range(order: int) -> bool:
+            index = bisect_right(starts, order) - 1
+            return index >= 0 and order < scoped_ranges[index][1]
+
+        replies = [
+            reply for reply in replies if not in_scoped_range(lines.order[reply[1][0].mem_id])
+        ]
     replies.sort(key=lambda reply: lines.order[reply[1][0].mem_id])
     return forwards, replies, body_wrappers, outlook, scoped_outlooks
 
@@ -771,7 +779,7 @@ def _unwrap_preserving_boundaries(node, *, in_pre: bool | None = None) -> None:
                         in_pre=in_pre, inside=True,
                     )
                 ):
-                    boundary = "\n" if in_pre else parse_html("<div></div>").body.child
+                    boundary = "\n" if in_pre else node.parser.create_node("div")
                     if direction == "prev":
                         node.insert_before(boundary)
                     else:
@@ -810,7 +818,7 @@ def _extract_quote_html(
                 node.replace_with("\n")
             else:
                 if boundary is None:
-                    boundary = parse_html("<br>").body.child
+                    boundary = node.parser.create_node("br")
                 node.replace_with(boundary)
         else:
             node.decompose()

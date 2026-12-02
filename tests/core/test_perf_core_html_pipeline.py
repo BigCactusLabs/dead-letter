@@ -764,3 +764,81 @@ class TestI321FormatWhitespaceClass:
     def test_ascii_text_is_returned_unchanged(self) -> None:
         text = "plain ascii -- text"
         assert html_conv_mod._format_whitespace(text) is text
+
+
+
+class TestI321HotPathCleanups:
+    """#321 item 5: scoped-range filtering, CID reference memo, node creation."""
+
+    @staticmethod
+    def _plan_seconds(count: int) -> float:
+        html = "<p>top</p>" + (
+            '<div class="gmail_quote"><blockquote>q</blockquote>'
+            '<div id="divRplyFwdMsg">From: A</div><p>old</p></div>'
+        ) * count
+        tree = html_parser_mod.parse_html(html)
+        wrappers, lines = html_conv_mod._classify_tree(tree.body)
+
+        def run() -> float:
+            started = time.perf_counter()
+            planned = html_conv_mod._plan_extraction(tree.body, wrappers, lines)
+            elapsed = time.perf_counter() - started
+            assert len(planned[1]) == count and len(planned[4]) == count
+            return elapsed
+
+        return _best_of(run)
+
+    def test_scoped_outlook_filtering_scales_linearly_with_replies(self) -> None:
+        # Rebuilding the reply list per scoped boundary was O(S * R): 8x the
+        # wrappers cost ~64x. Filtering once with bisect stays near 8x.
+        small, large = self._plan_seconds(500), self._plan_seconds(4000)
+        assert large < small * 24, (small, large)
+
+    def test_boundary_nodes_are_created_without_parsing_html(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[str] = []
+        original = html_conv_mod.parse_html
+
+        def counted(html: str):
+            calls.append(html)
+            return original(html)
+
+        monkeypatch.setattr(html_conv_mod, "parse_html", counted)
+        result = html_conv_mod.segment_html_conversation(
+            'x<div class="gmail_quote">Hello there</div>y'
+            '<div class="gmail_quote">intro<blockquote>q</blockquote>tail</div>'
+        )
+
+        assert len(calls) == 1
+        assert [zone.content for zone in result.zones] == [
+            '<body>x<div></div>Hello there<div></div>y<div class="gmail_quote">intro<br>tail</div></body>',
+            '<div class="gmail_quote"><blockquote>q</blockquote></div>',
+        ]
+
+    def test_inline_reference_search_runs_once_per_cid(self) -> None:
+        from dead_letter.core.types import AttachmentPart
+
+        class CountingText(str):
+            searches = 0
+
+            def __contains__(self, item: object) -> bool:
+                type(self).searches += 1
+                return super().__contains__(item)
+
+        cids = [f"img{i}" for i in range(20)]
+        parsed = _parsed_with_data_uris({cid: f"data:image/png;base64,{cid}" for cid in cids})
+        parsed.attachments = [f"{cid}.png" for cid in cids]
+        parsed.attachment_parts = [
+            AttachmentPart(f"{cid}.png", "image/png", b"x", content_id=cid, disposition="inline")
+            for cid in cids
+        ]
+        parsed.inline_cid_to_filename = {cid: f"{cid}.png" for cid in cids}
+        text = CountingText("![a](cid:img0) ![b](data:image/png;base64,img1)")
+
+        retained = pipeline_mod._retain_referenced_inline_attachments(parsed, reference_text=text)
+
+        assert retained.attachments == ["img0.png", "img1.png"]
+        assert sorted(retained.inline_cid_to_filename) == ["img0", "img1"]
+        # At most a cid: search and a data-URI search per CID, not per pass.
+        assert CountingText.searches <= 2 * len(cids)
