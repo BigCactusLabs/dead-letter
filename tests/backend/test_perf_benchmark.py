@@ -11,6 +11,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parents[2] / "benchmarks" / "perf.py"
 
 
@@ -154,3 +156,84 @@ def test_resume_rerun_reports_tree_bytes_from_untimed_observation(
     assert observed["recovery_status"] == {"reused": scenario.messages}
     assert observed["output_tree_bytes_before"] > 0
     assert observed["output_tree_bytes_after"] >= observed["output_tree_bytes_before"]
+
+
+def _counting(monkeypatch, name: str) -> list[int]:
+    import dead_letter.core as core
+
+    calls: list[int] = []
+    real = getattr(core, name)
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(core, name, counted)
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("name", "function"),
+    [("convert/plain", "convert"), ("attachment/5mb-bundle", "convert_to_bundle")],
+)
+def test_timing_children_convert_only_in_timed_loops(
+    tmp_path: Path, monkeypatch, name: str, function: str
+) -> None:
+    perf = _load_perf()
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    base = {
+        "scenario": name,
+        "source": str(perf.SCENARIOS[name].build(inputs)),
+        "scratch": str(tmp_path),
+    }
+    calls = _counting(monkeypatch, function)
+    out = perf.child({**base, "mode": "time", "loops": 3, "warmups": 1, "values": 2})
+    # warmups * loops + values * loops, and no untimed observation run.
+    assert len(calls) == 9 and len(out["values_ns"]) == 2
+    assert out["observed"] == {}
+
+    calls.clear()
+    out = perf.child(
+        {**base, "mode": "calibrate", "min_time_ns": 10**15, "max_loops": 2}
+    )
+    # One warm-up, then loop counts 1 and 2.
+    assert len(calls) == 4 and out["loops"] == 2
+
+
+@pytest.mark.parametrize(
+    ("name", "observations"), [("convert/plain", 0), ("mbox/resume-rerun", 1)]
+)
+def test_tree_observation_runs_once_per_resume_rerun_scenario(
+    tmp_path: Path, monkeypatch, name: str, observations: int
+) -> None:
+    perf = _load_perf()
+    modes: list[str] = []
+
+    def spawn(spec):
+        modes.append(spec["mode"])
+        return perf.child(spec)
+
+    monkeypatch.setattr(perf, "spawn", spawn)
+    settings = {
+        "loops": 1,
+        "processes": 2,
+        "warmups": 0,
+        "values": 1,
+        "memory_processes": 0,
+        "min_time": 0.0,
+        "max_loops": 1,
+    }
+    result = perf.run_scenario(perf.SCENARIOS[name], tmp_path / "work", settings)
+    assert modes.count("time") == 2
+    assert modes.count("observe") == observations
+    observed = result["observed"]
+    if observations:
+        messages = perf.SCENARIOS[name].messages
+        assert observed["recovery_status"] == {"reused": messages}
+        assert observed["output_tree_bytes_before"] > 0
+        assert (
+            observed["output_tree_bytes_after"] >= observed["output_tree_bytes_before"]
+        )
+    else:
+        assert observed == {}

@@ -342,7 +342,7 @@ def _operation(
 
     Each operation gets a fresh empty directory. The observation runs only in
     a separate untimed, untraced pass (see `_observation`), never around a
-    timed or traced call.
+    timed or traced call, once per scenario of a kind in `_OBSERVED_KINDS`.
     """
     from dead_letter.core import (
         ConvertOptions,
@@ -416,17 +416,21 @@ def _operation(
     raise ValueError(f"unknown scenario kind {scenario.kind}")
 
 
-def _run_ops(setup, op, scratch: Path, count: int) -> int:
-    """Run `count` operations, timing only `op`; return total ns."""
-    total = 0
+def _run_ops(setup, op, scratch: Path, count: int) -> tuple[int, dict[str, Any]]:
+    """Run `count` operations, timing only `op`; return total ns and the last result."""
+    total, result = 0, {}
     for _ in range(count):
         target = Path(tempfile.mkdtemp(dir=scratch))
         setup(target)
         started = time.perf_counter_ns()
-        op(target)
+        result = op(target)
         total += time.perf_counter_ns() - started
         shutil.rmtree(target)
-    return total
+    return total, result
+
+
+# Kinds whose final output tree is measured by one extra untimed run per scenario.
+_OBSERVED_KINDS = {"mbox-resume-rerun"}
 
 
 def _observation(setup, op, observe, scratch: Path) -> dict[str, Any]:
@@ -490,24 +494,27 @@ def child(spec: dict[str, Any]) -> dict[str, Any]:
             _run_ops(setup, op, scratch, 1)
             loops = 1
             while True:
-                total = _run_ops(setup, op, scratch, loops)
+                total, observed = _run_ops(setup, op, scratch, loops)
                 if total >= spec["min_time_ns"] or loops >= spec["max_loops"]:
                     break
                 estimate = int(loops * spec["min_time_ns"] / max(total, 1)) + 1
                 loops = min(spec["max_loops"], max(loops * 2, estimate))
-            out.update(loops=loops, observed=_observation(setup, op, observe, scratch))
+            out.update(loops=loops, observed=observed)
             return out
 
         if mode == "time":
             loops = spec["loops"]
             for _ in range(spec["warmups"]):
                 _run_ops(setup, op, scratch, loops)
-            values = []
+            values, observed = [], {}
             for _ in range(spec["values"]):
-                values.append(_run_ops(setup, op, scratch, loops) / loops)
-            out.update(
-                values_ns=values, observed=_observation(setup, op, observe, scratch)
-            )
+                total, observed = _run_ops(setup, op, scratch, loops)
+                values.append(total / loops)
+            out.update(values_ns=values, observed=observed)
+            return out
+
+        if mode == "observe":
+            out["observed"] = _observation(setup, op, observe, scratch)
             return out
         raise ValueError(f"unknown mode {mode}")
     finally:
@@ -680,6 +687,8 @@ def run_scenario(
         raw.append(result["values_ns"])
         observed = result["observed"] or observed
         gc_states.append(result["gc_enabled"])
+    if scenario.kind in _OBSERVED_KINDS:
+        observed = {**observed, **spawn({**base, "mode": "observe"})["observed"]}
 
     traced: list[int | None] = []
     rss_peak: list[int | None] = []
