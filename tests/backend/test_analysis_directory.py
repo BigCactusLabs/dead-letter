@@ -1230,3 +1230,45 @@ def test_over_limit_retry_after_stops_dequeuing_before_its_item_records(tmp_path
     assert [item["error_code"] for item in result["items"][:2]] == [
         "provider_rate_limited", "analysis_output_corrupt"]
     assert result["counts"]["not_started"] == 3
+
+
+def test_rate_limit_cooldowns_recorded_out_of_order_each_count(tmp_path, monkeypatch, wire):
+    import threading
+    import time
+    source, output = tree(tmp_path, [f"{i}.eml" for i in range(5)])
+    first_limited = threading.Event()
+
+    def handler(request):
+        if len(wire["calls"]) == 1:
+            first_limited.set()
+        if len(wire["calls"]) <= 3:
+            return httpx.Response(429, headers={"retry-after-ms": "0"}, json={})
+        return success(request)
+
+    prepare, record_attempt, publish = sidecar.prepare_eml, sidecar._record_attempt, sidecar._publish
+
+    def staggered_prepare(path, **kwargs):
+        if Path(path).name == "1.eml":
+            # Item 1 sends only after item 0's 429 began cooldown 1, so it joins cooldown 2.
+            first_limited.wait(5)
+            time.sleep(0.1)
+        return prepare(path, **kwargs)
+
+    # Records arrive as cooldown 2, then 1, then 3, then any success.
+    delays = {"0": 0.3, "2": 0.6, "3": 1.0, "4": 1.0}
+
+    def staggered(write):
+        def persist(target, result):
+            time.sleep(delays.get(target.name.split(".")[0], 0))
+            return write(target, result)
+        return persist
+
+    wire["handler"] = handler
+    monkeypatch.setattr(sidecar, "prepare_eml", staggered_prepare)
+    monkeypatch.setattr(sidecar, "_record_attempt", staggered(record_attempt))
+    monkeypatch.setattr(sidecar, "_publish", staggered(publish))
+    result = run(source, output, jobs=2)
+    # Three distinct cooldowns are three throttle events, whatever their record order.
+    assert result["status"] == "stopped" and result["stop_reason"] == "provider_throttled"
+    assert [item["error_code"] for item in result["items"][:3]] == ["provider_rate_limited"] * 3
+    assert result["counts"]["not_started"] == 1

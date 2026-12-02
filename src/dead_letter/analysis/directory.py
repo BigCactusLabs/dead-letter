@@ -196,7 +196,7 @@ async def analyze_directory(
     workers = []
     first_outcomes = []
     throttle_streak = 0
-    counted_cooldown = 0
+    counted_cooldowns: set[int] = set()
     gate = CooldownGate()
 
     def stop_run(reason: str) -> None:
@@ -231,7 +231,7 @@ async def analyze_directory(
         feed_one()
 
     def record(index: int, result: dict) -> None:
-        nonlocal throttle_streak, counted_cooldown
+        nonlocal throttle_streak
         joined = gate.joined(asyncio.current_task())
         sidecar = result.get("sidecar", {})
         reused = sidecar.get("outcome") == "reused"
@@ -266,11 +266,11 @@ async def analyze_directory(
             first_outcomes.append(code)
         if code not in _THROTTLED:
             throttle_streak = 0
-        elif code != "provider_rate_limited" or joined is None or joined > counted_cooldown:
+        elif code != "provider_rate_limited" or joined is None or joined not in counted_cooldowns:
             throttle_streak += 1
             if code == "provider_rate_limited" and joined is not None:
-                counted_cooldown = joined
-        # Otherwise this 429 was sent before an already counted cooldown began.
+                counted_cooldowns.add(joined)
+        # Otherwise this 429 joined a cooldown that already counted, in any order.
         if code in _AUTH:
             stop_run("authentication_failed")
             for task in workers:
