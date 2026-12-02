@@ -284,11 +284,25 @@ There is no directory retry loop. The SDK remains the only retry owner. In
 particular, a server `Retry-After` at or above the call budget surfaces as
 `provider_rate_limited` with `retry_count: 0`.
 
+Workers share one rate-limit cooldown. When a 429 names a wait (`retry-after-ms`,
+then a numeric `retry-after` in seconds, then an HTTP-date `retry-after`), the
+run holds a single resume time on a monotonic clock; a later 429 can only move
+it later. Each worker waits for it before sending its next message's first
+request, outside that message's budget, plus random jitter of up to a quarter of
+its wait, so released workers do not fire together. The cooldown sends nothing
+by itself and adds no attempts; retries within one message stay with the SDK,
+which honors the same headers. A wait above 120 seconds sets no cooldown and
+stops the run as `provider_throttled`. Rate-limit failures whose 429s were all
+sent before the same cooldown began count once toward the throttle streak; a
+429 without a valid wait header counts individually, as before. Concurrency is
+fixed at `jobs`; there is no adaptive limiter.
+
 | Trigger | New work | In-flight work | `stop_reason` |
 | --- | --- | --- | --- |
 | Authentication or permission failure | Stop | Cancel | `authentication_failed` |
 | First three provider-attempted completions all have validation/bad-request errors | Stop | Finish | `request_rejected` |
 | Three consecutive rate-limit, unavailable, timeout, budget or connection failures | Stop | Finish | `provider_throttled` |
+| A 429 asks to wait more than 120 seconds | Stop | Finish | `provider_throttled` |
 | External cancellation / Ctrl-C | Stop | Cancel | `interrupted` |
 | Local input/output error, collision or no-authored-text skip | Continue | Continue | None |
 
@@ -456,7 +470,9 @@ Defaults: 15-second HTTP operation timeout, 45-second total execution budget,
 and up to two SDK retries after the first attempt. CLI options are
 `--timeout-seconds`, `--budget-seconds` and `--max-retries`; budgets must be positive
 and at most 300 seconds, retries 0–3. The SDK is the only retry owner. There is no
-outer retry multiplier, silent alternate model or alternate provider. The async
+outer retry multiplier, silent alternate model or alternate provider. Directory
+runs add only a shared wait between messages after a 429 (see
+[Directory execution](#directory-execution-165)), never an extra attempt. The async
 wall-clock budget also bounds a hanging request or long retry delay.
 
 Authentication/permission/validation failures fail fast. Rate limits, overload,

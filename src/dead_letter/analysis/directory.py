@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Callable
 
 from dead_letter.analysis.contracts import DEFAULT_MODEL, AnalysisError
+from dead_letter.analysis.providers._cooldown import CooldownGate
 from dead_letter.analysis.providers.typesafe import (
     TypeSafeConfig, TypeSafeProvider, emit_disclosure, preflight,
 )
@@ -195,6 +196,8 @@ async def analyze_directory(
     workers = []
     first_outcomes = []
     throttle_streak = 0
+    counted_cooldown = 0
+    gate = CooldownGate()
 
     def stop_run(reason: str) -> None:
         if not stop.is_set() or reason == "authentication_failed":
@@ -215,7 +218,7 @@ async def analyze_directory(
                 raise
             checked = True
 
-    remote = TypeSafeProvider(effective, _preflight=check_preflight)
+    remote = TypeSafeProvider(effective, _preflight=check_preflight, _gate=gate)
     pending = iter(index for index in range(len(files)) if index not in refused)
     queue: asyncio.Queue[int] = asyncio.Queue(maxsize=jobs)
 
@@ -228,7 +231,8 @@ async def analyze_directory(
         feed_one()
 
     def record(index: int, result: dict) -> None:
-        nonlocal throttle_streak
+        nonlocal throttle_streak, counted_cooldown
+        joined = gate.joined(asyncio.current_task())
         sidecar = result.get("sidecar", {})
         reused = sidecar.get("outcome") == "reused"
         attempted = bool(result["attempts"]) and not reused
@@ -260,7 +264,13 @@ async def analyze_directory(
         code = result.get("error_code")
         if len(first_outcomes) < 3:
             first_outcomes.append(code)
-        throttle_streak = throttle_streak + 1 if code in _THROTTLED else 0
+        if code not in _THROTTLED:
+            throttle_streak = 0
+        elif code != "provider_rate_limited" or joined is None or joined > counted_cooldown:
+            throttle_streak += 1
+            if code == "provider_rate_limited" and joined is not None:
+                counted_cooldown = joined
+        # Otherwise this 429 was sent before an already counted cooldown began.
         if code in _AUTH:
             stop_run("authentication_failed")
             for task in workers:
@@ -268,7 +278,7 @@ async def analyze_directory(
                     task.cancel()
         elif len(first_outcomes) == 3 and all(code in _REJECTED for code in first_outcomes):
             stop_run("request_rejected")
-        elif throttle_streak >= 3:
+        elif throttle_streak >= 3 or gate.exceeded:
             stop_run("provider_throttled")
 
     def fail(index: int, exc: Exception) -> None:
@@ -284,6 +294,7 @@ async def analyze_directory(
                 index = queue.get_nowait()
             except asyncio.QueueEmpty:
                 return
+            gate.joined(asyncio.current_task())  # Drop any stale 429 from an earlier item.
             try:
                 # Re-check just before the first filesystem touch for this item.
                 if _contained_parent(targets[index], root) is None:

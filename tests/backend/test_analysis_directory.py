@@ -16,6 +16,7 @@ from dead_letter.analysis import (
 )
 from dead_letter.analysis import directory, sidecar
 from dead_letter.analysis.providers import typesafe
+from dead_letter.analysis.providers._cooldown import CooldownGate
 from dead_letter.analysis.providers.typesafe import TypeSafeConfig
 from dead_letter.backend import cli
 from dead_letter.core._pipeline import _iter_source_eml_files
@@ -512,8 +513,18 @@ def test_non_auth_stop_allows_inflight_success(tmp_path, wire, status, reason):
     assert all(client.is_closed for client in wire["clients"])
 
 
-def test_sdk_retry_and_long_retry_after_remain_provider_owned(tmp_path, wire):
+def test_sdk_retry_and_long_retry_after_remain_provider_owned(tmp_path, monkeypatch, wire):
+    import time
     source, output = tree(tmp_path, ["0.eml", "1.eml"])
+    waits, skipped = [], [0.0]
+
+    async def record_wait(seconds):
+        # The shared cooldown is observed and skipped, not slept, here.
+        waits.append(seconds)
+        skipped[0] += seconds
+
+    monkeypatch.setattr(directory, "CooldownGate", lambda: CooldownGate(
+        clock=lambda: time.monotonic() + skipped[0], sleep=record_wait, random=lambda: 0.0))
     sequence(wire, [500, 200, 200])
     result = asyncio.run(analyze_directory(
         source, output, provider="typesafe", allow_remote=True, jobs=1,
@@ -528,6 +539,8 @@ def test_sdk_retry_and_long_retry_after_remain_provider_owned(tmp_path, wire):
     ))
     assert len(wire["calls"]) == 5
     assert all(item["error_code"] == "provider_rate_limited" for item in result["items"])
+    # Not an SDK retry: the second message waits for the first one's Retry-After.
+    assert len(waits) == 1 and 44 < waits[0] <= 45
     for path in (tmp_path / "limited").glob("*.attempts/*.json"):
         assert json.loads(path.read_text())["retry_count"] == 0
 
@@ -1124,3 +1137,60 @@ def test_directory_run_shares_one_closed_wire_client(tmp_path, wire):
     result = run(source, tmp_path / "denied", jobs=2)
     assert result["stop_reason"] == "authentication_failed"
     assert len(wire["clients"]) == 2 and all(client.is_closed for client in wire["clients"])
+
+
+def test_concurrent_rate_limit_burst_counts_once_toward_throttle(tmp_path, wire):
+    source, output = tree(tmp_path, [f"{i}.eml" for i in range(6)])
+
+    async def scenario():
+        arrived = []
+        together = asyncio.Event()
+
+        async def handler(request):
+            arrived.append(request)
+            if len(arrived) > 3:
+                return success(request)
+            if len(arrived) == 3:
+                together.set()
+            await together.wait()
+            return httpx.Response(429, headers={"retry-after-ms": "50"}, json={"error": "private"})
+
+        wire["handler"] = handler
+        return await asyncio.wait_for(analyze_directory(
+            source, output, provider="typesafe", allow_remote=True, jobs=3,
+            config=TypeSafeConfig(max_retries=0), on_disclosure=lambda value: None,
+        ), 10)
+
+    result = asyncio.run(scenario())
+    # Three 429s that all predate one cooldown are one throttle event, not three.
+    assert result["status"] == "completed" and result["stop_reason"] is None
+    assert result["counts"]["failed"] == 3 and result["counts"]["succeeded"] == 3
+    assert sorted(item["error_code"] for item in result["items"] if item["outcome"] == "failed") == [
+        "provider_rate_limited"] * 3
+
+
+def test_retry_after_beyond_cap_stops_as_throttled(tmp_path, wire):
+    source, output = tree(tmp_path, [f"{i}.eml" for i in range(3)])
+    responses = iter([httpx.Response(429, headers={"retry-after": "121"}, json={})])
+    wire["handler"] = lambda request: next(responses, None) or success(request)
+    result = run(source, output, jobs=1)
+    assert result["status"] == "stopped" and result["stop_reason"] == "provider_throttled"
+    assert result["counts"]["failed"] == 1 and result["counts"]["not_started"] == 2
+    assert len(wire["calls"]) == 1
+
+
+def test_retry_after_delays_the_next_message(tmp_path, wire):
+    import time
+    source, output = tree(tmp_path, ["0.eml", "1.eml"])
+    sent = []
+
+    def handler(request):
+        sent.append(time.monotonic())
+        if len(sent) == 1:
+            return httpx.Response(429, headers={"retry-after-ms": "300"}, json={})
+        return success(request)
+
+    wire["handler"] = handler
+    result = run(source, output, jobs=1)
+    assert result["counts"]["failed"] == 1 and result["counts"]["succeeded"] == 1
+    assert sent[1] - sent[0] >= 0.3

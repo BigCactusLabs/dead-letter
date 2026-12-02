@@ -44,6 +44,7 @@ class _Call:
     """One evaluate() call's wire bookkeeping; a shared client reads it per request."""
 
     key: str
+    gate: object = None  # A directory run's shared CooldownGate, if any.
     attempts: list = field(default_factory=list)
 
 
@@ -210,10 +211,14 @@ def _guarded_http_client(httpx, config, transport):
             attempts.append(attempt)
             started = monotonic()
             response = None
+            ticket = call.gate.ticket() if call.gate is not None else None
             try:
                 kwargs.update(stream=True, follow_redirects=False)
                 response = await super().send(wire_request, **kwargs)
                 attempt["http_status"] = response.status_code
+                if call.gate is not None:
+                    call.gate.observe(response.status_code, response.headers, ticket,
+                                      asyncio.current_task())
                 attempt["request_id"] = _safe_id(response.headers.get("x-typesafe-request-id"), key)
                 if 300 <= response.status_code < 400:
                     raise AnalysisError("provider_redirect_refused")
@@ -276,10 +281,12 @@ class _Pool:
 class TypeSafeProvider:
     """One prepared message per call, SDK-owned retries, bounded wall-clock budget."""
 
-    def __init__(self, config: TypeSafeConfig | None = None, *, _transport=None, _preflight=None):
+    def __init__(self, config: TypeSafeConfig | None = None, *, _transport=None, _preflight=None,
+                 _gate=None):
         self.config = config or TypeSafeConfig.from_environment()
         self._preflight = _preflight
         self._transport = _transport  # Trusted Python test injection, never CLI/email data.
+        self._gate = _gate  # A directory run's shared Retry-After cooldown.
         self._pool: _Pool | None = None
 
     @asynccontextmanager
@@ -341,7 +348,7 @@ class TypeSafeProvider:
         except Exception:
             raise AnalysisError("remote_disclosure_failed") from None
         key = _api_key()
-        call = _Call(key=key)
+        call = _Call(key=key, gate=self._gate)
         attempts = call.attempts
         checked = None
         error_code = None
@@ -350,6 +357,9 @@ class TypeSafeProvider:
                 sdk, httpx, projection = _runtime()
             except Exception:
                 raise AnalysisError("typesafe_sdk_import_failed") from None
+            if self._gate is not None:
+                # Outside the call budget: a shared cooldown is not this call's time.
+                await self._gate.wait()
             token = _CALL.set(call)
             try:
                 async with asyncio.timeout(self.config.budget_seconds):
