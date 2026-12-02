@@ -268,6 +268,7 @@ def _frame_mbox(
     unescape: UnescapeMode = "preserve",
     cancel_requested: Callable[[], bool] | None = None,
     defer: Callable[[int], bool] | None = None,
+    expected_signature: tuple[int, int, int, int] | None = None,
 ) -> Iterator[tuple[MboxRecord, Callable[[], Path] | None]]:
     """The ``iter_mbox`` framer, yielding ``(record, materialize)`` pairs.
 
@@ -278,6 +279,8 @@ def _frame_mbox(
     source, applies the same unescaping, requires the same SHA-256, and returns
     the staged path exactly as an eager record would carry it. Otherwise
     ``materialize`` is None and the record is the one ``iter_mbox`` yields.
+    ``expected_signature`` (st_dev, st_ino, st_size, st_mtime_ns) must match
+    the opened descriptor before any byte is framed.
     """
     if cancel_requested is not None and not callable(cancel_requested):
         raise ValueError("MBOX cancel_requested must be callable")
@@ -298,6 +301,10 @@ def _frame_mbox(
         if not stat.S_ISREG(initial.st_mode):
             raise MboxFormatError("Expected a regular exported MBOX file")
         _check_source(fd, source, initial, initial_path)
+        if expected_signature is not None and expected_signature != (
+            initial.st_dev, initial.st_ino, initial.st_size, initial.st_mtime_ns,
+        ):
+            raise MboxFormatError("MBOX changed during import; use an immutable export and rerun")
         staged = Path(temp) / "message.eml"
         index = 0
         offset = 0

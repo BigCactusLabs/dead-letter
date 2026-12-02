@@ -207,8 +207,10 @@ def _convert_mbox(
     resume: bool = False,
     cancel_requested: Callable[[], bool] | None = None,
     container: Path | None = None,
+    staged: Any = None,
 ) -> Iterator[MboxConversion]:
     # Both public importers use this pipeline; only the provenance differs.
+    # staged is archive staging's internal StagedDigest, used only by resume.
     if cancel_requested is not None and not callable(cancel_requested):
         raise ValueError("MBOX cancel_requested must be callable")
     _raise_if_cancelled(cancel_requested)
@@ -240,7 +242,7 @@ def _convert_mbox(
         yield from convert_mbox_resumable(
             source, root, opts, limits or MboxLimits(), unescape=unescape,
             timeout_seconds=timeout_seconds, budgets=budgets, bundles=bundles,
-            archive=archive, container=container, cancel_requested=cancel_requested,
+            archive=archive, container=container, cancel_requested=cancel_requested, staged=staged,
         )
         return
     try:

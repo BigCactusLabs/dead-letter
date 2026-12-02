@@ -51,6 +51,43 @@ def _signature(value: os.stat_result) -> tuple[int, ...]:
     return value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns
 
 
+class StagedDigest:
+    """Size and SHA-256 computed while a private archive member was written.
+
+    Internal only: created by archive staging, never read from a caller path,
+    a journal or user input. ``signature`` is the staged file's post-write
+    (st_dev, st_ino, st_size, st_mtime_ns); any mismatch means a full rehash.
+    """
+
+    __slots__ = ("sha256", "signature", "size")
+
+    def __init__(self, signature: tuple[int, int, int, int], size: int, sha256: str) -> None:
+        self.signature, self.size, self.sha256 = signature, size, sha256
+
+
+def _staged_digest(path: Path, staged: StagedDigest) -> tuple[int, str] | None:
+    """Reuse a staging-time digest only for the very file it described."""
+    if type(staged) is not StagedDigest or not _HEX.fullmatch(staged.sha256):
+        return None
+    try:
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode):
+            return None
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        try:
+            opened = os.fstat(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        return None
+    if (
+        not stat.S_ISREG(opened.st_mode) or not os.path.samestat(before, opened)
+        or _signature(opened) != staged.signature or opened.st_size != staged.size
+    ):
+        return None
+    return staged.size, staged.sha256
+
+
 def _directory(path: Path) -> None:
     if not stat.S_ISDIR(path.lstat().st_mode) or path.is_junction():
         raise _conflict("Resume directories must not be links or special files")
@@ -656,7 +693,7 @@ def convert_mbox_resumable(
     source: Path, root: Path, options: Any, limits: Any, *, unescape: str,
     timeout_seconds: float | None, budgets: Any, bundles: bool = False,
     archive: dict[str, Any] | None = None, container: Path | None = None,
-    cancel_requested: Callable[[], bool] | None = None,
+    cancel_requested: Callable[[], bool] | None = None, staged: StagedDigest | None = None,
 ) -> Iterator[Any]:
     """Implementation behind convert_mbox(resume=True); immutable MBOX only.
 
@@ -666,6 +703,11 @@ def convert_mbox_resumable(
     member's SHA-256 still binds its bytes. ``cancel_requested`` raises
     ``MboxCancelled`` between bounded reads or while a worker runs; the record
     in progress stays unprepared and is retried by the next run.
+
+    ``staged`` is the digest archive staging computed while writing ``source``.
+    It replaces the full rehash only while the opened file still has the exact
+    post-write identity; framing then requires that identity on its own
+    descriptor. Anything else hashes every byte, as for a plain MBOX.
     """
     from dead_letter.core.mbox import MboxFormatError, _frame_mbox, _raise_if_cancelled
     from dead_letter.core.mbox_import import MboxConversion, _convert_record
@@ -688,7 +730,15 @@ def convert_mbox_resumable(
     try:
         _raise_if_cancelled(cancel_requested)
         before = _signature(source.stat())
-        size, digest = _digest(source, check=lambda: _raise_if_cancelled(cancel_requested))
+        reused = None
+        if staged is not None and archive is not None and staged.signature == before:
+            reused = _staged_digest(source, staged)
+        if reused is None:
+            size, digest = _digest(source, check=lambda: _raise_if_cancelled(cancel_requested))
+            expected_signature = None
+        else:
+            size, digest = reused
+            expected_signature = staged.signature
         if _signature(source.stat()) != before:
             raise _conflict("MBOX changed while fingerprinting")
         conversion = asdict(options)
@@ -703,7 +753,8 @@ def convert_mbox_resumable(
             if _signature(source.stat()) != before:
                 raise _conflict("MBOX changed before framing")
             with closing(_frame_mbox(
-                source, limits=limits, unescape=unescape, defer=journal.receipt_hint, **cancel_options,
+                source, limits=limits, unescape=unescape, defer=journal.receipt_hint,
+                expected_signature=expected_signature, **cancel_options,
             )) as records:
                 for record, materialize in records:
                     _raise_if_cancelled(cancel_requested)

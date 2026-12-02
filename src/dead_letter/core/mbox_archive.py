@@ -22,6 +22,7 @@ from typing import Any, BinaryIO
 
 from dead_letter.core.mbox import MboxFormatError, MboxLimits, UnescapeMode, _check_source, _source_signature, _raise_if_cancelled
 from dead_letter.core.mbox_import import MboxConversion, _convert_mbox, _worker_budgets
+from dead_letter.core.mbox_resume import StagedDigest
 from dead_letter.core.types import ConvertOptions
 
 _CHUNK = 64 * 1024
@@ -83,6 +84,7 @@ class _Selection:
         self.names: set[str] = set()
         self.candidates: list[str] = []
         self.count = 0
+        self.staged: StagedDigest | None = None
 
     def consider(self, name: str, regular: bool) -> bool:
         _raise_if_cancelled(self.cancel_requested)
@@ -115,9 +117,10 @@ def _copy_member(
     stream: BinaryIO, target: Path, limits: ArchiveLimits, *,
     cancel_requested: Callable[[], bool] | None = None,
     staging_check: Callable[[Path, int], None] | None = None,
-) -> tuple[int, str]:
+) -> tuple[int, str, StagedDigest | None]:
     digest = hashlib.sha256()
     size = 0
+    written = None
     with target.open("wb") as out:
         while True:
             _raise_if_cancelled(cancel_requested)
@@ -131,7 +134,19 @@ def _copy_member(
                 raise _ArchiveError("limit_exceeded", "Decompressed bytes exceed configured limit")
             digest.update(chunk)
             out.write(chunk)
-    return size, digest.hexdigest()
+        out.flush()
+        written = os.fstat(out.fileno())
+    # Bind the digest to the staged file's post-write identity, so resume can
+    # skip rehashing exactly this file and rehash anything else.
+    closed = os.lstat(target)
+    identity = (written.st_dev, written.st_ino, written.st_size, written.st_mtime_ns)
+    fingerprint = None
+    if (
+        stat.S_ISREG(closed.st_mode) and written.st_size == size
+        and (closed.st_dev, closed.st_ino, closed.st_size, closed.st_mtime_ns) == identity
+    ):
+        fingerprint = StagedDigest(identity, size, digest.hexdigest())
+    return size, digest.hexdigest(), fingerprint
 
 
 def _stage_zip(raw: BinaryIO, target: Path, selection: _Selection) -> dict[str, Any]:
@@ -154,7 +169,7 @@ def _stage_zip(raw: BinaryIO, target: Path, selection: _Selection) -> dict[str, 
         if selection.staging_check is None and shutil.disk_usage(target.parent).free < chosen.file_size:
             raise _ArchiveError("insufficient_space", "Insufficient staging space for declared MBOX size")
         with container.open(chosen) as stream:
-            size, digest = _copy_member(
+            size, digest, selection.staged = _copy_member(
                 stream, target, selection.limits, **selection.copy_hooks,
             )
         if size != chosen.file_size:
@@ -286,6 +301,8 @@ def _convert_mbox_archive(
                             _source_signature(initial), strict=True,
                         )),
                     })
+                if conversion_options.get("resume"):
+                    conversion_options["staged"] = selection.staged
                 with closing(_convert_mbox(staged, output=root, archive=record_metadata, **conversion_options)) as results:
                     yield from results
     except _ArchiveError as exc:
@@ -441,7 +458,7 @@ def _stage_tgz(raw: BinaryIO, target: Path, selection: _Selection) -> dict[str, 
                 if selection.staging_check is None and shutil.disk_usage(target.parent).free < info.size:
                     raise _ArchiveError("insufficient_space", "Insufficient staging space for declared MBOX size")
                 with container.extractfile(info) as stream:
-                    size, digest = _copy_member(
+                    size, digest, selection.staged = _copy_member(
                         stream, target, selection.limits, **selection.copy_hooks,
                     )
                 if size != info.size:
