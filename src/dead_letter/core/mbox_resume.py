@@ -208,7 +208,7 @@ def supports_bundle_resume(directory: Path) -> bool:
     return True
 
 
-def _bundle_files(bundle: Path, *, complete: bool = True, bounded: bool = True) -> tuple[bool, list[Path]]:
+def _bundle_names(bundle: Path, *, complete: bool) -> set[str]:
     _directory(bundle)
     with os.scandir(bundle) as entries:
         names = {entry.name for _, entry in zip(range(4), entries)}
@@ -216,18 +216,44 @@ def _bundle_files(bundle: Path, *, complete: bool = True, bounded: bool = True) 
         raise _conflict("Unexpected files in resume bundle; nothing was removed")
     if complete and not {"message.md", "source.eml"} <= names:
         raise _conflict("Resume bundle is missing a required file")
-    paths = [bundle / name for name in sorted(names - {"attachments"})]
     if "attachments" in names:
         _directory(bundle / "attachments")
+    return names
+
+
+def _regular_member(path: Path) -> None:
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise _conflict("Resume bundle members must be regular files, not links or directories")
+
+
+def _bundle_files(bundle: Path, *, complete: bool = True) -> tuple[bool, list[Path]]:
+    names = _bundle_names(bundle, complete=complete)
+    paths = [bundle / name for name in sorted(names - {"attachments"})]
+    if "attachments" in names:
         with os.scandir(bundle / "attachments") as entries:
             for entry in entries:
-                if bounded and len(paths) >= MAX_BUNDLE_FILES:
+                if len(paths) >= MAX_BUNDLE_FILES:
                     raise MboxResumeError("mbox_resume_receipt_limit", "Resume bundle exceeds the file-count limit")
                 paths.append(bundle / "attachments" / entry.name)
     for path in paths:
-        if not stat.S_ISREG(path.lstat().st_mode):
-            raise _conflict("Resume bundle members must be regular files, not links or directories")
+        _regular_member(path)
     return "attachments" in names, sorted(paths)
+
+
+def _check_bundle_layout(bundle: Path) -> None:
+    """Validate a possibly partial or over-limit bundle in constant memory.
+
+    The fixed-depth layout and regular-file rules of ``_bundle_files``, checked
+    one directory entry at a time: cleanup never builds the member list, so an
+    attachment count beyond the manifest cap costs no parent memory.
+    """
+    names = _bundle_names(bundle, complete=False)
+    for name in names - {"attachments"}:
+        _regular_member(bundle / name)
+    if "attachments" in names:
+        with os.scandir(bundle / "attachments") as entries:
+            for entry in entries:
+                _regular_member(bundle / "attachments" / entry.name)
 
 
 def _manifest_fingerprint(manifest: Any) -> tuple[int, str]:
@@ -407,7 +433,7 @@ class ResumeJournal:
                 row = self.load(identity)
                 if row is None or row["phase"] == "complete":
                     raise _conflict("Unexpected staging beside a completed bundle; nothing was removed")
-                _bundle_files(stage / name, complete=False, bounded=False)
+                _check_bundle_layout(stage / name)
                 # The manifest was not committed. Retain partial files privately
                 # rather than recursively deleting unknown attachment contents.
                 abandoned = self.state / f".abandoned-{name}-{row['attempt']}"
