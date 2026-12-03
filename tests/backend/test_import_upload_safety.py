@@ -68,7 +68,16 @@ def _visible_eml(directory: Path) -> list[Path]:
 
 
 def _leftovers(directory: Path) -> list[str]:
-    return sorted(path.name for path in directory.iterdir())
+    def is_metadata_sidecar(path: Path) -> bool:
+        if sys.platform != "darwin" or not path.name.startswith("._"):
+            return False
+        # macOS can create AppleDouble metadata for ordinary files on exFAT.
+        if not path.with_name(path.name[2:]).exists():
+            return False
+        with path.open("rb") as handle:
+            return handle.read(4) == b"\x00\x05\x16\x07"
+
+    return sorted(path.name for path in directory.iterdir() if not is_metadata_sidecar(path))
 
 
 def _no_links(code: int) -> Callable[[object, object], None]:
@@ -814,7 +823,12 @@ async def test_dangling_symlink_reserves_its_upload_name(tmp_path):
     inbox = tmp_path / "Inbox"
     inbox.mkdir()
     missing = tmp_path / "missing.eml"
-    (inbox / "hello.eml").symlink_to(missing)
+    try:
+        (inbox / "hello.eml").symlink_to(missing)
+    except OSError as exc:
+        if exc.errno in {errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM} or getattr(exc, "winerror", None) == 1314:
+            pytest.skip(f"cannot create a symlink on this test volume: {exc}")
+        raise
     settings = WorkflowSettings(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
     imported = await api_mod._write_import_file(settings, "hello.eml", _PausingReader([b"mail"], pause_at=-1))
 

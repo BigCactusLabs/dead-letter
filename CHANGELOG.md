@@ -110,7 +110,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rename publishes the completed upload. On filesystems with neither operation
   (FAT or exFAT on macOS), a worker copies into an exclusively created name
   while Watch suppresses it. A failed write or close reports the retained path.
-  A crash during the copy can leave a partial `.eml` (#317).
+  A crash during the copy can leave a partial `.eml`. Watch skips the
+  AppleDouble sidecar macOS can create beside the upload (#317).
 - Watch checks all upload suppressions at batch receipt, so resolving paths
   or waiting behind a full queue cannot create a second job for an upload.
   Watch checks stable files before retrying a file that keeps changing and

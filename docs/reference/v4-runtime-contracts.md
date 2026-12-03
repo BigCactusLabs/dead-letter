@@ -1135,6 +1135,7 @@ Rules:
 - Live event watching is registered before the start request returns; `.eml` files already present are then snapshotted and auto-submitted once alongside live events, so a file created during startup is not missed.
 - New `.eml` files are auto-submitted as file-mode jobs using the provided options.
 - Paths inside reserved `_batch-*` directories are ignored.
+- Watch skips macOS AppleDouble metadata files such as `._hello.eml` after checking the file header. Email with a literal `._` prefix is still eligible.
 - Symlinked `.eml` files whose resolved targets escape the active watch directory are ignored.
 - Watch processing waits for file stability and suppresses near-duplicate events
   for a short dedupe window. All paths in a live event batch use the time Watch

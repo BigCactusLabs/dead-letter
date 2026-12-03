@@ -8,7 +8,7 @@ import pytest
 from watchfiles import Change
 
 from dead_letter.backend.filesystem import FilesystemBrowser
-from dead_letter.backend.schemas import ErrorItem, JobCreateRequest
+from dead_letter.backend.schemas import ErrorItem, JobCreateRequest, JobOptions
 from dead_letter.backend.watch import WatchManager
 
 
@@ -1205,3 +1205,19 @@ async def test_watch_manager_shuts_down_cleanly_with_rescheduled_candidates_queu
     assert manager._stop_event is None
     leaked = {task for task in asyncio.all_tasks() - tasks_before if not task.done()}
     assert leaked == set()
+
+@pytest.mark.anyio
+async def test_watch_skips_appledouble_but_accepts_mail_with_the_same_prefix(browser):
+    root = (browser.root / "mail").resolve()
+    manager = WatchManager(browser=browser, stable_observations_required=1, stable_poll_interval=0.001)
+    manager._status.path = str(root)
+    jobs = _NoopJobManager()
+    sidecar = root / "._hello.eml"
+    sidecar.write_bytes(b"\x00\x05\x16\x07\x00\x02\x00\x00" + bytes(32))
+    message = root / "._literal.eml"
+    message.write_bytes(b"Subject: actual mail\n\nHello")
+
+    assert await manager._process_candidate(sidecar, JobOptions(), jobs)
+    assert manager.status().jobs_created == 0
+    assert await manager._process_candidate(message, JobOptions(), jobs)
+    assert manager.status().jobs_created == 1

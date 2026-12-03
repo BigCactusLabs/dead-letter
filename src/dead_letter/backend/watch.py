@@ -17,6 +17,17 @@ from watchfiles import Change, DefaultFilter, awatch
 from dead_letter.backend.filesystem import FilesystemBrowser
 from dead_letter.backend.schemas import ErrorItem
 from dead_letter.backend.schemas import JobCreateRequest, JobOptions
+from dead_letter.core.mime import _open_regular_file
+
+
+def _is_appledouble(path: Path) -> bool:
+    # The caller checked this resolved path against the watch root. Bind the
+    # short header read to the regular file at that path, even if it changes.
+    listed = path.lstat()
+    with _open_regular_file(path) as (handle, opened):
+        if not opened.st_ino or not os.path.samestat(listed, opened) or path.resolve(strict=True) != path:
+            raise OSError(f"Watch candidate changed before reading its header: {path}")
+        return handle.read(4) == b"\x00\x05\x16\x07"
 
 
 class _JobCreator(Protocol):
@@ -379,6 +390,8 @@ class WatchManager:
         if stable_path is None:
             return False
         if not self._is_within_active_watch_root(stable_path):
+            return True
+        if stable_path.name.startswith("._") and await asyncio.to_thread(_is_appledouble, stable_path):
             return True
         if self._is_recent_duplicate(stable_path):
             return True
