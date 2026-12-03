@@ -34,6 +34,7 @@ def _raising(error: BaseException):
     return rename
 
 
+@pytest.mark.usefixtures("requires_exclusive_rename")
 def test_moves_to_a_free_name(tmp_path: Path) -> None:
     source, target = _files(tmp_path)
 
@@ -44,6 +45,7 @@ def test_moves_to_a_free_name(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("existing", [b"existing", b""])
+@pytest.mark.usefixtures("requires_exclusive_rename")
 def test_never_replaces_an_existing_file(tmp_path: Path, existing: bytes) -> None:
     source, target = _files(tmp_path, existing)
 
@@ -56,6 +58,7 @@ def test_never_replaces_an_existing_file(tmp_path: Path, existing: bytes) -> Non
 
 
 @exclusive_call
+@pytest.mark.usefixtures("requires_exclusive_rename")
 def test_uses_the_exclusive_call_on_the_real_filesystem(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # renamex_np(RENAME_EXCL) on macOS, renameat2(RENAME_NOREPLACE) on Linux;
     # never a replacing rename, which could overwrite the destination.

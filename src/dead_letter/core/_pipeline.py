@@ -1006,15 +1006,51 @@ def _read_source(source: Path, admission: _Admission | None = None) -> tuple[byt
 
 
 def _require_unchanged_source(source: Path, opened: os.stat_result) -> None:
-    """Refuse to delete or move ``source`` unless its name still leads to the file that was read."""
+    """Best-effort identity check immediately before the pathname operation."""
+    if not opened.st_ino:
+        raise OSError(f"Cannot verify source identity before move or deletion: {source}")
     if not os.path.samestat(os.stat(source), opened):
         raise OSError(f"Source changed after it was read; left in place: {source}")
 
 
-def _write_source_artifact(raw: bytes, opened: os.stat_result, target: Path) -> None:
+# Match copy2 on Linux: ignore unsupported attributes, disappearing names
+# and attributes the caller lacks permission to copy.
+_XATTR_UNAVAILABLE = {errno.ENOTSUP, errno.EINVAL, getattr(errno, "ENODATA", errno.ENOTSUP)}
+_XATTR_SKIPPABLE = _XATTR_UNAVAILABLE | {errno.EPERM}
+
+
+def _source_xattrs(fd: int) -> dict[str, bytes]:
+    attrs: dict[str, bytes] = {}
+    if not hasattr(os, "listxattr"):
+        return attrs
+    try:
+        names = os.listxattr(fd)
+    except OSError as exc:
+        if exc.errno in _XATTR_UNAVAILABLE:
+            return attrs
+        raise
+    for name in names:
+        try:
+            attrs[name] = os.getxattr(fd, name)
+        except OSError as exc:
+            if exc.errno not in _XATTR_SKIPPABLE:
+                raise
+    return attrs
+
+
+def _write_source_artifact(
+    raw: bytes, opened: os.stat_result, attrs: dict[str, bytes], target: Path,
+) -> None:
     """Copy the bytes that were parsed, with the metadata copy2 kept, from the read descriptor."""
     target.write_bytes(raw)
     os.utime(target, ns=(opened.st_atime_ns, opened.st_mtime_ns))
+    # Install attributes, including access ACLs, before making the copy read-only.
+    for name, value in attrs.items():
+        try:
+            os.setxattr(target, name, value)
+        except OSError as exc:
+            if exc.errno not in _XATTR_SKIPPABLE:
+                raise
     os.chmod(target, stat.S_IMODE(opened.st_mode))
     flags = getattr(opened, "st_flags", None)
     if flags is not None and hasattr(os, "chflags"):
@@ -1276,13 +1312,14 @@ def convert_to_bundle_with_diagnostics(
     diagnostics: dict[str, Any] | None = None
 
     try:
-        read = _read_source(source)
-        assert read is not None
-        raw, opened = read
+        copying = source_handling == "copy" and not opts.dry_run
+        with _open_regular_file(source) as (handle, opened):
+            raw = handle.read()
+            attrs = _source_xattrs(handle.fileno()) if copying else {}
         parsed = parse_eml_bytes(raw, source=source, **_parse_options(opts, True))
         # Only a copy keeps the bytes: the artifact is what was parsed, not a re-read.
-        source_bytes = raw if source_handling == "copy" and not opts.dry_run else None
-        del raw, read
+        source_bytes = raw if copying else None
+        del raw
         result, parsed, rendered, diagnostics = _build_rendered_markdown(source, opts, parsed=parsed)
         attachment_counts = diagnostics.get("attachments") if diagnostics is not None else None
         if (
@@ -1318,7 +1355,7 @@ def convert_to_bundle_with_diagnostics(
             if source_handling == "copy":
                 assert source_bytes is not None
                 source_artifact = bundle_dir / source.name
-                _write_source_artifact(source_bytes, opened, source_artifact)
+                _write_source_artifact(source_bytes, opened, attrs, source_artifact)
             elif source_handling == "move":
                 _require_unchanged_source(source, opened)
                 source_artifact = bundle_dir / source.name

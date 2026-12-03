@@ -153,10 +153,11 @@ def test_materialize_fails_closed_when_source_changes(tmp_path):
             materialize()
 
 
-def test_materialize_rejects_bytes_that_no_longer_hash(tmp_path, monkeypatch):
+@pytest.mark.parametrize("body_lines", [1, 3000])
+def test_materialize_rejects_bytes_that_no_longer_hash(tmp_path, monkeypatch, body_lines):
     # Even if metadata checks passed, the replayed range must match its hash.
-    # The record is far larger than the read buffer, so the bytes come from disk.
-    source = mailbox(tmp_path, count=2, body_lines=3000)
+    # Exercise records which fit inside the read buffer as well as larger ones.
+    source = mailbox(tmp_path, count=2, body_lines=body_lines)
     monkeypatch.setattr(framer, "_check_source", lambda *args: None)
     with closing(framer._frame_mbox(source, defer=lambda index: True)) as frames:
         _, materialize = next(frames)

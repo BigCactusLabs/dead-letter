@@ -106,13 +106,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of one at a time. It also no longer misses a file whose last write
   lands while its stability check is running, and no longer loses its stop
   handle when started again during a stop (#316).
-- Web UI: EML uploads stream into a hidden part file and appear in the Inbox
-  only when complete, so Watch can no longer pick up a paused upload as a
-  second job, and a cancelled upload leaves no partial `.eml` behind. An
-  Inbox without hard links publishes with a rename that never replaces an
-  existing file. Where the filesystem has neither (FAT or exFAT on macOS), the
-  upload is copied into a newly created, exclusively claimed name, and a crash
-  during that copy can leave a partial `.eml` (#317).
+- Web UI EML uploads stream into a hidden part file. A hard link or exclusive
+  rename publishes the completed upload. On filesystems with neither operation
+  (FAT or exFAT on macOS), a worker copies into an exclusively created name
+  while Watch suppresses it. A failed write or close reports the retained path.
+  A crash during the copy can leave a partial `.eml` (#317).
 - Watch checks all upload suppressions at batch receipt, so resolving paths
   or waiting behind a full queue cannot create a second job for an upload.
   Watch checks stable files before retrying a file that keeps changing and
@@ -120,9 +118,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Conversion, bundle and snapshot reads open each `.eml` once without
   blocking and read from that same descriptor. A FIFO or device named `.eml`
   now fails at once instead of hanging the CLI, API or MCP tool (#318).
-- `delete_eml` and bundle `move`/`delete` leave the source in place and
-  fail if it was replaced after it was read. Bundle `copy` writes the bytes
-  that were converted (#318).
+- `delete_eml` and bundle `move`/`delete` check the source identity before
+  acting. They fail on a detected replacement or unavailable identity. A
+  replacement after the check can still be moved or deleted. Bundle `copy`
+  preserves the converted bytes and supported Linux extended attributes (#318).
+- Deferred MBOX replay checks the framed range against fresh bytes, including
+  messages small enough to fit in the read buffer (#319).
 - When several paths in an input tree point to one file, directory conversion
   and directory analysis keep the file's own path, or the alias that sorts
   first, instead of whichever path the walk found first. An analysis sidecar

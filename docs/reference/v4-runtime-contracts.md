@@ -32,7 +32,7 @@ Rules:
 - With `strip_signature_images` or `strip_tracking_pixels`, a stripped inline asset is omitted from rendered Markdown and attachment output only when no remaining body image references its Content-ID. With `embed_inline_images`, rendered data URIs count as references, so embedded images keep their attachment files and metadata.
 - If output path collides, appends incrementing suffix (`-2`, `-3`, ...).
 - The source is opened once without blocking and must be a regular file; the bytes parsed are read through that same descriptor. A FIFO, device or directory named `.eml` returns a failed `ConvertResult` at once instead of blocking.
-- If `delete_eml=True`, source deletion occurs only after successful write, and only while the source name still leads (following links) to the file that was read. A source replaced after the read is not deleted.
+- After a successful write, `delete_eml=True` checks that the source name still has the device and nonzero inode of the file that was read. A mismatch or unavailable identity fails conversion before deletion. The check and unlink are separate operations. Another writer can replace the name between them.
 - If source deletion fails or is refused after writing markdown, the written markdown file is removed and conversion returns failure.
 - `delete_eml` is disabled when `dry_run=True`.
 - If the source file is missing at conversion time, conversion returns a failed `ConvertResult` instead of raising.
@@ -68,9 +68,9 @@ Rules:
 - When retained attachments are written, markdown front matter includes relative `attachment_files` entries such as `attachments/logo.png`.
 - The source is opened once without blocking and must be a regular file; a FIFO, device or directory named `.eml` returns a failed `BundleResult` at once.
 - `source_handling="move"` moves the original `.eml` into the bundle root.
-- `source_handling="copy"` writes the bytes that were parsed into the bundle root and leaves the source in place. The copy keeps the access and modification times, permission bits and (where the platform has them) file flags read from the same descriptor; it does not re-read the source path.
+- `source_handling="copy"` writes the bytes that were parsed into the bundle root and leaves the source in place. The copy keeps the access and modification times, permission bits, platform file flags and supported Linux extended attributes (including access ACLs) from that descriptor.
 - `source_handling="delete"` removes the source after successful bundle creation and leaves no `.eml` artifact in the bundle.
-- `move` and `delete` act only while the source name still leads (following links) to the file that was read. Otherwise nothing is moved or deleted, the bundle is removed, and conversion returns failure.
+- Before a move or deletion, the converter checks the source identity as for `delete_eml`. If the check fails, it removes the bundle and reports failure. A writer can still replace the source after the check, including during a cross-volume move. Use `source_handling="copy"` when writers can change the source name concurrently.
 - `source_handling` is the only retained-source control for this API; `ConvertOptions.delete_eml` does not change bundle behavior.
 - In `dry_run=True`, planned bundle paths are returned but no bundle directory, attachments, markdown, or source moves/copies/deletes are performed.
 - If bundle creation fails after filesystem work has started, any partial bundle directory is removed.
@@ -1035,14 +1035,15 @@ Rules:
 - Only `.eml` filenames are accepted.
 - Invalid `options` payloads return `400` with the standard error envelope and `path="options"`.
 - Uploaded files larger than 100 MB are rejected with `413`.
-- The upload is streamed into a hidden `.upload-<id>.part` file in Inbox, which neither Watch nor directory scans pick up, then published under a collision-safe filename (`name.eml`, `name-2.eml`, ...) without replacing an existing file, capped at 10,000 attempts. Exceeding the cap returns `500` with `backend_error`. The `.eml` name is given to the complete upload with a hard link or, where the Inbox filesystem has no hard links, with an atomic rename that fails if the name exists (`renameat2` `RENAME_NOREPLACE` on Linux, `renamex_np` `RENAME_EXCL` on macOS, `rename` on Windows), so it never holds a partial file. Where the filesystem supports neither (FAT and exFAT on macOS), the name is created exclusively and the complete upload is copied into it: other processes can see a partial file during the copy, and a server crash during it can leave a partial `.eml` that Watch submits on restart. No step replaces an existing file, and a failed copy removes the name only while it still holds the file the server created.
+- The upload is streamed into a hidden `.upload-<id>.part` file in Inbox, which neither Watch nor directory scans pick up, then published under a collision-safe filename (`name.eml`, `name-2.eml`, ...) without replacing an existing file, capped at 10,000 attempts. Exceeding the cap returns `500` with `backend_error`. The `.eml` name is given to the complete upload with a hard link or, where the Inbox filesystem has no hard links, with an atomic rename that fails if the name exists (`renameat2` `RENAME_NOREPLACE` on Linux, `renamex_np` `RENAME_EXCL` on macOS, `rename` on Windows), so it never holds a partial file.
+- Where the filesystem supports neither operation (FAT and exFAT on macOS), the server claims the name exclusively and copies the upload in a worker thread. Watch suppresses the name for the entire copy and final close. Other processes can see a partial file. If writing or closing fails, the server returns the retained path in a backend error and creates no import job. Inspect the file before restarting Watch, which can discover it on its next scan. A crash during the copy can also leave a partial file.
 - A cancelled or failed upload removes its part file. A server crash during an upload can leave a stale `.upload-*.part` file in Inbox; nothing removes it automatically.
 - Import immediately creates a file-mode job using the imported Inbox path and the provided options.
 - If an active watcher already covers the imported path and supports suppression, that path is suppressed in the same step that publishes it, before the import job is created, so Watch does not also submit it. If no job is created, the suppression is withdrawn.
-- If the request is cancelled after the file is published but before the job is created, the published file is removed.
+- Cancellation during the fallback copy waits for the writer to finish and leaves the claimed file in Inbox. If the request is cancelled after the file is published but before the job is created, the published file is removed.
 - With the default backend source-handling mode, the imported Inbox copy is moved into the resulting Cabinet bundle after successful conversion.
 - If the import job fails, the copied Inbox file remains in Inbox.
-- If import setup fails before the job is created, the copied Inbox file is removed and no watch suppression remains.
+- If job creation raises a backend error after successful publication, the copied Inbox file is removed and no watch suppression remains.
 
 All non-2xx responses use the standard top-level error envelope.
 

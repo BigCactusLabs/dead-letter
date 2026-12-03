@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections import OrderedDict
-from collections.abc import Iterable
+from collections import Counter, OrderedDict
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
@@ -70,6 +71,7 @@ class WatchManager:
         self._task: asyncio.Task[None] | None = None
         self._stop_event: asyncio.Event | None = None
         self._status = WatchStatus()
+        self._upload_paths: Counter[Path] = Counter()
         self._recent_paths: OrderedDict[Path, float] = OrderedDict()
 
     def status(self) -> WatchStatus:
@@ -82,6 +84,19 @@ class WatchManager:
             last_error=self._status.last_error.model_copy(deep=True) if self._status.last_error else None,
             latest_job_id=self._status.latest_job_id,
         )
+
+    @contextmanager
+    def reserve_upload(self, path: Path) -> Iterator[None]:
+        """Cover a visible upload for the entire copy, even across Watch startup."""
+        self._upload_paths[path] += 1
+        try:
+            yield
+        finally:
+            self._upload_paths[path] -= 1
+            if not self._upload_paths[path]:
+                del self._upload_paths[path]
+            # A final change may still be in the filesystem event queue.
+            self._remember_recent_path(path)
 
     def suppress_path(self, path: str | Path) -> None:
         self._remember_recent_path(Path(path).expanduser().resolve())
@@ -411,7 +426,7 @@ class WatchManager:
         an earlier path of the batch waits.
         """
         self._expire_recent_paths(received_at)
-        return [path for path in paths if path not in self._recent_paths]
+        return [path for path in paths if path not in self._recent_paths and path not in self._upload_paths]
 
     def _expire_recent_paths(self, now: float) -> None:
         # Entries are ordered by their latest observation, including renewals.
@@ -422,6 +437,8 @@ class WatchManager:
             self._recent_paths.popitem(last=False)
 
     def _is_recent_duplicate(self, path: Path) -> bool:
+        if path in self._upload_paths:
+            return True
         seen_at = self._recent_paths.get(path)
         return seen_at is not None and monotonic() - seen_at < self._dedupe_window_seconds
 

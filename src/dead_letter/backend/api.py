@@ -10,9 +10,8 @@ import secrets
 import shutil
 import subprocess
 import sys
-import threading
 from collections.abc import Callable
-from contextlib import asynccontextmanager, suppress
+from contextlib import AbstractContextManager, asynccontextmanager, nullcontext, suppress
 from io import BufferedWriter
 from pathlib import Path
 from typing import Protocol, cast
@@ -108,18 +107,16 @@ def _import_target_path(settings: WorkflowSettings, filename: str, *, index: int
     safe_name = Path(filename).name or "upload.eml"
     stem = Path(safe_name).stem or "upload"
     suffix = f"-{index}" if index > 1 else ""
-    return (settings.inbox_path / f"{stem}{suffix}.eml").resolve()
+    return settings.inbox_path.resolve() / f"{stem}{suffix}.eml"
 
 
 def _batch_import_target_path(batch_dir: Path, filename: str, *, index: int = 1) -> Path:
     safe_name = Path(filename).name or "upload.eml"
     stem = Path(safe_name).stem or "upload"
     suffix = f"-{index}" if index > 1 else ""
-    return (batch_dir / f"{stem}{suffix}.eml").resolve()
+    return batch_dir.resolve() / f"{stem}{suffix}.eml"
 
 
-# Serializes every upload publish in this process.
-_UPLOAD_PUBLISH_LOCK = threading.Lock()
 _LINK_UNSUPPORTED_ERRNOS = frozenset({errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS})
 # rename_noreplace errnos meaning the filesystem rejects the no-replace flag:
 # EINVAL on Linux, ENOTSUP on macOS FAT and exFAT, ENOSYS without renameat2.
@@ -158,14 +155,8 @@ async def _stream_upload_to_part(directory: Path, upload: _UploadReader) -> Path
     return part
 
 
-def _link_no_replace(part: Path, candidate: Path) -> None:
-    """Give the complete part file its final name; raise FileExistsError if taken.
-
-    Tries a hard link, then an atomic no-replace rename, then an exclusive copy,
-    each only when the filesystem does not support the one before. None of them
-    replaces an existing file. The caller removes the part file's own name
-    afterwards, if it still has one.
-    """
+def _claim_upload(part: Path, candidate: Path) -> BufferedWriter | None:
+    """Publish the complete file, or return an exclusively created copy destination."""
     try:
         os.link(part, candidate)
     except FileExistsError:
@@ -189,65 +180,55 @@ def _link_no_replace(part: Path, candidate: Path) -> None:
             raise
     else:
         return
-    _copy_no_replace(part, candidate)
+    return candidate.open("xb")
 
 
-def _copy_no_replace(part: Path, candidate: Path) -> None:
-    """Copy the part file into a name this call creates exclusively.
-
-    For filesystems with neither hard links nor a no-replace rename (FAT and
-    exFAT on macOS). The exclusive create fails for any existing file, whoever
-    made it. The copy runs inside the synchronous publish step, so Watch in this
-    server cannot see the name before it is suppressed, but other processes can
-    see a partial file while it runs, and a server exit mid-copy leaves a
-    partial ``.eml`` that Watch can submit after a restart.
-    """
-    fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o666)
-    try:
-        with os.fdopen(fd, "wb", closefd=False) as target, part.open("rb") as source:
-            shutil.copyfileobj(source, target, _IMPORT_STREAM_CHUNK_SIZE)
-    except BaseException:
-        # Remove the name only while it still holds the file created above,
-        # never a file another process has put there since. Identity is
-        # compared now, not at create: FAT and exFAT on macOS give a file its
-        # lasting inode number only when its first data is written.
-        ours = False
-        with suppress(OSError):
-            ours = os.path.samestat(os.fstat(fd), os.lstat(candidate))
-        with suppress(OSError):
-            os.close(fd)
-        if ours:
-            with suppress(OSError):
-                os.unlink(candidate)
-        raise
-    os.close(fd)
+def _copy_upload(part: Path, target: BufferedWriter) -> None:
+    # The worker owns the destination, including its final flush and close.
+    with target, part.open("rb") as source:
+        shutil.copyfileobj(source, target, _IMPORT_STREAM_CHUNK_SIZE)
 
 
-def _publish_upload(
+async def _finish_upload_copy(part: Path, target: BufferedWriter) -> None:
+    worker = asyncio.get_running_loop().run_in_executor(None, _copy_upload, part, target)
+    # Cancelling the request does not stop the underlying write. Keep the part
+    # and Watch reservation until the worker has finished using both files.
+    cancelled = None
+    while True:
+        try:
+            await asyncio.shield(worker)
+            break
+        except asyncio.CancelledError as exc:
+            if worker.cancelled():
+                raise
+            cancelled = exc
+    if cancelled is not None:
+        raise cancelled
+
+
+async def _publish_upload(
     part: Path,
     target_for_index: Callable[[int], Path],
-    on_publish: Callable[[Path], None] | None = None,
+    on_publish: Callable[[Path], None] | None,
+    reserve_copy: Callable[[Path], AbstractContextManager[None]] | None,
 ) -> Path:
-    """Publish ``part`` under the first free ``<stem>[-n].eml`` name, never replacing a file.
-
-    Runs synchronously on the event loop, and ``on_publish`` runs in the same
-    step, so no coroutine (Watch included) can observe the published name first.
-    """
-    with _UPLOAD_PUBLISH_LOCK:
-        for index in range(1, _MAX_IMPORT_COLLISION_INDEX + 1):
-            candidate = target_for_index(index)
-            try:
-                _link_no_replace(part, candidate)
-            except FileExistsError:
-                continue
-            if on_publish is not None:
+    for index in range(1, _MAX_IMPORT_COLLISION_INDEX + 1):
+        candidate = target_for_index(index)
+        try:
+            target = _claim_upload(part, candidate)
+        except FileExistsError:
+            continue
+        if target is not None:
+            with reserve_copy(candidate) if reserve_copy else nullcontext():
                 try:
-                    on_publish(candidate)
-                except BaseException:
-                    with suppress(OSError):
-                        candidate.unlink(missing_ok=True)
-                    raise
-            return candidate
+                    await _finish_upload_copy(part, target)
+                except OSError as exc:
+                    # Even a matching stat before unlink cannot establish who
+                    # owns the name at unlink time. Leave it for inspection.
+                    raise OSError(f"Upload copy failed at {candidate}: {exc}") from exc
+        if on_publish is not None:
+            on_publish(candidate)
+        return candidate
     raise RuntimeError(
         f"could not find unique filename after {_MAX_IMPORT_COLLISION_INDEX} attempts"
     )
@@ -258,10 +239,11 @@ async def _write_upload(
     content: _UploadReader,
     target_for_index: Callable[[int], Path],
     on_publish: Callable[[Path], None] | None = None,
+    reserve_copy: Callable[[Path], AbstractContextManager[None]] | None = None,
 ) -> Path:
     part = await _stream_upload_to_part(directory, content)
     try:
-        return _publish_upload(part, target_for_index, on_publish)
+        return await _publish_upload(part, target_for_index, on_publish, reserve_copy)
     finally:
         with suppress(OSError):
             part.unlink(missing_ok=True)
@@ -273,6 +255,7 @@ async def _write_import_file(
     content: _UploadReader,
     *,
     on_publish: Callable[[Path], None] | None = None,
+    reserve_copy: Callable[[Path], AbstractContextManager[None]] | None = None,
 ) -> Path:
     settings.inbox_path.mkdir(parents=True, exist_ok=True)
     return await _write_upload(
@@ -280,6 +263,7 @@ async def _write_import_file(
         content,
         lambda index: _import_target_path(settings, filename, index=index),
         on_publish,
+        reserve_copy,
     )
 
 
@@ -872,6 +856,7 @@ def create_app(
             # publishes the .eml, so Watch never sees it unsuppressed.
             imported_path = await _write_import_file(
                 configured, filename, file, on_publish=suppress_if_watched,
+                reserve_copy=getattr(watcher, "reserve_upload", None),
             )
             try:
                 job = await app.state.job_manager.create_job(

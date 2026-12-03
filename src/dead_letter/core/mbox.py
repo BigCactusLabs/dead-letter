@@ -330,6 +330,9 @@ def _frame_mbox(
                 _check_source(fd, source, initial, initial_path)
                 resume_at = stream.tell()
                 try:
+                    # A seek within the read buffer can reuse the bytes framed earlier.
+                    # Force a raw seek before replay so the digest checks the file again.
+                    stream.seek(0, os.SEEK_END)
                     stream.seek(begin)
                     output.seek(0)
                     output.truncate()

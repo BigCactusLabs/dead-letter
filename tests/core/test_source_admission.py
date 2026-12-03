@@ -138,6 +138,15 @@ def test_delete_eml_leaves_a_source_replaced_after_the_read(tmp_path: Path, monk
     assert list(out.glob("*.md")) == []
 
 
+def test_destructive_source_check_requires_a_file_index(tmp_path: Path) -> None:
+    source = _eml(tmp_path / "mail.eml", "original")
+    fields = list(source.stat())
+    fields[1] = 0
+    with pytest.raises(OSError, match="Cannot verify source identity"):
+        _pipeline._require_unchanged_source(source, os.stat_result(fields))
+    assert source.is_file()
+
+
 def test_delete_eml_through_a_symlinked_source_behaves_as_before(tmp_path: Path) -> None:
     real = _eml(tmp_path / "in" / "real.eml", "body")
     link = tmp_path / "in" / "link.eml"
@@ -199,6 +208,7 @@ def test_bundle_copy_keeps_the_bytes_that_were_parsed(tmp_path: Path, monkeypatc
     original = source.read_bytes()
     os.chmod(source, 0o640)
     os.utime(source, ns=(1_600_000_000_123_456_789, 1_500_000_000_987_654_321))
+    before = source.stat()
     real_write = _pipeline._write_attachment_parts
 
     def replace_then_write(parts, target_dir):
@@ -214,8 +224,8 @@ def test_bundle_copy_keeps_the_bytes_that_were_parsed(tmp_path: Path, monkeypatc
     assert result.source_artifact.read_bytes() == original
     assert "original body" in result.markdown.read_text(encoding="utf-8")
     copied = os.stat(result.source_artifact)
-    assert copied.st_mtime_ns == 1_500_000_000_987_654_321
-    assert stat.S_IMODE(copied.st_mode) == 0o640
+    assert copied.st_mtime_ns == before.st_mtime_ns
+    assert stat.S_IMODE(copied.st_mode) == stat.S_IMODE(before.st_mode)
     assert "replacement body" in source.read_text(encoding="utf-8")
 
 
@@ -233,6 +243,29 @@ def test_bundle_copy_preserves_copy2_metadata(tmp_path: Path) -> None:
     assert stat.S_IMODE(copied.st_mode) == stat.S_IMODE(before.st_mode)
     assert getattr(copied, "st_flags", 0) == getattr(before, "st_flags", 0)
     assert result.source_artifact.read_bytes() == source.read_bytes()
+
+
+@pytest.mark.skipif(not hasattr(os, "setxattr"), reason="requires Linux extended attributes")
+def test_bundle_copy_keeps_extended_attributes_of_the_read_file(tmp_path: Path, monkeypatch) -> None:
+    source = _eml(tmp_path / "a.eml", "original")
+    try:
+        os.setxattr(source, "user.provenance", b"original")
+    except OSError as exc:
+        if exc.errno in {errno.ENOTSUP, errno.EOPNOTSUPP}:
+            pytest.skip("test volume has no extended attributes")
+        raise
+    real_write = _pipeline._write_attachment_parts
+
+    def replace_then_write(parts, target_dir):
+        _replace_atomically(source, "replacement")
+        os.setxattr(source, "user.provenance", b"replacement")
+        return real_write(parts, target_dir)
+
+    monkeypatch.setattr(_pipeline, "_write_attachment_parts", replace_then_write)
+    result = convert_to_bundle(source, bundle_root=tmp_path / "bundles", source_handling="copy")
+
+    assert result.success
+    assert os.getxattr(result.source_artifact, "user.provenance") == b"original"
 
 
 # Directory admission ---------------------------------------------------------
