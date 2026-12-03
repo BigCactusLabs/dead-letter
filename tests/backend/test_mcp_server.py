@@ -396,22 +396,20 @@ def test_convert_directory_counts_with_core_file_scan_before_cap(
 
 
 def _spy_enumerator(monkeypatch, after_admission=None) -> list[list[Path]]:
-    """Wrap the source walk in both modules; record each call's snapshot."""
-    from dead_letter.backend import mcp_server
+    """Record each scan shared by directory admission and ordinary conversion."""
     from dead_letter.core import _pipeline
 
-    real = _pipeline._iter_source_eml_files
+    real = _pipeline._scan_eml_paths
     calls: list[list[Path]] = []
 
     def _spy(source_dir, **kwargs):
         files = real(source_dir, **kwargs)
-        calls.append(list(files))
+        calls.append(sorted(files.values()))
         if after_admission is not None:
             after_admission(source_dir, files)
         return files
 
-    monkeypatch.setattr(mcp_server, "_iter_source_eml_files", _spy)
-    monkeypatch.setattr(_pipeline, "_iter_source_eml_files", _spy)
+    monkeypatch.setattr(_pipeline, "_scan_eml_paths", _spy)
     return calls
 
 
@@ -590,6 +588,33 @@ def test_convert_directory_vanished_file_is_a_per_file_failure(monkeypatch, tmp_
     assert result["total"] == 3
     assert result["successes"] == 2
     assert result["errors"] == [{"file": str(gone.resolve()), "error_code": "conversion_error"}]
+
+
+@pytest.mark.parametrize("failure", [ValueError, RuntimeError, FileNotFoundError])
+def test_convert_directory_reports_late_validation_errors_per_file(tmp_path, monkeypatch, failure):
+    from dead_letter.core import _pipeline
+
+    source = tmp_path / "mail"
+    source.mkdir()
+    target = source / "original.txt"
+    _write_minimal_eml(target)
+    rejected = source / "a.eml"
+    rejected.symlink_to(target)
+    _write_minimal_eml(source / "b.eml")
+    validate = _pipeline._validate_source
+
+    def validate_source(path):
+        if path == target:
+            raise failure("synthetic validation failure")
+        return validate(path)
+
+    monkeypatch.setattr(_pipeline, "_validate_source", validate_source)
+    out = tmp_path / "out"
+    result = json.loads(mcp_server.convert_directory(str(source), output_directory=str(out)))
+
+    assert result["errors"] == [{"file": str(rejected), "error_code": "conversion_error"}]
+    assert result["successes"] == 1
+    assert len(list(out.glob("*.md"))) == 1
 
 
 def test_convert_directory_symlink_loop_after_admission_is_a_per_file_failure(

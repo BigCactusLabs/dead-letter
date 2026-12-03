@@ -874,6 +874,49 @@ async def _wait_for_job(jobs: _RecordingJobManager, path: Path, *, timeout: floa
 
 
 @pytest.mark.anyio
+async def test_watch_uses_batch_arrival_time_when_resolving_paths(browser, monkeypatch):
+    import dead_letter.backend.watch as watch_mod
+
+    clock = _FakeClock()
+    imported = browser.root / "mail" / "a-imported.eml"
+    fresh = browser.root / "mail" / "b-fresh.eml"
+    emit = asyncio.Event()
+    manager = WatchManager(browser=browser, dedupe_window_seconds=5, max_concurrent_checks=1)
+    jobs = _RecordingJobManager()
+
+    async def fake_awatch(_directory, *, stop_event, **kwargs):
+        await emit.wait()
+        yield {(Change.added, str(imported)), (Change.added, str(fresh))}
+        await stop_event.wait()
+
+    resolve = Path.resolve
+
+    def slow_resolve(path, *args, **kwargs):
+        if path == imported:
+            clock.now = 1010.0
+        return resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(watch_mod, "monotonic", clock)
+    monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
+    await manager.start("mail", {}, jobs)
+    try:
+        _write_eml(imported, "imported")
+        _write_eml(fresh, "fresh")
+        manager.suppress_path(imported)
+        manager.suppress_path(fresh)
+        clock.now += 4
+        manager.suppress_path(imported)
+        clock.now += 1  # Only the renewed suppression is live at receipt.
+        monkeypatch.setattr(Path, "resolve", slow_resolve)
+        emit.set()
+        await _wait_for_job(jobs, fresh, timeout=2)
+    finally:
+        await manager.stop()
+
+    assert jobs.paths == [str(fresh)]
+
+
+@pytest.mark.anyio
 async def test_watch_manager_judges_suppression_for_whole_batch_before_waiting_for_queue_space(
     browser: FilesystemBrowser, monkeypatch
 ) -> None:

@@ -113,10 +113,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   existing file. Where the filesystem has neither (FAT or exFAT on macOS), the
   upload is copied into a newly created, exclusively claimed name, and a crash
   during that copy can leave a partial `.eml` (#317).
-- Watch no longer creates a second job for a file uploaded through the web UI
-  when its event waits behind a full queue, and a file that keeps changing no
-  longer blocks stable files queued behind it: Watch rechecks the changing
-  file after the waiting work and submits it once it stops changing (#316).
+- Watch checks all upload suppressions at batch receipt, so resolving paths
+  or waiting behind a full queue cannot create a second job for an upload.
+  Watch checks stable files before retrying a file that keeps changing and
+  submits that file once it stabilizes (#316).
 - Conversion, bundle and snapshot reads open each `.eml` once without
   blocking and read from that same descriptor. A FIFO or device named `.eml`
   now fails at once instead of hanging the CLI, API or MCP tool (#318).
@@ -136,7 +136,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   seen at admission and reads it through one nonblocking descriptor. An entry
   swapped afterwards (a FIFO, a symlink escaping the directory, a symlink loop
   or a replaced file) is reported as a per-file `conversion_error`, and none
-  of its bytes are read (#318).
+  of its bytes are read. An entry with no inode number is rejected before
+  opening. Conversion continues with the remaining files if a path fails
+  validation (#318).
 
 ## [0.4.11] - 2026-11-27
 

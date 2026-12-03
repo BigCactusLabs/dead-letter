@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 from dead_letter.core import convert_dir
-from dead_letter.core._pipeline import _convert_admitted_eml_files, _iter_source_eml_files
+from dead_letter.core._pipeline import _admit_source_eml_files, _convert_admitted_eml_files, _iter_source_eml_files
 from dead_letter.core.types import ConvertOptions
 
 
@@ -90,10 +90,9 @@ def test_limit_stops_after_one_file_past_the_cap(monkeypatch, tmp_path: Path):
         _write_eml(tmp_path / f"{index:03d}.eml", f"m{index}")
     counter = _ScandirCounter(monkeypatch)
 
-    files = _iter_source_eml_files(tmp_path.resolve(), limit=10)
+    files = _admit_source_eml_files(tmp_path.resolve(), limit=10)
 
     assert len(files) == 11
-    assert files == sorted(files)
     # Entries are read lazily: the walk stops consuming the flat directory at
     # the 11th match instead of reading all 200 entries first.
     assert counter.consumed == 11
@@ -105,7 +104,7 @@ def test_limit_stops_reading_a_nested_directory(monkeypatch, tmp_path: Path):
         _write_eml(tmp_path / "nested" / "deeper" / f"{index:03d}.eml", f"m{index}")
     counter = _ScandirCounter(monkeypatch)
 
-    files = _iter_source_eml_files(tmp_path.resolve(), limit=10)
+    files = _admit_source_eml_files(tmp_path.resolve(), limit=10)
 
     assert len(files) == 11
     # One entry each for the two directories, then 11 matches.
@@ -131,7 +130,7 @@ def test_admission_rules_match_reference_walk(tmp_path: Path):
     resolved_root = root.resolve()
 
     unlimited = _iter_source_eml_files(resolved_root)
-    limited = _iter_source_eml_files(resolved_root, limit=50)
+    limited = sorted(_admit_source_eml_files(resolved_root, limit=50))
     reference = _reference_rglob_admission(resolved_root)
 
     assert limited == unlimited
@@ -148,7 +147,7 @@ def test_limit_at_or_under_cap_matches_unlimited_walk(tmp_path: Path):
         _write_eml(tmp_path / f"d{index % 3}" / f"{index:02d}.eml", f"m{index}")
     root = tmp_path.resolve()
 
-    assert _iter_source_eml_files(root, limit=50) == _iter_source_eml_files(root)
+    assert sorted(_admit_source_eml_files(root, limit=50)) == _iter_source_eml_files(root)
     assert _iter_source_eml_files(root) == _reference_rglob_admission(root)
 
 
@@ -158,7 +157,7 @@ def test_limit_not_reached_matches_unlimited_walk(tmp_path: Path):
     (tmp_path / "alias.eml").symlink_to(tmp_path / "sub" / "0.eml")
     root = tmp_path.resolve()
 
-    assert _iter_source_eml_files(root, limit=5) == _iter_source_eml_files(root)
+    assert sorted(_admit_source_eml_files(root, limit=5)) == _iter_source_eml_files(root)
     assert len(_iter_source_eml_files(root)) == 5
 
 
@@ -171,7 +170,7 @@ def test_admitted_snapshot_matches_convert_dir_layout(tmp_path: Path):
 
     via_dir = convert_dir(root, output=tmp_path / "a", options=options)
     via_snapshot = _convert_admitted_eml_files(
-        root, _iter_source_eml_files(root), output=tmp_path / "b", options=options
+        root, _admit_source_eml_files(root, limit=50), output=tmp_path / "b", options=options
     )
 
     def layout(results, out):

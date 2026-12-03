@@ -1135,7 +1135,10 @@ Rules:
 - New `.eml` files are auto-submitted as file-mode jobs using the provided options.
 - Paths inside reserved `_batch-*` directories are ignored.
 - Symlinked `.eml` files whose resolved targets escape the active watch directory are ignored.
-- Watch processing waits for file stability and suppresses near-duplicate events for a short dedupe window.
+- Watch processing waits for file stability and suppresses near-duplicate events
+  for a short dedupe window. All paths in a live event batch use the time Watch
+  received the batch, even if resolving the paths or queuing them takes longer
+  than the window. Watch applies the same rule when it receives the startup scan.
 - Watch processing failures are counted in `failed_events` and the latest failure is exposed as `last_error`.
 - `files_detected`, `jobs_created`, and `latest_job_id` / `latest_job_status` include both the startup backlog sweep and later live watch events.
 - `latest_job_id` / `latest_job_status` identify the most recently created watch job so clients can inspect its full snapshot through `GET /api/jobs/{id}`.
@@ -1368,14 +1371,11 @@ These differ from the CLI and the Python API:
   regular file with that identity, so an entry swapped after the re-check (a
   FIFO, an escaping symlink, or a different file, including an editor's
   atomic save) is a per-file `conversion_error` and none of its bytes are
-  read. Where the file system reports no inode number (`st_ino` 0), there is
-  no identity to compare: the descriptor must still be a regular file, and the
-  path is resolved again after the open and must still lead, inside
-  `directory`, to the opened file, so a different regular file put under the
-  same name inside `directory` is converted. Not detected on any file system:
-  inode reuse after the admitted file is deleted, hard links to the admitted
-  file, in-place edits of the same file, and an entry swapped during the
-  admission walk itself.
+  read. If the file system reports a zero inode number at admission, the file
+  still counts toward the cap. MCP reports a per-file `conversion_error`
+  before opening it and continues with the other files. The identity check
+  cannot detect inode reuse after deletion, hard links to the admitted file,
+  in-place edits, or a replacement during the admission walk itself.
 - **`convert_mbox` is bounded (0.4.5 and later, #145).** It reuses the CLI's MBOX
   importer with the default `preserve` unescape mode and default per-message
   limits. It exposes only `bundles` plus the conversion options above

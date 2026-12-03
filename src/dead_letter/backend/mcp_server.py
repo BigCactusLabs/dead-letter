@@ -22,7 +22,7 @@ from dead_letter import __version__
 from dead_letter.core import convert
 from dead_letter.core._pipeline import (
     _convert_admitted_eml_files,
-    _iter_source_eml_files,
+    _admit_source_eml_files,
     _open_collision_safe_output,
     convert_to_bundle_with_diagnostics,
 )
@@ -319,7 +319,7 @@ def convert_directory(
 
     # One walk admits the snapshot that is converted; it stops at the first
     # file past the cap, so the total of an oversized tree is not known.
-    files = _iter_source_eml_files(dir_path, limit=MCP_MAX_DIRECTORY_FILES)
+    files = _admit_source_eml_files(dir_path, limit=MCP_MAX_DIRECTORY_FILES)
     if len(files) > MCP_MAX_DIRECTORY_FILES:
         raise ToolError(
             "MCP directory conversion supports at most "

@@ -980,26 +980,11 @@ def _run_pipeline(source: Path, options: ConvertOptions, parsed: ParsedEmail) ->
 
 @dataclass(frozen=True)
 class _Admission:
-    """An entry admitted by ``_iter_source_eml_files(source_dir)``, as it was then."""
+    """The listed path and file identity recorded by MCP directory admission."""
 
     source_dir: Path
     listed: Path
-    identity: tuple[int, int] | None
-
-    def accepts(self, opened: os.stat_result) -> bool:
-        """Return whether an opened descriptor is still the admitted file.
-
-        With an admission identity, the descriptor must have that device and
-        inode. Without one, the listed path is resolved again after the open
-        and must still lead, inside ``source_dir``, to the opened file.
-        """
-        if self.identity is not None:
-            return (opened.st_dev, opened.st_ino) == self.identity
-        try:
-            current = self.listed.resolve()
-            return current.is_relative_to(self.source_dir) and os.path.samestat(os.stat(current), opened)
-        except (OSError, RuntimeError):
-            return False
+    identity: tuple[int, int]
 
 
 def _read_source(source: Path, admission: _Admission | None = None) -> tuple[bytes, os.stat_result] | None:
@@ -1011,7 +996,7 @@ def _read_source(source: Path, admission: _Admission | None = None) -> tuple[byt
     """
     try:
         with _open_regular_file(source) as (handle, opened):
-            if admission is not None and not admission.accepts(opened):
+            if admission is not None and (opened.st_dev, opened.st_ino) != admission.identity:
                 return None
             return handle.read(), opened
     except NotRegularFileError:
@@ -1094,21 +1079,13 @@ def _iter_tree_entries(root: Path) -> Iterator[Path]:
         pending.extend(reversed(subdirectories))
 
 
-class _AdmittedEmlFiles(list[Path]):
-    """Sorted admitted paths, plus the identity each file had at admission.
-
-    ``identities`` maps each path to the ``(st_dev, st_ino)`` that ``os.stat``
-    (following links) reported, or None when the file system reports no file
-    index (``st_ino`` 0).
-    """
-
-    def __init__(self, paths: list[Path], identities: dict[Path, tuple[int, int] | None]) -> None:
-        super().__init__(paths)
-        self.identities = identities
-
-
-def _iter_source_eml_files(source_dir: Path, *, limit: int | None = None) -> _AdmittedEmlFiles:
-    """Return the sorted .eml files under ``source_dir``, one per resolved target.
+def _scan_eml_paths(
+    source_dir: Path,
+    *,
+    limit: int | None = None,
+    identities: dict[Path, tuple[int, int]] | None = None,
+) -> dict[Path, Path]:
+    """Map each resolved .eml target to its retained path under ``source_dir``.
 
     When several in-tree paths resolve to one file, the retained path does not
     depend on walk order: it is the file's own path when that is a candidate,
@@ -1120,8 +1097,6 @@ def _iter_source_eml_files(source_dir: Path, *, limit: int | None = None) -> _Ad
     under the limit admits exactly the files the unlimited form does.
     """
     retained: dict[Path, Path] = {}
-    identities: dict[Path, tuple[int, int] | None] = {}
-
     entries = _iter_tree_entries(source_dir)
     try:
         for candidate in entries:
@@ -1140,7 +1115,8 @@ def _iter_source_eml_files(source_dir: Path, *, limit: int | None = None) -> _Ad
             kept = retained.get(resolved_candidate)
             if kept is None:
                 retained[resolved_candidate] = candidate
-                identities[resolved_candidate] = (info.st_dev, info.st_ino) if info.st_ino else None
+                if identities is not None:
+                    identities[resolved_candidate] = (info.st_dev, info.st_ino)
                 if limit is not None and len(retained) > limit:
                     break
             elif kept != resolved_candidate and (candidate == resolved_candidate or candidate < kept):
@@ -1148,10 +1124,18 @@ def _iter_source_eml_files(source_dir: Path, *, limit: int | None = None) -> _Ad
     finally:
         entries.close()
 
-    return _AdmittedEmlFiles(
-        sorted(retained.values()),
-        {path: identities[resolved] for resolved, path in retained.items()},
-    )
+    return retained
+
+
+def _iter_source_eml_files(source_dir: Path) -> list[Path]:
+    return sorted(_scan_eml_paths(source_dir).values())
+
+
+def _admit_source_eml_files(source_dir: Path, *, limit: int) -> dict[Path, tuple[int, int]]:
+    """Capture the listed paths and their identities in the same bounded walk."""
+    identities: dict[Path, tuple[int, int]] = {}
+    retained = _scan_eml_paths(source_dir, limit=limit, identities=identities)
+    return {listed: identities[resolved] for resolved, listed in retained.items()}
 
 
 def convert(
@@ -1171,12 +1155,14 @@ def _convert(
     options: ConvertOptions | None,
     admission: _Admission | None = None,
 ) -> ConvertResult:
-    source_hint = _source_hint(path)
+    opts = options or ConvertOptions()
     try:
         source = _validate_source(path)
     except FileNotFoundError as exc:
+        if admission is not None:
+            return _admitted_file_failure(admission.source_dir, admission.listed, opts)
         return ConvertResult(
-            source=source_hint,
+            source=_source_hint(path),
             output=None,
             subject="",
             sender="unknown",
@@ -1184,9 +1170,8 @@ def _convert(
             attachments=[],
             success=False,
             error=str(exc),
-            dry_run=(options or ConvertOptions()).dry_run,
+            dry_run=opts.dry_run,
         )
-    opts = options or ConvertOptions()
     if opts.dry_run and opts.delete_eml:
         opts = replace(opts, delete_eml=False)
     target: Path | None = None
@@ -1432,7 +1417,7 @@ def _admitted_file_failure(source_dir: Path, file_path: Path, options: ConvertOp
         date=None,
         attachments=[],
         success=False,
-        error=f"Source is no longer the regular file admitted from the input directory: {file_path}",
+        error=f"Cannot verify the admitted source file: {file_path}",
         dry_run=options.dry_run,
     )
     failure.source = file_path
@@ -1441,12 +1426,12 @@ def _admitted_file_failure(source_dir: Path, file_path: Path, options: ConvertOp
 
 def _convert_admitted_eml_files(
     source_dir: Path,
-    files: _AdmittedEmlFiles,
+    files: dict[Path, tuple[int, int]],
     *,
     output: str | Path,
     options: ConvertOptions,
 ) -> list[ConvertResult]:
-    """Convert a snapshot already taken by ``_iter_source_eml_files(source_dir)``.
+    """Convert a snapshot already taken by ``_admit_source_eml_files``.
 
     The tree is not walked again, so files added after admission are not
     converted. A path that visibly no longer resolves to a regular file inside
@@ -1458,22 +1443,21 @@ def _convert_admitted_eml_files(
     output_root = Path(output).expanduser()
     results: list[ConvertResult] = []
 
-    for file_path in files:
+    for file_path, identity in sorted(files.items()):
         try:
             resolved = file_path.resolve()
-            contained = resolved.is_relative_to(source_dir) and resolved.is_file()
-        except (OSError, RuntimeError):
-            contained = False
-        if not contained:
-            results.append(_admitted_file_failure(source_dir, file_path, options))
-            continue
-        results.append(
-            _convert(
-                resolved,
-                output=_dir_file_output(source_dir, file_path, output_root),
-                options=options,
-                admission=_Admission(source_dir, file_path, files.identities[file_path]),
-            )
-        )
+            if identity[1] != 0 and resolved.is_relative_to(source_dir) and resolved.is_file():
+                result = _convert(
+                    resolved,
+                    output=_dir_file_output(source_dir, file_path, output_root),
+                    options=options,
+                    admission=_Admission(source_dir, file_path, identity),
+                )
+                results.append(result)
+                continue
+        except (OSError, ValueError, RuntimeError):
+            # A path can change during the final validation inside _convert.
+            pass
+        results.append(_admitted_file_failure(source_dir, file_path, options))
 
     return results

@@ -300,9 +300,9 @@ def test_limited_walk_admits_what_the_unlimited_walk_admits(tmp_path: Path) -> N
         _eml(root / name, name)
     unlimited = _pipeline._iter_source_eml_files(root)
 
-    assert _pipeline._iter_source_eml_files(root, limit=len(unlimited)) == unlimited
+    assert sorted(_pipeline._admit_source_eml_files(root, limit=len(unlimited))) == unlimited
     # Over the limit, the walk may stop early; the caller only sees "more than".
-    assert len(_pipeline._iter_source_eml_files(root, limit=len(unlimited) - 1)) == len(unlimited)
+    assert len(_pipeline._admit_source_eml_files(root, limit=len(unlimited) - 1)) == len(unlimited)
 
 
 class _ListingThatFails:
@@ -382,10 +382,9 @@ def test_admission_records_the_followed_identity_of_each_file(tmp_path: Path) ->
     (root / "first").mkdir()
     (root / "first" / "alias.eml").symlink_to(real)
 
-    files = _pipeline._iter_source_eml_files(root)
+    files = _pipeline._admit_source_eml_files(root, limit=50)
 
-    assert files == [plain, real]
-    assert files.identities == {
+    assert files == {
         path: (os.stat(path).st_dev, os.stat(path).st_ino) for path in (plain, real)
     }
 
@@ -394,7 +393,7 @@ def test_admitted_file_replaced_after_admission_is_not_read(tmp_path: Path) -> N
     root = (tmp_path / "root").resolve()
     kept = _eml(root / "a.eml", "inside")
     replaced = _eml(root / "b.eml", "inside")
-    files = _pipeline._iter_source_eml_files(root)
+    files = _pipeline._admit_source_eml_files(root, limit=50)
     _replace_atomically(replaced, "REPLACED-AFTER-ADMISSION")
     out = tmp_path / "out"
 
@@ -405,41 +404,31 @@ def test_admitted_file_replaced_after_admission_is_not_read(tmp_path: Path) -> N
     assert "REPLACED-AFTER-ADMISSION" not in _texts(out)
 
 
-def test_admission_without_a_file_index_checks_the_path_again_after_open(
-    tmp_path: Path, monkeypatch
-) -> None:
+def test_admission_without_a_file_index_fails_before_reading(tmp_path: Path, monkeypatch) -> None:
     root = (tmp_path / "root").resolve()
-    kept = _eml(root / "a.eml", "inside")
-    escaped = _eml(root / "b.eml", "inside")
-    outside = _eml(tmp_path / "outside.eml", "OUTSIDE-SECRET")
+    unknown = _eml(root / "a.eml", "missing file index")
+    known = _eml(root / "b.eml", "known file index")
     real_stat = os.stat
 
     def without_index(path, *args, **kwargs):
         info = real_stat(path, *args, **kwargs)
-        return os.stat_result((info.st_mode, 0, *tuple(info)[2:10]))
+        if path == unknown:
+            return os.stat_result((info.st_mode, 0, *tuple(info)[2:10]))
+        return info
 
     with monkeypatch.context() as patched:
         patched.setattr(os, "stat", without_index)
-        files = _pipeline._iter_source_eml_files(root)
+        files = _pipeline._admit_source_eml_files(root, limit=50)
 
-    assert files == [kept, escaped]
-    assert files.identities == {kept: None, escaped: None}
+    real_open = _pipeline._open_regular_file
 
-    real_validate = _pipeline._validate_source
+    def open_known(path):
+        assert path != unknown, "a file with unknown identity was opened"
+        return real_open(path)
 
-    def validate_then_escape(path):
-        source = real_validate(path)
-        if source == escaped:
-            escaped.unlink()
-            escaped.symlink_to(outside)
-        return source
+    monkeypatch.setattr(_pipeline, "_open_regular_file", open_known)
+    results = _pipeline._convert_admitted_eml_files(
+        root, files, output=tmp_path / "out", options=ConvertOptions()
+    )
 
-    monkeypatch.setattr(_pipeline, "_validate_source", validate_then_escape)
-    out = tmp_path / "out"
-
-    results = _pipeline._convert_admitted_eml_files(root, files, output=out, options=ConvertOptions())
-
-    assert [result.success for result in results] == [True, False]
-    assert results[1].source == escaped
-    assert "OUTSIDE-SECRET" not in _texts(out)
-
+    assert [(result.source, result.success) for result in results] == [(unknown, False), (known, True)]

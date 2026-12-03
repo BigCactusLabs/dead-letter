@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -69,7 +70,7 @@ class WatchManager:
         self._task: asyncio.Task[None] | None = None
         self._stop_event: asyncio.Event | None = None
         self._status = WatchStatus()
-        self._recent_paths: dict[Path, float] = {}
+        self._recent_paths: OrderedDict[Path, float] = OrderedDict()
 
     def status(self) -> WatchStatus:
         return WatchStatus(
@@ -189,7 +190,7 @@ class WatchManager:
 
             startup_paths = await asyncio.to_thread(self._snapshot_existing_eml_files, directory)
             snapshot_taken.set()
-            for candidate in self._drop_recent_duplicates(startup_paths):
+            for candidate in self._drop_recent_duplicates(startup_paths, monotonic()):
                 if stop_event.is_set():
                     break
                 await self._enqueue_candidate(candidate, queue, pending, in_flight)
@@ -220,12 +221,13 @@ class WatchManager:
             debounce=300,
             step=75,
         ):
-            received = [
+            received_at = monotonic()
+            received = (
                 Path(changed_path).resolve()
                 for change_type, changed_path in sorted(changes, key=lambda item: item[1])
                 if change_type in {Change.added, Change.modified}
-            ]
-            for candidate in self._drop_recent_duplicates(received):
+            )
+            for candidate in self._drop_recent_duplicates(received, received_at):
                 await self._enqueue_candidate(candidate, queue, pending, in_flight)
 
     async def _enqueue_candidate(
@@ -400,7 +402,7 @@ class WatchManager:
 
         return startup_paths
 
-    def _drop_recent_duplicates(self, paths: Iterable[Path]) -> list[Path]:
+    def _drop_recent_duplicates(self, paths: Iterable[Path], received_at: float) -> list[Path]:
         """Judge a received batch: drop paths suppressed or inside the dedupe window.
 
         Suppression (an upload /api/import already turned into a job) is judged
@@ -408,20 +410,26 @@ class WatchManager:
         a path suppressed on receipt stays dropped even if its window ends while
         an earlier path of the batch waits.
         """
-        return [path for path in paths if not self._is_recent_duplicate(path)]
+        self._expire_recent_paths(received_at)
+        return [path for path in paths if path not in self._recent_paths]
+
+    def _expire_recent_paths(self, now: float) -> None:
+        # Entries are ordered by their latest observation, including renewals.
+        while self._recent_paths:
+            oldest = next(iter(self._recent_paths.values()))
+            if now - oldest < self._dedupe_window_seconds:
+                break
+            self._recent_paths.popitem(last=False)
 
     def _is_recent_duplicate(self, path: Path) -> bool:
-        now = monotonic()
-        self._recent_paths = {
-            candidate: seen_at
-            for candidate, seen_at in self._recent_paths.items()
-            if now - seen_at < self._dedupe_window_seconds
-        }
         seen_at = self._recent_paths.get(path)
-        return seen_at is not None and now - seen_at < self._dedupe_window_seconds
+        return seen_at is not None and monotonic() - seen_at < self._dedupe_window_seconds
 
     def _remember_recent_path(self, path: Path) -> None:
-        self._recent_paths[path] = monotonic()
+        now = monotonic()
+        self._expire_recent_paths(now)
+        self._recent_paths[path] = now
+        self._recent_paths.move_to_end(path)
 
     def _is_within_active_watch_root(self, path: Path) -> bool:
         if self._status.path is None:
