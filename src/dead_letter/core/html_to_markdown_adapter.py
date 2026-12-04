@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 from html_to_markdown import ConversionOptions, convert
 
 from dead_letter.core._html_parser import parse_html
 from dead_letter.core.html_conversation import _BLOCK_TAGS, _unwrap_preserving_boundaries
+
+if TYPE_CHECKING:
+    from selectolax.lexbor import LexborHTMLParser
 
 _LIST_ITEM_RE = re.compile(r"^( *)(?P<marker>[-+*]|\d+[.)])(?P<space> +)")
 # Leave ample room below the converter's hard 1024-element traversal limit.
@@ -20,9 +24,16 @@ _CONTENT_SKIPPING_WARNINGS = {
 }
 
 
-def _flatten_deep_html(html: str, *, warnings: list[dict[str, str]] | None = None) -> str:
-    tree = parse_html(html)
-    stack = [(tree.root, 0, False, 0)]
+def _flatten_deep_html_tree(
+    tree: LexborHTMLParser,
+    html: str,
+    *,
+    warnings: list[dict[str, str]] | None = None,
+) -> str:
+    root = tree.root
+    if root is None:
+        return html
+    stack = [(root, 0, False, 0)]
     unwrap = []
     while stack:
         node, parent_depth, in_pre, parent_quote_depth = stack.pop()
@@ -51,6 +62,10 @@ def _flatten_deep_html(html: str, *, warnings: list[dict[str, str]] | None = Non
             "severity": "warning",
         })
     return tree.html if unwrap else html
+
+
+def _flatten_deep_html(html: str, *, warnings: list[dict[str, str]] | None = None) -> str:
+    return _flatten_deep_html_tree(parse_html(html), html, warnings=warnings)
 
 
 def _text_preserving_fallback(html: str) -> str:
@@ -148,10 +163,17 @@ def _normalize_list_indentation(markdown: str) -> str:
 
 
 def convert_html_to_markdown(
-    html: str, *, warnings: list[dict[str, str]] | None = None
+    html: str,
+    *,
+    warnings: list[dict[str, str]] | None = None,
+    parsed_tree: LexborHTMLParser | None = None,
 ) -> str:
     """Convert sanitized HTML to Markdown using dead-letter's stable options."""
-    flattened = _flatten_deep_html(html, warnings=warnings)
+    flattened = (
+        _flatten_deep_html_tree(parsed_tree, html, warnings=warnings)
+        if parsed_tree is not None
+        else _flatten_deep_html(html, warnings=warnings)
+    )
     result = convert(
         flattened,
         options=ConversionOptions(

@@ -1,0 +1,527 @@
+"""Performance and security-boundary regressions for the core HTML pipeline."""
+
+from __future__ import annotations
+
+from contextlib import contextmanager
+from email.message import EmailMessage
+from pathlib import Path
+import time
+
+import nh3
+import pytest
+
+import dead_letter.core._html_parser as html_parser_mod
+import dead_letter.core._pipeline as pipeline_mod
+from dead_letter.core.conversation import ConversationResult
+import dead_letter.core.html as html_mod
+import dead_letter.core.html_conversation as html_conv_mod
+import dead_letter.core.html_to_markdown_adapter as adapter_mod
+import dead_letter.core.image_filter as image_filter_mod
+import dead_letter.core.quotes as quotes_mod
+from dead_letter.core import ConvertOptions, convert
+from dead_letter.core.render import serialize_markdown
+from dead_letter.core.types import ConversationZone, StrippedImageCategory, ZoneKind
+
+BENCH_FIXTURES = Path(__file__).parents[2] / "benchmarks" / "fixtures"
+
+
+@contextmanager
+def _spy_clean_and_parse(monkeypatch: pytest.MonkeyPatch):
+    counts = {"clean": 0, "parse": 0}
+    orig_clean = nh3.Cleaner.clean
+    orig_parse = html_parser_mod.parse_html
+
+    def counted_clean(self, html: str) -> str:
+        counts["clean"] += 1
+        return orig_clean(self, html)
+
+    def counted_parse(html: str):
+        counts["parse"] += 1
+        return orig_parse(html)
+
+    monkeypatch.setattr(nh3.Cleaner, "clean", counted_clean)
+    for mod in (
+        html_parser_mod,
+        html_mod,
+        html_conv_mod,
+        adapter_mod,
+        image_filter_mod,
+        quotes_mod,
+    ):
+        monkeypatch.setattr(mod, "parse_html", counted_parse)
+
+    yield counts
+
+
+def _write_html_eml(path: Path, html: str, *, plain: str = "") -> Path:
+    msg = EmailMessage()
+    msg["From"] = "Sender <sender@example.test>"
+    msg["To"] = "Recipient <recipient@example.test>"
+    msg["Subject"] = "HTML pipeline regression"
+    msg["Date"] = "Mon, 02 Mar 2026 09:00:00 +0000"
+    if plain:
+        msg.set_content(plain)
+        msg.add_alternative(html, subtype="html")
+    else:
+        msg.set_content(html, subtype="html")
+    path.write_bytes(bytes(msg))
+    return path
+
+
+class TestCore05SignatureSiblingScaling:
+    """CORE-05: Layer 4 signature-sibling walks must stay O(N)."""
+
+    def test_2000_plus_adjacent_signature_spans_run_under_100ms(self) -> None:
+        html = '<span class="gmail_signature"></span>' * 2500 + '<img src="cid:trailing.png">'
+
+        started = time.perf_counter()
+        result, stripped = image_filter_mod.filter_images(
+            html, strip_signature_images=True, strip_tracking_pixels=False
+        )
+        elapsed_ms = (time.perf_counter() - started) * 1000
+
+        assert elapsed_ms < 100.0
+        assert "<img" not in result
+        assert len(stripped) == 1
+        assert stripped[0].category is StrippedImageCategory.SIGNATURE_IMAGE
+        assert stripped[0].reason == "structural_boundary_extension"
+        assert stripped[0].reference == "cid:trailing.png"
+
+    def test_2000_nested_signature_spans_run_under_100ms(self) -> None:
+        count = 2000
+        html = (
+            '<span class="gmail_signature">' * count
+            + '<img src="cid:nested.png">'
+            + "</span>" * count
+        )
+
+        started = time.perf_counter()
+        result, stripped = image_filter_mod.filter_images(
+            html, strip_signature_images=True, strip_tracking_pixels=False
+        )
+        elapsed_ms = (time.perf_counter() - started) * 1000
+
+        assert elapsed_ms < 100.0
+        assert "<img" not in result
+        assert [(s.reason, s.reference) for s in stripped] == [
+            ("gmail_signature_wrapper", "cid:nested.png")
+        ]
+
+    def test_parity_adjacent_separated_and_nested_wrappers(self) -> None:
+        # Adjacent wrappers with no text-bearing block between them.
+        adjacent_html = (
+            '<div class="gmail_signature"><img src="cid:s1.png"></div>'
+            '<span class="moz-signature"><img src="cid:s2.png"></span>'
+            '<img src="cid:s3.png">'
+        )
+        adj_out, adj_stripped = image_filter_mod.filter_images(
+            adjacent_html, strip_signature_images=True, strip_tracking_pixels=False
+        )
+        assert "<img" not in adj_out
+        assert [(s.reason, s.reference) for s in adj_stripped] == [
+            ("gmail_signature_wrapper", "cid:s1.png"),
+            ("structural_boundary_extension", "cid:s2.png"),
+            ("structural_boundary_extension", "cid:s3.png"),
+        ]
+
+        # Two signature wrappers separated by a non-empty block tag:
+        # first wrapper stops at the text block; second wrapper still strips its own trailing img.
+        separated_html = (
+            '<div class="gmail_signature">Sig 1</div>'
+            '<div><p>Body paragraph</p><img src="cid:body.png"></div>'
+            '<div class="moz-signature">Sig 2</div>'
+            '<img src="cid:after-sig2.png">'
+        )
+        sep_out, sep_stripped = image_filter_mod.filter_images(
+            separated_html, strip_signature_images=True, strip_tracking_pixels=False
+        )
+        assert 'src="cid:body.png"' in sep_out
+        assert "after-sig2.png" not in sep_out
+        assert [(s.reason, s.reference) for s in sep_stripped] == [
+            ("structural_boundary_extension", "cid:after-sig2.png")
+        ]
+
+        # Nested signature wrappers keep outer wrapper's reason attribution and avoid duplicates.
+        nested_html = (
+            '<div class="gmail_signature">'
+            '<div class="moz-signature"><img src="cid:inner.png"></div>'
+            '<img src="cid:outer.png">'
+            "</div>"
+        )
+        nest_out, nest_stripped = image_filter_mod.filter_images(
+            nested_html, strip_signature_images=True, strip_tracking_pixels=False
+        )
+        assert "<img" not in nest_out
+        assert [(s.reason, s.reference) for s in nest_stripped] == [
+            ("gmail_signature_wrapper", "cid:inner.png"),
+            ("gmail_signature_wrapper", "cid:outer.png"),
+        ]
+
+        # Same node matching multiple selectors in the same group is only processed once.
+        dual_attr_html = (
+            '<div class="gmail_signature" data-smartmail="gmail_signature">'
+            '<img src="cid:a.png"></div>'
+            '<img src="cid:b.png">'
+        )
+        dual_out, dual_stripped = image_filter_mod.filter_images(
+            dual_attr_html, strip_signature_images=True, strip_tracking_pixels=False
+        )
+        assert "<img" not in dual_out
+        assert [(s.reason, s.reference) for s in dual_stripped] == [
+            ("gmail_signature_wrapper", "cid:a.png"),
+            ("structural_boundary_extension", "cid:b.png"),
+        ]
+
+
+class TestCore030714PassReduction:
+    """CORE-03 / CORE-07 / CORE-14: eliminate redundant sanitize/parse passes."""
+
+    def test_newsletter_reduces_nh3_clean_and_parse_html_calls(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fixture = BENCH_FIXTURES / "newsletter__acme-weekly.eml"
+
+        with _spy_clean_and_parse(monkeypatch) as counts:
+            res = convert(fixture, options=ConvertOptions(dry_run=True))
+
+        assert res.success is True
+        # Previously: nh3.clean=6, parse_html=4.
+        assert counts["clean"] <= 2
+        assert counts["parse"] <= 2
+
+    def test_newsletter_with_image_filtering_keeps_reduced_counts(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fixture = BENCH_FIXTURES / "newsletter__acme-weekly.eml"
+
+        with _spy_clean_and_parse(monkeypatch) as counts:
+            res = convert(
+                fixture,
+                options=ConvertOptions(
+                    dry_run=True,
+                    strip_signature_images=True,
+                    strip_tracking_pixels=True,
+                ),
+            )
+
+        assert res.success is True
+        assert counts["clean"] <= 2
+        assert counts["parse"] <= 3
+
+    def test_gmail_thread_reduces_parse_html_and_skips_quote_detection(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fixture = BENCH_FIXTURES / "gmail-html__webhook-thread-4.eml"
+        quote_calls = 0
+        orig_detect_tree = html_mod.detect_quote_patterns_from_tree
+
+        def spy_detect_tree(tree):
+            nonlocal quote_calls
+            quote_calls += 1
+            return orig_detect_tree(tree)
+
+        monkeypatch.setattr(html_mod, "detect_quote_patterns_from_tree", spy_detect_tree)
+
+        with _spy_clean_and_parse(monkeypatch) as counts:
+            res = convert(fixture, options=ConvertOptions(dry_run=True))
+
+        assert res.success is True
+        # Previously: parse_html=7; now 1 (segmenter) + 1 per Path A zone (2).
+        assert counts["parse"] <= 3
+        # Security boundary: outer body sanitize (1) + per-zone Path A sanitizes (2).
+        assert counts["clean"] == 3
+        # Path A discards quote_patterns, so quote detection should be skipped.
+        assert quote_calls == 0
+
+    def test_core_14_shared_cid_retention_avoids_extra_parse_html(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        msg = EmailMessage()
+        msg["From"] = "Sender <sender@example.test>"
+        msg["To"] = "Recipient <recipient@example.test>"
+        msg["Subject"] = "Shared CID test"
+        msg["Date"] = "Mon, 02 Mar 2026 09:00:00 +0000"
+        msg.set_content("Plain")
+        msg.add_alternative(
+            '<html><body><p>Body <img src="cid:photo.png" width="400" height="300"></p>'
+            '<div class="gmail_signature">'
+            '<img src="cid:photo.png">'
+            '<img src="cid:sigonly.png">'
+            "</div></body></html>",
+            subtype="html",
+        )
+        msg.get_payload()[1].add_related(
+            b"PNGDATA1", maintype="image", subtype="png", cid="<photo.png>", filename="photo.png"
+        )
+        msg.get_payload()[1].add_related(
+            b"PNGDATA2", maintype="image", subtype="png", cid="<sigonly.png>", filename="sigonly.png"
+        )
+        eml = tmp_path / "shared_cid.eml"
+        eml.write_bytes(bytes(msg))
+
+        with _spy_clean_and_parse(monkeypatch) as counts:
+            res = convert(
+                eml,
+                options=ConvertOptions(
+                    dry_run=True,
+                    strip_signature_images=True,
+                    strip_tracking_pixels=True,
+                ),
+            )
+
+        assert res.success is True
+        assert res.attachments == ["photo.png"]
+        # 1 (image_filter) + 1 (segmenter) + 1 (fallback html_to_markdown); no extra remaining_tree parse.
+        assert counts["parse"] == 3
+
+
+class TestCore07LazyItalicCheck:
+    """CORE-07: html_has_italic_nodes runs only when HTML conversion raises."""
+
+    def test_not_called_on_happy_path(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        called = 0
+
+        def forbidden_or_counted(*args, **kwargs):
+            nonlocal called
+            called += 1
+            return html_mod.html_has_italic_nodes(*args, **kwargs)
+
+        monkeypatch.setattr(pipeline_mod, "html_has_italic_nodes", forbidden_or_counted)
+
+        for name in ("newsletter__acme-weekly.eml", "gmail-html__webhook-thread-4.eml"):
+            res = convert(BENCH_FIXTURES / name, options=ConvertOptions(dry_run=True))
+            assert res.success is True
+
+        assert called == 0
+
+    def test_called_when_html_to_markdown_raises(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        eml = _write_html_eml(
+            tmp_path / "italic_fail.eml",
+            "<div><p><i>Broken italic</i></p></div>",
+            plain="Fallback plain",
+        )
+        italic_checks = 0
+        orig_has_italic = html_mod.html_has_italic_nodes
+
+        def spy_has_italic(html: str, *, already_sanitized: bool = False) -> bool:
+            nonlocal italic_checks
+            italic_checks += 1
+            return orig_has_italic(html, already_sanitized=already_sanitized)
+
+        def failing_html_to_markdown(*_args, **_kwargs):
+            raise RuntimeError("synthetic panic")
+
+        monkeypatch.setattr(pipeline_mod, "html_has_italic_nodes", spy_has_italic)
+        monkeypatch.setattr(pipeline_mod, "html_to_markdown", failing_html_to_markdown)
+
+        res = convert(eml, options=ConvertOptions(dry_run=True))
+
+        assert res.success is False
+        assert res.error_code == "html_markdown_failed"
+        assert res.html_repair_available is True
+        assert italic_checks == 1
+
+
+class TestHtmlSanitizationSecurityBoundaries:
+    """Security invariant: reconstructed/mutated HTML fragments never skip sanitize_html."""
+
+    def test_path_a_zone_fragments_always_invoke_sanitize_html_and_strip_dangerous_markup(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        eml = _write_html_eml(
+            tmp_path / "path_a_fragment.eml",
+            '<div>Outer safe body</div><div class="gmail_quote">Quoted</div>',
+        )
+
+        # Simulate a DOM-fragment reconstruction returning unsafe tags/attributes.
+        def unsafe_fragment_segmenter(_html: str, *, client_hint: str | None = None, already_sanitized: bool = False):
+            assert already_sanitized is True
+            return ConversationResult(
+                zones=[
+                    ConversationZone(
+                        kind=ZoneKind.BODY,
+                        content=(
+                            '<div>Safe body</div>'
+                            '<script>alert("xss")</script>'
+                            '<a href="javascript:alert(1)" onclick="alert(2)">Click</a>'
+                        ),
+                        source_kind="html",
+                        client_hint="gmail",
+                        confidence=0.95,
+                    )
+                ],
+                client_hint="gmail",
+                rules_triggered=["gmail_quote"],
+            )
+
+        sanitize_calls: list[str] = []
+        orig_html_sanitize = html_mod.sanitize_html
+
+        def spy_html_sanitize(html: str) -> str:
+            sanitize_calls.append(html)
+            return orig_html_sanitize(html)
+
+        monkeypatch.setattr(pipeline_mod, "segment_html_conversation", unsafe_fragment_segmenter)
+        monkeypatch.setattr(html_mod, "sanitize_html", spy_html_sanitize)
+
+        res, _parsed, rendered, _diag = pipeline_mod._build_rendered_markdown(
+            eml, ConvertOptions(dry_run=True)
+        )
+        markdown = serialize_markdown(rendered)
+
+        assert res.success is True
+        assert len(sanitize_calls) == 1
+        assert "<script>" in sanitize_calls[0]
+        assert "Safe body" in markdown
+        assert "alert" not in markdown
+        assert "javascript:" not in markdown
+        assert "onclick" not in markdown
+
+    def test_unwrap_italic_tags_repair_path_always_resanitizes_mutated_html(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        eml = _write_html_eml(
+            tmp_path / "panic_repair.eml",
+            "<div><p><i>Italic text</i></p></div>",
+        )
+        sanitize_calls: list[str] = []
+        orig_html_sanitize = html_mod.sanitize_html
+
+        def spy_html_sanitize(html: str) -> str:
+            sanitize_calls.append(html)
+            return orig_html_sanitize(html)
+
+        def mutating_unwrap(_html: str, *, already_sanitized: bool = False) -> str:
+            return (
+                "<html><body><p>Recovered text</p>"
+                '<script>alert("xss")</script>'
+                '<img src="javascript:alert(1)" onerror="alert(2)">'
+                "</body></html>"
+            )
+
+        calls = 0
+
+        def panic_then_real(html: str, *, include_raw_html: bool = False, already_sanitized: bool = False, detect_quotes: bool = True):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("html-to-markdown panic during conversion")
+            return html_mod.html_to_markdown(
+                html,
+                include_raw_html=include_raw_html,
+                already_sanitized=already_sanitized,
+                detect_quotes=detect_quotes,
+            )
+
+        monkeypatch.setattr(html_mod, "sanitize_html", spy_html_sanitize)
+        monkeypatch.setattr(pipeline_mod, "unwrap_italic_tags", mutating_unwrap)
+        monkeypatch.setattr(pipeline_mod, "html_to_markdown", panic_then_real)
+
+        res, _parsed, rendered, _diag = pipeline_mod._build_rendered_markdown(
+            eml, ConvertOptions(dry_run=True, allow_html_repair_on_panic=True, include_raw_html=True)
+        )
+        markdown = serialize_markdown(rendered)
+
+        assert res.success is True
+        assert len(sanitize_calls) == 1
+        assert "<script>" in sanitize_calls[0]
+        assert "Recovered text" in markdown
+        assert "<p>Recovered text</p>" in rendered.front_matter["raw_html"]
+        assert "<script" not in markdown
+        assert "alert" not in markdown
+        assert "javascript:" not in markdown
+        assert "onerror" not in markdown
+
+    def test_real_path_a_resanitizes_every_reconstructed_zone_fragment(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fixture = BENCH_FIXTURES / "gmail-html__webhook-thread-4.eml"
+        pipeline_sanitize_calls: list[str] = []
+        fragment_sanitize_calls: list[str] = []
+        orig_pipeline_sanitize = pipeline_mod.sanitize_html
+        orig_html_sanitize = html_mod.sanitize_html
+
+        def spy_pipeline_sanitize(html: str) -> str:
+            pipeline_sanitize_calls.append(html)
+            return orig_pipeline_sanitize(html)
+
+        def spy_html_sanitize(html: str) -> str:
+            fragment_sanitize_calls.append(html)
+            return orig_html_sanitize(html)
+
+        monkeypatch.setattr(pipeline_mod, "sanitize_html", spy_pipeline_sanitize)
+        monkeypatch.setattr(html_mod, "sanitize_html", spy_html_sanitize)
+
+        res = convert(fixture, options=ConvertOptions(dry_run=True))
+
+        assert res.success is True
+        assert len(pipeline_sanitize_calls) == 1
+        assert len(fragment_sanitize_calls) == 2
+
+    def test_public_helpers_sanitize_by_default(self) -> None:
+        unsafe = '<script>alert(1)</script><i onclick="alert(2)">hi</i><div class="gmail_quote">q</div>'
+
+        md_res = html_mod.html_to_markdown(unsafe, include_raw_html=True)
+        assert "alert" not in md_res.markdown
+        assert "<script" not in (md_res.raw_html or "")
+        assert "onclick" not in (md_res.raw_html or "")
+
+        assert html_mod.html_has_italic_nodes('<script><i>hidden</i></script>') is False
+        assert "script" not in html_mod.unwrap_italic_tags(unsafe).lower()
+
+        conv = html_conv_mod.segment_html_conversation(unsafe)
+        assert all("script" not in z.content.lower() for z in conv.zones)
+
+    def test_deeply_nested_separate_signature_wrappers_stay_linear(self) -> None:
+        # REV-01 regression: deep non-signature nesting with many leaf signature
+        # containers in separate wrappers must stay O(N), not O(D * M).
+        depth = 4000
+        count = 4000
+        html = "<div>" * depth + '<div><b class="gmail_signature"></b></div>' * count + "</div>" * depth
+        start = time.perf_counter()
+        _out, stripped = image_filter_mod.filter_images(
+            html, strip_signature_images=True, strip_tracking_pixels=False
+        )
+        elapsed = time.perf_counter() - start
+        assert stripped == []
+        assert elapsed < 0.25, f"Deep-nested separate signature wrappers took {elapsed:.3f}s"
+
+    def test_threaded_content_sanitizes_fallback_parsed_html_when_filtered_is_none(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # REV-04 regression: already_sanitized=True must not skip sanitization when
+        # filtered_html_body is None and the helper falls back to parsed.html_body.
+        from dead_letter.core.types import ParsedEmail
+
+        sanitize_calls: list[str] = []
+        orig_sanitize = pipeline_mod.sanitize_html
+
+        def spy_sanitize(html: str) -> str:
+            sanitize_calls.append(html)
+            return orig_sanitize(html)
+
+        monkeypatch.setattr(pipeline_mod, "sanitize_html", spy_sanitize)
+        parsed = ParsedEmail(
+            source=Path("/tmp/rev04.eml"),
+            subject="Test",
+            sender="a@example.com",
+            date=None,
+            text_body="",
+            html_body='<script>alert(1)</script><p>Hi</p><div class="gmail_quote">Old</div>',
+            headers={},
+            attachments=[],
+            attachment_parts=[],
+            inline_cid_to_filename={},
+            inline_cid_to_data_uri={},
+            calendar_parts=[],
+            selected_body_kind="html",
+        )
+        pipeline_mod._threaded_content_from_conversation(
+            parsed, ConvertOptions(), filtered_html_body=None, already_sanitized=True
+        )
+        assert len(sanitize_calls) == 1
+        assert "<script>" in sanitize_calls[0]
