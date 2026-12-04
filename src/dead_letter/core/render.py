@@ -32,6 +32,11 @@ _SECTION_KINDS = _FORWARD_KINDS | {ZoneKind.QUOTED}
 # splits off ahead of the From/Sent block it introduces.
 _SEPARATOR_ONLY_RE = re.compile(r"\\?-{3,}[ \t]*Original Message[ \t]*-{3,}", re.IGNORECASE)
 _YAML_DUMPER = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
+# LibYAML and the pure-Python emitter have different printable-character tables
+# (LibYAML escapes everything above U+FFFF, NEL and CR differently), so the C
+# output is used only when it holds nothing but characters both emit verbatim
+# and no escaped double-quoted scalar.
+_YAML_C_UNSAFE_RE = re.compile(r'[\\"]|[^\x20-\x7e\n\u00a0-\ud7ff\ue000-\ufefe\uff00-\ufffd]')
 
 
 def render_markdown(
@@ -223,21 +228,28 @@ def _escaped_metadata(zone: Zone, key: str) -> str | None:
 
 def serialize_markdown(rendered: RenderedMarkdown) -> str:
     """Serialize a rendered markdown object to final document text."""
-    try:
-        yaml_block = yaml.dump(
-            rendered.front_matter,
-            Dumper=_YAML_DUMPER,
-            sort_keys=False,
-            allow_unicode=True,
-        ).strip()
-    except UnicodeEncodeError:
-        # LibYAML's CSafeDumper rejects lone surrogates (e.g. surrogateescape filenames
-        # or malformed address octets); fall back to pure-Python SafeDumper which escapes them.
+    yaml_block = None
+    if _YAML_DUMPER is not yaml.SafeDumper:
+        try:
+            yaml_block = yaml.dump(
+                rendered.front_matter,
+                Dumper=_YAML_DUMPER,
+                sort_keys=False,
+                allow_unicode=True,
+            )
+        except UnicodeEncodeError:
+            # LibYAML's CSafeDumper rejects lone surrogates (e.g. surrogateescape filenames
+            # or malformed address octets); the pure-Python SafeDumper escapes them.
+            yaml_block = None
+        if yaml_block is not None and _YAML_C_UNSAFE_RE.search(yaml_block) is not None:
+            yaml_block = None
+    if yaml_block is None:
         yaml_block = yaml.safe_dump(
             rendered.front_matter,
             sort_keys=False,
             allow_unicode=True,
-        ).strip()
+        )
+    yaml_block = yaml_block.strip()
     body = rendered.body.strip()
 
     if body:
