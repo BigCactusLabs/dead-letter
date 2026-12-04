@@ -508,6 +508,7 @@ async def test_import_endpoint_reports_link_failure_as_backend_error(
     assert _leftovers(inbox) == []
     assert manager.requests == []
 
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("error", [
     OSError(errno.EINVAL, "Incorrect function"),
