@@ -118,6 +118,10 @@ def _batch_import_target_path(batch_dir: Path, filename: str, *, index: int = 1)
 
 
 _LINK_UNSUPPORTED_ERRNOS = frozenset({errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS})
+# On Windows, CPython reports a failed os.link as EINVAL or EACCES whatever the
+# cause, so only FileExistsError is conclusive there; any other link error
+# moves on to the next step, neither of which replaces an existing file.
+_ANY_LINK_ERROR_FALLS_BACK = os.name == "nt"
 # rename_noreplace errnos meaning the filesystem rejects the no-replace flag:
 # EINVAL on Linux, ENOTSUP on macOS FAT and exFAT, ENOSYS without renameat2.
 _RENAME_UNSUPPORTED_ERRNOS = frozenset({errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS})
@@ -162,7 +166,7 @@ def _claim_upload(part: Path, candidate: Path) -> BufferedWriter | None:
     except FileExistsError:
         raise
     except OSError as exc:
-        if exc.errno not in _LINK_UNSUPPORTED_ERRNOS:
+        if not _ANY_LINK_ERROR_FALLS_BACK and exc.errno not in _LINK_UNSUPPORTED_ERRNOS:
             raise
     else:
         return

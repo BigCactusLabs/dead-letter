@@ -470,6 +470,7 @@ async def test_publish_fails_on_other_link_errors_and_removes_part(
     def broken_link(_src: object, _dst: object) -> None:
         raise OSError(errno.EIO, "I/O error")
 
+    monkeypatch.setattr(api_mod, "_ANY_LINK_ERROR_FALLS_BACK", False)
     monkeypatch.setattr(api_mod.os, "link", broken_link)
     inbox = tmp_path / "Inbox"
     settings = WorkflowSettings(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
@@ -487,6 +488,7 @@ async def test_import_endpoint_reports_link_failure_as_backend_error(
     def broken_link(_src: object, _dst: object) -> None:
         raise OSError(errno.EIO, "I/O error")
 
+    monkeypatch.setattr(api_mod, "_ANY_LINK_ERROR_FALLS_BACK", False)
     monkeypatch.setattr(api_mod.os, "link", broken_link)
     inbox = tmp_path / "Inbox"
     manager = _RecordingJobManager()
@@ -505,6 +507,94 @@ async def test_import_endpoint_reports_link_failure_as_backend_error(
     assert response.json()["errors"][0]["code"] == "backend_error"
     assert _leftovers(inbox) == []
     assert manager.requests == []
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("error", [
+    OSError(errno.EINVAL, "Incorrect function"),
+    PermissionError(errno.EACCES, "Access is denied"),
+], ids=["EINVAL", "EACCES"])
+@pytest.mark.usefixtures("requires_exclusive_rename")
+async def test_windows_link_errors_fall_back_to_no_replace_rename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: OSError,
+) -> None:
+    # CPython on Windows maps a failed CreateHardLinkW to EINVAL or EACCES.
+    def windows_link(_src: object, _dst: object) -> None:
+        raise error
+
+    def not_reached(*_args: object) -> None:
+        raise AssertionError("a working no-replace rename needs no copy")
+
+    monkeypatch.setattr(api_mod, "_ANY_LINK_ERROR_FALLS_BACK", True)
+    monkeypatch.setattr(api_mod.os, "link", windows_link)
+    monkeypatch.setattr(api_mod, "_copy_upload", not_reached)
+    inbox = tmp_path / "Inbox"
+    settings = WorkflowSettings(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
+
+    imported = await api_mod._write_import_file(
+        settings, "hello.eml", _PausingReader([b"new ", b"mail"], pause_at=-1),
+    )
+
+    assert imported == (inbox / "hello.eml").resolve()
+    assert imported.read_bytes() == b"new mail"
+    assert _leftovers(inbox) == ["hello.eml"]
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("requires_exclusive_rename")
+async def test_windows_link_exists_error_moves_to_the_next_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def windows_link(_src: object, dst: object) -> None:
+        if os.path.lexists(dst):
+            raise FileExistsError(errno.EEXIST, "Cannot create a file when that file already exists")
+        raise OSError(errno.EINVAL, "Incorrect function")
+
+    real_rename = api_mod.rename_noreplace
+    renamed: list[str] = []
+
+    def observed_rename(source: Path, target: Path) -> None:
+        renamed.append(target.name)
+        real_rename(source, target)
+
+    monkeypatch.setattr(api_mod, "_ANY_LINK_ERROR_FALLS_BACK", True)
+    monkeypatch.setattr(api_mod.os, "link", windows_link)
+    monkeypatch.setattr(api_mod, "rename_noreplace", observed_rename)
+    inbox = tmp_path / "Inbox"
+    inbox.mkdir()
+    (inbox / "hello.eml").write_bytes(b"existing")
+    settings = WorkflowSettings(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
+
+    imported = await api_mod._write_import_file(
+        settings, "hello.eml", _PausingReader([b"new ", b"mail"], pause_at=-1),
+    )
+
+    # The taken name never reaches the rename step.
+    assert renamed == ["hello-2.eml"]
+    assert imported == (inbox / "hello-2.eml").resolve()
+    assert imported.read_bytes() == b"new mail"
+    assert (inbox / "hello.eml").read_bytes() == b"existing"
+    assert _leftovers(inbox) == ["hello-2.eml", "hello.eml"]
+
+
+@pytest.mark.anyio
+async def test_posix_link_einval_is_raised(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def einval_link(_src: object, _dst: object) -> None:
+        raise OSError(errno.EINVAL, "Invalid argument")
+
+    def not_reached(*_args: object) -> None:
+        raise AssertionError("an unexpected link error must not fall back")
+
+    monkeypatch.setattr(api_mod, "_ANY_LINK_ERROR_FALLS_BACK", False)
+    monkeypatch.setattr(api_mod.os, "link", einval_link)
+    monkeypatch.setattr(api_mod, "rename_noreplace", not_reached)
+    inbox = tmp_path / "Inbox"
+    settings = WorkflowSettings(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
+
+    with pytest.raises(OSError) as caught:
+        await api_mod._write_import_file(settings, "hello.eml", _PausingReader([b"mail"], pause_at=-1))
+
+    assert caught.value.errno == errno.EINVAL
+    assert _leftovers(inbox) == []
 
 
 @pytest.mark.anyio
