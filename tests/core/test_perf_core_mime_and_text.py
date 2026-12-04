@@ -595,3 +595,135 @@ def test_i321_snapshot_skips_calendar_decode(
     assert calls == []
     assert snapshot.attachment_count == 1
     assert "Sync" not in snapshot.diagnostics_json
+
+
+# --- CORE-12 L1: C fast path must stay byte-identical to yaml.safe_dump ---
+
+
+def _expected_document(front_matter: dict, body: str = "Body text.") -> str:
+    expected_yaml = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=True).strip()
+    return f"---\n{expected_yaml}\n---\n\n{body}\n"
+
+
+def test_core12_serialize_markdown_keeps_non_bmp_characters_raw_like_safe_dump() -> None:
+    # LibYAML double-quotes and escapes every character above U+FFFF even with
+    # allow_unicode=True; the pure-Python emitter writes it raw.
+    front_matter = {
+        "subject": "Lunch \U0001F355 Friday",
+        "attachments": ["menu-\U0001F355.pdf", "\U00010348-gothic.txt"],
+    }
+    rendered = render_module.RenderedMarkdown(front_matter=front_matter, body="Body text.")
+
+    serialized = serialize_markdown(rendered)
+
+    assert serialized == _expected_document(front_matter)
+    assert "subject: Lunch \U0001F355 Friday\n" in serialized
+    assert "- menu-\U0001F355.pdf\n" in serialized
+    assert "\\U0001F355" not in serialized
+
+
+@pytest.mark.parametrize(
+    "risky",
+    ["\x85", "\u2028", "\u2029", "\ufeff", "\t", "\r", "\\", '"'],
+    ids=["nel", "line-sep", "para-sep", "bom", "tab", "cr", "backslash", "double-quote"],
+)
+def test_core12_serialize_markdown_matches_safe_dump_on_emitter_divergent_characters(risky: str) -> None:
+    front_matter = {
+        "subject": f"before {risky} after",
+        "headers": {f"X-Key{risky}Name": f"{risky}leading", "plain": f"trailing{risky}"},
+        "attachments": [f"file{risky}.txt"],
+    }
+    rendered = render_module.RenderedMarkdown(front_matter=front_matter, body="Body text.")
+
+    serialized = serialize_markdown(rendered)
+
+    assert serialized == _expected_document(front_matter)
+
+
+def test_core12_convert_writes_encoded_emoji_subject_unescaped(tmp_path: Path) -> None:
+    from dead_letter import convert
+
+    source = tmp_path / "lunch.eml"
+    source.write_bytes(
+        b"From: Ana <ana@example.com>\r\n"
+        b"To: Bo <bo@example.com>\r\n"
+        b"Subject: =?utf-8?q?Lunch_=F0=9F=8D=95_Friday?=\r\n"
+        b"Date: Fri, 4 Dec 2026 10:00:00 +0000\r\n"
+        b"Message-ID: <1@example.com>\r\n"
+        b"MIME-Version: 1.0\r\n"
+        b"Content-Type: text/plain; charset=utf-8\r\n"
+        b"\r\n"
+        b"See you there.\r\n"
+    )
+    output = tmp_path / "out"
+    output.mkdir()
+
+    result = convert(source, output=output)
+
+    assert result.success, result.error
+    assert result.output is not None
+    front_matter_lines = result.output.read_text(encoding="utf-8").split("---\n", 2)[1].splitlines()
+    assert "subject: Lunch \U0001F355 Friday" in front_matter_lines
+
+
+def test_core12_serialize_markdown_matches_safe_dump_on_seeded_generated_mappings() -> None:
+    import random
+
+    rng = random.Random(20261204)
+    pool = list("abc XYZ:-#',[]{}&*!|>%@`?=~.<") + [
+        "\n", "\t", "\r", "  ", "\\", '"', "\x07", "\x7f", "\x85", "\u00a0", "\u00ad",
+        "\u00e9", "\u0301", "\u200b", "\u2028", "\u2029", "\u202e", "\u3000", "\u4e2d",
+        "\u6587", "\ue000", "\ufeff", "\uff21", "\ufffd", "\ufffe", "\U0001F355",
+        "\U0001F600", "\U00010348",
+    ]
+    words = [
+        "Re:", "FW:", "invoice", "caf\u00e9", "\u4e2d\u6587\u90ae\u4ef6", "e\u0301t\u0301e\u0301",
+        "2026-12-04", "null", "true", "- item", "a: b", "#tag", "x" * 90,
+        "\u65e5\u672c\u8a9e" * 20, "\u00fc" * 70, "wrap " * 30, "Lunch \U0001F355",
+    ]
+
+    def text() -> str:
+        if rng.random() < 0.4:
+            return " ".join(rng.choice(words) for _ in range(rng.choice([1, 4, 12, 30])))
+        return "".join(rng.choice(pool) for _ in range(rng.choice([1, 3, 8, 40, 130])))
+
+    unescaped_documents = 0
+    for index in range(2000):
+        value = text()
+        front_matter = {
+            "subject": value,
+            "from": {"name": value[:17], "email": "a@example.com"},
+            "to": [value[: len(value) // 2], text()],
+            "headers": {text()[:20] or "k": text()},
+            "attachments": [{"filename": value[:40], "size": index}],
+            "flag": bool(index % 2),
+            "none": None,
+        }
+        rendered = render_module.RenderedMarkdown(front_matter=front_matter, body="Body text.")
+        expected = _expected_document(front_matter)
+        assert serialize_markdown(rendered) == expected, repr(front_matter)
+        if "\\" not in expected and '"' not in expected:
+            unescaped_documents += 1
+    # The generator must produce both escaped and unescaped documents.
+    assert 100 < unescaped_documents < 1900
+
+
+@pytest.mark.skipif(not hasattr(yaml, "CSafeDumper"), reason="LibYAML CSafeDumper unavailable")
+def test_core12_serialize_markdown_uses_c_dumper_for_ascii_and_bmp_front_matter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    front_matter = {
+        "subject": "Re: Caf\u00e9 \u2615 \u6771\u4eac report: Q1 #review",
+        "from": {"name": "Ana", "email": "ana@example.com"},
+        "attachments": ["\u6771\u4eac-2026.pdf", "colon: name.csv"],
+        "headers": {"Subject": "[a, b] {c: d} 100% --- ok", "X-Long": "wrap " * 30},
+    }
+    expected = _expected_document(front_matter)
+
+    def _unexpected_safe_dump(*args: object, **kwargs: object) -> str:
+        raise AssertionError("pure-Python SafeDumper used for front matter the C dumper handles")
+
+    monkeypatch.setattr(yaml, "safe_dump", _unexpected_safe_dump)
+    rendered = render_module.RenderedMarkdown(front_matter=front_matter, body="Body text.")
+
+    assert serialize_markdown(rendered) == expected

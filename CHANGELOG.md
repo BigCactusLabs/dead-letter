@@ -43,8 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stdlib attachment and outer-body decoding, eliminates redundant HTML
   sanitization and DOM parse passes (while continuing to re-sanitize
   reconstructed thread fragments and repaired HTML), caches runtime package
-  metadata in `read_snapshot()`, and uses LibYAML's `CSafeDumper` (with
-  automatic `SafeDumper` fallback on lone surrogates) for YAML front matter.
+  metadata in `read_snapshot()`, and uses LibYAML's `CSafeDumper` for YAML
+  front matter whenever its output is byte-identical to `SafeDumper`'s,
+  falling back to `SafeDumper` for lone surrogates, characters above U+FFFF
+  (such as emoji), and escaped or other divergent characters.
 - MCP `convert_directory` walks the source tree once: it stops enumerating at
   the first file past the 50-file cap and converts exactly the admitted files,
   so files added during a call are no longer picked up past the cap. The
