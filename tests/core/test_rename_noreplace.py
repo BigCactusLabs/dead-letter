@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from dead_letter.core import _rename as rename_module
 from dead_letter.core import mbox_resume as resume
 from dead_letter.core._rename import NoReplaceRenameUnavailable, rename_noreplace
 
@@ -137,3 +138,52 @@ def test_mbox_resume_passes_rename_errors_through(
         resume._rename_directory_noreplace(tmp_path / "pending", tmp_path / "bundle")
 
     assert caught.value is error
+
+
+# The requires_exclusive_rename gate -------------------------------------------
+
+_OPT_OUT = "DEAD_LETTER_TESTS_ALLOW_NO_EXCLUSIVE_RENAME"
+
+
+@pytest.mark.parametrize("error", [
+    OSError(errno.EINVAL, "Invalid argument"),
+    NoReplaceRenameUnavailable("Atomic no-replace rename is unavailable"),
+], ids=["EINVAL", "unavailable"])
+def test_rename_gate_fails_without_the_opt_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: OSError,
+) -> None:
+    from tests.conftest import check_exclusive_rename
+
+    monkeypatch.delenv(_OPT_OUT, raising=False)
+    monkeypatch.setattr(rename_module, "rename_noreplace", _raising(error))
+
+    with pytest.raises(pytest.fail.Exception) as caught:
+        try:
+            check_exclusive_rename(tmp_path)
+        except pytest.skip.Exception as exc:
+            # A skip here is the regression this gate exists to prevent.
+            raise AssertionError(f"the gate skipped instead of failing: {exc}") from None
+
+    assert _OPT_OUT in str(caught.value)
+
+
+@pytest.mark.parametrize("error", [
+    OSError(errno.EINVAL, "Invalid argument"),
+    NoReplaceRenameUnavailable("Atomic no-replace rename is unavailable"),
+], ids=["EINVAL", "unavailable"])
+def test_rename_gate_skips_with_the_opt_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: OSError,
+) -> None:
+    from tests.conftest import check_exclusive_rename
+
+    monkeypatch.setenv(_OPT_OUT, "1")
+    monkeypatch.setattr(rename_module, "rename_noreplace", _raising(error))
+
+    with pytest.raises(pytest.skip.Exception):
+        check_exclusive_rename(tmp_path)
+
+
+def test_rename_gate_passes_on_the_real_volume(tmp_path: Path) -> None:
+    from tests.conftest import check_exclusive_rename
+
+    check_exclusive_rename(tmp_path)
