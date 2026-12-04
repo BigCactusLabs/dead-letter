@@ -1016,7 +1016,7 @@ def _require_unchanged_source(source: Path, opened: os.stat_result) -> None:
 # Match copy2 on Linux: ignore unsupported attributes, disappearing names
 # and attributes the caller lacks permission to copy.
 _XATTR_UNAVAILABLE = {errno.ENOTSUP, errno.EINVAL, getattr(errno, "ENODATA", errno.ENOTSUP)}
-_XATTR_SKIPPABLE = _XATTR_UNAVAILABLE | {errno.EPERM}
+_XATTR_SKIPPABLE = _XATTR_UNAVAILABLE | {errno.EPERM, errno.EACCES}
 
 
 def _source_xattrs(fd: int) -> dict[str, bytes]:
@@ -1041,7 +1041,11 @@ def _source_xattrs(fd: int) -> dict[str, bytes]:
 def _write_source_artifact(
     raw: bytes, opened: os.stat_result, attrs: dict[str, bytes], target: Path,
 ) -> None:
-    """Copy the bytes that were parsed, with the metadata copy2 kept, from the read descriptor."""
+    """Copy the bytes that were parsed and the read descriptor's metadata to ``target``.
+
+    Keeps the access and modification times, permission bits, platform file
+    flags and Linux extended attributes.
+    """
     target.write_bytes(raw)
     os.utime(target, ns=(opened.st_atime_ns, opened.st_mtime_ns))
     # Install attributes, including access ACLs, before making the copy read-only.

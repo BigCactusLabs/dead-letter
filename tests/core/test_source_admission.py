@@ -268,6 +268,54 @@ def test_bundle_copy_keeps_extended_attributes_of_the_read_file(tmp_path: Path, 
     assert os.getxattr(result.source_artifact, "user.provenance") == b"original"
 
 
+@pytest.mark.parametrize(("failing", "code"), [
+    ("setxattr", errno.EACCES),
+    ("setxattr", errno.EPERM),
+    ("getxattr", errno.EACCES),
+])
+def test_bundle_copy_skips_attributes_copy2_skips(
+    tmp_path: Path, monkeypatch, failing: str, code: int
+) -> None:
+    source = _eml(tmp_path / "in" / "a.eml", "original")
+    parsed = source.read_bytes()
+    _xattr_stand_ins(monkeypatch, failing, code)
+
+    result = convert_to_bundle(source, bundle_root=tmp_path / "bundles", source_handling="copy")
+
+    assert result.success is True, result.error
+    assert result.source_artifact.read_bytes() == parsed
+
+
+@pytest.mark.parametrize("failing", ["setxattr", "getxattr"])
+def test_bundle_copy_fails_on_other_attribute_errors(tmp_path: Path, monkeypatch, failing: str) -> None:
+    source = _eml(tmp_path / "in" / "a.eml", "original")
+    _xattr_stand_ins(monkeypatch, failing, errno.EIO)
+
+    result = convert_to_bundle(source, bundle_root=tmp_path / "bundles", source_handling="copy")
+
+    assert result.success is False
+    assert "Input/output error" in (result.error or "")
+
+
+def _xattr_stand_ins(monkeypatch, failing: str, code: int) -> None:
+    """Linux-like os.*xattr where one call fails with code, on every platform."""
+
+    def listxattr(*_args, **_kwargs):
+        return ["system.nfs4_acl"]
+
+    def getxattr(*_args, **_kwargs):
+        if failing == "getxattr":
+            raise OSError(code, os.strerror(code))
+        return b"acl-bytes"
+
+    def setxattr(*_args, **_kwargs):
+        if failing == "setxattr":
+            raise OSError(code, os.strerror(code))
+
+    for name, stand_in in (("listxattr", listxattr), ("getxattr", getxattr), ("setxattr", setxattr)):
+        monkeypatch.setattr(os, name, stand_in, raising=False)
+
+
 # Directory admission ---------------------------------------------------------
 
 
