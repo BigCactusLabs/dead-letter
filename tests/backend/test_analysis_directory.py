@@ -16,6 +16,7 @@ from dead_letter.analysis import (
 )
 from dead_letter.analysis import directory, sidecar
 from dead_letter.analysis.providers import typesafe
+from dead_letter.analysis.providers._cooldown import CooldownGate
 from dead_letter.analysis.providers.typesafe import TypeSafeConfig
 from dead_letter.backend import cli
 from dead_letter.core._pipeline import _iter_source_eml_files
@@ -108,7 +109,7 @@ def test_nested_success_summary_reuse_and_single_preflight(tmp_path, monkeypatch
     before = {path: path.read_bytes() for path in output.rglob("*.json")}
     assert len(before) == 3
     for item in result["items"]:
-        assert item["output"] == str(Path(item["source"]).with_suffix(".analysis.json"))
+        assert item["output"] == Path(item["source"]).with_suffix(".analysis.json").as_posix()
         stored = json.loads((output / item["output"]).read_text())
         assert stored["execution_status"] == "succeeded"
         assert stored["source"]["reference"] == Path(item["source"]).name
@@ -176,7 +177,7 @@ def test_local_refusals_do_not_change_provider_streak(tmp_path, wire):
 
 def test_mixed_success_skip_failure_and_cli_exit(tmp_path, wire, capsys):
     source, output = tree(tmp_path, ["0.eml", "1.eml", "2.eml"])
-    email_file(source, '<div class="gmail_quote"><blockquote>Old request</blockquote></div>', html=True).rename(source / "1.eml")
+    email_file(source, '<div class="gmail_quote"><blockquote>Old request</blockquote></div>', html=True).replace(source / "1.eml")
     sequence(wire, [200, 404])
     code = cli.main(["analyze", str(source), "--output-dir", str(output), "--provider", "typesafe", "--jobs", "1", "--max-retries", "0"])
     result = json.loads(capsys.readouterr().out)
@@ -233,7 +234,8 @@ def test_preflight_missing_key_stops_before_source_read(tmp_path, monkeypatch, w
     result = run(source, output)
     assert result["stop_reason"] == "preflight_failed"
     assert result["counts"]["failed"] == 1 and result["counts"]["not_started"] == 1
-    assert result["items"][0]["error_code"] == "typesafe_api_key_missing"
+    # Either queued item can reach preflight first; the other is never started.
+    assert sorted(str(item["error_code"]) for item in result["items"]) == ["None", "typesafe_api_key_missing"]
     assert result["billing_status"] == "not_attempted"
     assert not wire["calls"] and not list(output.rglob("*.json"))
 
@@ -318,13 +320,15 @@ def test_external_cancel_preserves_success_and_attempts(tmp_path, wire):
             on_disclosure=lambda value: None,
         ))
         await asyncio.wait_for(active.wait(), 5)
-        saved = (output / "0.analysis.json").read_bytes()
+        # Preparation runs in worker threads, so the first sender can be any of 0-2.
+        [written] = output.glob("*.analysis.json")
+        saved = written.read_bytes()
         task.cancel()
         with pytest.raises(asyncio.CancelledError) as caught:
             await task
         assert task.cancelled()
         assert type(caught.value) is asyncio.CancelledError
-        assert (output / "0.analysis.json").read_bytes() == saved
+        assert written.read_bytes() == saved
         return caught.value.dead_letter_summary
 
     result = asyncio.run(scenario())
@@ -332,8 +336,11 @@ def test_external_cancel_preserves_success_and_attempts(tmp_path, wire):
     assert result["counts"] == dict(discovered=7, succeeded=1, reused=0, skipped=0, failed=3, not_started=3)
     assert result["billing_status"] == "unknown"
     assert result["items_with_unknown_usage"] == 3
-    for item in result["items"][1:4]:
-        assert item["outcome"] == "failed" and item["error_code"] == "analysis_interrupted"
+    started = result["items"][:4]
+    assert [item["outcome"] for item in started].count("succeeded") == 1
+    for item in started:
+        if item["outcome"] != "succeeded":
+            assert item["outcome"] == "failed" and item["error_code"] == "analysis_interrupted"
     for item in result["items"][4:]:
         assert item["outcome"] == "not_started" and item["error_code"] is None
     assert all(client.is_closed for client in wire["clients"])
@@ -347,7 +354,9 @@ def test_external_cancel_preserves_success_and_attempts(tmp_path, wire):
         assert "Please reply" not in raw and KEY not in raw
     assert not list(output.rglob("*.tmp"))
     # The completed sidecar passes the same strict resume validator.
-    reused = asyncio.run(analyze_to_sidecar(source / "0.eml", output / "0.analysis.json", provider="typesafe"))
+    [written] = output.glob("*.analysis.json")
+    eml = source / written.name.replace(".analysis.json", ".eml")
+    reused = asyncio.run(analyze_to_sidecar(eml, written, provider="typesafe"))
     assert reused["sidecar"]["outcome"] == "reused"
     wire["handler"] = success
     resumed = run(source, output)
@@ -386,7 +395,9 @@ def test_auth_cancels_inflight_and_closes_clients(tmp_path, wire):
     assert result["status"] == "stopped" and result["stop_reason"] == "authentication_failed"
     assert result["counts"]["failed"] == 3 and result["counts"]["not_started"] == 3
     assert result["items_with_unknown_usage"] == 3
-    assert [item["error_code"] for item in result["items"][:3]] == ["provider_authentication_failed", "analysis_interrupted", "analysis_interrupted"]
+    # Preparation runs in worker threads, so which queued item sends first can vary.
+    assert sorted(item["error_code"] for item in result["items"][:3]) == [
+        "analysis_interrupted", "analysis_interrupted", "provider_authentication_failed"]
     assert all(client.is_closed for client in wire["clients"])
 
 
@@ -502,8 +513,18 @@ def test_non_auth_stop_allows_inflight_success(tmp_path, wire, status, reason):
     assert all(client.is_closed for client in wire["clients"])
 
 
-def test_sdk_retry_and_long_retry_after_remain_provider_owned(tmp_path, wire):
+def test_sdk_retry_and_long_retry_after_remain_provider_owned(tmp_path, monkeypatch, wire):
+    import time
     source, output = tree(tmp_path, ["0.eml", "1.eml"])
+    waits, skipped = [], [0.0]
+
+    async def record_wait(seconds):
+        # The shared cooldown is observed and skipped, not slept, here.
+        waits.append(seconds)
+        skipped[0] += seconds
+
+    monkeypatch.setattr(directory, "CooldownGate", lambda: CooldownGate(
+        clock=lambda: time.monotonic() + skipped[0], sleep=record_wait, random=lambda: 0.0))
     sequence(wire, [500, 200, 200])
     result = asyncio.run(analyze_directory(
         source, output, provider="typesafe", allow_remote=True, jobs=1,
@@ -518,6 +539,8 @@ def test_sdk_retry_and_long_retry_after_remain_provider_owned(tmp_path, wire):
     ))
     assert len(wire["calls"]) == 5
     assert all(item["error_code"] == "provider_rate_limited" for item in result["items"])
+    # Not an SDK retry: the second message waits for the first one's Retry-After.
+    assert len(waits) == 1 and 44 < waits[0] <= 45
     for path in (tmp_path / "limited").glob("*.attempts/*.json"):
         assert json.loads(path.read_text())["retry_count"] == 0
 
@@ -534,7 +557,9 @@ def test_preflight_sdk_version_failure_is_once_and_safe(tmp_path, monkeypatch, w
     assert cli.main(["analyze", str(source), "--provider", "typesafe", "--output-dir", str(output)]) == 1
     result = json.loads(capsys.readouterr().out)
     assert result["stop_reason"] == "preflight_failed"
-    assert result["items"][0]["error_code"] == "unsupported_typesafe_sdk_version"
+    # Either queued item can reach preflight first; the other is never started.
+    assert sorted(str(item["error_code"]) for item in result["items"]) == [
+        "None", "unsupported_typesafe_sdk_version"]
     assert checks == ["typesafe-sdk"] and not wire["calls"]
 
 
@@ -727,11 +752,31 @@ def test_cancel_in_taskgroup_body_is_original_cancelled_error(tmp_path, wire):
 
 def test_outer_wait_for_directory_keeps_completed_sidecars(tmp_path, wire):
     source, output = tree(tmp_path, ["0.eml", "1.eml", "2.eml"])
+    probe = asyncio.new_event_loop()
+    probe.close()
+
+    class HeldClock(type(probe)):
+        # The loop clock stands still until item 1's request is on the wire, so
+        # wait_for's deadline cannot pass while item 0 or item 1 is still preparing.
+        released = False
+
+        def __init__(self):
+            self.held_at = None
+            super().__init__()
+
+        def time(self):
+            now = super().time()
+            if self.released:
+                return now + 3600
+            if self.held_at is None:
+                self.held_at = now
+            return self.held_at
 
     async def scenario():
         async def handler(request):
             if len(wire["calls"]) == 1:
                 return success(request)
+            asyncio.get_running_loop().released = True
             await asyncio.Event().wait()
 
         wire["handler"] = handler
@@ -743,7 +788,8 @@ def test_outer_wait_for_directory_keeps_completed_sidecars(tmp_path, wire):
         assert type(caught.value.__cause__) is asyncio.CancelledError
         return caught.value.__cause__.dead_letter_summary
 
-    result = asyncio.run(scenario())
+    result = asyncio.run(scenario(), loop_factory=HeldClock)
+    assert len(wire["calls"]) == 2
     assert result["status"] == "interrupted"
     assert result["counts"] == dict(discovered=3, succeeded=1, reused=0, skipped=0, failed=1, not_started=1)
     saved = (output / "0.analysis.json").read_bytes()
@@ -1101,3 +1147,190 @@ def test_differently_normalized_in_root_link_is_allowed(tmp_path, wire):
     result = run(source, output)
     assert result["items"][0]["outcome"] == "succeeded"
     assert (output / "real" / "x.analysis.json").is_file()
+
+
+def test_directory_run_shares_one_closed_wire_client(tmp_path, wire):
+    source, output = tree(tmp_path, [f"{i}.eml" for i in range(5)])
+    result = run(source, output, jobs=2)
+    assert result["counts"]["succeeded"] == 5 and len(wire["calls"]) == 5
+    assert len(wire["clients"]) == 1 and wire["clients"][0].is_closed
+    sequence(wire, [401])
+    result = run(source, tmp_path / "denied", jobs=2)
+    assert result["stop_reason"] == "authentication_failed"
+    assert len(wire["clients"]) == 2 and all(client.is_closed for client in wire["clients"])
+
+
+def test_concurrent_rate_limit_burst_counts_once_toward_throttle(tmp_path, wire):
+    source, output = tree(tmp_path, [f"{i}.eml" for i in range(6)])
+
+    async def scenario():
+        arrived = []
+        together = asyncio.Event()
+
+        async def handler(request):
+            arrived.append(request)
+            if len(arrived) > 3:
+                return success(request)
+            if len(arrived) == 3:
+                together.set()
+            await together.wait()
+            return httpx.Response(429, headers={"retry-after-ms": "50"}, json={"error": "private"})
+
+        wire["handler"] = handler
+        return await asyncio.wait_for(analyze_directory(
+            source, output, provider="typesafe", allow_remote=True, jobs=3,
+            config=TypeSafeConfig(max_retries=0), on_disclosure=lambda value: None,
+        ), 10)
+
+    result = asyncio.run(scenario())
+    # Three 429s that all predate one cooldown are one throttle event, not three.
+    assert result["status"] == "completed" and result["stop_reason"] is None
+    assert result["counts"]["failed"] == 3 and result["counts"]["succeeded"] == 3
+    assert sorted(item["error_code"] for item in result["items"] if item["outcome"] == "failed") == [
+        "provider_rate_limited"] * 3
+
+
+def test_retry_after_beyond_cap_stops_as_throttled(tmp_path, wire):
+    source, output = tree(tmp_path, [f"{i}.eml" for i in range(3)])
+    responses = iter([httpx.Response(429, headers={"retry-after": "121"}, json={})])
+    wire["handler"] = lambda request: next(responses, None) or success(request)
+    result = run(source, output, jobs=1)
+    assert result["status"] == "stopped" and result["stop_reason"] == "provider_throttled"
+    assert result["counts"]["failed"] == 1 and result["counts"]["not_started"] == 2
+    assert len(wire["calls"]) == 1
+
+
+def test_retry_after_delays_the_next_message(tmp_path, wire):
+    import time
+    source, output = tree(tmp_path, ["0.eml", "1.eml"])
+    sent = []
+
+    def handler(request):
+        sent.append(time.monotonic())
+        if len(sent) == 1:
+            return httpx.Response(429, headers={"retry-after-ms": "300"}, json={})
+        return success(request)
+
+    wire["handler"] = handler
+    result = run(source, output, jobs=1)
+    assert result["counts"]["failed"] == 1 and result["counts"]["succeeded"] == 1
+    assert sent[1] - sent[0] >= 0.3
+
+
+def test_over_limit_retry_after_stops_dequeuing_before_its_item_records(tmp_path, monkeypatch, wire):
+    import threading
+    import time
+    source, output = tree(tmp_path, [f"{i}.eml" for i in range(5)])
+    output.mkdir()
+    (output / "1.analysis.json").write_text("corrupt")  # A local-only completion.
+    limited = threading.Event()
+
+    def handler(request):
+        if not limited.is_set():
+            limited.set()
+            return httpx.Response(429, headers={"retry-after": "121"}, json={})
+        return success(request)
+
+    reuse, record_attempt = sidecar._reuse, sidecar._record_attempt
+
+    def reuse_after_limit(*args):
+        limited.wait(5)  # The local refusal completes after the over-limit 429.
+        return reuse(*args)
+
+    def slow_record(*args):
+        time.sleep(0.3)  # The over-limit item records late; its peer keeps running.
+        return record_attempt(*args)
+
+    wire["handler"] = handler
+    monkeypatch.setattr(sidecar, "_reuse", reuse_after_limit)
+    monkeypatch.setattr(sidecar, "_record_attempt", slow_record)
+    result = run(source, output, jobs=2)
+    assert result["status"] == "stopped" and result["stop_reason"] == "provider_throttled"
+    # No worker dequeues a new message once the over-limit wait was observed.
+    assert len(wire["calls"]) == 1
+    assert [item["error_code"] for item in result["items"][:2]] == [
+        "provider_rate_limited", "analysis_output_corrupt"]
+    assert result["counts"]["not_started"] == 3
+
+
+def test_rate_limit_cooldowns_recorded_out_of_order_each_count(tmp_path, monkeypatch, wire):
+    import threading
+    source, output = tree(tmp_path, [f"{i}.eml" for i in range(5)])
+    observed = {cooldown: threading.Event() for cooldown in (1, 2, 3)}
+    counted = {cooldown: threading.Event() for cooldown in (1, 2, 3)}
+    record_order = []
+
+    class Gate(CooldownGate):
+        def observe(self, *args):
+            cooldown = super().observe(*args)
+            if cooldown in observed:
+                observed[cooldown].set()
+            return cooldown
+
+        def joined(self, owner):
+            # The run reads the joined cooldown once per item, as it counts it.
+            cooldown = super().joined(owner)
+            if cooldown is not None:
+                record_order.append(cooldown)
+                counted[cooldown].set()
+            return cooldown
+
+    def handler(request):
+        if len(wire["calls"]) <= 3:
+            return httpx.Response(429, headers={"retry-after-ms": "0"}, json={})
+        return success(request)
+
+    prepare, record_attempt, publish = sidecar.prepare_eml, sidecar._record_attempt, sidecar._publish
+
+    def staggered_prepare(path, **kwargs):
+        if Path(path).name == "1.eml":
+            # Item 1 sends only after item 0's 429 began cooldown 1, so it starts cooldown 2.
+            assert observed[1].wait(5)
+        return prepare(path, **kwargs)
+
+    # Records arrive as cooldown 2, then 1, then 3, then any success.
+    after = {"0": counted[2], "2": counted[1], "3": counted[3], "4": counted[3]}
+
+    def staggered(write):
+        def persist(target, result):
+            event = after.get(target.name.split(".")[0])
+            if event is not None:
+                assert event.wait(5)
+            return write(target, result)
+        return persist
+
+    wire["handler"] = handler
+    monkeypatch.setattr(directory, "CooldownGate", Gate)
+    monkeypatch.setattr(sidecar, "prepare_eml", staggered_prepare)
+    monkeypatch.setattr(sidecar, "_record_attempt", staggered(record_attempt))
+    monkeypatch.setattr(sidecar, "_publish", staggered(publish))
+    result = run(source, output, jobs=2)
+    assert record_order == [2, 1, 3]
+    # Three distinct cooldowns are three throttle events, whatever their record order.
+    assert result["status"] == "stopped" and result["stop_reason"] == "provider_throttled"
+    assert [item["error_code"] for item in result["items"][:3]] == ["provider_rate_limited"] * 3
+    assert result["counts"]["not_started"] == 1
+
+
+@pytest.mark.parametrize("order", ["natural", "reversed"])
+def test_alias_retention_keeps_the_real_files_sidecar_path(tmp_path, monkeypatch, wire, order):
+    from dead_letter.core import _pipeline
+
+    source, output = tree(tmp_path, ["second/message.eml"])
+    (source / "first" / "deep").mkdir(parents=True)
+    (source / "first" / "deep" / "alias.eml").symlink_to(source / "second" / "message.eml")
+    if order == "reversed":
+        real_walk = _pipeline._iter_tree_entries
+
+        def reversed_walk(root):
+            yield from reversed(list(real_walk(root)))
+
+        monkeypatch.setattr(_pipeline, "_iter_tree_entries", reversed_walk)
+    result = run(source, output)
+    assert [(item["source"], item["output"]) for item in result["items"]] == [
+        ("second/message.eml", "second/message.analysis.json"),
+    ]
+    assert (output / "second" / "message.analysis.json").is_file()
+    assert not (output / "first").exists()
+    assert len(wire["calls"]) == 1
+

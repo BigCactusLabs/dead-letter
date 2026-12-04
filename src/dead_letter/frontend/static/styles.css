@@ -139,14 +139,10 @@ body {
 
 /* ===== Status Strip ===== */
 
-@property --border-angle {
-  syntax: "<angle>";
-  initial-value: 0deg;
-  inherits: false;
-}
-
+/* Rotates a pre-painted gradient square with transform so the compositor animates it without repainting. */
 @keyframes border-rotate {
-  to { --border-angle: 360deg; }
+  from { transform: translate(-50%, -50%) rotate(0deg); }
+  to { transform: translate(-50%, -50%) rotate(360deg); }
 }
 
 .status-strip {
@@ -204,8 +200,14 @@ body {
   z-index: 0;
 }
 
+/* A square centred on the card, at least 1.5x its longer side, so it covers the card's diagonal at every angle; the card's overflow clips it. */
 .watch-card::before {
-  inset: -1px;
+  top: 50%;
+  left: 50%;
+  min-width: 150%;
+  min-height: 150%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
   opacity: 0;
   transition: opacity 180ms ease;
 }
@@ -218,7 +220,6 @@ body {
 .watch-card.active::before {
   opacity: 1;
   background: conic-gradient(
-    from var(--border-angle),
     transparent 0%,
     transparent 55%,
     rgba(107, 157, 181, 0.03) 60%,

@@ -1,8 +1,11 @@
 """Resume with cooperative cancellation and compressed input (#272), synthetic only."""
 from __future__ import annotations
 
+import hashlib
 import io
+import json
 import os
+import sqlite3
 import tarfile
 import zipfile
 from contextlib import closing
@@ -147,3 +150,132 @@ def test_compressed_resume_staging_stays_private(tmp_path):
         resume=True, staging_check=check,
     ))
     assert seen and set(seen) == {0}
+
+
+def _hash_spy(monkeypatch):
+    from dead_letter.core import mbox_resume
+
+    hashed = []
+    real = mbox_resume._digest
+
+    def spy(path, **kwargs):
+        result = real(path, **kwargs)
+        hashed.append((Path(path).name, result[0]))
+        return result
+
+    monkeypatch.setattr(mbox_resume, "_digest", spy)
+    return hashed
+
+
+def _big_mailbox(count=400):
+    body = b"".join(b"Synthetic staged line %d.\n" % line for line in range(500))
+    return b"".join(POSTMARK + b"From: a@example.test\nSubject: %d\n\n" % n + body + b"\n" for n in range(count))
+
+
+@pytest.mark.parametrize("suffix", [".zip", ".tgz"])
+def test_compressed_resume_does_not_rehash_the_staged_member(tmp_path, monkeypatch, suffix):
+    mailbox = _big_mailbox()
+    source = _archive(tmp_path / f"mail{suffix}", [("Takeout/mail.mbox", mailbox)])
+    hashed = _hash_spy(monkeypatch)
+    rows = list(convert_mbox_archive(
+        source, staging_dir=_staging(tmp_path), output=tmp_path / "out", bundles=True, resume=True,
+    ))
+    assert len(rows) == 400 and all(row.success for row in rows)
+    # Outputs are still hashed for receipts; the multi-MB member never is.
+    assert not [entry for entry in hashed if entry[0] == "member.mbox"]
+    hashed.clear()
+    rerun = list(convert_mbox_archive(
+        source, staging_dir=_staging(tmp_path), output=tmp_path / "out", bundles=True, resume=True,
+    ))
+    assert [row.recovery["status"] for row in rerun] == ["reused"] * 400
+    assert not [entry for entry in hashed if entry[0] == "member.mbox"]
+
+
+def _tamper_before_resume(monkeypatch, change):
+    from dead_letter.core import mbox_resume
+
+    real = mbox_resume.convert_mbox_resumable
+
+    def tampered(source, *args, **kwargs):
+        change(source)
+        return real(source, *args, **kwargs)
+
+    monkeypatch.setattr(mbox_resume, "convert_mbox_resumable", tampered)
+
+
+@pytest.mark.parametrize("change", ["rewrite_in_place", "replace"])
+def test_tampered_staged_member_is_fully_rehashed(tmp_path, monkeypatch, change):
+    original = MAIL
+    tampered_bytes = MAIL.replace(b"Body 1", b"Evil 1")
+    assert len(tampered_bytes) == len(original)
+
+    def modify(path):
+        if change == "replace":
+            replacement = path.with_name("replacement")
+            replacement.write_bytes(tampered_bytes)
+            os.replace(replacement, path)
+        else:
+            # Same inode and size; only the modification time differs. Set it
+            # explicitly: coarse filesystem clocks may not move it on their own.
+            before = path.stat()
+            path.write_bytes(tampered_bytes)
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000))
+
+    source = _archive(tmp_path / "mail.zip", [("mail.mbox", original)])
+    _tamper_before_resume(monkeypatch, modify)
+    hashed = _hash_spy(monkeypatch)
+    rows = list(convert_mbox_archive(source, staging_dir=_staging(tmp_path), output=tmp_path / "out", resume=True))
+    # The staging digest no longer describes the file, so every byte is hashed.
+    assert ("member.mbox", len(tampered_bytes)) in hashed
+    with sqlite3.connect(tmp_path / "out" / ".dead-letter-resume" / "journal.sqlite3") as db:
+        contract = json.loads(db.execute("SELECT contract FROM meta").fetchone()[0])
+    assert contract["sha256"] == hashlib.sha256(tampered_bytes).hexdigest()
+    assert contract["archive"]["member_sha256"] == hashlib.sha256(original).hexdigest()
+    assert all(row.success for row in rows)
+
+
+def test_forged_or_foreign_fingerprint_falls_back_to_full_hash(tmp_path):
+    from dead_letter.core import mbox_resume
+
+    member = tmp_path / "member.mbox"
+    member.write_bytes(MAIL)
+    info = member.stat()
+    signature = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    genuine = mbox_resume.StagedDigest(signature, len(MAIL), "0" * 64)
+    assert mbox_resume._staged_digest(member, genuine) == (len(MAIL), "0" * 64)
+    for forged in (
+        mbox_resume.StagedDigest((*signature[:3], signature[3] + 1), len(MAIL), "0" * 64),
+        mbox_resume.StagedDigest((signature[0], signature[1] + 1, *signature[2:]), len(MAIL), "0" * 64),
+        mbox_resume.StagedDigest(signature, len(MAIL) + 1, "0" * 64),
+        mbox_resume.StagedDigest(signature, len(MAIL), "not-a-digest"),
+        {"signature": signature, "size": len(MAIL), "sha256": "0" * 64},
+    ):
+        assert mbox_resume._staged_digest(member, forged) is None
+    link = tmp_path / "link.mbox"
+    link.symlink_to(member)
+    assert mbox_resume._staged_digest(link, genuine) is None
+
+
+def test_framing_rechecks_the_staged_identity_on_its_descriptor(tmp_path):
+    from dead_letter.core import mbox as framer
+    from dead_letter.core.mbox import MboxFormatError
+
+    member = tmp_path / "member.mbox"
+    member.write_bytes(MAIL)
+    info = member.stat()
+    good = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    with closing(framer._frame_mbox(member, expected_signature=good)) as frames:
+        assert len(list(frames)) == 3
+    with closing(framer._frame_mbox(member, expected_signature=(*good[:3], good[3] - 1))) as frames:
+        with pytest.raises(MboxFormatError):
+            next(frames)
+
+
+def test_public_entry_points_do_not_accept_a_fingerprint(tmp_path):
+    source = tmp_path / "mail.mbox"
+    source.write_bytes(MAIL)
+    with pytest.raises(TypeError):
+        list(convert_mbox(source, output=tmp_path / "out", resume=True, staged=object()))
+    archive = _archive(tmp_path / "mail.zip", [("mail.mbox", MAIL)])
+    with pytest.raises(TypeError):
+        list(convert_mbox_archive(archive, output=tmp_path / "out2", resume=True, staged=object()))

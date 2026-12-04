@@ -6,10 +6,11 @@ import hashlib
 import mailbox
 import os
 from contextlib import closing
+from dataclasses import replace
 
 from hypothesis import given, strategies as st
 
-from dead_letter.core.mbox import MboxLimits, iter_mbox
+from dead_letter.core.mbox import MboxLimits, _frame_mbox, iter_mbox
 
 POSTMARK = b"From sender@example.test Thu Jun 11 00:38:38 2020"
 HEADERS = (
@@ -93,6 +94,30 @@ def test_generated_dialects_roundtrip_and_provenance(tmp_path_factory, case):
             cursor = record.end_offset
         assert next(rows, None) is None
     assert cursor == len(archive)
+
+
+@given(mailboxes())
+def test_deferred_framing_materializes_the_eager_eml(tmp_path_factory, case):
+    """Resume hit framing: same records; materialize() stages the same bytes."""
+    dialect, archive, expected = case
+    source = tmp_path_factory.mktemp("mbox-deferred") / "generated.mbox"
+    source.write_bytes(archive)
+    limits = MboxLimits(max_line_bytes=128)
+    with closing(iter_mbox(source, limits=limits, unescape=dialect)) as rows:
+        eager = [(row, row.path.read_bytes() if row.path else None) for row in rows]
+    with closing(_frame_mbox(source, limits=limits, unescape=dialect, defer=lambda index: index % 2 == 1)) as frames:
+        for (eager_row, eager_bytes), (row, materialize) in zip(eager, frames, strict=True):
+            if row.index % 2 == 1:
+                assert row.path is None
+                staged = materialize().read_bytes() if materialize else None
+                assert (eager_row.index, eager_row.sha256, eager_row.error_code, staged) == (
+                    row.index, row.sha256, row.error_code, eager_bytes
+                )
+            else:
+                assert materialize is None
+                # Only the private staging directory differs between the two runs.
+                assert replace(row, path=None) == replace(eager_row, path=None)
+                assert (row.path.read_bytes() if row.path else None) == eager_bytes
 
 
 @given(st.lists(st.sampled_from((b"plain", b"From ordinary prose", b">From quote", b"")), max_size=5))

@@ -9,6 +9,26 @@ export function isTerminalStatus(status) {
   return TERMINAL_STATUSES.has(status);
 }
 
+// True while the page is in a background tab or minimised window.
+export function pageHidden() {
+  return typeof document !== "undefined" && document.hidden === true;
+}
+
+// Structural equality for JSON-shaped data (plain objects, arrays, primitives).
+export function sameData(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  return keys.every((key) => Object.hasOwn(b, key) && sameData(a[key], b[key]));
+}
+
+// Keep the current reference when the next value is equal, so Alpine watchers and bindings stay quiet.
+export function keepIfSame(current, next) {
+  return sameData(current, next) ? current : next;
+}
+
 export function normalizeErrors(payload) {
   if (!payload) return [];
   if (Array.isArray(payload.errors)) return payload.errors;

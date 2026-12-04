@@ -872,7 +872,7 @@ def test_clock_skew_window(setup, monkeypatch, future_seconds):
 
 
 @pytest.mark.parametrize("stage", ["before_reuse", "open"])
-def test_vanished_target_reenters_absent_flow_with_preflight_before_reread(
+def test_vanished_target_reenters_absent_flow_with_preflight_without_reread(
     setup, monkeypatch, stage
 ):
     source, output, calls = setup
@@ -900,7 +900,8 @@ def test_vanished_target_reenters_absent_flow_with_preflight_before_reread(
     )
     result = run(source, output)
     assert result["sidecar"]["outcome"] == "written"
-    assert events == ["read", "preflight", "read"]
+    # The source prepared for reuse is not read again for the fresh request.
+    assert events == ["read", "preflight"]
     assert len(calls) == 2 and output.exists()
 
 
@@ -940,11 +941,16 @@ def test_repeated_target_disappearance_is_bounded(setup, monkeypatch):
     prepare = sidecar.prepare_eml
     read_count = []
 
-    def remove_and_recreate(*args, **kwargs):
+    def counted_prepare(*args, **kwargs):
         read_count.append(1)
-        prepared = prepare(*args, **kwargs)
+        return prepare(*args, **kwargs)
+
+    reuse = sidecar._reuse
+
+    def remove_before_reuse(path, *args):
+        # The source is prepared once; the target vanishes before each reuse read.
         output.unlink()
-        return prepared
+        return reuse(path, *args)
 
     validate = sidecar._validate_destination
 
@@ -953,12 +959,13 @@ def test_repeated_target_disappearance_is_bounded(setup, monkeypatch):
             path.write_bytes(stored)
         return validate(path)
 
-    monkeypatch.setattr(sidecar, "prepare_eml", remove_and_recreate)
+    monkeypatch.setattr(sidecar, "prepare_eml", counted_prepare)
+    monkeypatch.setattr(sidecar, "_reuse", remove_before_reuse)
     monkeypatch.setattr(sidecar, "_validate_destination", recreate_after_disappearance)
     monkeypatch.setattr(sidecar, "preflight", forbidden)
     with pytest.raises(AnalysisError, match="^analysis_output_corrupt$"):
         run(source, output)
-    assert len(read_count) == 2 and len(calls) == 1
+    assert len(read_count) == 1 and len(calls) == 1
     assert not output.exists()
 
 

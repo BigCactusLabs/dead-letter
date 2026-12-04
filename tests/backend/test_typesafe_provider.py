@@ -424,8 +424,8 @@ def test_python_entry_requires_consent_before_source_read(monkeypatch):
 
 def test_cli_remote_stdout_is_result_and_stderr_is_disclosure(tmp_path, monkeypatch, capsys):
     original = provider_module._guarded_http_client
-    def mocked(httpx, config, request, key, attempts, transport):
-        return original(httpx, config, request, key, attempts, httpx.MockTransport(success))
+    def mocked(httpx, config, transport):
+        return original(httpx, config, httpx.MockTransport(success))
     monkeypatch.setattr(provider_module, "_guarded_http_client", mocked)
     assert cli.main(["analyze", str(make_eml(tmp_path)), "--provider", "typesafe"]) == 0
     captured = capsys.readouterr()
@@ -470,3 +470,162 @@ print("import-time logging guarded")
                          env={**os.environ, "TYPESAFE_API_KEY": KEY, "TYPESAFE_LOG_LEVEL": "debug"}, timeout=30)
     assert run.returncode == 0, run.stderr
     assert "import-time logging guarded" in run.stdout
+
+
+def counting_clients(monkeypatch, handler=success):
+    original = provider_module._guarded_http_client
+    clients = []
+    def client(*args):
+        result = original(*args[:-1], httpx.MockTransport(handler))
+        clients.append(result)
+        return result
+    monkeypatch.setattr(provider_module, "_guarded_http_client", client)
+    return clients
+
+
+def test_sdk_modules_and_wire_projection_are_built_once(monkeypatch):
+    import pydantic
+    monkeypatch.setattr(provider_module, "_RUNTIME", None, raising=False)
+    built = []
+    original = pydantic.create_model
+    monkeypatch.setattr(pydantic, "create_model",
+                        lambda *a, **k: built.append(a[0]) or original(*a, **k))
+    imports = []
+    import_module = provider_module.importlib.import_module
+    monkeypatch.setattr(provider_module.importlib, "import_module",
+                        lambda name: imports.append(name) or import_module(name))
+    for _ in range(3):
+        assert evaluate()["execution_status"] == "succeeded"
+    assert built == ["DeadLetterWireProjection"]
+    assert sorted(imports) == ["httpx2", "pydantic", "typesafe_sdk"]
+
+
+def test_session_shares_one_client_across_concurrent_calls_and_closes_it(monkeypatch):
+    clients = counting_clients(monkeypatch)
+    sdk_clients = []
+    import typesafe_sdk
+    original_sdk = typesafe_sdk.AsyncTypeSafeClient
+    class Counting(original_sdk):
+        def __init__(self, *args, **kwargs):
+            sdk_clients.append(self)
+            super().__init__(*args, **kwargs)
+    monkeypatch.setattr(typesafe_sdk, "AsyncTypeSafeClient", Counting)
+    provider = TypeSafeProvider(TypeSafeConfig())
+    async def run():
+        async with provider.session():
+            results = await asyncio.gather(*(
+                provider.evaluate(prepared_request(), allow_remote=True, on_disclosure=lambda value: None)
+                for _ in range(4)))
+            assert len(clients) == 1 and not clients[0].is_closed
+            return results
+    results = asyncio.run(run())
+    assert [result["execution_status"] for result in results] == ["succeeded"] * 4
+    # Attempts stay per call even though the wire client is shared.
+    assert [len(result["attempts"]) for result in results] == [1, 1, 1, 1]
+    assert len(clients) == 1 and clients[0].is_closed and len(sdk_clients) == 1
+
+
+def test_without_a_session_each_call_owns_and_closes_its_client(monkeypatch):
+    clients = counting_clients(monkeypatch)
+    assert evaluate()["execution_status"] == "succeeded"
+    assert evaluate()["execution_status"] == "succeeded"
+    assert len(clients) == 2 and all(client.is_closed for client in clients)
+
+
+@pytest.mark.parametrize("exit_mode", ["exception", "cancel"])
+def test_session_closes_the_shared_client_on_every_exit(monkeypatch, exit_mode):
+    entered = []
+    async def handler(request):
+        if entered:
+            entered[0].set()
+            await asyncio.sleep(10)
+        return success(request)
+    clients = counting_clients(monkeypatch, handler)
+    provider = TypeSafeProvider(TypeSafeConfig())
+    async def run():
+        call = dict(allow_remote=True, on_disclosure=lambda value: None)
+        async with provider.session():
+            assert (await provider.evaluate(prepared_request(), **call))["execution_status"] == "succeeded"
+            if exit_mode == "exception":
+                raise RuntimeError("synthetic caller failure")
+            entered.append(asyncio.Event())
+            await provider.evaluate(prepared_request(), **call)
+    async def scenario():
+        task = asyncio.create_task(run())
+        if exit_mode == "cancel":
+            while not task.done() and (not entered or not entered[0].is_set()):
+                await asyncio.sleep(0)
+            task.cancel()
+        await task
+    expected = RuntimeError if exit_mode == "exception" else asyncio.CancelledError
+    with pytest.raises(expected):
+        asyncio.run(scenario())
+    assert len(clients) == 1 and clients[0].is_closed
+
+
+def test_call_context_is_required_by_the_shared_client():
+    # The shared client accepts no request outside an evaluate() call.
+    client = provider_module._guarded_http_client(httpx, TypeSafeConfig(), httpx.MockTransport(success))
+    async def run():
+        async with client:
+            with pytest.raises(AnalysisError, match="^provider_destination_refused$"):
+                await client.post(TypeSafeConfig().base_url + provider_module.SYSTEM_ONE_PATH, json={})
+    asyncio.run(run())
+
+
+def test_logger_created_after_first_call_is_still_filtered():
+    assert evaluate()["execution_status"] == "succeeded"
+    output = io.StringIO()
+    late = logging.getLogger("httpx2.dead_letter_late_test_child")
+    handler = logging.StreamHandler(output)
+    late.addHandler(handler)
+    late.setLevel(logging.DEBUG)
+    late.propagate = False
+    try:
+        def logging_handler(request):
+            late.debug("late logger saw %s %s", PRIVATE, KEY)
+            return success(request)
+        assert evaluate(logging_handler)["execution_status"] == "succeeded"
+        assert output.getvalue() == ""
+        late.warning("outside-call-still-visible")
+        assert "outside-call-still-visible" in output.getvalue()
+    finally:
+        late.removeHandler(handler)
+
+
+def test_filter_install_does_not_rescan_an_unchanged_registry(monkeypatch):
+    from dead_letter.analysis.providers import _logging
+    _logging.install_filters()
+    class Lock:
+        entered = 0
+        def __enter__(self):
+            Lock.entered += 1
+        def __exit__(self, *exc):
+            return False
+    monkeypatch.setattr(_logging, "_LOCK", Lock())
+    _logging.install_filters()
+    assert Lock.entered == 0
+    logging.getLogger("typesafe_sdk.dead_letter_registry_growth_test")
+    _logging.install_filters()
+    assert Lock.entered == 1
+    assert _logging._FILTER in logging.getLogger("typesafe_sdk.dead_letter_registry_growth_test").filters
+
+
+def test_session_never_stores_or_sends_provider_cookies(monkeypatch):
+    seen = []
+    def handler(request):
+        seen.append(request.headers.get("cookie"))
+        response = success(request)
+        response.headers["set-cookie"] = f"track={len(seen)}x; Path=/; Secure"
+        return response
+    clients = counting_clients(monkeypatch, handler)
+    provider = TypeSafeProvider(TypeSafeConfig())
+    async def run():
+        call = dict(allow_remote=True, on_disclosure=lambda value: None)
+        async with provider.session():
+            for _ in range(3):
+                assert (await provider.evaluate(prepared_request(), **call))["execution_status"] == "succeeded"
+            assert seen == [None, None, None]
+            # Connections stay shared; provider-set state does not.
+            assert len(clients) == 1 and not list(clients[0].cookies.jar)
+    asyncio.run(run())

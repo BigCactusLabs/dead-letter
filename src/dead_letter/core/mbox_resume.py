@@ -15,10 +15,12 @@ import sqlite3
 import stat
 import sys
 from contextlib import ExitStack, closing, contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from importlib.metadata import version
 from pathlib import Path
 from typing import Any, Callable, Iterator
+
+from dead_letter.core._rename import NoReplaceRenameUnavailable, rename_noreplace
 
 MAX_RECEIPT_BYTES = 1024 * 1024
 _HEX = re.compile(r"[0-9a-f]{64}\Z")
@@ -49,6 +51,43 @@ def _json(value: Any) -> str:
 
 def _signature(value: os.stat_result) -> tuple[int, ...]:
     return value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns
+
+
+class StagedDigest:
+    """Size and SHA-256 computed while a private archive member was written.
+
+    Internal only: created by archive staging, never read from a caller path,
+    a journal or user input. ``signature`` is the staged file's post-write
+    (st_dev, st_ino, st_size, st_mtime_ns); any mismatch means a full rehash.
+    """
+
+    __slots__ = ("sha256", "signature", "size")
+
+    def __init__(self, signature: tuple[int, int, int, int], size: int, sha256: str) -> None:
+        self.signature, self.size, self.sha256 = signature, size, sha256
+
+
+def _staged_digest(path: Path, staged: StagedDigest) -> tuple[int, str] | None:
+    """Reuse a staging-time digest only for the very file it described."""
+    if type(staged) is not StagedDigest or not _HEX.fullmatch(staged.sha256):
+        return None
+    try:
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode):
+            return None
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+        try:
+            opened = os.fstat(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        return None
+    if (
+        not stat.S_ISREG(opened.st_mode) or not os.path.samestat(before, opened)
+        or _signature(opened) != staged.signature or opened.st_size != staged.size
+    ):
+        return None
+    return staged.size, staged.sha256
 
 
 def _directory(path: Path) -> None:
@@ -140,32 +179,10 @@ _LIMIT_MESSAGES = frozenset({"Resume receipt exceeds 1 MiB", "Resume bundle exce
 
 def _rename_directory_noreplace(source: Path, target: Path) -> None:
     """Publish a complete directory without replacing even an empty destination."""
-    if os.name == "nt":
-        os.rename(source, target)  # Windows rename never replaces an existing path.
-        return
-    import ctypes
-    import errno
-
     try:
-        libc = ctypes.CDLL(None, use_errno=True)
-        if sys.platform == "linux":
-            rename = libc.renameat2
-            rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-            args = (-100, os.fsencode(source), -100, os.fsencode(target), 1)  # AT_FDCWD, RENAME_NOREPLACE
-        elif sys.platform == "darwin":
-            rename = libc.renamex_np
-            rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
-            args = (os.fsencode(source), os.fsencode(target), 4)  # RENAME_EXCL
-        else:
-            raise AttributeError("No supported exclusive directory rename")
-    except (AttributeError, OSError) as exc:
+        rename_noreplace(source, target)
+    except NoReplaceRenameUnavailable as exc:
         raise MboxResumeError("mbox_resume_unsupported", "Exclusive bundle publication is unavailable") from exc
-    rename.restype = ctypes.c_int
-    # ctypes calls must not bypass the Python audit event used by os.rename.
-    sys.audit("os.rename", os.fspath(source), os.fspath(target), -1, -1)
-    if rename(*args):
-        code = ctypes.get_errno() or errno.EIO
-        raise OSError(code, os.strerror(code))
 
 
 def _probe_bundle_publication(state: Path) -> None:
@@ -208,7 +225,7 @@ def supports_bundle_resume(directory: Path) -> bool:
     return True
 
 
-def _bundle_files(bundle: Path, *, complete: bool = True, bounded: bool = True) -> tuple[bool, list[Path]]:
+def _bundle_names(bundle: Path, *, complete: bool) -> set[str]:
     _directory(bundle)
     with os.scandir(bundle) as entries:
         names = {entry.name for _, entry in zip(range(4), entries)}
@@ -216,18 +233,44 @@ def _bundle_files(bundle: Path, *, complete: bool = True, bounded: bool = True) 
         raise _conflict("Unexpected files in resume bundle; nothing was removed")
     if complete and not {"message.md", "source.eml"} <= names:
         raise _conflict("Resume bundle is missing a required file")
-    paths = [bundle / name for name in sorted(names - {"attachments"})]
     if "attachments" in names:
         _directory(bundle / "attachments")
+    return names
+
+
+def _regular_member(path: Path) -> None:
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise _conflict("Resume bundle members must be regular files, not links or directories")
+
+
+def _bundle_files(bundle: Path, *, complete: bool = True) -> tuple[bool, list[Path]]:
+    names = _bundle_names(bundle, complete=complete)
+    paths = [bundle / name for name in sorted(names - {"attachments"})]
+    if "attachments" in names:
         with os.scandir(bundle / "attachments") as entries:
             for entry in entries:
-                if bounded and len(paths) >= MAX_BUNDLE_FILES:
+                if len(paths) >= MAX_BUNDLE_FILES:
                     raise MboxResumeError("mbox_resume_receipt_limit", "Resume bundle exceeds the file-count limit")
                 paths.append(bundle / "attachments" / entry.name)
     for path in paths:
-        if not stat.S_ISREG(path.lstat().st_mode):
-            raise _conflict("Resume bundle members must be regular files, not links or directories")
+        _regular_member(path)
     return "attachments" in names, sorted(paths)
+
+
+def _check_bundle_layout(bundle: Path) -> None:
+    """Validate a possibly partial or over-limit bundle in constant memory.
+
+    The fixed-depth layout and regular-file rules of ``_bundle_files``, checked
+    one directory entry at a time: cleanup never builds the member list, so an
+    attachment count beyond the manifest cap costs no parent memory.
+    """
+    names = _bundle_names(bundle, complete=False)
+    for name in names - {"attachments"}:
+        _regular_member(bundle / name)
+    if "attachments" in names:
+        with os.scandir(bundle / "attachments") as entries:
+            for entry in entries:
+                _regular_member(bundle / "attachments" / entry.name)
 
 
 def _manifest_fingerprint(manifest: Any) -> tuple[int, str]:
@@ -407,7 +450,7 @@ class ResumeJournal:
                 row = self.load(identity)
                 if row is None or row["phase"] == "complete":
                     raise _conflict("Unexpected staging beside a completed bundle; nothing was removed")
-                _bundle_files(stage / name, complete=False, bounded=False)
+                _check_bundle_layout(stage / name)
                 # The manifest was not committed. Retain partial files privately
                 # rather than recursively deleting unknown attachment contents.
                 abandoned = self.state / f".abandoned-{name}-{row['attempt']}"
@@ -494,6 +537,16 @@ class ResumeJournal:
                 "UPDATE records SET phase='prepared', receipt=?, size=?, digest=? WHERE id=?",
                 (receipt, size, digest, identity["index"]),
             )
+
+    def receipt_hint(self, index: int) -> bool:
+        """Whether recover() may reuse this index; a framing hint, not a check.
+
+        True only selects hash-only framing for the record. recover() still
+        validates the full identity, receipt and output bytes, and a miss
+        stages the record from its validated byte range before conversion.
+        """
+        row = self.db.execute("SELECT phase FROM records WHERE id=?", (index,)).fetchone()
+        return row is not None and row[0] in ("prepared", "complete")
 
     def recover(self, identity: dict[str, Any]) -> tuple[Path, dict[str, Any], str, int] | None:
         row = self.load(identity)
@@ -620,7 +673,7 @@ def convert_mbox_resumable(
     source: Path, root: Path, options: Any, limits: Any, *, unescape: str,
     timeout_seconds: float | None, budgets: Any, bundles: bool = False,
     archive: dict[str, Any] | None = None, container: Path | None = None,
-    cancel_requested: Callable[[], bool] | None = None,
+    cancel_requested: Callable[[], bool] | None = None, staged: StagedDigest | None = None,
 ) -> Iterator[Any]:
     """Implementation behind convert_mbox(resume=True); immutable MBOX only.
 
@@ -630,8 +683,13 @@ def convert_mbox_resumable(
     member's SHA-256 still binds its bytes. ``cancel_requested`` raises
     ``MboxCancelled`` between bounded reads or while a worker runs; the record
     in progress stays unprepared and is retried by the next run.
+
+    ``staged`` is the digest archive staging computed while writing ``source``.
+    It replaces the full rehash only while the opened file still has the exact
+    post-write identity; framing then requires that identity on its own
+    descriptor. Anything else hashes every byte, as for a plain MBOX.
     """
-    from dead_letter.core.mbox import MboxFormatError, _raise_if_cancelled, iter_mbox
+    from dead_letter.core.mbox import MboxFormatError, _frame_mbox, _raise_if_cancelled
     from dead_letter.core.mbox_import import MboxConversion, _convert_record
     from dead_letter.core.mbox_isolation import MboxBudgetError, convert_record_isolated
 
@@ -652,7 +710,15 @@ def convert_mbox_resumable(
     try:
         _raise_if_cancelled(cancel_requested)
         before = _signature(source.stat())
-        size, digest = _digest(source, check=lambda: _raise_if_cancelled(cancel_requested))
+        reused = None
+        if staged is not None and archive is not None and staged.signature == before:
+            reused = _staged_digest(source, staged)
+        if reused is None:
+            size, digest = _digest(source, check=lambda: _raise_if_cancelled(cancel_requested))
+            expected_signature = None
+        else:
+            size, digest = reused
+            expected_signature = staged.signature
         if _signature(source.stat()) != before:
             raise _conflict("MBOX changed while fingerprinting")
         conversion = asdict(options)
@@ -666,8 +732,11 @@ def convert_mbox_resumable(
         with ResumeJournal(root, contract, bundles=bundles) as journal:
             if _signature(source.stat()) != before:
                 raise _conflict("MBOX changed before framing")
-            with closing(iter_mbox(source, limits=limits, unescape=unescape, **cancel_options)) as records:
-                for record in records:
+            with closing(_frame_mbox(
+                source, limits=limits, unescape=unescape, defer=journal.receipt_hint,
+                expected_signature=expected_signature, **cancel_options,
+            )) as records:
+                for record, materialize in records:
                     _raise_if_cancelled(cancel_requested)
                     # The staged member name is fixed, so the journal identity
                     # is stable across reruns that stage it again.
@@ -680,6 +749,9 @@ def convert_mbox_resumable(
                             locator, output, True, provenance(record), receipt["diagnostics"],
                         )
                     else:
+                        if materialize is not None:
+                            # A likely hit missed: stage the EML only now.
+                            record = replace(record, path=materialize())
                         retained = journal.retained_limit(identity)
                         attempt = journal.start(identity)
                         outcome = "new" if attempt == 1 else "retried"

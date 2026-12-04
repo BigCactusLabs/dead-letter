@@ -2,16 +2,20 @@ import { CSRF_HEADER_NAME, apiFetch, clearCachedCsrfToken, getCsrfToken, isCsrfF
 import {
   firstErrorMessage,
   isTerminalStatus,
+  keepIfSame,
   mboxResumeErrorMessage,
   mboxUploadErrorMessage,
   mboxUploadUrl,
   normalizeDiagnostics,
   normalizeErrors,
   normalizeRecoveryActions,
+  pageHidden,
 } from "../lib/helpers.js";
 
 const REQUIRED_JOB_KEYS = ["status", "cancel_requested", "output_location", "progress", "summary", "errors"];
 const MAX_TRANSIENT_POLL_ERRORS = 3;
+const POLL_INTERVAL_MS = 800;
+const UPLOAD_PROGRESS_INTERVAL_MS = 100;
 const RETRY_START_MESSAGES = Object.freeze({
   retry_with_html_repair: "Retry started with HTML repair enabled.",
   retry_with_html_fallback: "Retry started with plain-text fallback enabled.",
@@ -43,6 +47,8 @@ export function registerJobStore(Alpine) {
     errors: [],
     timestamps: { created_at: null, started_at: null, finished_at: null },
     pollHandle: null,
+    // Polling is wanted but its timer is stopped while the page is hidden.
+    pollPaused: false,
     pollSessionId: 0,
     pollInFlight: false,
     activePollController: null,
@@ -66,14 +72,15 @@ export function registerJobStore(Alpine) {
         outputLocation.strategy === "cabinet" &&
         typeof outputLocation.cabinet_path === "string"
       ) {
-        this.outputLocation = {
+        const next = {
           strategy: "cabinet",
           cabinet_path: outputLocation.cabinet_path,
           bundle_path: typeof outputLocation.bundle_path === "string" ? outputLocation.bundle_path : null,
         };
         if (typeof outputLocation.job_path === "string") {
-          this.outputLocation.job_path = outputLocation.job_path;
+          next.job_path = outputLocation.job_path;
         }
+        this.outputLocation = keepIfSame(this.outputLocation, next);
         return;
       }
       this.outputLocation = null;
@@ -142,6 +149,12 @@ export function registerJobStore(Alpine) {
     },
 
     noteTransientPollFailure(message) {
+      if (!this.pollHandle && !this.pollPaused) {
+        // A one-off fetch has no timer to retry it.
+        this.setOpError(message);
+        this.stopPolling();
+        return;
+      }
       this.pollErrorCount += 1;
       if (this.pollErrorCount < MAX_TRANSIENT_POLL_ERRORS) {
         this.setOpError(`${message} Retrying (${this.pollErrorCount}/${MAX_TRANSIENT_POLL_ERRORS - 1}).`);
@@ -248,15 +261,38 @@ export function registerJobStore(Alpine) {
         xhr.setRequestHeader(CSRF_HEADER_NAME, token);
         xhr.setRequestHeader("X-Dead-Letter-Filename", encodeURIComponent(file.name));
         xhr.setRequestHeader("X-Dead-Letter-Upload-Length", String(file.size));
+        // Browsers fire progress many times a second; apply at most one update per interval and the latest value last.
+        let pendingProgress = null;
+        let progressTimer = null;
+        let lastProgressAt = -Infinity;
+        const flushProgress = () => {
+          if (progressTimer !== null) {
+            clearTimeout(progressTimer);
+            progressTimer = null;
+          }
+          if (!pendingProgress) return;
+          const { loaded, total } = pendingProgress;
+          pendingProgress = null;
+          lastProgressAt = Date.now();
+          if (this.upload) this.upload = { ...this.upload, loaded, total };
+        };
         xhr.upload.onprogress = (event) => {
           if (!this.upload) return;
-          this.upload = { ...this.upload, loaded: event.loaded, total: event.lengthComputable ? event.total : file.size };
+          pendingProgress = { loaded: event.loaded, total: event.lengthComputable ? event.total : file.size };
+          const wait = UPLOAD_PROGRESS_INTERVAL_MS - (Date.now() - lastProgressAt);
+          if (wait <= 0) {
+            flushProgress();
+          } else if (progressTimer === null) {
+            progressTimer = setTimeout(flushProgress, wait);
+          }
         };
         xhr.upload.onload = () => {
+          flushProgress();
           // Every byte is sent; from here the server may already be starting the job.
           if (this.upload) this.upload = { ...this.upload, loaded: this.upload.total, sent: true };
         };
         xhr.onload = () => {
+          flushProgress();
           let payload = null;
           try {
             payload = JSON.parse(xhr.responseText);
@@ -266,8 +302,14 @@ export function registerJobStore(Alpine) {
           resolve({ status: xhr.status, payload });
         };
         // After the last byte, a lost connection says nothing about whether the server started the job.
-        xhr.onerror = () => resolve({ status: 0, payload: null, sent: Boolean(this.upload?.sent) });
-        xhr.onabort = () => resolve({ status: 0, payload: null, aborted: true });
+        xhr.onerror = () => {
+          flushProgress();
+          resolve({ status: 0, payload: null, sent: Boolean(this.upload?.sent) });
+        };
+        xhr.onabort = () => {
+          flushProgress();
+          resolve({ status: 0, payload: null, aborted: true });
+        };
         xhr.send(file);
       });
     },
@@ -308,10 +350,41 @@ export function registerJobStore(Alpine) {
 
     startPolling() {
       this.stopPolling();
-      const sessionId = this.pollSessionId;
       this.pollErrorCount = 0;
-      this.poll(sessionId);
-      this.pollHandle = window.setInterval(() => this.poll(sessionId), 800);
+      this.poll(this.pollSessionId);
+      this.schedulePolling();
+    },
+
+    // Start the poll timer, or leave polling paused until the page is visible again.
+    schedulePolling() {
+      if (pageHidden()) {
+        this.pollPaused = true;
+        return;
+      }
+      const sessionId = this.pollSessionId;
+      this.pollPaused = false;
+      this.pollHandle = window.setInterval(() => this.poll(sessionId), POLL_INTERVAL_MS);
+    },
+
+    // A hidden page stops its poll timer; a visible one polls at once and resumes the timer.
+    handleVisibilityChange(hidden) {
+      if (hidden) {
+        if (!this.pollHandle) return;
+        window.clearInterval(this.pollHandle);
+        this.pollHandle = null;
+        this.pollPaused = true;
+        return;
+      }
+      if (!this.pollPaused || this.pollHandle) return;
+      this.poll(this.pollSessionId);
+      this.schedulePolling();
+    },
+
+    // Fetch a finished job's details once; it has no further state to poll for.
+    refreshFinished() {
+      this.stopPolling();
+      this.pollErrorCount = 0;
+      this.poll(this.pollSessionId);
     },
 
     resumePolling() {
@@ -328,6 +401,7 @@ export function registerJobStore(Alpine) {
         window.clearInterval(this.pollHandle);
         this.pollHandle = null;
       }
+      this.pollPaused = false;
       if (this.activePollController) {
         this.activePollController.abort();
         this.activePollController = null;
@@ -383,30 +457,31 @@ export function registerJobStore(Alpine) {
 
         this.status = payload.status;
         this.kind = payload.kind === "mbox" ? "mbox" : "eml";
-        this.mbox = this.kind === "mbox" && payload.mbox ? payload.mbox : null;
+        this.mbox = keepIfSame(this.mbox, this.kind === "mbox" && payload.mbox ? payload.mbox : null);
         this.cancelRequested = Boolean(payload.cancel_requested);
         this.resumable = this.kind === "mbox" && Boolean(payload.resumable);
         this.applyOutputLocation(payload.output_location);
-        this.progress = {
+        // Unchanged fields keep their reference so watchers and bindings do not rerun on every poll.
+        this.progress = keepIfSame(this.progress, {
           total: Number(payload.progress.total || 0),
           completed: Number(payload.progress.completed || 0),
           failed: Number(payload.progress.failed || 0),
           current: payload.progress.current || null,
-        };
-        this.summary = {
+        });
+        this.summary = keepIfSame(this.summary, {
           written: Number(payload.summary.written || 0),
           skipped: Number(payload.summary.skipped || 0),
           errors: Number(payload.summary.errors || 0),
-        };
-        this.errors = Array.isArray(payload.errors) ? payload.errors : [];
-        this.timestamps = {
+        });
+        this.errors = keepIfSame(this.errors, Array.isArray(payload.errors) ? payload.errors : []);
+        this.timestamps = keepIfSame(this.timestamps, {
           created_at: payload.created_at || null,
           started_at: payload.started_at || null,
           finished_at: payload.finished_at || null,
-        };
-        this.diagnostics = normalizeDiagnostics(payload.diagnostics);
+        });
+        this.diagnostics = keepIfSame(this.diagnostics, normalizeDiagnostics(payload.diagnostics));
         this.reportPath = typeof payload.report_path === "string" ? payload.report_path : null;
-        this.recoveryActions = normalizeRecoveryActions(payload.recovery_actions);
+        this.recoveryActions = keepIfSame(this.recoveryActions, normalizeRecoveryActions(payload.recovery_actions));
         if (!this.diagnostics) {
           this.diagnosticsOpen = false;
         }

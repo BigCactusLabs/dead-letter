@@ -73,7 +73,11 @@ results = convert_mbox_archive(
 Each run stages the selected member again to a new private path. The journal
 binds the resolved archive path, the member name and its archive metadata, and
 the staged member's SHA-256, never the random staging path, so a rerun of the
-same archive and member reuses completed bundles. A different member, or the
+same archive and member reuses completed bundles. The member's SHA-256 is the one
+computed while it was staged; resume does not read the staged member a second
+time to hash it unless the staged file's device, inode, size or modification
+time has changed since staging, in which case it hashes every byte again.
+A different member, or the
 same archive renamed or moved, is `mbox_resume_mismatch`. Provenance and output
 bytes match a non-resumed import of the same member.
 
@@ -91,7 +95,10 @@ this changed converter, not silently migrated.
 
 Each record binds the scanner's ordinal, original stored-byte hash and offsets.
 The archive is hashed with bounded reads before each run, then scanned in source
-order; every completed output file is also hashed before reuse. Resume saves MIME
+order; every completed output file is also hashed before reuse. A record with a
+saved receipt is framed and hashed without writing its temporary EML; the EML is
+staged from the same byte range, re-read and re-hashed, only if the receipt
+cannot be reused. Resume saves MIME
 conversion work, not the full-source verification/framing pass. It is not a
 constant-time seek checkpoint. The source must remain immutable during a run;
 metadata checks detect ordinary replacement/mutation, not adversarial restoration

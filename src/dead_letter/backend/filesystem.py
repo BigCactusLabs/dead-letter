@@ -72,7 +72,7 @@ class FilesystemBrowser:
             raise ValueError(f"path is not a directory: {relative_path}")
 
         entries: list[FsEntry] = []
-        for item in sorted(target.iterdir(), key=lambda child: child.name.lower()):
+        for item in target.iterdir():
             if item.name.startswith("."):
                 continue
 

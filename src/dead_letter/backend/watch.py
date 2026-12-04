@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections import Counter, OrderedDict
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
@@ -14,6 +17,17 @@ from watchfiles import Change, DefaultFilter, awatch
 from dead_letter.backend.filesystem import FilesystemBrowser
 from dead_letter.backend.schemas import ErrorItem
 from dead_letter.backend.schemas import JobCreateRequest, JobOptions
+from dead_letter.core.mime import _open_regular_file
+
+
+def _is_appledouble(path: Path) -> bool:
+    # The caller checked this resolved path against the watch root. Bind the
+    # short header read to the regular file at that path, even if it changes.
+    listed = path.lstat()
+    with _open_regular_file(path) as (handle, opened):
+        if not opened.st_ino or not os.path.samestat(listed, opened) or path.resolve(strict=True) != path:
+            raise OSError(f"Watch candidate changed before reading its header: {path}")
+        return handle.read(4) == b"\x00\x05\x16\x07"
 
 
 class _JobCreator(Protocol):
@@ -51,16 +65,25 @@ class WatchManager:
         stable_poll_interval: float = 0.2,
         stable_observations_required: int = 2,
         stable_timeout_seconds: float = 5.0,
+        max_concurrent_checks: int = 32,
+        max_pending_paths: int = 1024,
     ) -> None:
+        if max_concurrent_checks < 1:
+            raise ValueError("max_concurrent_checks must be at least 1")
+        if max_pending_paths < max_concurrent_checks:
+            raise ValueError("max_pending_paths must be at least max_concurrent_checks")
         self._browser = browser
         self._dedupe_window_seconds = dedupe_window_seconds
         self._stable_poll_interval = stable_poll_interval
         self._stable_observations_required = stable_observations_required
         self._stable_timeout_seconds = stable_timeout_seconds
+        self._max_concurrent_checks = max_concurrent_checks
+        self._max_pending_paths = max_pending_paths
         self._task: asyncio.Task[None] | None = None
         self._stop_event: asyncio.Event | None = None
         self._status = WatchStatus()
-        self._recent_paths: dict[Path, float] = {}
+        self._upload_paths: Counter[Path] = Counter()
+        self._recent_paths: OrderedDict[Path, float] = OrderedDict()
 
     def status(self) -> WatchStatus:
         return WatchStatus(
@@ -73,11 +96,30 @@ class WatchManager:
             latest_job_id=self._status.latest_job_id,
         )
 
+    @contextmanager
+    def reserve_upload(self, path: Path) -> Iterator[None]:
+        """Cover a visible upload for the entire copy, even across Watch startup."""
+        self._upload_paths[path] += 1
+        try:
+            yield
+        finally:
+            self._upload_paths[path] -= 1
+            if not self._upload_paths[path]:
+                del self._upload_paths[path]
+            # A final change may still be in the filesystem event queue.
+            self._remember_recent_path(path)
+
     def suppress_path(self, path: str | Path) -> None:
         self._remember_recent_path(Path(path).expanduser().resolve())
 
+    def release_suppressed_path(self, path: str | Path) -> None:
+        """Withdraw a suppression whose upload did not become a job."""
+        self._recent_paths.pop(Path(path).expanduser().resolve(), None)
+
     async def start(self, path: str, options: dict[str, object], job_manager: _JobCreator) -> None:
-        if self._status.active:
+        # A previous session whose task is still shutting down (an unfinished
+        # stop(), or awatch() ending on its own) still owns this manager's state.
+        if self._status.active or (self._task is not None and not self._task.done()):
             raise RuntimeError("watch session already active")
 
         raw_path = Path(path).expanduser()
@@ -91,12 +133,21 @@ class WatchManager:
         if not resolved.is_dir():
             raise ValueError(f"path is not a directory: {path}")
 
-        startup_paths = self._snapshot_existing_eml_files(resolved)
+        job_options = JobOptions.model_validate(options)
         self._recent_paths.clear()
         self._stop_event = asyncio.Event()
         self._status = WatchStatus(active=True, path=str(resolved))
-        job_options = JobOptions.model_validate(options)
-        self._task = asyncio.create_task(self._watch_loop(resolved, startup_paths, job_options, job_manager))
+        snapshot_taken = asyncio.Event()
+        task = asyncio.create_task(self._watch_loop(resolved, job_options, job_manager, snapshot_taken))
+        self._task = task
+        # Return once live monitoring is registered and the startup snapshot has
+        # been taken after it, so a file created after start() returns is seen by
+        # the live watcher rather than falling between the snapshot and awatch().
+        snapshot_wait = asyncio.create_task(snapshot_taken.wait())
+        try:
+            await asyncio.wait({snapshot_wait, task}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            snapshot_wait.cancel()
 
     async def stop(self) -> None:
         task = self._task
@@ -118,6 +169,10 @@ class WatchManager:
             except Exception as exc:  # pragma: no cover - defensive shutdown guard
                 self._record_failure(None, exc)
 
+        # A newer session may have started while this stop() was awaiting the
+        # old task; its state is not this stop()'s to clear.
+        if self._task is not task or self._stop_event is not stop_event:
+            return
         self._status.active = False
         self._task = None
         self._stop_event = None
@@ -125,49 +180,175 @@ class WatchManager:
     async def _watch_loop(
         self,
         directory: Path,
-        startup_paths: list[Path],
         options: JobOptions,
         job_manager: _JobCreator,
+        snapshot_taken: asyncio.Event,
     ) -> None:
         if self._stop_event is None:
             raise RuntimeError("watch stop event is not initialized")
         stop_event = self._stop_event
+        status = self._status
+        queue: asyncio.Queue[Path | None] = asyncio.Queue(maxsize=self._max_pending_paths)
+        pending: set[Path] = set()
+        in_flight: dict[Path, bool] = {}
+        workers = [
+            asyncio.create_task(self._stability_worker(queue, pending, in_flight, options, job_manager))
+            for _ in range(self._max_concurrent_checks)
+        ]
+        live_task: asyncio.Task[None] | None = None
+        cancelled = False
 
         try:
-            for candidate in startup_paths:
+            # watchfiles registers the OS watch in RustNotify's constructor, which
+            # awatch() calls synchronously on its first step, before its first
+            # suspension. live_started is set in that same step, so once it is
+            # set (or the task has ended) live monitoring is registered and the
+            # startup snapshot below cannot miss a file the watcher also misses.
+            live_started = asyncio.Event()
+            live_task = asyncio.create_task(
+                self._consume_live_events(directory, queue, pending, in_flight, stop_event, live_started)
+            )
+            while not live_started.is_set() and not live_task.done():
+                await asyncio.sleep(0)
+            if live_task.done():
+                await live_task
+                return
+
+            startup_paths = await asyncio.to_thread(self._snapshot_existing_eml_files, directory)
+            snapshot_taken.set()
+            for candidate in self._drop_recent_duplicates(startup_paths, monotonic()):
                 if stop_event.is_set():
-                    return
-                try:
-                    await self._process_candidate(candidate, options, job_manager)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    self._record_failure(candidate, exc)
+                    break
+                await self._enqueue_candidate(candidate, queue, pending, in_flight)
 
-            async for changes in awatch(
-                directory,
-                watch_filter=_EmlFilter(),
-                stop_event=stop_event,
-                debounce=300,
-                step=75,
-            ):
-                for change_type, changed_path in sorted(changes, key=lambda item: item[1]):
-                    if change_type not in {Change.added, Change.modified}:
-                        continue
-
-                    candidate = Path(changed_path).resolve()
-                    try:
-                        await self._process_candidate(candidate, options, job_manager)
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as exc:
-                        self._record_failure(candidate, exc)
+            await live_task
         except asyncio.CancelledError:
-            pass
+            cancelled = True
         except Exception as exc:  # pragma: no cover - defensive watcher guard
             self._record_failure(None, exc)
         finally:
-            self._status.active = False
+            status.active = False
+            await self._shutdown_workers(queue, workers, live_task, cancel=cancelled)
+
+    async def _consume_live_events(
+        self,
+        directory: Path,
+        queue: asyncio.Queue[Path | None],
+        pending: set[Path],
+        in_flight: dict[Path, bool],
+        stop_event: asyncio.Event,
+        started: asyncio.Event,
+    ) -> None:
+        started.set()
+        async for changes in awatch(
+            directory,
+            watch_filter=_EmlFilter(),
+            stop_event=stop_event,
+            debounce=300,
+            step=75,
+        ):
+            received_at = monotonic()
+            received = (
+                Path(changed_path).resolve()
+                for change_type, changed_path in sorted(changes, key=lambda item: item[1])
+                if change_type in {Change.added, Change.modified}
+            )
+            for candidate in self._drop_recent_duplicates(received, received_at):
+                await self._enqueue_candidate(candidate, queue, pending, in_flight)
+
+    async def _enqueue_candidate(
+        self,
+        candidate: Path,
+        queue: asyncio.Queue[Path | None],
+        pending: set[Path],
+        in_flight: dict[Path, bool],
+    ) -> None:
+        # Callers have already judged suppression for the batch this path came
+        # in; the wait for queue space below does not judge it again.
+        if candidate in pending:
+            # A check already running may have sampled the file before this
+            # change; flag it so the worker checks again if it does not submit.
+            if candidate in in_flight:
+                in_flight[candidate] = True
+            return
+        pending.add(candidate)
+        await queue.put(candidate)
+
+    async def _stability_worker(
+        self,
+        queue: asyncio.Queue[Path | None],
+        pending: set[Path],
+        in_flight: dict[Path, bool],
+        options: JobOptions,
+        job_manager: _JobCreator,
+    ) -> None:
+        recheck: Path | None = None
+        while True:
+            if recheck is not None and queue.full():
+                # Rescheduling never waits for queue space: take the head of the
+                # full queue, and the recheck takes the slot that frees.
+                candidate = queue.get_nowait()
+                queue.put_nowait(recheck)
+            else:
+                if recheck is not None:
+                    queue.put_nowait(recheck)
+                candidate = await queue.get()
+            recheck = None
+            if candidate is None:
+                return
+            try:
+                # One check per dequeue. A check that ends without submitting
+                # runs again only if an event arrived during it, and then from
+                # the back of the queue (still pending, so never queued twice),
+                # so a file that keeps changing cannot hold this worker while
+                # other candidates wait. A failed check has already waited a
+                # poll interval after its last sample, so a recheck taken
+                # straight back off the queue does not sample any sooner.
+                in_flight[candidate] = False
+                if self._stop_event is None or self._stop_event.is_set():
+                    continue
+                submitted = await self._process_candidate(candidate, options, job_manager)
+                if not submitted and in_flight[candidate]:
+                    recheck = candidate
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self._record_failure(candidate, exc)
+            finally:
+                in_flight.pop(candidate, None)
+                if recheck is None:
+                    pending.discard(candidate)
+
+    async def _shutdown_workers(
+        self,
+        queue: asyncio.Queue[Path | None],
+        workers: list[asyncio.Task[None]],
+        live_task: asyncio.Task[None] | None,
+        *,
+        cancel: bool,
+    ) -> None:
+        children = [*workers, *([live_task] if live_task is not None else [])]
+        if live_task is not None:
+            live_task.cancel()
+        if cancel:
+            for child in children:
+                child.cancel()
+        else:
+            # Drop queued candidates, then let each worker finish its in-flight
+            # candidate (stability checks return early once stop is requested)
+            # and exit on a sentinel; a recheck it reschedules lands behind the
+            # sentinels and is dropped too.
+            while not queue.empty():
+                queue.get_nowait()
+            for _ in workers:
+                queue.put_nowait(None)
+        try:
+            await asyncio.gather(*children, return_exceptions=True)
+        except asyncio.CancelledError:
+            for child in children:
+                child.cancel()
+            await asyncio.gather(*children, return_exceptions=True)
+            raise
 
     async def _wait_for_stable_file(self, path: Path) -> Path | None:
         deadline = monotonic() + self._stable_timeout_seconds
@@ -200,17 +381,20 @@ class WatchManager:
         candidate: Path,
         options: JobOptions,
         job_manager: _JobCreator,
-    ) -> None:
+    ) -> bool:
+        """Check one candidate; return True once it no longer needs a recheck."""
         if self._is_recent_duplicate(candidate):
-            return
+            return True
 
         stable_path = await self._wait_for_stable_file(candidate)
         if stable_path is None:
-            return
+            return False
         if not self._is_within_active_watch_root(stable_path):
-            return
+            return True
+        if stable_path.name.startswith("._") and await asyncio.to_thread(_is_appledouble, stable_path):
+            return True
         if self._is_recent_duplicate(stable_path):
-            return
+            return True
 
         self._remember_recent_path(stable_path)
         self._status.files_detected += 1
@@ -224,6 +408,7 @@ class WatchManager:
         latest_job_id = getattr(created_job, "id", None)
         if isinstance(latest_job_id, str) and latest_job_id:
             self._status.latest_job_id = latest_job_id
+        return True
 
     def _snapshot_existing_eml_files(self, directory: Path) -> list[Path]:
         dir_filter = DefaultFilter()
@@ -245,18 +430,36 @@ class WatchManager:
 
         return startup_paths
 
+    def _drop_recent_duplicates(self, paths: Iterable[Path], received_at: float) -> list[Path]:
+        """Judge a received batch: drop paths suppressed or inside the dedupe window.
+
+        Suppression (an upload /api/import already turned into a job) is judged
+        for every path of the batch before any of them waits for queue space, so
+        a path suppressed on receipt stays dropped even if its window ends while
+        an earlier path of the batch waits.
+        """
+        self._expire_recent_paths(received_at)
+        return [path for path in paths if path not in self._recent_paths and path not in self._upload_paths]
+
+    def _expire_recent_paths(self, now: float) -> None:
+        # Entries are ordered by their latest observation, including renewals.
+        while self._recent_paths:
+            oldest = next(iter(self._recent_paths.values()))
+            if now - oldest < self._dedupe_window_seconds:
+                break
+            self._recent_paths.popitem(last=False)
+
     def _is_recent_duplicate(self, path: Path) -> bool:
-        now = monotonic()
-        self._recent_paths = {
-            candidate: seen_at
-            for candidate, seen_at in self._recent_paths.items()
-            if now - seen_at < self._dedupe_window_seconds
-        }
+        if path in self._upload_paths:
+            return True
         seen_at = self._recent_paths.get(path)
-        return seen_at is not None and now - seen_at < self._dedupe_window_seconds
+        return seen_at is not None and monotonic() - seen_at < self._dedupe_window_seconds
 
     def _remember_recent_path(self, path: Path) -> None:
-        self._recent_paths[path] = monotonic()
+        now = monotonic()
+        self._expire_recent_paths(now)
+        self._recent_paths[path] = now
+        self._recent_paths.move_to_end(path)
 
     def _is_within_active_watch_root(self, path: Path) -> bool:
         if self._status.path is None:

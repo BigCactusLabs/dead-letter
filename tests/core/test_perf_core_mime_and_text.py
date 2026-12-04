@@ -470,6 +470,133 @@ def test_core12_serialize_markdown_handles_lone_surrogates_via_safe_dumper_fallb
     assert r"\uDCFF" in serialized or r"\udcff" in serialized.lower()
 
 
+
+def _calendar_eml_bytes(ics: str) -> bytes:
+    message = EmailMessage(policy=policy.SMTP)
+    message["From"] = "alice@example.com"
+    message["To"] = "bob@example.com"
+    message["Subject"] = "Invite"
+    message["Date"] = "Mon, 28 Sep 2026 12:00:00 +0000"
+    message.set_content("Plain body.")
+    message.add_attachment(
+        ics.encode("utf-8"), maintype="text", subtype="calendar", filename="invite.ics"
+    )
+    return bytes(message)
+
+
+_SMALL_ICS = (
+    "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\n"
+    "DTSTART:20260306T140000Z\r\nSUMMARY:Sync\r\n"
+    "END:VEVENT\r\nEND:VCALENDAR\r\n"
+)
+
+
+def test_i321_disabled_calendar_summary_skips_calendar_decode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dead_letter.core import _pipeline
+    from dead_letter.core.types import ConvertOptions
+
+    source = tmp_path / "invite.eml"
+    source.write_bytes(_calendar_eml_bytes(_SMALL_ICS))
+    calls: list[int] = []
+    original = mime_module.extract_calendar_parts
+
+    def spy(raw_attachments):
+        calls.append(len(raw_attachments))
+        return original(raw_attachments)
+
+    monkeypatch.setattr(mime_module, "extract_calendar_parts", spy)
+
+    _result, disabled, rendered_off, _diag = _pipeline._build_rendered_markdown(
+        source, ConvertOptions(no_calendar_summary=True)
+    )
+    assert calls == []
+    assert disabled.calendar_parts == []
+    assert "calendar" not in rendered_off.front_matter
+
+    _result, enabled, rendered_on, _diag = _pipeline._build_rendered_markdown(
+        source, ConvertOptions()
+    )
+    assert calls == [1]
+    assert rendered_on.front_matter["calendar"] == ["Sync (2026-03-06T14:00:00+00:00)"]
+    # The calendar part is listed and written exactly as before either way.
+    assert disabled.attachments == enabled.attachments == ["invite.ics"]
+    assert rendered_off.front_matter["attachments"] == rendered_on.front_matter["attachments"]
+    assert [(p.filename, p.payload) for p in disabled.attachment_parts] == [
+        (p.filename, p.payload) for p in enabled.attachment_parts
+    ]
+
+
+def test_i321_stdlib_fallback_skips_calendar_payload_when_not_summarized(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    raw = _mixed_stdlib_fallback_eml_bytes()
+    _mailparser_without_attachments(monkeypatch)
+    decoded_files: list[str] = []
+    original_encode = mime_module._encode_stdlib_part_payload
+
+    def spy_encode(part: Message, *, charset: str) -> str:
+        decoded_files.append(str(part.get_filename() or ""))
+        return original_encode(part, charset=charset)
+
+    monkeypatch.setattr(mime_module, "_encode_stdlib_part_payload", spy_encode)
+
+    parsed = parse_eml_bytes(
+        raw,
+        source=tmp_path / "stdlib-no-cal.eml",
+        include_attachment_payloads=False,
+        include_inline_data_uris=False,
+        include_calendar_parts=False,
+    )
+    assert parsed.attachments == ["logo.png", "empty.bin", "report.bin", "invite.ics"]
+    assert parsed.calendar_parts == []
+    assert decoded_files == []
+
+
+def test_i321_oversized_calendar_keeps_attachment_and_warns(tmp_path: Path) -> None:
+    from dead_letter.core import _pipeline
+    from dead_letter.core.calendar import MAX_CALENDAR_PARSE_BYTES
+    from dead_letter.core.types import ConvertOptions
+
+    big = _SMALL_ICS.replace("SUMMARY:Sync", "SUMMARY:Sync\r\nDESCRIPTION:" + "d" * MAX_CALENDAR_PARSE_BYTES)
+    source = tmp_path / "big-invite.eml"
+    source.write_bytes(_calendar_eml_bytes(big))
+
+    _result, parsed, rendered, diagnostics = _pipeline._build_rendered_markdown(
+        source, ConvertOptions()
+    )
+
+    assert "calendar" not in rendered.front_matter
+    assert parsed.attachments == ["invite.ics"]
+    assert rendered.front_matter["attachments"] == ["invite.ics"]
+    assert diagnostics is not None
+    codes = [warning["code"] for warning in diagnostics["warnings"]]
+    assert codes == ["calendar_summary_skipped"]
+    assert diagnostics["state"] == "degraded"
+
+
+def test_i321_snapshot_skips_calendar_decode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "invite.eml"
+    source.write_bytes(_calendar_eml_bytes(_SMALL_ICS))
+    calls: list[int] = []
+    original = mime_module.extract_calendar_parts
+
+    def spy(raw_attachments):
+        calls.append(len(raw_attachments))
+        return original(raw_attachments)
+
+    monkeypatch.setattr(mime_module, "extract_calendar_parts", spy)
+
+    snapshot = read_snapshot(source)
+
+    assert calls == []
+    assert snapshot.attachment_count == 1
+    assert "Sync" not in snapshot.diagnostics_json
+
+
 # --- CORE-12 L1: C fast path must stay byte-identical to yaml.safe_dump ---
 
 

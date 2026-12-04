@@ -21,10 +21,14 @@ class StreamingReport:
     """
 
     def __init__(self) -> None:
-        self._entries = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
+        self._entries = tempfile.TemporaryFile(mode="w+b")
         # One assignment commits the byte position and its counters together.
         # A signal or write error before it leaves only an uncommitted tail.
         self._checkpoint = (0, {"total": 0, "written": 0, "skipped": 0, "errors": 0})
+        # Set before each append writes, cleared after its commit. Only an
+        # append that may have left an uncommitted tail pays for a repair; the
+        # private spool needs no per-record flush (it never outlives us).
+        self._tail_dirty = False
 
     @property
     def total(self) -> int:
@@ -58,11 +62,14 @@ class StreamingReport:
             summary["skipped"] += 1
         else:
             summary["written"] += 1
-        self._entries.seek(self._checkpoint[0])
-        self._entries.truncate()
-        self._entries.write((",\n" if self.total else "") + encoded)
-        self._entries.flush()
-        self._checkpoint = (self._entries.tell(), summary)
+        data = ((",\n" if self.total else "") + encoded).encode("utf-8")
+        if self._tail_dirty:
+            self._entries.seek(self._checkpoint[0])
+            self._entries.truncate()
+        self._tail_dirty = True
+        self._entries.write(data)
+        self._checkpoint = (self._checkpoint[0] + len(data), summary)
+        self._tail_dirty = False
 
     def finish(
         self,
@@ -81,6 +88,8 @@ class StreamingReport:
         # Publish the committed prefix, never arbitrary bytes beyond it.
         self._entries.seek(self._checkpoint[0])
         self._entries.truncate()
+        # The copy below moves the spool position; the next append repairs it.
+        self._tail_dirty = True
         if status is None:
             status = (
                 "completed_with_errors" if self.errors and self.errors < self.total
@@ -107,8 +116,9 @@ class StreamingReport:
                 # Remove only the closing object brace, then stream the array.
                 out.write(json.dumps(report, ensure_ascii=False, indent=2)[:-1])
                 out.write(',\n"results": [\n')
+                out.flush()
                 self._entries.seek(0)
-                shutil.copyfileobj(self._entries, out, length=64 * 1024)
+                shutil.copyfileobj(self._entries, out.buffer, length=64 * 1024)
                 out.write("\n]}\n")
                 out.flush()
                 os.fsync(out.fileno())

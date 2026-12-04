@@ -99,7 +99,7 @@ The separate `typesafe-contracts` workflow installs the locked optional `typesaf
 extra and runs the analysis contract tests with fake HTTP only. The default
 source setup omits the SDK; `verify.py packaging` also runs these contracts
 against extra-enabled wheel/sdist installs. Locally:
-`uv run --locked --extra typesafe pytest -q tests/backend/test_typesafe_provider.py tests/backend/test_analysis_contracts.py tests/backend/test_analysis_eml.py`.
+`uv run --locked --extra typesafe pytest -q tests/backend/test_typesafe_provider.py tests/backend/test_analysis_contracts.py tests/backend/test_analysis_eml.py tests/backend/test_analysis_directory.py`.
 Restore SDK-free development with `uv sync --extra dev --locked` afterward.
 
 CI also builds/smokes MCPB on Linux, macOS, and Windows. Container-related

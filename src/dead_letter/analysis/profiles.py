@@ -97,6 +97,8 @@ class Profile:
     revision: str
     questions_json: str = field(repr=False)
     experimental: bool = True
+    # Hash of the frozen fields above; replace() starts a new, empty cache.
+    _digests: dict = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def questions(self) -> dict:
         return json.loads(self.questions_json)
@@ -109,12 +111,29 @@ class Profile:
 
     @property
     def sha256(self) -> str:
-        data = json.dumps(self.as_dict(), sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(data.encode("utf-8")).hexdigest()
+        value = self._digests.get("sha256")
+        if value is None:
+            data = json.dumps(self.as_dict(), sort_keys=True, separators=(",", ":"))
+            value = self._digests["sha256"] = hashlib.sha256(data.encode("utf-8")).hexdigest()
+        return value
+
+
+_BUILT_IN: dict[str, Profile] = {}
 
 
 def get_profile(name: str = "triage-v1") -> Profile:
-    """Return one of two built-in candidates; neither has live quality results."""
+    """Return one of two built-in candidates; neither has live quality results.
+
+    Profiles are immutable, so each built-in is constructed once per process.
+    """
+    if type(name) is str and name in _BUILT_IN:
+        return _BUILT_IN[name]
+    profile = _build_profile(name)
+    _BUILT_IN[profile.name] = profile
+    return profile
+
+
+def _build_profile(name: str) -> Profile:
     questions = {
         "reply_request_present": {"type": "noul", "instructions": _COMMON + _REPLY},
         "non_reply_action_request_present": {

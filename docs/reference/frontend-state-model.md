@@ -72,6 +72,7 @@ Priority order is fixed:
   - `latestJobId`
   - `latestJobStatus`
   - `pollHandle`
+  - `pollPaused`: polling is wanted but its timer is stopped while the page is hidden
   - `sessionId`
   - `pollInFlight`
   - `pollErrorCount`
@@ -99,6 +100,7 @@ Priority order is fixed:
   - `opInfo` (`$store.job`)
 - polling control (`$store.job`):
   - `pollHandle`
+  - `pollPaused`: polling is wanted but its timer is stopped while the page is hidden
   - `pollSessionId`
   - `pollInFlight`
   - `pollErrorCount`
@@ -198,21 +200,24 @@ All mutating `/api/*` requests are sent through `static/lib/api.js`. The helper 
 - Cabinet paths are rejected by backend.
 - Settings remain the place for editing watch path override and conversion options; the status-strip card only starts or stops watch.
 - `GET /api/watch` updates active state, resolved path, counters, last error, and latest watch-created job metadata.
-- When a latest watch job appears and no foreground job is running, the frontend adopts it into the main workspace polling flow.
+- When a latest watch job appears and no foreground job is running, the frontend adopts it into the main workspace polling flow. A watch job that is already terminal is fetched once (`refreshFinished()`) without starting a poll timer.
 - When a foreground job is still running, the latest watch job is queued and adopted after the foreground job reaches a terminal state.
 - Session guards prevent stale start/stop/poll responses from overwriting current watch state.
 - Failed stop requests preserve the current watch state, surface an operation error, and resume polling until the backend confirms the watcher has stopped.
-- `destroy()` aborts active poll/watch/cancel controllers and clears timers to avoid stale async writes after teardown.
+- `destroy()` aborts active poll/watch/cancel controllers, clears timers, and removes the `visibilitychange` listener to avoid stale async writes after teardown.
+- Watch status polls every 2000ms while the page is visible and pauses with the job poll when it is hidden (see Poll Job).
 
 ### Poll Job
 
 - Poll interval: 800ms.
+- While `document.hidden` is true, the job and watch poll timers are stopped (`pollPaused=true`); a `visibilitychange` back to visible polls immediately and restarts the timer, so a job that finished in the background shows its final state on return. A poll started on a hidden page fetches once and then waits.
 - `GET /api/jobs/{id}`.
 - Required keys: `status`, `cancel_requested`, `output_location`, `progress`, `summary`, `errors`.
 - Optional keys: `diagnostics`, `recovery_actions`.
 - Session/job-id guards reject stale responses.
 - Overlapping poll calls are prevented with `$store.job.pollInFlight`.
 - Polling stops on terminal status; reaching terminal triggers `$store.history.load()` to refresh aggregate counters and the job list.
+- A poll keeps the existing object for `progress`, `summary`, `errors`, `timestamps`, `diagnostics`, `recoveryActions`, `mbox` and `outputLocation` when the new value is structurally equal (`keepIfSame()`), so watchers and bindings do not rerun on unchanged polls.
 - File-job failures can populate `recoveryActions`; the current UI consumes `retry_with_html_repair` first and may later consume `retry_with_html_fallback` on a subsequent eligible failure.
 
 Terminal statuses:
@@ -224,7 +229,7 @@ Terminal statuses:
 
 ### Poll Failure and Retry
 
-- Network and 5xx failures use bounded retry (3 attempts).
+- Network and 5xx failures use bounded retry (3 attempts). A one-off fetch with no poll timer (`refreshFinished()`) reports the failure without a retry.
 - Non-retryable errors (missing keys, 404, 409) stop polling immediately.
 - Manual `resumePolling()` re-enables polling for non-terminal jobs.
 
@@ -291,7 +296,7 @@ Terminal statuses:
   - Watch card is interactive and remains visible outside Settings; disabled with tooltip when unconfigured
   - active Watch state uses an accent edge plus animated perimeter trace
 
-`liveAnnouncement` is updated on workspace transitions and in-progress polling updates to support aria-live feedback.
+`liveAnnouncement` is updated on workspace transitions and in-progress polling updates to support aria-live feedback; it is written only when its text changes.
 
 ## Safety Rules
 

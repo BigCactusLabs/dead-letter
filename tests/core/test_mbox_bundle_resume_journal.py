@@ -364,3 +364,54 @@ def test_recover_after_actual_process_death(tmp_path, point):
             assert recovered[2] == ("reused" if point == "committed" else "recovered")
             assert tree(recovered[0].parent) == {"message.md": b"markdown", "source.eml": b"source", "attachments/data": b"attachment"}
         assert len(list(tmp_path.glob("00000001-*"))) == 1
+
+
+def _overfill(bundle, count):
+    for index in range(count):
+        (bundle / "attachments" / f"extra-{index:05d}.bin").write_bytes(b"")
+
+
+def test_over_limit_cleanup_validates_entries_in_constant_memory(tmp_path):
+    import tracemalloc
+
+    with journal(tmp_path) as j:
+        _, bundle = stage(j)
+        _overfill(bundle, resume.MAX_BUNDLE_FILES + 4000)
+        tracemalloc.start()
+        try:
+            j.failed(IDENTITY, {"code": "conversion_error", "message": "synthetic", "stage": "core"})
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        abandoned = j.state / f".abandoned-{j.name(IDENTITY)}-1" / j.name(IDENTITY)
+        assert len(list((abandoned / "attachments").iterdir())) == resume.MAX_BUNDLE_FILES + 4000 + 3
+    # A full Path list of ~8,000 members (plus its sorted copy) needs megabytes.
+    assert peak < 256 * 1024, peak
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlink creation requires separate Windows privilege")
+@pytest.mark.parametrize("defect", ["symlink", "nested", "top_level_symlink", "unexpected"])
+def test_over_limit_cleanup_still_refuses_links_and_extra_depth(tmp_path, monkeypatch, defect):
+    monkeypatch.setattr(resume, "MAX_BUNDLE_FILES", 3)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "private").write_bytes(b"keep")
+    with journal(tmp_path / "out") as j:
+        _, bundle = stage(j)
+        _overfill(bundle, 10)
+        if defect == "symlink":
+            (bundle / "attachments" / "zz-link").symlink_to(outside / "private")
+        elif defect == "nested":
+            (bundle / "attachments" / "zz-dir").mkdir()
+            (bundle / "attachments" / "zz-dir" / "deeper").write_bytes(b"x")
+        elif defect == "top_level_symlink":
+            (bundle / "source.eml").unlink()
+            (bundle / "source.eml").symlink_to(outside / "private")
+        else:
+            (bundle / "notes.txt").write_bytes(b"x")
+        before = tree(bundle)
+        with pytest.raises(resume.MboxResumeError, match="mbox_resume_conflict"):
+            j.failed(IDENTITY, {"code": "conversion_error", "message": "synthetic", "stage": "core"})
+        assert tree(bundle) == before
+        assert not list(j.state.glob(".abandoned-*"))
+        assert (outside / "private").read_bytes() == b"keep"

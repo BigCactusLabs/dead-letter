@@ -60,6 +60,14 @@ Alpine.data("deadLetterApp", () => ({
     this.$store.history.load();
     this.$store.job.loadResumable();
     this.$store.about.load();
+    // Background tabs stop polling; the stores fetch once and resume when the page is visible again.
+    this._onVisibilityChange = () => {
+      this.$store.job.handleVisibilityChange(document.hidden);
+      this.$store.watch.handleVisibilityChange(document.hidden);
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", this._onVisibilityChange);
+    }
     this.$watch("$store.settings.configured", (configured) => {
       if (configured) this.$store.job.loadResumable();
     });
@@ -98,7 +106,8 @@ Alpine.data("deadLetterApp", () => ({
     });
     this.$watch("$store.job.mbox", () => {
       if (this.workspaceState === "converting" && this.$store.job.kind === "mbox") {
-        this.liveAnnouncement = this.progressCountLabel + ". " + this.progressView.detail;
+        const msg = this.progressCountLabel + ". " + this.progressView.detail;
+        if (msg !== this.liveAnnouncement) this.liveAnnouncement = msg;
       }
     });
     // Upload progress fires many times a second; announce it in tenths.
@@ -112,6 +121,9 @@ Alpine.data("deadLetterApp", () => ({
 
   destroy() {
     const job = this.$store.job;
+    if (this._onVisibilityChange && typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this._onVisibilityChange);
+    }
     this.$store.job.stopPolling();
     this.$store.watch.cancelRequests();
     if (job.activeCancelController) {

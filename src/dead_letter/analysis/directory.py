@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Callable
 
 from dead_letter.analysis.contracts import DEFAULT_MODEL, AnalysisError
+from dead_letter.analysis.providers._cooldown import CooldownGate
 from dead_letter.analysis.providers.typesafe import (
     TypeSafeConfig, TypeSafeProvider, emit_disclosure, preflight,
 )
@@ -21,6 +22,10 @@ _THROTTLED = {
     "provider_rate_limited", "provider_unavailable", "provider_timeout",
     "provider_budget_exceeded", "provider_connection_failed",
 }
+
+
+class _NotStarted(Exception):
+    """An item stopped before preflight and any source read; it stays not_started."""
 
 
 def _path_key(path: Path) -> str:
@@ -187,10 +192,12 @@ async def analyze_directory(
     refused = collisions | outside
 
     stop = asyncio.Event()
-    checked = False
+    checked = preflight_failed = False
     workers = []
     first_outcomes = []
     throttle_streak = 0
+    counted_cooldowns: set[int] = set()
+    gate = CooldownGate()
 
     def stop_run(reason: str) -> None:
         if not stop.is_set() or reason == "authentication_failed":
@@ -198,16 +205,20 @@ async def analyze_directory(
         stop.set()
 
     def check_preflight(*, allow_remote: bool) -> None:
-        nonlocal checked
+        nonlocal checked, preflight_failed
+        if preflight_failed:
+            # A concurrent item's preflight failed first: this one read no source.
+            raise _NotStarted
         if not checked:
             try:
                 preflight(allow_remote=allow_remote)
             except AnalysisError:
+                preflight_failed = True
                 stop_run("preflight_failed")
                 raise
             checked = True
 
-    remote = TypeSafeProvider(effective, _preflight=check_preflight)
+    remote = TypeSafeProvider(effective, _preflight=check_preflight, _gate=gate)
     pending = iter(index for index in range(len(files)) if index not in refused)
     queue: asyncio.Queue[int] = asyncio.Queue(maxsize=jobs)
 
@@ -221,6 +232,7 @@ async def analyze_directory(
 
     def record(index: int, result: dict) -> None:
         nonlocal throttle_streak
+        joined = gate.joined(asyncio.current_task())
         sidecar = result.get("sidecar", {})
         reused = sidecar.get("outcome") == "reused"
         attempted = bool(result["attempts"]) and not reused
@@ -252,7 +264,13 @@ async def analyze_directory(
         code = result.get("error_code")
         if len(first_outcomes) < 3:
             first_outcomes.append(code)
-        throttle_streak = throttle_streak + 1 if code in _THROTTLED else 0
+        if code not in _THROTTLED:
+            throttle_streak = 0
+        elif code != "provider_rate_limited" or joined is None or joined not in counted_cooldowns:
+            throttle_streak += 1
+            if code == "provider_rate_limited" and joined is not None:
+                counted_cooldowns.add(joined)
+        # Otherwise this 429 joined a cooldown that already counted, in any order.
         if code in _AUTH:
             stop_run("authentication_failed")
             for task in workers:
@@ -260,15 +278,27 @@ async def analyze_directory(
                     task.cancel()
         elif len(first_outcomes) == 3 and all(code in _REJECTED for code in first_outcomes):
             stop_run("request_rejected")
-        elif throttle_streak >= 3:
+        elif throttle_streak >= 3 or gate.exceeded:
             stop_run("provider_throttled")
+
+    def fail(index: int, exc: Exception) -> None:
+        code = exc.code if isinstance(exc, AnalysisError) else "analysis_item_failed"
+        items[index].update(outcome="failed", error_code=code)
+        if getattr(exc, "discarded_fresh_result", False):
+            summary["billing_status"] = "unknown"
+            summary["items_with_unknown_usage"] += 1
 
     async def worker() -> None:
         while not stop.is_set():
+            if gate.exceeded:
+                # An over-limit Retry-After was observed; start no new message.
+                stop_run("provider_throttled")
+                return
             try:
                 index = queue.get_nowait()
             except asyncio.QueueEmpty:
                 return
+            gate.joined(asyncio.current_task())  # Drop any stale 429 from an earlier item.
             try:
                 # Re-check just before the first filesystem touch for this item.
                 if _contained_parent(targets[index], root) is None:
@@ -285,13 +315,14 @@ async def analyze_directory(
                 result = getattr(exc, "dead_letter_result", None)
                 if result is not None:
                     record(index, result)
+                elif isinstance(getattr(exc, "dead_letter_error", None), Exception):
+                    # Persistence finished with an error before cancellation propagated.
+                    fail(index, exc.dead_letter_error)
                 raise
+            except _NotStarted:
+                pass
             except Exception as exc:
-                code = exc.code if isinstance(exc, AnalysisError) else "analysis_item_failed"
-                items[index].update(outcome="failed", error_code=code)
-                if getattr(exc, "discarded_fresh_result", False):
-                    summary["billing_status"] = "unknown"
-                    summary["items_with_unknown_usage"] += 1
+                fail(index, exc)
             else:
                 record(index, result)
             finally:
@@ -309,7 +340,8 @@ async def analyze_directory(
         return summary
 
     try:
-        async with asyncio.TaskGroup() as group:
+        # One wire client serves every worker and closes before this returns or raises.
+        async with remote.session(), asyncio.TaskGroup() as group:
             for _ in range(jobs):
                 workers.append(group.create_task(worker()))
     except asyncio.CancelledError as exc:

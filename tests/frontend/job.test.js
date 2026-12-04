@@ -1294,3 +1294,229 @@ test("loadResumable() keeps the previous list when the refresh fails", async () 
   await job.loadResumable();
   assert.equal(job.resumableImports.length, 1);
 });
+
+
+async function settle() {
+  for (let turn = 0; turn < 5; turn += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+function setPageHidden(t, hidden) {
+  globalThis.document = { hidden };
+  t.after(() => { delete globalThis.document; });
+}
+
+test("a hidden page stops the job poll timer and a visible one polls at once and resumes it", async (t) => {
+  setPageHidden(t, false);
+  const requests = [];
+  const { job, intervals } = await createJobStore(
+    () => Promise.resolve(makeResponse({ jsonData: mboxStatus() })), requests
+  );
+  job.id = "archive-1";
+  job.startPolling();
+  await settle();
+  assert.equal(requests.length, 1);
+  assert.equal(intervals.size, 1);
+
+  globalThis.document.hidden = true;
+  job.handleVisibilityChange(true);
+  assert.equal(intervals.size, 0, "no timer runs while the page is hidden");
+  assert.equal(job.pollHandle, null);
+  assert.equal(job.pollPaused, true);
+
+  globalThis.document.hidden = false;
+  job.handleVisibilityChange(false);
+  await settle();
+  assert.equal(requests.length, 2, "returning to the page polls immediately");
+  assert.equal(intervals.size, 1);
+  assert.equal([...intervals.values()][0].delay, 800);
+  assert.equal(job.pollPaused, false);
+});
+
+test("a job that finishes while the page is hidden shows its final state on return", async (t) => {
+  setPageHidden(t, false);
+  const snapshots = [
+    mboxStatus(),
+    mboxStatus({ status: "succeeded", summary: { written: 3, skipped: 0, errors: 0 }, finished_at: "2026-10-27T10:05:00Z" }),
+  ];
+  const requests = [];
+  const { job, stores, intervals } = await createJobStore((url) => {
+    if (url === "/api/mbox/resumable") return Promise.resolve(makeResponse({ jsonData: { jobs: [] } }));
+    return Promise.resolve(makeResponse({ jsonData: snapshots.shift() }));
+  }, requests);
+  let historyLoads = 0;
+  stores.history = { load() { historyLoads += 1; } };
+  job.id = "archive-1";
+  job.startPolling();
+  await settle();
+
+  globalThis.document.hidden = true;
+  job.handleVisibilityChange(true);
+  // The interval would have fired here; with the page hidden nothing polls.
+  assert.equal(intervals.size, 0);
+  assert.equal(requests.length, 1);
+  assert.equal(job.status, "running");
+
+  globalThis.document.hidden = false;
+  job.handleVisibilityChange(false);
+  await settle();
+  assert.equal(job.status, "succeeded");
+  assert.equal(job.summary.written, 3);
+  assert.equal(job.timestamps.finished_at, "2026-10-27T10:05:00Z");
+  assert.equal(historyLoads, 1);
+  assert.equal(intervals.size, 0, "a finished job stops polling");
+  assert.equal(job.pollHandle, null);
+  assert.equal(job.pollPaused, false);
+});
+
+test("startPolling() on a hidden page polls once and waits for the page to be visible", async (t) => {
+  setPageHidden(t, true);
+  const requests = [];
+  const { job, intervals } = await createJobStore(
+    () => Promise.resolve(makeResponse({ jsonData: mboxStatus() })), requests
+  );
+  job.id = "archive-1";
+  job.startPolling();
+  await settle();
+  assert.equal(requests.length, 1);
+  assert.equal(intervals.size, 0);
+  assert.equal(job.pollPaused, true);
+
+  job.stopPolling();
+  globalThis.document.hidden = false;
+  job.handleVisibilityChange(false);
+  await settle();
+  assert.equal(requests.length, 1, "polling stopped while hidden stays stopped");
+  assert.equal(intervals.size, 0);
+});
+
+test("a finished watch job is fetched once without a poll timer", async () => {
+  const requests = [];
+  const { job, intervals } = await createJobStore(
+    () => Promise.resolve(makeResponse({ jsonData: mboxStatus({ status: "succeeded" }) })), requests
+  );
+  job.id = "watch-job-1";
+  job.status = "succeeded";
+  job.refreshFinished();
+  assert.equal(intervals.size, 0);
+  await settle();
+  assert.equal(requests.filter(({ url }) => url === "/api/jobs/watch-job-1").length, 1);
+  assert.equal(job.summary.written, 2);
+  assert.equal(intervals.size, 0);
+});
+
+test("a failed one-off fetch reports the failure without promising a retry", async () => {
+  const { job, intervals } = await createJobStore(
+    () => Promise.resolve(makeResponse({ ok: false, status: 503 }))
+  );
+  job.id = "watch-job-1";
+  job.status = "failed";
+  job.refreshFinished();
+  await settle();
+  assert.deepEqual(job.opErrors, ["Backend is temporarily unavailable."]);
+  assert.equal(intervals.size, 0);
+  assert.equal(job.pollHandle, null);
+});
+
+test("a poll with unchanged data keeps every field's reference", async () => {
+  const diagnostics = {
+    state: "degraded", selected_body: "html", segmentation_path: "html", client_hint: "gmail",
+    confidence: "medium", fallback_used: null, warnings: [{ code: "w", message: "warn" }],
+  };
+  const recovery = [{ kind: "retry_with_html_repair", label: "Retry", message: "retry me" }];
+  // Each response is a fresh object graph, as JSON parsing produces.
+  const snapshot = (overrides = {}) => JSON.parse(JSON.stringify(
+    mboxStatus({ diagnostics, recovery_actions: recovery, ...overrides })
+  ));
+  const snapshots = [snapshot(), snapshot(), snapshot({ progress: { total: 0, completed: 3, failed: 1, current: null } })];
+  const { job } = await createJobStore(() => Promise.resolve(makeResponse({ jsonData: snapshots.shift() })));
+  job.id = "archive-1";
+  const fields = ["progress", "summary", "errors", "timestamps", "diagnostics", "recoveryActions", "mbox", "outputLocation"];
+
+  await job.poll();
+  const first = Object.fromEntries(fields.map((field) => [field, job[field]]));
+  for (const field of fields) assert.ok(first[field], `${field} is set`);
+
+  await job.poll();
+  for (const field of fields) {
+    assert.equal(job[field], first[field], `${field} keeps its reference when unchanged`);
+  }
+
+  await job.poll();
+  assert.notEqual(job.progress, first.progress, "a changed field is replaced");
+  assert.equal(job.progress.completed, 3);
+  for (const field of fields.filter((name) => name !== "progress")) {
+    assert.equal(job[field], first[field], `${field} keeps its reference when only progress changed`);
+  }
+});
+
+test("upload progress updates at most every 100 ms and always ends on the latest value", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const { job } = await createUploadStore();
+  job.startPolling = () => {};
+  const assigned = [];
+  let upload = null;
+  Object.defineProperty(job, "upload", {
+    configurable: true,
+    get() { return upload; },
+    set(value) { upload = value; assigned.push(value ? { ...value } : value); },
+  });
+
+  const pending = job.uploadMbox(ARCHIVE_FILE, {});
+  const xhr = await nextXhr();
+  assigned.length = 0;
+
+  xhr.upload.onprogress({ loaded: 1, total: 10, lengthComputable: true });
+  assert.equal(job.upload.loaded, 1, "the first event applies at once");
+  xhr.upload.onprogress({ loaded: 2, total: 10, lengthComputable: true });
+  xhr.upload.onprogress({ loaded: 3, total: 10, lengthComputable: true });
+  assert.equal(job.upload.loaded, 1, "events inside the interval wait");
+  assert.equal(assigned.length, 1);
+
+  t.mock.timers.tick(100);
+  assert.equal(job.upload.loaded, 3, "the latest waiting value applies when the interval ends");
+  assert.equal(assigned.length, 2);
+
+  t.mock.timers.tick(40);
+  xhr.upload.onprogress({ loaded: 6, total: 10, lengthComputable: true });
+  assert.equal(job.upload.loaded, 3);
+  xhr.upload.onload();
+  assert.equal(job.upload.loaded, 10);
+  assert.equal(job.upload.sent, true);
+  assert.deepEqual(assigned.map(({ loaded }) => loaded), [1, 3, 6, 10], "load flushes the waiting value first");
+
+  t.mock.timers.tick(1000);
+  assert.equal(assigned.length, 4, "no timer fires after the flush");
+
+  xhr.respond(202, mboxStatus({ status: "queued" }));
+  assert.deepEqual(await pending, { ok: true });
+});
+
+test("upload progress waiting in the throttle is applied before an error or abort resolves", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  for (const finish of ["error", "abort"]) {
+    const { job } = await createUploadStore();
+    const assigned = [];
+    let upload = null;
+    Object.defineProperty(job, "upload", {
+      configurable: true,
+      get() { return upload; },
+      set(value) { upload = value; assigned.push(value ? { ...value } : value); },
+    });
+    const pending = job.uploadMbox(ARCHIVE_FILE, {});
+    const xhr = await nextXhr();
+    xhr.upload.onprogress({ loaded: 2, total: 10, lengthComputable: true });
+    xhr.upload.onprogress({ loaded: 7, total: 10, lengthComputable: true });
+    assert.equal(job.upload.loaded, 2);
+
+    if (finish === "error") xhr.onerror(); else job.cancelUpload();
+    await pending;
+    const values = assigned.filter(Boolean).map(({ loaded }) => loaded);
+    assert.equal(values.at(-1), 7, `${finish} flushes the latest progress`);
+    assert.equal(job.upload, null);
+    const count = assigned.length;
+    t.mock.timers.tick(1000);
+    assert.equal(assigned.length, count, `no timer fires after ${finish}`);
+  }
+});

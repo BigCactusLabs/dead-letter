@@ -23,7 +23,7 @@ function readStyles() {
   return fs.readFileSync(STYLES_PATH, "utf8");
 }
 
-function createApp(jobOverrides = {}) {
+function createApp(jobOverrides = {}, globals = {}) {
   let factory;
   const calls = [];
   const watchers = new Map();
@@ -36,6 +36,7 @@ function createApp(jobOverrides = {}) {
     ...helpers, Alpine, apiFetch: () => assert.fail("Unexpected app API request"),
     registerSettingsStore: noop, registerJobStore: noop,
     registerWatchStore: noop, registerHistoryStore: noop, registerAboutStore: noop,
+    ...globals,
   }, { filename: APP_PATH });
   const app = factory();
   app.$store = {
@@ -73,15 +74,35 @@ function assertWorkspacePanelHasInertBinding(html, panelClass) {
   );
 }
 
-test("watch card uses conic-gradient border animation", () => {
+function cssRule(css, selector) {
+  const match = css.match(new RegExp(`(?:^|\\n)${escapeRegex(selector)}\\s*\\{([^}]*)\\}`));
+  assert.ok(match, `missing rule ${selector}`);
+  return match[1];
+}
+
+test("watch card border animation rotates a pre-painted conic gradient with transform", () => {
   const html = readHtml();
   const css = readStyles();
 
   assert.doesNotMatch(html, /watch-trace-line/);
   assert.doesNotMatch(html, /<svg[^>]*class="[^"]*watch-trace/);
-  assert.match(css, /@property\s+--border-angle/);
-  assert.match(css, /@keyframes\s+border-rotate/);
-  assert.match(css, /conic-gradient/);
+  // Animating a custom property inside conic-gradient repaints every frame; transform is composited.
+  assert.doesNotMatch(css, /--border-angle/);
+  const keyframes = css.match(/@keyframes\s+border-rotate\s*\{([\s\S]*?\})\s*\}/);
+  assert.ok(keyframes, "border-rotate keyframes exist");
+  assert.match(keyframes[1], /to\s*\{\s*transform:[^;]*rotate\(360deg\)/);
+  assert.doesNotMatch(keyframes[1], /background|--/);
+  const active = cssRule(css, ".watch-card.active::before");
+  assert.match(active, /conic-gradient\(/);
+  assert.match(active, /animation:\s*border-rotate 5s linear infinite/);
+  assert.doesNotMatch(css, /will-change/);
+  // The rotated square covers the card's diagonal and the card clips it.
+  const before = cssRule(css, ".watch-card::before");
+  assert.match(before, /min-width:\s*150%/);
+  assert.match(before, /min-height:\s*150%/);
+  assert.match(before, /aspect-ratio:\s*1/);
+  assert.match(cssRule(css, ".stat-card-button"), /overflow:\s*hidden/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.watch-card\.active::before\s*\{\s*animation:\s*none;/);
 });
 
 test("index.html loads app.js as ES module", () => {
@@ -567,4 +588,68 @@ test("init loads the running package version without blocking the workflow", () 
   app.init();
   assert.equal(app.$store.about.loads, 1);
   assert.deepEqual(calls, []);
+});
+
+test("page visibility changes pause and resume both stores, and destroy removes the listener", () => {
+  const listeners = new Map();
+  const document = {
+    hidden: false,
+    addEventListener(type, handler) { listeners.set(type, handler); },
+    removeEventListener(type, handler) { if (listeners.get(type) === handler) listeners.delete(type); },
+  };
+  const seen = [];
+  const { app } = createApp({
+    handleVisibilityChange(hidden) { seen.push(["job", hidden]); },
+    stopPolling() {},
+    activeCancelController: null,
+  }, { document });
+  app.$store.watch.handleVisibilityChange = (hidden) => seen.push(["watch", hidden]);
+  app.$store.watch.cancelRequests = () => {};
+  app.init();
+  assert.equal(typeof listeners.get("visibilitychange"), "function");
+
+  document.hidden = true;
+  listeners.get("visibilitychange")();
+  document.hidden = false;
+  listeners.get("visibilitychange")();
+  assert.deepEqual(seen, [["job", true], ["watch", true], ["job", false], ["watch", false]]);
+
+  app.destroy();
+  assert.equal(listeners.has("visibilitychange"), false);
+});
+
+test("unchanged archive progress does not reassign the live announcement", () => {
+  const { app, job, watchers } = createApp({
+    id: "archive-1", kind: "mbox", status: "running",
+    mbox: { records_total: null, records_processed: 1, bytes_total: 8192, bytes_processed: 1024 },
+  });
+  app.init();
+  watchers.get("workspaceState")("converting");
+  let writes = 0;
+  let announcement = app.liveAnnouncement;
+  Object.defineProperty(app, "liveAnnouncement", {
+    configurable: true,
+    get() { return announcement; },
+    set(value) { writes += 1; announcement = value; },
+  });
+  watchers.get("$store.job.mbox")();
+  assert.equal(writes, 1);
+  watchers.get("$store.job.mbox")();
+  watchers.get("$store.job.mbox")();
+  assert.equal(writes, 1, "the same message is not written again");
+  Object.assign(job.mbox, { records_processed: 2, bytes_processed: 2048 });
+  watchers.get("$store.job.mbox")();
+  assert.equal(writes, 2);
+  assert.equal(app.liveAnnouncement, "2 messages processed. 2.0 KiB of 8.0 KiB archive bytes processed");
+});
+
+test("collapsed detail lists and the inactive panel's stopped imports are not rendered", () => {
+  const html = readHtml();
+  assert.match(html, /<template x-if="errorsExpanded && \(\$store\.job\.errors\.length[^"]*">\s*<div class="error-detail">/);
+  assert.match(html, /<template x-if="\$store\.history\.open">\s*<div class="history-detail brume-scroll">/);
+  assert.match(html, /<template x-if="workspaceState === 'idle' && otherResumableImports\.length">\s*<section class="mbox-resume-list" aria-labelledby="mbox-resume-heading-idle">/);
+  assert.match(html, /<template x-if="workspaceState === 'done' && otherResumableImports\.length">\s*<section class="mbox-resume-list" aria-labelledby="mbox-resume-heading-done">/);
+  assert.doesNotMatch(html, /class="(?:error-detail|history-detail[^"]*)"\s+x-show/);
+  // The toggles sit outside the rendered content, so toggling keeps focus on them.
+  assert.match(html, /<button class="diag-trigger"\s+@click="\$store\.history\.open = !\$store\.history\.open">/);
 });

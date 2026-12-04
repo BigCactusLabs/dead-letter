@@ -23,30 +23,25 @@ def finish(report, root):
 
 @pytest.mark.parametrize("prefix_entries", [0, 1])
 @pytest.mark.parametrize("failure", [KeyboardInterrupt, OSError])
-@pytest.mark.parametrize("point", ["write", "flush", "tell"])
+@pytest.mark.parametrize("point", ["partial_write", "complete_write"])
 def test_partial_append_cannot_corrupt_published_json(tmp_path, monkeypatch, prefix_entries, failure, point):
     with StreamingReport() as report:
         if prefix_entries:
             report.append({"source": "Café", "output": "one.md", "success": True})
         spool = report._entries
         original_write = spool.write
-        original_flush = spool.flush
-        original_tell = spool.tell
 
-        def fail_write(value):
+        def fail_partial(value):
             original_write(value[:max(1, len(value) // 2)])
             raise failure("injected append failure")
 
-        def fail_flush():
-            original_flush()
-            raise failure("injected flush failure")
-
-        def fail_tell():
-            original_tell()
+        def fail_complete(value):
+            # Every byte reached the spool, but the append never committed.
+            original_write(value)
             raise failure("injected pre-commit failure")
 
         with monkeypatch.context() as patch:
-            patch.setattr(spool, point, {"write": fail_write, "flush": fail_flush, "tell": fail_tell}[point])
+            patch.setattr(spool, "write", {"partial_write": fail_partial, "complete_write": fail_complete}[point])
             with pytest.raises(failure):
                 report.append({"source": "incomplete", "output": None, "success": False})
         data = finish(report, tmp_path)
@@ -59,6 +54,40 @@ def test_partial_append_cannot_corrupt_published_json(tmp_path, monkeypatch, pre
         assert data["summary"]["total"] == prefix_entries + 1
         assert data["summary"]["skipped"] == 1
         assert data["results"][-1]["source"] == "next"
+
+
+class _CountingSpool:
+    def __init__(self, inner):
+        self.inner = inner
+        self.calls = {"seek": 0, "truncate": 0, "flush": 0, "tell": 0}
+
+    def __getattr__(self, name):
+        attribute = getattr(self.inner, name)
+        if name in self.calls:
+            def counted(*args, **kwargs):
+                self.calls[name] += 1
+                return attribute(*args, **kwargs)
+            return counted
+        return attribute
+
+
+def test_committed_appends_do_not_seek_truncate_or_flush_per_record(tmp_path):
+    with StreamingReport() as report:
+        spool = report._entries = _CountingSpool(report._entries)
+        for index in range(1000):
+            report.append({"source": f"m{index}", "output": f"{index}.md", "success": True})
+        assert spool.calls == {"seek": 0, "truncate": 0, "flush": 0, "tell": 0}
+        data = finish(report, tmp_path)
+        assert [entry["source"] for entry in data["results"]] == [f"m{index}" for index in range(1000)]
+        # Publication still repairs the tail exactly once before copying.
+        assert spool.calls["truncate"] == 1
+        # finish() moved the spool position; the next append repairs it once.
+        report.append({"source": "after", "output": None, "success": True})
+        report.append({"source": "last", "output": None, "success": True})
+        assert spool.calls["truncate"] == 2
+        data = finish(report, tmp_path)
+    assert data["summary"]["total"] == 1002
+    assert [entry["source"] for entry in data["results"][-2:]] == ["after", "last"]
 
 
 def test_interrupted_final_copy_leaves_previous_report_intact(tmp_path, monkeypatch):

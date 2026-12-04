@@ -63,6 +63,9 @@ class _StubWatchManager:
     def suppress_path(self, path: str | Path) -> None:
         self.suppressed_paths.append(str(Path(path).resolve()))
 
+    def release_suppressed_path(self, path: str | Path) -> None:
+        self.suppressed_paths.remove(str(Path(path).resolve()))
+
 
 class _ChunkedUploadFile:
     def __init__(self, chunks: list[bytes], *, fail_after_reads: int | None = None) -> None:
@@ -106,15 +109,15 @@ async def test_write_import_file_retries_after_exclusive_create_collision(
     inbox = tmp_path / "Inbox"
     settings = WorkflowSettings(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
     attempts: list[Path] = []
-    real_open = Path.open
+    real_link = api_mod.os.link
 
-    def fake_open(self: Path, mode: str = "r", *args: object, **kwargs: object):
-        if self == inbox / "hello.eml" and mode == "xb" and not attempts:
-            attempts.append(self)
+    def fake_link(src: object, dst: object) -> None:
+        if Path(dst) == (inbox / "hello.eml").resolve() and not attempts:
+            attempts.append(Path(dst))
             raise FileExistsError("simulated race")
-        return real_open(self, mode, *args, **kwargs)
+        real_link(src, dst)
 
-    monkeypatch.setattr(Path, "open", fake_open)
+    monkeypatch.setattr(api_mod.os, "link", fake_link)
 
     imported_path = await api_mod._write_import_file(
         settings,

@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+import errno
 import hmac
+import os
 import secrets
 import shutil
 import subprocess
 import sys
-from contextlib import asynccontextmanager
+from collections.abc import Callable
+from contextlib import AbstractContextManager, asynccontextmanager, nullcontext, suppress
+from io import BufferedWriter
 from pathlib import Path
 from typing import Protocol, cast
 from uuid import uuid4
@@ -64,6 +69,7 @@ from dead_letter.backend.uploads import (
     stage_mbox_upload,
 )
 from dead_letter.backend.watch import WatchManager
+from dead_letter.core._rename import NoReplaceRenameUnavailable, rename_noreplace
 
 ERROR_RESPONSES = {
     400: {"description": "Bad request"},
@@ -101,64 +107,176 @@ def _import_target_path(settings: WorkflowSettings, filename: str, *, index: int
     safe_name = Path(filename).name or "upload.eml"
     stem = Path(safe_name).stem or "upload"
     suffix = f"-{index}" if index > 1 else ""
-    return (settings.inbox_path / f"{stem}{suffix}.eml").resolve()
+    return settings.inbox_path.resolve() / f"{stem}{suffix}.eml"
 
 
 def _batch_import_target_path(batch_dir: Path, filename: str, *, index: int = 1) -> Path:
     safe_name = Path(filename).name or "upload.eml"
     stem = Path(safe_name).stem or "upload"
     suffix = f"-{index}" if index > 1 else ""
-    return (batch_dir / f"{stem}{suffix}.eml").resolve()
+    return batch_dir.resolve() / f"{stem}{suffix}.eml"
 
 
-async def _stream_upload_to_file(candidate: Path, upload: _UploadReader) -> None:
-    written = 0
-    with candidate.open("xb") as handle:
-        while True:
-            chunk = await upload.read(_IMPORT_STREAM_CHUNK_SIZE)
-            if not chunk:
-                return
-            written += len(chunk)
-            if written > _MAX_IMPORT_FILE_BYTES:
-                raise UploadTooLargeError(
-                    f"uploaded file exceeds 100 MB limit ({_MAX_IMPORT_FILE_BYTES} bytes)"
-                )
-            handle.write(chunk)
+_LINK_UNSUPPORTED_ERRNOS = frozenset({errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS})
+# On Windows, CPython reports a failed os.link as EINVAL or EACCES whatever the
+# cause, so only FileExistsError is conclusive there; any other link error
+# moves on to the next step, neither of which replaces an existing file.
+_ANY_LINK_ERROR_FALLS_BACK = os.name == "nt"
+# rename_noreplace errnos meaning the filesystem rejects the no-replace flag:
+# EINVAL on Linux, ENOTSUP on macOS FAT and exFAT, ENOSYS without renameat2.
+_RENAME_UNSUPPORTED_ERRNOS = frozenset({errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS})
 
 
-async def _write_import_file(settings: WorkflowSettings, filename: str, content: _UploadReader) -> Path:
-    settings.inbox_path.mkdir(parents=True, exist_ok=True)
-    index = 1
-    while index <= _MAX_IMPORT_COLLISION_INDEX:
-        candidate = _import_target_path(settings, filename, index=index)
-        try:
-            await _stream_upload_to_file(candidate, content)
-            return candidate
-        except FileExistsError:
-            index += 1
-        except Exception:
-            candidate.unlink(missing_ok=True)
+def _write_chunk(handle: BufferedWriter, data: bytes) -> None:
+    handle.write(data)
+
+
+async def _stream_upload_to_part(directory: Path, upload: _UploadReader) -> Path:
+    """Stream an upload into a private part file created exclusively in ``directory``.
+
+    The hidden ``.part`` name never matches Watch's ``.eml`` filter or the job
+    directory scan. Chunks are written in a worker thread. The part file is
+    removed on every failure, including cancellation.
+    """
+    part = directory / f".upload-{uuid4().hex}.part"
+    try:
+        with part.open("xb") as handle:
+            written = 0
+            while True:
+                chunk = await upload.read(_IMPORT_STREAM_CHUNK_SIZE)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > _MAX_IMPORT_FILE_BYTES:
+                    raise UploadTooLargeError(
+                        f"uploaded file exceeds 100 MB limit ({_MAX_IMPORT_FILE_BYTES} bytes)"
+                    )
+                await asyncio.to_thread(_write_chunk, handle, chunk)
+    except BaseException:
+        with suppress(OSError):
+            part.unlink(missing_ok=True)
+        raise
+    return part
+
+
+def _claim_upload(part: Path, candidate: Path) -> BufferedWriter | None:
+    """Publish the complete file, or return an exclusively created copy destination."""
+    try:
+        os.link(part, candidate)
+    except FileExistsError:
+        raise
+    except OSError as exc:
+        if not _ANY_LINK_ERROR_FALLS_BACK and exc.errno not in _LINK_UNSUPPORTED_ERRNOS:
             raise
+    else:
+        return
+    # No hard links here (an exFAT or FAT Inbox, say). Move the complete part
+    # file onto the name with a rename that fails if the name exists, so the
+    # name never holds a partial file and no existing file is replaced.
+    try:
+        rename_noreplace(part, candidate)
+    except FileExistsError:
+        raise
+    except NoReplaceRenameUnavailable:
+        pass
+    except OSError as exc:
+        if exc.errno not in _RENAME_UNSUPPORTED_ERRNOS:
+            raise
+    else:
+        return
+    return candidate.open("xb")
+
+
+def _copy_upload(part: Path, target: BufferedWriter) -> None:
+    # The worker owns the destination, including its final flush and close.
+    with target, part.open("rb") as source:
+        shutil.copyfileobj(source, target, _IMPORT_STREAM_CHUNK_SIZE)
+
+
+async def _finish_upload_copy(part: Path, target: BufferedWriter) -> None:
+    worker = asyncio.get_running_loop().run_in_executor(None, _copy_upload, part, target)
+    # Cancelling the request does not stop the underlying write. Keep the part
+    # and Watch reservation until the worker has finished using both files.
+    cancelled = None
+    while True:
+        try:
+            await asyncio.shield(worker)
+            break
+        except asyncio.CancelledError as exc:
+            if worker.cancelled():
+                raise
+            cancelled = exc
+    if cancelled is not None:
+        raise cancelled
+
+
+async def _publish_upload(
+    part: Path,
+    target_for_index: Callable[[int], Path],
+    on_publish: Callable[[Path], None] | None,
+    reserve_copy: Callable[[Path], AbstractContextManager[None]] | None,
+) -> Path:
+    for index in range(1, _MAX_IMPORT_COLLISION_INDEX + 1):
+        candidate = target_for_index(index)
+        try:
+            target = _claim_upload(part, candidate)
+        except FileExistsError:
+            continue
+        if target is not None:
+            with reserve_copy(candidate) if reserve_copy else nullcontext():
+                try:
+                    await _finish_upload_copy(part, target)
+                except OSError as exc:
+                    # Even a matching stat before unlink cannot establish who
+                    # owns the name at unlink time. Leave it for inspection.
+                    raise OSError(f"Upload copy failed at {candidate}: {exc}") from exc
+        if on_publish is not None:
+            on_publish(candidate)
+        return candidate
     raise RuntimeError(
         f"could not find unique filename after {_MAX_IMPORT_COLLISION_INDEX} attempts"
     )
 
 
+async def _write_upload(
+    directory: Path,
+    content: _UploadReader,
+    target_for_index: Callable[[int], Path],
+    on_publish: Callable[[Path], None] | None = None,
+    reserve_copy: Callable[[Path], AbstractContextManager[None]] | None = None,
+) -> Path:
+    part = await _stream_upload_to_part(directory, content)
+    try:
+        return await _publish_upload(part, target_for_index, on_publish, reserve_copy)
+    finally:
+        with suppress(OSError):
+            part.unlink(missing_ok=True)
+
+
+async def _write_import_file(
+    settings: WorkflowSettings,
+    filename: str,
+    content: _UploadReader,
+    *,
+    on_publish: Callable[[Path], None] | None = None,
+    reserve_copy: Callable[[Path], AbstractContextManager[None]] | None = None,
+) -> Path:
+    settings.inbox_path.mkdir(parents=True, exist_ok=True)
+    return await _write_upload(
+        settings.inbox_path,
+        content,
+        lambda index: _import_target_path(settings, filename, index=index),
+        on_publish,
+        reserve_copy,
+    )
+
+
 async def _write_batch_import_file(batch_dir: Path, filename: str, content: _UploadReader) -> Path:
     batch_dir.mkdir(parents=True, exist_ok=True)
-    index = 1
-    while index <= _MAX_IMPORT_COLLISION_INDEX:
-        candidate = _batch_import_target_path(batch_dir, filename, index=index)
-        try:
-            await _stream_upload_to_file(candidate, content)
-            return candidate
-        except FileExistsError:
-            index += 1
-        except Exception:
-            candidate.unlink(missing_ok=True)
-            raise
-    raise RuntimeError(
-        f"could not find unique filename after {_MAX_IMPORT_COLLISION_INDEX} attempts"
+    return await _write_upload(
+        batch_dir,
+        content,
+        lambda index: _batch_import_target_path(batch_dir, filename, index=index),
     )
 
 
@@ -667,7 +785,7 @@ def create_app(
     )
     async def list_directory(path: str = "", filter: str | None = None) -> FsListResponse | JSONResponse:
         try:
-            entries = fs_browser.list_dir(path, filter_ext=filter)
+            entries = await asyncio.to_thread(fs_browser.list_dir, path, filter_ext=filter)
             normalized_path = fs_browser.normalize_relative(path)
         except PermissionError as exc:
             return _error_response(403, code="invalid_request", message=str(exc), path=path)
@@ -729,13 +847,36 @@ def create_app(
                 path=filename,
             )
 
+        def suppress_if_watched(path: Path) -> None:
+            watch_status = watcher.status()
+            if watch_status.active and watch_status.path:
+                watch_path = Path(watch_status.path).expanduser().resolve()
+                if path.is_relative_to(watch_path) and hasattr(watcher, "suppress_path"):
+                    watcher.suppress_path(path)
+
         imported_path: Path | None = None
         try:
-            imported_path = await _write_import_file(configured, filename, file)
-            job = await app.state.job_manager.create_job(
-                JobCreateRequest(mode="file", input_path=str(imported_path), options=parsed_options),
-                origin="import",
+            # Watch suppression is applied in the same synchronous step that
+            # publishes the .eml, so Watch never sees it unsuppressed.
+            imported_path = await _write_import_file(
+                configured, filename, file, on_publish=suppress_if_watched,
+                reserve_copy=getattr(watcher, "reserve_upload", None),
             )
+            try:
+                job = await app.state.job_manager.create_job(
+                    JobCreateRequest(mode="file", input_path=str(imported_path), options=parsed_options),
+                    origin="import",
+                )
+            except BaseException as exc:
+                # No job took the file: withdraw the suppression. When cancelled
+                # (client gone, server stopping) also remove the file rather than
+                # leave an orphan; other exceptions keep their existing handling.
+                if hasattr(watcher, "release_suppressed_path"):
+                    watcher.release_suppressed_path(imported_path)
+                if not isinstance(exc, Exception):
+                    with suppress(OSError):
+                        imported_path.unlink(missing_ok=True)
+                raise
         except UploadTooLargeError as exc:
             if imported_path is not None:
                 try:
@@ -762,12 +903,6 @@ def create_app(
                 path=filename,
                 stage="backend",
             )
-
-        watch_status = watcher.status()
-        if watch_status.active and watch_status.path:
-            watch_path = Path(watch_status.path).expanduser().resolve()
-            if imported_path.is_relative_to(watch_path) and hasattr(watcher, "suppress_path"):
-                watcher.suppress_path(imported_path)
 
         return ImportStartResponse(
             imported_path=str(imported_path),
@@ -876,6 +1011,11 @@ def create_app(
                 path="files",
                 stage="backend",
             )
+        except BaseException as exc:
+            # A cancelled batch leaves no batch directory behind.
+            if not isinstance(exc, Exception):
+                shutil.rmtree(batch_dir, ignore_errors=True)
+            raise
 
         return BatchImportStartResponse(
             imported_paths=imported_paths,

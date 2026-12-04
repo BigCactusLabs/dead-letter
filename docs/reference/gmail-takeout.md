@@ -147,10 +147,11 @@ dead-letter convert takeout.tar.gz --mbox-member "Takeout/Mail/All mail.mbox" \
   message conversion. ZIP CRC failures and damaged/truncated containers are fatal.
   TAR must reach a real zero-block end marker: a missing marker, short header or
   invalid checksum is corrupt even if the gzip stream itself is valid.
-  TGZ uses single-pass `r|gz` with bounded compressed reads plus a parallel gzip
-  validator, because the tar reader alone does not verify the gzip trailer. This
-  adds a second inflation, but no second source pass; concatenated gzip streams
-  and trailing compressed-stream bytes are refused. Temporary staging is removed
+  TGZ inflates the gzip stream once, in bounded chunks, through a validator that
+  counts expanded bytes and checks the gzip trailer (CRC and length), and feeds
+  the expanded bytes to a streaming `r|` tar reader. There is no second source
+  pass or second inflation; concatenated gzip streams and trailing
+  compressed-stream bytes are refused. Temporary staging is removed
   on failure, normal completion, Ctrl-C or explicit iterator close. Hard kills
   cannot guarantee cleanup. `--dry-run` still stages and validates the whole member.
 

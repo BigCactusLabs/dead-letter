@@ -146,7 +146,8 @@ Source location alone does not change identity. Stdout `source.reference` report
 the current invocation's source basename; `sidecar.stored_source_name` reports
 the original basename. The stored file remains unchanged. If PATH vanishes
 between the existence check and read, destination validation is retried once.
-An absent PATH then follows the normal preflight-before-read inference path.
+An absent PATH then runs the normal preflight and inference path, reusing the
+source already prepared for reuse validation instead of reading it again.
 Repeated disappearance is refused as corrupt rather than retrying indefinitely.
 An unknown or invalid schema, truncated/corrupt JSON, or malformed
 answers produces `analysis_output_corrupt`. A valid non-success envelope or a
@@ -225,12 +226,14 @@ digits representing 1–16; signs, whitespace and underscores are rejected
 alias-age, timeout, budget and retry options apply separately to each message.
 Per-request disclosures still go to stderr. No messages are merged into one state.
 
-Discovery uses the exact `convert_dir` helper: recursive `Path.rglob("*")`,
+Discovery uses the exact `convert_dir` helper: a recursive walk of the tree,
 case-insensitive `.eml` suffix matching, regular-file checks, exclusion of resolved
 paths outside the source root, deduplication by resolved path and final path
 sorting. File symlinks inside the root can be selected; symlink directories are
-not traversed by this glob. The first encountered alias supplies the retained
-path, before sorting. Output must be outside the resolved source tree; a nested
+not traversed. When several paths resolve to one file, the file's own path is
+retained if it is among them, otherwise the alias that sorts first, so the
+retained path (and its sidecar path) does not depend on directory listing order
+or Python version. Output must be outside the resolved source tree; a nested
 output (including symlink or case aliases and missing path components) returns
 `analysis_output_inside_source`, exit 2. Existing ancestors are checked by
 filesystem identity as well as normalized path keys. An existing output root
@@ -267,7 +270,16 @@ Existing targets use the same strict reuse/refusal rules as single-message
 sidecars. Corrupt, mismatched or
 stale-alias results are never overwritten. Other items can continue.
 
-A fixed pool of `jobs` async workers consumes a bounded queue. Preflight runs once,
+A fixed pool of `jobs` async workers consumes a bounded queue. The workers share
+one guarded HTTP client, so connections are reused across messages; it opens on
+the first fresh request and closes on every exit, including stops, errors and
+cancellation. Single-message analysis opens and closes its own client per call.
+The client never stores or sends cookies, so no provider-set state crosses
+messages.
+Source preparation, destination probes, reuse reads and fsync-backed publishing
+run in worker threads, so one item's local work does not stall other workers'
+HTTP calls. Started disk work finishes before a cancellation propagates.
+Preflight runs once,
 lazily before the first fresh item: authorization is checked before discovery,
 and key/SDK checks precede reading a fresh source. A run that only reuses valid
 sidecars needs no key or SDK import. Failed preflight stops scheduling with
@@ -276,11 +288,27 @@ There is no directory retry loop. The SDK remains the only retry owner. In
 particular, a server `Retry-After` at or above the call budget surfaces as
 `provider_rate_limited` with `retry_count: 0`.
 
+Workers share one rate-limit cooldown. When a 429 names a wait (`retry-after-ms`,
+then a numeric `retry-after` in seconds, then an HTTP-date `retry-after`), the
+run holds a single resume time on a monotonic clock; a later 429 can only move
+it later. Each worker waits for it before sending its next message's first
+request, outside that message's budget, plus random jitter of up to a quarter of
+its wait, so released workers do not fire together. The cooldown sends nothing
+by itself and adds no attempts; retries within one message stay with the SDK,
+which honors the same headers. A wait above 120 seconds sets no cooldown and
+stops the run as `provider_throttled`: from the moment it is seen, no worker
+starts another message, and in-flight work finishes. Rate-limit failures whose 429s were all
+sent before the same cooldown began count once toward the throttle streak, in
+whatever order they finish; a
+429 without a valid wait header counts individually, as before. Concurrency is
+fixed at `jobs`; there is no adaptive limiter.
+
 | Trigger | New work | In-flight work | `stop_reason` |
 | --- | --- | --- | --- |
 | Authentication or permission failure | Stop | Cancel | `authentication_failed` |
 | First three provider-attempted completions all have validation/bad-request errors | Stop | Finish | `request_rejected` |
 | Three consecutive rate-limit, unavailable, timeout, budget or connection failures | Stop | Finish | `provider_throttled` |
+| A 429 asks to wait more than 120 seconds | Stop | Finish | `provider_throttled` |
 | External cancellation / Ctrl-C | Stop | Cancel | `interrupted` |
 | Local input/output error, collision or no-authored-text skip | Continue | Continue | None |
 
@@ -448,7 +476,9 @@ Defaults: 15-second HTTP operation timeout, 45-second total execution budget,
 and up to two SDK retries after the first attempt. CLI options are
 `--timeout-seconds`, `--budget-seconds` and `--max-retries`; budgets must be positive
 and at most 300 seconds, retries 0–3. The SDK is the only retry owner. There is no
-outer retry multiplier, silent alternate model or alternate provider. The async
+outer retry multiplier, silent alternate model or alternate provider. Directory
+runs add only a shared wait between messages after a 429 (see
+[Directory execution](#directory-execution-165)), never an extra attempt. The async
 wall-clock budget also bounds a hanging request or long retry delay.
 
 Authentication/permission/validation failures fail fast. Rate limits, overload,

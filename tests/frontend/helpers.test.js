@@ -247,3 +247,20 @@ test("computeGrade returns null when no diagnostics", async () => {
   const { computeGrade } = await import("../../src/dead_letter/frontend/static/lib/helpers.js");
   assert.equal(computeGrade(null, "succeeded"), null);
 });
+
+test("sameData compares JSON-shaped values structurally and keepIfSame keeps equal references", async () => {
+  const { sameData, keepIfSame } = await import("../../src/dead_letter/frontend/static/lib/helpers.js");
+  assert.equal(sameData({ a: [1, { b: null }] }, { a: [1, { b: null }] }), true);
+  assert.equal(sameData({ a: 1, b: 2 }, { b: 2, a: 1 }), true);
+  assert.equal(sameData({ a: 1 }, { a: 1, b: undefined }), false);
+  assert.equal(sameData({ a: [1, 2] }, { a: [1, 3] }), false);
+  assert.equal(sameData([], {}), false);
+  assert.equal(sameData({ 0: 1 }, [1]), false);
+  assert.equal(sameData(null, {}), false);
+  assert.equal(sameData(null, null), true);
+  assert.equal(sameData("1", 1), false);
+  const current = { total: 2, items: [{ id: "x" }] };
+  assert.equal(keepIfSame(current, { total: 2, items: [{ id: "x" }] }), current);
+  const next = { total: 3, items: [{ id: "x" }] };
+  assert.equal(keepIfSame(current, next), next);
+});

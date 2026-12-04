@@ -31,8 +31,9 @@ Rules:
 - `output` is treated as the Markdown filename when it ends in `.md`, unless it ends with a path separator or names an existing directory; otherwise it is a directory and the slugified filename is written inside it.
 - With `strip_signature_images` or `strip_tracking_pixels`, a stripped inline asset is omitted from rendered Markdown and attachment output only when no remaining body image references its Content-ID. With `embed_inline_images`, rendered data URIs count as references, so embedded images keep their attachment files and metadata.
 - If output path collides, appends incrementing suffix (`-2`, `-3`, ...).
-- If `delete_eml=True`, source deletion occurs only after successful write.
-- If source deletion fails after writing markdown, the written markdown file is removed and conversion returns failure.
+- The source is opened once without blocking and must be a regular file; the bytes parsed are read through that same descriptor. A FIFO, device or directory named `.eml` returns a failed `ConvertResult` at once instead of blocking.
+- After a successful write, `delete_eml=True` checks that the source name still has the device and nonzero inode of the file that was read. A mismatch or unavailable identity fails conversion before deletion. The check and unlink are separate operations. Another writer can replace the name between them.
+- If source deletion fails or is refused after writing markdown, the written markdown file is removed and conversion returns failure.
 - `delete_eml` is disabled when `dry_run=True`.
 - If the source file is missing at conversion time, conversion returns a failed `ConvertResult` instead of raising.
 
@@ -45,7 +46,8 @@ Rules:
 - Processes files in sorted order.
 - Matches `.eml` suffixes case-insensitively.
 - Skips symlinked files whose resolved paths escape the requested directory tree.
-- Deduplicates in-tree alias paths that resolve to the same source file.
+- Deduplicates in-tree alias paths that resolve to the same source file. The retained path is the file's own path when it is among the candidates, otherwise the alias path that sorts first, so it does not depend on directory listing order or Python version.
+- Does not follow symlinked directories. Skips unreadable directories; a directory whose listing fails partway keeps the entries read before the failure.
 - Returns one `ConvertResult` per file.
 - In directory mode with `output` set, source-relative subdirectories are mirrored under output root.
 - `output` is always a directory, even when a component ends in `.md`; output subdirectories are created only when a file is written, so `dry_run=True` creates nothing.
@@ -64,9 +66,11 @@ Rules:
 - A named attachment with an empty payload is written as a zero-byte file. A metadata-only part with no payload creates no file. A text attachment whose declared charset cannot encode it (unknown, non-text, `idna`, `undefined`) is written as UTF-8.
 - An embedded `message/rfc822` part (e.g. Outlook/Apple Mail "Forward as Attachment") is recorded as an attachment with content type `message/rfc822`; its filename is the part's own filename if present, else the embedded message's slugified `Subject` plus `.eml`, else `forwarded-message.eml`. Parts with `Content-Transfer-Encoding: base64` or `quoted-printable` are decoded first, so the attachment payload is the original embedded-message bytes rather than a double-encoded copy; otherwise the part is re-serialized as-is. That payload is written under `attachments/` like any other attachment. Body text (plain and HTML) is collected only from the top-level entity, so the embedded message never replaces or leaks into the outer body; this also applies to `multipart/digest` containers.
 - When retained attachments are written, markdown front matter includes relative `attachment_files` entries such as `attachments/logo.png`.
+- The source is opened once without blocking and must be a regular file; a FIFO, device or directory named `.eml` returns a failed `BundleResult` at once.
 - `source_handling="move"` moves the original `.eml` into the bundle root.
-- `source_handling="copy"` copies the original `.eml` into the bundle root and leaves the source in place.
+- `source_handling="copy"` writes the bytes that were parsed into the bundle root and leaves the source in place. The copy keeps the access and modification times, permission bits, platform file flags and supported Linux extended attributes (including access ACLs) from that descriptor.
 - `source_handling="delete"` removes the source after successful bundle creation and leaves no `.eml` artifact in the bundle.
+- Before a move or deletion, the converter checks the source identity as for `delete_eml`. If the check fails, it removes the bundle and reports failure. A writer can still replace the source after the check, including during a cross-volume move. Use `source_handling="copy"` when writers can change the source name concurrently.
 - `source_handling` is the only retained-source control for this API; `ConvertOptions.delete_eml` does not change bundle behavior.
 - In `dry_run=True`, planned bundle paths are returned but no bundle directory, attachments, markdown, or source moves/copies/deletes are performed.
 - If bundle creation fails after filesystem work has started, any partial bundle directory is removed.
@@ -113,7 +117,7 @@ cancellation limitations.
 - `embed_inline_images`
 - `include_all_headers`
 - `include_raw_html`
-- `no_calendar_summary`
+- `no_calendar_summary` — omits the front matter `calendar` summaries of `text/calendar` parts; their payloads are then not decoded. Calendar parts stay listed (and written in bundles) as attachments either way. With summaries enabled, a part larger than 2 MiB (2,097,152 decoded bytes) is not parsed or summarized, and diagnostics add a `calendar_summary_skipped` warning.
 - `allow_fallback_on_html_error`
 - `allow_html_repair_on_panic`
 - `delete_eml`
@@ -1031,12 +1035,15 @@ Rules:
 - Only `.eml` filenames are accepted.
 - Invalid `options` payloads return `400` with the standard error envelope and `path="options"`.
 - Uploaded files larger than 100 MB are rejected with `413`.
-- The uploaded file is copied into Inbox using a collision-safe filename (`name.eml`, `name-2.eml`, ...), capped at 10,000 attempts. Exceeding the cap returns `500` with `backend_error`.
+- The upload is streamed into a hidden `.upload-<id>.part` file in Inbox, which neither Watch nor directory scans pick up, then published under a collision-safe filename (`name.eml`, `name-2.eml`, ...) without replacing an existing file, capped at 10,000 attempts. Exceeding the cap returns `500` with `backend_error`. The `.eml` name is given to the complete upload with a hard link or, where the Inbox filesystem has no hard links, with an atomic rename that fails if the name exists (`renameat2` `RENAME_NOREPLACE` on Linux, `renamex_np` `RENAME_EXCL` on macOS, `rename` on Windows), so it never holds a partial file.
+- Where the filesystem supports neither operation (FAT and exFAT on macOS), the server claims the name exclusively and copies the upload in a worker thread. Watch suppresses the name for the entire copy and final close. Other processes can see a partial file. If writing or closing fails, the server returns the retained path in a backend error and creates no import job. Inspect the file before restarting Watch, which can discover it on its next scan. A crash during the copy can also leave a partial file.
+- A cancelled or failed upload removes its part file. A server crash during an upload can leave a stale `.upload-*.part` file in Inbox; nothing removes it automatically.
 - Import immediately creates a file-mode job using the imported Inbox path and the provided options.
-- If an active watcher already covers the imported path and supports suppression, that path is suppressed only after the import job has been accepted, to avoid a duplicate watch-created job.
+- If an active watcher already covers the imported path and supports suppression, that path is suppressed in the same step that publishes it, before the import job is created, so Watch does not also submit it. If no job is created, the suppression is withdrawn.
+- Cancellation during the fallback copy waits for the writer to finish and leaves the claimed file in Inbox. If the request is cancelled after the file is published but before the job is created, the published file is removed.
 - With the default backend source-handling mode, the imported Inbox copy is moved into the resulting Cabinet bundle after successful conversion.
 - If the import job fails, the copied Inbox file remains in Inbox.
-- If import setup fails before the job is created, the copied Inbox file is removed and no watch suppression is recorded.
+- If job creation raises a backend error after successful publication, the copied Inbox file is removed and no watch suppression remains.
 
 All non-2xx responses use the standard top-level error envelope.
 
@@ -1075,10 +1082,10 @@ Rules:
 - Every uploaded filename must end with `.eml`; any non-`.eml` filename is rejected with `422`.
 - Uploaded files larger than 100 MB are rejected with `413`.
 - The aggregate staged batch payload is capped at 100 MB. If the total exceeds the cap after staging a file, the reserved `_batch-*` directory is removed and the endpoint returns `413`.
-- Uploaded files are copied into `Inbox/_batch-<uuid>/` using collision-safe filenames (`name.eml`, `name-2.eml`, ...), capped at 10,000 attempts. Exceeding the cap returns `500` with `backend_error`.
+- Uploaded files are streamed through hidden part files into `Inbox/_batch-<uuid>/` and published under collision-safe filenames (`name.eml`, `name-2.eml`, ...) the same way as single imports, capped at 10,000 attempts. Exceeding the cap returns `500` with `backend_error`.
 - Import immediately creates one directory-mode job using the reserved batch directory and the provided options.
 - Active watch sessions ignore `_batch-*` directories, so batch imports do not create duplicate watch-origin jobs.
-- If batch import setup fails before the job is created, the reserved `_batch-*` directory is removed.
+- If batch import setup fails or is cancelled before the job is created, the reserved `_batch-*` directory is removed.
 - After the batch job reaches a terminal state, the reserved `_batch-*` directory is removed only when it is empty. If retained source `.eml` files remain, the directory is preserved.
 
 All non-2xx responses use the standard top-level error envelope.
@@ -1125,11 +1132,15 @@ Rules:
 - Non-empty `path` may be either an absolute path or a browser-root-relative path.
 - Only one watch session is active at a time.
 - Watch targets inside Cabinet are rejected.
-- Stable `.eml` files already present when watch starts are auto-submitted once before live event watching begins.
+- Live event watching is registered before the start request returns; `.eml` files already present are then snapshotted and auto-submitted once alongside live events, so a file created during startup is not missed.
 - New `.eml` files are auto-submitted as file-mode jobs using the provided options.
 - Paths inside reserved `_batch-*` directories are ignored.
+- Watch skips macOS AppleDouble metadata files such as `._hello.eml` after checking the file header. Email with a literal `._` prefix is still eligible.
 - Symlinked `.eml` files whose resolved targets escape the active watch directory are ignored.
-- Watch processing waits for file stability and suppresses near-duplicate events for a short dedupe window.
+- Watch processing waits for file stability and suppresses near-duplicate events
+  for a short dedupe window. All paths in a live event batch use the time Watch
+  received the batch, even if resolving the paths or queuing them takes longer
+  than the window. Watch applies the same rule when it receives the startup scan.
 - Watch processing failures are counted in `failed_events` and the latest failure is exposed as `last_error`.
 - `files_detected`, `jobs_created`, and `latest_job_id` / `latest_job_status` include both the startup backlog sweep and later live watch events.
 - `latest_job_id` / `latest_job_status` identify the most recently created watch job so clients can inspect its full snapshot through `GET /api/jobs/{id}`.
@@ -1350,7 +1361,23 @@ These differ from the CLI and the Python API:
   has no in-place default. The inputSchema lists it as required, and an empty
   string is rejected.
 - **Directory batches cap at 50 files.** `MCP_MAX_DIRECTORY_FILES = 50`; a larger
-  directory is rejected before any conversion runs.
+  directory is rejected before any conversion runs. The tree is walked once:
+  the walk stops at the 51st `.eml` file, and the admitted files are the ones
+  converted, so files added during the call are not picked up. Each admitted
+  path is re-checked before it is opened; one that no longer resolves to a
+  regular file inside `directory` (for example, swapped for an escaping
+  symlink, a symlink loop or a FIFO), or that has disappeared, is a per-file
+  `conversion_error`, is not opened, and the rest of the batch continues.
+  Admission also records each file's device and inode (`os.stat`, following
+  links). The file is read through one nonblocking descriptor that must be a
+  regular file with that identity, so an entry swapped after the re-check (a
+  FIFO, an escaping symlink, or a different file, including an editor's
+  atomic save) is a per-file `conversion_error` and none of its bytes are
+  read. If the file system reports a zero inode number at admission, the file
+  still counts toward the cap. MCP reports a per-file `conversion_error`
+  before opening it and continues with the other files. The identity check
+  cannot detect inode reuse after deletion, hard links to the admitted file,
+  in-place edits, or a replacement during the admission walk itself.
 - **`convert_mbox` is bounded (0.4.5 and later, #145).** It reuses the CLI's MBOX
   importer with the default `preserve` unescape mode and default per-message
   limits. It exposes only `bundles` plus the conversion options above
@@ -1458,7 +1485,9 @@ check that the text contains one of these messages:
   is not sent to the client, because it can quote email content.
   `convert_directory` uses the per-file codes in the success-JSON contract
   above rather than raising for per-file failures.
-- `MCP directory conversion supports at most 50 .eml files; found <n>.`
+- `MCP directory conversion supports at most 50 .eml files; found more than 50.`
+  (before #318 the message ended `found <n>.` with the full count; the walk
+  now stops at the first file past the cap, so the total is not known)
 - `MCP convert_eml_to_bundle only supports source_handling='copy'; use the CLI/API for move/delete.`
 - `output_directory is required for MCP directory conversion`
 

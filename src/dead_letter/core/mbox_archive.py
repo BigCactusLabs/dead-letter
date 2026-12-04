@@ -22,6 +22,7 @@ from typing import Any, BinaryIO
 
 from dead_letter.core.mbox import MboxFormatError, MboxLimits, UnescapeMode, _check_source, _source_signature, _raise_if_cancelled
 from dead_letter.core.mbox_import import MboxConversion, _convert_mbox, _worker_budgets
+from dead_letter.core.mbox_resume import StagedDigest
 from dead_letter.core.types import ConvertOptions
 
 _CHUNK = 64 * 1024
@@ -83,6 +84,7 @@ class _Selection:
         self.names: set[str] = set()
         self.candidates: list[str] = []
         self.count = 0
+        self.staged: StagedDigest | None = None
 
     def consider(self, name: str, regular: bool) -> bool:
         _raise_if_cancelled(self.cancel_requested)
@@ -115,9 +117,10 @@ def _copy_member(
     stream: BinaryIO, target: Path, limits: ArchiveLimits, *,
     cancel_requested: Callable[[], bool] | None = None,
     staging_check: Callable[[Path, int], None] | None = None,
-) -> tuple[int, str]:
+) -> tuple[int, str, StagedDigest | None]:
     digest = hashlib.sha256()
     size = 0
+    written = None
     with target.open("wb") as out:
         while True:
             _raise_if_cancelled(cancel_requested)
@@ -131,7 +134,19 @@ def _copy_member(
                 raise _ArchiveError("limit_exceeded", "Decompressed bytes exceed configured limit")
             digest.update(chunk)
             out.write(chunk)
-    return size, digest.hexdigest()
+        out.flush()
+        written = os.fstat(out.fileno())
+    # Bind the digest to the staged file's post-write identity, so resume can
+    # skip rehashing exactly this file and rehash anything else.
+    closed = os.lstat(target)
+    identity = (written.st_dev, written.st_ino, written.st_size, written.st_mtime_ns)
+    fingerprint = None
+    if (
+        stat.S_ISREG(closed.st_mode) and written.st_size == size
+        and (closed.st_dev, closed.st_ino, closed.st_size, closed.st_mtime_ns) == identity
+    ):
+        fingerprint = StagedDigest(identity, size, digest.hexdigest())
+    return size, digest.hexdigest(), fingerprint
 
 
 def _stage_zip(raw: BinaryIO, target: Path, selection: _Selection) -> dict[str, Any]:
@@ -154,7 +169,7 @@ def _stage_zip(raw: BinaryIO, target: Path, selection: _Selection) -> dict[str, 
         if selection.staging_check is None and shutil.disk_usage(target.parent).free < chosen.file_size:
             raise _ArchiveError("insufficient_space", "Insufficient staging space for declared MBOX size")
         with container.open(chosen) as stream:
-            size, digest = _copy_member(
+            size, digest, selection.staged = _copy_member(
                 stream, target, selection.limits, **selection.copy_hooks,
             )
         if size != chosen.file_size:
@@ -286,6 +301,8 @@ def _convert_mbox_archive(
                             _source_signature(initial), strict=True,
                         )),
                     })
+                if conversion_options.get("resume"):
+                    conversion_options["staged"] = selection.staged
                 with closing(_convert_mbox(staged, output=root, archive=record_metadata, **conversion_options)) as results:
                     yield from results
     except _ArchiveError as exc:
@@ -308,12 +325,14 @@ def _check_container(raw: BinaryIO, source: Path, initial: os.stat_result, initi
 
 
 class _CheckedGzipInput:
-    """Verify gzip framing/CRC while tarfile's r|gz reader consumes the same bytes.
+    """Inflate one gzip stream once, verifying framing/CRC, for tarfile's r| reader.
 
-    tarfile's streaming gzip adapter does not check the trailer and inflates
-    each compressed read without a max_length. Small compressed reads bound its
-    inflation buffer; our separate validator counts all expanded TAR bytes.
-    This costs a second inflation, but no second source pass or archive copy.
+    tarfile's own streaming gzip adapter does not check the trailer and
+    inflates without a max_length, so it is not used. Each read returns at most
+    one bounded chunk of expanded TAR bytes, counted against the limit before
+    tarfile sees them. zlib verifies the CRC and length at the trailer; data
+    after it, a second member or truncation is corrupt. finish() drains through
+    the trailer, so a damaged stream fails before staging is accepted.
     """
 
     def __init__(self, raw: BinaryIO, limit: int, cancel_requested: Callable[[], bool] | None = None):
@@ -322,25 +341,28 @@ class _CheckedGzipInput:
         self.validator = zlib.decompressobj(16 + zlib.MAX_WBITS)
         self.limit = limit
         self.size = 0
+        self.pending = b""
 
-    def read(self, size: int) -> bytes:
-        _raise_if_cancelled(self.cancel_requested)
-        data = self.raw.read(min(size, 4096))
-        if not data:
-            if not self.validator.eof:
-                raise _ArchiveError("corrupt", "Truncated gzip stream")
-            return b""
-        pending = data
-        while pending:
-            expanded = self.validator.decompress(pending, min(_CHUNK, self.limit - self.size + 1))
+    def read(self, size: int = _CHUNK) -> bytes:
+        want = _CHUNK if size is None or size < 1 else min(size, _CHUNK)
+        while True:
+            _raise_if_cancelled(self.cancel_requested)
+            if not self.pending:
+                self.pending = self.raw.read(4096)
+                if not self.pending:
+                    if not self.validator.eof:
+                        raise _ArchiveError("corrupt", "Truncated gzip stream")
+                    return b""
+            expanded = self.validator.decompress(self.pending, min(want, self.limit - self.size + 1))
             self.size += len(expanded)
             if self.size > self.limit:
                 raise _ArchiveError("limit_exceeded", "Expanded TAR bytes exceed configured limit")
-            pending = self.validator.unconsumed_tail
+            self.pending = self.validator.unconsumed_tail
             if self.validator.unused_data:
-                # tarfile r|gz reads one gzip stream; do not ignore a second one.
+                # Read exactly one gzip stream; do not ignore a second one.
                 raise _ArchiveError("corrupt", "Unexpected bytes after gzip stream")
-        return data
+            if expanded:
+                return expanded
 
     def finish(self) -> None:
         while self.read(_CHUNK):
@@ -421,7 +443,7 @@ def _stage_tgz(raw: BinaryIO, target: Path, selection: _Selection) -> dict[str, 
 
     metadata = None
     checked_calls = 0
-    with BoundedTarFile.open(fileobj=checked, mode="r|gz", tarinfo=BoundedTarInfo) as container:
+    with BoundedTarFile.open(fileobj=checked, mode="r|", tarinfo=BoundedTarInfo) as container:
         while (info := container.next()) is not None:
             if hook_calls <= checked_calls:
                 # A reader that bypassed the hook applied none of the limits.
@@ -436,7 +458,7 @@ def _stage_tgz(raw: BinaryIO, target: Path, selection: _Selection) -> dict[str, 
                 if selection.staging_check is None and shutil.disk_usage(target.parent).free < info.size:
                     raise _ArchiveError("insufficient_space", "Insufficient staging space for declared MBOX size")
                 with container.extractfile(info) as stream:
-                    size, digest = _copy_member(
+                    size, digest, selection.staged = _copy_member(
                         stream, target, selection.limits, **selection.copy_hooks,
                     )
                 if size != info.size:

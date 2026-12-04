@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import functools
 import re
+import sys
 import unicodedata
 from bisect import bisect_right
 from dataclasses import dataclass, field
@@ -38,12 +40,9 @@ def _node_html(node) -> str:
     return node.html or node.text(separator="\n", strip=True) or ""
 
 
-def _wrap_node_html(node, inner_html: str) -> str:
-    if not inner_html:
-        return ""
+def _open_tag(node) -> str:
     if node.tag == "-text":
-        return inner_html
-
+        return ""
     # Lexbor reports valueless attributes as None and empty ones as "";
     # both are dropped, as the Modest backend reported both as None.
     attrs = "".join(
@@ -51,7 +50,17 @@ def _wrap_node_html(node, inner_html: str) -> str:
         for name, value in node.attributes.items()
         if value
     )
-    return f"<{node.tag}{attrs}>{inner_html}</{node.tag}>"
+    return f"<{node.tag}{attrs}>"
+
+
+def _close_tag(node) -> str:
+    return "" if node.tag == "-text" else f"</{node.tag}>"
+
+
+def _wrap_node_html(node, inner_html: str) -> str:
+    if not inner_html:
+        return ""
+    return f"{_open_tag(node)}{inner_html}{_close_tag(node)}"
 
 
 _OWA_PREFIX_RE = re.compile(r"^(?:x_)+")
@@ -141,13 +150,69 @@ def _is_separator_label(text: str) -> bool:
     return _is_dashed_label(text) and is_outlook_separator_line(text)
 
 
+@functools.cache
+def _format_characters_re() -> re.Pattern[str]:
+    """Soft hyphen plus every format (Cf) code point this interpreter knows.
+
+    Built only once enough non-ASCII text has gone through the per-character
+    path (see _format_whitespace): scanning every code point costs ~35-55 ms.
+    Consecutive code points collapse into ranges: a class of
+    single members outside Latin-1 is slower than the per-character loop.
+    """
+    category = unicodedata.category
+    points = [0xAD, *(point for point in range(sys.maxunicode + 1) if category(chr(point)) == "Cf")]
+    ranges: list[list[int]] = []
+    for point in sorted(set(points)):
+        if ranges and ranges[-1][1] == point - 1:
+            ranges[-1][1] = point
+        else:
+            ranges.append([point, point])
+    members = "".join(
+        re.escape(chr(start)) if start == end else f"{re.escape(chr(start))}-{re.escape(chr(end))}"
+        for start, end in ranges
+    )
+    return re.compile(f"[{members}]")
+
+
+# Building the compiled class costs ~35-55 ms; the per-character loop costs
+# ~65-75 ns/char and the class ~18-21 ns/char (measured). Non-ASCII text uses
+# the loop until about this many characters have gone through it, roughly the
+# build cost, then builds the class once. A short message never pays the scan,
+# and the loop's total cost stays within about twice the best fixed choice.
+_FORMAT_CLASS_BUDGET_CHARS = 1 << 20
+_format_per_character_chars = 0
+# The per-character loop holds one string object per character of its input
+# (~70 bytes each for CJK), so long text goes through it in slices this long.
+_FORMAT_LOOP_CHUNK_CHARS = 4096
+
+
+def _format_per_character(text: str) -> str:
+    category = unicodedata.category
+    pieces: list[str] | None = None
+    for start in range(0, len(text), _FORMAT_LOOP_CHUNK_CHARS):
+        chunk = text[start : start + _FORMAT_LOOP_CHUNK_CHARS]
+        replaced = "".join(
+            " " if char == "\u00ad" or category(char) == "Cf" else char for char in chunk
+        )
+        if pieces is not None:
+            pieces.append(replaced)
+        elif replaced != chunk:
+            # Unchanged text so far is kept only as one prefix slice.
+            pieces = [text[:start], replaced]
+    return text if pieces is None else "".join(pieces)
+
+
 def _format_whitespace(text: str) -> str:
+    global _format_per_character_chars
     if text.isascii():
         return text
-    return "".join(
-        " " if char == "\u00ad" or unicodedata.category(char) == "Cf" else char
-        for char in text
-    )
+    if (
+        not _format_characters_re.cache_info().currsize
+        and _format_per_character_chars + len(text) < _FORMAT_CLASS_BUDGET_CHARS
+    ):
+        _format_per_character_chars += len(text)
+        return _format_per_character(text)
+    return _format_characters_re().sub(" ", text)
 
 
 def _recognized_attribution(text: str) -> bool:
@@ -497,6 +562,7 @@ def _scoped_history_nodes(boundary, scope) -> list:
 
 def _plan_extraction(root, wrappers: dict[int, _Wrapper], lines: _Lines):
     forwards, replies, body_wrappers, scoped_outlooks = [], [], [], []
+    scoped_ranges: list[tuple[int, int]] = []
     skipped: set[int] = set()
     wrapper_orders = sorted(lines.order[mem_id] for mem_id in wrappers)
     outlook = None
@@ -546,12 +612,9 @@ def _plan_extraction(root, wrappers: dict[int, _Wrapper], lines: _Lines):
                     scoped = _scoped_history_nodes(node, scope)
                     skipped.update(child.mem_id for child in scoped)
                     # The scope's own reply plan can fall after the boundary;
-                    # that history now belongs to the Outlook range.
-                    start, end = lines.order[node.mem_id], lines.end[scope.mem_id]
-                    replies = [
-                        reply for reply in replies
-                        if not start <= lines.order[reply[1][0].mem_id] < end
-                    ]
+                    # that history now belongs to the Outlook range. Ranges are
+                    # disjoint and in document order; replies are filtered once.
+                    scoped_ranges.append((lines.order[node.mem_id], lines.end[scope.mem_id]))
                     scoped_outlooks.append((wrapper, scope))
                     continue
                 if (
@@ -569,56 +632,83 @@ def _plan_extraction(root, wrappers: dict[int, _Wrapper], lines: _Lines):
                 body_wrappers.append(node)
         if node.child is not None:
             stack.append((node.child, forward_line))
+    if scoped_ranges:
+        starts = [start for start, _ in scoped_ranges]
+
+        def in_scoped_range(order: int) -> bool:
+            index = bisect_right(starts, order) - 1
+            return index >= 0 and order < scoped_ranges[index][1]
+
+        replies = [
+            reply for reply in replies if not in_scoped_range(lines.order[reply[1][0].mem_id])
+        ]
     replies.sort(key=lambda reply: lines.order[reply[1][0].mem_id])
     return forwards, replies, body_wrappers, outlook, scoped_outlooks
 
 
-def _split_node_html(node, quote_mem_id: int) -> tuple[str, str, bool]:
-    stack = [(node, node.child, [], [], False)]
-    while stack:
-        current, child, body_children, quoted_children, found = stack[-1]
-        if current.mem_id == quote_mem_id:
-            result = "", _node_html(current), True
-        elif child is None:
-            if not found:
-                result = _node_html(current), "", False
-            else:
-                result = (
-                    _wrap_node_html(current, "".join(body_children)),
-                    _wrap_node_html(current, "".join(quoted_children)),
-                    True,
-                )
-        elif found:
+def _split_node_html(node, quote_node) -> tuple[str, str, bool]:
+    """Split ``node``'s HTML at ``quote_node`` into body and quoted fragments.
+
+    Each ancestor on the path from ``node`` to the quote wraps both halves:
+    children before the path go to the body, children after it to the quote.
+    An ancestor whose half is empty is dropped from that half. Tags are
+    collected per level and joined once, so deep nesting costs O(depth + size)
+    rather than re-wrapping the accumulated fragment at every level.
+    """
+    path = [quote_node]
+    while path[-1].mem_id != node.mem_id:
+        parent = path[-1].parent
+        if parent is None:
+            return _node_html(node), "", False
+        path.append(parent)
+    path.reverse()
+    ancestors = path[:-1]
+
+    befores: list[list[str]] = []
+    afters: list[list[str]] = []
+    for ancestor, on_path in zip(ancestors, path[1:]):
+        before, after = [], []
+        child = ancestor.child
+        while child.mem_id != on_path.mem_id:
             child_html = _node_html(child)
             if child_html:
-                quoted_children.append(child_html)
-            stack[-1] = current, child.next, body_children, quoted_children, found
-            continue
-        else:
-            stack[-1] = current, child.next, body_children, quoted_children, found
-            stack.append((child, child.child, [], [], False))
-            continue
+                before.append(child_html)
+            child = child.next
+        child = on_path.next
+        while child is not None:
+            child_html = _node_html(child)
+            if child_html:
+                after.append(child_html)
+            child = child.next
+        befores.append(before)
+        afters.append(after)
 
-        stack.pop()
-        if not stack:
-            return result
+    quote_html = _node_html(quote_node)
+    # A level's half is non-empty when it, or any deeper level, holds content.
+    body_kept = [False] * len(ancestors)
+    quoted_kept = [False] * len(ancestors)
+    body_found, quoted_found = False, bool(quote_html)
+    for index in range(len(ancestors) - 1, -1, -1):
+        body_found = body_found or bool(befores[index])
+        quoted_found = quoted_found or bool(afters[index])
+        body_kept[index], quoted_kept[index] = body_found, quoted_found
 
-        body_html, quoted_html, child_found = result
-        parent, parent_child, parent_body, parent_quoted, parent_found = stack[-1]
-        if child_found:
-            parent_found = True
-            if body_html:
-                parent_body.append(body_html)
-            if quoted_html:
-                parent_quoted.append(quoted_html)
-        elif body_html:
-            parent_body.append(body_html)
-        stack[-1] = parent, parent_child, parent_body, parent_quoted, parent_found
-
-    # Unreachable in practice: the loop returns once the root frame is popped.
-    # The explicit return keeps the function total for the type checker without
-    # introducing an unbounded ``while True`` loop.
-    return _node_html(node), "", False
+    body_parts: list[str] = []
+    quoted_parts: list[str] = []
+    for index, ancestor in enumerate(ancestors):
+        if body_kept[index]:
+            body_parts.append(_open_tag(ancestor))
+            body_parts.extend(befores[index])
+        if quoted_kept[index]:
+            quoted_parts.append(_open_tag(ancestor))
+    quoted_parts.append(quote_html)
+    for index in range(len(ancestors) - 1, -1, -1):
+        if body_kept[index]:
+            body_parts.append(_close_tag(ancestors[index]))
+        if quoted_kept[index]:
+            quoted_parts.extend(afters[index])
+            quoted_parts.append(_close_tag(ancestors[index]))
+    return "".join(body_parts), "".join(quoted_parts), True
 
 
 def _split_outlook_body_and_quote(
@@ -628,7 +718,7 @@ def _split_outlook_body_and_quote(
     if root is None:
         return None, None
 
-    body_html, quoted_html, found = _split_node_html(root, quote_node.mem_id)
+    body_html, quoted_html, found = _split_node_html(root, quote_node)
     if not found:
         return None, None
     return body_html or None, quoted_html or None
@@ -725,7 +815,7 @@ def _unwrap_preserving_boundaries(node, *, in_pre: bool | None = None) -> None:
                         in_pre=in_pre, inside=True,
                     )
                 ):
-                    boundary = "\n" if in_pre else parse_html("<div></div>").body.child
+                    boundary = "\n" if in_pre else node.parser.create_node("div")
                     if direction == "prev":
                         node.insert_before(boundary)
                     else:
@@ -764,7 +854,7 @@ def _extract_quote_html(
                 node.replace_with("\n")
             else:
                 if boundary is None:
-                    boundary = parse_html("<br>").body.child
+                    boundary = node.parser.create_node("br")
                 node.replace_with(boundary)
         else:
             node.decompose()
@@ -780,16 +870,38 @@ def _extract_scoped_history(boundary, scope) -> str:
     the scope itself, as wrapping markup.
     """
     parent = boundary.parent
-    fragment = _extract_quote_html(boundary, include_following_siblings=True) or ""
+    innermost = _extract_quote_html(boundary, include_following_siblings=True) or ""
+    # Each level wraps the deeper fragment, then appends its own following
+    # siblings. Tags are collected per level and joined once (O(depth + size)).
+    levels: list[tuple[object, str]] = []
     while parent.mem_id != scope.mem_id:
         following = parent.next
-        fragment = _wrap_node_html(parent, fragment)
+        extra = ""
         if following is not None:
-            fragment += (
-                _extract_quote_html(following, include_following_siblings=True) or ""
-            )
+            extra = _extract_quote_html(following, include_following_siblings=True) or ""
+        levels.append((parent, extra))
         parent = parent.parent
-    return _wrap_node_html(scope, fragment)
+
+    # A level is wrapped only when the fragment it wraps is non-empty.
+    wrapped = []
+    found = bool(innermost)
+    for _, extra in levels:
+        wrapped.append(found)
+        found = found or bool(extra)
+    if not found:
+        return ""
+
+    parts = [_open_tag(scope)]
+    parts.extend(
+        _open_tag(level) for (level, _), kept in zip(reversed(levels), reversed(wrapped)) if kept
+    )
+    parts.append(innermost)
+    for (level, extra), kept in zip(levels, wrapped):
+        if kept:
+            parts.append(_close_tag(level))
+        parts.append(extra)
+    parts.append(_close_tag(scope))
+    return "".join(parts)
 
 
 def segment_html_conversation(
