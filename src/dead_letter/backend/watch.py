@@ -79,6 +79,8 @@ class WatchManager:
         self._status = WatchStatus()
         self._upload_paths: Counter[Path] = Counter()
         self._recent_paths: OrderedDict[Path, float] = OrderedDict()
+        self._dot_underscore_paths: set[Path] = set()
+        self._snapshot_dot_underscore: set[Path] = set()
 
     def status(self) -> WatchStatus:
         return WatchStatus(
@@ -130,6 +132,8 @@ class WatchManager:
 
         job_options = JobOptions.model_validate(options)
         self._recent_paths.clear()
+        self._dot_underscore_paths.clear()
+        self._snapshot_dot_underscore.clear()
         self._stop_event = asyncio.Event()
         self._status = WatchStatus(active=True, path=str(resolved))
         snapshot_taken = asyncio.Event()
@@ -210,10 +214,14 @@ class WatchManager:
                 return
 
             startup_paths = await asyncio.to_thread(self._snapshot_existing_eml_files, directory)
+            snapshot_dot_underscore = self._snapshot_dot_underscore
+            self._snapshot_dot_underscore = set()
             snapshot_taken.set()
             for candidate in self._drop_recent_duplicates(startup_paths, monotonic()):
                 if stop_event.is_set():
                     break
+                if candidate in snapshot_dot_underscore:
+                    self._dot_underscore_paths.add(candidate)
                 await self._enqueue_candidate(candidate, queue, pending, in_flight)
 
             await live_task
@@ -224,6 +232,8 @@ class WatchManager:
         finally:
             status.active = False
             await self._shutdown_workers(queue, workers, live_task, cancel=cancelled)
+            self._dot_underscore_paths.clear()
+            self._snapshot_dot_underscore.clear()
 
     async def _consume_live_events(
         self,
@@ -243,12 +253,21 @@ class WatchManager:
             step=75,
         ):
             received_at = monotonic()
-            received = (
-                Path(changed_path).resolve()
+            raw_paths = [
+                Path(changed_path)
                 for change_type, changed_path in sorted(changes, key=lambda item: item[1])
                 if change_type in {Change.added, Change.modified}
-            )
+            ]
+            received: list[Path] = []
+            batch_dot_underscore: set[Path] = set()
+            for raw_path in raw_paths:
+                resolved = raw_path.resolve()
+                received.append(resolved)
+                if raw_path.name.startswith("._"):
+                    batch_dot_underscore.add(resolved)
             for candidate in self._drop_recent_duplicates(received, received_at):
+                if candidate in batch_dot_underscore:
+                    self._dot_underscore_paths.add(candidate)
                 await self._enqueue_candidate(candidate, queue, pending, in_flight)
 
     async def _enqueue_candidate(
@@ -313,6 +332,7 @@ class WatchManager:
                 in_flight.pop(candidate, None)
                 if recheck is None:
                     pending.discard(candidate)
+                    self._dot_underscore_paths.discard(candidate)
 
     async def _shutdown_workers(
         self,
@@ -357,15 +377,21 @@ class WatchManager:
                 await asyncio.sleep(self._stable_poll_interval)
                 continue
 
-            stat = path.stat()
-            signature = (stat.st_size, stat.st_mtime_ns)
-            if signature == previous_signature:
-                stable_observations += 1
-                if stable_observations >= self._stable_observations_required:
-                    return path.resolve()
-            else:
-                previous_signature = signature
-                stable_observations = 1
+            try:
+                stat = path.stat()
+                signature = (stat.st_size, stat.st_mtime_ns)
+                if signature == previous_signature:
+                    stable_observations += 1
+                    if stable_observations >= self._stable_observations_required:
+                        return path.resolve()
+                else:
+                    previous_signature = signature
+                    stable_observations = 1
+            except FileNotFoundError:
+                previous_signature = None
+                stable_observations = 0
+                await asyncio.sleep(self._stable_poll_interval)
+                continue
 
             await asyncio.sleep(self._stable_poll_interval)
 
@@ -386,7 +412,11 @@ class WatchManager:
             return False
         if not self._is_within_active_watch_root(stable_path):
             return True
-        if stable_path.name.startswith("._"):
+        if (
+            candidate.name.startswith("._")
+            or stable_path.name.startswith("._")
+            or candidate in self._dot_underscore_paths
+        ):
             try:
                 if await asyncio.to_thread(_is_appledouble, stable_path):
                     return True
@@ -413,6 +443,7 @@ class WatchManager:
         dir_filter = DefaultFilter()
         file_filter = _EmlFilter()
         startup_paths: list[Path] = []
+        dot_underscore: set[Path] = set()
 
         for root, dirnames, filenames in os.walk(directory, topdown=True):
             root_path = Path(root)
@@ -425,8 +456,12 @@ class WatchManager:
                 candidate = root_path / name
                 if not file_filter(Change.added, str(candidate)):
                     continue
-                startup_paths.append(candidate.resolve())
+                resolved = candidate.resolve()
+                if name.startswith("._"):
+                    dot_underscore.add(resolved)
+                startup_paths.append(resolved)
 
+        self._snapshot_dot_underscore = dot_underscore
         return startup_paths
 
     def _drop_recent_duplicates(self, paths: Iterable[Path], received_at: float) -> list[Path]:

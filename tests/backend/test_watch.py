@@ -1317,3 +1317,136 @@ async def test_watch_ignores_vanished_appledouble_sidecar_without_recording_fail
         assert status_after_swapped.jobs_created == 0
     finally:
         await manager.stop()
+
+
+@pytest.mark.anyio
+async def test_watch_skips_appledouble_symlink_via_dot_underscore_name_on_snapshot_and_live(
+    browser: FilesystemBrowser, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import dead_letter.backend.watch as watch_mod
+
+    mail = (browser.root / "mail").resolve()
+    metadata = mail / "metadata.bin"
+    metadata.write_bytes(b"\x00\x05\x16\x07\x00\x02\x00\x00" + bytes(32))
+    snapshot_link = mail / "._snapshot.eml"
+    live_link = mail / "._live.eml"
+    real_mail = mail / "real.eml"
+    try:
+        snapshot_link.symlink_to(metadata)
+    except OSError as exc:
+        pytest.skip(f"cannot create symlink on this test volume: {exc}")
+
+    emit_live = asyncio.Event()
+    snapshot_processed = asyncio.Event()
+    live_processed = asyncio.Event()
+    real_processed = asyncio.Event()
+
+    async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
+        await emit_live.wait()
+        yield {(Change.added, str(live_link))}
+        yield {(Change.added, str(real_mail))}
+        await stop_event.wait()
+
+    real_process = WatchManager._process_candidate
+
+    async def observed_process(self: WatchManager, candidate: Path, options: JobOptions, job_manager) -> bool:
+        try:
+            return await real_process(self, candidate, options, job_manager)
+        finally:
+            if candidate == metadata.resolve() and not live_link.exists():
+                snapshot_processed.set()
+            elif candidate == metadata.resolve():
+                live_processed.set()
+            elif candidate == real_mail.resolve():
+                real_processed.set()
+
+    monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
+    monkeypatch.setattr(WatchManager, "_process_candidate", observed_process)
+
+    jobs = _RecordingJobManager()
+    manager = WatchManager(browser=browser, stable_observations_required=1, stable_poll_interval=0.001)
+    await manager.start("mail", {}, jobs)
+    try:
+        await asyncio.wait_for(snapshot_processed.wait(), timeout=2.0)
+        snapshot_link.unlink()
+        live_link.symlink_to(metadata)
+        _write_eml(real_mail, "real")
+        emit_live.set()
+        await asyncio.wait_for(live_processed.wait(), timeout=2.0)
+        await asyncio.wait_for(real_processed.wait(), timeout=2.0)
+    finally:
+        await manager.stop()
+
+    assert jobs.paths == [str(real_mail.resolve())]
+    status = manager.status()
+    assert status.jobs_created == 1
+    assert status.failed_events == 0
+    assert status.last_error is None
+
+
+@pytest.mark.anyio
+async def test_watch_ignores_dot_underscore_vanishing_before_stat_in_stability_check(
+    browser: FilesystemBrowser, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import dead_letter.backend.watch as watch_mod
+
+    mail = (browser.root / "mail").resolve()
+    ghost = mail / "._vanish-before-stat.eml"
+    ghost.write_bytes(b"\x00\x05\x16\x07\x00\x02\x00\x00")
+    processed = asyncio.Event()
+
+    async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
+        await stop_event.wait()
+        if False:  # pragma: no cover - async generator marker
+            yield set()
+
+    real_is_file = Path.is_file
+    real_stat = Path.stat
+    real_process = WatchManager._process_candidate
+    checked_is_file = False
+    raised_in_stat = False
+
+    def observed_is_file(self: Path, *args: object, **kwargs: object) -> bool:
+        nonlocal checked_is_file
+        result = real_is_file(self, *args, **kwargs)
+        if self == ghost and result:
+            checked_is_file = True
+        return result
+
+    def vanishing_stat(self: Path, *args: object, **kwargs: object):
+        nonlocal raised_in_stat
+        if self == ghost and checked_is_file and not raised_in_stat:
+            ghost.unlink(missing_ok=True)
+            raised_in_stat = True
+            raise FileNotFoundError(self)
+        return real_stat(self, *args, **kwargs)
+
+    async def observed_process(self: WatchManager, candidate: Path, options: JobOptions, job_manager) -> bool:
+        try:
+            return await real_process(self, candidate, options, job_manager)
+        finally:
+            if candidate == ghost:
+                processed.set()
+
+    monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
+    monkeypatch.setattr(Path, "is_file", observed_is_file)
+    monkeypatch.setattr(Path, "stat", vanishing_stat)
+    monkeypatch.setattr(WatchManager, "_process_candidate", observed_process)
+
+    manager = WatchManager(
+        browser=browser,
+        stable_observations_required=2,
+        stable_poll_interval=0.005,
+        stable_timeout_seconds=0.03,
+    )
+    await manager.start("mail", {}, _NoopJobManager())
+    try:
+        await asyncio.wait_for(processed.wait(), timeout=2.0)
+    finally:
+        await manager.stop()
+
+    status = manager.status()
+    assert raised_in_stat is True
+    assert status.failed_events == 0
+    assert status.last_error is None
+    assert status.jobs_created == 0

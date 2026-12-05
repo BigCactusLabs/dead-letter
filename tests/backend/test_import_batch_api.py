@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import errno
 import re
 from pathlib import Path
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+import dead_letter.backend._upload_publish as publish_mod
 import dead_letter.backend.api as api_mod
 import dead_letter.backend.jobs as jobs_mod
 from dead_letter.backend.api import create_app
@@ -399,3 +401,43 @@ async def test_import_batch_skips_appledouble_sidecars_and_converts_real_dot_und
     assert terminal.status == "succeeded"
     assert terminal.summary.written == 2
     assert sorted(converted) == ["._real.eml", "normal.eml"]
+
+
+@pytest.mark.anyio
+async def test_import_batch_copy_failure_does_not_cite_deleted_partial_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def no_link(_src: object, _dst: object) -> None:
+        raise OSError(errno.ENOTSUP, "no link")
+
+    def no_rename(_src: Path, _dst: Path) -> None:
+        raise OSError(errno.ENOTSUP, "no rename")
+
+    def failing_copy(source, target, *args: object) -> None:
+        target.write(source.read(4))
+        target.flush()
+        raise OSError(errno.EIO, "I/O error")
+
+    monkeypatch.setattr(api_mod.os, "link", no_link)
+    monkeypatch.setattr(api_mod, "rename_noreplace", no_rename)
+    monkeypatch.setattr(publish_mod.shutil, "copyfileobj", failing_copy)
+    manager = _StubJobManager()
+    app = _make_app(tmp_path, manager)
+    inbox = tmp_path / "Inbox"
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+        response = await client.post(
+            "/api/import-batch",
+            headers=await csrf_headers(client),
+            files=[("files", ("a.eml", b"From: a@b\n\nOne\n", "message/rfc822"))],
+        )
+
+    assert response.status_code == 500
+    error = response.json()["errors"][0]
+    assert error["code"] == "backend_error"
+    assert error["message"].startswith("Batch upload copy failed and temporary staging directory was removed:")
+    assert "I/O error" in error["message"]
+    assert ".partial" not in error["message"]
+    assert "_batch-" not in error["message"]
+    assert manager.requests == []
+    assert sorted(inbox.iterdir()) == []

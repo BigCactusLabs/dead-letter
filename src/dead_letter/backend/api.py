@@ -24,7 +24,7 @@ from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 from starlette.routing import Route
 
 from dead_letter import __version__
-from dead_letter.backend import mbox_jobs
+from dead_letter.backend import _upload_publish, mbox_jobs
 from dead_letter.backend.filesystem import FilesystemBrowser
 from dead_letter.backend.jobs import JobManager
 from dead_letter.backend.mbox_jobs import (
@@ -133,16 +133,30 @@ def _write_chunk(handle: BufferedWriter, data: bytes) -> None:
     handle.write(data)
 
 
-async def _stream_upload_to_part(directory: Path, upload: _UploadReader) -> Path:
+def _cleanup_part(part: Path, part_identity: tuple[int, int] | None) -> None:
+    with suppress(OSError):
+        if part_identity is not None:
+            unlink_if_unchanged(PublishedUpload(part, part_identity))
+        else:
+            part.unlink(missing_ok=True)
+
+
+async def _stream_upload_to_part(
+    directory: Path, upload: _UploadReader,
+) -> tuple[Path, tuple[int, int] | None]:
     """Stream an upload into a private part file created exclusively in ``directory``.
 
     The hidden ``.part`` name never matches Watch's ``.eml`` filter or the job
     directory scan. Chunks are written in a worker thread. The part file is
-    removed on every failure, including cancellation.
+    removed on every failure after creation, including cancellation.
     """
     part = directory / f".upload-{uuid4().hex}.part"
+    part_created = False
+    part_identity: tuple[int, int] | None = None
     try:
         with part.open("xb") as handle:
+            part_created = True
+            part_identity = _upload_publish.fd_identity(handle)
             written = 0
             while True:
                 chunk = await upload.read(_IMPORT_STREAM_CHUNK_SIZE)
@@ -155,10 +169,10 @@ async def _stream_upload_to_part(directory: Path, upload: _UploadReader) -> Path
                     )
                 await asyncio.to_thread(_write_chunk, handle, chunk)
     except BaseException:
-        with suppress(OSError):
-            part.unlink(missing_ok=True)
+        if part_created:
+            _cleanup_part(part, part_identity)
         raise
-    return part
+    return part, part_identity
 
 
 async def _publish_upload(
@@ -190,12 +204,15 @@ async def _write_upload(
     on_publish: Callable[[Path], None] | None = None,
     reserve_copy: Callable[[Path], AbstractContextManager[None]] | None = None,
 ) -> PublishedUpload:
-    part = await _stream_upload_to_part(directory, content)
+    part, part_identity = await _stream_upload_to_part(directory, content)
+    part_consumed = False
     try:
-        return await _publish_upload(part, target_for_index, on_publish, reserve_copy)
+        published = await _publish_upload(part, target_for_index, on_publish, reserve_copy)
+        part_consumed = published.part_consumed
+        return published
     finally:
-        with suppress(OSError):
-            part.unlink(missing_ok=True)
+        if not part_consumed:
+            _cleanup_part(part, part_identity)
 
 
 async def _write_import_file_with_identity(
@@ -564,13 +581,19 @@ def create_app(
         try:
             upload = parse_mbox_upload_request(request)
         except UploadRejected as exc:
-            return _closing_error(exc.status_code, code=exc.code, message=exc.message, path=exc.path)
+            stage: ErrorStage = "backend" if exc.code == "backend_error" else "validation"
+            return _closing_error(
+                exc.status_code, code=exc.code, message=exc.message, path=exc.path, stage=stage,
+            )
         _sync_job_manager_roots(configured)
         try:
             staging_dir = prepare_staging_dir(configured.inbox_path) if upload.suffix.lower() != ".mbox" else None
             reservation = await job_manager.reserve_mbox_slot()
         except UploadRejected as exc:
-            return _closing_error(exc.status_code, code=exc.code, message=exc.message, path=exc.path)
+            stage: ErrorStage = "backend" if exc.code == "backend_error" else "validation"
+            return _closing_error(
+                exc.status_code, code=exc.code, message=exc.message, path=exc.path, stage=stage,
+            )
         except MboxBusyError as exc:
             return _closing_error(409, code="mbox_busy", message=str(exc), path=upload.filename)
         except Exception:
@@ -594,7 +617,10 @@ def create_app(
                     unlink_if_unchanged(staged)
                 raise
         except UploadRejected as exc:
-            return _closing_error(exc.status_code, code=exc.code, message=exc.message, path=exc.path)
+            stage: ErrorStage = "backend" if exc.code == "backend_error" else "validation"
+            return _closing_error(
+                exc.status_code, code=exc.code, message=exc.message, path=exc.path, stage=stage,
+            )
         except UploadPublishError as exc:
             return _closing_error(
                 500, code="backend_error", message=str(exc), path=upload.filename, stage="backend",
@@ -842,6 +868,7 @@ def create_app(
                 finally:
                     if hasattr(watcher, "release_suppressed_path"):
                         watcher.release_suppressed_path(imported.path)
+                    imported = None
                 raise
         except UploadTooLargeError as exc:
             if imported is not None:
@@ -966,10 +993,15 @@ def create_app(
             )
         except (OSError, RuntimeError) as exc:
             shutil.rmtree(batch_dir, ignore_errors=True)
+            message = (
+                f"Batch upload copy failed and temporary staging directory was removed: {exc.__cause__ or exc}"
+                if isinstance(exc, UploadPublishError) and not batch_dir.exists()
+                else str(exc)
+            )
             return _error_response(
                 500,
                 code="backend_error",
-                message=str(exc),
+                message=message,
                 path="files",
                 stage="backend",
             )

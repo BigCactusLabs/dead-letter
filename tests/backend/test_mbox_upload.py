@@ -463,12 +463,10 @@ async def test_storage_exhaustion_outside_the_writes_is_507_and_cleans_up(
     assert headers["connection"] == "close"
     assert (body.calls == 0) == (step in {"staging-folder", "part-file"})
     staged = _staged(tmp_path)
+    assert staged == []  # no part file, partial copy, or claimed name left behind
     if step == "copy-write":
-        assert len(staged) == 1
-        assert staged[0].startswith(".All mail.mbox.") and staged[0].endswith(".partial")
-        assert staged[0] in payload["errors"][0]["message"]
-    else:
-        assert staged == []  # no part file and no claimed name left behind
+        assert ".partial" not in payload["errors"][0]["message"]
+        assert "partial file retained" not in payload["errors"][0]["message"]
     await _assert_slot_free(app)
 
 
@@ -1007,16 +1005,26 @@ async def test_mbox_upload_copy_failure_quarantines_partial_and_reports_retained
     assert (status, payload["errors"][0]["code"]) == (expected_status, expected_code)
     assert headers["connection"] == "close"
     staged = _staged(tmp_path)
+    message = payload["errors"][0]["message"]
     if swapped:
         assert staged == ["All mail.mbox"]
         assert (staging / "All mail.mbox").read_bytes() == b"other writer"
-        assert str((staging / "All mail.mbox").resolve()) in payload["errors"][0]["message"]
+        assert "partial file retained" not in message
+        if expected_status == 507:
+            assert str((staging / "All mail.mbox").resolve()) not in message
+        else:
+            assert "replaced by another file" in message
+            assert str((staging / "All mail.mbox").resolve()) in message
+    elif expected_status == 507:
+        assert staged == []
+        assert ".partial" not in message
+        assert "partial file retained" not in message
     else:
         assert len(staged) == 1
-        assert staged[0].startswith(".All mail.mbox.") and staged[0].endswith(".partial")
+        assert staged[0].startswith(".upload-partial-") and staged[0].endswith(".partial")
         partial = (staging / staged[0]).resolve()
         assert partial.read_bytes() == ARCHIVE[:8]
-        assert str(partial) in payload["errors"][0]["message"]
+        assert str(partial) in message
     await _assert_slot_free(app)
 
 
@@ -1080,7 +1088,7 @@ async def test_mbox_upload_cancelled_copy_that_fails_raises_cancelled_with_cause
     assert loop_errors == []
     staged = _staged(tmp_path)
     assert len(staged) == 1
-    assert staged[0].startswith(".All mail.mbox.") and staged[0].endswith(".partial")
+    assert staged[0].startswith(".upload-partial-") and staged[0].endswith(".partial")
     assert (staging / staged[0]).read_bytes() == ARCHIVE[:8]
 
 
@@ -1127,20 +1135,17 @@ async def test_mbox_upload_endpoint_cancelled_copy_that_fails_is_cancelled_not_5
     assert loop_errors == []
     staged = _staged(tmp_path)
     assert len(staged) == 1
-    assert staged[0].startswith(".All mail.mbox.") and staged[0].endswith(".partial")
+    assert staged[0].startswith(".upload-partial-") and staged[0].endswith(".partial")
     assert (tmp_path / "Inbox" / uploads.MBOX_UPLOAD_STAGING_DIRNAME / staged[0]).read_bytes() == ARCHIVE[:8]
     await _assert_slot_free(app)
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("failure_mode", ["error", "cancel"])
-@pytest.mark.parametrize("outcome", ["unchanged", "swapped", "zero_inode"])
+@pytest.mark.parametrize("outcome", ["unchanged", "swapped"])
 async def test_mbox_upload_rollback_checks_identity_on_job_creation_failure_or_cancel(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure_mode: str, outcome: str,
 ) -> None:
-    if outcome == "zero_inode":
-        monkeypatch.setattr(publish_mod, "stat_identity", lambda _path: None)
-        monkeypatch.setattr(publish_mod, "fd_identity", lambda _target: None)
     app = _app(tmp_path)
     staging = tmp_path / "Inbox" / uploads.MBOX_UPLOAD_STAGING_DIRNAME
     admitting = asyncio.Event()
@@ -1171,10 +1176,214 @@ async def test_mbox_upload_rollback_checks_identity_on_job_creation_failure_or_c
 
     if outcome == "unchanged":
         assert _staged(tmp_path) == []
-    elif outcome == "swapped":
-        assert _staged(tmp_path) == ["All mail.mbox"]
-        assert (staging / "All mail.mbox").read_bytes() == b"other writer"
     else:
         assert _staged(tmp_path) == ["All mail.mbox"]
-        assert (staging / "All mail.mbox").read_bytes() == ARCHIVE
+        assert (staging / "All mail.mbox").read_bytes() == b"other writer"
+    await _assert_slot_free(app)
+
+
+@pytest.mark.anyio
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot replace a file that is open for writing")
+async def test_mbox_upload_rejects_when_fallback_copy_replaced_mid_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(publish_mod.os, "link", lambda *_args: (_ for _ in ()).throw(OSError(errno.ENOTSUP, "no link")))
+    monkeypatch.setattr(
+        publish_mod,
+        "rename_noreplace",
+        lambda *_args: (_ for _ in ()).throw(OSError(errno.ENOTSUP, "no rename")),
+    )
+    app = _app(tmp_path)
+    staging = tmp_path / "Inbox" / uploads.MBOX_UPLOAD_STAGING_DIRNAME
+    real_copy = publish_mod.shutil.copyfileobj
+
+    def copy_then_swap(src, dst, length) -> None:
+        real_copy(src, dst, length)
+        dst.flush()
+        other = staging / "other.tmp"
+        other.write_bytes(b"other writer")
+        os.replace(other, staging / "All mail.mbox")
+
+    monkeypatch.setattr(publish_mod.shutil, "copyfileobj", copy_then_swap)
+
+    status, headers, payload = await _post(app, _headers(app, len(ARCHIVE)), _Body([ARCHIVE]))
+
+    assert (status, payload["errors"][0]["code"]) == (500, "backend_error")
+    assert "replaced during copy and left untouched" in payload["errors"][0]["message"]
+    assert headers["connection"] == "close"
+    assert _staged(tmp_path) == ["All mail.mbox"]
+    assert (staging / "All mail.mbox").read_bytes() == b"other writer"
+    assert app.state.job_manager._jobs == {}
+    await _assert_slot_free(app)
+
+
+@pytest.mark.anyio
+async def test_mbox_upload_fallback_copy_checks_reserve_before_writing_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(publish_mod.os, "link", lambda *_args: (_ for _ in ()).throw(OSError(errno.ENOTSUP, "no link")))
+    monkeypatch.setattr(
+        publish_mod,
+        "rename_noreplace",
+        lambda *_args: (_ for _ in ()).throw(OSError(errno.ENOTSUP, "no rename")),
+    )
+    copy_calls = 0
+
+    def counting_copy(src, dst, length) -> None:
+        nonlocal copy_calls
+        copy_calls += 1
+        dst.write(src.read())
+
+    monkeypatch.setattr(publish_mod.shutil, "copyfileobj", counting_copy)
+    # Initial preflight sees enough for .part + reserve, then remaining free space
+    # is just below archive + reserve when fallback copy begins.
+    readings = iter([
+        uploads.MBOX_UPLOAD_DISK_RESERVE_BYTES + len(ARCHIVE),
+        uploads.MBOX_UPLOAD_DISK_RESERVE_BYTES + len(ARCHIVE) - 1,
+    ])
+    monkeypatch.setattr(uploads.shutil, "disk_usage", lambda _path: _DiskUsage(0, 0, next(readings)))
+    app = _app(tmp_path)
+
+    body = _Body([ARCHIVE])
+    status, headers, payload = await _post(app, _headers(app, len(ARCHIVE)), body)
+
+    assert (status, payload["errors"][0]["code"]) == (507, "mbox_upload_insufficient_storage")
+    assert headers["connection"] == "close"
+    assert body.calls >= 1
+    assert copy_calls == 0
+    assert _staged(tmp_path) == []
+    assert app.state.job_manager._jobs == {}
+    await _assert_slot_free(app)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("unlink_fails", [False, True])
+async def test_mbox_upload_fallback_copy_mid_copy_space_recheck_cleans_up_partial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unlink_fails: bool,
+) -> None:
+    monkeypatch.setattr(uploads, "_SPACE_RECHECK_BYTES", 16)
+    monkeypatch.setattr(publish_mod.os, "link", lambda *_args: (_ for _ in ()).throw(OSError(errno.ENOTSUP, "no link")))
+    monkeypatch.setattr(
+        publish_mod,
+        "rename_noreplace",
+        lambda *_args: (_ for _ in ()).throw(OSError(errno.ENOTSUP, "no rename")),
+    )
+    staging = tmp_path / "Inbox" / uploads.MBOX_UPLOAD_STAGING_DIRNAME
+    candidate = staging / "All mail.mbox"
+    calls_during_copy = 0
+    mid_copy_triggered = False
+
+    def fake_disk_usage(_path: Path):
+        nonlocal calls_during_copy, mid_copy_triggered
+        if candidate.exists():
+            calls_during_copy += 1
+            if calls_during_copy >= 2:
+                mid_copy_triggered = True
+                return _DiskUsage(0, 0, 0)
+        return _DiskUsage(0, 0, 10 * uploads.MBOX_UPLOAD_DISK_RESERVE_BYTES)
+
+    monkeypatch.setattr(uploads.shutil, "disk_usage", fake_disk_usage)
+    if unlink_fails:
+        real_unlink = Path.unlink
+
+        def fail_partial_unlink(self: Path, missing_ok: bool = False) -> None:
+            if self.name.startswith(".upload-partial-"):
+                raise OSError(errno.EACCES, "cannot unlink partial")
+            real_unlink(self, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", fail_partial_unlink)
+    app = _app(tmp_path)
+
+    status, headers, payload = await _post(app, _headers(app, len(ARCHIVE)), _Body([ARCHIVE]))
+
+    assert mid_copy_triggered is True
+    assert (status, payload["errors"][0]["code"]) == (507, "mbox_upload_insufficient_storage")
+    assert headers["connection"] == "close"
+    staged = _staged(tmp_path)
+    message = payload["errors"][0]["message"]
+    if unlink_fails:
+        assert len(staged) == 1
+        assert staged[0].startswith(".upload-partial-") and staged[0].endswith(".partial")
+        assert staged[0] in message
+        assert "partial file retained at" in message
+    else:
+        assert staged == []
+        assert ".partial" not in message
+        assert "partial file retained" not in message
+    await _assert_slot_free(app)
+
+
+@pytest.mark.anyio
+async def test_mbox_upload_rejects_zero_inode_filesystem_before_streaming(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_fstat = os.fstat
+    staging_dir = (tmp_path / "Inbox" / uploads.MBOX_UPLOAD_STAGING_DIRNAME)
+
+    def zero_inode_fstat(fd: int):
+        st = real_fstat(fd)
+        return os.stat_result((st.st_mode, 0, *st[2:10]))
+
+    monkeypatch.setattr(publish_mod.os, "fstat", zero_inode_fstat)
+    app = _app(tmp_path)
+    body = _Body([ARCHIVE])
+
+    status, headers, payload = await _post(app, _headers(app, len(ARCHIVE)), body)
+
+    assert (status, payload["errors"][0]["code"]) == (500, "backend_error")
+    assert payload["errors"][0]["stage"] == "backend"
+    assert "Cannot verify MBOX source identity on this filesystem" in payload["errors"][0]["message"]
+    assert headers["connection"] == "close"
+    assert body.calls == 0
+    assert _staged(tmp_path) == []
+    assert not staging_dir.joinpath("All mail.mbox").exists()
+    await _assert_slot_free(app)
+
+
+@pytest.mark.anyio
+async def test_mbox_upload_preexisting_part_collision_is_not_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = _app(tmp_path)
+    staging = tmp_path / "Inbox" / uploads.MBOX_UPLOAD_STAGING_DIRNAME
+    staging.mkdir(parents=True)
+    fixed_hex = "b" * 32
+    preexisting = staging / f".upload-{fixed_hex}.part"
+    preexisting.write_bytes(b"preexisting mbox part")
+    monkeypatch.setattr(uploads, "uuid4", lambda: type("_UUID", (), {"hex": fixed_hex})())
+
+    status, headers, payload = await _post(app, _headers(app, len(ARCHIVE)), _Body([ARCHIVE]))
+
+    assert (status, payload["errors"][0]["code"]) == (500, "backend_error")
+    assert headers["connection"] == "close"
+    assert preexisting.read_bytes() == b"preexisting mbox part"
+    assert _staged(tmp_path) == [preexisting.name]
+    await _assert_slot_free(app)
+
+
+@pytest.mark.anyio
+@pytest.mark.usefixtures("requires_exclusive_rename")
+async def test_mbox_upload_recreated_part_after_rename_noreplace_is_not_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mbox_jobs, "convert_mbox", lambda *args, **kwargs: (row for row in ()))
+    monkeypatch.setattr(publish_mod.os, "link", lambda *_args: (_ for _ in ()).throw(OSError(errno.ENOTSUP, "no link")))
+    real_rename = publish_mod.rename_noreplace
+    recreated: list[Path] = []
+
+    def rename_and_recreate(source: Path, target: Path) -> None:
+        real_rename(source, target)
+        source.write_bytes(b"recreated mbox part")
+        recreated.append(source)
+
+    monkeypatch.setattr(publish_mod, "rename_noreplace", rename_and_recreate)
+    app = _app(tmp_path)
+
+    status, _, payload = await _post(app, _headers(app, len(ARCHIVE)), _Body([ARCHIVE]))
+
+    assert status == 202, payload
+    await app.state.job_manager.wait_for_terminal(payload["id"], timeout=10)
+    assert len(recreated) == 1
+    assert recreated[0].read_bytes() == b"recreated mbox part"
+    assert (tmp_path / "Inbox" / uploads.MBOX_UPLOAD_STAGING_DIRNAME / "All mail.mbox").read_bytes() == ARCHIVE
     await _assert_slot_free(app)

@@ -770,19 +770,26 @@ async def test_failed_copy_reports_and_keeps_the_uncertain_file(
     monkeypatch.setattr(api_mod.shutil, "copyfileobj", copy_then_fail)
     settings = WorkflowSettings(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
 
-    with pytest.raises(UploadPublishError, match=r"hello\.eml.*I/O error") as caught:
+    expected_pattern = (
+        r"hello\.eml.*replaced by another file.*I/O error"
+        if swapped
+        else r"partial file retained at .*I/O error"
+    )
+    with pytest.raises(UploadPublishError, match=expected_pattern) as caught:
         await api_mod._write_import_file(settings, "hello.eml", _PausingReader([b"new ", b"mail"], pause_at=-1))
 
     if swapped:
-        assert caught.value.retained_path == (inbox / "hello.eml").resolve()
+        assert caught.value.retained_path is None
+        assert caught.value.state == "replaced"
         assert _leftovers(inbox) == ["hello.eml"]
         assert (inbox / "hello.eml").read_bytes() == b"other writer"
     else:
         assert _visible_eml(inbox) == []
         leftovers = _leftovers(inbox)
         assert len(leftovers) == 1
-        assert leftovers[0].startswith(".hello.eml.") and leftovers[0].endswith(".partial")
+        assert leftovers[0].startswith(".upload-partial-") and leftovers[0].endswith(".partial")
         partial = (inbox / leftovers[0]).resolve()
+        assert caught.value.state == "quarantined"
         assert caught.value.retained_path == partial
         assert partial.read_bytes() == b"new "
 
@@ -864,7 +871,7 @@ async def test_copy_worker_keeps_watch_reservation_until_close(tmp_path, monkeyp
             assert _visible_eml(inbox) == []
             leftovers = _leftovers(inbox)
             assert len(leftovers) == 1
-            assert leftovers[0].startswith(".hello.eml.") and leftovers[0].endswith(".partial")
+            assert leftovers[0].startswith(".upload-partial-") and leftovers[0].endswith(".partial")
             assert (inbox / leftovers[0]).read_bytes() == PAYLOAD
         else:
             assert (await upload).status_code == 202
@@ -1051,7 +1058,7 @@ async def test_close_error_with_fileno_quarantines_partial_copy(
     assert _visible_eml(inbox) == []
     leftovers = _leftovers(inbox)
     assert len(leftovers) == 1
-    assert leftovers[0].startswith(".hello.eml.") and leftovers[0].endswith(".partial")
+    assert leftovers[0].startswith(".upload-partial-") and leftovers[0].endswith(".partial")
     partial = (inbox / leftovers[0]).resolve()
     assert caught.value.retained_path == partial
     assert partial.read_bytes() == b"mail"
@@ -1102,7 +1109,7 @@ async def test_cancelled_fallback_copy_that_fails_raises_cancelled_with_cause_an
     assert _visible_eml(inbox) == []
     leftovers = _leftovers(inbox)
     assert len(leftovers) == 1
-    assert leftovers[0].startswith(".hello.eml.") and leftovers[0].endswith(".partial")
+    assert leftovers[0].startswith(".upload-partial-") and leftovers[0].endswith(".partial")
     assert (inbox / leftovers[0]).read_bytes() == PAYLOAD[:4]
 
 
@@ -1160,7 +1167,7 @@ async def test_import_endpoint_cancelled_fallback_copy_that_fails_is_cancelled_n
     assert _visible_eml(inbox) == []
     leftovers = _leftovers(inbox)
     assert len(leftovers) == 1
-    assert leftovers[0].startswith(".hello.eml.") and leftovers[0].endswith(".partial")
+    assert leftovers[0].startswith(".upload-partial-") and leftovers[0].endswith(".partial")
     assert (inbox / leftovers[0]).read_bytes() == PAYLOAD[:4]
 
 
@@ -1238,6 +1245,264 @@ async def test_import_endpoint_quarantines_failed_copy_and_reports_partial_path(
     assert _visible_eml(inbox) == []
     leftovers = _leftovers(inbox)
     assert len(leftovers) == 1
-    assert leftovers[0].startswith(".hello.eml.") and leftovers[0].endswith(".partial")
+    assert leftovers[0].startswith(".upload-partial-") and leftovers[0].endswith(".partial")
     assert str((inbox / leftovers[0]).resolve()) in error["message"]
     assert manager.requests == []
+
+
+@pytest.mark.anyio
+@pytest.mark.skipif(os.name == "nt", reason="Windows cannot replace a file that is open for writing")
+async def test_import_endpoint_rejects_when_fallback_copy_replaced_mid_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(api_mod.os, "link", _no_links(errno.ENOTSUP))
+    monkeypatch.setattr(api_mod, "rename_noreplace", _no_exclusive_rename("ENOTSUP"))
+    inbox = tmp_path / "Inbox"
+    real_copy = api_mod.shutil.copyfileobj
+
+    def copy_then_swap(source, target, length) -> None:
+        real_copy(source, target, length)
+        target.flush()
+        other = inbox / "other.tmp"
+        other.write_bytes(b"other writer")
+        os.replace(other, inbox / "hello.eml")
+
+    monkeypatch.setattr(api_mod.shutil, "copyfileobj", copy_then_swap)
+    manager = _RecordingJobManager()
+    app = create_app(
+        browser=FilesystemBrowser(root=tmp_path),
+        settings_path=tmp_path / "settings.json",
+        manager=manager,
+        worker_count=1,
+    )
+    app.state.settings.save(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+        response = await client.post(
+            "/api/import",
+            headers=await csrf_headers(client),
+            files={"file": ("hello.eml", PAYLOAD, "message/rfc822")},
+        )
+
+    assert response.status_code == 500
+    error = response.json()["errors"][0]
+    assert error["code"] == "backend_error"
+    assert "replaced during copy and left untouched" in error["message"]
+    assert manager.requests == []
+    assert _leftovers(inbox) == ["hello.eml"]
+    assert (inbox / "hello.eml").read_bytes() == b"other writer"
+
+
+@pytest.mark.anyio
+async def test_long_filename_quarantine_stays_within_name_max(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(api_mod.os, "link", _no_links(errno.ENOTSUP))
+    monkeypatch.setattr(api_mod, "rename_noreplace", _no_exclusive_rename("ENOTSUP"))
+
+    def failing_copy(source, target, *args: object) -> None:
+        target.write(source.read(4))
+        target.flush()
+        raise OSError(errno.EIO, "I/O error")
+
+    monkeypatch.setattr(api_mod.shutil, "copyfileobj", failing_copy)
+    inbox = tmp_path / "Inbox"
+    settings = WorkflowSettings(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
+    long_name = ("a" * 216) + ".eml"
+    assert len(long_name) == 220
+
+    with pytest.raises(UploadPublishError) as caught:
+        await api_mod._write_import_file(settings, long_name, _PausingReader([PAYLOAD], pause_at=-1))
+
+    assert _visible_eml(inbox) == []
+    leftovers = _leftovers(inbox)
+    assert len(leftovers) == 1
+    assert leftovers[0].startswith(".upload-partial-") and leftovers[0].endswith(".partial")
+    assert len(leftovers[0]) <= 255
+    assert caught.value.state == "quarantined"
+    assert caught.value.retained_path == (inbox / leftovers[0]).resolve()
+
+
+@pytest.mark.anyio
+async def test_preexisting_part_collision_is_not_deleted_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inbox = tmp_path / "Inbox"
+    inbox.mkdir(parents=True)
+    fixed_hex = "a" * 32
+    preexisting = inbox / f".upload-{fixed_hex}.part"
+    preexisting.write_bytes(b"preexisting part")
+    monkeypatch.setattr(api_mod, "uuid4", lambda: type("_UUID", (), {"hex": fixed_hex})())
+    manager = _RecordingJobManager()
+    app = create_app(
+        browser=FilesystemBrowser(root=tmp_path),
+        settings_path=tmp_path / "settings.json",
+        manager=manager,
+        worker_count=1,
+    )
+    app.state.settings.save(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+        response = await client.post(
+            "/api/import",
+            headers=await csrf_headers(client),
+            files={"file": ("hello.eml", PAYLOAD, "message/rfc822")},
+        )
+
+    assert response.status_code == 500
+    assert response.json()["errors"][0]["code"] == "backend_error"
+    assert manager.requests == []
+    assert preexisting.read_bytes() == b"preexisting part"
+    assert _leftovers(inbox) == [preexisting.name]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("zero_inode", [False, True])
+@pytest.mark.usefixtures("requires_exclusive_rename")
+async def test_recreated_part_after_rename_noreplace_is_not_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, zero_inode: bool,
+) -> None:
+    monkeypatch.setattr(api_mod.os, "link", _no_links(errno.ENOTSUP))
+    if zero_inode:
+        monkeypatch.setattr(api_mod._upload_publish, "fd_identity", lambda _target: None)
+        monkeypatch.setattr(api_mod._upload_publish, "stat_identity", lambda _path: None)
+    real_rename = api_mod.rename_noreplace
+    recreated: list[Path] = []
+
+    def rename_and_recreate(source: Path, target: Path) -> None:
+        real_rename(source, target)
+        source.write_bytes(b"recreated part")
+        recreated.append(source)
+
+    monkeypatch.setattr(api_mod, "rename_noreplace", rename_and_recreate)
+    inbox = tmp_path / "Inbox"
+    manager = _RecordingJobManager()
+    app = create_app(
+        browser=FilesystemBrowser(root=tmp_path),
+        settings_path=tmp_path / "settings.json",
+        manager=manager,
+        worker_count=1,
+    )
+    app.state.settings.save(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+        response = await client.post(
+            "/api/import",
+            headers=await csrf_headers(client),
+            files={"file": ("hello.eml", PAYLOAD, "message/rfc822")},
+        )
+
+    assert response.status_code == 202
+    assert len(recreated) == 1
+    assert recreated[0].read_bytes() == b"recreated part"
+    assert (inbox / "hello.eml").read_bytes() == PAYLOAD
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failure_point", ["run_in_executor", "reserve_copy"])
+async def test_pre_worker_failure_closes_target_and_quarantines_empty_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure_point: str,
+) -> None:
+    import dead_letter.backend._upload_publish as publish_mod
+
+    monkeypatch.setattr(api_mod.os, "link", _no_links(errno.ENOTSUP))
+    monkeypatch.setattr(api_mod, "rename_noreplace", _no_exclusive_rename("ENOTSUP"))
+    inbox = tmp_path / "Inbox"
+    inbox.mkdir(parents=True)
+    candidate = inbox.resolve() / "hello.eml"
+    real_open = Path.open
+    opened_targets: list[Any] = []
+
+    def spy_open(self: Path, mode: str = "r", *args: object, **kwargs: object):
+        handle = real_open(self, mode, *args, **kwargs)
+        if self == candidate and mode == "xb":
+            opened_targets.append(handle)
+        return handle
+
+    monkeypatch.setattr(Path, "open", spy_open)
+
+    if failure_point == "run_in_executor":
+        loop = asyncio.get_running_loop()
+        real_run_in_executor = loop.run_in_executor
+
+        def failing_run_in_executor(*args: object, **kwargs: object):
+            if opened_targets:
+                raise RuntimeError("cannot schedule new futures after shutdown")
+            return real_run_in_executor(*args, **kwargs)
+
+        monkeypatch.setattr(loop, "run_in_executor", failing_run_in_executor)
+        reserve_copy = None
+        expected_msg = "cannot schedule new futures after shutdown"
+    else:
+        @contextmanager
+        def failing_reserve(_path: Path) -> Iterator[None]:
+            raise RuntimeError("reserve failed")
+            yield  # pragma: no cover
+
+        reserve_copy = failing_reserve
+        expected_msg = "reserve failed"
+
+    settings = WorkflowSettings(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
+
+    with pytest.raises(RuntimeError, match=expected_msg):
+        await api_mod._write_import_file(
+            settings,
+            "hello.eml",
+            _PausingReader([PAYLOAD], pause_at=-1),
+            reserve_copy=reserve_copy,
+        )
+
+    assert len(opened_targets) == 1
+    assert opened_targets[0].closed is True
+    assert _visible_eml(inbox) == []
+    leftovers = _leftovers(inbox)
+    assert len(leftovers) == 1
+    assert leftovers[0].startswith(".upload-partial-") and leftovers[0].endswith(".partial")
+    assert (inbox / leftovers[0]).read_bytes() == b""
+    assert hasattr(publish_mod, "publish_upload")
+
+
+@pytest.mark.anyio
+async def test_sync_true_honors_fsync_with_patched_copyfileobj_and_custom_copy_fn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import dead_letter.backend._upload_publish as publish_mod
+
+    inbox = tmp_path / "Inbox"
+    inbox.mkdir()
+    part = inbox / ".upload-test.part"
+    part.write_bytes(PAYLOAD)
+    fsync_inodes: list[int] = []
+    real_fsync = os.fsync
+
+    def spy_fsync(fd: int) -> None:
+        fsync_inodes.append(os.fstat(fd).st_ino)
+        real_fsync(fd)
+
+    monkeypatch.setattr(publish_mod.os, "fsync", spy_fsync)
+    monkeypatch.setattr(publish_mod.shutil, "copyfileobj", lambda src, dst, _n: dst.write(src.read()))
+
+    published_a = await publish_mod.publish_upload(
+        part,
+        lambda i: inbox / f"a-{i}.eml",
+        sync=True,
+        link_fn=_no_links(errno.ENOTSUP),
+        rename_fn=_no_exclusive_rename("ENOTSUP"),
+    )
+    assert published_a.path.stat().st_ino in fsync_inodes
+    assert published_a.path.read_bytes() == PAYLOAD
+
+    def custom_copy(src: Path, dst) -> None:
+        with dst:
+            dst.write(src.read_bytes())
+
+    published_b = await publish_mod.publish_upload(
+        part,
+        lambda i: inbox / f"b-{i}.eml",
+        sync=True,
+        link_fn=_no_links(errno.ENOTSUP),
+        rename_fn=_no_exclusive_rename("ENOTSUP"),
+        copy_fn=custom_copy,
+    )
+    assert published_b.path.stat().st_ino in fsync_inodes
+    assert published_b.path.read_bytes() == PAYLOAD

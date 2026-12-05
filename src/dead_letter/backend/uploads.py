@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import errno
 import os
 import shutil
 from collections.abc import Iterator
@@ -20,8 +19,13 @@ from starlette.exceptions import HTTPException
 from starlette.requests import ClientDisconnect, Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from dead_letter.backend import mbox_jobs
-from dead_letter.backend._upload_publish import PublishedUpload, UploadPublishError, publish_upload
+from dead_letter.backend import _upload_publish, mbox_jobs
+from dead_letter.backend._upload_publish import (
+    _NO_SPACE_ERRNOS,
+    PublishedUpload,
+    UploadPublishError,
+    publish_upload,
+)
 from dead_letter.backend.schemas import MboxJobOptions
 
 MBOX_UPLOAD_STAGING_DIRNAME = "mbox-uploads"
@@ -47,9 +51,6 @@ _MAX_FILENAME_HEADER_CHARS = 4096
 _MAX_STEM_BYTES = 200
 _MAX_COLLISION_INDEX = 10_000
 _UNSAFE_NAME_CHARS = frozenset('<>:"|?*')
-_NO_SPACE_ERRNOS = frozenset(
-    code for code in (getattr(errno, "ENOSPC", None), getattr(errno, "EDQUOT", None)) if code is not None
-)
 
 
 class UploadRejected(Exception):
@@ -253,21 +254,39 @@ async def stage_mbox_upload_with_identity(
 ) -> PublishedUpload:
     """Stream the body to a private part file, then publish it without overwriting.
 
-    The part file is always removed once publication finishes or fails, including
-    on cancellation and after a successful hard-link publish.
+    The part file is removed when created and not consumed by rename,
+    including on cancellation and after a successful hard-link publish.
     """
     part = staging_dir / f".upload-{uuid4().hex}.part"
+    part_created = False
+    part_identity: tuple[int, int] | None = None
+    part_consumed = False
     try:
         # Creating the part file, writing, closing and publishing can each hit
         # a full disk or quota (bytes or inodes).
         with _storage_errors():
             with part.open("xb") as handle:
+                part_created = True
+                part_identity = _upload_publish.fd_identity(handle)
+                if part_identity is None:
+                    raise UploadRejected(
+                        500,
+                        code="backend_error",
+                        message="Cannot verify MBOX source identity on this filesystem",
+                        path=MBOX_UPLOAD_STAGING_DIRNAME,
+                    )
                 await _receive_body(request, handle, staging_dir=staging_dir, length=length)
                 await asyncio.to_thread(_flush_and_sync, handle)
-            return await _publish(part, staging_dir, stem, suffix)
+            published = await _publish(part, staging_dir, stem, suffix)
+            part_consumed = published.part_consumed
+            return published
     finally:
-        with suppress(OSError):
-            part.unlink(missing_ok=True)
+        if part_created and not part_consumed:
+            with suppress(OSError):
+                if part_identity is not None:
+                    _upload_publish.unlink_if_unchanged(PublishedUpload(part, part_identity))
+                else:
+                    part.unlink(missing_ok=True)
 
 
 async def stage_mbox_upload(
@@ -359,6 +378,9 @@ async def _publish(
         lambda index: _candidate_path(staging_dir, stem, extension, index),
         max_attempts=_MAX_COLLISION_INDEX,
         sync=True,
+        check_space=lambda remaining: ensure_upload_space(staging_dir, remaining),
+        space_recheck_bytes=_SPACE_RECHECK_BYTES,
+        cleanup_partial_on_no_space=True,
     )
 
 
