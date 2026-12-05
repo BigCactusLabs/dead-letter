@@ -635,3 +635,37 @@ def test_is_appledouble_sidecar_propagates_missing_and_rejects_unresolved_or_swa
     monkeypatch.setattr(os, "fstat", zero_inode_fstat)
     with pytest.raises(OSError, match="Candidate changed"):
         is_appledouble_sidecar(sidecar)
+
+
+def test_convert_dir_does_not_drop_dot_underscore_eml_when_appledouble_probe_fails(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root = (tmp_path / "root").resolve()
+    real_dot = _eml(root / "._real.eml", "actual mail starting with dot-underscore")
+    normal = _eml(root / "normal.eml", "normal mail")
+
+    real_open = os.open
+    real_probe = _pipeline.is_appledouble_sidecar
+    probe_attempts: list[Path] = []
+
+    def spy_probe(path: Path) -> bool:
+        probe_attempts.append(Path(path))
+        return real_probe(path)
+
+    def failing_open(path, *args, **kwargs):
+        if Path(path) == real_dot:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(_pipeline, "is_appledouble_sidecar", spy_probe)
+    monkeypatch.setattr(os, "open", failing_open)
+
+    assert _pipeline._iter_source_eml_files(root) == [real_dot, normal]
+    assert probe_attempts == [real_dot]
+
+    results = convert_dir(root, output=tmp_path / "out")
+
+    assert [(result.source, result.success) for result in results] == [
+        (real_dot, False),
+        (normal, True),
+    ]

@@ -994,6 +994,118 @@ def test_convert_directory_converts_real_dot_underscore_eml_and_counts_toward_ca
         )
 
 
+def test_convert_directory_zero_inode_dot_underscore_eml_not_opened_and_counts_toward_cap(
+    monkeypatch, tmp_path: Path
+):
+    from dead_letter.backend import mcp_server
+    from dead_letter.core import _pipeline, mime
+
+    eml_dir = (tmp_path / "emails").resolve()
+    eml_dir.mkdir()
+    _write_minimal_eml(eml_dir / "normal.eml", body="normal mail")
+    real_dot = eml_dir / "._real.eml"
+    _write_minimal_eml(real_dot, body="actual mail with zero inode")
+
+    real_stat = os.stat
+    real_os_open = os.open
+    probe_calls: list[Path] = []
+    opened_paths: list[Path] = []
+
+    def zero_inode_stat(path, *args, **kwargs):
+        info = real_stat(path, *args, **kwargs)
+        if Path(path).name.startswith("._"):
+            return os.stat_result((info.st_mode, 0, *tuple(info)[2:10]))
+        return info
+
+    def spy_probe(path: Path) -> bool:
+        probe_calls.append(Path(path))
+        return mime.is_appledouble_sidecar(path)
+
+    def spy_os_open(path, *args, **kwargs):
+        opened_paths.append(Path(path))
+        return real_os_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", zero_inode_stat)
+    monkeypatch.setattr(_pipeline, "is_appledouble_sidecar", spy_probe)
+    monkeypatch.setattr(os, "open", spy_os_open)
+
+    result = json.loads(
+        mcp_server.convert_directory(
+            directory=str(eml_dir), output_directory=str(tmp_path / "output")
+        )
+    )
+
+    assert probe_calls == []
+    assert real_dot not in [p.resolve() for p in opened_paths if p.exists()]
+    assert real_dot not in opened_paths
+    assert result["total"] == 2
+    assert result["successes"] == 1
+    assert result["failures"] == 1
+    assert result["errors"] == [{"file": str(real_dot), "error_code": "conversion_error"}]
+
+    # Zero-inode ._*.eml still counts toward the 50-file cap without being opened.
+    capped_dir = (tmp_path / "capped-zero-ino").resolve()
+    capped_dir.mkdir()
+    for index in range(50):
+        _write_minimal_eml(capped_dir / f"{index:02d}.eml")
+    capped_dot = capped_dir / "._50th_zero_ino.eml"
+    _write_minimal_eml(capped_dot)
+    opened_paths.clear()
+
+    with pytest.raises(ToolError, match="at most 50"):
+        mcp_server.convert_directory(
+            directory=str(capped_dir), output_directory=str(tmp_path / "capped-out")
+        )
+
+    assert probe_calls == []
+    assert capped_dot not in opened_paths
+
+
+def test_convert_directory_appledouble_probe_error_keeps_dot_underscore_eml_and_fails_per_file(
+    monkeypatch, tmp_path: Path
+):
+    import errno
+
+    from dead_letter.backend import mcp_server
+    from dead_letter.core import _pipeline
+
+    for err in (errno.EACCES, errno.EIO):
+        sub = (tmp_path / f"err-{err}").resolve()
+        eml_dir = sub / "emails"
+        eml_dir.mkdir(parents=True)
+        _write_minimal_eml(eml_dir / "normal.eml", body="normal mail")
+        real_dot = eml_dir / "._real.eml"
+        _write_minimal_eml(real_dot, body="unreadable dot-underscore mail")
+
+        real_os_open = os.open
+        real_probe = _pipeline.is_appledouble_sidecar
+        probe_attempts: list[Path] = []
+
+        def spy_probe(path: Path) -> bool:
+            probe_attempts.append(Path(path))
+            return real_probe(path)
+
+        def failing_open(path, *args, **kwargs):
+            if Path(path) == real_dot:
+                raise OSError(err, os.strerror(err))
+            return real_os_open(path, *args, **kwargs)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(_pipeline, "is_appledouble_sidecar", spy_probe)
+            patched.setattr(os, "open", failing_open)
+            result = json.loads(
+                mcp_server.convert_directory(
+                    directory=str(eml_dir), output_directory=str(sub / "output")
+                )
+            )
+
+        assert probe_attempts == [real_dot]
+        assert result["total"] == 2
+        assert result["successes"] == 1
+        assert result["failures"] == 1
+        assert result["errors"] == [{"file": str(real_dot), "error_code": "conversion_error"}]
+
+
 def test_get_diagnostics_returns_json():
     from dead_letter.backend.mcp_server import get_diagnostics
 

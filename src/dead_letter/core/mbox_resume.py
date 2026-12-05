@@ -119,15 +119,21 @@ def _digest(
     before = path.lstat()
     if not stat.S_ISREG(before.st_mode):
         raise _conflict("Resume artifacts must be regular files, not links")
-    if not before.st_ino:
-        raise _conflict("Cannot verify resume artifact identity on a filesystem without inode numbers")
+    if before.st_ino <= 0:
+        raise MboxResumeError(
+            "mbox_resume_unsupported",
+            "Cannot verify resume artifact identity on a filesystem without inode numbers",
+        )
     fd = os.open(path, flags)
     with os.fdopen(fd, "rb") as stream:
         opened = os.fstat(stream.fileno())
         if not stat.S_ISREG(opened.st_mode):
             raise _conflict("Resume artifact changed while opening")
-        if not opened.st_ino:
-            raise _conflict("Cannot verify resume artifact identity on a filesystem without inode numbers")
+        if opened.st_ino <= 0:
+            raise MboxResumeError(
+                "mbox_resume_unsupported",
+                "Cannot verify resume artifact identity on a filesystem without inode numbers",
+            )
         if not _same_file_identity(before, opened):
             raise _conflict("Resume artifact changed while opening")
         if check is None:
@@ -325,10 +331,10 @@ def _bundle_snapshot(bundle: Path, *, sync: bool = False) -> tuple[dict[str, Any
     attachments, paths = _bundle_files(bundle)
     before = bundle.lstat()
     if before.st_ino <= 0:
-        raise _conflict("Resume bundle directory has no usable inode identity")
+        raise MboxResumeError("mbox_resume_unsupported", "Resume bundle directory has no usable inode identity")
     nested = (bundle / "attachments").lstat() if attachments else None
     if nested is not None and nested.st_ino <= 0:
-        raise _conflict("Resume bundle directory has no usable inode identity")
+        raise MboxResumeError("mbox_resume_unsupported", "Resume bundle directory has no usable inode identity")
     manifest = {"attachments": attachments, "files": {
         path.relative_to(bundle).as_posix(): list(_digest(path, sync=sync)) for path in paths
     }}
@@ -628,7 +634,7 @@ class ResumeJournal:
         attachments, paths = _bundle_files(bundle)
         directory_id = bundle.lstat().st_ino
         if directory_id <= 0:
-            raise _conflict("Resume bundle directory has no usable inode identity")
+            raise MboxResumeError("mbox_resume_unsupported", "Resume bundle directory has no usable inode identity")
         _json({"diagnostics": diagnostics, "directory_id": directory_id, "manifest": {
             "attachments": attachments,
             "files": {path.relative_to(bundle).as_posix(): [path.lstat().st_size, "0" * 64] for path in paths},

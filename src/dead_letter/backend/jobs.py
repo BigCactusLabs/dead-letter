@@ -651,13 +651,20 @@ class JobManager:
                         continue
                     if resolved_candidate in seen_resolved:
                         continue
-                    if (
-                        (candidate.name.startswith("._") or resolved_candidate.name.startswith("._"))
-                        and is_appledouble_sidecar(resolved_candidate)
-                    ):
-                        continue
+                    resolved_stat = resolved_candidate.lstat()
                 except OSError:
                     continue
+                if (
+                    resolved_stat.st_ino != 0
+                    and (candidate.name.startswith("._") or resolved_candidate.name.startswith("._"))
+                ):
+                    try:
+                        if is_appledouble_sidecar(resolved_candidate):
+                            continue
+                    except FileNotFoundError:
+                        continue
+                    except (OSError, RuntimeError):
+                        pass
                 seen_resolved.add(resolved_candidate)
                 files.append(resolved_candidate)
         return sorted(files)

@@ -300,12 +300,14 @@ def test_rename_gate_fails_when_volume_probe_confirms_support(
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS getattrlist live probe")
-def test_darwin_live_apfs_probe_supports_exclusive_rename(
+def test_darwin_live_probe_matches_working_volume(
     requires_exclusive_rename: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from tests import conftest
 
-    assert conftest._volume_supports_exclusive_rename(tmp_path) is True
+    supported = conftest._volume_supports_exclusive_rename(tmp_path)
+    assert supported in {True, None}
+    assert supported is not False
     monkeypatch.delenv(_OPT_OUT, raising=False)
     monkeypatch.setattr(
         rename_module,

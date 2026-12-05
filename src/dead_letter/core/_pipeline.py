@@ -1133,6 +1133,7 @@ def _scan_eml_paths(
     *,
     limit: int | None = None,
     identities: dict[Path, tuple[int, int]] | None = None,
+    skip_appledouble: bool = True,
 ) -> dict[Path, Path]:
     """Map each resolved .eml target to its retained path under ``source_dir``.
 
@@ -1159,13 +1160,20 @@ def _scan_eml_paths(
                 resolved_candidate = candidate.resolve()
                 if not resolved_candidate.is_relative_to(source_dir):
                     continue
-                if (
-                    (candidate.name.startswith("._") or resolved_candidate.name.startswith("._"))
-                    and is_appledouble_sidecar(resolved_candidate)
-                ):
-                    continue
             except (OSError, RuntimeError):
                 continue
+            if (
+                skip_appledouble
+                and info.st_ino != 0
+                and (candidate.name.startswith("._") or resolved_candidate.name.startswith("._"))
+            ):
+                try:
+                    if is_appledouble_sidecar(resolved_candidate):
+                        continue
+                except FileNotFoundError:
+                    continue
+                except (OSError, RuntimeError):
+                    pass
             kept = retained.get(resolved_candidate)
             if kept is None:
                 retained[resolved_candidate] = candidate
@@ -1181,8 +1189,8 @@ def _scan_eml_paths(
     return retained
 
 
-def _iter_source_eml_files(source_dir: Path) -> list[Path]:
-    return sorted(_scan_eml_paths(source_dir).values())
+def _iter_source_eml_files(source_dir: Path, *, skip_appledouble: bool = True) -> list[Path]:
+    return sorted(_scan_eml_paths(source_dir, skip_appledouble=skip_appledouble).values())
 
 
 def _admit_source_eml_files(source_dir: Path, *, limit: int) -> dict[Path, tuple[int, int]]:
@@ -1447,7 +1455,7 @@ def convert_dir(
                 output=_dir_file_output(source_dir, file_path, output_root),
                 options=opts,
             )
-        except ValueError as exc:
+        except (ValueError, RuntimeError) as exc:
             result = _admitted_file_failure(source_dir, file_path, opts, error=str(exc))
         results.append(result)
 

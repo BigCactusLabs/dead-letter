@@ -91,8 +91,9 @@ def test_any_changed_member_is_conflict_without_writes(tmp_path, phase, change):
         else:
             shutil.rmtree(bundle / "attachments")
         before = tree(bundle)
-        with pytest.raises(resume.MboxResumeError):
+        with pytest.raises(resume.MboxResumeError) as caught:
             j.recover(IDENTITY)
+        assert caught.value.code == "mbox_resume_conflict"
         assert tree(bundle) == before
         assert j.load(IDENTITY)["phase"] == phase
 
@@ -111,8 +112,9 @@ def test_foreign_destinations_never_replaced_or_adopted(tmp_path, occupied):
             if occupied == "directory":
                 (target / "user.txt").write_bytes(b"keep")
         before = target.lstat()
-        with pytest.raises(resume.MboxResumeError):
+        with pytest.raises(resume.MboxResumeError) as caught:
             j.recover(IDENTITY)
+        assert caught.value.code == "mbox_resume_conflict"
         assert os.path.samestat(before, target.lstat())
         assert tree(bundle) == FILES
         assert j.load(IDENTITY)["phase"] == "prepared"
@@ -179,8 +181,9 @@ def test_corrupt_bundle_receipts_fail_closed(tmp_path, field, value):
         receipt[field] = value
         with j.db:
             j.db.execute("UPDATE records SET receipt=?", (json.dumps(receipt),))
-        with pytest.raises(resume.MboxResumeError):
+        with pytest.raises(resume.MboxResumeError) as caught:
             j.recover(IDENTITY)
+        assert caught.value.code == "mbox_resume_conflict"
         assert tree(bundle) == FILES
         assert not (tmp_path / j.name(IDENTITY)).exists()
 
@@ -193,8 +196,9 @@ def test_saved_manifest_cannot_choose_paths(tmp_path, name):
         receipt["manifest"]["files"][name] = [0, "a" * 64]
         with j.db:
             j.db.execute("UPDATE records SET receipt=?", (json.dumps(receipt),))
-        with pytest.raises(resume.MboxResumeError):
+        with pytest.raises(resume.MboxResumeError) as caught:
             j.recover(IDENTITY)
+        assert caught.value.code == "mbox_resume_conflict"
 
 
 @pytest.mark.parametrize("kind", ["members", "receipt"])
@@ -442,8 +446,22 @@ def test_zero_inode_bundle_directory_and_probe_are_rejected(tmp_path, monkeypatc
                 return os.stat_result((value.st_mode, 0, *tuple(value)[2:10]))
             return value
 
-        monkeypatch.setattr(Path, "lstat", zero_bundle_lstat)
-        with pytest.raises(resume.MboxResumeError, match="mbox_resume_conflict"):
-            j._prepare_bundle(IDENTITY, None)
-        with pytest.raises(resume.MboxResumeError, match="mbox_resume_conflict"):
+        with monkeypatch.context() as patched:
+            patched.setattr(Path, "lstat", zero_bundle_lstat)
+            with pytest.raises(resume.MboxResumeError) as caught_prepare:
+                j._prepare_bundle(IDENTITY, None)
+            assert caught_prepare.value.code == "mbox_resume_unsupported"
+            with pytest.raises(resume.MboxResumeError) as caught_snapshot:
+                resume._bundle_snapshot(bundle)
+            assert caught_snapshot.value.code == "mbox_resume_unsupported"
+
+        def zero_attachments_lstat(self: Path, *args, **kwargs):
+            value = real_lstat(self, *args, **kwargs)
+            if self == bundle / "attachments":
+                return os.stat_result((value.st_mode, 0, *tuple(value)[2:10]))
+            return value
+
+        monkeypatch.setattr(Path, "lstat", zero_attachments_lstat)
+        with pytest.raises(resume.MboxResumeError) as caught_nested:
             resume._bundle_snapshot(bundle)
+        assert caught_nested.value.code == "mbox_resume_unsupported"

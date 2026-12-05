@@ -256,7 +256,7 @@ def test_forged_or_foreign_fingerprint_falls_back_to_full_hash(tmp_path):
     assert mbox_resume._staged_digest(link, genuine) is None
 
 
-def test_zero_inode_staged_digest_falls_back_and_digest_conflicts(tmp_path, monkeypatch):
+def test_zero_inode_staged_digest_falls_back_and_digest_is_unsupported(tmp_path, monkeypatch):
     from dead_letter.core import mbox_resume
 
     member = tmp_path / "member.mbox"
@@ -280,12 +280,20 @@ def test_zero_inode_staged_digest_falls_back_and_digest_conflicts(tmp_path, monk
             return os.stat_result((value.st_mode, 0, *tuple(value)[2:10]))
         return value
 
-    monkeypatch.setattr(Path, "lstat", zero_lstat)
-    monkeypatch.setattr(os, "fstat", zero_fstat)
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "lstat", zero_lstat)
+        patched.setattr(os, "fstat", zero_fstat)
 
-    assert mbox_resume._staged_digest(member, staged) is None
-    with pytest.raises(mbox_resume.MboxResumeError, match="without inode numbers"):
+        assert mbox_resume._staged_digest(member, staged) is None
+        with pytest.raises(mbox_resume.MboxResumeError, match="without inode numbers") as caught_before:
+            mbox_resume._digest(member)
+        assert caught_before.value.code == "mbox_resume_unsupported"
+
+    # Also verify the post-open fstat zero-inode check raises mbox_resume_unsupported.
+    monkeypatch.setattr(os, "fstat", zero_fstat)
+    with pytest.raises(mbox_resume.MboxResumeError, match="without inode numbers") as caught_opened:
         mbox_resume._digest(member)
+    assert caught_opened.value.code == "mbox_resume_unsupported"
 
 
 def test_framing_rechecks_the_staged_identity_on_its_descriptor(tmp_path):

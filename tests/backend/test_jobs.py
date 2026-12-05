@@ -833,6 +833,82 @@ async def test_job_manager_directory_mode_skips_appledouble_but_keeps_real_dot_u
 
 
 @pytest.mark.anyio
+async def test_job_manager_keeps_dot_underscore_eml_on_zero_inode_or_appledouble_eacces(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import errno
+    import os
+
+    import dead_letter.backend.jobs as jobs_mod
+
+    root = (tmp_path / "in").resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    real_dot = root / "._real.eml"
+    real_dot.write_text("From: a@example.com\nSubject: Real dot\n\nBody\n", encoding="utf-8")
+    normal = root / "normal.eml"
+    normal.write_text("From: b@example.com\nSubject: Normal\n\nBody\n", encoding="utf-8")
+    cabinet_root = (tmp_path / "Cabinet").resolve()
+
+    # Zero-inode ._*.eml must remain admitted without opening its header.
+    real_lstat = Path.lstat
+    probe_calls: list[Path] = []
+
+    def zero_inode_lstat(self: Path, *args, **kwargs):
+        info = real_lstat(self, *args, **kwargs)
+        if self == real_dot:
+            return os.stat_result((info.st_mode, 0, *tuple(info)[2:10]))
+        return info
+
+    def spy_probe(path: Path) -> bool:
+        probe_calls.append(Path(path))
+        return False
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "lstat", zero_inode_lstat)
+        patched.setattr(jobs_mod, "is_appledouble_sidecar", spy_probe)
+        resolved = JobManager._resolve_files(
+            JobCreateRequest(mode="directory", input_path=str(root)),
+            cabinet_root=cabinet_root,
+        )
+
+    assert resolved == [real_dot, normal]
+    assert probe_calls == []
+
+    # EACCES during AppleDouble probing must not silently drop ._*.eml; the job reports a per-file failure.
+    real_open = os.open
+    real_probe = jobs_mod.is_appledouble_sidecar
+    probe_attempts: list[Path] = []
+
+    def failing_open(path, *args, **kwargs):
+        if Path(path) == real_dot:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_open(path, *args, **kwargs)
+
+    def probe_spy(path: Path) -> bool:
+        probe_attempts.append(Path(path))
+        return real_probe(path)
+
+    monkeypatch.setattr(os, "open", failing_open)
+    monkeypatch.setattr(jobs_mod, "is_appledouble_sidecar", probe_spy)
+
+    resolved_eacces = JobManager._resolve_files(
+        JobCreateRequest(mode="directory", input_path=str(root)),
+        cabinet_root=cabinet_root,
+    )
+    assert resolved_eacces == [real_dot, normal]
+    assert probe_attempts == [real_dot]
+
+    manager = _manager(tmp_path)
+    created = await manager.create_job(JobCreateRequest(mode="directory", input_path=str(root)))
+    terminal = await manager.wait_for_terminal(created.id, timeout=2.0)
+
+    assert terminal.status == "completed_with_errors"
+    assert terminal.summary.written == 1
+    assert terminal.summary.errors == 1
+    assert [err.path for err in terminal.errors] == [str(real_dot)]
+
+
+@pytest.mark.anyio
 async def test_create_job_stores_origin(tmp_path: Path, monkeypatch) -> None:
     source = tmp_path / "Inbox" / "test.eml"
     source.parent.mkdir(parents=True, exist_ok=True)
