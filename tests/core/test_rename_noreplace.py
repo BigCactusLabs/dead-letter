@@ -7,6 +7,7 @@ import errno
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -145,6 +146,18 @@ def test_mbox_resume_passes_rename_errors_through(
 _OPT_OUT = "DEAD_LETTER_TESTS_ALLOW_NO_EXCLUSIVE_RENAME"
 
 
+def _assert_gate_fails(directory: Path) -> str:
+    from tests.conftest import check_exclusive_rename
+
+    with pytest.raises(pytest.fail.Exception) as caught:
+        try:
+            check_exclusive_rename(directory)
+        except pytest.skip.Exception as exc:
+            # A skip here is the regression this gate exists to prevent.
+            raise AssertionError(f"the gate skipped instead of failing: {exc}") from None
+    return str(caught.value)
+
+
 @pytest.mark.parametrize("error", [
     OSError(errno.EINVAL, "Invalid argument"),
     NoReplaceRenameUnavailable("Atomic no-replace rename is unavailable"),
@@ -152,19 +165,15 @@ _OPT_OUT = "DEAD_LETTER_TESTS_ALLOW_NO_EXCLUSIVE_RENAME"
 def test_rename_gate_fails_without_the_opt_out(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: OSError,
 ) -> None:
-    from tests.conftest import check_exclusive_rename
+    from tests import conftest
 
     monkeypatch.delenv(_OPT_OUT, raising=False)
+    monkeypatch.setattr(conftest, "_volume_supports_exclusive_rename", lambda _dir: None)
     monkeypatch.setattr(rename_module, "rename_noreplace", _raising(error))
 
-    with pytest.raises(pytest.fail.Exception) as caught:
-        try:
-            check_exclusive_rename(tmp_path)
-        except pytest.skip.Exception as exc:
-            # A skip here is the regression this gate exists to prevent.
-            raise AssertionError(f"the gate skipped instead of failing: {exc}") from None
+    message = _assert_gate_fails(tmp_path)
 
-    assert _OPT_OUT in str(caught.value)
+    assert _OPT_OUT in message
 
 
 @pytest.mark.parametrize("error", [
@@ -187,3 +196,324 @@ def test_rename_gate_passes_on_the_real_volume(tmp_path: Path) -> None:
     from tests.conftest import check_exclusive_rename
 
     check_exclusive_rename(tmp_path)
+    assert not (tmp_path / ".rename-probe-source").exists()
+    assert not (tmp_path / ".rename-probe-target").exists()
+
+
+@pytest.mark.parametrize("code", [
+    errno.ENOTSUP,
+    errno.EOPNOTSUPP,
+    errno.EINVAL,
+    errno.ENOSYS,
+])
+def test_rename_gate_auto_skips_when_volume_probe_says_unsupported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int,
+) -> None:
+    from tests import conftest
+
+    monkeypatch.delenv(_OPT_OUT, raising=False)
+    monkeypatch.setattr(conftest, "_volume_supports_exclusive_rename", lambda _dir: False)
+    monkeypatch.setattr(
+        rename_module, "rename_noreplace", _raising(OSError(code, os.strerror(code))),
+    )
+
+    with pytest.raises(pytest.skip.Exception):
+        conftest.check_exclusive_rename(tmp_path)
+
+    assert not (tmp_path / ".rename-probe-source").exists()
+
+
+def test_rename_gate_fails_when_unsupported_volume_has_unavailable_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests import conftest
+
+    monkeypatch.delenv(_OPT_OUT, raising=False)
+    monkeypatch.setattr(conftest, "_volume_supports_exclusive_rename", lambda _dir: False)
+    monkeypatch.setattr(
+        rename_module,
+        "rename_noreplace",
+        _raising(NoReplaceRenameUnavailable("Atomic no-replace rename is unavailable")),
+    )
+
+    _assert_gate_fails(tmp_path)
+
+
+@pytest.mark.parametrize("opt_out", [False, True], ids=["default", "opt_out"])
+def test_rename_gate_fails_when_unsupported_volume_hits_io_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opt_out: bool,
+) -> None:
+    from tests import conftest
+
+    if opt_out:
+        monkeypatch.setenv(_OPT_OUT, "1")
+    else:
+        monkeypatch.delenv(_OPT_OUT, raising=False)
+    monkeypatch.setattr(conftest, "_volume_supports_exclusive_rename", lambda _dir: False)
+    monkeypatch.setattr(
+        rename_module, "rename_noreplace", _raising(OSError(errno.EIO, "Input/output error")),
+    )
+
+    if opt_out:
+        with pytest.raises(OSError) as caught:
+            conftest.check_exclusive_rename(tmp_path)
+        assert caught.value.errno == errno.EIO
+    else:
+        _assert_gate_fails(tmp_path)
+
+
+@pytest.mark.parametrize("code", [errno.ENOTSUP, errno.EINVAL])
+def test_rename_gate_requires_opt_out_when_volume_probe_is_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int,
+) -> None:
+    from tests import conftest
+
+    monkeypatch.setattr(conftest, "_volume_supports_exclusive_rename", lambda _dir: None)
+    monkeypatch.setattr(
+        rename_module, "rename_noreplace", _raising(OSError(code, os.strerror(code))),
+    )
+
+    monkeypatch.delenv(_OPT_OUT, raising=False)
+    message = _assert_gate_fails(tmp_path)
+    assert _OPT_OUT in message
+
+    monkeypatch.setenv(_OPT_OUT, "1")
+    with pytest.raises(pytest.skip.Exception):
+        conftest.check_exclusive_rename(tmp_path)
+
+
+def test_rename_gate_fails_when_volume_probe_confirms_support(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests import conftest
+
+    monkeypatch.delenv(_OPT_OUT, raising=False)
+    monkeypatch.setattr(conftest, "_volume_supports_exclusive_rename", lambda _dir: True)
+    monkeypatch.setattr(
+        rename_module,
+        "rename_noreplace",
+        _raising(OSError(errno.ENOTSUP, "Operation not supported")),
+    )
+
+    message = _assert_gate_fails(tmp_path)
+    assert _OPT_OUT in message
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS getattrlist live probe")
+def test_darwin_live_apfs_probe_supports_exclusive_rename(
+    requires_exclusive_rename: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests import conftest
+
+    assert conftest._volume_supports_exclusive_rename(tmp_path) is True
+    monkeypatch.delenv(_OPT_OUT, raising=False)
+    monkeypatch.setattr(
+        rename_module,
+        "rename_noreplace",
+        _raising(OSError(errno.ENOTSUP, "Operation not supported")),
+    )
+
+    _assert_gate_fails(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("rc", "buf_length", "valid_bits", "cap_bits", "expected"),
+    [
+        (0, 36, 0x00080000, 0x00080000, True),
+        (0, 36, 0x00080000, 0, False),
+        (0, 36, 0, 0x00080000, None),
+        (0, 36, 0, 0, None),
+        (-1, 36, 0x00080000, 0x00080000, None),
+        (0, 16, 0x00080000, 0x00080000, None),
+    ],
+    ids=["valid-cap", "valid-nocap", "invalid-with-cap", "invalid-zero", "error-rc", "truncated"],
+)
+def test_darwin_getattrlist_probe_interprets_capabilities(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    rc: int,
+    buf_length: int,
+    valid_bits: int,
+    cap_bits: int,
+    expected: bool | None,
+) -> None:
+    from tests import conftest
+
+    observed: list[tuple[bytes, int, int, int]] = []
+
+    def fake_getattrlist(
+        path: bytes,
+        attr_list_ptr: Any,
+        buf_ptr: Any,
+        buf_size: int,
+        options: int,
+    ) -> int:
+        attr_list = ctypes.cast(attr_list_ptr, ctypes.POINTER(conftest._DarwinAttrList)).contents
+        observed.append((path, attr_list.bitmapcount, attr_list.volattr, options))
+        assert buf_size == ctypes.sizeof(conftest._DarwinVolCapabilitiesBuf)
+        buf = ctypes.cast(
+            buf_ptr, ctypes.POINTER(conftest._DarwinVolCapabilitiesBuf),
+        ).contents
+        buf.length = buf_length
+        buf.valid[conftest._VOL_CAPABILITIES_INTERFACES] = valid_bits
+        buf.capabilities[conftest._VOL_CAPABILITIES_INTERFACES] = cap_bits
+        return rc
+
+    class FakeLibc:
+        def __init__(self) -> None:
+            self.getattrlist = fake_getattrlist
+
+    monkeypatch.setattr(ctypes, "CDLL", lambda *_args, **_kwargs: FakeLibc())
+
+    assert conftest._darwin_volume_supports_exclusive_rename(tmp_path) is expected
+    assert observed == [(
+        os.fsencode(tmp_path),
+        conftest._ATTR_BIT_MAP_COUNT,
+        conftest._ATTR_VOL_INFO | conftest._ATTR_VOL_CAPABILITIES,
+        0,
+    )]
+
+
+def test_darwin_getattrlist_probe_handles_missing_symbol_and_cdll_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests import conftest
+
+    class LibcWithoutGetattrlist:
+        pass
+
+    monkeypatch.setattr(ctypes, "CDLL", lambda *_args, **_kwargs: LibcWithoutGetattrlist())
+    assert conftest._darwin_volume_supports_exclusive_rename(tmp_path) is None
+
+    def failing_cdll(*_args: object, **_kwargs: object) -> object:
+        raise OSError("cannot load libc")
+
+    monkeypatch.setattr(ctypes, "CDLL", failing_cdll)
+    assert conftest._darwin_volume_supports_exclusive_rename(tmp_path) is None
+
+
+_SYNTHETIC_MOUNTINFO = "\n".join([
+    "22 1 0:21 / /proc rw,nosuid,nodev,noexec,relatime - proc proc rw",
+    "36 35 8:1 / / rw,relatime - ext4 /dev/sda1 rw",
+    "41 36 0:45 /sub /mnt/net\\040share rw,nosuid shared:1 master:2 - nfs4 server:/export rw,vers=4.2",
+    "55 36 8:17 /dir\\040one /media/My\\040Drive rw,relatime shared:7 - exfat /dev/sdb1 rw",
+    "56 36 8:18 / /media/usb-fat rw,relatime shared:8 propagate_from:3 - vfat /dev/sdb2 rw",
+    "57 36 8:19 / /media/ntfs rw,relatime - fuseblk /dev/sdc1 rw",
+    "58 36 8:1 /var/tmp /tmp rw,relatime shared:1 - ext4 /dev/sda1 rw",
+    "59 36 9:1 /a /mnt/conflict-a rw - ext4 /dev/md0 rw",
+    "60 36 9:1 /b /mnt/conflict-b rw - nfs4 server:/other rw",
+    "malformed line without separator",
+    "1 2 3:4 / /short - ext4",
+])
+
+
+@pytest.mark.parametrize(
+    ("dev_id", "expected"),
+    [
+        ("8:1", "ext4"),
+        ("0:45", "nfs4"),
+        ("8:17", "exfat"),
+        ("8:18", "vfat"),
+        ("8:19", "fuseblk"),
+        ("9:1", None),
+        ("99:99", None),
+        ("3:4", None),
+    ],
+    ids=[
+        "bind-mounted-ext4",
+        "optional-fields-and-space-nfs4",
+        "escaped-spaces-exfat",
+        "multiple-optional-fields-vfat",
+        "fuseblk",
+        "conflicting-fs-types",
+        "missing-device",
+        "malformed-short-left",
+    ],
+)
+def test_linux_mountinfo_parser_handles_realistic_entries(
+    dev_id: str, expected: str | None,
+) -> None:
+    from tests.conftest import _linux_fs_type_from_mountinfo
+
+    assert _linux_fs_type_from_mountinfo(_SYNTHETIC_MOUNTINFO, dev_id) == expected
+
+
+@pytest.mark.parametrize(
+    ("fs_type", "expected"),
+    [
+        ("ext2", True),
+        ("ext3", True),
+        ("ext4", True),
+        ("xfs", True),
+        ("btrfs", True),
+        ("tmpfs", True),
+        ("vfat", True),
+        ("exfat", True),
+        ("msdos", True),
+        ("f2fs", True),
+        ("zfs", True),
+        ("overlay", True),
+        ("ramfs", True),
+        ("nfs", False),
+        ("nfs4", False),
+        ("ecryptfs", False),
+        ("9p", False),
+        ("fuseblk", None),
+        ("fuse.sshfs", None),
+    ],
+)
+def test_linux_volume_probe_classifies_filesystems(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fs_type: str, expected: bool | None,
+) -> None:
+    from tests.conftest import _linux_volume_supports_exclusive_rename
+
+    mountinfo = tmp_path / "mountinfo"
+    mountinfo.write_text(
+        f"36 35 42:7 / /mnt/test\\040dir rw,relatime shared:1 - {fs_type} /dev/test rw\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(os, "major", lambda _dev: 42, raising=False)
+    monkeypatch.setattr(os, "minor", lambda _dev: 7, raising=False)
+
+    assert _linux_volume_supports_exclusive_rename(tmp_path, mountinfo_path=mountinfo) is expected
+
+
+def test_linux_volume_probe_returns_none_when_mountinfo_unreadable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.conftest import _linux_volume_supports_exclusive_rename
+
+    monkeypatch.setattr(os, "major", lambda _dev: 42, raising=False)
+    monkeypatch.setattr(os, "minor", lambda _dev: 7, raising=False)
+
+    assert _linux_volume_supports_exclusive_rename(
+        tmp_path, mountinfo_path=tmp_path / "missing-mountinfo",
+    ) is None
+
+
+@posix_only
+def test_volume_probe_dispatches_by_platform(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests import conftest
+
+    monkeypatch.setattr(conftest, "_darwin_volume_supports_exclusive_rename", lambda _dir: False)
+    monkeypatch.setattr(conftest, "_linux_volume_supports_exclusive_rename", lambda _dir: True)
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert conftest._volume_supports_exclusive_rename(tmp_path) is False
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert conftest._volume_supports_exclusive_rename(tmp_path) is True
+
+    monkeypatch.setattr(sys, "platform", "sunos5")
+    assert conftest._volume_supports_exclusive_rename(tmp_path) is None
+
+
+def test_volume_probe_returns_true_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests import conftest
+
+    monkeypatch.setattr(os, "name", "nt")
+    assert conftest._volume_supports_exclusive_rename(tmp_path) is True
