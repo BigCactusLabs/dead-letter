@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import errno
 import hmac
 import os
 import secrets
@@ -11,7 +10,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Callable
-from contextlib import AbstractContextManager, asynccontextmanager, nullcontext, suppress
+from contextlib import AbstractContextManager, asynccontextmanager, suppress
 from io import BufferedWriter
 from pathlib import Path
 from typing import Protocol, cast
@@ -59,6 +58,16 @@ from dead_letter.backend.schemas import (
     WatchStatusResponse,
 )
 from dead_letter.backend.settings import WorkflowSettings
+from dead_letter.backend._upload_publish import (
+    PublishedUpload,
+    UploadPublishError,
+    _ANY_LINK_ERROR_FALLS_BACK,
+    _LINK_UNSUPPORTED_ERRNOS,
+    _RENAME_UNSUPPORTED_ERRNOS,
+    copy_upload as _copy_upload,
+    publish_upload,
+    unlink_if_unchanged,
+)
 from dead_letter.backend.uploads import (
     MBOX_UPLOAD_BODY_HEADROOM_BYTES,
     CloseUnreadBodyMiddleware,
@@ -66,10 +75,13 @@ from dead_letter.backend.uploads import (
     ensure_upload_space,
     parse_mbox_upload_request,
     prepare_staging_dir,
-    stage_mbox_upload,
+    stage_mbox_upload_with_identity,
 )
 from dead_letter.backend.watch import WatchManager
-from dead_letter.core._rename import NoReplaceRenameUnavailable, rename_noreplace
+from dead_letter.core._rename import (
+    NoReplaceRenameUnavailable as NoReplaceRenameUnavailable,
+    rename_noreplace,
+)
 
 ERROR_RESPONSES = {
     400: {"description": "Bad request"},
@@ -117,16 +129,6 @@ def _batch_import_target_path(batch_dir: Path, filename: str, *, index: int = 1)
     return batch_dir.resolve() / f"{stem}{suffix}.eml"
 
 
-_LINK_UNSUPPORTED_ERRNOS = frozenset({errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS})
-# On Windows, CPython reports a failed os.link as EINVAL or EACCES whatever the
-# cause, so only FileExistsError is conclusive there; any other link error
-# moves on to the next step, neither of which replaces an existing file.
-_ANY_LINK_ERROR_FALLS_BACK = os.name == "nt"
-# rename_noreplace errnos meaning the filesystem rejects the no-replace flag:
-# EINVAL on Linux, ENOTSUP on macOS FAT and exFAT, ENOSYS without renameat2.
-_RENAME_UNSUPPORTED_ERRNOS = frozenset({errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS})
-
-
 def _write_chunk(handle: BufferedWriter, data: bytes) -> None:
     handle.write(data)
 
@@ -159,82 +161,25 @@ async def _stream_upload_to_part(directory: Path, upload: _UploadReader) -> Path
     return part
 
 
-def _claim_upload(part: Path, candidate: Path) -> BufferedWriter | None:
-    """Publish the complete file, or return an exclusively created copy destination."""
-    try:
-        os.link(part, candidate)
-    except FileExistsError:
-        raise
-    except OSError as exc:
-        if not _ANY_LINK_ERROR_FALLS_BACK and exc.errno not in _LINK_UNSUPPORTED_ERRNOS:
-            raise
-    else:
-        return
-    # No hard links here (an exFAT or FAT Inbox, say). Move the complete part
-    # file onto the name with a rename that fails if the name exists, so the
-    # name never holds a partial file and no existing file is replaced.
-    try:
-        rename_noreplace(part, candidate)
-    except FileExistsError:
-        raise
-    except NoReplaceRenameUnavailable:
-        pass
-    except OSError as exc:
-        if exc.errno not in _RENAME_UNSUPPORTED_ERRNOS:
-            raise
-    else:
-        return
-    return candidate.open("xb")
-
-
-def _copy_upload(part: Path, target: BufferedWriter) -> None:
-    # The worker owns the destination, including its final flush and close.
-    with target, part.open("rb") as source:
-        shutil.copyfileobj(source, target, _IMPORT_STREAM_CHUNK_SIZE)
-
-
-async def _finish_upload_copy(part: Path, target: BufferedWriter) -> None:
-    worker = asyncio.get_running_loop().run_in_executor(None, _copy_upload, part, target)
-    # Cancelling the request does not stop the underlying write. Keep the part
-    # and Watch reservation until the worker has finished using both files.
-    cancelled = None
-    while True:
-        try:
-            await asyncio.shield(worker)
-            break
-        except asyncio.CancelledError as exc:
-            if worker.cancelled():
-                raise
-            cancelled = exc
-    if cancelled is not None:
-        raise cancelled
-
-
 async def _publish_upload(
     part: Path,
     target_for_index: Callable[[int], Path],
     on_publish: Callable[[Path], None] | None,
     reserve_copy: Callable[[Path], AbstractContextManager[None]] | None,
-) -> Path:
-    for index in range(1, _MAX_IMPORT_COLLISION_INDEX + 1):
-        candidate = target_for_index(index)
-        try:
-            target = _claim_upload(part, candidate)
-        except FileExistsError:
-            continue
-        if target is not None:
-            with reserve_copy(candidate) if reserve_copy else nullcontext():
-                try:
-                    await _finish_upload_copy(part, target)
-                except OSError as exc:
-                    # Even a matching stat before unlink cannot establish who
-                    # owns the name at unlink time. Leave it for inspection.
-                    raise OSError(f"Upload copy failed at {candidate}: {exc}") from exc
-        if on_publish is not None:
-            on_publish(candidate)
-        return candidate
-    raise RuntimeError(
-        f"could not find unique filename after {_MAX_IMPORT_COLLISION_INDEX} attempts"
+) -> PublishedUpload:
+    return await publish_upload(
+        part,
+        target_for_index,
+        max_attempts=_MAX_IMPORT_COLLISION_INDEX,
+        on_publish=on_publish,
+        reserve_copy=reserve_copy,
+        sync=False,
+        any_link_error_falls_back=_ANY_LINK_ERROR_FALLS_BACK,
+        link_unsupported_errnos=_LINK_UNSUPPORTED_ERRNOS,
+        rename_unsupported_errnos=_RENAME_UNSUPPORTED_ERRNOS,
+        link_fn=os.link,
+        rename_fn=rename_noreplace,
+        copy_fn=_copy_upload,
     )
 
 
@@ -244,7 +189,7 @@ async def _write_upload(
     target_for_index: Callable[[int], Path],
     on_publish: Callable[[Path], None] | None = None,
     reserve_copy: Callable[[Path], AbstractContextManager[None]] | None = None,
-) -> Path:
+) -> PublishedUpload:
     part = await _stream_upload_to_part(directory, content)
     try:
         return await _publish_upload(part, target_for_index, on_publish, reserve_copy)
@@ -253,14 +198,14 @@ async def _write_upload(
             part.unlink(missing_ok=True)
 
 
-async def _write_import_file(
+async def _write_import_file_with_identity(
     settings: WorkflowSettings,
     filename: str,
     content: _UploadReader,
     *,
     on_publish: Callable[[Path], None] | None = None,
     reserve_copy: Callable[[Path], AbstractContextManager[None]] | None = None,
-) -> Path:
+) -> PublishedUpload:
     settings.inbox_path.mkdir(parents=True, exist_ok=True)
     return await _write_upload(
         settings.inbox_path,
@@ -271,13 +216,32 @@ async def _write_import_file(
     )
 
 
+async def _write_import_file(
+    settings: WorkflowSettings,
+    filename: str,
+    content: _UploadReader,
+    *,
+    on_publish: Callable[[Path], None] | None = None,
+    reserve_copy: Callable[[Path], AbstractContextManager[None]] | None = None,
+) -> Path:
+    published = await _write_import_file_with_identity(
+        settings,
+        filename,
+        content,
+        on_publish=on_publish,
+        reserve_copy=reserve_copy,
+    )
+    return published.path
+
+
 async def _write_batch_import_file(batch_dir: Path, filename: str, content: _UploadReader) -> Path:
     batch_dir.mkdir(parents=True, exist_ok=True)
-    return await _write_upload(
+    published = await _write_upload(
         batch_dir,
         content,
         lambda index: _batch_import_target_path(batch_dir, filename, index=index),
     )
+    return published.path
 
 
 def _validation_error_payload(exc: RequestValidationError) -> dict[str, object]:
@@ -616,23 +580,25 @@ def create_app(
         try:
             staging_dir = staging_dir or prepare_staging_dir(configured.inbox_path)
             ensure_upload_space(staging_dir, upload.length)
-            staged = await stage_mbox_upload(
+            staged = await stage_mbox_upload_with_identity(
                 request, staging_dir=staging_dir, stem=upload.stem, length=upload.length, suffix=upload.suffix,
             )
             try:
                 job = await job_manager.create_staged_mbox_job(
-                    MboxJobCreateRequest(input_path=str(staged), options=upload.options),
+                    MboxJobCreateRequest(input_path=str(staged.path), options=upload.options),
                     staging_root=staging_dir,
                     reservation=reservation,
                 )
             except BaseException:
-                try:
-                    staged.unlink(missing_ok=True)
-                except OSError:
-                    pass
+                with suppress(OSError):
+                    unlink_if_unchanged(staged)
                 raise
         except UploadRejected as exc:
             return _closing_error(exc.status_code, code=exc.code, message=exc.message, path=exc.path)
+        except UploadPublishError as exc:
+            return _closing_error(
+                500, code="backend_error", message=str(exc), path=upload.filename, stage="backend",
+            )
         except MboxMemberError as exc:
             return _closing_error(422, code="invalid_request", message=str(exc), path="options.member")
         except MboxArchiveTooLargeError as exc:
@@ -854,35 +820,33 @@ def create_app(
                 if path.is_relative_to(watch_path) and hasattr(watcher, "suppress_path"):
                     watcher.suppress_path(path)
 
-        imported_path: Path | None = None
+        imported: PublishedUpload | None = None
         try:
             # Watch suppression is applied in the same synchronous step that
             # publishes the .eml, so Watch never sees it unsuppressed.
-            imported_path = await _write_import_file(
+            imported = await _write_import_file_with_identity(
                 configured, filename, file, on_publish=suppress_if_watched,
                 reserve_copy=getattr(watcher, "reserve_upload", None),
             )
             try:
                 job = await app.state.job_manager.create_job(
-                    JobCreateRequest(mode="file", input_path=str(imported_path), options=parsed_options),
+                    JobCreateRequest(mode="file", input_path=str(imported.path), options=parsed_options),
                     origin="import",
                 )
-            except BaseException as exc:
-                # No job took the file: withdraw the suppression. When cancelled
-                # (client gone, server stopping) also remove the file rather than
-                # leave an orphan; other exceptions keep their existing handling.
-                if hasattr(watcher, "release_suppressed_path"):
-                    watcher.release_suppressed_path(imported_path)
-                if not isinstance(exc, Exception):
+            except BaseException:
+                # No job took the file: withdraw the suppression and roll back
+                # only if the published inode is still at that path.
+                try:
                     with suppress(OSError):
-                        imported_path.unlink(missing_ok=True)
+                        unlink_if_unchanged(imported)
+                finally:
+                    if hasattr(watcher, "release_suppressed_path"):
+                        watcher.release_suppressed_path(imported.path)
                 raise
         except UploadTooLargeError as exc:
-            if imported_path is not None:
-                try:
-                    imported_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+            if imported is not None:
+                with suppress(OSError):
+                    unlink_if_unchanged(imported)
             return _error_response(
                 413,
                 code="invalid_request",
@@ -891,11 +855,9 @@ def create_app(
                 stage="validation",
             )
         except (OSError, RuntimeError) as exc:
-            if imported_path is not None:
-                try:
-                    imported_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
+            if imported is not None:
+                with suppress(OSError):
+                    unlink_if_unchanged(imported)
             return _error_response(
                 500,
                 code="backend_error",
@@ -905,7 +867,7 @@ def create_app(
             )
 
         return ImportStartResponse(
-            imported_path=str(imported_path),
+            imported_path=str(imported.path),
             id=job.id,
             status=job.status,
             output_location=job.output_location,

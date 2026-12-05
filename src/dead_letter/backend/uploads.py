@@ -21,6 +21,7 @@ from starlette.requests import ClientDisconnect, Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from dead_letter.backend import mbox_jobs
+from dead_letter.backend._upload_publish import PublishedUpload, UploadPublishError, publish_upload
 from dead_letter.backend.schemas import MboxJobOptions
 
 MBOX_UPLOAD_STAGING_DIRNAME = "mbox-uploads"
@@ -223,10 +224,13 @@ def _storage_errors() -> Iterator[None]:
         yield
     except OSError as exc:
         if exc.errno in _NO_SPACE_ERRNOS:
+            message = "The Inbox ran out of space while staging this archive"
+            if isinstance(exc, UploadPublishError) and exc.retained_path is not None:
+                message = f"{message}; partial file retained at {exc.retained_path}"
             raise UploadRejected(
                 507,
                 code="mbox_upload_insufficient_storage",
-                message="The Inbox ran out of space while staging this archive",
+                message=message,
                 path=MBOX_UPLOAD_STAGING_DIRNAME,
             ) from exc
         raise
@@ -244,12 +248,13 @@ def ensure_upload_space(staging_dir: Path, still_to_write: int) -> None:
         )
 
 
-async def stage_mbox_upload(
+async def stage_mbox_upload_with_identity(
     request: Request, *, staging_dir: Path, stem: str, length: int, suffix: str = ".mbox",
-) -> Path:
+) -> PublishedUpload:
     """Stream the body to a private part file, then publish it without overwriting.
 
-    The part file is removed on every failure, including cancellation.
+    The part file is always removed once publication finishes or fails, including
+    on cancellation and after a successful hard-link publish.
     """
     part = staging_dir / f".upload-{uuid4().hex}.part"
     try:
@@ -259,11 +264,20 @@ async def stage_mbox_upload(
             with part.open("xb") as handle:
                 await _receive_body(request, handle, staging_dir=staging_dir, length=length)
                 await asyncio.to_thread(_flush_and_sync, handle)
-            return _publish(part, staging_dir, stem, suffix)
-    except BaseException:
+            return await _publish(part, staging_dir, stem, suffix)
+    finally:
         with suppress(OSError):
             part.unlink(missing_ok=True)
-        raise
+
+
+async def stage_mbox_upload(
+    request: Request, *, staging_dir: Path, stem: str, length: int, suffix: str = ".mbox",
+) -> Path:
+    """Stream the body to a private part file, then publish it without overwriting."""
+    published = await stage_mbox_upload_with_identity(
+        request, staging_dir=staging_dir, stem=stem, length=length, suffix=suffix,
+    )
+    return published.path
 
 
 async def _receive_body(
@@ -331,29 +345,21 @@ def _flush_and_sync(handle: BufferedWriter) -> None:
     os.fsync(handle.fileno())
 
 
-def _publish(part: Path, staging_dir: Path, stem: str, extension: str = ".mbox") -> Path:
-    """Rename the part file to the first free ``<stem>[-n]<extension>`` name.
+def _candidate_path(staging_dir: Path, stem: str, extension: str, index: int) -> Path:
+    suffix = f"-{index}" if index > 1 else ""
+    return staging_dir / f"{stem}{suffix}{extension}"
 
-    An exclusive placeholder claims the name first, so publication never replaces
-    a file that existed when the claim was made. The claim and the rename are two
-    steps: another local writer that replaces the claimed placeholder in between
-    would be overwritten. Such a concurrent writer is out of scope.
-    """
-    for index in range(1, _MAX_COLLISION_INDEX + 1):
-        suffix = f"-{index}" if index > 1 else ""
-        candidate = staging_dir / f"{stem}{suffix}{extension}"
-        try:
-            candidate.open("xb").close()
-        except FileExistsError:
-            continue
-        try:
-            os.replace(part, candidate)
-        except BaseException:
-            with suppress(OSError):
-                candidate.unlink(missing_ok=True)
-            raise
-        return candidate
-    raise RuntimeError(f"could not find unique filename after {_MAX_COLLISION_INDEX} attempts")
+
+async def _publish(
+    part: Path, staging_dir: Path, stem: str, extension: str = ".mbox",
+) -> PublishedUpload:
+    """Publish ``part`` at the first free ``<stem>[-n]<extension>`` name."""
+    return await publish_upload(
+        part,
+        lambda index: _candidate_path(staging_dir, stem, extension, index),
+        max_attempts=_MAX_COLLISION_INDEX,
+        sync=True,
+    )
 
 
 class CloseUnreadBodyMiddleware:

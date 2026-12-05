@@ -1221,3 +1221,99 @@ async def test_watch_skips_appledouble_but_accepts_mail_with_the_same_prefix(bro
     assert manager.status().jobs_created == 0
     assert await manager._process_candidate(message, JobOptions(), jobs)
     assert manager.status().jobs_created == 1
+
+
+@pytest.mark.anyio
+async def test_watch_ignores_vanished_appledouble_sidecar_without_recording_failure(
+    browser: FilesystemBrowser, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import dead_letter.backend.watch as watch_mod
+
+    mail = (browser.root / "mail").resolve()
+    ghost = mail / "._vanished.eml"
+    ghost.write_bytes(b"\x00\x05\x16\x07\x00\x02\x00\x00")
+    mid_open = mail / "._vanished-mid-open.eml"
+    swapped = mail / "._swapped.eml"
+
+    emit_mid_open = asyncio.Event()
+    emit_swapped = asyncio.Event()
+    ghost_processed = asyncio.Event()
+    mid_open_processed = asyncio.Event()
+    swapped_failed = asyncio.Event()
+
+    async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
+        await emit_mid_open.wait()
+        yield {(Change.added, str(mid_open))}
+        await emit_swapped.wait()
+        yield {(Change.added, str(swapped))}
+        await stop_event.wait()
+
+    real_wait = WatchManager._wait_for_stable_file
+    real_is_appledouble = watch_mod._is_appledouble
+    real_process = WatchManager._process_candidate
+
+    async def vanishing_wait(self: WatchManager, path: Path) -> Path | None:
+        resolved = await real_wait(self, path)
+        if resolved == ghost:
+            ghost.unlink()
+        return resolved
+
+    def racing_is_appledouble(path: Path) -> bool:
+        if path == mid_open:
+            raise FileNotFoundError(path)
+        if path == swapped:
+            raise OSError("Watch candidate changed before reading its header")
+        return real_is_appledouble(path)
+
+    async def observed_process(self: WatchManager, candidate: Path, options: JobOptions, job_manager) -> bool:
+        try:
+            return await real_process(self, candidate, options, job_manager)
+        finally:
+            if candidate == ghost:
+                ghost_processed.set()
+            elif candidate == mid_open:
+                mid_open_processed.set()
+
+    monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
+    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", vanishing_wait)
+    monkeypatch.setattr(WatchManager, "_process_candidate", observed_process)
+    monkeypatch.setattr(watch_mod, "_is_appledouble", racing_is_appledouble)
+
+    manager = WatchManager(browser=browser, stable_observations_required=1, stable_poll_interval=0.001)
+    original_record_failure = manager._record_failure
+
+    def observed_record_failure(path: Path | None, exc: Exception) -> None:
+        original_record_failure(path, exc)
+        if path == swapped:
+            swapped_failed.set()
+
+    manager._record_failure = observed_record_failure  # type: ignore[method-assign]
+
+    await manager.start("mail", {}, _NoopJobManager())
+    try:
+        # Startup snapshot runs real _is_appledouble on ghost after it vanished before lstat().
+        await asyncio.wait_for(ghost_processed.wait(), timeout=2.0)
+        status_after_ghost = manager.status()
+        assert status_after_ghost.failed_events == 0
+        assert status_after_ghost.last_error is None
+        assert status_after_ghost.files_detected == 0
+        assert status_after_ghost.jobs_created == 0
+
+        mid_open.write_bytes(b"Subject: synthetic\n\nBody\n")
+        emit_mid_open.set()
+        await asyncio.wait_for(mid_open_processed.wait(), timeout=2.0)
+        status_after_mid_open = manager.status()
+        assert status_after_mid_open.failed_events == 0
+        assert status_after_mid_open.last_error is None
+        assert status_after_mid_open.files_detected == 0
+        assert status_after_mid_open.jobs_created == 0
+
+        swapped.write_bytes(b"\x00\x05\x16\x07\x00\x02\x00\x00")
+        emit_swapped.set()
+        await asyncio.wait_for(swapped_failed.wait(), timeout=2.0)
+        status_after_swapped = manager.status()
+        assert status_after_swapped.failed_events == 1
+        assert status_after_swapped.last_error is not None
+        assert status_after_swapped.jobs_created == 0
+    finally:
+        await manager.stop()

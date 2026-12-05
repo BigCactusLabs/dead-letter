@@ -391,8 +391,12 @@ class WatchManager:
             return False
         if not self._is_within_active_watch_root(stable_path):
             return True
-        if stable_path.name.startswith("._") and await asyncio.to_thread(_is_appledouble, stable_path):
-            return True
+        if stable_path.name.startswith("._"):
+            try:
+                if await asyncio.to_thread(_is_appledouble, stable_path):
+                    return True
+            except FileNotFoundError:
+                return True
         if self._is_recent_duplicate(stable_path):
             return True
 
