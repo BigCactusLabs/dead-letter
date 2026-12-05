@@ -256,6 +256,38 @@ def test_forged_or_foreign_fingerprint_falls_back_to_full_hash(tmp_path):
     assert mbox_resume._staged_digest(link, genuine) is None
 
 
+def test_zero_inode_staged_digest_falls_back_and_digest_conflicts(tmp_path, monkeypatch):
+    from dead_letter.core import mbox_resume
+
+    member = tmp_path / "member.mbox"
+    member.write_bytes(MAIL)
+    info = member.stat()
+    zero_signature = (info.st_dev, 0, info.st_size, info.st_mtime_ns)
+    staged = mbox_resume.StagedDigest(zero_signature, len(MAIL), "0" * 64)
+
+    real_lstat = Path.lstat
+    real_fstat = os.fstat
+
+    def zero_lstat(self: Path, *args, **kwargs):
+        value = real_lstat(self, *args, **kwargs)
+        if self == member:
+            return os.stat_result((value.st_mode, 0, *tuple(value)[2:10]))
+        return value
+
+    def zero_fstat(fd: int):
+        value = real_fstat(fd)
+        if value.st_ino == info.st_ino and value.st_dev == info.st_dev:
+            return os.stat_result((value.st_mode, 0, *tuple(value)[2:10]))
+        return value
+
+    monkeypatch.setattr(Path, "lstat", zero_lstat)
+    monkeypatch.setattr(os, "fstat", zero_fstat)
+
+    assert mbox_resume._staged_digest(member, staged) is None
+    with pytest.raises(mbox_resume.MboxResumeError, match="without inode numbers"):
+        mbox_resume._digest(member)
+
+
 def test_framing_rechecks_the_staged_identity_on_its_descriptor(tmp_path):
     from dead_letter.core import mbox as framer
     from dead_letter.core.mbox import MboxFormatError

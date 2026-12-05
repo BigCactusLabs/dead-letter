@@ -47,6 +47,7 @@ from dead_letter.backend.schemas import (
 )
 from dead_letter.core import convert_to_bundle as core_convert_to_bundle
 from dead_letter.core._pipeline import convert_to_bundle_with_diagnostics as core_convert_to_bundle_with_diagnostics
+from dead_letter.core.mime import is_appledouble_sidecar
 from dead_letter.core.types import BundleResult, ConvertOptions
 
 logger = logging.getLogger(__name__)
@@ -327,7 +328,9 @@ class JobManager:
                 "The original MBOX source is missing or no longer allowed; start a new import"
             ) from exc
         if (
-            str(admission.source) != descriptor.source
+            not admission.identity[1]
+            or not descriptor.identity[1]
+            or str(admission.source) != descriptor.source
             or resume_identity(admission.identity) != descriptor.identity
         ):
             raise MboxResumeSourceChangedError(
@@ -647,6 +650,11 @@ class JobManager:
                     if resolved_candidate.is_relative_to(cabinet_root):
                         continue
                     if resolved_candidate in seen_resolved:
+                        continue
+                    if (
+                        (candidate.name.startswith("._") or resolved_candidate.name.startswith("._"))
+                        and is_appledouble_sidecar(resolved_candidate)
+                    ):
                         continue
                 except OSError:
                     continue

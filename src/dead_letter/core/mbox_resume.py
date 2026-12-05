@@ -53,6 +53,11 @@ def _signature(value: os.stat_result) -> tuple[int, ...]:
     return value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns
 
 
+def _same_file_identity(left: os.stat_result, right: os.stat_result) -> bool:
+    """True when both stats carry a usable inode for the same file."""
+    return bool(left.st_ino) and bool(right.st_ino) and os.path.samestat(left, right)
+
+
 class StagedDigest:
     """Size and SHA-256 computed while a private archive member was written.
 
@@ -83,7 +88,7 @@ def _staged_digest(path: Path, staged: StagedDigest) -> tuple[int, str] | None:
     except OSError:
         return None
     if (
-        not stat.S_ISREG(opened.st_mode) or not os.path.samestat(before, opened)
+        not stat.S_ISREG(opened.st_mode) or not _same_file_identity(before, opened)
         or _signature(opened) != staged.signature or opened.st_size != staged.size
     ):
         return None
@@ -114,10 +119,16 @@ def _digest(
     before = path.lstat()
     if not stat.S_ISREG(before.st_mode):
         raise _conflict("Resume artifacts must be regular files, not links")
+    if not before.st_ino:
+        raise _conflict("Cannot verify resume artifact identity on a filesystem without inode numbers")
     fd = os.open(path, flags)
     with os.fdopen(fd, "rb") as stream:
         opened = os.fstat(stream.fileno())
-        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(before, opened):
+        if not stat.S_ISREG(opened.st_mode):
+            raise _conflict("Resume artifact changed while opening")
+        if not opened.st_ino:
+            raise _conflict("Cannot verify resume artifact identity on a filesystem without inode numbers")
+        if not _same_file_identity(before, opened):
             raise _conflict("Resume artifact changed while opening")
         if check is None:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -195,6 +206,10 @@ def _probe_bundle_publication(state: Path) -> None:
             source.mkdir()
             target.mkdir()
             before = target.stat()
+            if not before.st_ino:
+                raise MboxResumeError(
+                    "mbox_resume_unsupported", "Filesystem cannot verify bundle directory identity"
+                )
             (source / "probe").write_bytes(b"probe")
             try:
                 _rename_directory_noreplace(source, target)
@@ -202,7 +217,12 @@ def _probe_bundle_publication(state: Path) -> None:
                 pass
             else:
                 raise MboxResumeError("mbox_resume_unsupported", "Filesystem did not preserve an existing destination")
-            if not os.path.samestat(before, target.stat()) or (source / "probe").read_bytes() != b"probe":
+            after = target.stat()
+            if not after.st_ino:
+                raise MboxResumeError(
+                    "mbox_resume_unsupported", "Filesystem cannot verify bundle directory identity"
+                )
+            if not _same_file_identity(before, after) or (source / "probe").read_bytes() != b"probe":
                 raise _conflict("Bundle publication probe was modified")
             target.rmdir()
             _rename_directory_noreplace(source, target)
@@ -304,7 +324,11 @@ def _manifest_fingerprint(manifest: Any) -> tuple[int, str]:
 def _bundle_snapshot(bundle: Path, *, sync: bool = False) -> tuple[dict[str, Any], int]:
     attachments, paths = _bundle_files(bundle)
     before = bundle.lstat()
+    if before.st_ino <= 0:
+        raise _conflict("Resume bundle directory has no usable inode identity")
     nested = (bundle / "attachments").lstat() if attachments else None
+    if nested is not None and nested.st_ino <= 0:
+        raise _conflict("Resume bundle directory has no usable inode identity")
     manifest = {"attachments": attachments, "files": {
         path.relative_to(bundle).as_posix(): list(_digest(path, sync=sync)) for path in paths
     }}
@@ -430,7 +454,7 @@ class ResumeJournal:
             if self.bundles:
                 if _manifest_fingerprint(receipt["manifest"]) != (size, digest):
                     raise _conflict("Bundle manifest fingerprint is inconsistent")
-                if type(receipt["directory_id"]) is not int or receipt["directory_id"] < 0:
+                if type(receipt["directory_id"]) is not int or receipt["directory_id"] <= 0:
                     raise _conflict("Invalid bundle directory identity")
         return dict(phase=phase, attempt=attempt, receipt=receipt, size=size, digest=digest)
 
@@ -602,7 +626,10 @@ class ResumeJournal:
         # Check both limits before hashing: an equal-length placeholder digest
         # gives the final receipt size, so an over-limit record costs no hashing.
         attachments, paths = _bundle_files(bundle)
-        _json({"diagnostics": diagnostics, "directory_id": bundle.lstat().st_ino, "manifest": {
+        directory_id = bundle.lstat().st_ino
+        if directory_id <= 0:
+            raise _conflict("Resume bundle directory has no usable inode identity")
+        _json({"diagnostics": diagnostics, "directory_id": directory_id, "manifest": {
             "attachments": attachments,
             "files": {path.relative_to(bundle).as_posix(): [path.lstat().st_size, "0" * 64] for path in paths},
         }})

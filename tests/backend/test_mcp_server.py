@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
+from dead_letter.core.mime import APPLEDOUBLE_MAGIC
 from dead_letter.core.types import BundleResult, ConvertOptions, ConvertResult
 
 
@@ -918,6 +919,79 @@ def test_convert_directory_keeps_layout_and_alias_dedup(tmp_path: Path):
     assert parents[0] == "."
     assert parents[1] in {".", "clients/acme"}
     assert (eml_dir / "top.eml").exists() and (nested / "deep.eml").exists()
+
+
+def test_convert_directory_skips_appledouble_sidecars_and_excludes_from_cap(
+    monkeypatch, tmp_path: Path
+):
+    from dead_letter.backend import mcp_server
+
+    eml_dir = tmp_path / "emails"
+    eml_dir.mkdir()
+    for index in range(50):
+        _write_minimal_eml(eml_dir / f"{index:02d}.eml")
+    (eml_dir / "._00.eml").write_bytes(APPLEDOUBLE_MAGIC + b"\x00\x02\x00\x00Mac OS X        ")
+
+    def _fake_convert(directory, files, *, output, options):
+        return [
+            ConvertResult(
+                source=file_path,
+                output=Path(output) / f"{file_path.stem}.md",
+                subject="Minimal",
+                sender="test@example.com",
+                date=None,
+                attachments=[],
+                success=True,
+                error=None,
+                dry_run=options.dry_run,
+            )
+            for file_path in files
+        ]
+
+    monkeypatch.setattr(mcp_server, "_convert_admitted_eml_files", _fake_convert)
+
+    result = json.loads(
+        mcp_server.convert_directory(
+            directory=str(eml_dir),
+            output_directory=str(tmp_path / "output"),
+        )
+    )
+
+    assert result["total"] == 50
+    assert result["successes"] == 50
+
+
+def test_convert_directory_converts_real_dot_underscore_eml_and_counts_toward_cap(
+    tmp_path: Path,
+):
+    from dead_letter.backend import mcp_server
+
+    eml_dir = tmp_path / "emails"
+    eml_dir.mkdir()
+    (eml_dir / "._sidecar.eml").write_bytes(APPLEDOUBLE_MAGIC + b"\x00\x02\x00\x00")
+    real_dot = eml_dir / "._real.eml"
+    _write_minimal_eml(real_dot, body="legitimate email starting with dot-underscore")
+    out_dir = tmp_path / "output"
+
+    result = json.loads(
+        mcp_server.convert_directory(directory=str(eml_dir), output_directory=str(out_dir))
+    )
+
+    assert result["total"] == 1
+    assert result["successes"] == 1
+    assert len(result["output_paths"]) == 1
+
+    # A real ._*.eml counts toward the 50-file cap.
+    capped_dir = tmp_path / "capped"
+    capped_dir.mkdir()
+    for index in range(50):
+        _write_minimal_eml(capped_dir / f"{index:02d}.eml")
+    _write_minimal_eml(capped_dir / "._50th_extra.eml")
+
+    with pytest.raises(ToolError, match="at most 50"):
+        mcp_server.convert_directory(
+            directory=str(capped_dir), output_directory=str(tmp_path / "capped-out")
+        )
 
 
 def test_get_diagnostics_returns_json():

@@ -12,6 +12,7 @@ from dead_letter.backend.api import create_app
 from dead_letter.backend.filesystem import FilesystemBrowser
 from dead_letter.backend.jobs import JobManager
 from dead_letter.backend.schemas import JobCreateRequest, JobCreateResponse, OutputLocation
+from dead_letter.core.mime import APPLEDOUBLE_MAGIC
 from dead_letter.core.types import BundleResult
 
 from .helpers import csrf_headers
@@ -339,3 +340,62 @@ async def test_import_batch_rejects_aggregate_size_with_413_and_cleans_up(
     assert "batch upload exceeds 100 MB limit" in payload["errors"][0]["message"]
     assert manager.requests == []
     assert sorted(inbox.iterdir()) == []
+
+
+@pytest.mark.anyio
+async def test_import_batch_skips_appledouble_sidecars_and_converts_real_dot_underscore_eml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inbox = tmp_path / "Inbox"
+    cabinet = tmp_path / "Cabinet"
+    manager = JobManager(worker_count=1, inbox_root=inbox, cabinet_root=cabinet)
+    app = create_app(
+        browser=FilesystemBrowser(root=tmp_path),
+        settings_path=tmp_path / "settings.json",
+        manager=manager,
+        worker_count=1,
+    )
+    app.state.settings.save(inbox_path=inbox, cabinet_path=cabinet)
+
+    converted: list[str] = []
+
+    def fake_convert(path: str | Path, *, bundle_root: str | Path, options, source_handling):
+        _ = (options, source_handling)
+        src = Path(path)
+        converted.append(src.name)
+        bundle = Path(bundle_root).resolve() / src.stem
+        bundle.mkdir(parents=True, exist_ok=True)
+        markdown = bundle / "message.md"
+        markdown.write_text("ok", encoding="utf-8")
+        source_artifact = bundle / src.name
+        source_artifact.write_text("x", encoding="utf-8")
+        src.unlink(missing_ok=True)
+        return BundleResult(
+            source=src,
+            bundle=bundle,
+            markdown=markdown,
+            source_artifact=source_artifact,
+            attachments=[],
+            success=True,
+            error=None,
+            dry_run=False,
+        ), None
+
+    monkeypatch.setattr(jobs_mod, "run_bundle_conversion", fake_convert)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+        response = await client.post(
+            "/api/import-batch",
+            headers=await csrf_headers(client),
+            files=[
+                ("files", ("._mail.eml", APPLEDOUBLE_MAGIC + b"\x00\x02\x00\x00", "message/rfc822")),
+                ("files", ("._real.eml", b"From: a@b\nSubject: Real\n\nBody\n", "message/rfc822")),
+                ("files", ("normal.eml", b"From: c@d\nSubject: Normal\n\nBody\n", "message/rfc822")),
+            ],
+        )
+        assert response.status_code == 202
+        terminal = await manager.wait_for_terminal(response.json()["id"], timeout=5.0)
+
+    assert terminal.status == "succeeded"
+    assert terminal.summary.written == 2
+    assert sorted(converted) == ["._real.eml", "normal.eml"]

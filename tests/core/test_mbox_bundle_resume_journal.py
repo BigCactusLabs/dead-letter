@@ -170,7 +170,7 @@ def test_wholly_missing_bundle_retries_at_original_name(tmp_path):
 @pytest.mark.parametrize("field,value", [
     ("manifest", {}), ("manifest", {"attachments": False, "files": {}}),
     ("directory_id", True), ("directory_id", "../outside"),
-    ("directory_id", -1), ("directory_id", [0, 1]), ("diagnostics", []),
+    ("directory_id", 0), ("directory_id", -1), ("directory_id", [0, 1]), ("diagnostics", []),
 ])
 def test_corrupt_bundle_receipts_fail_closed(tmp_path, field, value):
     with journal(tmp_path) as j:
@@ -415,3 +415,35 @@ def test_over_limit_cleanup_still_refuses_links_and_extra_depth(tmp_path, monkey
         assert tree(bundle) == before
         assert not list(j.state.glob(".abandoned-*"))
         assert (outside / "private").read_bytes() == b"keep"
+
+
+def test_zero_inode_bundle_directory_and_probe_are_rejected(tmp_path, monkeypatch):
+    real_stat = Path.stat
+    real_lstat = Path.lstat
+
+    def zero_probe_stat(self: Path, *args, **kwargs):
+        value = real_stat(self, *args, **kwargs)
+        if self.name == "target" and ".publish-probe-" in self.parent.name:
+            return os.stat_result((value.st_mode, 0, *tuple(value)[2:10]))
+        return value
+
+    monkeypatch.setattr(Path, "stat", zero_probe_stat)
+    assert resume.supports_bundle_resume(tmp_path) is False
+    with pytest.raises(resume.MboxResumeError, match="mbox_resume_unsupported"):
+        resume._probe_bundle_publication(tmp_path)
+    monkeypatch.undo()
+
+    with journal(tmp_path) as j:
+        _, bundle = stage(j)
+
+        def zero_bundle_lstat(self: Path, *args, **kwargs):
+            value = real_lstat(self, *args, **kwargs)
+            if self == bundle:
+                return os.stat_result((value.st_mode, 0, *tuple(value)[2:10]))
+            return value
+
+        monkeypatch.setattr(Path, "lstat", zero_bundle_lstat)
+        with pytest.raises(resume.MboxResumeError, match="mbox_resume_conflict"):
+            j._prepare_bundle(IDENTITY, None)
+        with pytest.raises(resume.MboxResumeError, match="mbox_resume_conflict"):
+            resume._bundle_snapshot(bundle)

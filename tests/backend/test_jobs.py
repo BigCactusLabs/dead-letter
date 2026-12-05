@@ -16,6 +16,7 @@ from dead_letter.backend.jobs import (
     bundle_result_to_error,
 )
 from dead_letter.backend.schemas import JobCreateRequest
+from dead_letter.core.mime import APPLEDOUBLE_MAGIC
 from dead_letter.core.types import BundleResult, ConvertOptions
 
 FIXTURES = Path(__file__).resolve().parent.parent / "core" / "fixtures"
@@ -776,6 +777,59 @@ async def test_job_manager_directory_mode_skips_cabinet_descendants(
 
     assert terminal.status == "succeeded"
     assert converted == ["Inbox/new.eml"]
+
+
+@pytest.mark.anyio
+async def test_job_manager_directory_mode_skips_appledouble_but_keeps_real_dot_underscore_eml(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root = tmp_path / "in"
+    root.mkdir(parents=True, exist_ok=True)
+    sidecar = root / "._mail.eml"
+    sidecar.write_bytes(APPLEDOUBLE_MAGIC + b"\x00\x02\x00\x00Mac OS X        ")
+    real_dot = root / "._real.eml"
+    real_dot.write_text("From: a@example.com\nSubject: Real dot\n\nBody\n", encoding="utf-8")
+    normal = root / "normal.eml"
+    normal.write_text("From: b@example.com\nSubject: Normal\n\nBody\n", encoding="utf-8")
+
+    # Single-file mode does not skip AppleDouble sidecar filenames.
+    single_files = JobManager._resolve_files(
+        JobCreateRequest(mode="file", input_path=str(sidecar)),
+        cabinet_root=(tmp_path / "Cabinet").resolve(),
+    )
+    assert single_files == [sidecar.resolve()]
+
+    converted: list[str] = []
+
+    def fake_bundle(path: str | Path, **_kwargs: object) -> BundleResult:
+        src = Path(path)
+        converted.append(src.name)
+        bundle = tmp_path / "Cabinet" / src.stem
+        bundle.mkdir(parents=True, exist_ok=True)
+        markdown = bundle / "message.md"
+        markdown.write_text("ok", encoding="utf-8")
+        return BundleResult(
+            source=src,
+            bundle=bundle,
+            markdown=markdown,
+            source_artifact=bundle / src.name,
+            attachments=[],
+            success=True,
+            error=None,
+            dry_run=False,
+        )
+
+    import dead_letter.backend.jobs as jobs_mod
+
+    monkeypatch.setattr(jobs_mod, "core_convert_to_bundle", fake_bundle)
+
+    manager = _manager(tmp_path)
+    created = await manager.create_job(JobCreateRequest(mode="directory", input_path=str(root)))
+    terminal = await manager.wait_for_terminal(created.id, timeout=2.0)
+
+    assert terminal.status == "succeeded"
+    assert sorted(converted) == ["._real.eml", "normal.eml"]
+    assert sidecar.exists()
 
 
 @pytest.mark.anyio

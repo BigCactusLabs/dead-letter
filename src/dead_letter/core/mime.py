@@ -46,6 +46,9 @@ class NotRegularFileError(OSError):
     """The opened source is a FIFO, device, directory or other non-regular file."""
 
 
+APPLEDOUBLE_MAGIC = b"\x00\x05\x16\x07"
+
+
 @contextmanager
 def _open_regular_file(path: str | Path) -> Iterator[tuple[BinaryIO, os.stat_result]]:
     """Open ``path`` once; yield a binary reader and its ``fstat`` for a regular file.
@@ -68,6 +71,24 @@ def _open_regular_file(path: str | Path) -> Iterator[tuple[BinaryIO, os.stat_res
         raise
     with handle:
         yield handle, opened
+
+
+def is_appledouble_sidecar(path: Path) -> bool:
+    """Return True when a resolved regular file starts with the AppleDouble magic.
+
+    Callers should check for a ``._`` filename first to avoid opening ordinary
+    mail unnecessarily. Opens nonblocking to reject FIFOs/devices and lets
+    ``FileNotFoundError`` propagate if the entry disappears.
+    """
+    listed = path.lstat()
+    with _open_regular_file(path) as (handle, opened):
+        if not (
+            opened.st_ino != 0
+            and os.path.samestat(listed, opened)
+            and path.resolve(strict=True) == path
+        ):
+            raise OSError(f"Candidate changed before reading its header: {path}")
+        return handle.read(4) == APPLEDOUBLE_MAGIC
 
 
 def _normalize_header_value(value: Any) -> str:

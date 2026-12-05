@@ -312,6 +312,38 @@ def test_convert_dir_deduplicates_in_tree_symlink_aliases(
     assert seen == [source.resolve()]
 
 
+def test_convert_dir_reports_per_file_failure_for_eml_symlink_to_non_eml(tmp_path: Path) -> None:
+    input_root = (tmp_path / "in").resolve()
+    input_root.mkdir(parents=True, exist_ok=True)
+    first = input_root / "a.eml"
+    last = input_root / "z.eml"
+    target = input_root / "notes.txt"
+    first.write_text("From: a@example.com\nSubject: First\n\nBody A\n", encoding="utf-8")
+    last.write_text("From: z@example.com\nSubject: Last\n\nBody Z\n", encoding="utf-8")
+    target.write_text("not an email", encoding="utf-8")
+    alias = input_root / "alias.eml"
+    try:
+        alias.symlink_to(target)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("symlink creation requires Windows privilege")
+        raise
+
+    out_root = tmp_path / "out"
+    results = convert_dir(input_root, output=out_root)
+
+    by_source = {result.source: result for result in results}
+    assert set(by_source) == {first, alias, last}
+    assert by_source[first].success is True
+    assert by_source[last].success is True
+    failed = by_source[alias]
+    assert failed.success is False
+    assert failed.output is None
+    assert ".eml" in (failed.error or "")
+    assert (out_root / "first.md").exists()
+    assert (out_root / "last.md").exists()
+
+
 def test_dry_run_writes_nothing_and_disables_delete(copy_fixture) -> None:
     source = copy_fixture("plain_text.eml", "in/plain_text.eml")
     expected = source.parent / "plain-text-fixture.md"
