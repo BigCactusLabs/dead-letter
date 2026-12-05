@@ -65,9 +65,10 @@ Individual commands remain useful for focused debugging:
 The skill command needs `gh` with skill support (2.90+); the dry run publishes
 nothing. The analysis command installs the optional SDK into `.venv`; restore
 SDK-free development with `uv sync --extra dev --locked` after testing it.
-The exclusive-rename tests fail when the temp directory is on a volume without
-the call (FAT, exFAT, some network mounts); set
-`DEAD_LETTER_TESTS_ALLOW_NO_EXCLUSIVE_RENAME=1` to skip them there.
+The exclusive-rename tests auto-skip when the OS confirms the test volume lacks
+exclusive rename (for example macOS FAT/exFAT or Linux NFS/9p/eCryptfs), and
+fail by default otherwise; set `DEAD_LETTER_TESTS_ALLOW_NO_EXCLUSIVE_RENAME=1`
+to skip them on an unknown volume without the call.
 Run the targeted suite first, then all Python/frontend checks before
 claiming a shared-interface change is complete. CI also checks maintained
 Markdown links, builds/smokes MCPB on Linux/macOS/Windows, and tests containers
