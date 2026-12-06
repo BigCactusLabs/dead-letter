@@ -8,8 +8,10 @@ from a tool.
 dead-letter reads the Takeout ZIP on your own machine and writes one folder
 per message: a Markdown note with YAML properties, a copy of the original
 message, and the decoded attachments. Obsidian opens the result as an
-ordinary folder of notes; no plugin is involved. This page was tested with
-the **released 0.4.10** CLI. Which releases and surfaces (CLI, Python, web,
+ordinary folder of notes; no plugin is involved. The sample vault below was
+generated with the **released 0.4.10** CLI (its notes, source copies, and
+attachments were also verified byte for byte on **released 0.4.11**). Which
+releases and surfaces (CLI, Python, web,
 MCP) handle MBOX, ZIP input, and resume is kept in the
 [Gmail Takeout guide](../reference/gmail-takeout.md); check it before relying
 on a different version.
@@ -27,6 +29,25 @@ a PDF attachment, and an HTML newsletter. It contains no real mail.
 | [`Takeout/Mail/All mail Including Spam and Trash.mbox`](<takeout-sample/Takeout/Mail/All mail Including Spam and Trash.mbox>) | The same MBOX, extracted so you can read it |
 | [`vault/`](takeout-sample/vault/) | The expected vault, produced by released 0.4.10 |
 | [`capture.json`](takeout-sample/capture.json) | Version, resolved packages, exact commands, and their output |
+
+### Without cloning the repository
+
+If you have [`uv`](https://docs.astral.sh/uv/) (`uvx`), download the sample ZIP
+directly into an empty folder and convert it without cloning or installing
+globally. Keep the original filename (`takeout-20260921T120000Z-001.zip`): the
+archive basename is recorded in each note's `source_mbox` metadata, so renaming
+it changes the generated front matter.
+
+```bash
+mkdir takeout-trial && cd takeout-trial
+curl -fsSLO https://raw.githubusercontent.com/BigCactusLabs/dead-letter/v0.4.11/docs/recipes/takeout-sample/takeout-20260921T120000Z-001.zip
+uvx --python 3.12 dead-letter convert takeout-20260921T120000Z-001.zip --output vault/Email/Gmail --mbox-bundles --report
+```
+
+If you already [installed the CLI](../reference/distribution.md), drop the
+`uvx --python 3.12` prefix.
+
+### From a repository checkout
 
 With the [CLI installed](../reference/distribution.md), convert a copy of the
 ZIP in an empty working folder so the committed sample stays untouched:
@@ -54,11 +75,13 @@ vault/Email/Gmail/
 └── 00000005-a53ee1f0d3803c19/
 ```
 
-`diff -r vault ../docs/recipes/takeout-sample/vault` should show differences
-only in the report's timestamps, duration, and the archive's inode and file
-times. The notes, source copies, and attachments match byte for byte. The ZIP
-itself is left unchanged; its SHA-256 before and after conversion is recorded
-in [`capture.json`](takeout-sample/capture.json).
+On released 0.4.10 and 0.4.11, `diff -r vault ../docs/recipes/takeout-sample/vault`
+(from a checkout) shows differences only in `.dead-letter-report.json`
+(timestamps, duration, the archive's inode and file times, and `generator.version`
+on 0.4.11); the notes, source copies, and attachments match byte for byte. Later
+releases may change note formatting (see the [changelog](../../CHANGELOG.md)).
+The ZIP itself is left unchanged; its SHA-256 before and after conversion is
+recorded in [`capture.json`](takeout-sample/capture.json).
 
 In Obsidian, choose **Open folder as vault** and select `vault`.
 
@@ -188,7 +211,10 @@ import, or the resume mode below for an import that stopped part-way.
 The archive is never moved or deleted: MBOX conversion only reads it, and
 `--delete-eml` is rejected for MBOX input. Bundles store a copy of every
 message plus decoded attachments, so allow more free space than the size of
-the `.mbox`.
+the `.mbox`. If you prefer uploading or pointing at a local Takeout archive
+from a browser after starting `dead-letter-ui`, see
+[Web: browser upload (0.4.11)](../reference/gmail-takeout.md#web-browser-upload-0411)
+and [Web: local-path import (0.4.10)](../reference/gmail-takeout.md#web-local-path-import-0410).
 
 This page demonstrates a five-message sample. It does not show how dead-letter
 or Obsidian behave with a full multi-gigabyte account; real-export acceptance
@@ -211,3 +237,10 @@ The file follows Takeout's layout and envelope and uses the `X-GM-THRID` and
 `X-Gmail-Labels` headers, but it was written by hand: it is not a byte-for-byte
 Google export (for example, it uses LF line endings). The sample's
 [README](takeout-sample/README.md) explains why it ships as a committed folder.
+
+---
+
+Back to [all conversion recipes](README.md) · Next:
+[Folder to Markdown](folder-to-markdown.md) (for `.eml` folders),
+[Report and diagnostics](report-and-diagnostics.md), or the
+[Gmail Takeout / MBOX reference](../reference/gmail-takeout.md).

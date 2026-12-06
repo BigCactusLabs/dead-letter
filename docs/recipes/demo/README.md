@@ -1,9 +1,57 @@
-# Recipe demo: storyboard and capture record
+# Recipe demo: watch, try it, and capture record
 
 A 27-second silent demo of released dead-letter 0.4.10 converting the
-[synthetic recipe inbox](../fixtures/inbox/). The scenes show only text from
-the run. Long content is shortened with a visible `… N lines not shown …`
-marker.
+[synthetic recipe inbox](../fixtures/inbox/). The scenes show only real command
+output; long content is shortened with a visible `… N lines not shown …` marker.
+
+![Released dead-letter 0.4.10 converting the synthetic inbox: raw MIME input, CLI folder conversion, Markdown with YAML front matter, a copy-only Cabinet bundle with the decoded CSV, and report plus diagnostics](dead-letter-demo.gif)
+
+Watch the sharper [1600×900 MP4](dead-letter-demo.mp4) or view the
+[static scene-3 still](dead-letter-demo.png).
+
+## Try the EML conversion in 30 seconds
+
+No repository clone or global install is needed if you have
+[`uv`](https://docs.astral.sh/uv/) (`uvx`). In an empty folder, download the
+same synthetic order email shown in the demo and convert it:
+
+```bash
+mkdir demo-trial && cd demo-trial
+curl -fsSLO https://raw.githubusercontent.com/BigCactusLabs/dead-letter/v0.4.11/docs/recipes/fixtures/inbox/clients/order-update.eml
+uvx --python 3.12 dead-letter convert order-update.eml --output out/
+```
+
+That writes `out/cedar-works-order-4821-revised-delivery.md` with YAML front
+matter and the cleaned reply body while leaving `order-update.eml` untouched.
+Already installed `dead-letter`? Drop the `uvx --python 3.12` prefix.
+
+## Where to go next
+
+| Goal | Start here |
+| --- | --- |
+| Follow step-by-step workflows (folders, RAG, MCP, Cabinet, diagnostics) | [All conversion recipes](../README.md) |
+| Move a Gmail Takeout export into an Obsidian vault (with a 5-message sample) | [Takeout to Obsidian](../takeout-to-obsidian.md) |
+| Check CLI, Python, web UI upload/resume, and MCP MBOX rules | [Gmail Takeout / MBOX reference](../../reference/gmail-takeout.md) |
+| Choose Homebrew, pip, pipx, Web UI, MCP, Claude plugin, or portable skill | [Installation and distribution map](../../reference/distribution.md) |
+
+---
+
+## Storyboard
+
+| Time | Scene | What it shows |
+| --- | --- | --- |
+| 0–5 s | Messy input | `cat` of `clients/order-update.eml`: headers, MIME boundaries and the base64 CSV part. The 9 body lines are hidden here and appear in scene 3. |
+| 5–10 s | Released CLI | The two input files, `dead-letter convert inbox --output vault` (exit 0, no terminal output), and the mirrored `clients/` and `ops/` Markdown files. |
+| 10–17 s | Markdown | The whole converted Markdown file: YAML front matter (date normalized to UTC) followed by the reply body. |
+| 17–22 s | Cabinet | `convert_to_bundle(..., source_handling="copy")` from the Python API, the bundle files, the decoded CSV, and the source `.eml`, which is still in `inbox/clients/`. |
+| 22–27 s | Diagnostics | `--report` and an excerpt of `.dead-letter-report.json` (generator and summary), next to the MCP `get_diagnostics` result for the same message. |
+
+Each scene stays on screen for at least 5 seconds and has a short caption.
+The CLI report in 0.4.10 has no `diagnostics` object, so scene 5 gets
+diagnostics from the released MCP server (`dead-letter-mcp`) over stdio. This is
+the route described in the [report recipe](../report-and-diagnostics.md).
+
+## Maintainer assets and capture record
 
 | File | Format | Size |
 | --- | --- | --- |
@@ -57,21 +105,6 @@ must stay within the strictest limit of the places it goes;
 | `social_alt` | 420 | `og:image:alt` and `twitter:image:alt` (420) for the social card. |
 | `demo_alt` | 420 | Alt text for the GIF on a page or in a README, kept within the same image-alt limit. |
 | `site_paragraph` | — | A longer description on bigcactuslabs.xyz or a directory field without a short limit. |
-
-## Storyboard
-
-| Time | Scene | What it shows |
-| --- | --- | --- |
-| 0–5 s | Messy input | `cat` of `clients/order-update.eml`: headers, MIME boundaries and the base64 CSV part. The 9 body lines are hidden here and appear in scene 3. |
-| 5–10 s | Released CLI | The two input files, `dead-letter convert inbox --output vault` (exit 0, no terminal output), and the mirrored `clients/` and `ops/` Markdown files. |
-| 10–17 s | Markdown | The whole converted Markdown file: YAML front matter (date normalized to UTC) followed by the reply body. |
-| 17–22 s | Cabinet | `convert_to_bundle(..., source_handling="copy")` from the Python API, the bundle files, the decoded CSV, and the source `.eml`, which is still in `inbox/clients/`. |
-| 22–27 s | Diagnostics | `--report` and an excerpt of `.dead-letter-report.json` (generator and summary), next to the MCP `get_diagnostics` result for the same message. |
-
-Each scene stays on screen for at least 5 seconds and has a short caption.
-The CLI report in 0.4.10 has no `diagnostics` object, so scene 5 gets
-diagnostics from the released MCP server (`dead-letter-mcp`) over stdio. This is
-the route described in the [report recipe](../report-and-diagnostics.md).
 
 ## Capture
 

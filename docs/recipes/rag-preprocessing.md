@@ -1,8 +1,11 @@
 # Prepare exported email for RAG
 
 **Problem.** Raw MIME boundaries and encoded attachments make poor retrieval
-input. Convert email to readable text and retain detected thread structure
-before your own chunking and indexing steps.
+input. Convert an `.eml` folder to readable text and retain detected thread
+structure before your own chunking and indexing steps. (Starting from a Gmail
+Takeout ZIP or `.mbox` archive? See the
+[Gmail Takeout / MBOX reference](../reference/gmail-takeout.md), which accepts
+the same `--thread-mode structured` flag.)
 
 From the repository root, with the [CLI installed](../reference/distribution.md):
 
@@ -32,3 +35,9 @@ then pass that file through an appropriate downstream parser and indexer.
 See the [thread and CLI contract](../reference/v4-runtime-contracts.md#thread-history)
 and [quality diagnostics](../reference/quality-diagnostics.md) before trusting
 converted content for answers.
+
+---
+
+Back to [all conversion recipes](README.md) · Next:
+[Durable Cabinet](durable-cabinet.md) (for retained attachment bytes) or
+[Report and diagnostics](report-and-diagnostics.md).

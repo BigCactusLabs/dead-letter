@@ -28,9 +28,10 @@ GitHub release:
   page.
 - It changes through ordinary pull requests, so a regenerated sample shows up
   as a reviewable diff and the docs link check covers its Markdown.
-- It is about 30 KB, and it describes 0.4.10. No package release is planned
-  until the current release hold lifts, so a release asset could not ship
-  now and would describe a different version when it did.
+- It is about 30 KB, captures `0.4.10` output, and lets readers download the
+  input ZIP directly from a tagged commit (such as `v0.4.11`; see the
+  clone-free command in [Takeout to Obsidian](../takeout-to-obsidian.md#without-cloning-the-repository))
+  without maintaining a separate release-asset archive.
 
 GitHub has no one-click download for a single folder: to get the whole vault,
 clone the repository or download its source ZIP, or run the recipe's command
@@ -48,3 +49,8 @@ temporary environment, rebuilds the ZIP byte for byte, converts it, and
 rewrites this folder apart from this README. It is never run in CI or tests.
 Pass `--version` and `--exclude-newer` to target another release, then update
 the recipe page to match what that release does.
+
+---
+
+Back to [Takeout to Obsidian](../takeout-to-obsidian.md) or
+[all conversion recipes](../README.md).

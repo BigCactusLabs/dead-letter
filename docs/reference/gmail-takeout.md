@@ -1,5 +1,10 @@
 # Gmail Takeout / MBOX to Markdown and Cabinet
 
+> **Looking for a step-by-step recipe instead of the full MBOX reference?**
+> - Guided Obsidian vault import with a 5-message synthetic sample: [Takeout to Obsidian](../recipes/takeout-to-obsidian.md)
+> - Local web UI: [browser upload (0.4.11)](#web-browser-upload-0411) or [local-path import (0.4.10)](#web-local-path-import-0410)
+> - All email conversion workflows (`.eml` folders, Cabinet, MCP, diagnostics): [Conversion recipes](../recipes/README.md)
+
 **Availability:** plain MBOX shipped in the CLI and Python API in the 0.4.0
 release (#103). Compressed ZIP/TGZ input shipped in 0.4.5 (#144).
 Install any CLI/Python route from the
@@ -39,7 +44,9 @@ path-like subjects cannot collide within an import or become filesystem paths.
 Ordinary reruns do not overwrite earlier outputs; existing names receive suffixes.
 This default is collision safety, not deduplication or resumable import.
 
-The Markdown is suitable for an Obsidian vault or local RAG preprocessing.
+The Markdown is suitable for an Obsidian vault (see the
+[Takeout to Obsidian recipe](../recipes/takeout-to-obsidian.md)) or local RAG
+preprocessing.
 Attachments are listed as metadata in this mode; they are not extracted.
 Conversion does not embed/index messages, group separate archive records into
 conversations, interpret historical messages as current tasks, or upload data.

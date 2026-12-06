@@ -34,7 +34,7 @@ The same command takes a flat `.mbox` or a Gmail Takeout ZIP:
 uvx --python 3.12 dead-letter convert "Takeout/Mail/All mail.mbox" --output markdown/
 ```
 
-The [Takeout to Obsidian recipe](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/recipes/takeout-to-obsidian.md) walks through a full vault import.
+The [Takeout to Obsidian recipe](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/recipes/takeout-to-obsidian.md) walks through a full vault import. See all [conversion recipes](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/recipes/README.md) for `.eml` folders, RAG preprocessing, MCP, Cabinet bundles, and diagnostics.
 
 Or install with Homebrew or pip below. Agents and MCP clients can use the client-specific setup in [`llms-install.md`](https://github.com/BigCactusLabs/dead-letter/blob/main/llms-install.md).
 
@@ -424,6 +424,7 @@ CI also validates plugin/skill schemas, frontend syntax, maintained Markdown lin
 ## 📚 Docs
 
 - [Docs Index](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/README.md) — choose by task, not by filename
+- [Conversion Recipes](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/recipes/README.md) — step-by-step workflows for Gmail Takeout, Obsidian, RAG, MCP, Cabinet, and auditing
 - [Distribution map](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/distribution.md) — CLI, UI, MCPB, plugin, container, and skill choices
 - [Agent install guide](https://github.com/BigCactusLabs/dead-letter/blob/main/llms-install.md) — client-specific setup and verification
 - [Runtime Contracts](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/v4-runtime-contracts.md) — full API and core behavior spec

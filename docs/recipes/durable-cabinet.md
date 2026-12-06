@@ -41,3 +41,9 @@ search. Parse retained files separately if their content must be indexed.
 
 See the [bundle and source-handling contract](../reference/v4-runtime-contracts.md#convert_to_bundlepath--bundle_root-optionsnone-source_handlingmove---bundleresult)
 and [quality diagnostics](../reference/quality-diagnostics.md).
+
+---
+
+Back to [all conversion recipes](README.md) · Next:
+[Takeout to Obsidian](takeout-to-obsidian.md) (for CLI `--mbox-bundles` on
+Gmail Takeout) or [Report and diagnostics](report-and-diagnostics.md).
