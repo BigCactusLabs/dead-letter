@@ -152,13 +152,21 @@ def _strip_html(markup: str) -> str:
 
 
 def attachment_names(msg: EmailMessage) -> list[str]:
+    """Collect attachment filenames, keeping duplicates and stopping at attached RFC 822 mail."""
     names: list[str] = []
-    for part in msg.walk():
+    stack: list[EmailMessage] = [msg]
+    while stack:
+        part = stack.pop()
+        if part is not msg:
+            name = part.get_filename()
+            if name:
+                names.append(name)
+                if part.get_content_type().lower() == "message/rfc822":
+                    continue
         if part.is_multipart():
-            continue
-        name = part.get_filename()
-        if name and name not in names:
-            names.append(name)
+            payload = part.get_payload()
+            if isinstance(payload, list):
+                stack.extend(reversed(payload))
     return names
 
 

@@ -866,7 +866,7 @@ Response (`200`):
     "fallback_used": "plain_text_reply_parser|html_failure_plain_text_fallback|html_markdown_panic_repaired|null",
     "warnings": [{"code": "string", "message": "string", "severity": "warning"}],
     "stripped_images": [{"category": "signature_image|tracking_pixel", "reason": "string", "reference": "string"}],
-    "stripped_hidden_text": {"count": "int", "reasons": ["string"]} | null,
+    "stripped_hidden_text": {"count": 0, "reasons": ["string"]},
     "attachments": {"referenced": 0, "retained": 0}
   },
   "report_path": "string|null",

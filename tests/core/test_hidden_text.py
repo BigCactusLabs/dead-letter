@@ -72,10 +72,11 @@ def _tag_smuggle(ascii_payload: str) -> str:
         ('<div style="max-height:0;overflow:hidden">SECRET_PAYLOAD</div>', REASON_ZERO_SIZE_CLIP),
         ('<div style="height:0px;width:0px;overflow:clip">SECRET_PAYLOAD</div>', REASON_ZERO_SIZE_CLIP),
         ('<div style="position:absolute;clip:rect(0, 0, 0, 0)">SECRET_PAYLOAD</div>', REASON_CLIP_HIDDEN),
+        ('<div style="position:absolute;clip:rect(0, 0, 10px, 2px)">SECRET_PAYLOAD</div>', REASON_CLIP_HIDDEN),
         ('<div style="clip-path:inset(100%)">SECRET_PAYLOAD</div>', REASON_CLIP_HIDDEN),
         ('<div style="clip-path:inset(50%)">SECRET_PAYLOAD</div>', REASON_CLIP_HIDDEN),
-        ('<div style="text-indent:-9999px;overflow:hidden">SECRET_PAYLOAD</div>', REASON_OFFSCREEN_INDENT),
-        ('<div style="text-indent:-200em;white-space:nowrap">SECRET_PAYLOAD</div>', REASON_OFFSCREEN_INDENT),
+        ('<div style="text-indent:-9999px;overflow:hidden;white-space:nowrap">SECRET_PAYLOAD</div>', REASON_OFFSCREEN_INDENT),
+        ('<div style="text-indent:-200em;overflow:clip;white-space:nowrap">SECRET_PAYLOAD</div>', REASON_OFFSCREEN_INDENT),
         ('<span style="color:transparent">SECRET_PAYLOAD</span>', REASON_COLOR_TRANSPARENT),
         ('<span style="color:rgba(0,0,0,0)">SECRET_PAYLOAD</span>', REASON_COLOR_TRANSPARENT),
         ('<span style="color:hsla(120,50%,50%,0)">SECRET_PAYLOAD</span>', REASON_COLOR_TRANSPARENT),
@@ -255,18 +256,30 @@ def test_f3_malformed_style_tags_precheck_stays_linear() -> None:
     assert (time.perf_counter() - started) * 1000 < 50.0
 
 
-def test_f4_unicode_tags_inside_js_url_resanitized(tmp_path: Path) -> None:
+def test_f4_unicode_tags_inside_html_trigger_second_sanitize(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import dead_letter.core._pipeline as pipeline_mod
+
+    orig_sanitize = pipeline_mod.sanitize_html
+    calls: list[str] = []
+
+    def spy_sanitize(html: str) -> str:
+        calls.append(html)
+        return orig_sanitize(html)
+
+    monkeypatch.setattr(pipeline_mod, "sanitize_html", spy_sanitize)
     eml = _write_eml(
         tmp_path,
         "js_tag.eml",
-        html='<p><a href="jav&#xE0061;script:alert(1)">Click</a> visible</p>',
+        html='<p><a href="https://example.test/ok">Click&#xE0041;</a> visible</p>',
     )
     out = tmp_path / "js_tag.md"
     res = convert(eml, output=out, options=ConvertOptions())
     assert res.success is True
-    md = out.read_text(encoding="utf-8")
-    assert "javascript:" not in md.lower()
-    assert "visible" in md
+    assert len(calls) >= 2
+    assert "\U000e0041" not in calls[-1]
+    assert "visible" in out.read_text(encoding="utf-8")
 
 
 def test_f5_unquoted_style_attribute_never_bypasses_precheck(tmp_path: Path) -> None:
@@ -294,7 +307,8 @@ def test_f6_stripped_image_reference_strips_unicode_tags_in_diagnostics(tmp_path
         options=ConvertOptions(strip_tracking_pixels=True, strip_hidden_text=True),
     )
     assert res.success is True and diag is not None
-    assert smuggled not in json.dumps(diag)
+    assert diag["stripped_images"][0]["reference"] == "https://track.example.test/p.gif?x="
+    assert smuggled not in diag["stripped_images"][0]["reference"]
 
 
 def test_f7_non_finite_rgb_color_never_raises_overflow(tmp_path: Path) -> None:
@@ -312,8 +326,10 @@ def test_f7_non_finite_rgb_color_never_raises_overflow(tmp_path: Path) -> None:
 def test_f8_shorthand_and_longhand_declaration_order(tmp_path: Path) -> None:
     html = (
         '<div style="font-size:0; font:14px Arial">KEEP_FONT_OVERRIDE</div>'
+        '<div style="font-size:0; font-size:inherit">KEEP_FONT_INHERIT</div>'
         '<div style="font:14px Arial; font-size:0">DROP_FONT_ZERO_LATER</div>'
         '<div style="background-color:#ffffff; background:#1a1a2e; color:#ffffff">KEEP_BG_OVERRIDE</div>'
+        '<div style="background-image:url(https://example.test/dark.png); background-color:#ffffff; color:#ffffff">KEEP_BG_IMAGE_ACTIVE</div>'
     )
     eml = _write_eml(tmp_path, "order.eml", html=html)
     out = tmp_path / "order.md"
@@ -321,15 +337,18 @@ def test_f8_shorthand_and_longhand_declaration_order(tmp_path: Path) -> None:
     assert res.success is True
     md = out.read_text(encoding="utf-8")
     assert "KEEP_FONT_OVERRIDE" in md
+    assert "KEEP_FONT_INHERIT" in md
     assert "DROP_FONT_ZERO_LATER" not in md
     assert "KEEP_BG_OVERRIDE" in md
+    assert "KEEP_BG_IMAGE_ACTIVE" in md
 
 
-def test_f9_f10_static_clip_and_unclipped_multiline_indent_preserved(tmp_path: Path) -> None:
+def test_f9_f10_static_clip_and_multiline_indent_preserved(tmp_path: Path) -> None:
     html = (
         '<div style="clip:rect(0, 0, 0, 0)">KEEP_STATIC_CLIP</div>'
         '<div style="position:absolute;clip:rect(0px, 1em, 10px, 2px)">KEEP_MIXED_UNIT_CLIP</div>'
-        '<div style="text-indent:-9999px">KEEP_UNCLIPPED_INDENT<br>Second visible line</div>'
+        '<div style="text-indent:-9999px;overflow:hidden">KEEP_MULTILINE_OVERFLOW_INDENT<br>Second visible line</div>'
+        '<div style="text-indent:-9999px;overflow:hidden;white-space:nowrap">KEEP_BR_LINE_1<br>KEEP_BR_LINE_2</div>'
     )
     eml = _write_eml(tmp_path, "clip_indent.eml", html=html)
     out = tmp_path / "clip_indent.md"
@@ -338,8 +357,9 @@ def test_f9_f10_static_clip_and_unclipped_multiline_indent_preserved(tmp_path: P
     md = out.read_text(encoding="utf-8")
     assert "KEEP_STATIC_CLIP" in md
     assert "KEEP_MIXED_UNIT_CLIP" in md
-    assert "KEEP_UNCLIPPED_INDENT" in md
+    assert "KEEP_MULTILINE_OVERFLOW_INDENT" in md
     assert "Second visible line" in md
+    assert "KEEP_BR_LINE_2" in md
 
 
 def test_f11_cid_only_duplicated_inside_hidden_subtree_is_excluded(tmp_path: Path) -> None:

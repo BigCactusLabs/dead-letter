@@ -170,6 +170,28 @@ def test_bench_json_output(tmp_path: Path, _bench_run: ModuleType, _bench_rows: 
     assert entry["fidelity"]["tracking_pixel_removed"] == "pass"
 
 
+def test_bench_attachment_names_keeps_duplicates_and_stops_at_rfc822(
+    _bench_run: ModuleType,
+) -> None:
+    from email.message import EmailMessage
+
+    inner = EmailMessage()
+    inner["Subject"] = "Attached"
+    inner.set_content("Inner body")
+    inner.add_attachment(b"INNER", maintype="text", subtype="plain", filename="inner_secret.txt")
+
+    outer = EmailMessage()
+    outer["Subject"] = "Outer"
+    outer.set_content("Outer body")
+    outer.add_attachment(b"A", maintype="application", subtype="pdf", filename="dup.pdf")
+    outer.add_attachment(b"B", maintype="application", subtype="pdf", filename="dup.pdf")
+    outer.add_attachment(inner, filename="forwarded.eml")
+
+    names = _bench_run.attachment_names(outer)
+    assert names == ["dup.pdf", "dup.pdf", "forwarded.eml"]
+    assert "inner_secret.txt" not in names
+
+
 def test_bench_main_writes_json_and_passes(
     tmp_path: Path, _bench_run: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:

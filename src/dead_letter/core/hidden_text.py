@@ -456,6 +456,15 @@ def _font_shorthand_state(value: str) -> bool | None:
     return None
 
 
+def _coord_le(a: float, a_unit: str, b: float, b_unit: str) -> bool:
+    """Return True iff length ``a`` is guaranteed <= length ``b``."""
+    if a == 0:
+        return b >= 0
+    if b == 0:
+        return a <= 0
+    return a_unit == b_unit and a <= b
+
+
 def _clip_rect_hidden(value: str) -> bool:
     match = _RECT_RE.search(value)
     if match is None:
@@ -470,9 +479,7 @@ def _clip_rect_hidden(value: str) -> bool:
             return False
         coords.append(parsed)
     (top, top_u), (right, right_u), (bottom, bottom_u), (left, left_u) = coords
-    horiz_comparable = (right == 0 and left == 0) or (right_u == left_u)
-    vert_comparable = (bottom == 0 and top == 0) or (bottom_u == top_u)
-    return (horiz_comparable and right <= left) or (vert_comparable and bottom <= top)
+    return _coord_le(right, right_u, left, left_u) or _coord_le(bottom, bottom_u, top, top_u)
 
 
 def _clip_path_hidden(value: str) -> bool:
@@ -559,7 +566,8 @@ def _parse_style(style: str) -> _Style:
         subtree_reason = REASON_CLIP_HIDDEN
     elif (
         "text-indent" in decls
-        and (has_hidden_overflow or get("white-space") == "nowrap")
+        and has_hidden_overflow
+        and get("white-space") == "nowrap"
         and _offscreen_indent(decls["text-indent"])
     ):
         subtree_reason = REASON_OFFSCREEN_INDENT
@@ -573,37 +581,66 @@ def _parse_style(style: str) -> _Style:
     elif visibility_value == "visible":
         visibility = False
 
-    # Resolve shorthand/longhand pairs in declaration + !important order.
+    # Resolve font-size, background-color, and background-image separately in
+    # declaration + !important order so shorthands reset sub-properties properly
+    # and a winning inherit/unset clears an earlier zero font-size.
     font_size: bool | None = None
     font_size_imp = False
-    bg: Any = _NOCHANGE
-    bg_imp = False
+    bg_color: Any = _NOCHANGE
+    bg_color_imp = False
+    bg_image: bool | None = None  # True = active image/gradient, False = none
+    bg_image_imp = False
     for name, val, is_imp in ordered_decls:
-        if name in ("font", "font-size"):
+        if name == "font-size":
             if font_size_imp and not is_imp:
                 continue
-            cand = _font_shorthand_state(val) if name == "font" else _font_size_state(val)
-            if cand is not None:
-                font_size = cand
+            if val in _INHERIT_KEYWORDS or val in ("larger", "smaller"):
+                font_size = None
                 if is_imp:
                     font_size_imp = True
-        elif name in ("background", "background-color", "background-image"):
-            if bg_imp and not is_imp:
+            else:
+                cand = _font_size_state(val)
+                if cand is not None:
+                    font_size = cand
+                    if is_imp:
+                        font_size_imp = True
+        elif name == "font":
+            if font_size_imp and not is_imp:
                 continue
-            if name == "background":
-                bg = _background_color(val)
+            if val in _INHERIT_KEYWORDS:
+                font_size = None
                 if is_imp:
-                    bg_imp = True
-            elif name == "background-color":
+                    font_size_imp = True
+            else:
+                cand = _font_shorthand_state(val)
+                if cand is not None:
+                    font_size = cand
+                    if is_imp:
+                        font_size_imp = True
+        elif name == "background":
+            has_img = "url(" in val or "gradient" in val or "image(" in val
+            if not (bg_image_imp and not is_imp):
+                bg_image = has_img
+                if is_imp:
+                    bg_image_imp = True
+            if not (bg_color_imp and not is_imp):
+                bg_color = _background_color(val)
+                if is_imp:
+                    bg_color_imp = True
+        elif name == "background-color":
+            if not (bg_color_imp and not is_imp):
                 explicit_bg = _background_color(val)
                 if explicit_bg is not _NOCHANGE:
-                    bg = explicit_bg
+                    bg_color = explicit_bg
                     if is_imp:
-                        bg_imp = True
-            elif val not in ("none", ""):
-                bg = _UNKNOWN
+                        bg_color_imp = True
+        elif name == "background-image":
+            if not (bg_image_imp and not is_imp):
+                bg_image = val not in ("none", "", *_INHERIT_KEYWORDS)
                 if is_imp:
-                    bg_imp = True
+                    bg_image_imp = True
+
+    bg: Any = _UNKNOWN if bg_image is True else bg_color
 
     fg = _foreground_color(decls["color"]) if "color" in decls else _NOCHANGE
 
@@ -660,6 +697,8 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
             else:
                 style = _EMPTY_STYLE
             subtree_reason = style.subtree_reason
+            if subtree_reason == REASON_OFFSCREEN_INDENT and node.css_first("br") is not None:
+                subtree_reason = None
             if subtree_reason is None and "hidden" in attrs:
                 subtree_reason = REASON_HIDDEN_ATTR
 
