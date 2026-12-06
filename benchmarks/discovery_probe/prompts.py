@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass
+from typing import Iterable
 
 GROUPS = (
     "eml_to_markdown",
@@ -117,3 +119,13 @@ def prompts_for(groups: tuple[str, ...] | None = None) -> tuple[Prompt, ...]:
     if unknown:
         raise ValueError(f"unknown prompt group(s): {', '.join(sorted(unknown))}")
     return tuple(p for p in PROMPTS if p.group in groups)
+
+
+def prompts_digest(prompts: Iterable[Prompt]) -> str:
+    """Stable SHA-256 over the selected prompt IDs, groups, and exact wording."""
+    payload = [
+        {"id": p.id, "group": p.group, "text": p.text}
+        for p in sorted(prompts, key=lambda item: item.id)
+    ]
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()

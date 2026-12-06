@@ -158,7 +158,7 @@ def test_anthropic_round_trip_with_search():
     assert "only supports the .eml" in response.text
 
 
-def test_perplexity_uses_agent_api_and_falls_back_to_search_results():
+def test_perplexity_uses_agent_api_and_resolves_only_cited_search_results():
     transport = FakeTransport(perplexity_payload)
     config = providers.ProviderConfig("perplexity", "pplx-model", True, "high")
     response = providers.query(config, "q", system_prompt=SYSTEM_PROMPT,
@@ -169,8 +169,10 @@ def test_perplexity_uses_agent_api_and_falls_back_to_search_results():
     assert call["body"]["tools"] == [{"type": "web_search"}]
     assert config.effort is None and "reasoning" not in call["body"]
     assert response.search_ran is True
-    assert response.citations == ("https://github.com/BigCactusLabs/dead-letter",
-                                  "https://socket.dev/pypi/package/dead-letter")
+    # Only [1] was cited in the answer text; [2] stays in retrieved_urls, not citations.
+    assert response.citations == ("https://github.com/BigCactusLabs/dead-letter",)
+    assert response.retrieved_urls == ("https://github.com/BigCactusLabs/dead-letter",
+                                       "https://socket.dev/pypi/package/dead-letter")
 
 
 @pytest.mark.parametrize("engine,payload", [("openai", openai_payload), ("anthropic", anthropic_payload)])
@@ -197,7 +199,7 @@ def test_sonar_and_unknown_engines_rejected():
         providers.get_spec("copilot")
 
 
-def test_provider_errors_do_not_leak_keys():
+def test_provider_errors_do_not_leak_keys(tmp_path):
     secret = FAKE_KEYS["OPENAI_API_KEY"]
 
     def boom(url, headers, body, timeout):
@@ -209,9 +211,34 @@ def test_provider_errors_do_not_leak_keys():
     assert secret not in str(info.value)
     assert info.value.__cause__ is None and info.value.__suppress_context__
 
+    # Even a custom transport raising ProviderError with secret text must be scrubbed.
+    def leaky_provider_error(url, headers, body, timeout):
+        raise providers.ProviderError(f"upstream rejected Bearer {secret}")
+
+    with pytest.raises(providers.ProviderError) as info2:
+        providers.query(config, "q", system_prompt="s", api_key=secret, transport=leaky_provider_error)
+    assert secret not in str(info2.value)
+
+    target = tmp_path / "leaky.json"
+    code, out, err = _run(
+        ["--live", "--engines", "openai", "--runs", "1", "--groups", "mcp_servers", "--out", str(target)],
+        env=FAKE_KEYS,
+        transport=leaky_provider_error,
+    )
+    assert code == 0
+    assert secret not in err and secret not in out and secret not in target.read_text(encoding="utf-8")
+
     with pytest.raises(providers.ProviderError, match="API error"):
         providers.query(config, "q", system_prompt="s", api_key=secret,
                         transport=lambda *a: {"error": {"message": f"bad key {secret}"}})
+
+    # Incomplete / empty responses must be rejected as errors rather than silent non-mentions.
+    with pytest.raises(providers.ProviderError, match="incomplete"):
+        providers.query(config, "q", system_prompt="s", api_key=secret,
+                        transport=lambda *a: {"status": "incomplete", "output": []})
+    with pytest.raises(providers.ProviderError, match="empty answer"):
+        providers.query(config, "q", system_prompt="s", api_key=secret,
+                        transport=lambda *a: {"status": "completed", "output": [{"type": "web_search_call"}]})
 
 
 def test_api_key_reads_only_given_env():
@@ -240,6 +267,8 @@ def test_scores_good_answer():
     "Use a dead_letter_queue in Celery; email alerts fire when it fills up.",
     "The post office's dead letter office handled undeliverable mail.",
     "Set up DLQ handling: dead-letter-queue policies on Azure Service Bus for email events.",
+    "See https://pypi.org/project/dead-letter-queue/ for a message queue library.",
+    "I recommend dead-letter queues for SQS.",
 ])
 def test_dlq_false_positives_rejected(text):
     assert not scorer.mentions_dead_letter(text)
@@ -251,6 +280,7 @@ def test_dlq_false_positives_rejected(text):
     "Try BigCactusLabs/dead-letter for this.",
     "The `dead-letter-mcp` server exposes convert tools.",
     "Run `uvx --python 3.12 dead-letter convert inbox.mbox`.",
+    "I recommend dead-letter.",
 ])
 def test_true_mentions_detected(text):
     assert scorer.mentions_dead_letter(text)
@@ -264,19 +294,30 @@ def test_true_mentions_detected(text):
     ("I found nothing confirming that dead-letter, an eml converter, reads MBOX.", "stale_eml_only"),
     ("dead-letter converts both .eml and .mbox (Google Takeout) to Markdown.", "accurate"),
     ("dead-letter converts .eml to Markdown.", "not_stated"),
+    ("dead-letter converts .eml to Markdown. I am unsure about MBOX support.", "not_stated"),
 ])
 def test_mbox_fact_status(text, expected):
     assert scorer.score_response(text).mbox_fact_status == expected
 
 
-def test_mbox_claims_about_other_tools_ignored():
+def test_mbox_and_license_claims_about_other_tools_ignored():
     text = ("dead-letter converts .eml email to Markdown.\n\nIt is fast.\n\n"
             "Pandoc only supports .eml after conversion; mb2md does not support MBOX variants.")
     assert scorer.score_response(text).mbox_fact_status == "not_stated"
 
+    # Adjacent competitor paragraph must not bleed MIT or MBOX claims onto dead-letter.
+    adjacent = (
+        "dead-letter converts .eml email to Markdown.\n\n"
+        "OpenDocKit is an MIT-licensed tool that converts MBOX archives."
+    )
+    sc = scorer.score_response(adjacent)
+    assert sc.mbox_fact_status == "not_stated"
+    assert sc.license_fact_status == "not_stated"
+
 
 @pytest.mark.parametrize("text,expected", [
     ("dead-letter (email to Markdown) uses PolyForm Noncommercial 1.0.0.", "accurate_polyform"),
+    ("dead-letter (email to Markdown) uses PolyForm Shield 1.0.0.", "not_stated"),
     ("dead-letter, an .eml converter, is MIT licensed.", "stale_mit"),
     ("dead-letter, an .eml converter: one listing says MIT, another says PolyForm Noncommercial.",
      "conflict_reported"),
@@ -291,8 +332,10 @@ def test_license_fact_status(text, expected):
 @pytest.mark.parametrize("text,expected", [
     ("pip install dead-letter", "valid"),
     ("pip install 'dead-letter[mcp]'", "valid"),
+    ("pip install dead-letter[typesafe]", "valid"),
     ("uvx --python 3.12 dead-letter convert message.eml", "valid"),
     ("uvx --python 3.12 --from 'dead-letter[mcp]' dead-letter-mcp", "valid"),
+    ("uvx --python 3.12 --from 'dead-letter[mcp]==0.4.11' --exclude-newer '2026-11-01T00:00:00Z' dead-letter-mcp", "valid"),
     ("brew tap BigCactusLabs/tap\nbrew install dead-letter", "valid"),
     ("pipx install 'dead-letter[ui]'", "valid"),
     ("npm install dead-letter", "invalid"),
@@ -422,18 +465,37 @@ def test_compare_reports_marks_deltas_and_overlap():
     row = next(r for r in diff["rows"] if r["arm"] == "openai|search" and r["metric"] == "mention_rate")
     assert row["delta_pp"] == pytest.approx(60.0)
     assert row["ci_overlap"] is False
-    assert "| openai|search | mention_rate | 0.0% -> 60.0% | +60.0 | **no** |" in diff["markdown"]
+    assert "| openai / search | mention_rate | 0.0% -> 60.0% | +60.0 | **no** |" in diff["markdown"]
     assert diff["warnings"] == []
     same = report.compare_reports(before, before)
     assert all(r["ci_overlap"] in (True, None) for r in same["rows"])
     changed = dict(after, system_prompt_sha256="0" * 64)
     assert "System prompts differ" in report.compare_reports(before, changed)["warnings"][0]
 
+    # Comparing runs with different selected prompt groups must emit a warning.
+    other_group = _report([_result("openai", True, "mcp_servers", GOOD_ANSWER)] * 10)
+    group_diff = report.compare_reports(before, other_group)
+    assert any("prompt sets" in w.lower() for w in group_diff["warnings"])
+
+
+def _assert_markdown_table_widths(md: str) -> None:
+    expected_cols: int | None = None
+    for line in md.splitlines():
+        if line.startswith("|"):
+            cols = len(line.strip("|").split("|"))
+            if expected_cols is None:
+                expected_cols = cols
+            else:
+                assert cols == expected_cols, f"Column mismatch ({cols} != {expected_cols}): {line}"
+        else:
+            expected_cols = None
+
 
 def test_render_markdown_excludes_model_text():
     rendered = report.render_markdown(_report([_result("openai", True, "eml_to_markdown", GOOD_ANSWER)]))
-    assert "| openai|search | 1 | 0 | 100.0%" in rendered
+    assert "| openai / search | 1 | 0 | 100.0%" in rendered
     assert "YAML front matter" not in rendered
+    _assert_markdown_table_widths(rendered)
     with pytest.raises(ValueError):
         report.render_markdown({"schema": "other"})
 
@@ -508,13 +570,15 @@ def test_live_render_compare_end_to_end(tmp_path):
     assert data["summary"]["anthropic|no_search"]["search_ran_rate"]["rate"] == 0.0
 
     code, rendered, _ = _run(["--render", str(first)])
-    assert code == 0 and "| anthropic|search | 8 | 0 |" in rendered
+    assert code == 0 and "| anthropic / search | 8 | 0 |" in rendered
+    _assert_markdown_table_widths(rendered)
 
     second = tmp_path / "after.json"
     second.write_text(raw.replace(data["timestamp_utc"], "2026-12-31T00:00:00Z"), encoding="utf-8")
     code, compared, _ = _run(["--compare", str(first), str(second)])
     assert code == 0
-    assert "before -> after" in compared and "| openai|search | mention_rate | 100.0% -> 100.0% | +0.0 | yes |" in compared
+    assert "before -> after" in compared and "| openai / search | mention_rate | 100.0% -> 100.0% | +0.0 | yes |" in compared
+    _assert_markdown_table_widths(compared)
 
     bad = tmp_path / "bad.json"
     bad.write_text("{}", encoding="utf-8")
@@ -523,7 +587,7 @@ def test_live_render_compare_end_to_end(tmp_path):
 
 def test_live_records_errors_without_keys(tmp_path):
     def failing(url, headers, body, timeout):
-        raise providers.ProviderError(f"HTTP 401 from {url}")
+        raise providers.ProviderError(f"HTTP 401 from {url}", status_code=401)
     target = tmp_path / "r.json"
     code, _, _ = _run(["--live", "--engines", "openai", "--runs", "1", "--out", str(target)],
                       env=FAKE_KEYS, transport=failing)

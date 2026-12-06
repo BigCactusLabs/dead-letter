@@ -49,10 +49,10 @@ def load_results(results_dir: Path) -> list[dict[str, Any]]:
     return reports
 
 
-def _fmt_score(value: float | None, *, fallback: str = "n/a") -> str:
+def _fmt_score(value: float | None, *, fallback: str = "n/a", digits: int = 2) -> str:
     if value is None:
         return fallback
-    return f"{value:.2f}"
+    return f"{value:.{digits}f}"
 
 
 def _fmt_pct(value: float | None, *, fallback: str = "n/a") -> str:
@@ -107,7 +107,7 @@ def render_markdown_tables(reports: list[dict[str, Any]]) -> str:
             f"| {_fmt_score(agg.get('thread_fidelity'))} "
             f"| {_fmt_score(agg.get('noise_suppression'))} "
             f"| {_fmt_score(agg.get('safety_score'))} "
-            f"| **{_fmt_score(agg.get('composite_score'))}** |"
+            f"| **{_fmt_score(agg.get('composite_score'), digits=3)}** |"
         )
 
     lines.extend([
@@ -214,7 +214,9 @@ def generate_scorecard_svg(reports: list[dict[str, Any]]) -> str:
             )
 
         title = escape(f"{report['display_name']}")
-        sub = escape(f"mode: {report['thread_mode']} | comp: {_fmt_score(agg.get('composite_score'))}")
+        sub = escape(
+            f"{report['engine_version']} | mode: {report['thread_mode']} | comp: {_fmt_score(agg.get('composite_score'), digits=3)}"
+        )
         mid_y = gy + (axes_count * (bar_h + bar_gap)) / 2
         parts.append(
             f'<text x="24" y="{mid_y - 4:.1f}" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" '
@@ -319,12 +321,12 @@ def generate_fidelity_vs_tokens_svg(reports: list[dict[str, Any]]) -> str:
 
     min_tok = min(p[1] for p in points)
     max_tok = max(p[1] for p in points)
-    log_min = math.floor(math.log10(max(10.0, min_tok * 0.65)) * 4.0) / 4.0
+    log_min = math.floor(math.log10(max(0.5, min_tok * 0.65)) * 4.0) / 4.0
     log_max = math.ceil(math.log10(max(min_tok * 1.5, max_tok * 1.4)) * 4.0) / 4.0
     if log_max - log_min < 0.6:
         log_max = log_min + 0.6
 
-    candidate_ticks = [20, 50, 100, 150, 200, 300, 500, 1000, 2000, 5000, 10000, 25000]
+    candidate_ticks = [1, 2, 5, 10, 20, 50, 100, 150, 200, 300, 500, 1000, 2000, 5000, 10000, 25000]
     for tick in candidate_ticks:
         lt = math.log10(tick)
         if log_min <= lt <= log_max:
@@ -388,7 +390,7 @@ def generate_fidelity_vs_tokens_svg(reports: list[dict[str, Any]]) -> str:
         dot_elements.append(
             f'<circle cx="{px:.1f}" cy="{py:.1f}" r="6.5" fill="{color}" stroke="#ffffff" stroke-width="2"/>'
         )
-        raw_label = f"{report['display_name']} ({int(round(tok))} tok, {comp:.2f})"
+        raw_label = f"{report['display_name']} ({int(round(tok))} tok, {comp:.3f})"
         est_w = len(raw_label) * 6.4
 
         # Try natural right/left offsets at increasing vertical deltas until collision-free.

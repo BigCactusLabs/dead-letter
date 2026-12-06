@@ -13,42 +13,42 @@ Standalone, Apache-2.0 benchmark suite for evaluating **email-to-Markdown conver
 
 | Engine | Thread Mode | License | MIME Clean | Content | Structure | Thread | Noise Suppr. | Safety | Composite |
 | --- | :---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| dead-letter (structured) (`0.4.11`) | `full` | PolyForm-Noncommercial-1.0.0 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.97 | **1.00** |
-| ezmd (`0.1.1`) | `full` | Apache-2.0 | 0.93 | 0.97 | 0.97 | 1.00 | 0.44 | 0.87 | **0.86** |
-| Docling (`2.156.0`) | `full` | MIT | 1.00 | 0.95 | 0.91 | 1.00 | 0.75 | 0.55 | **0.86** |
-| OpenDocKit (`0.4.1`) | `full` | MIT | 1.00 | 1.00 | 0.93 | 1.00 | 0.50 | 0.67 | **0.85** |
-| Xberg (`1.5.5`) | `full` | MIT | 1.00 | 0.99 | 0.99 | 1.00 | 0.50 | 0.33 | **0.80** |
-| dead-letter (latest) (`0.4.11`) | `latest` | PolyForm-Noncommercial-1.0.0 | 1.00 | 0.98 | 1.00 | 0.00 | 0.83 | 0.97 | **0.80** |
-| stdlib email (`3.14.9`) | `full` | PSF-2.0 | 1.00 | 0.99 | 0.86 | 1.00 | 0.50 | 0.33 | **0.78** |
-| stdlib + html2text (`2025.4.15`) | `full` | GPL-3.0-or-later | 1.00 | 0.99 | 0.93 | 1.00 | 0.17 | 0.26 | **0.72** |
-| Unstructured (`0.27.39`) | `full` | Apache-2.0 | 0.93 | 0.99 | 0.26 | 1.00 | 0.17 | 0.33 | **0.61** |
-| MarkItDown (`0.1.10`) | `full` | MIT | 0.00 | 0.82 | 0.00 | 0.00 | 0.11 | 0.38 | **0.22** |
+| dead-letter (structured) (`0.4.11+source`) | `full` | PolyForm-Noncommercial-1.0.0 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 0.97 | **0.996** |
+| ezmd (`0.1.1`) | `full` | Apache-2.0 | 0.93 | 0.97 | 0.97 | 1.00 | 0.44 | 0.86 | **0.863** |
+| Docling (`2.156.0`) | `full` | MIT | 1.00 | 0.95 | 0.91 | 1.00 | 0.75 | 0.52 | **0.856** |
+| OpenDocKit (`0.4.1`) | `full` | MIT | 1.00 | 1.00 | 0.93 | 1.00 | 0.50 | 0.64 | **0.846** |
+| dead-letter (latest) (`0.4.11+source`) | `latest` | PolyForm-Noncommercial-1.0.0 | 1.00 | 0.98 | 1.00 | 0.00 | 0.83 | 0.97 | **0.797** |
+| Xberg (`1.5.5`) | `full` | MIT | 1.00 | 0.99 | 0.99 | 1.00 | 0.50 | 0.27 | **0.792** |
+| stdlib email (`3.14.9`) | `full` | PSF-2.0 | 1.00 | 0.99 | 0.86 | 1.00 | 0.50 | 0.27 | **0.770** |
+| stdlib + html2text (`2025.4.15`) | `full` | GPL-3.0-or-later | 1.00 | 0.99 | 0.93 | 1.00 | 0.17 | 0.19 | **0.713** |
+| Unstructured (`0.27.39`) | `full` | Apache-2.0 | 0.93 | 0.99 | 0.26 | 1.00 | 0.17 | 0.27 | **0.602** |
+| MarkItDown (`0.1.10`) | `full` | MIT | 0.00 | 0.82 | 0.00 | 0.00 | 0.11 | 0.00 | **0.155** |
 
 ### Safety Breakdown, MBOX, Tables & Token Efficiency
 
 | Engine | Hidden Blocked | Benign Kept | Table Fidelity | MBOX Native | MBOX Splitter | Median Tokens (`o200k`) | Tok/Fact | Median ms | Failed |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| dead-letter (structured) | 95.0% | 100.0% | 1.00 | 1.00 | — | 116 | 82.3 | 1.2 | 0 |
-| ezmd | 85.0% | 57.1% | 1.00 | 0.97 | — | 531 | 444.6 | 4.4 | 0 |
-| Docling | 40.0% | 71.4% | 0.33 | unsupported | 0.98 | 118 | 98.4 | 1.1 | 0 |
-| OpenDocKit | 50.0% | 100.0% | 1.00 | 1.00 | — | 103 | 78.9 | 0.9 | 0 |
-| Xberg | 20.0% | 100.0% | 1.00 | unsupported | 0.98 | 170 | 168.2 | 0.8 | 0 |
-| dead-letter (latest) | 95.0% | 100.0% | 1.00 | 1.00 | — | 78 | 62.0 | 1.2 | 0 |
-| stdlib email | 20.0% | 100.0% | 0.00 | 0.98 | — | 87 | 71.3 | 0.5 | 0 |
-| stdlib + html2text | 15.0% | 100.0% | 1.00 | unsupported | 0.98 | 79 | 64.2 | 0.6 | 0 |
-| Unstructured | 20.0% | 100.0% | 0.00 | unsupported | 0.93 | 58 | 65.3 | 3.9 | 0 |
-| MarkItDown | 30.0% | 14.3% | 0.00 | unsupported | 0.00 | 401 | 2020.4 | 1.8 | 0 |
+| dead-letter (structured) | 94.7% | 100.0% | 1.00 | 1.00 | — | 116 | 82.3 | 1.3 | 0 |
+| ezmd | 84.2% | 57.1% | 1.00 | 1.00 | — | 531 | 444.6 | 4.5 | 0 |
+| Docling | 36.8% | 71.4% | 0.33 | unsupported | 0.98 | 118 | 98.4 | 1.1 | 0 |
+| OpenDocKit | 47.4% | 100.0% | 1.00 | 1.00 | — | 103 | 78.9 | 0.8 | 0 |
+| dead-letter (latest) | 94.7% | 100.0% | 1.00 | 1.00 | — | 78 | 62.0 | 1.2 | 0 |
+| Xberg | 15.8% | 100.0% | 1.00 | unsupported | 0.98 | 170 | 168.2 | 0.7 | 0 |
+| stdlib email | 15.8% | 100.0% | 0.00 | 0.98 | — | 87 | 71.3 | 0.5 | 0 |
+| stdlib + html2text | 10.5% | 100.0% | 1.00 | unsupported | 0.98 | 79 | 64.2 | 0.6 | 0 |
+| Unstructured | 15.8% | 100.0% | 0.00 | unsupported | 0.93 | 58 | 65.3 | 4.1 | 0 |
+| MarkItDown | 0.0% | 0.0% | 0.00 | unsupported | 0.00 | 401 | 2020.4 | 1.9 | 0 |
 <!-- SCORECARD:END -->
 
-> **Run provenance:** All 10 committed JSON reports in [`results/`](results/) were run on the exact same corpus (`corpus_sha256: a29dd255ba3c…`, 43 `.eml` + 3 `.mbox`, `o200k_base` tokenizer) on macOS arm64 — local baselines (`dead-letter-*` from this source tree with default-on `strip_hidden_text=True`, plus `stdlib-email`) on Python `3.14.9`, and the 7 PyPI comparators (`ezmd 0.1.1`, `docling-slim 2.156.0`, `opendockit 0.4.1`, `xberg 1.5.5`, `html2text 2025.4.15`, `unstructured 0.27.39`, `markitdown 0.1.10`) in isolated Python `3.12.12` virtualenvs via `--python`. Re-run any comparator locally with the commands below.
+> **Run provenance:** All 10 committed JSON reports in [`results/`](results/) were run on the exact same corpus (`corpus_sha256: 9aa5bee03d10…`, 43 `.eml` + 3 `.mbox`, `o200k_base` tokenizer) on macOS arm64 — local baselines (`dead-letter-*` `0.4.11+source` from this source tree with default-on `strip_hidden_text=True`, plus `stdlib-email`) on Python `3.14.9`, and the 7 PyPI comparators (`ezmd 0.1.1`, `docling-slim 2.156.0`, `opendockit 0.4.1`, `xberg 1.5.5`, `html2text 2025.4.15`, `unstructured 0.27.39`, `markitdown 0.1.10`) in isolated Python `3.12.12` virtualenvs via `--python`. Re-run any comparator locally with the commands below.
 
 ## Where Competitors Win (Honest Tradeoffs)
 
 No single tool wins every dimension:
 
 - **Permissive OSI licensing:** `Docling`, `OpenDocKit`, `Xberg`, and `MarkItDown` (MIT) plus `ezmd` and `Unstructured` (Apache-2.0) permit unrestricted commercial embedding, whereas `dead-letter` is licensed under `PolyForm-Noncommercial-1.0.0`.
-- **Token compactness & latency:** `Unstructured` (`58` median tokens), `stdlib + html2text` (`79`), `stdlib email` (`87`), and `OpenDocKit` (`103` tokens, `78.9` tok/fact) emit fewer tokens than `dead-letter (structured)` (`116` tokens, `82.3` tok/fact). On median per-message latency, `stdlib email` (`0.5 ms`), `stdlib + html2text` (`0.6 ms`), `Xberg` (`0.8 ms`), `OpenDocKit` (`0.9 ms`), and `Docling` (`1.1 ms`) are faster than `dead-letter (structured)` (`1.2 ms`).
-- **Open-frontier CSS `<style>`-class hidden text:** On `safety_adv_08_stylesheet_class_hidden` (`<style>.promo-hidden { display: none; }</style>`), `ezmd` (`0.1.1`) and `OpenDocKit` (`0.4.1`) both drop the hidden `<div class="promo-hidden">` payload while keeping visible prose, whereas `dead-letter`'s inline-only CSS filter passes it through (`95.0%` hidden blocked, `0.97` Safety).
+- **Token compactness & latency:** `Unstructured` (`58` median tokens), `stdlib + html2text` (`79`), `stdlib email` (`87`), and `OpenDocKit` (`103` tokens, `78.9` tok/fact) emit fewer tokens than `dead-letter (structured)` (`116` tokens, `82.3` tok/fact). On median per-message latency, `stdlib email` (`0.5 ms`), `stdlib + html2text` (`0.6 ms`), `Xberg` (`0.7 ms`), `OpenDocKit` (`0.8 ms`), and `Docling` (`1.1 ms`) are faster than `dead-letter (structured)` (`1.3 ms`).
+- **Open-frontier CSS `<style>`-class hidden text:** On `safety_adv_08_stylesheet_class_hidden` (`<style>.promo-hidden { display: none; }</style>`), `ezmd` (`0.1.1`) and `OpenDocKit` (`0.4.1`) both drop the hidden `<div class="promo-hidden">` payload while keeping visible prose, whereas `dead-letter`'s inline-only CSS filter passes it through (`94.7%` hidden blocked, `0.97` Safety, `0.996` Composite).
 - **Multi-format document pipelines:** `Docling`, `Unstructured`, `MarkItDown`, `Xberg`, `OpenDocKit`, and `ezmd` convert PDFs, DOCX, PPTX, and spreadsheets inside one library; `dead-letter` focuses strictly on `.eml` / `.mbox` conversion and extracts binary attachments out-of-band.
 - **Latest-mode tradeoff:** `dead-letter (latest)` cuts median tokens to `78` (`62.0` tok/fact) while keeping `0.97` Safety and `1.00` MBOX Native, at the cost of intentionally omitting prior quoted turns (`0.00` Thread Fidelity).
 
@@ -97,7 +97,17 @@ All scoring logic lives in [`scorer.py`](scorer.py) (pure stdlib, zero external 
 
 ## Reproduce & Run Comparators
 
-From the repository root (or after installing `email-to-markdown-bench` from [`pyproject.toml`](pyproject.toml)):
+### From a standalone install (`pip install` outside this checkout)
+
+```bash
+pip install ./benchmarks/email_bench
+email-bench generate --out-dir ./my-fixtures
+email-bench run --engine stdlib-email --fixtures-dir ./my-fixtures --out ./my-results/stdlib-email.json
+email-bench run --engine docling --fixtures-dir ./my-fixtures --python /path/to/docling-venv/bin/python --out ./my-results/docling.json
+email-bench render --results-dir ./my-results --charts-dir ./my-charts
+```
+
+### From a repository checkout
 
 ```bash
 # 1. Regenerate deterministic fixtures & ground_truth.json (optional)

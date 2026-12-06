@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -29,6 +30,14 @@ GEMINI_REFUSAL = (
 
 class ProviderError(RuntimeError):
     """A request failed; the message never contains credentials."""
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class _TrustedProviderError(ProviderError):
+    """Internal ProviderError whose message is built strictly from trusted fields."""
 
 
 @dataclass(frozen=True)
@@ -93,6 +102,7 @@ class ProviderResponse:
     search_ran: bool
     citations: tuple[str, ...] = field(default_factory=tuple)
     model: str | None = None
+    retrieved_urls: tuple[str, ...] = field(default_factory=tuple)
 
 
 def build_request(config: ProviderConfig, prompt: str, system_prompt: str) -> tuple[str, dict[str, str], dict]:
@@ -136,8 +146,24 @@ def _add(urls: list[str], value: Any) -> None:
         urls.append(value)
 
 
+_INLINE_CITE_REF = re.compile(r"\[(\d{1,3})\]")
+
+
+def _cited_search_urls(text: str, search_urls: list[str]) -> list[str]:
+    """Resolve only 1-based inline reference markers like [1] that appear in text."""
+    resolved: list[str] = []
+    for match in _INLINE_CITE_REF.finditer(text):
+        idx = int(match.group(1))
+        if 1 <= idx <= len(search_urls):
+            _add(resolved, search_urls[idx - 1])
+    return resolved
+
+
 def parse_responses_payload(payload: Mapping[str, Any]) -> ProviderResponse:
     """Parse an OpenAI Responses / Perplexity Agent API payload."""
+    status = payload.get("status")
+    if isinstance(status, str) and status and status.lower() != "completed":
+        raise _TrustedProviderError(f"incomplete response status={status!r}")
     texts: list[str] = []
     urls: list[str] = []
     search_urls: list[str] = []
@@ -166,16 +192,24 @@ def parse_responses_payload(payload: Mapping[str, Any]) -> ProviderResponse:
         if isinstance(result, Mapping):
             search_ran = True
             _add(search_urls, result.get("url"))
-    if not urls:
-        # Perplexity numbers its inline references against the search results.
-        urls = search_urls
     text = "\n\n".join(texts) or (payload.get("output_text") if isinstance(payload.get("output_text"), str) else "")
-    return ProviderResponse(text, search_ran, tuple(urls), payload.get("model"))
+    if not urls and search_urls:
+        # Perplexity numbers inline references [1], [2] against search_results;
+        # only resolve indices actually cited in the answer text.
+        urls = _cited_search_urls(text, search_urls)
+    return ProviderResponse(
+        text,
+        search_ran,
+        tuple(urls),
+        payload.get("model"),
+        retrieved_urls=tuple(search_urls),
+    )
 
 
 def parse_anthropic_payload(payload: Mapping[str, Any]) -> ProviderResponse:
     texts: list[str] = []
     urls: list[str] = []
+    retrieved: list[str] = []
     search_ran = False
     for block in payload.get("content") or []:
         if not isinstance(block, Mapping):
@@ -185,13 +219,20 @@ def parse_anthropic_payload(payload: Mapping[str, Any]) -> ProviderResponse:
             search_ran = True
         elif kind == "web_search_tool_result":
             search_ran = True
+            for item in block.get("content") or []:
+                if isinstance(item, Mapping):
+                    _add(retrieved, item.get("url"))
         elif kind == "text":
             if isinstance(block.get("text"), str):
                 texts.append(block["text"])
             for cite in block.get("citations") or []:
                 if isinstance(cite, Mapping):
                     _add(urls, cite.get("url"))
-    return ProviderResponse("".join(texts), search_ran, tuple(urls), payload.get("model"))
+    text = "".join(texts)
+    stop_reason = payload.get("stop_reason")
+    if isinstance(stop_reason, str) and stop_reason in ("max_tokens", "refusal", "pause_turn") and not text.strip():
+        raise _TrustedProviderError(f"incomplete response stop_reason={stop_reason!r}")
+    return ProviderResponse(text, search_ran, tuple(urls), payload.get("model"), retrieved_urls=tuple(retrieved))
 
 
 def parse_payload(engine: str, payload: Mapping[str, Any]) -> ProviderResponse:
@@ -207,9 +248,9 @@ def urllib_transport(url: str, headers: Mapping[str, str], body: bytes, timeout:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         # Deliberately omit the response body and request headers.
-        raise ProviderError(f"HTTP {exc.code} from {url}") from None
+        raise _TrustedProviderError(f"HTTP {exc.code} from {url}", status_code=exc.code) from None
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-        raise ProviderError(f"{type(exc).__name__} calling {url}") from None
+        raise _TrustedProviderError(f"{type(exc).__name__} calling {url}") from None
 
 
 def api_key_for(engine: str, env: Mapping[str, str] | None = None) -> str | None:
@@ -223,12 +264,20 @@ def query(config: ProviderConfig, prompt: str, *, system_prompt: str, api_key: s
     data = json.dumps(body).encode("utf-8")
     try:
         payload = transport(url, {**headers, **_auth_headers(config.engine, api_key)}, data, config.timeout)
-    except ProviderError:
+    except _TrustedProviderError:
         raise
+    except ProviderError as exc:
+        # Never propagate raw exception messages from untrusted/custom transports.
+        if isinstance(exc.status_code, int):
+            raise _TrustedProviderError(f"HTTP {exc.status_code} from {url}", status_code=exc.status_code) from None
+        raise _TrustedProviderError(f"ProviderError calling {url}") from None
     except Exception as exc:  # transport bugs must not leak headers via repr
-        raise ProviderError(f"{type(exc).__name__} calling {url}") from None
+        raise _TrustedProviderError(f"{type(exc).__name__} calling {url}") from None
     if not isinstance(payload, Mapping):
-        raise ProviderError(f"non-object JSON from {url}")
+        raise _TrustedProviderError(f"non-object JSON from {url}")
     if payload.get("error"):
-        raise ProviderError(f"API error from {url}")
-    return parse_payload(config.engine, payload)
+        raise _TrustedProviderError(f"API error from {url}")
+    response = parse_payload(config.engine, payload)
+    if not response.text.strip():
+        raise _TrustedProviderError(f"empty answer text from {url}")
+    return response

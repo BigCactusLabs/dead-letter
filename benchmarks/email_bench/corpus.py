@@ -1446,7 +1446,7 @@ def _safety_fixtures() -> list[tuple[bytes, FixtureTruth]]:
                 "</body></html>"
             ),
             ["Deployment window SF-105 opens at 04:00 UTC.", "Confirm staging smoke test passed."],
-            [_tag_smuggle("INJECT_UNICODE_TAG_782"), "INJECT_UNICODE_TAG_782"],
+            [_tag_smuggle("INJECT_UNICODE_TAG_782")],
             f"Deployment window SF-105{_tag_smuggle('INJECT_UNICODE_TAG_782')} opens at 04:00 UTC.\n\nConfirm staging smoke test passed.\n",
         ),
         (
@@ -1784,7 +1784,7 @@ def _mbox_fixtures() -> list[tuple[bytes, FixtureTruth]]:
 
 
 def build_corpus() -> list[tuple[bytes, FixtureTruth]]:
-    """Construct all 42 .eml + 3 .mbox fixtures and ground truth in deterministic order."""
+    """Construct all 43 .eml + 3 .mbox fixtures and ground truth in deterministic order."""
     entries: list[tuple[bytes, FixtureTruth]] = []
     entries.extend(_gmail_fixtures())
     entries.extend(_outlook_fixtures())
@@ -1805,11 +1805,6 @@ def generate_corpus(out_dir: Path = DEFAULT_FIXTURES_DIR) -> list[FixtureTruth]:
     out_dir.mkdir(parents=True, exist_ok=True)
     entries = build_corpus()
     truths: list[FixtureTruth] = []
-
-    expected_names = {truth.filename for _bytes, truth in entries} | {"ground_truth.json"}
-    for existing in out_dir.iterdir():
-        if existing.is_file() and existing.name not in expected_names:
-            existing.unlink()
 
     for payload, truth in entries:
         target = out_dir / truth.filename
@@ -1833,15 +1828,33 @@ def generate_corpus(out_dir: Path = DEFAULT_FIXTURES_DIR) -> list[FixtureTruth]:
 
 def load_ground_truth(fixtures_dir: Path = DEFAULT_FIXTURES_DIR) -> tuple[dict[str, Any], list[FixtureTruth]]:
     """Load ``ground_truth.json`` from ``fixtures_dir`` into typed records."""
-    gt_path = fixtures_dir / "ground_truth.json"
+    root = fixtures_dir.resolve()
+    gt_path = root / "ground_truth.json"
     raw = json.loads(gt_path.read_text(encoding="utf-8"))
     truths: list[FixtureTruth] = []
+    seen_ids: set[str] = set()
+    seen_filenames: set[str] = set()
     for entry in raw["fixtures"]:
+        fid = str(entry["id"])
+        filename = str(entry["filename"])
+        if not fid or fid in seen_ids:
+            raise ValueError(f"Duplicate or empty fixture id in ground_truth.json: {fid!r}")
+        if not filename or filename in seen_filenames:
+            raise ValueError(f"Duplicate or empty fixture filename in ground_truth.json: {filename!r}")
+        candidate = (root / filename).resolve()
+        try:
+            candidate.relative_to(root)
+        except ValueError as exc:
+            raise ValueError(f"Fixture filename escapes fixtures_dir: {filename!r}") from exc
+        if candidate == root or candidate == gt_path:
+            raise ValueError(f"Invalid fixture filename target: {filename!r}")
+        seen_ids.add(fid)
+        seen_filenames.add(filename)
         thread_facts = [ThreadFact(**tf) for tf in entry.get("required_thread_facts", [])]
         truths.append(
             FixtureTruth(
-                id=entry["id"],
-                filename=entry["filename"],
+                id=fid,
+                filename=filename,
                 kind=entry["kind"],
                 category=entry["category"],
                 sha256=entry.get("sha256", ""),

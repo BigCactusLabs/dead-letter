@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import mailbox
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -20,14 +21,37 @@ ADAPTERS_PATH = Path(__file__).resolve().with_name("adapters.py")
 DEFAULT_RESULTS_DIR = Path(__file__).resolve().parent / "results"
 
 
-def get_tiktoken_encoder(encoding_name: str = "o200k_base") -> Any | None:
-    """Return a tiktoken encoder if installed and cached locally, else None."""
+def get_tiktoken_encoder(encoding_name: str = "o200k_base", *, allow_network: bool = False) -> Any | None:
+    """Return a tiktoken encoder if installed and cached locally, else None.
+
+    When ``allow_network`` is False (default), cache misses never attempt HTTP fetches.
+    """
     try:
         import tiktoken  # type: ignore[import-not-found]
+        import tiktoken.load as _tt_load  # type: ignore[import-not-found]
+    except Exception:
+        return None
 
+    if allow_network:
+        try:
+            return tiktoken.get_encoding(encoding_name)
+        except Exception:
+            return None
+
+    orig_read_file = _tt_load.read_file
+
+    def _offline_read_file(blobpath: str) -> bytes:
+        if blobpath.startswith(("http://", "https://")):
+            raise RuntimeError(f"Offline tiktoken cache miss for {blobpath}")
+        return orig_read_file(blobpath)
+
+    _tt_load.read_file = _offline_read_file
+    try:
         return tiktoken.get_encoding(encoding_name)
     except Exception:
         return None
+    finally:
+        _tt_load.read_file = orig_read_file
 
 
 def count_tokens(encoder: Any | None, text: str | None) -> int | None:
@@ -55,10 +79,25 @@ def _split_mbox_to_temp_dir(mbox_path: Path, target_dir: Path) -> tuple[list[Pat
     return emls, split_ms
 
 
+DEFAULT_WORKER_TIMEOUT_SECONDS = 300.0
+_DIAG_TAIL_BYTES = 4096
+
+
+def _read_tail(path: Path, limit: int = _DIAG_TAIL_BYTES) -> str:
+    if not path.exists():
+        return ""
+    data = path.read_bytes()
+    if len(data) > limit:
+        data = b"...(truncated)...\n" + data[-limit:]
+    return data.decode("utf-8", errors="replace").strip()
+
+
 def _run_worker(
     engine: str,
     tasks: list[dict[str, Any]],
     python_exe: str | Path | None,
+    *,
+    timeout_seconds: float = DEFAULT_WORKER_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     if python_exe is None:
         return execute_tasks(engine, tasks)
@@ -67,29 +106,69 @@ def _run_worker(
         tmp = Path(td)
         manifest_path = tmp / "manifest.json"
         out_path = tmp / "worker_out.json"
+        stdout_path = tmp / "worker.stdout"
+        stderr_path = tmp / "worker.stderr"
         manifest_path.write_text(json.dumps({"tasks": tasks}, ensure_ascii=False), encoding="utf-8")
-        proc = subprocess.run(
-            [
-                str(python_exe),
-                str(ADAPTERS_PATH),
-                "--worker",
-                "--engine",
-                engine,
-                "--manifest",
-                str(manifest_path),
-                "--out",
-                str(out_path),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+
+        child_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP")
+        }
+        with stdout_path.open("wb") as out_fh, stderr_path.open("wb") as err_fh:
+            try:
+                proc = subprocess.run(
+                    [
+                        str(python_exe),
+                        "-I",
+                        str(ADAPTERS_PATH),
+                        "--worker",
+                        "--engine",
+                        engine,
+                        "--manifest",
+                        str(manifest_path),
+                        "--out",
+                        str(out_path),
+                    ],
+                    stdout=out_fh,
+                    stderr=err_fh,
+                    env=child_env,
+                    timeout=timeout_seconds,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired as exc:
+                tail = _read_tail(stderr_path) or _read_tail(stdout_path)
+                raise RuntimeError(
+                    f"Worker timed out for {engine!r} under {python_exe} after {timeout_seconds:.1f}s"
+                    + (f": {tail}" if tail else "")
+                ) from exc
+
         if proc.returncode != 0:
+            tail = _read_tail(stderr_path) or _read_tail(stdout_path)
             raise RuntimeError(
-                f"Worker failed for {engine!r} under {python_exe} (exit {proc.returncode}): "
-                f"{proc.stderr.strip() or proc.stdout.strip()}"
+                f"Worker failed for {engine!r} under {python_exe} (exit {proc.returncode}): {tail}"
             )
         return json.loads(out_path.read_text(encoding="utf-8"))
+
+
+def _verify_fixture_digests(fixtures_dir: Path, truths: list[FixtureTruth]) -> None:
+    """Verify every fixture exists inside ``fixtures_dir`` and matches its recorded SHA-256."""
+    root = fixtures_dir.resolve()
+    for t in truths:
+        if not t.sha256:
+            raise ValueError(f"Missing sha256 digest in ground_truth.json for fixture {t.id!r}")
+        path = (root / t.filename).resolve()
+        try:
+            path.relative_to(root)
+        except ValueError as exc:
+            raise ValueError(f"Fixture path escapes fixtures_dir: {t.filename!r}") from exc
+        if not path.is_file():
+            raise FileNotFoundError(f"Fixture file missing: {path}")
+        actual_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        if actual_sha != t.sha256:
+            raise ValueError(
+                f"Fixture digest mismatch for {t.filename!r}: expected {t.sha256}, got {actual_sha}"
+            )
 
 
 def run_engine(
@@ -100,12 +179,14 @@ def run_engine(
     python_exe: str | Path | None = None,
     include_splitter: bool = True,
     encoding_name: str = "o200k_base",
+    worker_timeout_seconds: float = DEFAULT_WORKER_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """Run a benchmark engine across all corpus fixtures and write JSON results."""
     spec = get_adapter(engine)
     gt_file = fixtures_dir / "ground_truth.json"
     corpus_sha256 = hashlib.sha256(gt_file.read_bytes()).hexdigest()
     _manifest, truths = load_ground_truth(fixtures_dir)
+    _verify_fixture_digests(fixtures_dir, truths)
 
     eml_truths: list[FixtureTruth] = [t for t in truths if t.kind == "eml"]
     mbox_truths: list[FixtureTruth] = [t for t in truths if t.kind == "mbox"]
@@ -126,10 +207,10 @@ def run_engine(
     with tempfile.TemporaryDirectory(prefix="eb-splitter-") as split_td:
         if include_splitter and not spec.supports_native_mbox:
             split_root = Path(split_td)
-            for t in mbox_truths:
+            for mbox_idx, t in enumerate(mbox_truths):
                 part_paths, split_ms = _split_mbox_to_temp_dir(
                     fixtures_dir / t.filename,
-                    split_root / t.id,
+                    split_root / f"mbox_{mbox_idx:03d}",
                 )
                 task_ids: list[str] = []
                 for idx, part_path in enumerate(part_paths):
@@ -138,7 +219,12 @@ def run_engine(
                     tasks.append({"id": tid, "kind": "eml", "path": str(part_path)})
                 splitter_map[t.id] = (task_ids, split_ms)
 
-        worker_payload = _run_worker(engine, tasks, python_exe)
+        worker_payload = _run_worker(
+            engine,
+            tasks,
+            python_exe,
+            timeout_seconds=worker_timeout_seconds,
+        )
 
     by_task_id = {item["id"]: item for item in worker_payload["results"]}
     encoder = get_tiktoken_encoder(encoding_name)
@@ -180,22 +266,31 @@ def run_engine(
             part_docs: list[str] = []
             total_ms = split_ms
             first_err: str | None = None
+            failed_parts = 0
             for tid in part_ids:
                 res = by_task_id[tid]
                 total_ms += float(res["latency_ms"])
                 if res["ok"] and isinstance(res["output"], str):
                     part_docs.append(res["output"])
                 else:
+                    failed_parts += 1
                     if first_err is None:
                         first_err = res["error"] or "splitter part conversion failed"
-                    part_docs.append("")
+            all_failed = len(part_ids) > 0 and failed_parts == len(part_ids)
+            partial_err = (
+                f"{failed_parts}/{len(part_ids)} records failed: {first_err}"
+                if failed_parts > 0 and not all_failed
+                else None
+            )
             mbox_splitter_scores.append(
                 score_mbox_fixture(
                     part_docs,
                     t,
                     latency_ms=total_ms,
-                    error=first_err if all(not by_task_id[tid]["ok"] for tid in part_ids) else None,
+                    error=first_err if all_failed else None,
                     mode="splitter",
+                    failed_parts=failed_parts,
+                    partial_error=partial_err,
                 )
             )
 

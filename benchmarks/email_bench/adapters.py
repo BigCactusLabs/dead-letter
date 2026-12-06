@@ -38,7 +38,7 @@ class AdapterSpec:
     thread_mode: str  # "latest" | "full" | "none"
     version_fn: Callable[[], str]
     convert_eml: Callable[[Path], str]
-    convert_mbox: Callable[[Path], list[str] | str] | None = None
+    convert_mbox: Callable[[Path], list[str] | str | dict[str, Any]] | None = None
 
 
 def _pkg_version(dist_name: str, module_name: str | None = None) -> str:
@@ -57,6 +57,25 @@ def _pkg_version(dist_name: str, module_name: str | None = None) -> str:
 # ---------------------------------------------------------------------------
 # Built-in adapters (dead-letter + stdlib-email)
 # ---------------------------------------------------------------------------
+
+
+def _dead_letter_version() -> str:
+    ver = _pkg_version("dead-letter", "dead_letter")
+    if ver == "not-installed":
+        return ver
+    try:
+        import dead_letter
+
+        pkg_file = getattr(dead_letter, "__file__", None)
+        if pkg_file:
+            p = Path(pkg_file).resolve()
+            # Editable / source-tree import sits under <repo>/src/dead_letter/__init__.py
+            if p.parent.name == "dead_letter" and p.parent.parent.name == "src":
+                if (p.parent.parent.parent / "pyproject.toml").is_file():
+                    return f"{ver}+source"
+    except Exception:
+        pass
+    return ver
 
 
 def _dead_letter_options(thread_mode_name: str):
@@ -305,11 +324,33 @@ def _docling_version() -> str:
     return _pkg_version("docling-slim", "docling")
 
 
-def _ezmd_convert(path: Path) -> str:
+def _ezmd_convert_eml(path: Path) -> str:
     import ezmd  # type: ignore[import-not-found]
 
     result = ezmd.convert(str(path))
     return str(getattr(result, "markdown", result) or "")
+
+
+def _ezmd_convert_mbox(path: Path) -> dict[str, Any] | str:
+    import ezmd  # type: ignore[import-not-found]
+
+    result = ezmd.convert(str(path))
+    md = str(getattr(result, "markdown", result) or "")
+    msg_count: int | None = None
+    fm = getattr(result, "frontmatter", None)
+    if isinstance(fm, dict):
+        extra = fm.get("extra")
+        if isinstance(extra, dict) and isinstance(extra.get("messages"), int):
+            msg_count = extra["messages"]
+    if msg_count is None:
+        doc = getattr(result, "document", None)
+        meta = getattr(doc, "metadata", None)
+        extra = getattr(meta, "extra", None)
+        if isinstance(extra, dict) and isinstance(extra.get("messages"), int):
+            msg_count = extra["messages"]
+    if msg_count is not None:
+        return {"text": md, "message_count": msg_count}
+    return md
 
 
 # ---------------------------------------------------------------------------
@@ -323,7 +364,7 @@ ADAPTERS: dict[str, AdapterSpec] = {
         license="PolyForm-Noncommercial-1.0.0",
         supports_native_mbox=True,
         thread_mode="latest",
-        version_fn=lambda: _pkg_version("dead-letter", "dead_letter"),
+        version_fn=_dead_letter_version,
         convert_eml=lambda p: _dead_letter_convert_eml(p, thread_mode_name="latest"),
         convert_mbox=lambda p: _dead_letter_convert_mbox(p, thread_mode_name="latest"),
     ),
@@ -333,7 +374,7 @@ ADAPTERS: dict[str, AdapterSpec] = {
         license="PolyForm-Noncommercial-1.0.0",
         supports_native_mbox=True,
         thread_mode="full",
-        version_fn=lambda: _pkg_version("dead-letter", "dead_letter"),
+        version_fn=_dead_letter_version,
         convert_eml=lambda p: _dead_letter_convert_eml(p, thread_mode_name="structured"),
         convert_mbox=lambda p: _dead_letter_convert_mbox(p, thread_mode_name="structured"),
     ),
@@ -414,8 +455,8 @@ ADAPTERS: dict[str, AdapterSpec] = {
         supports_native_mbox=True,
         thread_mode="full",
         version_fn=lambda: _pkg_version("ezmd", "ezmd"),
-        convert_eml=_ezmd_convert,
-        convert_mbox=_ezmd_convert,
+        convert_eml=_ezmd_convert_eml,
+        convert_mbox=_ezmd_convert_mbox,
     ),
 }
 
@@ -440,7 +481,7 @@ def execute_tasks(engine: str, tasks: list[dict[str, Any]]) -> dict[str, Any]:
         started = time.perf_counter()
         try:
             if kind == "eml":
-                out: str | list[str] = spec.convert_eml(path)
+                out: str | list[str] | dict[str, Any] = spec.convert_eml(path)
             elif kind == "mbox":
                 if spec.convert_mbox is None:
                     raise RuntimeError(f"Engine {engine!r} does not natively support .mbox")

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Mapping, Sequence, TextIO
 
 from . import providers
-from .prompts import GROUPS, PROMPTS, SYSTEM_PROMPT, SYSTEM_PROMPT_SHA256, prompts_for
+from .prompts import GROUPS, PROMPTS, SYSTEM_PROMPT, SYSTEM_PROMPT_SHA256, prompts_digest, prompts_for
 from .report import build_report, compare_reports, render_markdown, validate_report
 from .scorer import score_response
 
@@ -111,10 +111,12 @@ def run_live(configs, prompts, runs: int, *, env: Mapping[str, str] | None,
                                                api_key=keys[config.engine], transport=transport)
                 except providers.ProviderError as exc:
                     row.update(ok=False, error=str(exc), text=None, search_ran=None,
-                               provider_citations=[], response_model=None, score=None)
+                               provider_citations=[], provider_retrieved_urls=[],
+                               response_model=None, score=None)
                 else:
                     row.update(ok=True, error=None, text=response.text, search_ran=response.search_ran,
                                provider_citations=list(response.citations),
+                               provider_retrieved_urls=list(response.retrieved_urls),
                                response_model=response.model,
                                score=score_response(response.text, response.citations).to_dict())
                 results.append(row)
@@ -123,6 +125,8 @@ def run_live(configs, prompts, runs: int, *, env: Mapping[str, str] | None,
     stamp = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
     return build_report(timestamp_utc=stamp, system_prompt=SYSTEM_PROMPT,
                         system_prompt_sha256=SYSTEM_PROMPT_SHA256,
+                        prompts_sha256=prompts_digest(prompts),
+                        prompt_ids=[p.id for p in prompts],
                         engines=[c.provenance() for c in configs], runs_per_prompt=runs,
                         results=results)
 

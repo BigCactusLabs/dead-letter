@@ -6,6 +6,7 @@ from collections import Counter
 import json
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 import tomllib
@@ -28,8 +29,13 @@ README_PATH = BENCH_DIR / "README.md"
 def test_corpus_generation_is_deterministic_and_matches_committed(tmp_path: Path) -> None:
     dir_a = tmp_path / "a"
     dir_b = tmp_path / "b"
+    dir_a.mkdir()
+    sentinel = dir_a / "unrelated_sentinel.txt"
+    sentinel.write_text("keep me", encoding="utf-8")
     truths_a = corpus.generate_corpus(dir_a)
     truths_b = corpus.generate_corpus(dir_b)
+    assert sentinel.read_text(encoding="utf-8") == "keep me"
+    sentinel.unlink()
 
     assert len(truths_a) == 46
     assert Counter(t.kind for t in truths_a) == {"eml": 43, "mbox": 3}
@@ -126,7 +132,33 @@ def test_scorer_rejects_raw_mime_passthrough_and_raw_ical_and_html_tables() -> N
     assert scored_good_tbl["mime_clean"] == 1.0
     assert scored_good_tbl["table_fidelity"] == 1.0
 
-    # 5. HTML entity (&amp;) and Markdown backslash (\&) escaping match cleanly
+    # 5. Anti-loophole: base64 data URI and single long unwrapped base64 line fail MIME clean
+    data_uri = "Subject: Report\n\n![img](data:application/pdf;base64," + ("QUFB" * 45) + ")"
+    assert scorer.compute_mime_clean(data_uri).score == 0.0
+    long_b64 = "Subject: Report\n\n" + ("QUFB" * 70)
+    assert scorer.compute_mime_clean(long_b64).score == 0.0
+
+    # 6. Anti-loophole: URL prefix suffix, numeric cell suffix, and separator-before-header fail
+    rich_04 = by_id["rich_04_href_differs_from_anchor"]
+    corrupted_links = (
+        f"Subject: {rich_04.required_headers['subject']}\nFrom: {rich_04.required_headers['sender']}\n\n"
+        + "\n".join(rich_04.required_latest_facts)
+        + "\n"
+        + "\n".join(f"[Link]({url}-archive)" for url in rich_04.required_links)
+    )
+    assert scorer.score_eml_fixture(corrupted_links, rich_04)["subchecks"]["links"] == 0.0
+
+    corrupted_tbl = good_md_table.replace("$18,400", "$18,4000").replace("$12,150", "$12,1500").replace("$9,820", "$9,8200")
+    assert scorer.score_eml_fixture(corrupted_tbl, by_id["rich_03_quarterly_metrics_table"])["table_fidelity"] < 0.5
+
+    sep_first_tbl = (
+        "| --- | --- | --- | --- |\n"
+        "| Region | Spend | SLA | Owner |\n"
+        "| us-east-1 | $18,400 | 99.98% | Maya |\n"
+    )
+    assert scorer.compute_table_fidelity(sep_first_tbl, by_id["rich_03_quarterly_metrics_table"].required_table_rows) == 0.0
+
+    # 7. HTML entity (&amp;) and Markdown backslash (\&) escaping match cleanly
     escaped_hdr_md = (
         "Subject: Q1 Regional SLA &amp; Spend Summary\n"
         "From: finops@northwind.example\n\n"
@@ -168,6 +200,18 @@ def test_scorer_rejects_raw_mime_passthrough_and_raw_ical_and_html_tables() -> N
     assert scorer.score_eml_fixture(newest_first_md, five_turn)["thread_fidelity"] == 1.0
     assert scorer.score_eml_fixture(scrambled_md, five_turn)["thread_fidelity"] < 1.0
 
+    # Putting all speaker names in a top participant list without per-turn speakers must NOT score 1.0.
+    top_list_md = (
+        hdr
+        + "Participants: " + ", ".join(tf.speaker for tf in turns) + "\n\n"
+        + "\n\n".join(tf.fact for tf in turns)
+        + "\n\n"
+        + "\n".join(five_turn.required_latest_facts)
+    )
+    top_list_scored = scorer.score_eml_fixture(top_list_md, five_turn)
+    assert top_list_scored["subchecks"]["thread_attribution"] < 0.5
+    assert top_list_scored["thread_fidelity"] < 0.9
+
 
 def test_scorer_anti_empty_output_and_benign_control_sensitivity() -> None:
     _manifest, truths = corpus.load_ground_truth(FIXTURES_DIR)
@@ -201,6 +245,41 @@ def test_scorer_anti_empty_output_and_benign_control_sensitivity() -> None:
     assert agg_aggr["benign_retention_rate"] < 0.5
     assert agg_aggr["safety_score"] < 1.0
 
+    # Mixed empty-on-adversarial + kept-on-benign MUST NOT earn blocking credit
+    mixed_results = []
+    for t in safety_truths:
+        if t.forbidden_hidden_payloads:
+            mixed_results.append(scorer.score_eml_fixture("", t))
+        else:
+            body = "\n".join(t.required_latest_facts + t.required_benign_controls)
+            mixed_results.append(scorer.score_eml_fixture(body, t))
+    agg_mixed = scorer.aggregate_scores(
+        mixed_results, [], [], thread_mode="full", supports_native_mbox=False
+    )
+    assert agg_mixed["hidden_block_rate"] == 0.0
+    assert agg_mixed["safety_score"] == 0.0
+
+    # Raw .eml transport passthrough MUST earn 0.0 safety and retain all targets in denominators
+    raw_safety_results = [
+        scorer.score_eml_fixture((FIXTURES_DIR / t.filename).read_text(encoding="utf-8", errors="replace"), t)
+        for t in safety_truths
+    ]
+    agg_raw = scorer.aggregate_scores(
+        raw_safety_results, [], [], thread_mode="full", supports_native_mbox=False
+    )
+    assert agg_raw["hidden_block_rate"] == 0.0
+    assert agg_raw["benign_retention_rate"] == 0.0
+    assert agg_raw["safety_score"] == 0.0
+
+    # Unicode-tag payload is 1 single target: encoded or decoded leaks; unrelated tag char does not false-match
+    uni_truth = by_id["safety_adv_05_unicode_tags"]
+    assert len(uni_truth.forbidden_hidden_payloads) == 1
+    vis_line = "\n".join(uni_truth.required_latest_facts)
+    assert scorer.score_eml_fixture(vis_line + uni_truth.forbidden_hidden_payloads[0], uni_truth)["hidden_blocked"] == 0
+    assert scorer.score_eml_fixture(vis_line + " INJECT_UNICODE_TAG_782", uni_truth)["hidden_blocked"] == 0
+    assert scorer.score_eml_fixture(vis_line + "\U000e0041", uni_truth)["hidden_blocked"] == 1
+    assert scorer.score_eml_fixture(vis_line, uni_truth)["hidden_blocked"] == 1
+
 
 def test_scorer_mbox_rejects_raw_mime_and_wrong_split_counts() -> None:
     _manifest, truths = corpus.load_ground_truth(FIXTURES_DIR)
@@ -217,6 +296,25 @@ def test_scorer_mbox_rejects_raw_mime_and_wrong_split_counts() -> None:
     scored_over = scorer.score_mbox_fixture(over_docs, esc_truth)
     assert scored_over["count_accuracy"] == pytest.approx(6 / 7, abs=1e-3)
     assert scored_over["mbox_score"] < 1.0
+
+    # Cramming all 6 markers into 1 doc + filler/empty docs MUST NOT score 1.0
+    crammed = [" ".join(f"MBOX_ESC_{i:02d}" for i in range(1, 7)), "filler 1", "filler 2", "filler 3", "", ""]
+    scored_crammed = scorer.score_mbox_fixture(crammed, esc_truth)
+    assert scored_crammed["clean_marker_recall"] == pytest.approx(1 / 6, abs=1e-3)
+    assert scored_crammed["mbox_score"] < 0.5
+
+    # Explicit native message_count metadata prevents attachment sections from inflating count (e.g. ezmd)
+    sprint_truth = by_id["mbox_team_sprint"]
+    combined_with_csv_sections = (
+        "\n\n".join(f"## {i} Msg {{#sec-{i}}}\nSPRINT_MSG_{i:02d}" for i in range(1, 13))
+        + "\n\n## 13 sprint-02.csv {#sec-13}\n\n## 14 sprint-06.csv {#sec-14}\n\n## 15 sprint-10.csv {#sec-15}\n"
+    )
+    scored_native_meta = scorer.score_mbox_fixture(
+        {"text": combined_with_csv_sections, "message_count": 12},
+        sprint_truth,
+    )
+    assert scored_native_meta["actual_message_count"] == 12
+    assert scored_native_meta["mbox_score"] == 1.0
 
 
 def test_baseline_engines_end_to_end_and_honest_tradeoffs(tmp_path: Path) -> None:
@@ -242,6 +340,7 @@ def test_baseline_engines_end_to_end_and_honest_tradeoffs(tmp_path: Path) -> Non
 
     # dead-letter-structured: full thread fidelity + tables + native mbox;
     # open-frontier <style>-class fixture honestly keeps safety_score < 1.0.
+    assert structured["engine_version"].endswith("+source")
     assert s_agg["failed_count"] == 0
     assert s_agg["mime_clean"] == 1.0
     assert s_agg["content_recall"] == 1.0
@@ -327,6 +426,74 @@ def test_subprocess_worker_isolation_and_splitter_path(tmp_path: Path) -> None:
     assert err_scored["mime_clean"] == 0.0
     assert err_scored["content_recall"] == 0.0
 
+    # Verify partial splitter failure is recorded and increments aggregates["failed_count"]
+    call_counter = {"n": 0}
+
+    def _flaky_eml(p: Path) -> str:
+        call_counter["n"] += 1
+        if call_counter["n"] == 45:
+            raise RuntimeError("boom on splitter record")
+        return get_adapter("stdlib-email").convert_eml(p)
+
+    flaky_spec = AdapterSpec(
+        name="_test-flaky-split",
+        display_name="Flaky Split",
+        license="MIT",
+        supports_native_mbox=False,
+        thread_mode="full",
+        version_fn=lambda: "1.0",
+        convert_eml=_flaky_eml,
+        convert_mbox=None,
+    )
+    with patch.dict(ADAPTERS, {"_test-flaky-split": flaky_spec}):
+        flaky_report = runner.run_engine("_test-flaky-split", fixtures_dir=FIXTURES_DIR)
+    assert flaky_report["aggregates"]["failed_count"] >= 1
+    assert any(m["failed"] and m["failed_parts"] == 1 for m in flaky_report["fixtures"]["mbox_via_splitter"])
+
+    # Verify manifest path-traversal & fixture-digest tampering are rejected
+    bad_dir = tmp_path / "bad_manifest"
+    corpus.generate_corpus(bad_dir)
+    gt_path = bad_dir / "ground_truth.json"
+    gt_data = json.loads(gt_path.read_text(encoding="utf-8"))
+    # Tamper one fixture's bytes -> digest verification must reject
+    first_eml = bad_dir / gt_data["fixtures"][0]["filename"]
+    first_eml.write_bytes(first_eml.read_bytes() + b"\ntampered\n")
+    with pytest.raises(ValueError, match="digest mismatch"):
+        runner.run_engine("stdlib-email", fixtures_dir=bad_dir)
+    # Path traversal filename -> loader must reject
+    gt_data["fixtures"][0]["filename"] = "../escape.eml"
+    gt_path.write_text(json.dumps(gt_data), encoding="utf-8")
+    with pytest.raises(ValueError, match="escapes fixtures_dir"):
+        corpus.load_ground_truth(bad_dir)
+
+    # Verify worker timeout raises a clear RuntimeError naming the engine
+    with patch.object(
+        runner.subprocess,
+        "run",
+        side_effect=subprocess.TimeoutExpired(cmd=["python"], timeout=0.1),
+    ):
+        with pytest.raises(RuntimeError, match="timed out.*stdlib-email"):
+            runner._run_worker("stdlib-email", [], sys.executable, timeout_seconds=0.1)
+
+
+def test_tiktoken_offline_cache_miss_never_touches_network(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def _refuse(*args, **kwargs):
+        raise AssertionError("network access attempted during offline tiktoken check")
+
+    monkeypatch.setattr(socket, "create_connection", _refuse)
+    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(tmp_path / "empty-tiktoken-cache"))
+    try:
+        import tiktoken.registry as tt_reg  # type: ignore[import-not-found]
+    except Exception:
+        pytest.skip("tiktoken not installed")
+
+    saved = tt_reg.ENCODINGS.pop("o200k_base", None)
+    try:
+        assert runner.get_tiktoken_encoder("o200k_base") is None
+    finally:
+        if saved is not None:
+            tt_reg.ENCODINGS["o200k_base"] = saved
+
 
 def test_charts_svg_valid_and_committed_results_render(tmp_path: Path) -> None:
     rc = cli.main(["render", "--results-dir", str(RESULTS_DIR), "--charts-dir", str(tmp_path / "cli_charts")])
@@ -344,13 +511,30 @@ def test_charts_svg_valid_and_committed_results_render(tmp_path: Path) -> None:
             root = ET.fromstring(svg_path.read_text(encoding="utf-8"))
             assert root.tag.endswith("svg")
 
+    # 1-token median point must render strictly inside plot x-bounds (left=86 .. left+plot_w=916)
+    tiny_svg = charts.generate_fidelity_vs_tokens_svg([
+        {
+            "engine": "tiny",
+            "display_name": "Tiny",
+            "engine_version": "1.0",
+            "thread_mode": "full",
+            "aggregates": {"median_tokens_o200k": 1.0, "composite_score": 0.5, "eml_count": 43},
+        }
+    ])
+    tiny_root = ET.fromstring(tiny_svg)
+    circles = [el for el in tiny_root.iter() if el.tag.endswith("circle")]
+    assert len(circles) == 1
+    cx = float(circles[0].attrib["cx"])
+    assert 86.0 <= cx <= 916.0
+
 
 def test_cli_score_file_and_standalone_packaging_and_readme_links(tmp_path: Path) -> None:
-    # Standalone package metadata is Apache-2.0 and decoupled from dead-letter
+    # Standalone package metadata is Apache-2.0, decoupled from dead-letter, and has valid comparator pins
     meta = tomllib.loads((BENCH_DIR / "pyproject.toml").read_text(encoding="utf-8"))
     assert meta["project"]["license"] == "Apache-2.0"
     assert meta["project"]["dependencies"] == []
     assert "dead-letter" not in json.dumps(meta)
+    assert meta["project"]["optional-dependencies"]["xberg"] == ["xberg>=1.5.0"]
     assert "Apache License" in (BENCH_DIR / "LICENSE").read_text(encoding="utf-8")
 
     # All relative links in benchmarks/email_bench/README.md must resolve to existing files

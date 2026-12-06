@@ -35,18 +35,19 @@ dependencies = []
 tokens = ["tiktoken>=0.8.0"]
 html2text = ["html2text>=2024.2.26"]
 markitdown = ["markitdown>=0.1.0"]
-docling = ["docling>=2.0.0"]
-unstructured = ["unstructured>=0.16.0"]
-xberg = ["xberg>=5.0.0"]
+docling = ["docling-slim[format-email]>=2.156.0"]
+unstructured = ["unstructured>=0.16.0", "python-dateutil>=2.8.0"]
+xberg = ["xberg>=1.5.0"]
 opendockit = ["opendockit>=0.1.0"]
 ezmd = ["ezmd>=0.1.0"]
 comparators = [
   "tiktoken>=0.8.0",
   "html2text>=2024.2.26",
   "markitdown>=0.1.0",
-  "docling>=2.0.0",
+  "docling-slim[format-email]>=2.156.0",
   "unstructured>=0.16.0",
-  "xberg>=5.0.0",
+  "python-dateutil>=2.8.0",
+  "xberg>=1.5.0",
   "opendockit>=0.1.0",
   "ezmd>=0.1.0",
 ]

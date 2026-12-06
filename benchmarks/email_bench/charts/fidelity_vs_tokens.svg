@@ -32,29 +32,29 @@
 <text x="749.4" y="494" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#475569">500</text>
 <line x1="916.0" y1="78" x2="916.0" y2="476" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
 <text x="916.0" y="494" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#475569">1k</text>
-<line x1="490.2" y1="168.8" x2="498.2" y2="186.8" stroke="#94a3b8" stroke-width="1" stroke-dasharray="2,2"/>
+<line x1="369.8" y1="152.9" x2="361.8" y2="134.9" stroke="#94a3b8" stroke-width="1" stroke-dasharray="2,2"/>
 <line x1="303.0" y1="170.6" x2="311.0" y2="224.6" stroke="#94a3b8" stroke-width="1" stroke-dasharray="2,2"/>
-<line x1="329.2" y1="177.0" x2="337.2" y2="123.0" stroke="#94a3b8" stroke-width="1" stroke-dasharray="2,2"/>
-<line x1="306.0" y1="197.5" x2="314.0" y2="251.5" stroke="#94a3b8" stroke-width="1" stroke-dasharray="2,2"/>
-<line x1="231.8" y1="238.8" x2="239.8" y2="274.8" stroke="#94a3b8" stroke-width="1" stroke-dasharray="2,2"/>
-<circle cx="398.3" cy="97.6" r="6.5" fill="#0d9488" stroke="#ffffff" stroke-width="2"/>
-<circle cx="763.9" cy="146.2" r="6.5" fill="#4f46e5" stroke="#ffffff" stroke-width="2"/>
-<circle cx="402.4" cy="147.2" r="6.5" fill="#e11d48" stroke="#ffffff" stroke-width="2"/>
-<circle cx="369.8" cy="151.4" r="6.5" fill="#d97706" stroke="#ffffff" stroke-width="2"/>
-<circle cx="490.2" cy="168.8" r="6.5" fill="#0284c7" stroke="#ffffff" stroke-width="2"/>
-<circle cx="303.0" cy="170.6" r="6.5" fill="#7c3aed" stroke="#ffffff" stroke-width="2"/>
-<circle cx="329.2" cy="177.0" r="6.5" fill="#db2777" stroke="#ffffff" stroke-width="2"/>
-<circle cx="306.0" cy="197.5" r="6.5" fill="#65a30d" stroke="#ffffff" stroke-width="2"/>
-<circle cx="231.8" cy="238.8" r="6.5" fill="#ea580c" stroke="#ffffff" stroke-width="2"/>
-<circle cx="696.4" cy="383.7" r="6.5" fill="#475569" stroke="#ffffff" stroke-width="2"/>
-<text x="409.3" y="101.6" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">dead-letter (structured) (116 tok, 1.00)</text>
-<text x="752.9" y="150.2" text-anchor="end" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">ezmd (531 tok, 0.86)</text>
-<text x="413.4" y="151.2" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">Docling (118 tok, 0.86)</text>
-<text x="358.8" y="155.4" text-anchor="end" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">OpenDocKit (103 tok, 0.85)</text>
-<text x="501.2" y="190.8" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">Xberg (170 tok, 0.80)</text>
-<text x="314.0" y="228.6" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">dead-letter (latest) (78 tok, 0.80)</text>
-<text x="340.2" y="127.0" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">stdlib email (87 tok, 0.78)</text>
-<text x="317.0" y="255.5" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">stdlib + html2text (79 tok, 0.72)</text>
-<text x="242.8" y="278.8" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">Unstructured (58 tok, 0.61)</text>
-<text x="685.4" y="387.7" text-anchor="end" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">MarkItDown (401 tok, 0.22)</text>
+<line x1="329.2" y1="180.6" x2="337.2" y2="198.6" stroke="#94a3b8" stroke-width="1" stroke-dasharray="2,2"/>
+<line x1="306.0" y1="201.8" x2="314.0" y2="255.8" stroke="#94a3b8" stroke-width="1" stroke-dasharray="2,2"/>
+<line x1="231.8" y1="242.4" x2="239.8" y2="296.4" stroke="#94a3b8" stroke-width="1" stroke-dasharray="2,2"/>
+<circle cx="398.3" cy="97.7" r="6.5" fill="#0d9488" stroke="#ffffff" stroke-width="2"/>
+<circle cx="763.9" cy="146.5" r="6.5" fill="#4f46e5" stroke="#ffffff" stroke-width="2"/>
+<circle cx="402.4" cy="149.0" r="6.5" fill="#e11d48" stroke="#ffffff" stroke-width="2"/>
+<circle cx="369.8" cy="152.9" r="6.5" fill="#d97706" stroke="#ffffff" stroke-width="2"/>
+<circle cx="303.0" cy="170.6" r="6.5" fill="#0284c7" stroke="#ffffff" stroke-width="2"/>
+<circle cx="490.2" cy="172.4" r="6.5" fill="#7c3aed" stroke="#ffffff" stroke-width="2"/>
+<circle cx="329.2" cy="180.6" r="6.5" fill="#db2777" stroke="#ffffff" stroke-width="2"/>
+<circle cx="306.0" cy="201.8" r="6.5" fill="#65a30d" stroke="#ffffff" stroke-width="2"/>
+<circle cx="231.8" cy="242.4" r="6.5" fill="#ea580c" stroke="#ffffff" stroke-width="2"/>
+<circle cx="696.4" cy="407.0" r="6.5" fill="#475569" stroke="#ffffff" stroke-width="2"/>
+<text x="409.3" y="101.7" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">dead-letter (structured) (116 tok, 0.996)</text>
+<text x="752.9" y="150.5" text-anchor="end" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">ezmd (531 tok, 0.863)</text>
+<text x="413.4" y="153.0" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">Docling (118 tok, 0.856)</text>
+<text x="358.8" y="138.9" text-anchor="end" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">OpenDocKit (103 tok, 0.846)</text>
+<text x="314.0" y="228.6" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">dead-letter (latest) (78 tok, 0.797)</text>
+<text x="501.2" y="176.4" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">Xberg (170 tok, 0.792)</text>
+<text x="340.2" y="202.6" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">stdlib email (87 tok, 0.770)</text>
+<text x="317.0" y="259.8" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">stdlib + html2text (79 tok, 0.713)</text>
+<text x="242.8" y="300.4" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">Unstructured (58 tok, 0.602)</text>
+<text x="685.4" y="411.0" text-anchor="end" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">MarkItDown (401 tok, 0.155)</text>
 </svg>

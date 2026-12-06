@@ -108,8 +108,10 @@ def summarize(results: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
 
 def build_report(*, timestamp_utc: str, system_prompt: str, system_prompt_sha256: str,
                  engines: list[dict[str, Any]], runs_per_prompt: int,
-                 results: list[dict[str, Any]]) -> dict[str, Any]:
-    return {
+                 results: list[dict[str, Any]],
+                 prompts_sha256: str | None = None,
+                 prompt_ids: list[str] | None = None) -> dict[str, Any]:
+    report: dict[str, Any] = {
         "schema": SCHEMA,
         "timestamp_utc": timestamp_utc,
         "system_prompt": system_prompt,
@@ -119,6 +121,11 @@ def build_report(*, timestamp_utc: str, system_prompt: str, system_prompt_sha256
         "results": results,
         "summary": summarize(results),
     }
+    if prompts_sha256 is not None:
+        report["prompts_sha256"] = prompts_sha256
+    if prompt_ids is not None:
+        report["prompt_ids"] = list(prompt_ids)
+    return report
 
 
 def validate_report(report: Any) -> dict[str, Any]:
@@ -141,6 +148,15 @@ def _cell(rate: Mapping[str, Any]) -> str:
     return f"{_pct(rate['rate'])} [{_pct(lo)}–{_pct(hi)}] ({rate['k']}/{rate['n']})"
 
 
+def _md_arm(arm: str) -> str:
+    """Format an arm key safely for Markdown table cells without breaking columns."""
+    return arm.replace("|", " / ")
+
+
+def _md_escape(text: str) -> str:
+    return text.replace("|", "\\|")
+
+
 def render_markdown(report: Mapping[str, Any]) -> str:
     report = validate_report(dict(report))
     lines = [
@@ -148,6 +164,11 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         "",
         f"- Run: {report['timestamp_utc']}",
         f"- System prompt SHA-256: `{report['system_prompt_sha256']}`",
+        *(
+            [f"- Prompts SHA-256: `{report['prompts_sha256']}`"]
+            if report.get("prompts_sha256")
+            else []
+        ),
         f"- Runs per prompt: {report['runs_per_prompt']}",
         "- Engines: " + ", ".join(
             f"{e.get('engine')} `{e.get('model')}` (effort {e.get('effort') or 'n/a'}, "
@@ -160,23 +181,26 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         "| --- | ---: | ---: | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for key, arm in report["summary"].items():
+        arm_label = _md_arm(key)
         lines.append(
-            f"| {key} | {arm['n']} | {arm['errors']} | {_cell(arm['organic_mention_rate'])} | "
+            f"| {arm_label} | {arm['n']} | {arm['errors']} | {_cell(arm['organic_mention_rate'])} | "
             f"{_cell(arm['mention_rate'])} | "
             f"{_cell(arm['search_ran_rate'])} | {_cell(arm['citation_rate'])} | "
             f"{_cell(arm['third_party_citation_rate'])} | {_cell(arm['mbox_accuracy'])} | "
             f"{_cell(arm['license_accuracy'])} | {_cell(arm['install_validity'])} |")
     lines += ["", "## Mention rate by group", "", "| Arm | Group | n | Mention |", "| --- | --- | ---: | --- |"]
     for key, arm in report["summary"].items():
+        arm_label = _md_arm(key)
         for group, stats in arm["groups"].items():
-            lines.append(f"| {key} | {group} | {stats['n']} | {_cell(stats['mention_rate'])} |")
+            lines.append(f"| {arm_label} | {_md_escape(group)} | {stats['n']} | {_cell(stats['mention_rate'])} |")
     lines += ["", "## Stale facts and competitors", "",
               "| Arm | Stale `.eml`-only | Stale MIT | License conflict | Top competitors |",
               "| --- | ---: | ---: | ---: | --- |"]
     for key, arm in report["summary"].items():
+        arm_label = _md_arm(key)
         top = ", ".join(f"{name} ({count})" for name, count in arm["top_competitors"][:5]) or "none"
-        lines.append(f"| {key} | {arm['mbox_stale_eml_only']} | {arm['license_stale_mit']} | "
-                     f"{arm['license_conflict_reported']} | {top} |")
+        lines.append(f"| {arm_label} | {arm['mbox_stale_eml_only']} | {arm['license_stale_mit']} | "
+                     f"{arm['license_conflict_reported']} | {_md_escape(top)} |")
     return "\n".join(lines) + "\n"
 
 
@@ -186,6 +210,17 @@ def _overlap(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool | None:
     return a["ci95"][0] <= b["ci95"][1] and b["ci95"][0] <= a["ci95"][1]
 
 
+def _prompt_signature(report: Mapping[str, Any]) -> tuple[str | None, tuple[str, ...], tuple[str, ...]]:
+    sha = report.get("prompts_sha256")
+    raw_ids = report.get("prompt_ids")
+    if isinstance(raw_ids, list):
+        pids = tuple(sorted(str(x) for x in raw_ids))
+    else:
+        pids = tuple(sorted({str(r["prompt_id"]) for r in report.get("results", []) if "prompt_id" in r}))
+    groups = tuple(sorted({str(r["group"]) for r in report.get("results", []) if "group" in r}))
+    return (sha if isinstance(sha, str) else None, pids, groups)
+
+
 def compare_reports(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]:
     """Structured before/after diffs plus a Markdown table."""
     before = validate_report(dict(before))
@@ -193,6 +228,8 @@ def compare_reports(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict
     warnings = []
     if before["system_prompt_sha256"] != after["system_prompt_sha256"]:
         warnings.append("System prompts differ; rates are not directly comparable.")
+    if _prompt_signature(before) != _prompt_signature(after):
+        warnings.append("Selected prompt sets or prompt wording differ; pooled deltas are not directly comparable.")
     pins = lambda r: sorted((e.get("engine"), e.get("model"), e.get("effort")) for e in r["engines"])  # noqa: E731
     if pins(before) != pins(after):
         warnings.append("Engine model or effort pins differ between runs.")
@@ -226,5 +263,5 @@ def compare_reports(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict
         change = f"{_pct(b['rate']) if b else 'absent'} -> {_pct(a['rate']) if a else 'absent'}"
         delta = "n/a" if row["delta_pp"] is None else f"{row['delta_pp']:+.1f}"
         overlap = {True: "yes", False: "**no**", None: "n/a"}[row["ci_overlap"]]
-        lines.append(f"| {row['arm']} | {row['metric']} | {change} | {delta} | {overlap} |")
+        lines.append(f"| {_md_arm(row['arm'])} | {row['metric']} | {change} | {delta} | {overlap} |")
     return {"warnings": warnings, "rows": rows, "markdown": "\n".join(lines) + "\n"}

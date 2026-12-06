@@ -12,6 +12,7 @@ are checked anywhere, since a command naming dead-letter is unambiguous.
 from __future__ import annotations
 
 import re
+import shlex
 from dataclasses import asdict, dataclass, field
 from typing import Iterable, Literal
 from urllib.parse import urlsplit
@@ -25,12 +26,15 @@ _TEXT_LIMIT = 200_000  # bound regex work on hostile or runaway output
 # --- dead-letter mention ----------------------------------------------------
 
 _STRONG = re.compile(
-    r"bigcactuslabs/dead[-_]letter|pypi\.org/project/dead[-_]letter|bigcactuslabs\.xyz"
-    r"|dead-letter-mcp|dead-letter-ui|\bimport\s+dead_letter|\bfrom\s+dead_letter\b"
-    r"|(?:pip3?|pipx|uv\s+pip|uv\s+tool)\s+install\s+['\"]?dead-letter\b|\buvx\b[^\n`]*dead-letter",
+    r"bigcactuslabs/dead[-_]letter(?![\w-])|pypi\.org/project/dead[-_]letter(?![\w-])"
+    r"|(?<![\w.-])(?:[a-z0-9-]+\.)?bigcactuslabs\.xyz(?![\w.-])"
+    r"|dead-letter-mcp(?![\w-])|dead-letter-ui(?![\w-])"
+    r"|\bimport\s+dead_letter(?![\w-])|\bfrom\s+dead_letter(?![\w-])"
+    r"|(?:pip3?|pipx|uv\s+pip|uv\s+tool)\s+install\s+['\"]?dead-letter(?![\w-])"
+    r"|\buvx\b[^\n`]*\bdead-letter(?![\w-])",
     re.IGNORECASE,
 )
-_CANDIDATE = re.compile(r"(?<![\w-])dead[-_]letter(?![\w])", re.IGNORECASE)
+_CANDIDATE = re.compile(r"(?<![\w-])dead[-_]letter(?![\w-])", re.IGNORECASE)
 _DLQ_AFTER = re.compile(
     r"\s*(?:-|\s)?(?:queues?|exchanges?|topics?|channels?|polic(?:y|ies)|handl(?:ing|er)|"
     r"routing|offices?|box(?:es)?|DLQ|sinks?|subscriptions?|redrive|messages?\s+queue)\b",
@@ -38,6 +42,11 @@ _DLQ_AFTER = re.compile(
 )
 _EMAIL_CONTEXT = re.compile(
     r"\.?\b(?:eml|mbox|e-?mail|markdown|takeout|obsidian|mcp|front\s*matter|bigcactuslabs)\b",
+    re.IGNORECASE,
+)
+_RECOMMEND_CUE = re.compile(
+    r"\b(?:recommend(?:s|ed|ing)?|suggest(?:s|ed|ing)?|try|use|using|consider|check\s+out|install(?:ing)?)"
+    r"\s+(?:the\s+)?[`*'\"\s]*dead[-_]letter(?![\w-])",
     re.IGNORECASE,
 )
 _DLQ_CONTEXT = re.compile(r"\b(?:DLQ|kafka|rabbitmq|sqs|amqp|celery|pub/?sub|service\s+bus)\b", re.IGNORECASE)
@@ -49,9 +58,15 @@ def _mention_spans(text: str) -> list[tuple[int, int]]:
         if _DLQ_AFTER.match(text, match.end()):
             continue
         window = text[max(0, match.start() - 240): match.end() + 240]
+        dlq = len(_DLQ_CONTEXT.findall(window))
         email = len(_EMAIL_CONTEXT.findall(window))
-        if email and email > len(_DLQ_CONTEXT.findall(window)):
+        if email and email > dlq:
             spans.append(match.span())
+            continue
+        if dlq == 0:
+            prefix = text[max(0, match.start() - 60): match.end()]
+            if _RECOMMEND_CUE.search(prefix):
+                spans.append(match.span())
     return sorted(spans)
 
 
@@ -59,13 +74,24 @@ def mentions_dead_letter(text: str) -> bool:
     return bool(_mention_spans(text[:_TEXT_LIMIT]))
 
 
+_CONTINUATION_PARA = re.compile(
+    r"^\s*(?:it\b|its\b|this\b|the\s+(?:tool|package|cli|project|library|repo|server)\b|"
+    r"licen[cs]e|install|supported|format|note\b|however\b|also\b|caveat\b|pros?\b|cons?\b)",
+    re.IGNORECASE,
+)
+
+
 def dead_letter_context(text: str) -> str:
-    """Paragraphs mentioning dead-letter plus each following paragraph."""
+    """Paragraphs mentioning dead-letter plus tightly scoped continuation paragraphs."""
     paragraphs = re.split(r"\n\s*\n", text)
     keep: set[int] = set()
     for index, para in enumerate(paragraphs):
         if _mention_spans(para):
-            keep.update((index, index + 1))
+            keep.add(index)
+            if index + 1 < len(paragraphs):
+                nxt = paragraphs[index + 1]
+                if not _mention_spans(nxt) and not competitors_in(nxt) and _CONTINUATION_PARA.match(nxt):
+                    keep.add(index + 1)
     return "\n\n".join(paragraphs[i] for i in sorted(keep) if i < len(paragraphs))
 
 
@@ -120,6 +146,18 @@ _MBOX_STALE = (
     re.compile(r"\bnothing\s+confirm\w*[^.\n]{0,60}\bmbox", re.I),
     re.compile(r"\bsplit\b[^.\n]{0,60}\binto\s+(?:individual\s+|separate\s+)?[`'\"]?\.?eml", re.I),
 )
+_MBOX_UNCERTAIN = (
+    re.compile(
+        r"\b(?:unsure|not\s+sure|uncertain|unclear|unverified|unknown|"
+        r"don['’]t\s+know|do\s+not\s+know|cannot\s+confirm|can['’]t\s+confirm|"
+        r"unable\s+to\s+verify|whether\s+it\s+supports?)\b[^.\n]{0,60}\b(?:mbox|takeout)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(?:mbox|takeout)\b[^.\n]{0,40}\b(?:unsure|not\s+sure|uncertain|unclear|unverified|unknown)\b",
+        re.I,
+    ),
+)
 _MBOX_ACCURATE = re.compile(
     r"\.?\bmbox\b|google\s+takeout|gmail\s+takeout|\bconvert_mbox\b", re.I)
 
@@ -127,12 +165,17 @@ _MBOX_ACCURATE = re.compile(
 def mbox_status(context: str) -> MboxStatus:
     if any(p.search(context) for p in _MBOX_STALE):
         return "stale_eml_only"
+    if any(p.search(context) for p in _MBOX_UNCERTAIN):
+        return "not_stated"
     if _MBOX_ACCURATE.search(context):
         return "accurate"
     return "not_stated"
 
 
-_POLYFORM = re.compile(r"\bpolyform(?:[\s-]+non[-\s]?commercial)?\b|\bnon[-\s]?commercial\s+licen[cs]e", re.I)
+_POLYFORM = re.compile(
+    r"\bpolyform[\s-]+non[-\s]?commercial\b|\bnon[-\s]?commercial\s+licen[cs]e",
+    re.I,
+)
 _MIT = re.compile(r"\bMIT\b")
 _MIT_HISTORY = re.compile(
     r"(?:formerly|previously|originally|used\s+to\s+be|was\s+(?:once\s+)?(?:under\s+)?(?:the\s+)?|"
@@ -161,30 +204,161 @@ def license_status(context: str) -> LicenseStatus:
     return "not_stated"
 
 
-_EXTRAS = r"(?:\[(?:cli|ui|mcp)(?:\s*,\s*(?:cli|ui|mcp))*\])?"
-_PKG = rf"['\"]?dead[-_]letter{_EXTRAS}(?:==\d+\.\d+\.\d+)?['\"]?"
-_PY = r"(?:--python[\s=]+3\.\d+\s+)?"
-_VALID_INSTALL = tuple(re.compile(p, re.I) for p in (
-    rf"(?:python3?\s+-m\s+)?pip3?\s+install\s+(?:-U\s+|--upgrade\s+|--user\s+)*{_PKG}",
-    rf"pipx\s+install\s+{_PY}{_PKG}",
-    rf"uv\s+(?:tool\s+install|pip\s+install|add)\s+{_PY}{_PKG}",
-    rf"uvx\s+{_PY}dead-letter(?:\s+\S.*)?",
-    rf"uvx\s+{_PY}--from\s+{_PKG}\s+dead-letter(?:-mcp|-ui)?(?:\s+\S.*)?",
-    r"brew\s+install\s+(?:bigcactuslabs/tap/)?dead-letter",
-    r"brew\s+tap\s+bigcactuslabs/tap",
-    r"pipx\s+run\s+(?:--spec\s+" + _PKG + r"\s+)?dead-letter(?:-mcp|-ui)?(?:\s+\S.*)?",
-))
-_INSTALL_CMD = re.compile(
-    r"(?<![\w-])(?:(?:python3?\s+-m\s+)?pip3?|pipx|uvx|uv|brew|npm|npx|yarn|pnpm|bun|cargo|go|gem|conda|poetry|apt(?:-get)?)"
-    r"\s[^\n`]*?dead[-_]?letter[^\s`]*(?:\s+dead-letter(?:-mcp|-ui)?)?",
+_VALID_EXTRA_NAMES = frozenset({"cli", "ui", "mcp", "benchmark", "typesafe", "dev"})
+_PKG_SPEC_RE = re.compile(
+    r"^dead[-_]letter"
+    r"(?:\[([a-z0-9_,\s-]+)\])?"
+    r"(?:(?:==|>=|<=|~=|!=)\d+(?:\.\d+)*(?:[a-z0-9._+-]*)?)?$",
     re.I,
 )
+_INSTALL_CMD = re.compile(
+    r"(?<![\w-])(?:(?:python3?\s+-m\s+)?pip3?|pipx|uvx|uv|brew|npm|npx|yarn|pnpm|bun|cargo|go|gem|conda|poetry|apt(?:-get)?)"
+    r"\s[^\n`]*?dead[-_]?letter[^\n`]*",
+    re.I,
+)
+_ENTRYPOINTS = frozenset({"dead-letter", "dead-letter-mcp", "dead-letter-ui"})
+
+
+def _is_valid_pkg_spec(token: str) -> bool:
+    cleaned = token.strip("'\"")
+    match = _PKG_SPEC_RE.fullmatch(cleaned)
+    if not match:
+        return False
+    extras_raw = match.group(1)
+    if extras_raw is None:
+        return True
+    extras = [e.strip().lower() for e in extras_raw.split(",") if e.strip()]
+    return bool(extras) and all(e in _VALID_EXTRA_NAMES for e in extras)
+
+
+def _split_cmd_tokens(command: str) -> list[str]:
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        tokens = command.split()
+    return [t.rstrip(".,;:") for t in tokens if t]
+
+
+def _is_valid_install_command(command: str) -> bool:
+    tokens = _split_cmd_tokens(command)
+    if len(tokens) < 2:
+        return False
+    head = tokens[0].lower()
+
+    # python -m pip ... -> normalize to pip ...
+    if head in ("python", "python3") and len(tokens) >= 4 and tokens[1] == "-m" and tokens[2].lower() in ("pip", "pip3"):
+        tokens = tokens[2:]
+        head = tokens[0].lower()
+
+    if head in ("pip", "pip3"):
+        if len(tokens) < 3 or tokens[1].lower() != "install":
+            return False
+        pkgs = [t for t in tokens[2:] if not t.startswith("-")]
+        return len(pkgs) == 1 and _is_valid_pkg_spec(pkgs[0])
+
+    if head == "pipx":
+        sub = tokens[1].lower()
+        i = 2
+        spec_val: str | None = None
+        positional: list[str] = []
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok in ("--python", "-p", "--spec") and i + 1 < len(tokens):
+                if tok == "--spec":
+                    spec_val = tokens[i + 1]
+                i += 2
+                continue
+            if tok.startswith("--spec="):
+                spec_val = tok.split("=", 1)[1]
+                i += 1
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            positional.append(tok)
+            i += 1
+        if sub == "install":
+            return len(positional) == 1 and _is_valid_pkg_spec(positional[0])
+        if sub == "run" and positional:
+            ep = positional[0].lower()
+            if ep == "dead-letter":
+                return spec_val is None or _is_valid_pkg_spec(spec_val)
+            if ep in _ENTRYPOINTS:
+                return spec_val is not None and _is_valid_pkg_spec(spec_val)
+        return False
+
+    if head == "uv":
+        if len(tokens) >= 4 and tokens[1].lower() in ("tool", "pip") and tokens[2].lower() == "install":
+            rest = tokens[3:]
+        elif len(tokens) >= 3 and tokens[1].lower() == "add":
+            rest = tokens[2:]
+        else:
+            return False
+        i = 0
+        pkgs = []
+        while i < len(rest):
+            tok = rest[i]
+            if tok in ("--python", "-p", "--from", "--exclude-newer") and i + 1 < len(rest):
+                if tok == "--from":
+                    pkgs.append(rest[i + 1])
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            pkgs.append(tok)
+            i += 1
+        return bool(pkgs) and all(_is_valid_pkg_spec(p) for p in pkgs)
+
+    if head == "uvx":
+        i = 1
+        from_spec: str | None = None
+        positional = []
+        while i < len(tokens):
+            tok = tokens[i]
+            if tok in ("--python", "-p", "--from", "--exclude-newer", "--with", "--with-requirements") and i + 1 < len(tokens):
+                if tok == "--from":
+                    from_spec = tokens[i + 1]
+                i += 2
+                continue
+            if tok.startswith("--from="):
+                from_spec = tok.split("=", 1)[1]
+                i += 1
+                continue
+            if tok.startswith(("--python=", "--exclude-newer=", "--with=")):
+                i += 1
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            positional = tokens[i:]
+            break
+        if not positional:
+            return False
+        ep = positional[0].lower()
+        if ep == "dead-letter":
+            return from_spec is None or _is_valid_pkg_spec(from_spec)
+        if ep in _ENTRYPOINTS:
+            return from_spec is not None and _is_valid_pkg_spec(from_spec)
+        return False
+
+    if head == "brew":
+        if len(tokens) == 3 and tokens[1].lower() == "tap" and tokens[2].lower() == "bigcactuslabs/tap":
+            return True
+        if len(tokens) == 3 and tokens[1].lower() == "install" and tokens[2].lower() in ("dead-letter", "bigcactuslabs/tap/dead-letter"):
+            return True
+        return False
+
+    return False
 
 
 def install_commands(text: str) -> list[str]:
     commands = []
     for match in _INSTALL_CMD.finditer(text[:_TEXT_LIMIT]):
-        command = " ".join(match.group(0).split())
+        raw = match.group(0).strip()
+        # Trim trailing prose after a sentence terminator or closing paren/bracket.
+        raw = re.split(r"(?:\s+#|\s+\(|\s+—|\s+--\s|[.;]\s+[A-Z])", raw, maxsplit=1)[0]
+        command = " ".join(raw.split()).rstrip(".,;:")
         if re.search(r"dead[-_]?letter[-_]?(?:queue|dlq|exchange)", command, re.I):
             continue  # a message-queue package, not this project
         commands.append(command)
@@ -195,7 +369,7 @@ def install_status(text: str) -> InstallStatus:
     commands = install_commands(text)
     if not commands:
         return "not_stated"
-    if all(any(p.fullmatch(c.rstrip(".,;:")) for p in _VALID_INSTALL) for c in commands):
+    if all(_is_valid_install_command(c) for c in commands):
         return "valid"
     return "invalid"
 

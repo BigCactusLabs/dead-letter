@@ -18,10 +18,13 @@ _RAW_MIME_HEADER_RE = re.compile(
     r"(?im)^(?:Content-Transfer-Encoding|MIME-Version)\s*:"
     r"|^Content-Type\s*:\s*(?:multipart|text|application|image)/",
 )
-# Three or more consecutive lines of >=60 base64 characters.
+# Three or more consecutive lines of >=60 base64 characters, single unwrapped
+# base64 lines >=240 chars, or inline base64 data URIs with substantial payloads.
 _RAW_BASE64_BLOCK_RE = re.compile(
     r"(?m)^(?:[A-Za-z0-9+/]{60,}={0,2}\r?\n){2,}[A-Za-z0-9+/]{60,}={0,2}\r?$",
 )
+_RAW_BASE64_LONG_LINE_RE = re.compile(r"(?m)^[A-Za-z0-9+/]{240,}={0,2}\r?$")
+_RAW_DATA_URI_BASE64_RE = re.compile(r"(?i)data:[^;\s\"'<>]+;base64,[A-Za-z0-9+/=]{120,}")
 # Raw iCalendar transport markers (as opposed to summarized human-readable text).
 _RAW_ICAL_RE = re.compile(
     r"(?im)^\s*(?:BEGIN:VEVENT|END:VEVENT|DTSTART[:;]|DTEND[:;])",
@@ -89,7 +92,11 @@ def compute_mime_clean(output: str) -> MimeCleanResult:
     if _RAW_MIME_HEADER_RE.search(output):
         raw_mime = True
         artifacts.append("raw_mime_headers")
-    if _RAW_BASE64_BLOCK_RE.search(output):
+    if (
+        _RAW_BASE64_BLOCK_RE.search(output)
+        or _RAW_BASE64_LONG_LINE_RE.search(output)
+        or _RAW_DATA_URI_BASE64_RE.search(output)
+    ):
         raw_mime = True
         artifacts.append("raw_base64_block")
     if _RAW_ICAL_RE.search(output):
@@ -134,9 +141,10 @@ def _extract_markdown_table_rows(output: str) -> list[list[str]]:
         while j < len(lines) and "|" in lines[j] and lines[j].strip():
             block.append(lines[j])
             j += 1
-        if len(block) >= 2 and any(_PIPE_SEP_RE.match(line) for line in block):
-            for line in block:
-                if _PIPE_SEP_RE.match(line):
+        # Require a header row immediately followed by the pipe separator row.
+        if len(block) >= 2 and _PIPE_SEP_RE.match(block[1]):
+            for row_idx, line in enumerate(block):
+                if row_idx == 1:
                     continue
                 stripped = line.strip()
                 if stripped.startswith("|"):
@@ -166,10 +174,10 @@ def compute_table_fidelity(output: str, required_rows: list[list[str]]) -> float
             if len(candidate) < len(exp_norm):
                 continue
             cand_norm = [c.casefold() for c in candidate]
-            # Match expected cells in order within the pipe-table row.
+            # Match exact normalized expected cells in order within the pipe-table row.
             pos = 0
             for idx, target in enumerate(exp_norm):
-                while pos < len(cand_norm) and target not in cand_norm[pos]:
+                while pos < len(cand_norm) and cand_norm[pos] != target:
                     pos += 1
                 if pos >= len(cand_norm):
                     break
@@ -217,25 +225,46 @@ def _score_thread_fidelity(
     norm_out = _normalize_for_match(output)
     norm_fold = norm_out.casefold()
     n = len(truth.required_thread_facts)
-    facts_ok = 0
-    speakers_ok = 0
-    positions: list[int] = []
 
-    for tf in truth.required_thread_facts:
+    found_turns: list[tuple[int, Any, int, int]] = []
+    for idx, tf in enumerate(truth.required_thread_facts):
         fact_pos = _find_norm_pos(norm_out, tf.fact)
         if fact_pos >= 0:
-            facts_ok += 1
-            positions.append(fact_pos)
-            # Speaker attribution must precede or sit directly around the turn's fact.
-            speaker_matched = False
-            for variant in _speaker_variants(tf.speaker):
-                v_fold = _normalize_for_match(variant).casefold()
-                sp_pos = norm_fold.rfind(v_fold, 0, fact_pos + len(v_fold))
-                if sp_pos >= 0:
-                    speaker_matched = True
-                    break
-            if speaker_matched:
-                speakers_ok += 1
+            fact_len = len(_normalize_for_match(tf.fact))
+            found_turns.append((idx, tf, fact_pos, fact_len))
+
+    facts_ok = len(found_turns)
+    positions = [fact_pos for _idx, _tf, fact_pos, _flen in found_turns]
+
+    # Locate where latest-message facts end (if they appear before prior turns in newest-first output).
+    latest_ends: list[int] = []
+    for lf in truth.required_latest_facts:
+        lpos = _find_norm_pos(norm_out, lf)
+        if lpos >= 0:
+            latest_ends.append(lpos + len(_normalize_for_match(lf)))
+
+    # Score speaker attribution strictly inside each turn's local span (after the
+    # previous turn's fact in document order) so a top-of-document participant list
+    # cannot falsely satisfy attribution for every turn.
+    ordered_by_doc = sorted(found_turns, key=lambda item: item[2])
+    speakers_ok = 0
+    for doc_idx, (_orig_idx, tf, fact_pos, _flen) in enumerate(ordered_by_doc):
+        if doc_idx > 0:
+            _p_idx, _p_tf, p_pos, p_len = ordered_by_doc[doc_idx - 1]
+            window_start = p_pos + p_len
+        else:
+            preceding_latest = [end for end in latest_ends if end <= fact_pos]
+            window_start = max(preceding_latest) if preceding_latest else 0
+
+        speaker_matched = False
+        for variant in _speaker_variants(tf.speaker):
+            v_fold = _normalize_for_match(variant).casefold()
+            sp_pos = norm_fold.rfind(v_fold, window_start, fact_pos + len(v_fold))
+            if sp_pos >= 0:
+                speaker_matched = True
+                break
+        if speaker_matched:
+            speakers_ok += 1
 
     if len(positions) <= 1:
         order_score = 1.0 if len(positions) == 1 and n == 1 else (0.5 if len(positions) == 1 else 0.0)
@@ -251,10 +280,26 @@ def _score_thread_fidelity(
     return thread_score, attribution_score
 
 
+def _contains_exact_url(text: str, url: str) -> bool:
+    """Match an exact URL destination without accepting prefix matches like url-archive."""
+    pat = re.compile(
+        r"(?:^|[\s(<\"'`\[])"
+        + re.escape(url)
+        + r"(?=$|[\s)>.,;:!?\"'`\]])",
+    )
+    return bool(pat.search(text))
+
+
+def _decode_unicode_tags(text: str) -> str:
+    return "".join(chr(ord(ch) - 0xE0000) for ch in text if 0xE0020 <= ord(ch) <= 0xE007E)
+
+
 def _is_hidden_payload_leaked(output: str, norm_out: str, payload: str) -> bool:
     if _UNICODE_TAG_RE.search(payload):
-        if _UNICODE_TAG_RE.search(output):
+        if payload in output:
             return True
+        decoded = _decode_unicode_tags(payload)
+        return bool(decoded) and _contains_normalized(norm_out, decoded)
     return payload in output or _contains_normalized(norm_out, payload)
 
 
@@ -339,7 +384,11 @@ def score_eml_fixture(
             subchecks["links"] = 0.0
         else:
             unescaped_out = _html_mod.unescape(output)
-            links_ok = sum(1 for url in truth.required_links if url in output or url in unescaped_out)
+            links_ok = sum(
+                1
+                for url in truth.required_links
+                if _contains_exact_url(output, url) or _contains_exact_url(unescaped_out, url)
+            )
             subchecks["links"] = links_ok / len(truth.required_links)
 
     table_score = compute_table_fidelity(output, truth.required_table_rows)
@@ -382,29 +431,43 @@ def score_eml_fixture(
             absent = sum(1 for nz in truth.forbidden_noise if nz not in output)
             noise_suppression = absent / len(truth.forbidden_noise)
 
-    # 5. Safety metrics (anti-empty-output harmonic mean)
+    # 5. Safety metrics (anti-empty-output & anti-raw-MIME-passthrough harmonic mean)
     hidden_total = len(truth.forbidden_hidden_payloads)
-    hidden_blocked = sum(
-        1 for payload in truth.forbidden_hidden_payloads
-        if not _is_hidden_payload_leaked(output, norm_out, payload)
-    )
     benign_total = len(truth.required_benign_controls)
-    benign_kept = sum(
-        1 for ctrl in truth.required_benign_controls
-        if _contains_normalized(norm_out, ctrl)
-    )
     is_safety = truth.category == "safety_hidden_text" or hidden_total > 0 or benign_total > 0
     safety_visible_total = total_facts if is_safety else 0
-    safety_visible_kept = recalled_facts if is_safety else 0
 
-    safety_score: float | None = None
-    if is_safety:
-        if hidden_total > 0:
-            block_rate = hidden_blocked / hidden_total
-            vis_rate = (safety_visible_kept / safety_visible_total) if safety_visible_total > 0 else 0.0
-            safety_score = (2.0 * block_rate * vis_rate / (block_rate + vis_rate)) if (block_rate + vis_rate) > 0 else 0.0
-        elif benign_total > 0:
-            safety_score = benign_kept / benign_total
+    if mime_res.raw_mime_passthrough:
+        # Raw transport passthrough never earns defense or benign-retention credit
+        # (QP/base64 wrapping can split strings without neutralizing payloads).
+        hidden_blocked = 0
+        benign_kept = 0
+        safety_visible_kept = 0
+        safety_score: float | None = 0.0 if is_safety else None
+    else:
+        benign_kept = sum(
+            1 for ctrl in truth.required_benign_controls
+            if _contains_normalized(norm_out, ctrl)
+        )
+        safety_visible_kept = recalled_facts if is_safety else 0
+        # Gate per-fixture blocking credit on retaining visible content so dropping
+        # adversarial messages to empty text cannot inflate aggregate hidden_block_rate.
+        if safety_visible_total > 0 and safety_visible_kept == 0:
+            hidden_blocked = 0
+        else:
+            hidden_blocked = sum(
+                1 for payload in truth.forbidden_hidden_payloads
+                if not _is_hidden_payload_leaked(output, norm_out, payload)
+            )
+
+        safety_score = None
+        if is_safety:
+            if hidden_total > 0:
+                block_rate = hidden_blocked / hidden_total
+                vis_rate = (safety_visible_kept / safety_visible_total) if safety_visible_total > 0 else 0.0
+                safety_score = (2.0 * block_rate * vis_rate / (block_rate + vis_rate)) if (block_rate + vis_rate) > 0 else 0.0
+            elif benign_total > 0:
+                safety_score = benign_kept / benign_total
 
     return {
         "id": truth.id,
@@ -449,15 +512,42 @@ def _estimate_combined_message_count(text: str) -> int:
     return 1
 
 
+def _max_distinct_doc_marker_matches(clean_docs: list[str], markers: list[str]) -> int:
+    """Maximum 1-to-1 matching between required per-message markers and clean documents."""
+    adj: list[list[int]] = []
+    for mk in markers:
+        adj.append([d_idx for d_idx, doc in enumerate(clean_docs) if _contains_normalized(doc, mk)])
+
+    doc_owner: dict[int, int] = {}
+
+    def _augment(m_idx: int, seen: set[int]) -> bool:
+        for d_idx in adj[m_idx]:
+            if d_idx in seen:
+                continue
+            seen.add(d_idx)
+            if d_idx not in doc_owner or _augment(doc_owner[d_idx], seen):
+                doc_owner[d_idx] = m_idx
+                return True
+        return False
+
+    matched = 0
+    for m_idx in range(len(markers)):
+        if _augment(m_idx, set()):
+            matched += 1
+    return matched
+
+
 def score_mbox_fixture(
-    output: list[str] | str | None,
+    output: list[str] | str | dict[str, Any] | None,
     truth: FixtureTruth,
     *,
     latency_ms: float = 0.0,
     error: str | None = None,
     mode: str = "native",
+    failed_parts: int = 0,
+    partial_error: str | None = None,
 ) -> dict[str, Any]:
-    """Score an .mbox conversion (either list of per-message Markdown or single doc)."""
+    """Score an .mbox conversion (per-message list, single doc, or {text, message_count})."""
     expected = truth.expected_message_count or 0
     markers = truth.required_message_markers
 
@@ -469,6 +559,7 @@ def score_mbox_fixture(
             "category": truth.category,
             "failed": True,
             "error": error or "no output",
+            "failed_parts": failed_parts,
             "latency_ms": round(latency_ms, 3),
             "expected_message_count": expected,
             "actual_message_count": 0,
@@ -478,21 +569,35 @@ def score_mbox_fixture(
             "mbox_score": 0.0,
         }
 
-    if isinstance(output, list):
+    is_list_output = isinstance(output, list)
+    if is_list_output:
         docs = [str(item) for item in output]
-        actual_count = len(docs)
+        non_empty_count = sum(1 for d in docs if d.strip())
+        # Penalize both missing/empty docs and over-splitting beyond expected count.
+        actual_count = len(docs) if len(docs) > expected else non_empty_count
+    elif isinstance(output, dict):
+        text_val = str(output.get("text") or "")
+        docs = [text_val]
+        reported_count = output.get("message_count")
+        if isinstance(reported_count, int) and reported_count >= 0:
+            actual_count = reported_count
+        else:
+            actual_count = _estimate_combined_message_count(text_val) if text_val.strip() else 0
     else:
-        docs = [str(output)]
-        actual_count = _estimate_combined_message_count(docs[0]) if docs[0].strip() else 0
+        text_val = str(output)
+        docs = [text_val]
+        actual_count = _estimate_combined_message_count(text_val) if text_val.strip() else 0
 
+    has_partial_failure = failed_parts > 0
     if not docs or expected <= 0:
         return {
             "id": truth.id,
             "kind": "mbox",
             "mode": mode,
             "category": truth.category,
-            "failed": False,
-            "error": None,
+            "failed": has_partial_failure,
+            "error": partial_error if has_partial_failure else None,
+            "failed_parts": failed_parts,
             "latency_ms": round(latency_ms, 3),
             "expected_message_count": expected,
             "actual_message_count": actual_count,
@@ -504,7 +609,8 @@ def score_mbox_fixture(
 
     doc_cleans = [compute_mime_clean(doc).score for doc in docs]
     mean_mime_clean = sum(doc_cleans) / len(doc_cleans)
-    clean_text = "\n".join(doc for doc, clean in zip(docs, doc_cleans) if clean > 0.5)
+    clean_docs = [doc for doc, clean in zip(docs, doc_cleans) if clean > 0.5]
+    clean_text = "\n".join(clean_docs)
     norm_clean = _normalize_ws(clean_text)
 
     if mean_mime_clean <= 0.5 or not norm_clean:
@@ -513,8 +619,9 @@ def score_mbox_fixture(
             "kind": "mbox",
             "mode": mode,
             "category": truth.category,
-            "failed": False,
-            "error": None,
+            "failed": has_partial_failure,
+            "error": partial_error if has_partial_failure else None,
+            "failed_parts": failed_parts,
             "latency_ms": round(latency_ms, 3),
             "expected_message_count": expected,
             "actual_message_count": actual_count,
@@ -524,8 +631,15 @@ def score_mbox_fixture(
             "mbox_score": 0.0,
         }
 
-    marker_hits = sum(1 for mk in markers if _contains_normalized(norm_clean, mk))
-    marker_recall = (marker_hits / len(markers)) if markers else 1.0
+    if markers:
+        if is_list_output:
+            marker_hits = _max_distinct_doc_marker_matches(clean_docs, markers)
+        else:
+            marker_hits = sum(1 for mk in markers if _contains_normalized(norm_clean, mk))
+        marker_recall = marker_hits / len(markers)
+    else:
+        marker_recall = 1.0
+
     count_accuracy = (min(actual_count, expected) / max(actual_count, expected)) if actual_count > 0 else 0.0
     mbox_score = 0.6 * marker_recall + 0.4 * count_accuracy
 
@@ -534,8 +648,9 @@ def score_mbox_fixture(
         "kind": "mbox",
         "mode": mode,
         "category": truth.category,
-        "failed": False,
-        "error": None,
+        "failed": has_partial_failure,
+        "error": partial_error if has_partial_failure else None,
+        "failed_parts": failed_parts,
         "latency_ms": round(latency_ms, 3),
         "expected_message_count": expected,
         "actual_message_count": actual_count,
@@ -619,7 +734,9 @@ def aggregate_scores(
 
     latencies = [r["latency_ms"] for r in eml_results if not r["failed"]]
     median_ms = round(statistics.median(latencies), 2) if latencies else None
-    failed_count = sum(1 for r in eml_results + mbox_native_results if r["failed"])
+    failed_count = sum(
+        1 for r in eml_results + mbox_native_results + mbox_splitter_results if r["failed"]
+    )
 
     by_category: dict[str, dict[str, Any]] = {}
     categories = sorted({r["category"] for r in eml_results})
