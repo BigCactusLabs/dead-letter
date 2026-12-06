@@ -36,3 +36,9 @@ permanent files. Its quality signal does not inspect the CSV's content.
 See the [CLI report contract](../reference/v4-runtime-contracts.md#cli-dead-letter),
 [MCP tool contract](../reference/v4-runtime-contracts.md#mcp-server-dead_letterbackendmcp_server),
 and [field definitions](../reference/quality-diagnostics.md).
+
+---
+
+Back to [all conversion recipes](README.md) · Next:
+[Local agent MCP](local-agent-mcp.md) or
+[Takeout to Obsidian](takeout-to-obsidian.md).

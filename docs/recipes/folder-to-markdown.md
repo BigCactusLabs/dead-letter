@@ -31,3 +31,9 @@ Obsidian plugin or indexing step is required.
 
 See the [CLI and directory rules](../reference/v4-runtime-contracts.md#cli-dead-letter)
 and [quality diagnostics](../reference/quality-diagnostics.md).
+
+---
+
+Back to [all conversion recipes](README.md) · Next:
+[Takeout to Obsidian](takeout-to-obsidian.md) (for Gmail Takeout or `.mbox`
+exports) or [Durable Cabinet](durable-cabinet.md) (to keep decoded attachments).
