@@ -46,8 +46,8 @@ Rules:
 - Processes files in sorted order.
 - Matches `.eml` suffixes case-insensitively.
 - Skips symlinked files whose resolved paths escape the requested directory tree.
-- Skips macOS AppleDouble metadata sidecars (`._*.eml` starting with the four-byte AppleDouble magic `00 05 16 07`) without blocking on FIFOs or devices; real email whose literal filename starts with `._` is still converted, and unreadable or zero-inode `._*.eml` entries are kept so they report per-file failures instead of disappearing silently.
-- A `.eml` symlink inside the tree whose resolved target does not end in `.eml` (or a symlink loop raising `RuntimeError`) is reported as a per-file failure (`success=False`) instead of aborting the rest of the directory.
+- Skips macOS AppleDouble metadata sidecars (`._*.eml` starting with the four-byte AppleDouble magic `00 05 16 07`) without blocking on FIFOs or devices; real email whose literal filename starts with `._` is still converted. Unreadable `._*.eml` entries are kept so they report per-file failures instead of disappearing silently, and zero-inode `._*.eml` entries are kept without probing their header (so real mail is still converted by `convert_dir`, while MCP `convert_directory` reports them as per-file failures). Entries that vanish, become non-regular, or change/escape while probing are dropped without reopening.
+- A `.eml` symlink inside the tree whose resolved target does not end in `.eml`, or an admitted path that encounters a symlink loop (`RuntimeError`) before conversion, is reported as a per-file failure (`success=False`) instead of aborting the rest of the directory (symlink loops already present during directory discovery are skipped).
 - Deduplicates in-tree alias paths that resolve to the same source file. The retained path is the file's own path when it is among the candidates, otherwise the alias path that sorts first, so it does not depend on directory listing order or Python version.
 - Does not follow symlinked directories. Skips unreadable directories; a directory whose listing fails partway keeps the entries read before the failure.
 - Returns one `ConvertResult` per file.
@@ -689,9 +689,10 @@ matches before returning, and removes the `.part` file afterward; other
 processes can see a partial file while the copy runs, and a crash during the
 copy can leave a partial archive. If a fallback copy fails or is cancelled, the
 server checks the claimed inode and renames an unchanged partial file aside to
-a short hidden `.upload-partial-*.partial` name (removing that verified partial
-on `507`/space exhaustion, and reporting any retained path on other failures;
-if quarantine fails, the partial can remain at the original name). The `.part`
+a short hidden `.upload-partial-*.partial` name (re-checking the claimed inode
+before removing that quarantined partial on `507`/space exhaustion, including
+when overlapped by cancellation, and reporting any retained path on other
+failures; if quarantine fails, the partial can remain at the original name). The `.part`
 file is removed when created and not consumed by rename, and if job admission
 fails or is cancelled after publication, the server checks the published device
 and nonzero inode before removing the staged archive. As with `delete_eml` and
@@ -1068,7 +1069,7 @@ Rules:
 - Invalid `options` payloads return `400` with the standard error envelope and `path="options"`.
 - Uploaded files larger than 100 MB are rejected with `413`.
 - The upload is streamed into a hidden `.upload-<id>.part` file in Inbox, which neither Watch nor directory scans pick up, then published under a collision-safe filename (`name.eml`, `name-2.eml`, ...) without replacing an existing file, capped at 10,000 attempts. Exceeding the cap returns `500` with `backend_error`. The `.eml` name is given to the complete upload with a hard link or, where hard links are unavailable or refused (`EPERM`, `ENOTSUP`, `EOPNOTSUPP`, `ENOSYS`, `EMLINK`, `EXDEV`, `EACCES` on POSIX, or any non-exists error on Windows), with an atomic rename that fails if the name exists (`renameat2` `RENAME_NOREPLACE` on Linux, `renamex_np` `RENAME_EXCL` on macOS, `rename` on Windows), so it never holds a partial file. Note that Samba SMB servers implement no-replace rename as an existence check followed by a replacing rename, so two concurrent clients writing to the same SMB share can still race.
-- Where the filesystem supports neither operation (FAT and exFAT on macOS), the server claims the name exclusively and copies the upload in a worker thread. Watch suppresses the name for the entire copy and final close. Other processes can see a partial file. After a successful copy, the server checks that the destination still has the claimed inode before publishing (failing with `500` rather than submitting another writer's replacement file). If writing, closing, or request cancellation interrupts the fallback copy, the server waits for the worker to finish, checks the claimed inode, and renames an unchanged partial file aside to a short hidden `.upload-partial-*.partial` name (which Watch and directory scans ignore). If quarantine itself fails or the inode is unavailable, the file can remain visible at the original `.eml` name and Watch can discover it after a restart or dedupe-window expiry. On write or close failure, the server returns the outcome (and any retained path) in a `500 backend_error` and creates no import job. A process crash during the copy can still leave a partial `.eml` file.
+- Where the filesystem supports neither operation (FAT and exFAT on macOS), the server claims the name exclusively and copies the upload in a worker thread. Watch suppresses the name for the entire copy and final close. Other processes can see a partial file. When the filesystem provides a nonzero inode, the server checks after a successful copy that the destination still has the claimed inode before publishing (failing with `500` rather than submitting another writer's replacement file); on filesystems reporting inode `0`, EML fallback copy skips mid-copy swap verification and still proceeds (unlike MBOX uploads, which reject zero-inode staging filesystems before streaming). If writing, closing, or request cancellation interrupts the fallback copy, the server waits for the worker to finish, checks the claimed inode, and renames an unchanged partial file aside to a short hidden `.upload-partial-*.partial` name (which Watch and directory scans ignore). If quarantine itself fails or the inode is unavailable, the file can remain visible at the original `.eml` name and Watch can discover it after a restart or dedupe-window expiry. On write or close failure, the server returns the outcome (and any retained path) in a `500 backend_error` and creates no import job. A process crash during the copy can still leave a partial `.eml` file.
 - A cancelled or failed upload removes its `.part` file when created and not consumed by rename. A server crash during an upload can leave a stale `.upload-*.part` file in Inbox; nothing removes it automatically.
 - Import immediately creates a file-mode job using the imported Inbox path and the provided options.
 - If an active watcher already covers the imported path and supports suppression, that path is suppressed in the same step that publishes it, before the import job is created, so Watch does not also submit it. If no job is created, the suppression is withdrawn.
@@ -1115,7 +1116,7 @@ Rules:
 - Uploaded files larger than 100 MB are rejected with `413`.
 - The aggregate staged batch payload is capped at 100 MB. If the total exceeds the cap after staging a file, the reserved `_batch-*` directory is removed and the endpoint returns `413`.
 - Uploaded files are streamed through hidden part files into `Inbox/_batch-<uuid>/` and published under collision-safe filenames (`name.eml`, `name-2.eml`, ...) the same way as single imports, capped at 10,000 attempts. Exceeding the cap returns `500` with `backend_error`.
-- Import immediately creates one directory-mode job using the reserved batch directory and the provided options. Directory-mode discovery skips confirmed macOS AppleDouble metadata sidecars (`._*.eml` starting with the AppleDouble magic) while keeping literal `._`-prefixed mail and unreadable or zero-inode `._*.eml` files eligible for conversion/per-file error reporting.
+- Import immediately creates one directory-mode job using the reserved batch directory and the provided options. Directory-mode discovery skips confirmed macOS AppleDouble metadata sidecars (`._*.eml` starting with the AppleDouble magic) while keeping literal `._`-prefixed mail and unreadable or zero-inode `._*.eml` files eligible for conversion/per-file error reporting (entries that vanish, become non-regular, or change/escape while probing are dropped without reopening).
 - Active watch sessions ignore `_batch-*` directories, so batch imports do not create duplicate watch-origin jobs.
 - If batch import setup fails or is cancelled before the job is created, the reserved `_batch-*` directory is removed (and a fallback-copy failure reports that staging was removed rather than pointing at a deleted `.partial` path).
 - After the batch job reaches a terminal state, the reserved `_batch-*` directory is removed only when it is empty. If retained source `.eml` files remain, the directory is preserved.
@@ -1398,7 +1399,8 @@ These differ from the CLI and the Python API:
   magic) are skipped and do not count toward the cap (real emails whose literal
   filename starts with `._`, unreadable `._*.eml` files, and zero-inode
   `._*.eml` entries—which are not opened during admission—remain counted and
-  eligible for per-file reporting), the walk stops at the 51st `.eml` file, and the admitted files are the ones
+  eligible for per-file reporting; entries that vanish, become non-regular, or
+  change/escape while probing are dropped without reopening), the walk stops at the 51st `.eml` file, and the admitted files are the ones
   converted, so files added during the call are not picked up. Each admitted
   path is re-checked before it is opened; one that no longer resolves to a
   regular file inside `directory` (for example, swapped for an escaping

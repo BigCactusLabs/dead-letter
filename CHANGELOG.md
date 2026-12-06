@@ -139,28 +139,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   then an exclusive synced fallback copy that checks the 1 GiB disk reserve
   before and during the duplicate write, verifies the claimed inode on
   completion, quarantines an unchanged failed or cancelled fallback copy to a
-  short hidden `.upload-partial-*.partial` name (cleaning up verified partials
-  on `507`/space exhaustion and reporting any retained path on failure), and
-  performs a best-effort inode check before removing a staged archive on
+  short hidden `.upload-partial-*.partial` name (re-checking the claimed inode
+  before removing quarantined partials on `507`/space exhaustion, including
+  when overlapped by cancellation, and reporting any retained path on failure),
+  and performs a best-effort inode check before removing a staged archive on
   job-creation failure or cancellation (#326, #327).
 - Web UI EML uploads widen POSIX hard-link fallback errnos (`EMLINK`, `EXDEV`,
   `EACCES`), preserve cancellation instead of returning `500` or logging a
   spurious shielded-future error when cancelled during a failing fallback copy,
-  reject mid-copy destination replacement on completion, quarantine an
-  unchanged failed or cancelled fallback copy to a short hidden
-  `.upload-partial-*.partial` name so Watch cannot ingest it later, and perform
-  a best-effort inode check before unlinking on job-creation failure or
-  cancellation (#327).
+  reject mid-copy destination replacement on completion when a nonzero inode is
+  available (zero-inode filesystems still allow EML fallback copy without
+  mid-copy swap verification), quarantine an unchanged failed or cancelled
+  fallback copy to a short hidden `.upload-partial-*.partial` name so Watch
+  cannot ingest it later, and perform a best-effort inode check before
+  unlinking on job-creation failure or cancellation (#327).
 - Watch skips AppleDouble sidecars reached via in-root `._`-named symlinks and
   ignores a `._*` candidate that disappears during stability polling or before
   its header is read instead of recording a watch error. CLI `convert_dir`, MCP
   `convert_directory`, and web directory/batch jobs now skip confirmed macOS
   AppleDouble `._*.eml` sidecars after checking the header while keeping real
-  `._`-prefixed emails and unreadable or zero-inode `._*.eml` entries eligible
-  for conversion or per-file error reporting (#327).
-- `convert_dir` reports an in-tree `.eml` symlink pointing to a non-`.eml` target
-  or a symlink loop (`RuntimeError`) as a per-file failure instead of aborting
-  the rest of the directory (#327).
+  `._`-prefixed emails, unreadable `._*.eml` entries, and zero-inode `._*.eml`
+  entries eligible for conversion or per-file error reporting (entries that
+  vanish, become non-regular, or change/escape while probing are dropped
+  without reopening) (#327).
+- `convert_dir` reports an in-tree `.eml` symlink pointing to a non-`.eml` target,
+  or an admitted path that encounters a symlink loop (`RuntimeError`) during
+  conversion, as a per-file failure instead of aborting the rest of the
+  directory (symlink loops already present during discovery are skipped) (#327).
 - MBOX resume identity checks and web MBOX source/descriptor checks reject
   filesystems reporting zero inode numbers (`st_ino == 0`); staged-digest reuse
   declines zero-inode entries, and persistent zero-inode filesystems fail closed
