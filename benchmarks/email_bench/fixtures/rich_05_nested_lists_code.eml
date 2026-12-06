@@ -1,0 +1,16 @@
+From: Release Eng <releng@northwind.example>
+To: sre@northwind.example
+Subject: Deployment Runbook RH-501
+Date: Mon, 02 Mar 2026 14:00:00 +0000
+Message-ID: <c247034e35abfd4f749311503e0bbb2d@northwind.example>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><h3>Pre-flight steps</h3><ol><li>Verify shard health RH-501:<ul><=
+li>Check replica lag &lt; 100ms</li><li>Confirm canary metrics green</li></ul=
+></li><li>Apply config patch</li></ol><pre><code>service: ingest-api
+replicas: 6</code></pre><table><thead><tr><th>Env</th><th>Window</th><th>Stat=
+us</th></tr></thead><tbody><tr><td>staging</td><td>14:00Z</td><td>DONE</td></=
+tr><tr><td>prod</td><td>18:00Z</td><td>QUEUED</td></tr></tbody></table></body=
+></html>

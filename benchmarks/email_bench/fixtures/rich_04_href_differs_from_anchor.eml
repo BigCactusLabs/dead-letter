@@ -1,0 +1,13 @@
+From: Ops Portal <portal@northwind.example>
+To: audit@northwind.example
+Subject: Incident INC-304 & Invoice Packet Links
+Date: Mon, 02 Mar 2026 13:00:00 +0000
+Message-ID: <5db0e58fae41a1ed82098cc12d76bb46@northwind.example>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Action items RH-401 ready for review:</p><ul><li><a href=3D"ht=
+tps://status.northwind.example/incidents/INC-304">View timeline summary</a></=
+li><li><a href=3D"https://vault.northwind.example/packets/INV-2026-091">Downl=
+oad signed packet</a></li></ul></body></html>

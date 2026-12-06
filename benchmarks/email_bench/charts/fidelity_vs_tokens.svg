@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540" role="img" aria-label="Composite fidelity vs median token count scatter plot">
+<rect x="0" y="0" width="100%" height="100%" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>
+<text x="24" y="34" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="18" font-weight="700" fill="#0f172a">Composite Fidelity + Safety vs. Median Tokens (o200k_base)</text>
+<text x="24" y="54" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="12" fill="#475569">Upper-left is Pareto-optimal: higher composite fidelity &amp; safety at lower token cost</text>
+<rect x="86" y="78" width="830" height="398" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>
+<text x="98" y="92" font-family="ui-sans-serif, sans-serif" font-size="10.5" font-weight="600" fill="#0f766e">Better: high fidelity &amp; safety, fewer tokens</text>
+<line x1="86" y1="464.0" x2="916" y2="464.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="76" y="468.0" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#475569">0.00</text>
+<line x1="86" y1="390.4" x2="916" y2="390.4" stroke="#e2e8f0" stroke-width="1"/>
+<text x="76" y="394.4" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#475569">0.20</text>
+<line x1="86" y1="316.8" x2="916" y2="316.8" stroke="#e2e8f0" stroke-width="1"/>
+<text x="76" y="320.8" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#475569">0.40</text>
+<line x1="86" y1="243.2" x2="916" y2="243.2" stroke="#e2e8f0" stroke-width="1"/>
+<text x="76" y="247.2" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#475569">0.60</text>
+<line x1="86" y1="169.6" x2="916" y2="169.6" stroke="#e2e8f0" stroke-width="1"/>
+<text x="76" y="173.6" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#475569">0.80</text>
+<line x1="86" y1="96.0" x2="916" y2="96.0" stroke="#e2e8f0" stroke-width="1"/>
+<text x="76" y="100.0" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#475569">1.00</text>
+<text x="24" y="277.0" text-anchor="middle" transform="rotate(-90 24 277.0)" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#334155">Composite Fidelity + Safety (0-1)</text>
+<text x="501.0" y="524" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#334155">Median Tokens per .eml (o200k_base, log scale)</text>
+<line x1="306.2" y1="78" x2="306.2" y2="476" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="306.2" y="494" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#475569">50</text>
+<line x1="639.3" y1="78" x2="639.3" y2="476" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="639.3" y="494" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#475569">100</text>
+<line x1="834.2" y1="78" x2="834.2" y2="476" stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>
+<text x="834.2" y="494" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#475569">150</text>
+<circle cx="714.8" cy="96.0" r="6.5" fill="#0d9488" stroke="#ffffff" stroke-width="2"/>
+<text x="704.8" y="100.0" text-anchor="end" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">dead-letter (structured) (117 tok, 1.00)</text>
+<circle cx="516.8" cy="169.0" r="6.5" fill="#4f46e5" stroke="#ffffff" stroke-width="2"/>
+<text x="526.8" y="173.0" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">dead-letter (latest) (78 tok, 0.80)</text>
+<circle cx="599.3" cy="182.4" r="6.5" fill="#e11d48" stroke="#ffffff" stroke-width="2"/>
+<text x="609.3" y="191.0" text-anchor="start" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="11.5" font-weight="600" fill="#0f172a">stdlib email (92 tok, 0.77)</text>
+</svg>

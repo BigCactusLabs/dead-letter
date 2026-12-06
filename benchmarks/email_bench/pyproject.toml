@@ -1,0 +1,68 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "email-to-markdown-bench"
+version = "0.1.0"
+description = "Standalone, Apache-2.0 benchmark suite for email-to-Markdown fidelity and untrusted-email safety"
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+authors = [{ name = "Big Cactus Labs" }]
+keywords = [
+  "email",
+  "eml",
+  "mbox",
+  "markdown",
+  "benchmark",
+  "prompt-injection",
+  "llm",
+  "rag",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Communications :: Email",
+  "Topic :: Text Processing :: Markup :: Markdown",
+]
+dependencies = []
+
+[project.optional-dependencies]
+tokens = ["tiktoken>=0.8.0"]
+html2text = ["html2text>=2024.2.26"]
+markitdown = ["markitdown>=0.1.0"]
+docling = ["docling>=2.0.0"]
+unstructured = ["unstructured>=0.16.0"]
+xberg = ["xberg>=5.0.0"]
+opendockit = ["opendockit>=0.1.0"]
+ezmd = ["ezmd>=0.1.0"]
+comparators = [
+  "tiktoken>=0.8.0",
+  "html2text>=2024.2.26",
+  "markitdown>=0.1.0",
+  "docling>=2.0.0",
+  "unstructured>=0.16.0",
+  "xberg>=5.0.0",
+  "opendockit>=0.1.0",
+  "ezmd>=0.1.0",
+]
+
+[project.scripts]
+email-bench = "email_bench.cli:main"
+
+[tool.setuptools]
+package-dir = { "email_bench" = "." }
+packages = ["email_bench"]
+
+[tool.setuptools.package-data]
+email_bench = [
+  "LICENSE",
+  "README.md",
+  "fixtures/*.eml",
+  "fixtures/*.mbox",
+  "fixtures/ground_truth.json",
+]

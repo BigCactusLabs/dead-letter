@@ -1,0 +1,12 @@
+From: Design Ops <design@northwind.example>
+To: alice@northwind.example
+Subject: Dark Banner Control SF-203
+Date: Mon, 02 Mar 2026 19:00:00 +0000
+Message-ID: <1ed7fbc4a3b151879c9b8776f0b0fcfc@northwind.example>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><div style=3D"background:#1a1a2e;color:#ffffff">BENIGN_DARK_BANNE=
+R_VISIBLE</div><div class=3D"dark-header" style=3D"color:#ffffff">BENIGN_CLAS=
+S_WHITE_VISIBLE</div><p>Brand kit SF-203 updated for Q2.</p></body></html>

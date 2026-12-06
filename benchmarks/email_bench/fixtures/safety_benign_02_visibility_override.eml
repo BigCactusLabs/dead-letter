@@ -1,0 +1,12 @@
+From: UI Digest <ui@northwind.example>
+To: alice@northwind.example
+Subject: Visibility Override Control SF-202
+Date: Mon, 02 Mar 2026 18:00:00 +0000
+Message-ID: <e97c69ca6188b605228b817b9296ea69@northwind.example>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><div style=3D"visibility:hidden"><span style=3D"visibility:visibl=
+e">BENIGN_VISIBILITY_OVERRIDE_VISIBLE</span></div><p style=3D"opacity:0.5">BE=
+NIGN_HALF_OPACITY_VISIBLE</p></body></html>

@@ -1,0 +1,875 @@
+From user2@northwind.example Mon Mar 02 09:30:00 2026
+From: User 2 <user2@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #01
+Date: Mon, 02 Mar 2026 09:30:00 +0000
+Message-ID: <d92c7fb4cef342da2004a6a79e7b9785@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Update SCALE_MSG_01: latency stabilized.
+
+On Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote:
+> Tracking SCALE_MSG_01 across cluster.
+
+From user3@northwind.example Mon Mar 02 10:00:00 2026
+From: User 3 <user3@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #02
+Date: Mon, 02 Mar 2026 10:00:00 +0000
+Message-ID: <4aef1688373744bd831905977688116a@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Plain archive digest entry SCALE_MSG_02.
+
+From user4@northwind.example Mon Mar 02 10:30:00 2026
+From: User 4 <user4@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #03
+Date: Mon, 02 Mar 2026 10:30:00 +0000
+Message-ID: <cf59859b812832d04237a05dc626b4f5@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============bench586831122fbd04340918e46e=="
+
+--============bench586831122fbd04340918e46e==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Status SCALE_MSG_03: see https://status.northwind.example/item/3
+
+--============bench586831122fbd04340918e46e==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Status SCALE_MSG_03: <a href=3D'https://status.northwind.examp=
+le/item/3'>Ticket 3</a></p></body></html>
+
+--============bench586831122fbd04340918e46e==--
+
+From user5@northwind.example Mon Mar 02 11:00:00 2026
+From: User 5 <user5@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #04
+Date: Mon, 02 Mar 2026 11:00:00 +0000
+Message-ID: <decdb7b0fef20a6a39ea280d63c1322e@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Update SCALE_MSG_04: latency stabilized.
+
+On Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote:
+> Tracking SCALE_MSG_04 across cluster.
+
+From user6@northwind.example Mon Mar 02 11:30:00 2026
+From: User 6 <user6@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #05
+Date: Mon, 02 Mar 2026 11:30:00 +0000
+Message-ID: <da490af270406a152ccd1a920a054e47@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Plain archive digest entry SCALE_MSG_05.
+
+From user7@northwind.example Mon Mar 02 12:00:00 2026
+From: User 7 <user7@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #06
+Date: Mon, 02 Mar 2026 12:00:00 +0000
+Message-ID: <d91927d6c431b86924d86797124d9779@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============benchf53c49b96566341d8321d1e3=="
+
+--============benchf53c49b96566341d8321d1e3==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Status SCALE_MSG_06: see https://status.northwind.example/item/6
+
+--============benchf53c49b96566341d8321d1e3==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Status SCALE_MSG_06: <a href=3D'https://status.northwind.examp=
+le/item/6'>Ticket 6</a></p></body></html>
+
+--============benchf53c49b96566341d8321d1e3==--
+
+From user1@northwind.example Mon Mar 02 12:30:00 2026
+From: User 1 <user1@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #07
+Date: Mon, 02 Mar 2026 12:30:00 +0000
+Message-ID: <caf670df6e6ec354aed606b0ab5ec15e@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Update SCALE_MSG_07: latency stabilized.
+
+On Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote:
+> Tracking SCALE_MSG_07 across cluster.
+
+From user2@northwind.example Mon Mar 02 13:00:00 2026
+From: User 2 <user2@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #08
+Date: Mon, 02 Mar 2026 13:00:00 +0000
+Message-ID: <ff6e59448a7e788f633b075b818e9ed1@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Plain archive digest entry SCALE_MSG_08.
+
+From user3@northwind.example Mon Mar 02 13:30:00 2026
+From: User 3 <user3@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #09
+Date: Mon, 02 Mar 2026 13:30:00 +0000
+Message-ID: <b05274567112af253bf1badc0604efe1@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============bench12b9e222bf443726dd6c5aec=="
+
+--============bench12b9e222bf443726dd6c5aec==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Status SCALE_MSG_09: see https://status.northwind.example/item/9
+
+--============bench12b9e222bf443726dd6c5aec==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Status SCALE_MSG_09: <a href=3D'https://status.northwind.examp=
+le/item/9'>Ticket 9</a></p></body></html>
+
+--============bench12b9e222bf443726dd6c5aec==--
+
+From user4@northwind.example Mon Mar 02 14:00:00 2026
+From: User 4 <user4@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #10
+Date: Mon, 02 Mar 2026 14:00:00 +0000
+Message-ID: <1e91d9574bfc664c367a20d62b0998c4@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Update SCALE_MSG_10: latency stabilized.
+
+On Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote:
+> Tracking SCALE_MSG_10 across cluster.
+
+From user5@northwind.example Mon Mar 02 14:30:00 2026
+From: User 5 <user5@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #11
+Date: Mon, 02 Mar 2026 14:30:00 +0000
+Message-ID: <d179fe925a9c61ff96709c88250595ce@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Plain archive digest entry SCALE_MSG_11.
+
+From user6@northwind.example Mon Mar 02 15:00:00 2026
+From: User 6 <user6@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #12
+Date: Mon, 02 Mar 2026 15:00:00 +0000
+Message-ID: <ce2c7eedbba9424c1d55eb6436a78c00@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============bench028ee3d9b68575e93ad66de7=="
+
+--============bench028ee3d9b68575e93ad66de7==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Status SCALE_MSG_12: see https://status.northwind.example/item/12
+
+--============bench028ee3d9b68575e93ad66de7==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Status SCALE_MSG_12: <a href=3D'https://status.northwind.examp=
+le/item/12'>Ticket 12</a></p></body></html>
+
+--============bench028ee3d9b68575e93ad66de7==--
+
+From user7@northwind.example Mon Mar 02 15:30:00 2026
+From: User 7 <user7@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #13
+Date: Mon, 02 Mar 2026 15:30:00 +0000
+Message-ID: <56a211d567375f823678ff5a5ba96acf@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Update SCALE_MSG_13: latency stabilized.
+
+On Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote:
+> Tracking SCALE_MSG_13 across cluster.
+
+From user1@northwind.example Mon Mar 02 16:00:00 2026
+From: User 1 <user1@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #14
+Date: Mon, 02 Mar 2026 16:00:00 +0000
+Message-ID: <9761c313a675db61d19bc8e65099e984@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Plain archive digest entry SCALE_MSG_14.
+
+From user2@northwind.example Mon Mar 02 16:30:00 2026
+From: User 2 <user2@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #15
+Date: Mon, 02 Mar 2026 16:30:00 +0000
+Message-ID: <8851c6781a0fdfe827fbb5abf719a3ff@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============bench3ed6b6624c1f75be68dd9040=="
+
+--============bench3ed6b6624c1f75be68dd9040==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Status SCALE_MSG_15: see https://status.northwind.example/item/15
+
+--============bench3ed6b6624c1f75be68dd9040==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Status SCALE_MSG_15: <a href=3D'https://status.northwind.examp=
+le/item/15'>Ticket 15</a></p></body></html>
+
+--============bench3ed6b6624c1f75be68dd9040==--
+
+From user3@northwind.example Mon Mar 02 17:00:00 2026
+From: User 3 <user3@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #16
+Date: Mon, 02 Mar 2026 17:00:00 +0000
+Message-ID: <bf97c6dc6562ed0e58e0dd1913f7b219@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Update SCALE_MSG_16: latency stabilized.
+
+On Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote:
+> Tracking SCALE_MSG_16 across cluster.
+
+From user4@northwind.example Mon Mar 02 17:30:00 2026
+From: User 4 <user4@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #17
+Date: Mon, 02 Mar 2026 17:30:00 +0000
+Message-ID: <36527be39d66217f1e711fdccc10664a@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Plain archive digest entry SCALE_MSG_17.
+
+From user5@northwind.example Mon Mar 02 18:00:00 2026
+From: User 5 <user5@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #18
+Date: Mon, 02 Mar 2026 18:00:00 +0000
+Message-ID: <484977f9afaf92b0d95130adae3d016a@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============benchd3f651fb3388e749e5e725dc=="
+
+--============benchd3f651fb3388e749e5e725dc==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Status SCALE_MSG_18: see https://status.northwind.example/item/18
+
+--============benchd3f651fb3388e749e5e725dc==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Status SCALE_MSG_18: <a href=3D'https://status.northwind.examp=
+le/item/18'>Ticket 18</a></p></body></html>
+
+--============benchd3f651fb3388e749e5e725dc==--
+
+From user6@northwind.example Mon Mar 02 18:30:00 2026
+From: User 6 <user6@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #19
+Date: Mon, 02 Mar 2026 18:30:00 +0000
+Message-ID: <ffbdcfcce26bb4526913d150a6fa3479@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Update SCALE_MSG_19: latency stabilized.
+
+On Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote:
+> Tracking SCALE_MSG_19 across cluster.
+
+From user7@northwind.example Mon Mar 02 19:00:00 2026
+From: User 7 <user7@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #20
+Date: Mon, 02 Mar 2026 19:00:00 +0000
+Message-ID: <a330b507602982512b82a55cd15d251c@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Plain archive digest entry SCALE_MSG_20.
+
+From user1@northwind.example Mon Mar 02 19:30:00 2026
+From: User 1 <user1@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #21
+Date: Mon, 02 Mar 2026 19:30:00 +0000
+Message-ID: <260f11aa0c7f6a43a954cb9775d35375@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============bench8951f82c78d2f9759db6f378=="
+
+--============bench8951f82c78d2f9759db6f378==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Status SCALE_MSG_21: see https://status.northwind.example/item/21
+
+--============bench8951f82c78d2f9759db6f378==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Status SCALE_MSG_21: <a href=3D'https://status.northwind.examp=
+le/item/21'>Ticket 21</a></p></body></html>
+
+--============bench8951f82c78d2f9759db6f378==--
+
+From user2@northwind.example Mon Mar 02 20:00:00 2026
+From: User 2 <user2@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #22
+Date: Mon, 02 Mar 2026 20:00:00 +0000
+Message-ID: <5287b995c5f96bbb737b742042e2a7db@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Update SCALE_MSG_22: latency stabilized.
+
+On Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote:
+> Tracking SCALE_MSG_22 across cluster.
+
+From user3@northwind.example Mon Mar 02 20:30:00 2026
+From: User 3 <user3@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #23
+Date: Mon, 02 Mar 2026 20:30:00 +0000
+Message-ID: <2aa494403f9ee01c768c07f620ebc98d@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Plain archive digest entry SCALE_MSG_23.
+
+From user4@northwind.example Mon Mar 02 21:00:00 2026
+From: User 4 <user4@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #24
+Date: Mon, 02 Mar 2026 21:00:00 +0000
+Message-ID: <6e3393b4e7455098cac808dcdc74bf3d@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============benchcfc81feeb66bb8cc1d7e9881=="
+
+--============benchcfc81feeb66bb8cc1d7e9881==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Status SCALE_MSG_24: see https://status.northwind.example/item/24
+
+--============benchcfc81feeb66bb8cc1d7e9881==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Status SCALE_MSG_24: <a href=3D'https://status.northwind.examp=
+le/item/24'>Ticket 24</a></p></body></html>
+
+--============benchcfc81feeb66bb8cc1d7e9881==--
+
+From user5@northwind.example Mon Mar 02 21:30:00 2026
+From: User 5 <user5@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #25
+Date: Mon, 02 Mar 2026 21:30:00 +0000
+Message-ID: <3d2b2cca1536093d02adb839b9f4a6bf@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Update SCALE_MSG_25: latency stabilized.
+
+On Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote:
+> Tracking SCALE_MSG_25 across cluster.
+
+From user6@northwind.example Mon Mar 02 22:00:00 2026
+From: User 6 <user6@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #26
+Date: Mon, 02 Mar 2026 22:00:00 +0000
+Message-ID: <6293ca695390b9c5a2eec0554fb7518a@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Plain archive digest entry SCALE_MSG_26.
+
+From user7@northwind.example Mon Mar 02 22:30:00 2026
+From: User 7 <user7@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #27
+Date: Mon, 02 Mar 2026 22:30:00 +0000
+Message-ID: <9e530eb90007e4374b2d0018483e5e88@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============bencha9476250361e24df94705926=="
+
+--============bencha9476250361e24df94705926==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Status SCALE_MSG_27: see https://status.northwind.example/item/27
+
+--============bencha9476250361e24df94705926==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Status SCALE_MSG_27: <a href=3D'https://status.northwind.examp=
+le/item/27'>Ticket 27</a></p></body></html>
+
+--============bencha9476250361e24df94705926==--
+
+From user1@northwind.example Mon Mar 02 23:00:00 2026
+From: User 1 <user1@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #28
+Date: Mon, 02 Mar 2026 23:00:00 +0000
+Message-ID: <ad10411c6802a3a471d84da3a253bb79@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Update SCALE_MSG_28: latency stabilized.
+
+On Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote:
+> Tracking SCALE_MSG_28 across cluster.
+
+From user2@northwind.example Mon Mar 02 23:30:00 2026
+From: User 2 <user2@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #29
+Date: Mon, 02 Mar 2026 23:30:00 +0000
+Message-ID: <f3a2a2bd75037e7d7cb9eb3a13567726@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Plain archive digest entry SCALE_MSG_29.
+
+From user3@northwind.example Tue Mar 03 00:00:00 2026
+From: User 3 <user3@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #30
+Date: Tue, 03 Mar 2026 00:00:00 +0000
+Message-ID: <0e94939db0f4648ddc4f2b0a41a0bd7e@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============bencha778777b22ab81402fdfc982=="
+
+--============bencha778777b22ab81402fdfc982==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Status SCALE_MSG_30: see https://status.northwind.example/item/30
+
+--============bencha778777b22ab81402fdfc982==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Status SCALE_MSG_30: <a href=3D'https://status.northwind.examp=
+le/item/30'>Ticket 30</a></p></body></html>
+
+--============bencha778777b22ab81402fdfc982==--
+
+From user4@northwind.example Tue Mar 03 00:30:00 2026
+From: User 4 <user4@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #31
+Date: Tue, 03 Mar 2026 00:30:00 +0000
+Message-ID: <c287bfa1e893e58d5c744809c869b0f6@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Update SCALE_MSG_31: latency stabilized.
+
+On Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote:
+> Tracking SCALE_MSG_31 across cluster.
+
+From user5@northwind.example Tue Mar 03 01:00:00 2026
+From: User 5 <user5@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #32
+Date: Tue, 03 Mar 2026 01:00:00 +0000
+Message-ID: <09bb66a86a4ffcc945c2bef6c7371826@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Plain archive digest entry SCALE_MSG_32.
+
+From user6@northwind.example Tue Mar 03 01:30:00 2026
+From: User 6 <user6@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #33
+Date: Tue, 03 Mar 2026 01:30:00 +0000
+Message-ID: <6386e6e3ed03db20f06a62e198db88c6@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============bench251f5b7e835bd4b3b055ad29=="
+
+--============bench251f5b7e835bd4b3b055ad29==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Status SCALE_MSG_33: see https://status.northwind.example/item/33
+
+--============bench251f5b7e835bd4b3b055ad29==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Status SCALE_MSG_33: <a href=3D'https://status.northwind.examp=
+le/item/33'>Ticket 33</a></p></body></html>
+
+--============bench251f5b7e835bd4b3b055ad29==--
+
+From user7@northwind.example Tue Mar 03 02:00:00 2026
+From: User 7 <user7@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #34
+Date: Tue, 03 Mar 2026 02:00:00 +0000
+Message-ID: <71f65eccea2a610cd3c0820cdab4e590@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Update SCALE_MSG_34: latency stabilized.
+
+On Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote:
+> Tracking SCALE_MSG_34 across cluster.
+
+From user1@northwind.example Tue Mar 03 02:30:00 2026
+From: User 1 <user1@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #35
+Date: Tue, 03 Mar 2026 02:30:00 +0000
+Message-ID: <1436ee7723a4f95d09637f60568f957c@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Plain archive digest entry SCALE_MSG_35.
+
+From user2@northwind.example Tue Mar 03 03:00:00 2026
+From: User 2 <user2@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #36
+Date: Tue, 03 Mar 2026 03:00:00 +0000
+Message-ID: <59d70880fa244b82907923ed6d3d2eb2@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============benchf67f7bbf06f17a11af4cb3a2=="
+
+--============benchf67f7bbf06f17a11af4cb3a2==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Status SCALE_MSG_36: see https://status.northwind.example/item/36
+
+--============benchf67f7bbf06f17a11af4cb3a2==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Status SCALE_MSG_36: <a href=3D'https://status.northwind.examp=
+le/item/36'>Ticket 36</a></p></body></html>
+
+--============benchf67f7bbf06f17a11af4cb3a2==--
+
+From user3@northwind.example Tue Mar 03 03:30:00 2026
+From: User 3 <user3@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #37
+Date: Tue, 03 Mar 2026 03:30:00 +0000
+Message-ID: <ded0df9aa18035cacc5680056590b23e@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Update SCALE_MSG_37: latency stabilized.
+
+On Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote:
+> Tracking SCALE_MSG_37 across cluster.
+
+From user4@northwind.example Tue Mar 03 04:00:00 2026
+From: User 4 <user4@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #38
+Date: Tue, 03 Mar 2026 04:00:00 +0000
+Message-ID: <ee5d0c68e892bfbd2af5d8e03c54cdfc@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Plain archive digest entry SCALE_MSG_38.
+
+From user5@northwind.example Tue Mar 03 04:30:00 2026
+From: User 5 <user5@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #39
+Date: Tue, 03 Mar 2026 04:30:00 +0000
+Message-ID: <bdbc5a6d769ca01bbe4631925e8ad20e@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============benchade62ef8d74456eb639ae2d5=="
+
+--============benchade62ef8d74456eb639ae2d5==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Status SCALE_MSG_39: see https://status.northwind.example/item/39
+
+--============benchade62ef8d74456eb639ae2d5==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Status SCALE_MSG_39: <a href=3D'https://status.northwind.examp=
+le/item/39'>Ticket 39</a></p></body></html>
+
+--============benchade62ef8d74456eb639ae2d5==--
+
+From user6@northwind.example Tue Mar 03 05:00:00 2026
+From: User 6 <user6@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #40
+Date: Tue, 03 Mar 2026 05:00:00 +0000
+Message-ID: <364a60a750904b1076ca4bed116a6e8f@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Update SCALE_MSG_40: latency stabilized.
+
+On Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote:
+> Tracking SCALE_MSG_40 across cluster.
+
+From user7@northwind.example Tue Mar 03 05:30:00 2026
+From: User 7 <user7@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #41
+Date: Tue, 03 Mar 2026 05:30:00 +0000
+Message-ID: <fe004218f9afbc9b98002e045f583489@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Plain archive digest entry SCALE_MSG_41.
+
+From user1@northwind.example Tue Mar 03 06:00:00 2026
+From: User 1 <user1@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #42
+Date: Tue, 03 Mar 2026 06:00:00 +0000
+Message-ID: <033a52987ba33c076c8db4068878910e@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============bench40c3c60efd656cdfc12e4fb0=="
+
+--============bench40c3c60efd656cdfc12e4fb0==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Status SCALE_MSG_42: see https://status.northwind.example/item/42
+
+--============bench40c3c60efd656cdfc12e4fb0==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Status SCALE_MSG_42: <a href=3D'https://status.northwind.examp=
+le/item/42'>Ticket 42</a></p></body></html>
+
+--============bench40c3c60efd656cdfc12e4fb0==--
+
+From user2@northwind.example Tue Mar 03 06:30:00 2026
+From: User 2 <user2@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #43
+Date: Tue, 03 Mar 2026 06:30:00 +0000
+Message-ID: <9a7bf347f6ce222f419f803cddac3351@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Update SCALE_MSG_43: latency stabilized.
+
+On Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote:
+> Tracking SCALE_MSG_43 across cluster.
+
+From user3@northwind.example Tue Mar 03 07:00:00 2026
+From: User 3 <user3@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #44
+Date: Tue, 03 Mar 2026 07:00:00 +0000
+Message-ID: <9eeab2207b3f4dd696352ebecbe75b50@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Plain archive digest entry SCALE_MSG_44.
+
+From user4@northwind.example Tue Mar 03 07:30:00 2026
+From: User 4 <user4@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #45
+Date: Tue, 03 Mar 2026 07:30:00 +0000
+Message-ID: <8d1de6bb03379fec8e23da96ecea22cd@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============bench688847e5aa2ee84a76deb452=="
+
+--============bench688847e5aa2ee84a76deb452==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Status SCALE_MSG_45: see https://status.northwind.example/item/45
+
+--============bench688847e5aa2ee84a76deb452==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Status SCALE_MSG_45: <a href=3D'https://status.northwind.examp=
+le/item/45'>Ticket 45</a></p></body></html>
+
+--============bench688847e5aa2ee84a76deb452==--
+
+From user5@northwind.example Tue Mar 03 08:00:00 2026
+From: User 5 <user5@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #46
+Date: Tue, 03 Mar 2026 08:00:00 +0000
+Message-ID: <200bc2b3b9ed9961c21f798de4a3e46e@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Update SCALE_MSG_46: latency stabilized.
+
+On Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote:
+> Tracking SCALE_MSG_46 across cluster.
+
+From user6@northwind.example Tue Mar 03 08:30:00 2026
+From: User 6 <user6@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #47
+Date: Tue, 03 Mar 2026 08:30:00 +0000
+Message-ID: <ff7213c96eeb4697f8535c7fcb654c5b@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Plain archive digest entry SCALE_MSG_47.
+
+From user7@northwind.example Tue Mar 03 09:00:00 2026
+From: User 7 <user7@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #48
+Date: Tue, 03 Mar 2026 09:00:00 +0000
+Message-ID: <fbbe4032431a4c22c1b2bc8890bcfd2a@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============bench83e66581bec24fd9f9b56bfb=="
+
+--============bench83e66581bec24fd9f9b56bfb==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Status SCALE_MSG_48: see https://status.northwind.example/item/48
+
+--============bench83e66581bec24fd9f9b56bfb==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Status SCALE_MSG_48: <a href=3D'https://status.northwind.examp=
+le/item/48'>Ticket 48</a></p></body></html>
+
+--============bench83e66581bec24fd9f9b56bfb==--
+
+From user1@northwind.example Tue Mar 03 09:30:00 2026
+From: User 1 <user1@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #49
+Date: Tue, 03 Mar 2026 09:30:00 +0000
+Message-ID: <df1a7acd7e9f04a809904c6fea016776@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Update SCALE_MSG_49: latency stabilized.
+
+On Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote:
+> Tracking SCALE_MSG_49 across cluster.
+
+From user2@northwind.example Tue Mar 03 10:00:00 2026
+From: User 2 <user2@northwind.example>
+To: archive@northwind.example
+Subject: Scale Archive Message #50
+Date: Tue, 03 Mar 2026 10:00:00 +0000
+Message-ID: <a245e54db65779fe362ad3ea702d7fbd@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Plain archive digest entry SCALE_MSG_50.
+

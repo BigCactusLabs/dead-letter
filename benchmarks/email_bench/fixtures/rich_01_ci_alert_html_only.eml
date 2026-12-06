@@ -1,0 +1,14 @@
+From: CI Runner <ci-bot@northwind.example>
+To: dev@northwind.example
+Subject: [CI] Build #4821 failed on main
+Date: Mon, 02 Mar 2026 10:00:00 +0000
+Message-ID: <5fec6c029900089c60d2c64b0ac177e5@northwind.example>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><h2>Build #4821 Failed</h2><p>Pipeline RH-101 exited with status =
+1 on commit <code>3c9d11e</code>.</p><p>Inspect logs: <a href=3D"https://ci.n=
+orthwind.example/runs/4821">Open trace log</a></p><pre><code>pytest tests/cor=
+e/test_mime.py -q
+FAILED test_bom_utf8 - AssertionError: RH-102</code></pre></body></html>

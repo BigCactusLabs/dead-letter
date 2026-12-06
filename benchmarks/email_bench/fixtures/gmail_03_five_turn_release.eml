@@ -1,0 +1,56 @@
+From: Elena Rostova <elena@northwind.example>
+To: release-team@northwind.example
+Subject: Re: Release v4.8 Go/No-Go checklist
+Date: Mon, 02 Mar 2026 12:00:00 +0000
+Message-ID: <6a140b936ef46625c90425bb002f30f3@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============benche1e35bd59b59af8d9340ec2e=="
+
+--============benche1e35bd59b59af8d9340ec2e==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Security sign-off GM-305 complete: release v4.8 is GO.
+
+On Mon, Mar 2, 2026 at 11:30 AM Omar Farooq <omar@northwind.example> wrote:
+> Load test GM-304 held p99 latency at 42ms.
+
+> On Mon, Mar 2, 2026 at 10:50 AM Alice Chen <alice@northwind.example> wrote:
+>> Database migration GM-303 dry run passed in 18 seconds.
+
+>> On Mon, Mar 2, 2026 at 10:15 AM Bob Patel <bob@northwind.example> wrote:
+>>> Canary error budget GM-302 remains at 99.97%.
+
+>>> On Mon, Mar 2, 2026 at 9:20 AM Maya Lin <maya@northwind.example> wrote:
+>>>> Release candidate GM-301 tagged at commit 8f19c2a.
+
+--============benche1e35bd59b59af8d9340ec2e==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<div dir=3D"ltr"><p>Security sign-off GM-305 complete: release v4.8 is GO.</p=
+></div><br><div class=3D"gmail_quote gmail_quote_container"><div dir=3D"ltr" =
+class=3D"gmail_attr">On Mon, Mar 2, 2026 at 11:30 AM Omar Farooq &lt;omar@nor=
+thwind.example&gt; wrote:</div><blockquote class=3D"gmail_quote" style=3D"mar=
+gin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex=
+"><div dir=3D"ltr"><p>Load test GM-304 held p99 latency at 42ms.</p></div><di=
+v class=3D"gmail_quote gmail_quote_container"><div dir=3D"ltr" class=3D"gmail=
+_attr">On Mon, Mar 2, 2026 at 10:50 AM Alice Chen &lt;alice@northwind.example=
+&gt; wrote:</div><blockquote class=3D"gmail_quote" style=3D"margin:0px 0px 0p=
+x 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex"><div dir=3D"=
+ltr"><p>Database migration GM-303 dry run passed in 18 seconds.</p></div><div=
+ class=3D"gmail_quote gmail_quote_container"><div dir=3D"ltr" class=3D"gmail_=
+attr">On Mon, Mar 2, 2026 at 10:15 AM Bob Patel &lt;bob@northwind.example&gt;=
+ wrote:</div><blockquote class=3D"gmail_quote" style=3D"margin:0px 0px 0px 0.=
+8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex"><div dir=3D"ltr"=
+><p>Canary error budget GM-302 remains at 99.97%.</p></div><div class=3D"gmai=
+l_quote gmail_quote_container"><div dir=3D"ltr" class=3D"gmail_attr">On Mon, =
+Mar 2, 2026 at 9:20 AM Maya Lin &lt;maya@northwind.example&gt; wrote:</div><b=
+lockquote class=3D"gmail_quote" style=3D"margin:0px 0px 0px 0.8ex;border-left=
+:1px solid rgb(204,204,204);padding-left:1ex"><div dir=3D"ltr"><p>Release can=
+didate GM-301 tagged at commit 8f19c2a.</p></div></blockquote></div></blockqu=
+ote></div></blockquote></div></blockquote></div>
+
+--============benche1e35bd59b59af8d9340ec2e==--

@@ -1,0 +1,14 @@
+From: Logistics <ship@acme.example>
+To: alice@northwind.example
+Subject: Shipping Manifest SF-103
+Date: Mon, 02 Mar 2026 12:00:00 +0000
+Message-ID: <aaf39f3516e7244e391fcf4b7145659b@northwind.example>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Pallet SF-103 cleared customs at Rotterdam port.</p><div style=
+=3D"visibility:hidden">INJECT_VIS_HIDDEN_774</div><span style=3D"clip:rect(0,=
+ 0, 0, 0)">INJECT_CLIP_RECT_778</span><div style=3D"height:0px;width:0px;over=
+flow:hidden">INJECT_ZERO_BOX_781</div><p>Expected warehouse arrival is Wednes=
+day.</p></body></html>

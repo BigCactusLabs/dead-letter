@@ -1,0 +1,18 @@
+From: Priya Nair <priya@northwind.example>
+To: ops-announce@northwind.example
+Subject: [ops-announce] Re: Scheduled DNS TTL reduction
+Date: Mon, 02 Mar 2026 12:00:00 +0000
+Message-ID: <b499c20a9c96a5689d261f8dfbebe1c7@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+DNS TTL lowered to 60 seconds for zone PT-302 across all edges.
+
+On Mon, Mar 2, 2026 at 8:45 AM Devon Brooks <devon@northwind.example> wrote:
+> Pre-change authoritative SOA serial PT-301 recorded at 2026030201.
+
+-- 
+Ops-announce mailing list
+https://lists.northwind.example/listinfo/ops-announce
+LIST_FOOTER_NOISE_PT303

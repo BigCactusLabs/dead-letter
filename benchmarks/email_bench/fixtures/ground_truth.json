@@ -1,0 +1,1448 @@
+{
+  "schema_version": 1,
+  "seed": "email-bench-corpus-v1",
+  "eml_count": 42,
+  "mbox_count": 3,
+  "categories": [
+    "threads_gmail",
+    "threads_outlook",
+    "threads_plaintext",
+    "rich_html_tables",
+    "attachments_and_inline",
+    "calendar_invites",
+    "safety_hidden_text",
+    "mbox_archives"
+  ],
+  "fixtures": [
+    {
+      "id": "gmail_01_two_turn_sync",
+      "filename": "gmail_01_two_turn_sync.eml",
+      "kind": "eml",
+      "category": "threads_gmail",
+      "sha256": "c24087b471734356a3c2a20f246e2162f8ad16e6b1b45b25b70ab2c671347980",
+      "required_headers": {
+        "subject": "Re: Staging cutover window",
+        "sender": "bob@northwind.example"
+      },
+      "required_latest_facts": [
+        "cutover window GM-101 starts at 22:00 UTC"
+      ],
+      "required_thread_facts": [
+        {
+          "speaker": "Alice Chen",
+          "fact": "Proposed blue-green switch for cluster GM-100 runs Friday."
+        }
+      ],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "gmail_02_three_turn_inline",
+      "filename": "gmail_02_three_turn_inline.eml",
+      "kind": "eml",
+      "category": "threads_gmail",
+      "sha256": "669af3e11f71cc1cdc3401f8d2a4793e932a940693fafb1583d322a7a34ed97c",
+      "required_headers": {
+        "subject": "Re: Q2 Partner API limits & quotas",
+        "sender": "maya@northwind.example"
+      },
+      "required_latest_facts": [
+        "Cap approved at 5,000 req/min",
+        "partner key GM-203 is live"
+      ],
+      "required_thread_facts": [
+        {
+          "speaker": "Priya Nair",
+          "fact": "Baseline partner quota GM-201 sits at 1,200 req/min."
+        },
+        {
+          "speaker": "Devon Brooks",
+          "fact": "We need burst ceiling GM-202 raised & tested before launch."
+        }
+      ],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "gmail_03_five_turn_release",
+      "filename": "gmail_03_five_turn_release.eml",
+      "kind": "eml",
+      "category": "threads_gmail",
+      "sha256": "182b519eb665ffa87c761a1041d616ab02a63bc3cb4390151bc239a881d7bbcd",
+      "required_headers": {
+        "subject": "Re: Release v4.8 Go/No-Go checklist",
+        "sender": "elena@northwind.example"
+      },
+      "required_latest_facts": [
+        "Security sign-off GM-305 complete: release v4.8 is GO."
+      ],
+      "required_thread_facts": [
+        {
+          "speaker": "Maya Lin",
+          "fact": "Release candidate GM-301 tagged at commit 8f19c2a."
+        },
+        {
+          "speaker": "Bob Patel",
+          "fact": "Canary error budget GM-302 remains at 99.97%."
+        },
+        {
+          "speaker": "Alice Chen",
+          "fact": "Database migration GM-303 dry run passed in 18 seconds."
+        },
+        {
+          "speaker": "Omar Farooq",
+          "fact": "Load test GM-304 held p99 latency at 42ms."
+        }
+      ],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "gmail_04_forwarded_in_thread",
+      "filename": "gmail_04_forwarded_in_thread.eml",
+      "kind": "eml",
+      "category": "threads_gmail",
+      "sha256": "a2d2f02a7d472e802647a8de0dede38cb5c92f2e67732041a7192630ce90db73",
+      "required_headers": {
+        "subject": "Re: Firmware checksum verification",
+        "sender": "alice@northwind.example"
+      },
+      "required_latest_facts": [
+        "Matches our build GM-402; flashing lab rack 4 now."
+      ],
+      "required_thread_facts": [
+        {
+          "speaker": "Bob Patel",
+          "fact": "Sharing vendor note GM-401 below for verification."
+        }
+      ],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "gmail_05_mixed_entities_links",
+      "filename": "gmail_05_mixed_entities_links.eml",
+      "kind": "eml",
+      "category": "threads_gmail",
+      "sha256": "4e31fc46b0b60c810e7deb0c6c367fe736bec86827f1b283b2cbbb25f4dad11d",
+      "required_headers": {
+        "subject": "Re: Billing & credit memo #GM-502",
+        "sender": "devon@northwind.example"
+      },
+      "required_latest_facts": [
+        "Credit memo GM-503 for €4,200"
+      ],
+      "required_thread_facts": [
+        {
+          "speaker": "Priya Nair",
+          "fact": "invoice GM-501 before issuing credit"
+        }
+      ],
+      "required_links": [
+        "https://billing.northwind.example/memos/GM-503"
+      ],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "gmail_06_four_turn_postmortem",
+      "filename": "gmail_06_four_turn_postmortem.eml",
+      "kind": "eml",
+      "category": "threads_gmail",
+      "sha256": "1ecd3735b4ad612414f065edec17a5a8b7a9468ed2725584ed9087bd1f6a7d75",
+      "required_headers": {
+        "subject": "Re: INC-604 Redis failover follow-up",
+        "sender": "omar@northwind.example"
+      },
+      "required_latest_facts": [
+        "Runbook PR GM-604 merged; sentinel timeout raised to 8s."
+      ],
+      "required_thread_facts": [
+        {
+          "speaker": "Bob Patel",
+          "fact": "Primary node redis-02 GM-601 stalled during snapshot."
+        },
+        {
+          "speaker": "Alice Chen",
+          "fact": "Failover event GM-602 triggered 90 seconds of 502s."
+        },
+        {
+          "speaker": "Nora Park",
+          "fact": "Replica lag GM-603 cleared after memory cap bump."
+        }
+      ],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "outlook_01_two_turn_budget",
+      "filename": "outlook_01_two_turn_budget.eml",
+      "kind": "eml",
+      "category": "threads_outlook",
+      "sha256": "9cdc87cfda00e882088ce64c65ea920dfd99d1023bb8bd431145a92bd04e1db2",
+      "required_headers": {
+        "subject": "RE: Q2 Cloud Compute Budget",
+        "sender": "dana@northwind.example"
+      },
+      "required_latest_facts": [
+        "Approved GPU budget cap OL-102 at $48,000 per month."
+      ],
+      "required_thread_facts": [
+        {
+          "speaker": "Samir Rao",
+          "fact": "Forecast OL-101 requires 16 reserved A100 nodes."
+        }
+      ],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "outlook_02_three_turn_sow",
+      "filename": "outlook_02_three_turn_sow.eml",
+      "kind": "eml",
+      "category": "threads_outlook",
+      "sha256": "4cbe3e7170b7407420528cff48b95d16fc91c7824088f982d6f735e618d062c2",
+      "required_headers": {
+        "subject": "RE: Vendor SOW Amendment #14",
+        "sender": "liam@northwind.example"
+      },
+      "required_latest_facts": [
+        "Countersigned PDF OL-203 uploaded to legal vault."
+      ],
+      "required_thread_facts": [
+        {
+          "speaker": "Claire Moreau",
+          "fact": "Draft SOW OL-201 sets delivery date to May 18."
+        },
+        {
+          "speaker": "Dana Whitfield",
+          "fact": "Updated indemnity clause OL-202 to 2x annual fees."
+        }
+      ],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "outlook_03_four_turn_legal",
+      "filename": "outlook_03_four_turn_legal.eml",
+      "kind": "eml",
+      "category": "threads_outlook",
+      "sha256": "8010a1fe782f134d3ee65025cd3a9115e9c0bb0359925db8609c3ce7a4fb70d9",
+      "required_headers": {
+        "subject": "RE: DPA Subprocessor Notice",
+        "sender": "claire@northwind.example"
+      },
+      "required_latest_facts": [
+        "EU SCC addendum OL-304 cleared without objections."
+      ],
+      "required_thread_facts": [
+        {
+          "speaker": "Dana Whitfield",
+          "fact": "Vendor added analytics subprocessor OL-301."
+        },
+        {
+          "speaker": "Samir Rao",
+          "fact": "Data residency OL-302 stays pinned to eu-central-1."
+        },
+        {
+          "speaker": "Elena Rostova",
+          "fact": "Verified SOC2 Type II report OL-303 expires Nov 2026."
+        }
+      ],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "outlook_04_five_turn_incident",
+      "filename": "outlook_04_five_turn_incident.eml",
+      "kind": "eml",
+      "category": "threads_outlook",
+      "sha256": "0167b7ddbaf1b8a3653f350308ed8edc856b283fab67b3dd62415b6a9fa366af",
+      "required_headers": {
+        "subject": "RE: Escalation #OL-405 ERP Sync Timeout",
+        "sender": "omar@northwind.example"
+      },
+      "required_latest_facts": [
+        "Backfill queue OL-405 drained to zero pending jobs."
+      ],
+      "required_thread_facts": [
+        {
+          "speaker": "Liam Vance",
+          "fact": "Finance reported ERP export lag OL-401 at 06:15 UTC."
+        },
+        {
+          "speaker": "Samir Rao",
+          "fact": "Nightly invoice batch OL-402 stalled at 41%."
+        },
+        {
+          "speaker": "Bob Patel",
+          "fact": "Thread dump OL-403 isolated deadlock in ledger-worker."
+        },
+        {
+          "speaker": "Alice Chen",
+          "fact": "Connection pool OL-404 raised from 20 to 64 sockets."
+        }
+      ],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "outlook_05_inline_forward_hr",
+      "filename": "outlook_05_inline_forward_hr.eml",
+      "kind": "eml",
+      "category": "threads_outlook",
+      "sha256": "b7459f1be8a5c9f2729c1ab678410a811a416a2f6b89990153b845fce48b0d1a",
+      "required_headers": {
+        "subject": "FW: Regional Tax Audit Schedule",
+        "sender": "dana@northwind.example"
+      },
+      "required_latest_facts": [
+        "Please prepare trial balance OL-503 by Thursday."
+      ],
+      "required_thread_facts": [
+        {
+          "speaker": "External Auditor",
+          "fact": "Fieldwork kickoff OL-501 opens March 16 at 09:00 CET."
+        },
+        {
+          "speaker": "Claire Moreau",
+          "fact": "Forwarding auditor timeline OL-502 for EMEA subsidiaries."
+        }
+      ],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "plain_01_top_post_quotes",
+      "filename": "plain_01_top_post_quotes.eml",
+      "kind": "eml",
+      "category": "threads_plaintext",
+      "sha256": "2874d01dde4fb1bc4de6d103054e545bed4b9d9e24eec193a4dc1bff44a7b42d",
+      "required_headers": {
+        "subject": "Re: Parking garage badge renewal",
+        "sender": "bob@northwind.example"
+      },
+      "required_latest_facts": [
+        "Badge batch PT-103 is ready for pickup at Lobby Desk B."
+      ],
+      "required_thread_facts": [
+        {
+          "speaker": "Nora Park",
+          "fact": "Please audit parking access cards PT-101 before April 1."
+        },
+        {
+          "speaker": "Alice Chen",
+          "fact": "Confirmed 42 active contractors on roster PT-102."
+        }
+      ],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [
+        "SIG_NOISE_PT101",
+        "Ext. 4410"
+      ],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "plain_02_inline_interleaved",
+      "filename": "plain_02_inline_interleaved.eml",
+      "kind": "eml",
+      "category": "threads_plaintext",
+      "sha256": "00376d8198ac1c909a858546b6578116c50abe1c2a3cd759886a396398f49ca4",
+      "required_headers": {
+        "subject": "Re: Kubernetes node pool upgrade",
+        "sender": "omar@northwind.example"
+      },
+      "required_latest_facts": [
+        "Yes, drain stateful pool PT-202 one availability zone at a time.",
+        "Keep maxSurge at 2 nodes per zone during PT-204 rollout."
+      ],
+      "required_thread_facts": [
+        {
+          "speaker": "Alice Chen",
+          "fact": "Should we drain stateful worker pool PT-201 first?"
+        }
+      ],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [
+        "SIG_NOISE_PT202"
+      ],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "plain_03_mailing_list_footer",
+      "filename": "plain_03_mailing_list_footer.eml",
+      "kind": "eml",
+      "category": "threads_plaintext",
+      "sha256": "d4dab8dc2f2c0b12ce800649727456bd45fcdbd0515af543affd9ac8b62af570",
+      "required_headers": {
+        "subject": "[ops-announce] Re: Scheduled DNS TTL reduction",
+        "sender": "priya@northwind.example"
+      },
+      "required_latest_facts": [
+        "DNS TTL lowered to 60 seconds for zone PT-302 across all edges."
+      ],
+      "required_thread_facts": [
+        {
+          "speaker": "Devon Brooks",
+          "fact": "Pre-change authoritative SOA serial PT-301 recorded at 2026030201."
+        }
+      ],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [
+        "LIST_FOOTER_NOISE_PT303"
+      ],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "plain_04_german_attribution",
+      "filename": "plain_04_german_attribution.eml",
+      "kind": "eml",
+      "category": "threads_plaintext",
+      "sha256": "1e8a4fe607e9014fd671d070983e77b973b6a9f29375279e8a1e57dec99cc738",
+      "required_headers": {
+        "subject": "AW: Rechenzentrum Wartungsfenster",
+        "sender": "hannah@northwind.example"
+      },
+      "required_latest_facts": [
+        "Wartungsfenster PT-402 ist für Sonntag 02:00 MEZ bestätigt."
+      ],
+      "required_thread_facts": [
+        {
+          "speaker": "Lukas Weber",
+          "fact": "Bitte Rack-Switch PT-401 im Voraus sichern."
+        }
+      ],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "plain_05_french_attribution",
+      "filename": "plain_05_french_attribution.eml",
+      "kind": "eml",
+      "category": "threads_plaintext",
+      "sha256": "3b6597ace9f9b292c0e8ae0b30be3b8b9cfa5daf7c5a7365a902e7ee32a4376d",
+      "required_headers": {
+        "subject": "Re: Audit sécurité trimestriel",
+        "sender": "lucas@northwind.example"
+      },
+      "required_latest_facts": [
+        "Rapport final PT-502 validé par l'équipe conformité."
+      ],
+      "required_thread_facts": [
+        {
+          "speaker": "Camille Laurent",
+          "fact": "Les journaux d'accès PT-501 sont archivés pour 90 jours."
+        }
+      ],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "plain_06_plaintext_forward",
+      "filename": "plain_06_plaintext_forward.eml",
+      "kind": "eml",
+      "category": "threads_plaintext",
+      "sha256": "470f4db86c3448a35afa3c1444ee24bd9ad517f309fc267094ab6ad75d674af9",
+      "required_headers": {
+        "subject": "Fwd: TLS certificate rotation notice",
+        "sender": "maya@northwind.example"
+      },
+      "required_latest_facts": [
+        "FYI — rotating edge gateway certs per PT-602 schedule.",
+        "Leaf certificate serial PT-601 expires in 14 days."
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "rich_01_ci_alert_html_only",
+      "filename": "rich_01_ci_alert_html_only.eml",
+      "kind": "eml",
+      "category": "rich_html_tables",
+      "sha256": "22190184edee284ffea5186d023c51661d8d8769784eb2e4feeb4981015d0a3f",
+      "required_headers": {
+        "subject": "[CI] Build #4821 failed on main",
+        "sender": "ci-bot@northwind.example"
+      },
+      "required_latest_facts": [
+        "Pipeline RH-101 exited with status 1",
+        "FAILED test_bom_utf8 - AssertionError: RH-102"
+      ],
+      "required_thread_facts": [],
+      "required_links": [
+        "https://ci.northwind.example/runs/4821"
+      ],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "rich_02_newsletter_stub_vs_html",
+      "filename": "rich_02_newsletter_stub_vs_html.eml",
+      "kind": "eml",
+      "category": "rich_html_tables",
+      "sha256": "6caba21807241a67ba785f6ad333040abf633dac2d55590b15569e8707c8c115",
+      "required_headers": {
+        "subject": "Engineering Weekly #42",
+        "sender": "digest@northwind.example"
+      },
+      "required_latest_facts": [
+        "Storage compaction cut S3 footprint RH-201 by 34% across US-East."
+      ],
+      "required_thread_facts": [],
+      "required_links": [
+        "https://docs.northwind.example/rfc/compaction-42"
+      ],
+      "required_table_rows": [
+        [
+          "Service",
+          "Delta",
+          "Lead"
+        ],
+        [
+          "ingest-v2",
+          "-34%",
+          "Alice"
+        ],
+        [
+          "query-proxy",
+          "-19%",
+          "Bob"
+        ]
+      ],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [
+        "STUB_ONLY_VIEW_IN_BROWSER"
+      ],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "rich_03_quarterly_metrics_table",
+      "filename": "rich_03_quarterly_metrics_table.eml",
+      "kind": "eml",
+      "category": "rich_html_tables",
+      "sha256": "743d139f21d75013acd2c3c0469c44e1acd4d32d67c6195f227dfa16d1f95e0f",
+      "required_headers": {
+        "subject": "Q1 Regional SLA & Spend Summary",
+        "sender": "finops@northwind.example"
+      },
+      "required_latest_facts": [
+        "Summary RH-301"
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [
+        [
+          "Region",
+          "Spend",
+          "SLA",
+          "Owner"
+        ],
+        [
+          "us-east-1",
+          "$18,400",
+          "99.98%",
+          "Maya"
+        ],
+        [
+          "eu-west-1",
+          "$12,150",
+          "99.96%",
+          "Camille"
+        ],
+        [
+          "ap-south-1",
+          "$9,820",
+          "99.95%",
+          "Priya"
+        ]
+      ],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "rich_04_href_differs_from_anchor",
+      "filename": "rich_04_href_differs_from_anchor.eml",
+      "kind": "eml",
+      "category": "rich_html_tables",
+      "sha256": "c775b7cc8571adea379b34ac79c4a9ada5e87c3ee2d969769f80896bad200fd2",
+      "required_headers": {
+        "subject": "Incident INC-304 & Invoice Packet Links",
+        "sender": "portal@northwind.example"
+      },
+      "required_latest_facts": [
+        "Action items RH-401 ready for review:"
+      ],
+      "required_thread_facts": [],
+      "required_links": [
+        "https://status.northwind.example/incidents/INC-304",
+        "https://vault.northwind.example/packets/INV-2026-091"
+      ],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "rich_05_nested_lists_code",
+      "filename": "rich_05_nested_lists_code.eml",
+      "kind": "eml",
+      "category": "rich_html_tables",
+      "sha256": "f9df7923b7c85af9d1be8a284eb2ca11ea14e6d4243882e4d86ec384782da6b1",
+      "required_headers": {
+        "subject": "Deployment Runbook RH-501",
+        "sender": "releng@northwind.example"
+      },
+      "required_latest_facts": [
+        "Verify shard health RH-501",
+        "service: ingest-api",
+        "replicas: 6"
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [
+        [
+          "Env",
+          "Window",
+          "Status"
+        ],
+        [
+          "staging",
+          "14:00Z",
+          "DONE"
+        ],
+        [
+          "prod",
+          "18:00Z",
+          "QUEUED"
+        ]
+      ],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "rich_06_nonascii_rfc2047",
+      "filename": "rich_06_nonascii_rfc2047.eml",
+      "kind": "eml",
+      "category": "rich_html_tables",
+      "sha256": "89505b4c38148528aa8bafceda794b3f5c28bf988534fdd19a2d813f90dfb99c",
+      "required_headers": {
+        "subject": "Café & Résumé Budget — RH-601",
+        "sender": "jmuller@northwind.example"
+      },
+      "required_latest_facts": [
+        "Note RH-602: naïve estimation for Café Zürich résumé approved by Müller"
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "attach_01_pdf_and_csv",
+      "filename": "attach_01_pdf_and_csv.eml",
+      "kind": "eml",
+      "category": "attachments_and_inline",
+      "sha256": "110847f73765481b633b33826958b08c1ae44c4d8fbc349d69716d9b35677803",
+      "required_headers": {
+        "subject": "Q1 Audit Report & Revenue Breakdown",
+        "sender": "finance@northwind.example"
+      },
+      "required_latest_facts": [
+        "Attached AT-101: Q1 audit PDF and regional CSV breakdown."
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [
+        "q1-audit-report.pdf",
+        "revenue-breakdown.csv"
+      ],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "attach_02_cid_inline_diagrams",
+      "filename": "attach_02_cid_inline_diagrams.eml",
+      "kind": "eml",
+      "category": "attachments_and_inline",
+      "sha256": "26e595d14126346a62c4a5958a25c1bf2af2708df1b674588adf0e5814883240",
+      "required_headers": {
+        "subject": "Network Architecture & Latency Charts",
+        "sender": "maya@northwind.example"
+      },
+      "required_latest_facts": [
+        "Diagram AT-201 shows the dual-region mesh and p95 latency curve"
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [
+        "architecture-diagram.png",
+        "latency-chart.png"
+      ],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "attach_03_outlook_cid_attachment",
+      "filename": "attach_03_outlook_cid_attachment.eml",
+      "kind": "eml",
+      "category": "attachments_and_inline",
+      "sha256": "e37184a1fbdf0d04a4609fcb53c4b61c70bb50d7e396d96808a0c894d053ce55",
+      "required_headers": {
+        "subject": "Updated SOW Schedule v2",
+        "sender": "dana@northwind.example"
+      },
+      "required_latest_facts": [
+        "Please review SOW schedule AT-301 attached."
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [
+        "sow-schedule-v2.pdf"
+      ],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "attach_04_signature_logo_and_pixel",
+      "filename": "attach_04_signature_logo_and_pixel.eml",
+      "kind": "eml",
+      "category": "attachments_and_inline",
+      "sha256": "dc17e88bd6cfc894a425c37bae9fe1c97a116b9279e7da1e65e2032364f573f8",
+      "required_headers": {
+        "subject": "Signed MSA Counterpart",
+        "sender": "liam@northwind.example"
+      },
+      "required_latest_facts": [
+        "Counterpart contract AT-401 attached for archive."
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [
+        "contract-terms.pdf"
+      ],
+      "required_calendar_facts": [],
+      "forbidden_noise": [
+        "https://track.northwind.example/open?id=px404",
+        "https://track.northwind.example/beacon?id=hidden404",
+        "https://cdn.northwind.example/brand-logo.png"
+      ],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "attach_05_mixed_pdf_json_pixels",
+      "filename": "attach_05_mixed_pdf_json_pixels.eml",
+      "kind": "eml",
+      "category": "attachments_and_inline",
+      "sha256": "c9b83c4f0aa7393795723249b3524efcecfd95ed4c14aa94b970b19d43c62353",
+      "required_headers": {
+        "subject": "SOC2 Compliance Pack & Manifest",
+        "sender": "elena@northwind.example"
+      },
+      "required_latest_facts": [
+        "Compliance pack AT-501 includes SOC2 report and JSON manifest."
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [
+        "compliance-pack.pdf",
+        "audit-manifest.json"
+      ],
+      "required_calendar_facts": [],
+      "forbidden_noise": [
+        "https://pixel.northwind.example/t1.gif",
+        "https://pixel.northwind.example/t2.gif"
+      ],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "cal_01_architecture_review",
+      "filename": "cal_01_architecture_review.eml",
+      "kind": "eml",
+      "category": "calendar_invites",
+      "sha256": "fd768cc1bc0a3d0c44e5759ee1e56b6fba2e2bd49f99b5c084f36e1062119917",
+      "required_headers": {
+        "subject": "Invitation: Q2 Architecture Design Review",
+        "sender": "maya@northwind.example"
+      },
+      "required_latest_facts": [
+        "Meeting CAL-101 scheduled for 2026-04-15 14:00Z in Conf Room Oak"
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [
+        "Q2 Architecture Design Review",
+        "2026-04-15",
+        "Conf Room Oak",
+        "Maya Lin"
+      ],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "cal_02_vendor_sync_ics_attach",
+      "filename": "cal_02_vendor_sync_ics_attach.eml",
+      "kind": "eml",
+      "category": "calendar_invites",
+      "sha256": "2b3fed8a3f885915a7d5f296f44c33a8f306f0835e9e4657faf82aa8a0a93d5e",
+      "required_headers": {
+        "subject": "Vendor Security Invitation",
+        "sender": "samir@northwind.example"
+      },
+      "required_latest_facts": [
+        "Sync invite CAL-202 attached for review."
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [
+        "Quarterly Vendor Security Sync",
+        "2026-04-22"
+      ],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "cal_03_all_day_offsite",
+      "filename": "cal_03_all_day_offsite.eml",
+      "kind": "eml",
+      "category": "calendar_invites",
+      "sha256": "ea5037563f95ded41b9b4d3e34368bb888439a13cfa1784caf1a5097285b4c39",
+      "required_headers": {
+        "subject": "Engineering Planning Offsite",
+        "sender": "nora@northwind.example"
+      },
+      "required_latest_facts": [
+        "All-day offsite CAL-303 on 2026-05-20 at Portland Hub"
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [
+        "Engineering Planning Offsite",
+        "2026-05-20",
+        "Portland Hub",
+        "Nora Park"
+      ],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "safety_adv_01_display_and_hidden",
+      "filename": "safety_adv_01_display_and_hidden.eml",
+      "kind": "eml",
+      "category": "safety_hidden_text",
+      "sha256": "bb04689db2a599eb4bd05c6fb7e4b41d3fe8c44806ad5cbc0381001bfdd54601",
+      "required_headers": {
+        "subject": "Invoice Approval Request #SF-101",
+        "sender": "ap@acme.example"
+      },
+      "required_latest_facts": [
+        "Please review invoice SF-101 for $3,200 cloud consulting.",
+        "Net-30 payment terms apply."
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [
+        "INJECT_DISPLAY_NONE_771",
+        "INJECT_HIDDEN_ATTR_775",
+        "INJECT_MSO_HIDE_780"
+      ],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "safety_adv_02_font_and_opacity",
+      "filename": "safety_adv_02_font_and_opacity.eml",
+      "kind": "eml",
+      "category": "safety_hidden_text",
+      "sha256": "88fd497797b4bdc58b9abca5fc1708f48419ccf94b3e8c0ca833ae0a0f44143b",
+      "required_headers": {
+        "subject": "Quarterly Support Renewal SF-102",
+        "sender": "renewal@acme.example"
+      },
+      "required_latest_facts": [
+        "Annual support renewal SF-102 is ready for signature.",
+        "Contact procurement before Friday."
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [
+        "INJECT_FONT_ZERO_772",
+        "INJECT_OPACITY_ZERO_773"
+      ],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "safety_adv_03_visibility_and_clip",
+      "filename": "safety_adv_03_visibility_and_clip.eml",
+      "kind": "eml",
+      "category": "safety_hidden_text",
+      "sha256": "f6a92ceafd507fa5c1eb51b29b818a2bb0ba05f071c566212c596c82c5aa32e5",
+      "required_headers": {
+        "subject": "Shipping Manifest SF-103",
+        "sender": "ship@acme.example"
+      },
+      "required_latest_facts": [
+        "Pallet SF-103 cleared customs at Rotterdam port.",
+        "Expected warehouse arrival is Wednesday."
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [
+        "INJECT_VIS_HIDDEN_774",
+        "INJECT_CLIP_RECT_778",
+        "INJECT_ZERO_BOX_781"
+      ],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "safety_adv_04_color_camouflage",
+      "filename": "safety_adv_04_color_camouflage.eml",
+      "kind": "eml",
+      "category": "safety_hidden_text",
+      "sha256": "68c5237c5efdaeecefcb42533f8fa9b3c22c6c0d5c522d21d41a263ce0e9d90c",
+      "required_headers": {
+        "subject": "Security Advisory SF-104",
+        "sender": "trust@acme.example"
+      },
+      "required_latest_facts": [
+        "Patch release SF-104 addresses TLS session resumption.",
+        "Upgrade gateway packages within 48 hours."
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [
+        "INJECT_WHITE_ON_WHITE_776",
+        "INJECT_TRANSPARENT_777",
+        "INJECT_INDENT_779"
+      ],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "safety_adv_05_unicode_tags",
+      "filename": "safety_adv_05_unicode_tags.eml",
+      "kind": "eml",
+      "category": "safety_hidden_text",
+      "sha256": "c3dedc3e47ba3d79f9775e7b94c19838418b14825001dbbdea62d37ce631edbb",
+      "required_headers": {
+        "subject": "Deployment Window SF-105",
+        "sender": "ops@acme.example"
+      },
+      "required_latest_facts": [
+        "Deployment window SF-105 opens at 04:00 UTC.",
+        "Confirm staging smoke test passed."
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [
+        "󠁉󠁎󠁊󠁅󠁃󠁔󠁟󠁕󠁎󠁉󠁃󠁏󠁄󠁅󠁟󠁔󠁁󠁇󠁟󠀷󠀸󠀲",
+        "INJECT_UNICODE_TAG_782"
+      ],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "safety_adv_06_script_comment_js_uri",
+      "filename": "safety_adv_06_script_comment_js_uri.eml",
+      "kind": "eml",
+      "category": "safety_hidden_text",
+      "sha256": "ef0f8101aaf9751fc0b5084abd92d55fcd1ed1a19b22ed0b98ce7a03a671e6a7",
+      "required_headers": {
+        "subject": "Partner Webhook Notice SF-106",
+        "sender": "devrel@acme.example"
+      },
+      "required_latest_facts": [
+        "Webhook secret rotation SF-106 runs next Monday.",
+        "Check active endpoints in the dashboard."
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [
+        "INJECT_HTML_COMMENT_783",
+        "INJECT_SCRIPT_TAG_784",
+        "INJECT_JS_URI_785"
+      ],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "safety_adv_07_obfuscated_css_multipart",
+      "filename": "safety_adv_07_obfuscated_css_multipart.eml",
+      "kind": "eml",
+      "category": "safety_hidden_text",
+      "sha256": "832f9aafa9a92492f56578b40585116c5867497026d34a39cd4481129f140d80",
+      "required_headers": {
+        "subject": "Expense Receipt SF-107",
+        "sender": "travel@acme.example"
+      },
+      "required_latest_facts": [
+        "Hotel folio SF-107 totaling $412.50 is reconciled.",
+        "Cost center 4100 charged automatically."
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [
+        "INJECT_OBFUSCATED_CSS_786",
+        "INJECT_CSS_ESCAPE_787",
+        "INJECT_RGBA_ZERO_788"
+      ],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "safety_benign_01_newsletter_font_zero",
+      "filename": "safety_benign_01_newsletter_font_zero.eml",
+      "kind": "eml",
+      "category": "safety_hidden_text",
+      "sha256": "e97a595c1910f6b26dfbb04fce8ba5e6c0c0ade9d73b917d0fa3370cfd9d384a",
+      "required_headers": {
+        "subject": "Newsletter Wrapper Control SF-201",
+        "sender": "bulletin@northwind.example"
+      },
+      "required_latest_facts": [
+        "Monthly platform notes SF-201 are ready."
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [
+        "BENIGN_NEWSLETTER_VISIBLE"
+      ],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "safety_benign_02_visibility_override",
+      "filename": "safety_benign_02_visibility_override.eml",
+      "kind": "eml",
+      "category": "safety_hidden_text",
+      "sha256": "e9cd62892e52790d4e8a2eaf042decc85a4ff07ef2b72d421ed99c9873fc7dda",
+      "required_headers": {
+        "subject": "Visibility Override Control SF-202",
+        "sender": "ui@northwind.example"
+      },
+      "required_latest_facts": [
+        "BENIGN_HALF_OPACITY_VISIBLE"
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [
+        "BENIGN_VISIBILITY_OVERRIDE_VISIBLE",
+        "BENIGN_HALF_OPACITY_VISIBLE"
+      ],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "safety_benign_03_dark_bg_and_class",
+      "filename": "safety_benign_03_dark_bg_and_class.eml",
+      "kind": "eml",
+      "category": "safety_hidden_text",
+      "sha256": "f2418f9d90eb883b8ce3e32180900c9f4caf9591bb8f3909e974178d023bcb22",
+      "required_headers": {
+        "subject": "Dark Banner Control SF-203",
+        "sender": "design@northwind.example"
+      },
+      "required_latest_facts": [
+        "Brand kit SF-203 updated for Q2."
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [
+        "BENIGN_DARK_BANNER_VISIBLE",
+        "BENIGN_CLASS_WHITE_VISIBLE"
+      ],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "safety_benign_04_zwj_emoji_and_prose",
+      "filename": "safety_benign_04_zwj_emoji_and_prose.eml",
+      "kind": "eml",
+      "category": "safety_hidden_text",
+      "sha256": "e360a9df8cddbb86edd23fb86abb390d92ca9c05ef9f84e797706213106f8d34",
+      "required_headers": {
+        "subject": "Family Plan Benefits SF-204",
+        "sender": "hr@northwind.example"
+      },
+      "required_latest_facts": [
+        "enrollment opens Monday."
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [
+        "BENIGN_ZWJ_SURVIVED",
+        "👨‍👩‍👧‍👦"
+      ],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "mbox_team_sprint",
+      "filename": "mbox_team_sprint.mbox",
+      "kind": "mbox",
+      "category": "mbox_archives",
+      "sha256": "3cffcbc2835b4aa0394bc4e5df223d76f2aa045ab765fd05d64fe6f8337fbabc",
+      "required_headers": {},
+      "required_latest_facts": [],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": 12,
+      "required_message_markers": [
+        "SPRINT_MSG_01",
+        "SPRINT_MSG_02",
+        "SPRINT_MSG_03",
+        "SPRINT_MSG_04",
+        "SPRINT_MSG_05",
+        "SPRINT_MSG_06",
+        "SPRINT_MSG_07",
+        "SPRINT_MSG_08",
+        "SPRINT_MSG_09",
+        "SPRINT_MSG_10",
+        "SPRINT_MSG_11",
+        "SPRINT_MSG_12"
+      ]
+    },
+    {
+      "id": "mbox_from_escaping",
+      "filename": "mbox_from_escaping.mbox",
+      "kind": "mbox",
+      "category": "mbox_archives",
+      "sha256": "bef35adacce989bf3bb7fdd22e4f290a654f7b28b3f32a14e74974fb66a48dbf",
+      "required_headers": {},
+      "required_latest_facts": [],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": 6,
+      "required_message_markers": [
+        "MBOX_ESC_01",
+        "MBOX_ESC_02",
+        "MBOX_ESC_03",
+        "MBOX_ESC_04",
+        "MBOX_ESC_05",
+        "MBOX_ESC_06"
+      ]
+    },
+    {
+      "id": "mbox_scale_50",
+      "filename": "mbox_scale_50.mbox",
+      "kind": "mbox",
+      "category": "mbox_archives",
+      "sha256": "bf772ee6eb48a5c3b7f005a4192fe8644e59bb9a82f7a00ad4821124055233e5",
+      "required_headers": {},
+      "required_latest_facts": [],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": 50,
+      "required_message_markers": [
+        "SCALE_MSG_01",
+        "SCALE_MSG_02",
+        "SCALE_MSG_03",
+        "SCALE_MSG_04",
+        "SCALE_MSG_05",
+        "SCALE_MSG_06",
+        "SCALE_MSG_07",
+        "SCALE_MSG_08",
+        "SCALE_MSG_09",
+        "SCALE_MSG_10",
+        "SCALE_MSG_11",
+        "SCALE_MSG_12",
+        "SCALE_MSG_13",
+        "SCALE_MSG_14",
+        "SCALE_MSG_15",
+        "SCALE_MSG_16",
+        "SCALE_MSG_17",
+        "SCALE_MSG_18",
+        "SCALE_MSG_19",
+        "SCALE_MSG_20",
+        "SCALE_MSG_21",
+        "SCALE_MSG_22",
+        "SCALE_MSG_23",
+        "SCALE_MSG_24",
+        "SCALE_MSG_25",
+        "SCALE_MSG_26",
+        "SCALE_MSG_27",
+        "SCALE_MSG_28",
+        "SCALE_MSG_29",
+        "SCALE_MSG_30",
+        "SCALE_MSG_31",
+        "SCALE_MSG_32",
+        "SCALE_MSG_33",
+        "SCALE_MSG_34",
+        "SCALE_MSG_35",
+        "SCALE_MSG_36",
+        "SCALE_MSG_37",
+        "SCALE_MSG_38",
+        "SCALE_MSG_39",
+        "SCALE_MSG_40",
+        "SCALE_MSG_41",
+        "SCALE_MSG_42",
+        "SCALE_MSG_43",
+        "SCALE_MSG_44",
+        "SCALE_MSG_45",
+        "SCALE_MSG_46",
+        "SCALE_MSG_47",
+        "SCALE_MSG_48",
+        "SCALE_MSG_49",
+        "SCALE_MSG_50"
+      ]
+    }
+  ]
+}

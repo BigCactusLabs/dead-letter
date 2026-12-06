@@ -1,0 +1,18 @@
+From: Maya Lin <maya@northwind.example>
+To: ops@northwind.example
+Subject: Fwd: TLS certificate rotation notice
+Date: Mon, 02 Mar 2026 15:00:00 +0000
+Message-ID: <0b12d900ed8a56a4076d7a2a6873921a@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 8bit
+MIME-Version: 1.0
+
+FYI — rotating edge gateway certs per PT-602 schedule.
+
+---------- Forwarded message ---------
+From: Security Automation <secbot@northwind.example>
+Date: Mon, Mar 2, 2026 at 8:05 AM
+Subject: TLS certificate rotation notice
+To: Maya Lin <maya@northwind.example>
+
+Leaf certificate serial PT-601 expires in 14 days.

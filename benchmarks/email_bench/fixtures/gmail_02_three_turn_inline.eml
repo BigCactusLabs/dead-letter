@@ -1,0 +1,41 @@
+From: Maya Lin <maya@northwind.example>
+To: Devon Brooks <devon@northwind.example>
+Subject: Re: Q2 Partner API limits & quotas
+Date: Mon, 02 Mar 2026 11:00:00 +0000
+Message-ID: <2120f68bfdbd22f943bb04f07678a6b9@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============benchacbbeda5af89ecead73f998f=="
+
+--============benchacbbeda5af89ecead73f998f==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 8bit
+
+Cap approved at 5,000 req/min — partner key GM-203 is live → proceed.
+
+On Mon, Mar 2, 2026 at 9:40 AM Devon Brooks <devon@northwind.example> wrote:
+> We need burst ceiling GM-202 raised & tested before launch.
+
+> On Mon, Mar 2, 2026 at 9:05 AM Priya Nair <priya@northwind.example> wrote:
+>> Baseline partner quota GM-201 sits at 1,200 req/min.
+
+--============benchacbbeda5af89ecead73f998f==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<div dir=3D"ltr"><p>Cap approved at 5,000 req/min &mdash; partner key GM-203 =
+is live &rarr; proceed.</p></div><br><div class=3D"gmail_quote gmail_quote_co=
+ntainer"><div dir=3D"ltr" class=3D"gmail_attr">On Mon, Mar 2, 2026 at 9:40 AM=
+ Devon Brooks &lt;devon@northwind.example&gt; wrote:</div><blockquote class=
+=3D"gmail_quote" style=3D"margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(=
+204,204,204);padding-left:1ex"><div dir=3D"ltr"><p>We need burst ceiling GM-2=
+02 raised &amp; tested before launch.</p></div><div class=3D"gmail_quote gmai=
+l_quote_container"><div dir=3D"ltr" class=3D"gmail_attr">On Mon, Mar 2, 2026 =
+at 9:05 AM Priya Nair &lt;priya@northwind.example&gt; wrote:</div><blockquote=
+ class=3D"gmail_quote" style=3D"margin:0px 0px 0px 0.8ex;border-left:1px soli=
+d rgb(204,204,204);padding-left:1ex"><div dir=3D"ltr"><p>Baseline partner quo=
+ta GM-201 sits at 1,200 req/min.</p></div></blockquote></div></blockquote></d=
+iv>
+
+--============benchacbbeda5af89ecead73f998f==--

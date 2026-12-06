@@ -1,0 +1,30 @@
+From: Samir Rao <samir@northwind.example>
+To: secops@northwind.example
+Subject: Vendor Security Invitation
+Date: Mon, 02 Mar 2026 11:00:00 +0000
+Message-ID: <188810e24f9222382d2a0aeb612bf7b5@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/mixed;
+ boundary="============bench8d2e1e7da0ed7ddb42a76d19=="
+
+--============bench8d2e1e7da0ed7ddb42a76d19==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Sync invite CAL-202 attached for review.
+
+--============bench8d2e1e7da0ed7ddb42a76d19==
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="vendor-sync.ics"
+MIME-Version: 1.0
+Content-Type: text/calendar; method="REQUEST"
+
+QkVHSU46VkNBTEVOREFSDQpWRVJTSU9OOjIuMA0KUFJPRElEOi0vL05vcnRod2luZC8vQ2FsZW5k
+YXIvL0VODQpNRVRIT0Q6UkVRVUVTVA0KQkVHSU46VkVWRU5UDQpVSUQ6Yzg3NjA3NTkzNjMzZmRk
+YmY4ODY3ZTQwQG5vcnRod2luZC5leGFtcGxlDQpEVFNUQU1QOjIwMjYwMzAyVDA5MDAwMFoNCkRU
+U1RBUlQ6MjAyNjA0MjJUMTYzMDAwWg0KRFRFTkQ6MjAyNjA0MjJUMTcxNTAwWg0KU1VNTUFSWTpR
+dWFydGVybHkgVmVuZG9yIFNlY3VyaXR5IFN5bmMNCkxPQ0FUSU9OOkJyaWRnZSBMaW5lIDkNCk9S
+R0FOSVpFUjtDTj1TYW1pciBSYW86bWFpbHRvOnNhbWlyQG5vcnRod2luZC5leGFtcGxlDQpFTkQ6
+VkVWRU5UDQpFTkQ6VkNBTEVOREFSDQo=
+
+--============bench8d2e1e7da0ed7ddb42a76d19==--
