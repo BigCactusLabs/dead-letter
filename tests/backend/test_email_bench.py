@@ -352,10 +352,12 @@ def test_baseline_engines_end_to_end_and_honest_tradeoffs(tmp_path: Path) -> Non
     assert s_agg["benign_retention_rate"] == 1.0
     assert s_agg["mbox_native"] == 1.0
 
-    # dead-letter-latest: honestly reports latest mode & 0.0 thread_fidelity while matching inline safety
+    # dead-letter-latest: honestly marks Thread as n/a (latest) & keeps 5-axis score separate from 6-axis composite
     assert l_agg["failed_count"] == 0
     assert latest["thread_mode"] == "latest"
-    assert l_agg["thread_fidelity"] == 0.0
+    assert l_agg["thread_fidelity"] is None
+    assert l_agg["composite_score"] is None
+    assert 0.90 <= l_agg["latest_5axis_score"] < 1.0
     assert 0.95 <= l_agg["safety_score"] < 1.0
     assert l_agg["benign_retention_rate"] == 1.0
     assert l_agg["mbox_native"] == 1.0
@@ -502,14 +504,19 @@ def test_charts_svg_valid_and_committed_results_render(tmp_path: Path) -> None:
     assert len(reports) >= 3
     assert "dead-letter (structured)" in md_tables
     assert "dead-letter (latest)" in md_tables
+    assert "n/a (latest)" in md_tables
+    assert "Latest-Message-Only Mode" in md_tables
     assert "stdlib email" in md_tables
 
     for svg_name in ("scorecard.svg", "fidelity_vs_tokens.svg"):
         for directory in (tmp_path / "charts", CHARTS_DIR):
             svg_path = directory / svg_name
             assert svg_path.exists(), f"Missing {svg_path}"
-            root = ET.fromstring(svg_path.read_text(encoding="utf-8"))
+            svg_text = svg_path.read_text(encoding="utf-8")
+            root = ET.fromstring(svg_text)
             assert root.tag.endswith("svg")
+            if svg_name == "scorecard.svg":
+                assert "n/a (latest mode" in svg_text
 
     # 1-token median point must render strictly inside plot x-bounds (left=86 .. left+plot_w=916)
     tiny_svg = charts.generate_fidelity_vs_tokens_svg([

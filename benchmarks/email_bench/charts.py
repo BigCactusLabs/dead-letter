@@ -42,7 +42,12 @@ def load_results(results_dir: Path) -> list[dict[str, Any]]:
             reports.append(data)
     reports.sort(
         key=lambda r: (
-            -(r["aggregates"].get("composite_score") or 0.0),
+            1 if r.get("thread_mode") == "latest" else 0,
+            -(
+                r["aggregates"].get("composite_score")
+                if r["aggregates"].get("composite_score") is not None
+                else (r["aggregates"].get("latest_5axis_score") or 0.0)
+            ),
             r.get("engine", ""),
         )
     )
@@ -90,25 +95,60 @@ def render_markdown_tables(reports: list[dict[str, Any]]) -> str:
         return "_No benchmark results found._\n"
 
     eml_label = _eml_count_label(reports)
-    lines: list[str] = [
-        f"### Core 6-Axis Scorecard ({eml_label} `.eml` fixtures)",
-        "",
-        "| Engine | Thread Mode | License | MIME Clean | Content | Structure | Thread | Noise Suppr. | Safety | Composite |",
-        "| --- | :---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
-    ]
-    for r in reports:
-        agg = r["aggregates"]
-        name = f"{r['display_name']} (`{r['engine_version']}`)"
-        lines.append(
-            f"| {name} | `{r['thread_mode']}` | {r['license']} "
-            f"| {_fmt_score(agg.get('mime_clean'))} "
-            f"| {_fmt_score(agg.get('content_recall'))} "
-            f"| {_fmt_score(agg.get('structure_fidelity'))} "
-            f"| {_fmt_score(agg.get('thread_fidelity'))} "
-            f"| {_fmt_score(agg.get('noise_suppression'))} "
-            f"| {_fmt_score(agg.get('safety_score'))} "
-            f"| **{_fmt_score(agg.get('composite_score'), digits=3)}** |"
-        )
+    full_reports = [r for r in reports if r.get("thread_mode") != "latest"]
+    latest_reports = [r for r in reports if r.get("thread_mode") == "latest"]
+
+    lines: list[str] = []
+    if full_reports:
+        lines.extend([
+            f"### Core 6-Axis Scorecard (Full-Thread Mode, {eml_label} `.eml` fixtures)",
+            "",
+            "| Engine | Thread Mode | License | MIME Clean | Content | Structure | Thread | Noise Suppr. | Safety | Composite |",
+            "| --- | :---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ])
+        for r in full_reports:
+            agg = r["aggregates"]
+            name = f"{r['display_name']} (`{r['engine_version']}`)"
+            lines.append(
+                f"| {name} | `{r['thread_mode']}` | {r['license']} "
+                f"| {_fmt_score(agg.get('mime_clean'))} "
+                f"| {_fmt_score(agg.get('content_recall'))} "
+                f"| {_fmt_score(agg.get('structure_fidelity'))} "
+                f"| {_fmt_score(agg.get('thread_fidelity'))} "
+                f"| {_fmt_score(agg.get('noise_suppression'))} "
+                f"| {_fmt_score(agg.get('safety_score'))} "
+                f"| **{_fmt_score(agg.get('composite_score'), digits=3)}** |"
+            )
+
+    if latest_reports:
+        if lines:
+            lines.append("")
+        lines.extend([
+            "### Latest-Message-Only Mode (Prior Quoted Turns Intentionally Stripped)",
+            "",
+            "| Engine | Thread Mode | License | MIME Clean | Content | Structure | Thread | Noise Suppr. | Safety | 5-Axis Score |",
+            "| --- | :---: | --- | ---: | ---: | ---: | :---: | ---: | ---: | ---: |",
+        ])
+        for r in latest_reports:
+            agg = r["aggregates"]
+            name = f"{r['display_name']} (`{r['engine_version']}`)"
+            score_5 = agg.get("latest_5axis_score")
+            lines.append(
+                f"| {name} | `{r['thread_mode']}` | {r['license']} "
+                f"| {_fmt_score(agg.get('mime_clean'))} "
+                f"| {_fmt_score(agg.get('content_recall'))} "
+                f"| {_fmt_score(agg.get('structure_fidelity'))} "
+                "| n/a (latest) "
+                f"| {_fmt_score(agg.get('noise_suppression'))} "
+                f"| {_fmt_score(agg.get('safety_score'))} "
+                f"| **{_fmt_score(score_5, digits=3)}** |"
+            )
+        lines.extend([
+            "",
+            "_Latest-message mode intentionally omits quoted prior turns to reduce token cost; "
+            "`Thread` is `n/a` rather than `0.00`, and its 5-axis score is kept separate from "
+            "the 6-axis full-thread ranking above._",
+        ])
 
     lines.extend([
         "",
@@ -214,9 +254,14 @@ def generate_scorecard_svg(reports: list[dict[str, Any]]) -> str:
             )
 
         title = escape(f"{report['display_name']}")
-        sub = escape(
-            f"{report['engine_version']} | mode: {report['thread_mode']} | comp: {_fmt_score(agg.get('composite_score'), digits=3)}"
-        )
+        if report.get("thread_mode") == "latest":
+            sub = escape(
+                f"{report['engine_version']} | mode: latest | 5-axis: {_fmt_score(agg.get('latest_5axis_score'), digits=3)}"
+            )
+        else:
+            sub = escape(
+                f"{report['engine_version']} | mode: {report['thread_mode']} | comp: {_fmt_score(agg.get('composite_score'), digits=3)}"
+            )
         mid_y = gy + (axes_count * (bar_h + bar_gap)) / 2
         parts.append(
             f'<text x="24" y="{mid_y - 4:.1f}" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" '
@@ -228,12 +273,25 @@ def generate_scorecard_svg(reports: list[dict[str, Any]]) -> str:
         )
 
         for a_idx, (key, _label, color) in enumerate(AXES):
-            val = float(agg.get(key) or 0.0)
+            raw_val = agg.get(key)
             by = gy + a_idx * (bar_h + bar_gap)
-            bw = max(2.0, min(1.0, val) * plot_width) if val > 0 else 2.0
             parts.append(
                 f'<rect x="{left_pad}" y="{by}" width="{plot_width}" height="{bar_h}" rx="3" fill="#f8fafc"/>'
             )
+            if raw_val is None and key == "thread_fidelity" and report.get("thread_mode") == "latest":
+                parts.append(
+                    f'<rect x="{left_pad}" y="{by}" width="{plot_width}" height="{bar_h}" rx="3" '
+                    'fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.75" stroke-dasharray="3,2"/>'
+                )
+                parts.append(
+                    f'<text x="{left_pad + 8}" y="{by + bar_h - 2.5}" '
+                    'font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" '
+                    'font-size="10" font-style="italic" fill="#64748b">'
+                    'n/a (latest mode — quoted prior turns intentionally stripped)</text>'
+                )
+                continue
+            val = float(raw_val or 0.0)
+            bw = max(2.0, min(1.0, val) * plot_width) if val > 0 else 2.0
             parts.append(
                 f'<rect x="{left_pad}" y="{by}" width="{bw:.1f}" height="{bar_h}" rx="3" fill="{color}" opacity="0.9"/>'
             )
@@ -264,6 +322,12 @@ def generate_fidelity_vs_tokens_svg(reports: list[dict[str, Any]]) -> str:
     def _y_pos(val: float) -> float:
         return top + y_pad_top + (1.0 - max(0.0, min(1.0, val))) * y_span
 
+    has_latest = any(r.get("thread_mode") == "latest" for r in reports)
+    subtitle = (
+        "Upper-left is Pareto-optimal across 6 full-thread axes (latest-only mode excluded from 6-axis scale)"
+        if has_latest
+        else "Upper-left is Pareto-optimal: higher composite fidelity &amp; safety at lower token cost"
+    )
     parts: list[str] = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
         f'viewBox="0 0 {width} {height}" role="img" aria-label="Composite fidelity vs median token count scatter plot">',
@@ -271,7 +335,7 @@ def generate_fidelity_vs_tokens_svg(reports: list[dict[str, Any]]) -> str:
         '<text x="24" y="34" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" '
         'font-size="18" font-weight="700" fill="#0f172a">Composite Fidelity + Safety vs. Median Tokens (o200k_base)</text>',
         '<text x="24" y="54" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" '
-        'font-size="12" fill="#475569">Upper-left is Pareto-optimal: higher composite fidelity &amp; safety at lower token cost</text>',
+        f'font-size="12" fill="#475569">{subtitle}</text>',
         f'<rect x="{left}" y="{top}" width="{plot_w}" height="{plot_h}" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>',
         f'<text x="{left + 12}" y="{top + 14}" font-family="ui-sans-serif, sans-serif" font-size="10.5" '
         'font-weight="600" fill="#0f766e">Better: high fidelity &amp; safety, fewer tokens</text>',

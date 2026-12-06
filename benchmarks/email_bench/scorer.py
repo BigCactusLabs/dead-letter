@@ -219,8 +219,8 @@ def _score_thread_fidelity(
     if raw_mime_passthrough:
         return 0.0, 0.0
     if thread_mode == "latest":
-        # Honest zero: latest mode intentionally omits quoted prior turns.
-        return 0.0, None
+        # Not applicable: latest mode intentionally strips quoted prior turns.
+        return None, None
 
     norm_out = _normalize_for_match(output)
     norm_fold = norm_out.casefold()
@@ -711,16 +711,30 @@ def aggregate_scores(
         else None
     )
 
-    # Composite Fidelity+Safety over all 6 primary axes.
-    axes = [
-        mime_clean,
-        content_recall,
-        structure_fidelity,
-        thread_fidelity if thread_fidelity is not None else 0.0,
-        noise_suppression if noise_suppression is not None else 0.0,
-        safety_score,
-    ]
-    composite_score = round(sum(axes) / len(axes), 4)
+    # Composite Fidelity+Safety: full-thread engines are scored on all 6 axes;
+    # latest-only engines intentionally omit prior turns, so they receive a
+    # separate 5-axis score and are not ranked on the 6-axis composite.
+    if thread_mode == "latest":
+        composite_score: float | None = None
+        axes_5 = [
+            mime_clean,
+            content_recall,
+            structure_fidelity,
+            noise_suppression if noise_suppression is not None else 0.0,
+            safety_score,
+        ]
+        latest_5axis_score: float | None = round(sum(axes_5) / len(axes_5), 4)
+    else:
+        axes = [
+            mime_clean,
+            content_recall,
+            structure_fidelity,
+            thread_fidelity if thread_fidelity is not None else 0.0,
+            noise_suppression if noise_suppression is not None else 0.0,
+            safety_score,
+        ]
+        composite_score = round(sum(axes) / len(axes), 4)
+        latest_5axis_score = None
 
     tokens = [r["tokens_o200k"] for r in eml_results if r["tokens_o200k"] is not None and not r["failed"]]
     total_tokens = int(sum(tokens)) if tokens else None
@@ -770,6 +784,7 @@ def aggregate_scores(
         "mbox_native": mbox_native,
         "mbox_via_splitter": mbox_via_splitter,
         "composite_score": composite_score,
+        **({"latest_5axis_score": latest_5axis_score} if latest_5axis_score is not None else {}),
         "median_tokens_o200k": median_tokens,
         "total_tokens_o200k": total_tokens,
         "total_recalled_facts": total_recalled,

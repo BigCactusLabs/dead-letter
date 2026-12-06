@@ -44,6 +44,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 "engine_version": report["engine_version"],
                 "out": str(out_path),
                 "composite_score": agg["composite_score"],
+                **(
+                    {"latest_5axis_score": agg["latest_5axis_score"]}
+                    if "latest_5axis_score" in agg
+                    else {}
+                ),
                 "safety_score": agg["safety_score"],
                 "median_tokens_o200k": agg["median_tokens_o200k"],
                 "failed_count": agg["failed_count"],
