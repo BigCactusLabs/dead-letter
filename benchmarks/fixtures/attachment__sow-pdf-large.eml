@@ -1,16 +1,17 @@
 From: Dana Whitfield <dana.whitfield@example.com>
 To: Marcus Lee <marcus.lee@vendor.example>
 Date: Mon, 02 Mar 2026 09:00:00 +0000
-Message-ID: <177999632398.6867.1244462911863388095@example.com>
+Message-ID: <d96a867fcb66d3211fd7cb636c0b3ac1@example.com>
 MIME-Version: 1.0
 Subject: Q1 vendor SOW =?utf-8?b?4oCU?= signed copy attached
-Content-Type: multipart/mixed; boundary="===============6775843768738152407=="
+Content-Type: multipart/mixed;
+ boundary="===============bench4c05e12b2616467314c0ba1c=="
 
---===============6775843768738152407==
+--===============bench4c05e12b2616467314c0ba1c==
 Content-Type: multipart/alternative;
- boundary="===============5757527907806389944=="
+ boundary="===============benchb5f2eeeddf947ff81905a6cc=="
 
---===============5757527907806389944==
+--===============benchb5f2eeeddf947ff81905a6cc==
 Content-Type: text/plain; charset="utf-8"
 Content-Transfer-Encoding: quoted-printable
 
@@ -30,7 +31,7 @@ Subject: RE: Q1 vendor SOW & budget sign-off
 Thanks Dana &#8212; attaching the updated figures now. The day-rate line move=
 d up 4% but the total is still under the approved ceiling.
 
---===============5757527907806389944==
+--===============benchb5f2eeeddf947ff81905a6cc==
 Content-Type: text/html; charset="utf-8"
 Content-Transfer-Encoding: quoted-printable
 MIME-Version: 1.0
@@ -88,9 +89,9 @@ g.<o:p></o:p></p>
 </body>
 </html>
 
---===============5757527907806389944==--
+--===============benchb5f2eeeddf947ff81905a6cc==--
 
---===============6775843768738152407==
+--===============bench4c05e12b2616467314c0ba1c==
 Content-Type: application/pdf
 Content-Transfer-Encoding: base64
 Content-Disposition: attachment; filename="Q1_vendor_SOW_signed.pdf"
@@ -3331,4 +3332,4 @@ QWcbcIR8dhPNpFRAyjXkIO3Mjvn35VMnSTwC3OrnIJdXMJVlDjQW2tk8Vs7b3uzYXNQDjFSXw3S5
 w4PPiCqrDJW1agQT/x3747B6VZ2ZgBhflB8lWBmmNhKh8ZaDu06j0+80BexWoqzD9ViLaN65Fs4F
 e3xb4xSkL8zk6jQRI5bq1Ykg77C/JlEFiCmUI68Lgh6vSbVsJfjl
 
---===============6775843768738152407==--
+--===============bench4c05e12b2616467314c0ba1c==--

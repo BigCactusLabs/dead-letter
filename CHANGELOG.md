@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Default-on hidden-HTML and Unicode-tag text stripping (`strip_hidden_text=True`
+  across core `ConvertOptions`, CLI `--strip-hidden-text` /
+  `--no-strip-hidden-text`, API `JobOptions` / `MboxJobOptions`, Web UI, and
+  MCP `default` / `clean` presets; off in MCP `verbose` / `raw` presets).
+  Removes CSS/HTML invisible prompt-injection vectors (`display:none`,
+  `visibility:hidden`, `opacity:0`, `font-size:0`, `hidden`, `mso-hide:all`,
+  zero-size overflow clipping, `clip`/`clip-path`, offscreen `text-indent`,
+  transparent and explicit matching foreground/background colors, and Unicode
+  Tag characters `U+E0000..U+E007F`) before sanitization while guarding against
+  benign newsletter `font-size:0` wrappers and class-styled dark headers.
+  Diagnostics report only counts and reason labels in `stripped_hidden_text`
+  and never echo removed content.
+- `benchmarks/run.py`: added `--json` provenance output, per-fixture fidelity
+  checks (headers, links, tracking pixels, signatures, attachments), and a CI
+  determinism/fidelity/size regression gate (`tests/core/test_bench_gate.py`).
+  `benchmarks/fixtures/generate.py` now generates byte-stable fixtures with
+  RFC `-- ` signatures.
 - `benchmarks/perf.py`: a manual, stdlib-only runtime and memory benchmark for
   performance PRs. It times `convert()`, large attachments, adversarial inputs
   and MBOX streaming/resume in fresh child processes, records tracemalloc and

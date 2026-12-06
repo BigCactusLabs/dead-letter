@@ -80,6 +80,7 @@ def test_convert_options_contract_defaults() -> None:
     assert options.strip_signatures is False
     assert options.strip_disclaimers is False
     assert options.strip_quoted_headers is False
+    assert options.strip_hidden_text is True
     assert options.embed_inline_images is False
     assert options.include_all_headers is False
     assert options.include_raw_html is False
@@ -99,6 +100,7 @@ def test_convert_options_contract_fields() -> None:
         "strip_quoted_headers",
         "strip_signature_images",
         "strip_tracking_pixels",
+        "strip_hidden_text",
         "embed_inline_images",
         "include_all_headers",
         "include_raw_html",

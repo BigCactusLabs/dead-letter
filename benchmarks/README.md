@@ -26,6 +26,28 @@ survive into each representation. It is not a measurement of decoded binary
 retention, attachment text extraction, or the tokens those files would cost
 in another parser/model. Bundle extraction is a separate workflow.
 
+### Fidelity checks
+
+Each fixture also gets named checks (`pass`, `fail` or `n/a`), with the
+expectations derived by parsing the fixture's own `.eml` rather than from a
+per-fixture table:
+
+| Check | Passes when |
+| --- | --- |
+| `subject_retained` / `from_retained` | The source `Subject` text and `From` address appear in the output |
+| `links_retained` | Every http(s) `<a href>` target in the HTML body appears in the Markdown |
+| `tracking_pixel_removed` | No 1x1 http(s) `<img>` URL from the HTML body appears in the output |
+| `signature_stripped` | A `-- ` (RFC 3676) block in the plain part is absent from the output |
+| `attachment_filenames_retained` | Every attachment filename appears in the output |
+
+`run.py` exits non-zero if any check is `fail`. `--json PATH` writes
+provenance (`git_sha`, `git_dirty`, `timestamp_utc`, `dead_letter_version`,
+`encoding`, the `ConvertOptions` used) with per-fixture token counts and check
+results. Git fields are `null` when git is unavailable. Fixtures are
+deterministic: `generate.py` derives Message-IDs, Content-IDs and MIME
+boundaries from the fixture name, and `tests/core/test_bench_gate.py` checks
+that regenerating reproduces the tracked files byte for byte.
+
 ### Why `STRUCTURED` thread mode
 
 The shipping default is `LATEST`, which renders the newest message rather
@@ -37,24 +59,43 @@ numbers as a measurement of the default mode or every real-world thread.
 
 ## Results
 
-Stored synthetic-corpus results, tokenizer `o200k_base`, medians per category:
+Synthetic-corpus results, tokenizer `o200k_base` (tiktoken), medians per category.
+
+- Command: `uv run python benchmarks/run.py --markdown-only`
+- Run date: 2026-12-06 (`dead-letter 0.4.11` source with Phase 1 hidden-text
+  and benchmark-hygiene changes; locked `tiktoken 0.14.0`, `o200k_base`).
 
 <!-- BENCHMARK-TABLE:START (regenerate with: uv run python benchmarks/run.py --markdown-only) -->
 | Category | N | Raw `.eml` | Naive (plain) | Naive (HTML) | dead-letter | vs raw | Attachments kept |
 |---|---:|---:|---:|---:|---:|---:|:--:|
-| attachment | 3 | 126,393 | 134 | 113 | 178 | 100% | 2/2 |
-| gmail-html | 2 | 748 | 84 | 153 | 228 | 70% | n/a |
-| html-only | 1 | 356 | 35 | 35 | 132 | 63% | n/a |
-| newsletter | 1 | 1,539 | 26 | 157 | 430 | 72% | n/a |
-| outlook-html | 2 | 1,880 | 310 | 251 | 300 | 84% | n/a |
-| plaintext | 2 | 148 | 49 | 49 | 104 | 30% | n/a |
-| **all** | **11** | **1,539** | **72** | **113** | **178** | **88%** | — |
+| attachment | 3 | 126,489 | 134 | 113 | 178 | 100% | 2/2 |
+| gmail-html | 2 | 779 | 84 | 153 | 220 | 72% | n/a |
+| html-only | 1 | 361 | 35 | 35 | 128 | 65% | n/a |
+| newsletter | 1 | 1,582 | 26 | 157 | 430 | 73% | n/a |
+| outlook-html | 2 | 1,949 | 317 | 257 | 300 | 85% | n/a |
+| plaintext | 2 | 161 | 56 | 56 | 104 | 35% | n/a |
+| **all** | **11** | **1,582** | **72** | **113** | **178** | **89%** | — |
+
+| Fixture | subject | from | links | pixel | sig | attach |
+|---|:--:|:--:|:--:|:--:|:--:|:--:|
+| attachment__logo-proofs | pass | pass | n/a | pass | n/a | n/a |
+| attachment__sow-pdf-large | pass | pass | n/a | n/a | n/a | pass |
+| attachment__sow-pdf-small | pass | pass | n/a | n/a | n/a | pass |
+| gmail-html__webhook-thread-3 | pass | pass | n/a | n/a | n/a | n/a |
+| gmail-html__webhook-thread-4 | pass | pass | n/a | n/a | n/a | n/a |
+| html-only__ci-alert | pass | pass | pass | pass | n/a | n/a |
+| newsletter__acme-weekly | pass | pass | pass | pass | n/a | n/a |
+| outlook-html__sow-thread-3 | pass | pass | n/a | n/a | pass | n/a |
+| outlook-html__sow-thread-5 | pass | pass | n/a | n/a | n/a | n/a |
+| plaintext__parking-notice | pass | pass | n/a | n/a | pass | n/a |
+| plaintext__standup-thread | pass | pass | n/a | n/a | n/a | n/a |
+
+_Fidelity checks: 31 pass, 0 fail (`n/a` = not applicable to that fixture)._
 <!-- BENCHMARK-TABLE:END -->
 
 “Attachments kept” means filenames retained. “100%” is rounded, not zero
-tokens or complete elimination of the message. This audit preserves the
-stored table; it does not claim a fresh benchmark run. When regenerating,
-record source commit, dependency lock, tokenizer, and command. Different
+tokens or complete elimination of the message. When regenerating, record
+source commit, dependency lock, tokenizer, and command. Different
 corpora, package versions, and tokenizers can change both counts and ratios.
 
 ## How to read this
@@ -107,7 +148,8 @@ uv sync --extra benchmark --locked
 uv run python benchmarks/fixtures/generate.py         # optional regeneration
 uv run python benchmarks/run.py                       # full report
 uv run python benchmarks/run.py --encoding cl100k_base # compare a tokenizer
-uv run python benchmarks/run.py --markdown-only       # generated table
+uv run python benchmarks/run.py --markdown-only       # generated tables
+uv run python benchmarks/run.py --json bench.json     # add provenance + metrics
 ```
 
 Review regenerated fixtures/output before committing. Keep the table markers
@@ -118,8 +160,11 @@ representation is cheaper.
 
 [`perf.py`](perf.py) is a separate, manual harness for before/after numbers
 in performance PRs. It times the public conversion API and records memory. It
-uses only the standard library and the project's own dependencies, and it is
-not part of CI or `scripts/verify.py`.
+uses only the standard library and the project's own dependencies. Timing
+measurements are manual and never run in CI or `scripts/verify.py`; only a
+smoke test, `tests/backend/test_perf_benchmark.py`, runs the harness at its
+smallest settings in CI to check the JSON schema and rendered tables, never
+timing thresholds.
 
 ```bash
 uv run python benchmarks/perf.py --list                     # scenario names
@@ -194,4 +239,11 @@ the harness does not report them.
 
 The separate [analysis evaluation corpus](analysis_eval/README.md) contains
 synthetic, unreviewed model pre-labels for the two experimental triage profiles.
-Live evaluation has not yet run; the harness is being built in #166.
+The offline corpus and harness are implemented and tested, and run locally
+without credentials. Every label is a `model_prelabel` with
+`human_review_status: unreviewed`, so these are not gold labels. A September
+2026 live probe against those pre-labels is recorded in issues
+[#196](https://github.com/BigCactusLabs/dead-letter/issues/196) and
+[#197](https://github.com/BigCactusLabs/dead-letter/issues/197); its result
+trees are not bundled, and it does not establish human agreement or reviewed
+quality.

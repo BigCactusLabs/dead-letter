@@ -67,7 +67,15 @@ export function normalizeDiagnostics(payload) {
     fallback_used: typeof payload.fallback_used === "string" ? payload.fallback_used : null,
     warnings: Array.isArray(payload.warnings) ? payload.warnings : [],
     stripped_images: Array.isArray(payload.stripped_images) ? payload.stripped_images : [],
+    stripped_hidden_text: normalizeStrippedHiddenText(payload.stripped_hidden_text),
   };
+}
+
+function normalizeStrippedHiddenText(value) {
+  if (!value || typeof value !== "object") return null;
+  if (!Number.isInteger(value.count) || value.count < 0) return null;
+  if (!Array.isArray(value.reasons) || !value.reasons.every((r) => typeof r === "string")) return null;
+  return { count: value.count, reasons: [...value.reasons] };
 }
 
 export function computeGrade(diagnostics, jobStatus) {
@@ -103,7 +111,7 @@ export function buildPayload(mode, inputPath, options) {
 
 const MBOX_OPTION_KEYS = [
   "strip_signatures", "strip_disclaimers", "strip_quoted_headers",
-  "strip_signature_images", "strip_tracking_pixels", "embed_inline_images",
+  "strip_signature_images", "strip_tracking_pixels", "strip_hidden_text", "embed_inline_images",
   "include_all_headers", "include_raw_html", "no_calendar_summary",
   "allow_fallback_on_html_error", "allow_html_repair_on_panic",
   "thread_mode", "thread_order",

@@ -2,12 +2,12 @@ Subject: Re: webhook retry + DLQ double-count
 From: Sam Ortiz <sam@example.com>
 To: Priya Nair <priya@example.com>
 Date: Mon, 02 Mar 2026 09:00:00 +0000
-Message-ID: <177999632397.6867.6424345712799850344@example.com>
+Message-ID: <a10a4d1b9dfd13d4b9f0a6d60d6a1380@example.com>
 MIME-Version: 1.0
 Content-Type: multipart/alternative;
- boundary="===============7647815167985243219=="
+ boundary="===============bench37ae819ca7b70289ba155ac6=="
 
---===============7647815167985243219==
+--===============bench37ae819ca7b70289ba155ac6==
 Content-Type: text/plain; charset="utf-8"
 Content-Transfer-Encoding: quoted-printable
 
@@ -20,7 +20,7 @@ oks healthy across the sample.
 One edge case though: the dead-letter queue still double-counts on the final =
 retry attempt before it gives up.
 
---===============7647815167985243219==
+--===============bench37ae819ca7b70289ba155ac6==
 Content-Type: text/html; charset="utf-8"
 Content-Transfer-Encoding: quoted-printable
 MIME-Version: 1.0
@@ -41,4 +41,4 @@ gin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex=
 ounts on the final retry attempt before it gives up.</div></blockquote></div>=
 </blockquote></div></div>
 
---===============7647815167985243219==--
+--===============bench37ae819ca7b70289ba155ac6==--

@@ -81,6 +81,7 @@ PRESETS: dict[str, dict[str, bool]] = {
     "default": {
         "strip_signatures": True,
         "strip_tracking_pixels": True,
+        "strip_hidden_text": True,
         "strip_signature_images": True,
     },
     "clean": {
@@ -88,18 +89,21 @@ PRESETS: dict[str, dict[str, bool]] = {
         "strip_disclaimers": True,
         "strip_quoted_headers": True,
         "strip_tracking_pixels": True,
+        "strip_hidden_text": True,
         "strip_signature_images": True,
     },
     "verbose": {
         "include_all_headers": True,
         "include_raw_html": True,
+        "strip_hidden_text": False,
     },
-    "raw": {},
+    "raw": {"strip_hidden_text": False},
 }
 
 
 _CONVERSION_FLAGS = frozenset({
     "strip_signatures", "strip_disclaimers", "strip_tracking_pixels",
+    "strip_hidden_text",
     "strip_signature_images", "strip_quoted_headers", "embed_inline_images",
     "include_all_headers", "include_raw_html", "no_calendar_summary",
     "dry_run", "thread_mode", "thread_order",
@@ -171,6 +175,7 @@ def convert_eml(
     strip_signatures: bool | None = None,
     strip_disclaimers: bool | None = None,
     strip_tracking_pixels: bool | None = None,
+    strip_hidden_text: bool | None = None,
     strip_signature_images: bool | None = None,
     strip_quoted_headers: bool | None = None,
     embed_inline_images: bool | None = None,
@@ -225,6 +230,7 @@ def convert_eml_to_bundle(
     strip_signatures: bool | None = None,
     strip_disclaimers: bool | None = None,
     strip_tracking_pixels: bool | None = None,
+    strip_hidden_text: bool | None = None,
     strip_signature_images: bool | None = None,
     strip_quoted_headers: bool | None = None,
     embed_inline_images: bool | None = None,
@@ -290,6 +296,7 @@ def convert_directory(
     strip_signatures: bool | None = None,
     strip_disclaimers: bool | None = None,
     strip_tracking_pixels: bool | None = None,
+    strip_hidden_text: bool | None = None,
     strip_signature_images: bool | None = None,
     strip_quoted_headers: bool | None = None,
     embed_inline_images: bool | None = None,
@@ -363,6 +370,7 @@ def convert_mbox(
     strip_signatures: bool | None = None,
     strip_disclaimers: bool | None = None,
     strip_tracking_pixels: bool | None = None,
+    strip_hidden_text: bool | None = None,
     strip_signature_images: bool | None = None,
     strip_quoted_headers: bool | None = None,
     embed_inline_images: bool | None = None,
@@ -606,6 +614,7 @@ def get_diagnostics(
     strip_signatures: bool | None = None,
     strip_disclaimers: bool | None = None,
     strip_tracking_pixels: bool | None = None,
+    strip_hidden_text: bool | None = None,
     strip_signature_images: bool | None = None,
     strip_quoted_headers: bool | None = None,
     embed_inline_images: bool | None = None,
@@ -622,9 +631,11 @@ def get_diagnostics(
 
     Always returns JSON with: state (normal/degraded/review_recommended),
     selected_body, segmentation_path, client_hint, confidence,
-    fallback_used, and warnings. Two keys are conditional: stripped_images
-    appears only when images were removed, and attachments only when the
-    message had attachments eligible for retention.
+    fallback_used, and warnings. Three keys are conditional: stripped_images
+    appears only when images were removed, stripped_hidden_text
+    ({count, reasons}; reason labels only, never the stripped content)
+    appears only when hidden text was removed, and attachments only when
+    the message had attachments eligible for retention.
     """
     source = _check_eml_source(eml_path)
 

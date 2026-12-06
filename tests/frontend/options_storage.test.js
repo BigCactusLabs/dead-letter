@@ -74,3 +74,11 @@ test("applyStoredOptions tolerates null / non-object input", () => {
 test("OPTION_ENUM_VALIDATORS export covers exactly the expected enum fields", () => {
   assert.deepEqual(Object.keys(OPTION_ENUM_VALIDATORS).sort(), ["thread_mode", "thread_order"]);
 });
+
+
+test("applyStoredOptions keeps strip_hidden_text default true when absent and honours stored false", () => {
+  const defaults = { ...DEFAULTS, strip_hidden_text: true };
+  assert.equal(applyStoredOptions({ strip_signatures: true }, defaults).strip_hidden_text, true);
+  assert.equal(applyStoredOptions({ strip_hidden_text: false }, defaults).strip_hidden_text, false);
+  assert.equal(applyStoredOptions({ strip_hidden_text: "no" }, defaults).strip_hidden_text, true);
+});

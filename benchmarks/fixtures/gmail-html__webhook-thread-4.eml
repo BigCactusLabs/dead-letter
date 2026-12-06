@@ -2,12 +2,12 @@ Subject: Re: webhook retry + DLQ double-count
 From: Sam Ortiz <sam@example.com>
 To: Priya Nair <priya@example.com>
 Date: Mon, 02 Mar 2026 09:00:00 +0000
-Message-ID: <177999632397.6867.4588769008385998826@example.com>
+Message-ID: <65a16616fbae1003af874a2d490a4ee2@example.com>
 MIME-Version: 1.0
 Content-Type: multipart/alternative;
- boundary="===============7878291733981976099=="
+ boundary="===============bench7cbad9ecc44e427641f357ef=="
 
---===============7878291733981976099==
+--===============bench7cbad9ecc44e427641f357ef==
 Content-Type: text/plain; charset="utf-8"
 Content-Transfer-Encoding: quoted-printable
 
@@ -23,7 +23,7 @@ retry attempt before it gives up.
 Good catch =E2=80=94 patching the counter now, will redeploy to staging in ab=
 out ten minutes and ping you to re-test.
 
---===============7878291733981976099==
+--===============bench7cbad9ecc44e427641f357ef==
 Content-Type: text/html; charset="utf-8"
 Content-Transfer-Encoding: quoted-printable
 MIME-Version: 1.0
@@ -50,4 +50,4 @@ patching the counter now, will redeploy to staging in about ten minutes and p=
 ing you to re-test.</div></blockquote></div></blockquote></div></blockquote><=
 /div></div>
 
---===============7878291733981976099==--
+--===============bench7cbad9ecc44e427641f357ef==--

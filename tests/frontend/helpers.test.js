@@ -120,6 +120,7 @@ test("buildMboxPayload selects supported options and normalizes a root-relative 
     strip_quoted_headers: true,
     strip_signature_images: true,
     strip_tracking_pixels: true,
+    strip_hidden_text: false,
     embed_inline_images: false,
     include_all_headers: true,
     include_raw_html: false,
@@ -263,4 +264,18 @@ test("sameData compares JSON-shaped values structurally and keepIfSame keeps equ
   assert.equal(keepIfSame(current, { total: 2, items: [{ id: "x" }] }), current);
   const next = { total: 3, items: [{ id: "x" }] };
   assert.equal(keepIfSame(current, next), next);
+});
+
+test("normalizeDiagnostics passes through stripped_hidden_text as {count, reasons}", async () => {
+  const { normalizeDiagnostics } = await import("../../src/dead_letter/frontend/static/lib/helpers.js");
+  const base = { state: "normal", selected_body: "html", segmentation_path: "html", confidence: "high", warnings: [] };
+  const ok = normalizeDiagnostics({
+    ...base,
+    stripped_hidden_text: { count: 2, reasons: ["css_display_none", "unicode_tag_smuggling"], extra: "x" },
+  });
+  assert.deepEqual(ok.stripped_hidden_text, { count: 2, reasons: ["css_display_none", "unicode_tag_smuggling"] });
+  assert.equal(normalizeDiagnostics(base).stripped_hidden_text, null);
+  for (const bad of [null, "x", { count: "2", reasons: [] }, { count: 1, reasons: "a" }, { count: 1, reasons: [1] }, { count: -1, reasons: [] }]) {
+    assert.equal(normalizeDiagnostics({ ...base, stripped_hidden_text: bad }).stripped_hidden_text, null);
+  }
 });

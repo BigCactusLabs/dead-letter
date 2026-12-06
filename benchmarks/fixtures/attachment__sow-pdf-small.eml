@@ -1,16 +1,17 @@
 From: Dana Whitfield <dana.whitfield@example.com>
 To: Marcus Lee <marcus.lee@vendor.example>
 Date: Mon, 02 Mar 2026 09:00:00 +0000
-Message-ID: <177999632397.6867.13639907648310061345@example.com>
+Message-ID: <c14ad1b6e89211ab17b85c13b7df0075@example.com>
 MIME-Version: 1.0
 Subject: Q1 vendor SOW =?utf-8?b?4oCU?= signed copy attached
-Content-Type: multipart/mixed; boundary="===============4766450618129613736=="
+Content-Type: multipart/mixed;
+ boundary="===============bench1f55ff01445b2fc5b30601eb=="
 
---===============4766450618129613736==
+--===============bench1f55ff01445b2fc5b30601eb==
 Content-Type: multipart/alternative;
- boundary="===============6625458139993949977=="
+ boundary="===============bench4b6fd2d27b17d7638dfddb66=="
 
---===============6625458139993949977==
+--===============bench4b6fd2d27b17d7638dfddb66==
 Content-Type: text/plain; charset="utf-8"
 Content-Transfer-Encoding: quoted-printable
 
@@ -30,7 +31,7 @@ Subject: RE: Q1 vendor SOW & budget sign-off
 Thanks Dana &#8212; attaching the updated figures now. The day-rate line move=
 d up 4% but the total is still under the approved ceiling.
 
---===============6625458139993949977==
+--===============bench4b6fd2d27b17d7638dfddb66==
 Content-Type: text/html; charset="utf-8"
 Content-Transfer-Encoding: quoted-printable
 MIME-Version: 1.0
@@ -88,9 +89,9 @@ g.<o:p></o:p></p>
 </body>
 </html>
 
---===============6625458139993949977==--
+--===============bench4b6fd2d27b17d7638dfddb66==--
 
---===============4766450618129613736==
+--===============bench1f55ff01445b2fc5b30601eb==
 Content-Type: application/pdf
 Content-Transfer-Encoding: base64
 Content-Disposition: attachment; filename="Q1_vendor_SOW_signed.pdf"
@@ -816,4 +817,4 @@ ONE2L35NobgU9AyHiD4DWkEjPBEUjJT4pX3N1IT/Ca8DzgVj2ccX6XgQ5l8uBevb/ear8jtBsQbq
 IE1T1fMPuW88Akdr/amLGuG7nIksneRWZKOuVr0Hc+lFpeQY1Hy2c7HlMa0EkXjzAESWEc1TTEQ2
 3p3dF84WmoSN3sS5iIEIxmZ7FvcFh/sEOaU//kPuvvQTFw==
 
---===============4766450618129613736==--
+--===============bench1f55ff01445b2fc5b30601eb==--

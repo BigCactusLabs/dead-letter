@@ -75,6 +75,7 @@ class ConvertOptions:
     strip_quoted_headers: bool = False
     strip_signature_images: bool = False
     strip_tracking_pixels: bool = False
+    strip_hidden_text: bool = True
     embed_inline_images: bool = False
     include_all_headers: bool = False
     include_raw_html: bool = False

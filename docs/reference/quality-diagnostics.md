@@ -37,6 +37,10 @@ This summary is intended for operator review. It is not the raw internal convers
   - `category`: `signature_image | tracking_pixel`
   - `reason`: detection layer that matched (e.g., `gmail_signature_wrapper`, `front_signature_wrapper`, `thunderbird_signature_wrapper`, `apple_mail_signature_wrapper`, `gmail_mail_sig_url`, `filename_pattern:logo`, `structural_boundary_extension`, `dimension_heuristic`, `hidden_image`). Filename patterns are checked in a fixed order (`logo`, `banner`, `signature`, `spacer`, `pixel`, `separator`, then social-network names, then `icon`, `badge`); when several match, the first one names the reason
   - `reference`: the image `src` or CID that was stripped
+- `stripped_hidden_text`: `{count, reasons}` (present only when `strip_hidden_text` is enabled, the default, and hidden text was removed; omitted otherwise)
+  - `count`: number of hidden-text blocks or Unicode tag runs removed
+  - `reasons`: sorted, de-duplicated labels such as `css_display_none`, `html_hidden_attr`, `css_mso_hide`, `css_opacity_zero`, `css_visibility_hidden`, `css_font_size_zero`, `css_zero_size_clip`, `css_clip_hidden`, `css_offscreen_indent`, `css_color_transparent`, `css_matching_bg_color`, `unicode_tag_smuggling`
+  - No-payload-echo guarantee: only the count and reason labels are reported. The stripped text is never placed in diagnostics, warnings, logs, or errors.
 - `attachments`: `{referenced, retained}` counts, populated when the message has attachments eligible for retention. The job-status API returns `null` when there are none (same convention as `client_hint`); the raw MCP diagnostics dict and per-job report omit the key entirely.
   - `referenced`: attachment count before any filtering pass — this includes both `filter_images` exclusions (signature-image/tracking-pixel layers) and the unreferenced-inline-asset pass, so an image removed by either path is still counted
   - `retained`: attachment count written to the rendered output and bundle
@@ -163,6 +167,21 @@ Warnings are additive. The pipeline prefers preserving extra content over deleti
 }
 ```
 
+### Normal with stripped hidden text
+
+```json
+{
+  "state": "normal",
+  "selected_body": "html",
+  "segmentation_path": "html",
+  "client_hint": null,
+  "confidence": "high",
+  "fallback_used": null,
+  "warnings": [],
+  "stripped_hidden_text": {"count": 3, "reasons": ["css_display_none", "unicode_tag_smuggling"]}
+}
+```
+
 ### Normal with stripped signature images
 
 ```json
@@ -223,7 +242,7 @@ The frontend computes a categorical grade from `state` for glanceable trust sign
 
 The grade badge renders inline in the done workspace header with an SVG icon. Diagnostics auto-expand when grade is Review.
 
-`stripped_images` does not affect grade — stripping is expected behavior when enabled. Stripped images are surfaced as a clickable summary below the done counts.
+`stripped_hidden_text` likewise does not affect grade or `state`; it is a count and reason labels only. `stripped_images` does not affect grade — stripping is expected behavior when enabled. Stripped images are surfaced as a clickable summary below the done counts.
 Those entries correspond to assets removed from the retained output, so the same
 images may be absent from rendered Markdown and bundle attachment artifacts.
 

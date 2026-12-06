@@ -7,6 +7,7 @@ import re
 from selectolax.lexbor import LexborNode
 
 from dead_letter.core._html_parser import parse_html
+from dead_letter.core.hidden_text import HiddenTextStats, strip_hidden_from_tree
 
 from dead_letter.core.types import StrippedImage, StrippedImageCategory
 
@@ -149,10 +150,13 @@ def filter_images_with_remaining_cids(
     *,
     strip_signature_images: bool,
     strip_tracking_pixels: bool,
+    hidden_text_stats: HiddenTextStats | None = None,
 ) -> tuple[str, list[StrippedImage], set[str]]:
     """Remove noise images and also report surviving ``cid:`` references.
 
     When both flags are false, filtering is skipped and ``remaining_cids`` is empty.
+    When ``hidden_text_stats`` is given, hidden text is stripped from the same
+    parsed tree after image filtering, so the HTML is parsed only once.
     """
     if not strip_signature_images and not strip_tracking_pixels:
         return html, [], set()
@@ -201,6 +205,9 @@ def filter_images_with_remaining_cids(
 
     for node in to_remove:
         node.decompose()
+
+    if hidden_text_stats is not None:
+        strip_hidden_from_tree(tree, hidden_text_stats)
 
     body = tree.body
     html_out = (body.html if body else tree.html) or ""

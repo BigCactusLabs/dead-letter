@@ -60,6 +60,33 @@ def test_resolve_options_raw_preset():
     assert opts.include_raw_html is False
 
 
+def test_resolve_options_strip_hidden_text_by_preset():
+    from dead_letter.backend.mcp_server import _resolve_options
+
+    assert _resolve_options("default").strip_hidden_text is True
+    assert _resolve_options("clean").strip_hidden_text is True
+    assert _resolve_options("verbose").strip_hidden_text is False
+    assert _resolve_options("raw").strip_hidden_text is False
+
+
+def test_resolve_options_strip_hidden_text_override():
+    from dead_letter.backend.mcp_server import _resolve_options
+
+    assert _resolve_options("default", strip_hidden_text=False).strip_hidden_text is False
+    assert _resolve_options("raw", strip_hidden_text=True).strip_hidden_text is True
+    assert _resolve_options("default", strip_hidden_text=None).strip_hidden_text is True
+
+
+def test_mcp_tools_expose_strip_hidden_text():
+    import inspect
+
+    from dead_letter.backend import mcp_server
+
+    for name in ("convert_eml", "convert_eml_to_bundle", "convert_directory", "convert_mbox", "get_diagnostics"):
+        param = inspect.signature(getattr(mcp_server, name)).parameters["strip_hidden_text"]
+        assert param.default is None
+
+
 def test_resolve_options_override_beats_preset():
     from dead_letter.backend.mcp_server import _resolve_options
 
