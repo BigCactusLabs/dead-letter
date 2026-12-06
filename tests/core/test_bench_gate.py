@@ -112,7 +112,7 @@ def test_bench_specific_fidelity_checks(_bench_rows: dict) -> None:
     assert _bench_rows["newsletter__acme-weekly"].checks["tracking_pixel_removed"] == "pass"
     assert _bench_rows["newsletter__acme-weekly"].checks["links_retained"] == "pass"
     assert _bench_rows["html-only__ci-alert"].checks["links_retained"] == "pass"
-    for name in _BENCH_ATTACHMENT_FIXTURES[:2]:
+    for name in _BENCH_ATTACHMENT_FIXTURES:
         assert _bench_rows[name].checks["attachment_filenames_retained"] == "pass", name
     assert _bench_rows["plaintext__standup-thread"].checks["signature_stripped"] == "n/a"
 

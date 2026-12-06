@@ -116,7 +116,7 @@ cancellation limitations.
 - `strip_quoted_headers`
 - `strip_signature_images`
 - `strip_tracking_pixels`
-- `strip_hidden_text` — default `true`. Prompt-injection defence: before sanitization, removes HTML text hidden via inline CSS or attributes (`display:none`, the `hidden` attribute, `mso-hide:all`, `opacity:0`, `visibility:hidden|collapse`, zero `font-size`, zero-size `overflow:hidden` clip boxes, `clip: rect(0,0,0,0)` / `clip-path: inset(>=50%)`, large negative `text-indent`, transparent text colour, and text colour matching an explicitly declared background). Visible descendants that explicitly override the hiding (for example `visibility:visible`, a positive `font-size`, or a contrasting `color`) are preserved, and a background is never assumed when none is declared. Unicode Tag characters U+E0000–U+E007F are removed from HTML and plain-text bodies. Diagnostics report only a count and reason labels (`stripped_hidden_text`), never the stripped text.
+- `strip_hidden_text` — default `true` (keyword-only on `ConvertOptions` to preserve positional compatibility). Prompt-injection defence: before sanitization, removes HTML text hidden via inline CSS or attributes (`display:none`, the `hidden` attribute, `mso-hide:all`, `opacity:0`, `visibility:hidden|collapse`, zero `font-size`, zero-size `overflow:hidden` clip boxes, positioned `clip: rect(0,0,0,0)` / `clip-path: inset(>=50%)`, clipped or nowrap large negative `text-indent`, transparent text colour, and text colour matching an explicitly declared background). Visible descendants that explicitly override the hiding (for example `visibility:visible`, a positive `font-size`, or a contrasting `color`) are preserved, and a background is never assumed when none is declared. Unicode Tag characters U+E0000–U+E007F are removed from HTML and plain-text bodies (and from `stripped_images[].reference` in diagnostics), re-sanitizing HTML whenever stripping mutates it. Diagnostics report only a count and reason labels (`stripped_hidden_text`), never the stripped text.
 - `embed_inline_images`
 - `include_all_headers`
 - `include_raw_html`
@@ -866,7 +866,7 @@ Response (`200`):
     "fallback_used": "plain_text_reply_parser|html_failure_plain_text_fallback|html_markdown_panic_repaired|null",
     "warnings": [{"code": "string", "message": "string", "severity": "warning"}],
     "stripped_images": [{"category": "signature_image|tracking_pixel", "reason": "string", "reference": "string"}],
-    "stripped_hidden_text": {"count": "int", "reasons": ["string"]},
+    "stripped_hidden_text": {"count": "int", "reasons": ["string"]} | null,
     "attachments": {"referenced": 0, "retained": 0}
   },
   "report_path": "string|null",
@@ -902,7 +902,7 @@ defined above. The following diagnostics/report rules describe EML jobs:
 - `state="review_recommended"` means conversion succeeded, but the operator should inspect the Markdown before relying on it.
 - `diagnostics` is an operator-safe summary, not the raw internal conversion trace.
 - `diagnostics.stripped_images[].reason` is a detector label such as `gmail_signature_wrapper`, `front_signature_wrapper`, `dimension_heuristic`, or `hidden_image`.
-- `diagnostics.stripped_hidden_text` is conditional: present only when `strip_hidden_text` is enabled and at least one hidden-text block or Unicode tag character run was removed. `reasons` is a sorted, de-duplicated list of labels such as `css_display_none`, `html_hidden_attr`, `css_mso_hide`, `css_opacity_zero`, `css_visibility_hidden`, `css_font_size_zero`, `css_zero_size_clip`, `css_clip_hidden`, `css_offscreen_indent`, `css_color_transparent`, `css_matching_bg_color`, `unicode_tag_smuggling`. It never contains the stripped text and does not affect `state`.
+- `diagnostics.stripped_hidden_text` is populated only when `strip_hidden_text` is enabled and at least one hidden-text block or Unicode tag character run was removed (returned as `null` by the job-status API when absent, matching `attachments`, and omitted from raw MCP diagnostics dicts and per-job reports). `reasons` is a sorted, de-duplicated list of labels such as `css_display_none`, `html_hidden_attr`, `css_mso_hide`, `css_opacity_zero`, `css_visibility_hidden`, `css_font_size_zero`, `css_zero_size_clip`, `css_clip_hidden`, `css_offscreen_indent`, `css_color_transparent`, `css_matching_bg_color`, `unicode_tag_smuggling`. It never contains the stripped text and does not affect `state`.
 
 `404` means unknown job id or a previously terminal job that has been evicted from retention.
 

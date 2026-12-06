@@ -152,10 +152,12 @@ def _strip_html(markup: str) -> str:
 
 
 def attachment_names(msg: EmailMessage) -> list[str]:
-    names = []
-    for part in msg.iter_attachments():
+    names: list[str] = []
+    for part in msg.walk():
+        if part.is_multipart():
+            continue
         name = part.get_filename()
-        if name:
+        if name and name not in names:
             names.append(name)
     return names
 

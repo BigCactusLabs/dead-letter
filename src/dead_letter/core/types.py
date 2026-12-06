@@ -75,7 +75,6 @@ class ConvertOptions:
     strip_quoted_headers: bool = False
     strip_signature_images: bool = False
     strip_tracking_pixels: bool = False
-    strip_hidden_text: bool = True
     embed_inline_images: bool = False
     include_all_headers: bool = False
     include_raw_html: bool = False
@@ -87,6 +86,7 @@ class ConvertOptions:
     thread_mode: ThreadMode = ThreadMode.LATEST
     thread_order: ThreadOrder = ThreadOrder.OLDEST_FIRST
     report: bool = False
+    strip_hidden_text: bool = field(default=True, kw_only=True)
 
     def __post_init__(self) -> None:
         if not isinstance(self.thread_mode, ThreadMode):

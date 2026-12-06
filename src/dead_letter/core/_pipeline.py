@@ -764,8 +764,11 @@ def _build_pipeline_snapshot(
     # mutated HTML fragments must keep already_sanitized=False.
     sanitized_html_body = sanitize_html(filtered_html_body) if filtered_html_body else filtered_html_body
     if hidden_text_stats is not None and sanitized_html_body:
-        # After sanitization so entity-encoded tag characters are decoded first.
-        sanitized_html_body = strip_unicode_tags(sanitized_html_body, hidden_text_stats)
+        # After sanitization so entity-encoded tag characters are decoded first;
+        # re-sanitize whenever stripping mutates the HTML before trusting it.
+        cleaned_html_body = strip_unicode_tags(sanitized_html_body, hidden_text_stats)
+        if cleaned_html_body != sanitized_html_body:
+            sanitized_html_body = sanitize_html(cleaned_html_body)
 
     raw_html: str | None = None
     threaded: ThreadedContent | None = None
@@ -963,7 +966,11 @@ def _build_pipeline_snapshot(
     )
     if diagnostics is not None and stripped_images:
         diagnostics["stripped_images"] = [
-            {"category": s.category.value, "reason": s.reason, "reference": s.reference}
+            {
+                "category": s.category.value,
+                "reason": s.reason,
+                "reference": strip_unicode_tags(s.reference) if options.strip_hidden_text else s.reference,
+            }
             for s in stripped_images
         ]
     if diagnostics is not None and hidden_text_stats is not None:

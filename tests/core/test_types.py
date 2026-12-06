@@ -100,7 +100,6 @@ def test_convert_options_contract_fields() -> None:
         "strip_quoted_headers",
         "strip_signature_images",
         "strip_tracking_pixels",
-        "strip_hidden_text",
         "embed_inline_images",
         "include_all_headers",
         "include_raw_html",
@@ -112,7 +111,22 @@ def test_convert_options_contract_fields() -> None:
         "thread_mode",
         "thread_order",
         "report",
+        "strip_hidden_text",
     ]
+
+
+def test_convert_options_positional_slots_preserve_dry_run_and_delete_eml() -> None:
+    # Regression (F1): adding strip_hidden_text must never shift pre-existing
+    # positional slots (passing True in the 13th dry_run slot must not set delete_eml).
+    options = ConvertOptions(
+        False, False, False, False, False,
+        False, False, False, False, False, False,
+        False,  # delete_eml (slot 12)
+        True,   # dry_run (slot 13)
+    )
+    assert options.delete_eml is False
+    assert options.dry_run is True
+    assert options.strip_hidden_text is True
 
 
 def test_convert_options_normalizes_string_thread_mode() -> None:

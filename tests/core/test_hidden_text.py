@@ -71,11 +71,11 @@ def _tag_smuggle(ascii_payload: str) -> str:
         ('<div style="font-size:0.0pt">SECRET_PAYLOAD</div>', REASON_FONT_SIZE_ZERO),
         ('<div style="max-height:0;overflow:hidden">SECRET_PAYLOAD</div>', REASON_ZERO_SIZE_CLIP),
         ('<div style="height:0px;width:0px;overflow:clip">SECRET_PAYLOAD</div>', REASON_ZERO_SIZE_CLIP),
-        ('<div style="clip:rect(0, 0, 0, 0)">SECRET_PAYLOAD</div>', REASON_CLIP_HIDDEN),
+        ('<div style="position:absolute;clip:rect(0, 0, 0, 0)">SECRET_PAYLOAD</div>', REASON_CLIP_HIDDEN),
         ('<div style="clip-path:inset(100%)">SECRET_PAYLOAD</div>', REASON_CLIP_HIDDEN),
         ('<div style="clip-path:inset(50%)">SECRET_PAYLOAD</div>', REASON_CLIP_HIDDEN),
-        ('<div style="text-indent:-9999px">SECRET_PAYLOAD</div>', REASON_OFFSCREEN_INDENT),
-        ('<div style="text-indent:-200em">SECRET_PAYLOAD</div>', REASON_OFFSCREEN_INDENT),
+        ('<div style="text-indent:-9999px;overflow:hidden">SECRET_PAYLOAD</div>', REASON_OFFSCREEN_INDENT),
+        ('<div style="text-indent:-200em;white-space:nowrap">SECRET_PAYLOAD</div>', REASON_OFFSCREEN_INDENT),
         ('<span style="color:transparent">SECRET_PAYLOAD</span>', REASON_COLOR_TRANSPARENT),
         ('<span style="color:rgba(0,0,0,0)">SECRET_PAYLOAD</span>', REASON_COLOR_TRANSPARENT),
         ('<span style="color:hsla(120,50%,50%,0)">SECRET_PAYLOAD</span>', REASON_COLOR_TRANSPARENT),
@@ -214,3 +214,162 @@ def test_4000_nested_divs_linear_and_no_recursion_error() -> None:
     assert "HIDDEN_DEEP" not in cleaned
     assert stats.count == 1
     assert stats.reasons == {REASON_DISPLAY_NONE}
+
+
+def test_f2_html_only_all_hidden_does_not_resurrect_via_plain_fallback(tmp_path: Path) -> None:
+    eml = _write_eml(
+        tmp_path,
+        "all_hidden.eml",
+        html='<html><body><div style="display:none">ALL_HIDDEN_INJECT</div></body></html>',
+    )
+    res, diag = convert_to_bundle_with_diagnostics(
+        eml, bundle_root=tmp_path / "b", source_handling="copy", options=ConvertOptions()
+    )
+    assert res.success is True and res.markdown is not None
+    md = res.markdown.read_text(encoding="utf-8")
+    assert "ALL_HIDDEN_INJECT" not in md
+    assert diag is not None and diag["stripped_hidden_text"]["count"] == 1
+
+
+def test_f2_multipart_with_genuine_plain_alternative_still_works(tmp_path: Path) -> None:
+    eml = _write_eml(
+        tmp_path,
+        "multi.eml",
+        plain="Genuine plain fallback body.",
+        html='<html><body><div style="display:none">HIDDEN_HTML_ONLY</div></body></html>',
+    )
+    out = tmp_path / "multi.md"
+    res = convert(eml, output=out, options=ConvertOptions())
+    assert res.success is True
+    md = out.read_text(encoding="utf-8")
+    assert "HIDDEN_HTML_ONLY" not in md
+    assert "Genuine plain fallback body." in md
+
+
+def test_f3_malformed_style_tags_precheck_stays_linear() -> None:
+    from dead_letter.core.hidden_text import may_contain_hidden_html
+
+    evil = "<style>" * 4000 + "a<b" + "</style>"
+    started = time.perf_counter()
+    assert may_contain_hidden_html(evil) is True
+    assert (time.perf_counter() - started) * 1000 < 50.0
+
+
+def test_f4_unicode_tags_inside_js_url_resanitized(tmp_path: Path) -> None:
+    eml = _write_eml(
+        tmp_path,
+        "js_tag.eml",
+        html='<p><a href="jav&#xE0061;script:alert(1)">Click</a> visible</p>',
+    )
+    out = tmp_path / "js_tag.md"
+    res = convert(eml, output=out, options=ConvertOptions())
+    assert res.success is True
+    md = out.read_text(encoding="utf-8")
+    assert "javascript:" not in md.lower()
+    assert "visible" in md
+
+
+def test_f5_unquoted_style_attribute_never_bypasses_precheck(tmp_path: Path) -> None:
+    from dead_letter.core.hidden_text import may_contain_hidden_html
+
+    html = '<p>Visible</p><span style=color:transparent data-x=1>UNQUOTED_SECRET</span>'
+    assert may_contain_hidden_html(html) is True
+    eml = _write_eml(tmp_path, "unquoted.eml", html=html)
+    out = tmp_path / "unquoted.md"
+    res = convert(eml, output=out, options=ConvertOptions())
+    assert res.success is True
+    md = out.read_text(encoding="utf-8")
+    assert "Visible" in md
+    assert "UNQUOTED_SECRET" not in md
+
+
+def test_f6_stripped_image_reference_strips_unicode_tags_in_diagnostics(tmp_path: Path) -> None:
+    smuggled = _tag_smuggle("EXFIL")
+    html = f'<p>Body</p><img src="https://track.example.test/p.gif?x={smuggled}" width="1" height="1">'
+    eml = _write_eml(tmp_path, "pixel_tag.eml", html=html)
+    res, diag = convert_to_bundle_with_diagnostics(
+        eml,
+        bundle_root=tmp_path / "b",
+        source_handling="copy",
+        options=ConvertOptions(strip_tracking_pixels=True, strip_hidden_text=True),
+    )
+    assert res.success is True and diag is not None
+    assert smuggled not in json.dumps(diag)
+
+
+def test_f7_non_finite_rgb_color_never_raises_overflow(tmp_path: Path) -> None:
+    eml = _write_eml(
+        tmp_path,
+        "inf_color.eml",
+        html='<p style="color:rgb(1e309, 0, 0);background:#fff">Still convertible</p>',
+    )
+    out = tmp_path / "inf_color.md"
+    res = convert(eml, output=out, options=ConvertOptions())
+    assert res.success is True
+    assert "Still convertible" in out.read_text(encoding="utf-8")
+
+
+def test_f8_shorthand_and_longhand_declaration_order(tmp_path: Path) -> None:
+    html = (
+        '<div style="font-size:0; font:14px Arial">KEEP_FONT_OVERRIDE</div>'
+        '<div style="font:14px Arial; font-size:0">DROP_FONT_ZERO_LATER</div>'
+        '<div style="background-color:#ffffff; background:#1a1a2e; color:#ffffff">KEEP_BG_OVERRIDE</div>'
+    )
+    eml = _write_eml(tmp_path, "order.eml", html=html)
+    out = tmp_path / "order.md"
+    res = convert(eml, output=out, options=ConvertOptions())
+    assert res.success is True
+    md = out.read_text(encoding="utf-8")
+    assert "KEEP_FONT_OVERRIDE" in md
+    assert "DROP_FONT_ZERO_LATER" not in md
+    assert "KEEP_BG_OVERRIDE" in md
+
+
+def test_f9_f10_static_clip_and_unclipped_multiline_indent_preserved(tmp_path: Path) -> None:
+    html = (
+        '<div style="clip:rect(0, 0, 0, 0)">KEEP_STATIC_CLIP</div>'
+        '<div style="position:absolute;clip:rect(0px, 1em, 10px, 2px)">KEEP_MIXED_UNIT_CLIP</div>'
+        '<div style="text-indent:-9999px">KEEP_UNCLIPPED_INDENT<br>Second visible line</div>'
+    )
+    eml = _write_eml(tmp_path, "clip_indent.eml", html=html)
+    out = tmp_path / "clip_indent.md"
+    res = convert(eml, output=out, options=ConvertOptions())
+    assert res.success is True
+    md = out.read_text(encoding="utf-8")
+    assert "KEEP_STATIC_CLIP" in md
+    assert "KEEP_MIXED_UNIT_CLIP" in md
+    assert "KEEP_UNCLIPPED_INDENT" in md
+    assert "Second visible line" in md
+
+
+def test_f11_cid_only_duplicated_inside_hidden_subtree_is_excluded(tmp_path: Path) -> None:
+    msg = EmailMessage()
+    msg["From"] = "Sender <sender@example.test>"
+    msg["To"] = "Recipient <recipient@example.test>"
+    msg["Subject"] = "Hidden duplicate CID"
+    msg["Date"] = "Mon, 02 Mar 2026 09:00:00 +0000"
+    msg.set_content("Plain")
+    msg.add_alternative(
+        '<html><body><p>Body <img src="cid:realphoto" width="400" height="300"></p>'
+        '<div style="display:none"><img src="cid:siglogo"></div>'
+        '<div class="gmail_signature"><img src="cid:siglogo"></div>'
+        "</body></html>",
+        subtype="html",
+    )
+    html_part = msg.get_payload(1)
+    assert isinstance(html_part, EmailMessage)
+    html_part.add_related(b"SIG", maintype="image", subtype="png", cid="<siglogo>", filename="siglogo.png")
+    html_part.add_related(b"PHOTO", maintype="image", subtype="png", cid="<realphoto>", filename="realphoto.png")
+    eml = tmp_path / "cid_hidden.eml"
+    eml.write_bytes(msg.as_bytes())
+
+    out = tmp_path / "cid_hidden.md"
+    res = convert(
+        eml,
+        output=out,
+        options=ConvertOptions(strip_signature_images=True, strip_tracking_pixels=True, strip_hidden_text=True),
+    )
+    assert res.success is True
+    assert "realphoto.png" in res.attachments
+    assert "siglogo.png" not in res.attachments
+

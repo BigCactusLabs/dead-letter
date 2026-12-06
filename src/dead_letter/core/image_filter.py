@@ -207,7 +207,15 @@ def filter_images_with_remaining_cids(
         node.decompose()
 
     if hidden_text_stats is not None:
-        strip_hidden_from_tree(tree, hidden_text_stats)
+        if strip_hidden_from_tree(tree, hidden_text_stats):
+            # Recompute surviving CIDs after hidden subtrees are removed so a
+            # stripped image whose only other copy lived inside hidden HTML is
+            # not falsely kept as referenced.
+            remaining_cids = {
+                src.removeprefix("cid:")
+                for img in tree.css("img")
+                if (src := (img.attributes.get("src", "") or "")).startswith("cid:")
+            }
 
     body = tree.body
     html_out = (body.html if body else tree.html) or ""

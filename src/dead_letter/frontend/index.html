@@ -712,10 +712,13 @@
                   <input type="checkbox" x-model="options.strip_signature_images" /> Strip signature images</label>
                 <label :class="{ 'opt--strip-active': options.strip_tracking_pixels }">
                   <input type="checkbox" x-model="options.strip_tracking_pixels" /> Strip tracking pixels</label>
-                <label>
-                  <input type="checkbox" x-model="options.strip_hidden_text" /> Strip hidden text</label>
                 <label :class="{ 'opt--verbose-active': options.embed_inline_images }">
                   <input type="checkbox" x-model="options.embed_inline_images" /> Embed inline images</label>
+
+                <!-- Safety -->
+                <p class="option-section-title option-section-title--spaced">Safety</p>
+                <label>
+                  <input type="checkbox" x-model="options.strip_hidden_text" /> Strip hidden text</label>
 
                 <!-- Output -->
                 <p class="option-section-title option-section-title--spaced">Output</p>

@@ -16,6 +16,7 @@ never records, logs, or returns the text it removed.
 from __future__ import annotations
 
 import colorsys
+import math
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -51,10 +52,11 @@ _MAY_CONTAIN_HIDDEN_RE = re.compile(
     r"|mso-hide"
     r"|opacity\s*:"
     r"|font(?:-size)?\s*:\s*[^;\"'<>]{0,80}?(?<![\w.#])[+-]?(?:0|\.0)"
-    r"|\bclip\b"
+    r"|\bclip(?:-path)?\b"
     r"|text-indent\s*:\s*-"
-    r"|style\s*=\s*(?:\"(?:[^\"&\\/]|/(?!\*))*+|'(?:[^'&\\/]|/(?!\*))*+"
-    r"|(?:[^\"'\s>&\\/]|/(?!\*))*+)(?:[&\\]|/\*)",
+    r"|transparent\b"
+    r"|(?:rgba|hsla)\s*\("
+    r"|style\s*=\s*(?:[^\"'\s>]|\"(?:[^\"&\\/]|/(?!\*))*+(?:[&\\]|/\*)|'(?:[^'&\\/]|/(?!\*))*+(?:[&\\]|/\*))",
     re.IGNORECASE,
 )
 _COLOR_DECL_RE = re.compile(
@@ -192,37 +194,34 @@ def may_contain_hidden_html(html: str) -> bool:
     if not html:
         return False
     scan_text = _without_style_sheets(html)
+    if scan_text is None:
+        return True
     if _MAY_CONTAIN_HIDDEN_RE.search(scan_text) is not None:
         return True
     return _colors_may_hide(scan_text)
 
 
-def _without_style_sheets(html: str) -> str:
-    """Drop ``<style>`` sheet bodies from the pre-check text.
+def _without_style_sheets(html: str) -> str | None:
+    """Drop ``<style>`` sheet bodies from the pre-check text in strictly O(N).
 
-    Sheets are out of scope and routinely mention ``display:none``. A block is
-    dropped only when its body has no ``<``, ``>`` or quote characters (apart
-    from a legacy ``<!-- -->`` wrapper): that proves the ``<style>`` literal is
-    a real element rather than text inside a comment or attribute value that
-    could be shielding inline markup from the pre-check.
+    Returns ``None`` on any ambiguous or malformed ``<style>`` boundary so the
+    caller routes conservatively to the linear DOM walk without quadratic copies.
     """
     pieces: list[str] = []
     position = 0
-    close: re.Match[str] | None = None
     for opening in _STYLE_OPEN_RE.finditer(html):
         if opening.start() < position:
             continue
-        if close is None or close.start() < opening.end():
-            close = _STYLE_CLOSE_RE.search(html, opening.end())
-            if close is None:
-                break
+        close = _STYLE_CLOSE_RE.search(html, opening.end())
+        if close is None:
+            return None
         inner = html[opening.end():close.start()].strip()
         if inner.startswith("<!--"):
             inner = inner[4:]
         if inner.endswith("-->"):
             inner = inner[:-3]
         if _STYLE_BLOCK_UNSAFE_RE.search(inner) is not None:
-            continue
+            return None
         pieces.append(html[position:opening.start()])
         position = close.end()
     if not pieces:
@@ -281,12 +280,16 @@ def _parse_color(value: str, *, legacy: bool = False) -> Color | None:
         if len(parts) == 4:
             raw_alpha = parts[3]
             alpha = float(raw_alpha[:-1]) / 100.0 if raw_alpha.endswith("%") else float(raw_alpha)
+            if not math.isfinite(alpha):
+                return None
             alpha = min(max(alpha, 0.0), 1.0)
         if match.group(1).startswith("rgb"):
             channels = []
             for part in parts[:3]:
                 number = float(part[:-1]) * 2.55 if part.endswith("%") else float(part)
-                channels.append(int(min(max(round(number), 0), 255)))
+                if not math.isfinite(number):
+                    return None
+                channels.append(int(round(min(max(number, 0.0), 255.0))))
             return (channels[0], channels[1], channels[2], alpha)
         hue_text = parts[0]
         for suffix in ("deg", "turn", "rad", "grad"):
@@ -295,9 +298,14 @@ def _parse_color(value: str, *, legacy: bool = False) -> Color | None:
                     return None
                 hue_text = hue_text[:-3]
                 break
-        hue = (float(hue_text) % 360.0) / 360.0
-        saturation = min(max(float(parts[1].rstrip("%")) / 100.0, 0.0), 1.0)
-        lightness = min(max(float(parts[2].rstrip("%")) / 100.0, 0.0), 1.0)
+        hue_raw = float(hue_text)
+        sat_raw = float(parts[1].rstrip("%"))
+        lit_raw = float(parts[2].rstrip("%"))
+        if not (math.isfinite(hue_raw) and math.isfinite(sat_raw) and math.isfinite(lit_raw)):
+            return None
+        hue = (hue_raw % 360.0) / 360.0
+        saturation = min(max(sat_raw / 100.0, 0.0), 1.0)
+        lightness = min(max(lit_raw / 100.0, 0.0), 1.0)
         red, green, blue = colorsys.hls_to_rgb(hue, lightness, saturation)
         return (round(red * 255), round(green * 255), round(blue * 255), alpha)
     except ValueError:
@@ -414,7 +422,10 @@ def _number_unit(token: str) -> tuple[float, str] | None:
     match = _NUMBER_UNIT_RE.match(token)
     if match is None:
         return None
-    return float(match.group(1)), match.group(2)
+    number = float(match.group(1))
+    if not math.isfinite(number):
+        return None
+    return number, match.group(2)
 
 
 def _font_size_state(value: str) -> bool | None:
@@ -452,14 +463,16 @@ def _clip_rect_hidden(value: str) -> bool:
     tokens = [token for token in re.split(r"[\s,]+", match.group(1).strip()) if token]
     if len(tokens) != 4:
         return False
-    numbers = []
+    coords: list[tuple[float, str]] = []
     for token in tokens:
         parsed = _number_unit(token)
         if parsed is None:
             return False
-        numbers.append(parsed[0])
-    top, right, bottom, left = numbers
-    return right <= left or bottom <= top
+        coords.append(parsed)
+    (top, top_u), (right, right_u), (bottom, bottom_u), (left, left_u) = coords
+    horiz_comparable = (right == 0 and left == 0) or (right_u == left_u)
+    vert_comparable = (bottom == 0 and top == 0) or (bottom_u == top_u)
+    return (horiz_comparable and right <= left) or (vert_comparable and bottom <= top)
 
 
 def _clip_path_hidden(value: str) -> bool:
@@ -501,6 +514,7 @@ def _parse_style(style: str) -> _Style:
         style = _CSS_ESCAPE_RE.sub(_css_unescape, style)
     decls: dict[str, str] = {}
     important: set[str] = set()
+    ordered_decls: list[tuple[str, str, bool]] = []
     for part in _split_declarations(style.lower()):
         name, sep, value = part.partition(":")
         if not sep:
@@ -509,15 +523,23 @@ def _parse_style(style: str) -> _Style:
         value = value.strip()
         stripped = _IMPORTANT_RE.sub("", value)
         is_important = stripped != value
+        clean_val = stripped.strip()
+        ordered_decls.append((name, clean_val, is_important))
         if name in important and not is_important:
             continue
         if is_important:
             important.add(name)
-        decls[name] = stripped.strip()
+        decls[name] = clean_val
     if not decls:
         return _EMPTY_STYLE
 
     get = decls.get
+    has_hidden_overflow = any(
+        token in _HIDDEN_OVERFLOW
+        for prop in _OVERFLOW_PROPS
+        if prop in decls
+        for token in decls[prop].split()
+    )
     subtree_reason: str | None = None
     if get("display") == "none":
         subtree_reason = REASON_DISPLAY_NONE
@@ -525,18 +547,21 @@ def _parse_style(style: str) -> _Style:
         subtree_reason = REASON_MSO_HIDE
     elif "opacity" in decls and _is_zero(decls["opacity"]):
         subtree_reason = REASON_OPACITY_ZERO
-    elif any(prop in decls and _is_zero(decls[prop]) for prop in _SIZE_PROPS) and any(
-        token in _HIDDEN_OVERFLOW
-        for prop in _OVERFLOW_PROPS
-        if prop in decls
-        for token in decls[prop].split()
-    ):
+    elif has_hidden_overflow and any(prop in decls and _is_zero(decls[prop]) for prop in _SIZE_PROPS):
         subtree_reason = REASON_ZERO_SIZE_CLIP
-    elif ("clip" in decls and _clip_rect_hidden(decls["clip"])) or (
+    elif (
+        "clip" in decls
+        and get("position") in ("absolute", "fixed")
+        and _clip_rect_hidden(decls["clip"])
+    ) or (
         "clip-path" in decls and _clip_path_hidden(decls["clip-path"])
     ):
         subtree_reason = REASON_CLIP_HIDDEN
-    elif "text-indent" in decls and _offscreen_indent(decls["text-indent"]):
+    elif (
+        "text-indent" in decls
+        and (has_hidden_overflow or get("white-space") == "nowrap")
+        and _offscreen_indent(decls["text-indent"])
+    ):
         subtree_reason = REASON_OFFSCREEN_INDENT
     if subtree_reason is not None:
         return _Style(subtree_reason=subtree_reason)
@@ -548,25 +573,39 @@ def _parse_style(style: str) -> _Style:
     elif visibility_value == "visible":
         visibility = False
 
+    # Resolve shorthand/longhand pairs in declaration + !important order.
     font_size: bool | None = None
-    if "font" in decls:
-        font_size = _font_shorthand_state(decls["font"])
-    if "font-size" in decls:
-        explicit = _font_size_state(decls["font-size"])
-        if explicit is not None or font_size is None:
-            font_size = explicit
+    font_size_imp = False
+    bg: Any = _NOCHANGE
+    bg_imp = False
+    for name, val, is_imp in ordered_decls:
+        if name in ("font", "font-size"):
+            if font_size_imp and not is_imp:
+                continue
+            cand = _font_shorthand_state(val) if name == "font" else _font_size_state(val)
+            if cand is not None:
+                font_size = cand
+                if is_imp:
+                    font_size_imp = True
+        elif name in ("background", "background-color", "background-image"):
+            if bg_imp and not is_imp:
+                continue
+            if name == "background":
+                bg = _background_color(val)
+                if is_imp:
+                    bg_imp = True
+            elif name == "background-color":
+                explicit_bg = _background_color(val)
+                if explicit_bg is not _NOCHANGE:
+                    bg = explicit_bg
+                    if is_imp:
+                        bg_imp = True
+            elif val not in ("none", ""):
+                bg = _UNKNOWN
+                if is_imp:
+                    bg_imp = True
 
     fg = _foreground_color(decls["color"]) if "color" in decls else _NOCHANGE
-
-    bg: Any = _NOCHANGE
-    if "background" in decls:
-        bg = _background_color(decls["background"])
-    if "background-color" in decls and bg is not _UNKNOWN:
-        explicit_bg = _background_color(decls["background-color"])
-        if explicit_bg is not _NOCHANGE:
-            bg = explicit_bg
-    if "background-image" in decls and decls["background-image"] not in ("none", ""):
-        bg = _UNKNOWN
 
     if visibility is None and font_size is None and fg is _NOCHANGE and bg is _NOCHANGE:
         return _EMPTY_STYLE

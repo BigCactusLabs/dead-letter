@@ -5,7 +5,8 @@ model? This benchmark compares four representations of the same message and
 reports the spread—including cases where a naive approach is *cheaper*.
 
 > dead-letter's value is **fidelity per token**. In the stored synthetic-corpus
-> results below, its aggregate Markdown count is about 88% below raw `.eml`.
+> results below, the median Markdown count across all 11 fixtures is about 89%
+> below the median raw `.eml` count.
 > Naive extraction is often smaller, but discards useful structure and metadata.
 > These results are a comparison of these representations, not a claim of
 > universal optimality or downstream answer quality.
@@ -68,7 +69,7 @@ Synthetic-corpus results, tokenizer `o200k_base` (tiktoken), medians per categor
 <!-- BENCHMARK-TABLE:START (regenerate with: uv run python benchmarks/run.py --markdown-only) -->
 | Category | N | Raw `.eml` | Naive (plain) | Naive (HTML) | dead-letter | vs raw | Attachments kept |
 |---|---:|---:|---:|---:|---:|---:|:--:|
-| attachment | 3 | 126,489 | 134 | 113 | 178 | 100% | 2/2 |
+| attachment | 3 | 126,489 | 134 | 113 | 178 | 100% | 3/3 |
 | gmail-html | 2 | 779 | 84 | 153 | 220 | 72% | n/a |
 | html-only | 1 | 361 | 35 | 35 | 128 | 65% | n/a |
 | newsletter | 1 | 1,582 | 26 | 157 | 430 | 73% | n/a |
@@ -78,7 +79,7 @@ Synthetic-corpus results, tokenizer `o200k_base` (tiktoken), medians per categor
 
 | Fixture | subject | from | links | pixel | sig | attach |
 |---|:--:|:--:|:--:|:--:|:--:|:--:|
-| attachment__logo-proofs | pass | pass | n/a | pass | n/a | n/a |
+| attachment__logo-proofs | pass | pass | n/a | pass | n/a | pass |
 | attachment__sow-pdf-large | pass | pass | n/a | n/a | n/a | pass |
 | attachment__sow-pdf-small | pass | pass | n/a | n/a | n/a | pass |
 | gmail-html__webhook-thread-3 | pass | pass | n/a | n/a | n/a | n/a |
@@ -90,7 +91,7 @@ Synthetic-corpus results, tokenizer `o200k_base` (tiktoken), medians per categor
 | plaintext__parking-notice | pass | pass | n/a | n/a | pass | n/a |
 | plaintext__standup-thread | pass | pass | n/a | n/a | n/a | n/a |
 
-_Fidelity checks: 31 pass, 0 fail (`n/a` = not applicable to that fixture)._
+_Fidelity checks: 32 pass, 0 fail (`n/a` = not applicable to that fixture)._
 <!-- BENCHMARK-TABLE:END -->
 
 “Attachments kept” means filenames retained. “100%” is rounded, not zero
@@ -101,7 +102,7 @@ corpora, package versions, and tokenizers can change both counts and ratios.
 ## How to read this
 
 **The large measured saving is against raw MIME.** The attachment category
-contains base64-heavy messages: its median is 126,393 raw tokens versus 178
+contains base64-heavy messages: its median is 126,489 raw tokens versus 178
 Markdown tokens. The decoded attachment content is outside that Markdown
 count; this is not equivalent to compressing the same binary information
 into 178 tokens.
