@@ -1,0 +1,59 @@
+# Starter Obsidian Bases view for a Gmail Takeout vault exported to Email/Gmail.
+# Copy this file to the root of your Obsidian vault (outside Email/Gmail/).
+# Checked on 2026-12-06 with Obsidian 1.15.1 on macOS against a copy of vault/.
+
+filters:
+  and:
+    - file.inFolder("Email/Gmail")
+    - file.ext == "md"
+
+formulas:
+  message_link: 'file.asLink(subject)'
+
+properties:
+  formula.message_link:
+    displayName: Subject
+  note.sender:
+    displayName: From
+  note.date:
+    displayName: Date
+  note.gmail_labels:
+    displayName: Labels
+  note.attachments:
+    displayName: Attachments
+
+views:
+  - type: table
+    name: All messages
+    order:
+      - formula.message_link
+      - sender
+      - date
+      - gmail_labels
+      - attachments
+    sort:
+      - property: date
+        direction: DESC
+
+  - type: table
+    name: By thread
+    groupBy:
+      property: note.gmail_thread_id
+      direction: DESC
+    order:
+      - formula.message_link
+      - sender
+      - date
+      - gmail_labels
+
+  - type: table
+    name: Clients/Cedar Works
+    filters:
+      and:
+        - 'gmail_labels.split(",").contains("Clients/Cedar Works")'
+    order:
+      - formula.message_link
+      - sender
+      - date
+      - gmail_labels
+      - attachments

@@ -31,6 +31,8 @@ jobs:
           print("\n".join(docs))
           ' > "$RUNNER_TEMP/docs-files.txt"
           cat "$RUNNER_TEMP/docs-files.txt"
+      - name: Check internal markdown anchors
+        run: python3 scripts/check_doc_anchors.py --files-from "$RUNNER_TEMP/docs-files.txt"
       - name: Verify the live VS Code install redirect and command payload
         run: python3 scripts/check_install_redirect.py
       - name: Check markdown links

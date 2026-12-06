@@ -28,6 +28,7 @@ a PDF attachment, and an HTML newsletter. It contains no real mail.
 | [`takeout-20260921T120000Z-001.zip`](takeout-sample/takeout-20260921T120000Z-001.zip) | The input, shaped like a Takeout download |
 | [`Takeout/Mail/All mail Including Spam and Trash.mbox`](<takeout-sample/Takeout/Mail/All mail Including Spam and Trash.mbox>) | The same MBOX, extracted so you can read it |
 | [`vault/`](takeout-sample/vault/) | The expected vault, produced by released 0.4.10 |
+| [`gmail-archive.base`](takeout-sample/gmail-archive.base) | Optional Obsidian Bases starter view (kept outside `vault/` so `diff -r` stays clean) |
 | [`capture.json`](takeout-sample/capture.json) | Version, resolved packages, exact commands, and their output |
 
 ### Without cloning the repository
@@ -121,8 +122,13 @@ unknown-type icon. It is still valid YAML for scripts and other tools.
 
 **Attachments.** The PDF appears in the file explorer and opens in Obsidian's
 PDF viewer. The CSV and every `source.eml` are on disk next to the note, but
-the explorer does not list them, because Obsidian hides file types it does
-not open. The note body has no link to its attachments, and
+the explorer does not list them by default, because Obsidian hides file types
+it does not open natively. Turning on **Settings → Files and links → Show all
+file types** (checked on 2026-12-06 with Obsidian 1.15.1 on macOS) lists
+`order-4821.csv` (`CSV`) and every `source.eml` (`EML`) in the File Explorer
+while keeping `.dead-letter-report.json` hidden as a dotfile; clicking an
+unsupported file opens it in your operating system's default app rather than
+inside Obsidian. The note body has no link to its attachments, and
 `attachment_files` is plain text, so Obsidian draws no clickable link or
 backlink to the file.
 
@@ -151,6 +157,45 @@ keeps only the text each sender wrote, so note 4 shows the confirmation
 without Mara's quoted lines. `--thread-mode structured` keeps detected quoted
 history inside each note; it still does not merge records. To gather a
 conversation, search on the shared `gmail_thread_id` value.
+
+## Optional: browse by subject and thread with Obsidian Bases
+
+Because every converted note is named `message.md`, tabs and search results do
+not distinguish messages by subject on their own. Obsidian's built-in **Bases**
+core plugin (enabled by default in Obsidian 1.15.1; checked on 2026-12-06 on
+macOS with a copy of the sample vault) can table and group the vault using its
+existing YAML properties—no community plugin needed.
+
+Copy [`gmail-archive.base`](takeout-sample/gmail-archive.base) into your vault
+root (next to `Email/`, outside `Email/Gmail/` so your generated export folder
+stays untouched) and open it in Obsidian. If you run the `diff -r` check above,
+run it before copying the `.base` file into `vault/` (otherwise `diff -r` will
+also report `gmail-archive.base`). If you converted into a different subfolder,
+change `file.inFolder("Email/Gmail")` at the top of the file.
+
+The starter defines three views verified against the five-message sample:
+
+- **All messages:** filters to `file.inFolder("Email/Gmail")` and
+  `file.ext == "md"`, showing 5 rows sorted by `date` (PDFs, CSVs, and
+  `source.eml` stay excluded even when **Show all file types** is enabled).
+  Because `date` is stored as ISO-8601 text rather than an Obsidian date
+  property, sorting is alphabetical—chronological when timestamps share the
+  same offset (such as the sample's `+00:00` UTC dates), but not guaranteed
+  across mixed timezone offsets. A formula column (`file.asLink(subject)`)
+  renders each note's `subject` as a clickable link that opens that bundle's
+  `message.md`.
+- **By thread:** groups those 5 notes by `note.gmail_thread_id` into 3 groups
+  (the two paired conversations and the single bulletin).
+- **Clients/Cedar Works:** filters `gmail_labels` with
+  `gmail_labels.split(",").contains("Clients/Cedar Works")`, returning the 2
+  matching notes. Prefer `split(",").contains(...)` over bare
+  `gmail_labels.contains(...)`: because `gmail_labels` is a single string,
+  substring matching (`gmail_labels.contains("Open")`) matched all 4 notes
+  carrying `Opened`, whereas `gmail_labels.split(",").contains("Open")`
+  returned 0. Note that splitting on commas assumes label names contain no
+  commas themselves, and folded `X-Gmail-Labels` headers in 0.4.10 can keep a
+  line break inside the string, which can affect exact token matching on real
+  exports.
 
 ## Attachment names, bytes, and searchable text are different
 

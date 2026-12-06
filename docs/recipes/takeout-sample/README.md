@@ -10,6 +10,7 @@ Every message is invented; there is no real mail here.
 | [`takeout-20260921T120000Z-001.zip`](takeout-20260921T120000Z-001.zip) | Input: `Takeout/Mail/All mail Including Spam and Trash.mbox` and a placeholder `Takeout/archive_browser.html` |
 | [`Takeout/`](Takeout/) | The same two files, extracted for reading |
 | [`vault/`](vault/) | Expected output of the recipe's command, including `vault/Email/Gmail/.dead-letter-report.json` |
+| [`gmail-archive.base`](gmail-archive.base) | Optional Obsidian Bases starter view (lives outside `vault/` and is left untouched by `render_takeout_sample.py`) |
 | [`capture.json`](capture.json) | Release, Python, uv, resolved packages, input hashes, commands, output, and a second-run record |
 
 The five messages carry `X-GM-THRID` and `X-Gmail-Labels` headers, two
@@ -46,7 +47,8 @@ python scripts/render_takeout_sample.py
 
 The script needs `uv`. It installs `dead-letter==0.4.10` from PyPI into a
 temporary environment, rebuilds the ZIP byte for byte, converts it, and
-rewrites this folder apart from this README. It is never run in CI or tests.
+rewrites this folder apart from this README and `gmail-archive.base`. It is
+never run in CI or tests.
 Pass `--version` and `--exclude-newer` to target another release, then update
 the recipe page to match what that release does.
 

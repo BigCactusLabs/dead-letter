@@ -47,6 +47,11 @@ capability in user-facing docs.
 - `scripts/render_takeout_sample.py` — regenerates the synthetic Takeout ZIP
   and expected Obsidian vault in `docs/recipes/takeout-sample/` from the
   released PyPI package; manual only, never run in CI or tests
+- `scripts/check_doc_anchors.py` — offline GitHub-style `#heading` anchor check
+  for maintained Markdown (including `blob/main` URLs stripped by lychee); runs
+  in `docs-link-check.yml` and `tests/plugin/test_doc_anchors.py`
+- `scripts/verify_published_quickstarts.py` — manual clean-directory verifier
+  for published clone-free demo/Takeout quickstarts (and optional `--check-webui`)
 - `tests/{core,backend,plugin,frontend}/` — suites split by module; synthetic
   `.eml` fixtures under `tests/core/fixtures/`
 - `docs/reference/` — durable public contracts and runbooks
