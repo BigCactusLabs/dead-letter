@@ -601,6 +601,33 @@ async def test_posix_link_einval_is_raised(tmp_path: Path, monkeypatch: pytest.M
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "code",
+    [code for code in (getattr(errno, "ENOSPC", None), getattr(errno, "EDQUOT", None)) if code is not None],
+)
+async def test_windows_link_no_space_error_is_raised_without_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int,
+) -> None:
+    def full_link(_src: object, _dst: object) -> None:
+        raise OSError(code, "No space left")
+
+    def not_reached(*_args: object) -> None:
+        raise AssertionError("storage exhaustion on os.link must not fall back")
+
+    monkeypatch.setattr(api_mod, "_ANY_LINK_ERROR_FALLS_BACK", True)
+    monkeypatch.setattr(api_mod.os, "link", full_link)
+    monkeypatch.setattr(api_mod, "rename_noreplace", not_reached)
+    inbox = tmp_path / "Inbox"
+    settings = WorkflowSettings(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
+
+    with pytest.raises(OSError) as caught:
+        await api_mod._write_import_file(settings, "hello.eml", _PausingReader([b"mail"], pause_at=-1))
+
+    assert caught.value.errno == code
+    assert _leftovers(inbox) == []
+
+
+@pytest.mark.anyio
 async def test_publish_never_replaces_existing_file_and_cleans_part_on_collision_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

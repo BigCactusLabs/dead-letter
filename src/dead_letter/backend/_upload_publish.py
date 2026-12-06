@@ -30,8 +30,9 @@ _LINK_UNSUPPORTED_ERRNOS = frozenset(
     if (code := getattr(errno, name, None)) is not None
 )
 # On Windows, CPython reports a failed os.link as EINVAL or EACCES whatever the
-# cause, so only FileExistsError is conclusive there; any other link error
-# moves on to the next step, neither of which replaces an existing file.
+# cause, so only FileExistsError and storage-exhaustion errors are conclusive
+# there; any other link error moves on to the next step, neither of which
+# replaces an existing file.
 _ANY_LINK_ERROR_FALLS_BACK = os.name == "nt"
 # rename_noreplace errnos meaning the filesystem rejects the no-replace flag:
 # EINVAL on Linux, ENOTSUP on macOS FAT and exFAT, ENOSYS without renameat2.
@@ -181,6 +182,8 @@ def _claim_upload(
     except FileExistsError:
         raise
     except OSError as exc:
+        if exc.errno in _NO_SPACE_ERRNOS:
+            raise
         if not any_falls_back and exc.errno not in unsupported_link:
             raise
     else:
