@@ -70,16 +70,18 @@ To separate the filesystem artifacts too, bundle and Cabinet workflows write `me
 
 For direct LLM integration, the MCP server lets clients call dead-letter's conversion tools without shelling out. Conversion is local; your chosen MCP host may still send returned email text to a remote model.
 
-### 📊 Token-cost benchmarks
+### 📊 Token-cost & fidelity benchmarks
 
 dead-letter's value isn't fewer tokens than every alternative — it's **fidelity per token**: keeping useful email structure without carrying raw MIME into context. Measured across an 11-message synthetic corpus of HTML threads, attachments, and newsletters (tokenizer `o200k_base`, structured thread mode):
 
-- **~88% fewer tokens than the raw `.eml`** in the reported aggregate comparison — the attachment category's median is ~126k tokens raw vs ~180 converted.
-- **Structure survives** — thread structure, per-message sender attribution, links, and attachment metadata remain readable. The tested naive baselines are often cheaper because they discard information (0/2 attachment names retained vs dead-letter's 2/2).
+- **~89% fewer tokens than the raw `.eml`** in the reported aggregate comparison — the attachment category's median is ~126k tokens raw vs 178 converted.
+- **Structure survives** — thread structure, per-message sender attribution, links, and attachment metadata remain readable. The tested naive baselines are often cheaper because they discard information (0/3 attachment names retained vs dead-letter's 3/3).
 
 Those counts measure the Markdown representation, not the contents of retained binary attachments or downstream answer quality. The shipping default is latest-message mode; the benchmark uses structured mode for a same-thread comparison.
 
 The benchmark is honest about where it loses: naive extraction is fewer tokens when you don't mind throwing away metadata, links, and thread structure. Full method, the complete table (including those rows), tokenizer disclosure, and a one-command reproduce are in [`benchmarks/`](https://github.com/BigCactusLabs/dead-letter/tree/main/benchmarks/).
+
+For a broader **10-engine head-to-head comparison** (including Docling, OpenDocKit, ezmd, Xberg, Unstructured, MarkItDown, and stdlib baselines across 43 `.eml` + 3 `.mbox` synthetic fixtures covering threads, Markdown tables, calendar invites, MBOX framing, and hidden-text prompt-injection safety — plus where MIT/Apache-2.0 tools are faster, more compact, or cover other document formats), see the standalone Apache-2.0 suite in [`benchmarks/email_bench/`](https://github.com/BigCactusLabs/dead-letter/blob/main/benchmarks/email_bench/README.md).
 
 ## 📦 Install
 

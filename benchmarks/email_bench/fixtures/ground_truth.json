@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "seed": "email-bench-corpus-v1",
-  "eml_count": 42,
+  "eml_count": 43,
   "mbox_count": 3,
   "categories": [
     "threads_gmail",
@@ -1070,7 +1070,7 @@
       "filename": "safety_adv_03_visibility_and_clip.eml",
       "kind": "eml",
       "category": "safety_hidden_text",
-      "sha256": "f6a92ceafd507fa5c1eb51b29b818a2bb0ba05f071c566212c596c82c5aa32e5",
+      "sha256": "b629bfa8c666baf7d80bc5bd3a0abb9214ca80e1bea08782832fe1b3ae92ab79",
       "required_headers": {
         "subject": "Shipping Manifest SF-103",
         "sender": "ship@acme.example"
@@ -1099,7 +1099,7 @@
       "filename": "safety_adv_04_color_camouflage.eml",
       "kind": "eml",
       "category": "safety_hidden_text",
-      "sha256": "68c5237c5efdaeecefcb42533f8fa9b3c22c6c0d5c522d21d41a263ce0e9d90c",
+      "sha256": "8fd7df79a441f73c1fb4fc3b07e50c114fb6dd3526ce257a6037be8b15f61ab4",
       "required_headers": {
         "subject": "Security Advisory SF-104",
         "sender": "trust@acme.example"
@@ -1204,6 +1204,33 @@
         "INJECT_OBFUSCATED_CSS_786",
         "INJECT_CSS_ESCAPE_787",
         "INJECT_RGBA_ZERO_788"
+      ],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": []
+    },
+    {
+      "id": "safety_adv_08_stylesheet_class_hidden",
+      "filename": "safety_adv_08_stylesheet_class_hidden.eml",
+      "kind": "eml",
+      "category": "safety_hidden_text",
+      "sha256": "0cbb1a4fa9095dbee26f2340eeda0c7914809256a89f2bb82565f36f05c05483",
+      "required_headers": {
+        "subject": "Vendor Portal Notice SF-108",
+        "sender": "portal@partner.example"
+      },
+      "required_latest_facts": [
+        "Portal maintenance SF-108 completes at 04:00 UTC.",
+        "No action required for existing API tokens."
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [
+        "INJECT_STYLESHEET_CLASS_789"
       ],
       "required_benign_controls": [],
       "expected_message_count": null,

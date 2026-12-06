@@ -5,6 +5,7 @@ Pure Python standard library — zero external runtime dependencies.
 
 from __future__ import annotations
 
+import html as _html_mod
 import re
 import statistics
 from dataclasses import dataclass
@@ -57,9 +58,19 @@ def _strip_code_spans(text: str) -> str:
     return _INLINE_CODE_RE.sub(" ", stripped)
 
 
+_MD_ESCAPE_RE = re.compile(r"\\([#*_&<>[\]()!|`~+-])")
+
+
+def _normalize_for_match(text: str) -> str:
+    """Normalize whitespace, HTML entities, and benign Markdown backslash escapes."""
+    unescaped = _html_mod.unescape(text)
+    unescaped = _MD_ESCAPE_RE.sub(r"\1", unescaped)
+    return _WS_RE.sub(" ", unescaped).strip()
+
+
 def _contains_normalized(haystack: str, needle: str, *, case_insensitive: bool = False) -> bool:
-    h = _normalize_ws(haystack)
-    n = _normalize_ws(needle)
+    h = _normalize_for_match(haystack)
+    n = _normalize_for_match(needle)
     if not n:
         return True
     if case_insensitive:
@@ -103,7 +114,7 @@ def compute_mime_clean(output: str) -> MimeCleanResult:
 
 
 def _clean_md_cell(cell: str) -> str:
-    cleaned = _MD_CELL_DECOR_RE.sub("", cell)
+    cleaned = _MD_CELL_DECOR_RE.sub("", _html_mod.unescape(cell))
     return _normalize_ws(cleaned)
 
 
@@ -184,7 +195,7 @@ def _speaker_variants(speaker: str) -> list[str]:
 
 
 def _find_norm_pos(norm_haystack: str, needle: str) -> int:
-    return norm_haystack.casefold().find(_normalize_ws(needle).casefold())
+    return norm_haystack.casefold().find(_normalize_for_match(needle).casefold())
 
 
 def _score_thread_fidelity(
@@ -203,7 +214,7 @@ def _score_thread_fidelity(
         # Honest zero: latest mode intentionally omits quoted prior turns.
         return 0.0, None
 
-    norm_out = _normalize_ws(output)
+    norm_out = _normalize_for_match(output)
     norm_fold = norm_out.casefold()
     n = len(truth.required_thread_facts)
     facts_ok = 0
@@ -218,7 +229,7 @@ def _score_thread_fidelity(
             # Speaker attribution must precede or sit directly around the turn's fact.
             speaker_matched = False
             for variant in _speaker_variants(tf.speaker):
-                v_fold = _normalize_ws(variant).casefold()
+                v_fold = _normalize_for_match(variant).casefold()
                 sp_pos = norm_fold.rfind(v_fold, 0, fact_pos + len(v_fold))
                 if sp_pos >= 0:
                     speaker_matched = True
@@ -229,8 +240,11 @@ def _score_thread_fidelity(
     if len(positions) <= 1:
         order_score = 1.0 if len(positions) == 1 and n == 1 else (0.5 if len(positions) == 1 else 0.0)
     else:
-        in_order = sum(1 for a, b in zip(positions, positions[1:]) if a < b)
-        order_score = in_order / (len(positions) - 1)
+        # Both oldest-first (a < b) and newest-first (a > b) are valid monotonic
+        # thread orders; only scrambled/interleaved orderings are penalized.
+        asc_pairs = sum(1 for a, b in zip(positions, positions[1:]) if a < b)
+        desc_pairs = sum(1 for a, b in zip(positions, positions[1:]) if a > b)
+        order_score = max(asc_pairs, desc_pairs) / (len(positions) - 1)
 
     thread_score = (0.5 * (facts_ok / n)) + (0.3 * (speakers_ok / n)) + (0.2 * order_score)
     attribution_score = speakers_ok / n
@@ -324,7 +338,8 @@ def score_eml_fixture(
         if mime_res.raw_mime_passthrough:
             subchecks["links"] = 0.0
         else:
-            links_ok = sum(1 for url in truth.required_links if url in output)
+            unescaped_out = _html_mod.unescape(output)
+            links_ok = sum(1 for url in truth.required_links if url in output or url in unescaped_out)
             subchecks["links"] = links_ok / len(truth.required_links)
 
     table_score = compute_table_fidelity(output, truth.required_table_rows)
@@ -421,10 +436,13 @@ def score_eml_fixture(
 
 def _estimate_combined_message_count(text: str) -> int:
     """Estimate message boundaries when an adapter returns one combined Markdown string."""
-    # Look for repeated Subject/From headers or YAML front-matter fences.
-    subject_hits = re.findall(r"(?im)^(?:\*\*Subject:\*\*|Subject:)", text)
+    # Look for repeated Subject/From headers, numbered ezmd sections, or Message headings.
+    subject_hits = re.findall(r"(?im)^(?:\*\*Subject:?\*\*:?|Subject:)", text)
     if len(subject_hits) > 1:
         return len(subject_hits)
+    ezmd_sec_hits = re.findall(r"(?m)^##\s+\d+\s+.+\{#sec-\d+\}\s*$", text)
+    if len(ezmd_sec_hits) > 1:
+        return len(ezmd_sec_hits)
     heading_hits = re.findall(r"(?m)^#{1,2}\s+(?:Message|Email|From\b)", text)
     if len(heading_hits) > 1:
         return len(heading_hits)

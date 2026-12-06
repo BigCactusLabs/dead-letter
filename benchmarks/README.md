@@ -248,3 +248,28 @@ without credentials. Every label is a `model_prelabel` with
 [#197](https://github.com/BigCactusLabs/dead-letter/issues/197); its result
 trees are not bundled, and it does not establish human agreement or reviewed
 quality.
+
+## Standalone email-to-Markdown & safety benchmark
+
+[`email_bench/`](email_bench/README.md) is a standalone, **Apache-2.0**
+benchmark suite (zero runtime dependencies outside the Python standard library)
+comparing 10 email-to-Markdown engines — `dead-letter` (`structured` and
+`latest`), `ezmd`, `Docling`, `OpenDocKit`, `Xberg`, `Unstructured`,
+`MarkItDown`, `stdlib email`, and `stdlib + html2text` — across 43 synthetic
+planted-truth `.eml` fixtures and 3 `.mbox` archives. It measures MIME
+cleanliness, content recall, Markdown table/link/attachment/calendar structure,
+thread fidelity, noise suppression, hidden-text prompt-injection safety (paired
+with benign-control retention), native vs splitter MBOX handling, and token
+efficiency, including honest reporting of where permissively licensed
+competitors are faster, smaller, or catch stylesheet-class hidden text.
+
+## Opt-in AI assistant discovery probe
+
+[`discovery_probe/`](discovery_probe/README.md) implements the opt-in
+measurement plan in
+[`docs/project/2026-11-10-agent-recommendation.md`](../docs/project/2026-11-10-agent-recommendation.md)
+for tracking organic tool mentions across 20 deterministic prompts (OpenAI,
+Anthropic, and Perplexity Agent API with search-on/search-off controls). It
+defaults to offline `--dry-run` with zero network calls and reports Wilson 95%
+confidence intervals with organic discovery rates separated from branded
+controls.

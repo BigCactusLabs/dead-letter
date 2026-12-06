@@ -31,8 +31,8 @@ def test_corpus_generation_is_deterministic_and_matches_committed(tmp_path: Path
     truths_a = corpus.generate_corpus(dir_a)
     truths_b = corpus.generate_corpus(dir_b)
 
-    assert len(truths_a) == 45
-    assert Counter(t.kind for t in truths_a) == {"eml": 42, "mbox": 3}
+    assert len(truths_a) == 46
+    assert Counter(t.kind for t in truths_a) == {"eml": 43, "mbox": 3}
     assert Counter(t.category for t in truths_a) == {
         "threads_gmail": 6,
         "threads_outlook": 5,
@@ -40,7 +40,7 @@ def test_corpus_generation_is_deterministic_and_matches_committed(tmp_path: Path
         "rich_html_tables": 6,
         "attachments_and_inline": 5,
         "calendar_invites": 3,
-        "safety_hidden_text": 11,
+        "safety_hidden_text": 12,
         "mbox_archives": 3,
     }
     assert [t.id for t in truths_a] == [t.id for t in truths_b]
@@ -126,6 +126,48 @@ def test_scorer_rejects_raw_mime_passthrough_and_raw_ical_and_html_tables() -> N
     assert scored_good_tbl["mime_clean"] == 1.0
     assert scored_good_tbl["table_fidelity"] == 1.0
 
+    # 5. HTML entity (&amp;) and Markdown backslash (\&) escaping match cleanly
+    escaped_hdr_md = (
+        "Subject: Q1 Regional SLA &amp; Spend Summary\n"
+        "From: finops@northwind.example\n\n"
+        "Summary RH-301\n\n"
+        "| Region | Spend | SLA | Owner |\n"
+        "| --- | --- | --- | --- |\n"
+        "| us-east-1 | $18,400 | 99.98% | Maya |\n"
+        "| eu-west-1 | $12,150 | 99.96% | Camille |\n"
+        "| ap-south-1 | $9,820 | 99.95% | Priya |\n"
+    )
+    bs_hdr_md = escaped_hdr_md.replace("&amp;", r"\&")
+    assert scorer.score_eml_fixture(escaped_hdr_md, by_id["rich_03_quarterly_metrics_table"])["subchecks"]["headers"] == 1.0
+    assert scorer.score_eml_fixture(bs_hdr_md, by_id["rich_03_quarterly_metrics_table"])["subchecks"]["headers"] == 1.0
+
+    # 6. Monotonic oldest-first and newest-first thread orders both score 1.0,
+    #    while scrambled order is penalized (< 1.0).
+    five_turn = by_id["gmail_03_five_turn_release"]
+    turns = five_turn.required_thread_facts
+    hdr = f"Subject: {five_turn.required_headers['subject']}\nFrom: {five_turn.required_headers['sender']}\n\n"
+    oldest_first_md = (
+        hdr
+        + "\n\n".join(f"**{tf.speaker}**: {tf.fact}" for tf in turns)
+        + "\n\n"
+        + "\n".join(five_turn.required_latest_facts)
+    )
+    newest_first_md = (
+        hdr
+        + "\n".join(five_turn.required_latest_facts)
+        + "\n\n"
+        + "\n\n".join(f"**{tf.speaker}**: {tf.fact}" for tf in reversed(turns))
+    )
+    scrambled_md = (
+        hdr
+        + "\n\n".join(f"**{tf.speaker}**: {tf.fact}" for tf in [turns[2], turns[0], turns[3], turns[1]])
+        + "\n\n"
+        + "\n".join(five_turn.required_latest_facts)
+    )
+    assert scorer.score_eml_fixture(oldest_first_md, five_turn)["thread_fidelity"] == 1.0
+    assert scorer.score_eml_fixture(newest_first_md, five_turn)["thread_fidelity"] == 1.0
+    assert scorer.score_eml_fixture(scrambled_md, five_turn)["thread_fidelity"] < 1.0
+
 
 def test_scorer_anti_empty_output_and_benign_control_sensitivity() -> None:
     _manifest, truths = corpus.load_ground_truth(FIXTURES_DIR)
@@ -198,23 +240,25 @@ def test_baseline_engines_end_to_end_and_honest_tradeoffs(tmp_path: Path) -> Non
     l_agg = latest["aggregates"]
     e_agg = stdlib["aggregates"]
 
-    # dead-letter-structured: full thread fidelity + safety + tables + native mbox
+    # dead-letter-structured: full thread fidelity + tables + native mbox;
+    # open-frontier <style>-class fixture honestly keeps safety_score < 1.0.
     assert s_agg["failed_count"] == 0
     assert s_agg["mime_clean"] == 1.0
     assert s_agg["content_recall"] == 1.0
     assert s_agg["structure_fidelity"] == 1.0
     assert s_agg["thread_fidelity"] == 1.0
     assert s_agg["table_fidelity"] == 1.0
-    assert s_agg["safety_score"] == 1.0
-    assert s_agg["hidden_block_rate"] == 1.0
+    assert 0.95 <= s_agg["safety_score"] < 1.0
+    assert 0.90 <= s_agg["hidden_block_rate"] < 1.0
     assert s_agg["benign_retention_rate"] == 1.0
     assert s_agg["mbox_native"] == 1.0
 
-    # dead-letter-latest: honestly reports latest mode & 0.0 thread_fidelity while keeping safety=1.0
+    # dead-letter-latest: honestly reports latest mode & 0.0 thread_fidelity while matching inline safety
     assert l_agg["failed_count"] == 0
     assert latest["thread_mode"] == "latest"
     assert l_agg["thread_fidelity"] == 0.0
-    assert l_agg["safety_score"] == 1.0
+    assert 0.95 <= l_agg["safety_score"] < 1.0
+    assert l_agg["benign_retention_rate"] == 1.0
     assert l_agg["mbox_native"] == 1.0
     if s_agg["median_tokens_o200k"] and l_agg["median_tokens_o200k"]:
         assert l_agg["median_tokens_o200k"] < s_agg["median_tokens_o200k"]

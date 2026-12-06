@@ -26,6 +26,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   determinism/fidelity/size regression gate (`tests/core/test_bench_gate.py`).
   `benchmarks/fixtures/generate.py` now generates byte-stable fixtures with
   RFC `-- ` signatures.
+- `benchmarks/email_bench/`: standalone Apache-2.0 email-to-Markdown and
+  untrusted-email safety benchmark suite (43 synthetic `.eml` + 3 `.mbox`
+  fixtures across 8 categories, pure-stdlib anti-loophole scorer, isolated
+  `--python` runner adapters, pure-Python SVG chart generator, committed
+  10-engine head-to-head results, and offline test suite).
+- `benchmarks/discovery_probe/`: opt-in AI assistant discovery probe harness
+  implementing the 20-prompt recommendation measurement plan (OpenAI,
+  Anthropic, and Perplexity Agent API with search-on/off controls, offline
+  `--dry-run` default, Wilson 95% CIs, organic vs branded control reporting,
+  and offline mocked-HTTP tests).
 - `benchmarks/perf.py`: a manual, stdlib-only runtime and memory benchmark for
   performance PRs. It times `convert()`, large attachments, adversarial inputs
   and MBOX streaming/resume in fresh child processes, records tracemalloc and

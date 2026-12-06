@@ -69,13 +69,29 @@ def _fmt_int(value: int | float | None, *, fallback: str = "n/a") -> str:
     return f"{int(value):,}"
 
 
+def _eml_count_label(reports: list[dict[str, Any]]) -> str:
+    counts = sorted(
+        {
+            int(c)
+            for r in reports
+            if isinstance((c := r.get("aggregates", {}).get("eml_count")), int) and c > 0
+        }
+    )
+    if len(counts) == 1:
+        return str(counts[0])
+    if counts:
+        return f"{counts[0]}–{counts[-1]}"
+    return "0"
+
+
 def render_markdown_tables(reports: list[dict[str, Any]]) -> str:
     """Render primary and secondary Markdown comparison tables from engine reports."""
     if not reports:
         return "_No benchmark results found._\n"
 
+    eml_label = _eml_count_label(reports)
     lines: list[str] = [
-        "### Core 6-Axis Scorecard (42 `.eml` fixtures)",
+        f"### Core 6-Axis Scorecard ({eml_label} `.eml` fixtures)",
         "",
         "| Engine | Thread Mode | License | MIME Clean | Content | Structure | Thread | Noise Suppr. | Safety | Composite |",
         "| --- | :---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -144,6 +160,7 @@ def generate_scorecard_svg(reports: list[dict[str, Any]]) -> str:
     group_h = axes_count * (bar_h + bar_gap) + 22
     height = max(260, top_pad + max(1, len(reports)) * group_h + 36)
 
+    eml_label = _eml_count_label(reports)
     parts: list[str] = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
         f'viewBox="0 0 {width} {height}" role="img" aria-label="Email-to-Markdown 6-axis scorecard">',
@@ -151,7 +168,7 @@ def generate_scorecard_svg(reports: list[dict[str, Any]]) -> str:
         '<text x="24" y="34" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" '
         'font-size="18" font-weight="700" fill="#0f172a">Email-to-Markdown &amp; Safety Benchmark Scorecard</text>',
         '<text x="24" y="54" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" '
-        'font-size="12" fill="#475569">42 planted-truth .eml fixtures across 6 axes (0.00 = worst, 1.00 = ideal)</text>',
+        f'font-size="12" fill="#475569">{escape(eml_label)} planted-truth .eml fixtures across 6 axes (0.00 = worst, 1.00 = ideal)</text>',
     ]
 
     # Top legend
@@ -323,31 +340,119 @@ def generate_fidelity_vs_tokens_svg(reports: list[dict[str, Any]]) -> str:
                 f'{label}</text>'
             )
 
-    placed_labels: list[tuple[float, float]] = []
+    # Pre-compute dot coordinates so label placement avoids dots and other labels.
+    plotted: list[tuple[int, dict[str, Any], float, float, float, float, str]] = []
     for idx, (report, tok, comp) in enumerate(points):
         color = ENGINE_COLORS[idx % len(ENGINE_COLORS)]
         px = left + ((math.log10(tok) - log_min) / (log_max - log_min)) * plot_w
         py = _y_pos(comp)
+        plotted.append((idx, report, tok, comp, px, py, color))
 
-        parts.append(
-            f'<circle cx="{px:.1f}" cy="{py:.1f}" r="6.5" fill="{color}" stroke="#ffffff" stroke-width="2"/>'
+    placed_boxes: list[tuple[float, float, float, float]] = [
+        # Reserve the upper-left plot annotation box.
+        (left + 6, left + 270, top + 2, top + 22),
+    ]
+    label_h = 15.0
+    pad_x = 6.0
+    pad_y = 3.0
+
+    def _box_for(anchor: str, lx: float, ly: float, est_w: float) -> tuple[float, float, float, float]:
+        if anchor == "start":
+            return (lx - pad_x, lx + est_w + pad_x, ly - label_h + 2 - pad_y, ly + 4 + pad_y)
+        return (lx - est_w - pad_x, lx + pad_x, ly - label_h + 2 - pad_y, ly + 4 + pad_y)
+
+    def _overlaps(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> bool:
+        return not (a[1] <= b[0] or a[0] >= b[1] or a[3] <= b[2] or a[2] >= b[3])
+
+    def _in_plot(box: tuple[float, float, float, float]) -> bool:
+        return (
+            box[0] >= left + 2
+            and box[1] <= left + plot_w - 2
+            and box[2] >= top + 4
+            and box[3] <= top + plot_h - 4
         )
 
-        # Smart label placement with collision avoidance
-        anchor = "start" if px < left + plot_w * 0.72 else "end"
-        lx = px + 10 if anchor == "start" else px - 10
-        ly = py + 4
-        for prev_x, prev_y in placed_labels:
-            if abs(lx - prev_x) < 130 and abs(ly - prev_y) < 18:
-                ly = prev_y + 18 if ly < top + plot_h - 24 else prev_y - 18
-        placed_labels.append((lx, ly))
+    def _hits_any_dot(box: tuple[float, float, float, float], self_idx: int) -> bool:
+        for other_idx, _r, _t, _c, ox, oy, _col in plotted:
+            if other_idx == self_idx:
+                continue
+            if box[0] - 8 <= ox <= box[1] + 8 and box[2] - 8 <= oy <= box[3] + 8:
+                return True
+        return False
 
-        label_txt = escape(f"{report['display_name']} ({int(round(tok))} tok, {comp:.2f})")
-        parts.append(
+    leader_lines: list[str] = []
+    dot_elements: list[str] = []
+    text_elements: list[str] = []
+
+    for idx, report, tok, comp, px, py, color in plotted:
+        dot_elements.append(
+            f'<circle cx="{px:.1f}" cy="{py:.1f}" r="6.5" fill="{color}" stroke="#ffffff" stroke-width="2"/>'
+        )
+        raw_label = f"{report['display_name']} ({int(round(tok))} tok, {comp:.2f})"
+        est_w = len(raw_label) * 6.4
+
+        # Try natural right/left offsets at increasing vertical deltas until collision-free.
+        prefer_right = px < left + plot_w * 0.65
+        side_order = ("start", "end") if prefer_right else ("end", "start")
+        y_deltas = (0, 18, -18, 36, -36, 54, -54, 72, -72, 90, -90, 108, -108)
+
+        chosen: tuple[str, float, float, tuple[float, float, float, float]] | None = None
+        for dy in y_deltas:
+            for anchor in side_order:
+                lx = px + 11 if anchor == "start" else px - 11
+                ly = py + 4 + dy
+                box = _box_for(anchor, lx, ly, est_w)
+                if not _in_plot(box):
+                    continue
+                if any(_overlaps(box, pb) for pb in placed_boxes):
+                    continue
+                if _hits_any_dot(box, idx):
+                    continue
+                chosen = (anchor, lx, ly, box)
+                break
+            if chosen is not None:
+                break
+
+        if chosen is None:
+            # Fallback: allow near-dot placement while still preventing text-on-text overlap.
+            for dy in y_deltas:
+                for anchor in side_order:
+                    lx = px + 11 if anchor == "start" else px - 11
+                    ly = py + 4 + dy
+                    box = _box_for(anchor, lx, ly, est_w)
+                    if _in_plot(box) and not any(_overlaps(box, pb) for pb in placed_boxes):
+                        chosen = (anchor, lx, ly, box)
+                        break
+                if chosen is not None:
+                    break
+
+        if chosen is None:
+            anchor = side_order[0]
+            lx = px + 11 if anchor == "start" else px - 11
+            ly = max(top + 22.0, min(top + plot_h - 8.0, py + 4))
+            box = _box_for(anchor, lx, ly, est_w)
+            chosen = (anchor, lx, ly, box)
+
+        anchor, lx, ly, box = chosen
+        placed_boxes.append(box)
+
+        if abs((ly - 4) - py) > 10:
+            edge_x = lx - 3 if anchor == "start" else lx + 3
+            leader_lines.append(
+                f'<line x1="{px:.1f}" y1="{py:.1f}" x2="{edge_x:.1f}" y2="{ly - 4:.1f}" '
+                'stroke="#94a3b8" stroke-width="1" stroke-dasharray="2,2"/>'
+            )
+
+        label_txt = escape(raw_label)
+        text_elements.append(
             f'<text x="{lx:.1f}" y="{ly:.1f}" text-anchor="{anchor}" '
             'font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" '
             f'font-size="11.5" font-weight="600" fill="#0f172a">{label_txt}</text>'
         )
+
+    parts.extend(leader_lines)
+    parts.extend(dot_elements)
+    parts.extend(text_elements)
 
     parts.append("</svg>\n")
     return "\n".join(parts)

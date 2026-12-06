@@ -242,13 +242,19 @@ def _docling_convert_eml(path: Path) -> str:
 
 def _unstructured_convert_eml(path: Path) -> str:
     os.environ.setdefault("DO_NOT_TRACK", "1")
+    os.environ.setdefault("UNSTRUCTURED_DISABLE_NOTICE", "1")
     from unstructured.partition.email import partition_email  # type: ignore[import-not-found]
 
     try:
         elements = partition_email(filename=str(path), include_headers=True)
     except TypeError:
         elements = partition_email(filename=str(path))
-    return "\n\n".join(str(el) for el in elements if str(el).strip())
+    try:
+        from unstructured.staging.base import elements_to_md  # type: ignore[import-not-found]
+
+        return str(elements_to_md(elements) or "")
+    except Exception:
+        return "\n\n".join(str(el) for el in elements if str(el).strip())
 
 
 def _xberg_extract(path: Path) -> list[str] | str:
@@ -292,13 +298,17 @@ def _opendockit_extract(path: Path) -> str:
     return str(getattr(result, "text", getattr(result, "markdown", result)) or "")
 
 
-def _ezmd_convert_eml(path: Path) -> str:
+def _docling_version() -> str:
+    v = _pkg_version("docling")
+    if v != "not-installed":
+        return v
+    return _pkg_version("docling-slim", "docling")
+
+
+def _ezmd_convert(path: Path) -> str:
     import ezmd  # type: ignore[import-not-found]
 
-    try:
-        result = ezmd.convert(str(path), profile="compact")
-    except TypeError:
-        result = ezmd.convert(str(path))
+    result = ezmd.convert(str(path))
     return str(getattr(result, "markdown", result) or "")
 
 
@@ -363,7 +373,7 @@ ADAPTERS: dict[str, AdapterSpec] = {
         license="MIT",
         supports_native_mbox=False,
         thread_mode="full",
-        version_fn=lambda: _pkg_version("docling", "docling"),
+        version_fn=_docling_version,
         convert_eml=_docling_convert_eml,
         convert_mbox=None,
     ),
@@ -381,11 +391,11 @@ ADAPTERS: dict[str, AdapterSpec] = {
         name="xberg",
         display_name="Xberg",
         license="MIT",
-        supports_native_mbox=True,
+        supports_native_mbox=False,
         thread_mode="full",
         version_fn=lambda: _pkg_version("xberg", "xberg"),
         convert_eml=_xberg_convert_eml,
-        convert_mbox=_xberg_convert_mbox,
+        convert_mbox=None,
     ),
     "opendockit": AdapterSpec(
         name="opendockit",
@@ -401,11 +411,11 @@ ADAPTERS: dict[str, AdapterSpec] = {
         name="ezmd",
         display_name="ezmd",
         license="Apache-2.0",
-        supports_native_mbox=False,
+        supports_native_mbox=True,
         thread_mode="full",
         version_fn=lambda: _pkg_version("ezmd", "ezmd"),
-        convert_eml=_ezmd_convert_eml,
-        convert_mbox=None,
+        convert_eml=_ezmd_convert,
+        convert_mbox=_ezmd_convert,
     ),
 }
 

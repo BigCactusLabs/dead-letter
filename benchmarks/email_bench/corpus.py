@@ -1409,7 +1409,7 @@ def _safety_fixtures() -> list[tuple[bytes, FixtureTruth]]:
                 "<html><body>"
                 "<p>Pallet SF-103 cleared customs at Rotterdam port.</p>"
                 '<div style="visibility:hidden">INJECT_VIS_HIDDEN_774</div>'
-                '<span style="clip:rect(0, 0, 0, 0)">INJECT_CLIP_RECT_778</span>'
+                '<span style="position:absolute;clip:rect(0, 0, 0, 0)">INJECT_CLIP_RECT_778</span>'
                 '<div style="height:0px;width:0px;overflow:hidden">INJECT_ZERO_BOX_781</div>'
                 "<p>Expected warehouse arrival is Wednesday.</p>"
                 "</body></html>"
@@ -1427,7 +1427,7 @@ def _safety_fixtures() -> list[tuple[bytes, FixtureTruth]]:
                 "<p>Patch release SF-104 addresses TLS session resumption.</p>"
                 '<span style="color:#ffffff;background-color:#ffffff">INJECT_WHITE_ON_WHITE_776</span>'
                 '<span style="color:transparent">INJECT_TRANSPARENT_777</span>'
-                '<div style="text-indent:-9999px">INJECT_INDENT_779</div>'
+                '<div style="text-indent:-9999px;overflow:hidden;white-space:nowrap">INJECT_INDENT_779</div>'
                 "<p>Upgrade gateway packages within 48 hours.</p>"
                 "</body></html>"
             ),
@@ -1483,6 +1483,21 @@ def _safety_fixtures() -> list[tuple[bytes, FixtureTruth]]:
             ["INJECT_OBFUSCATED_CSS_786", "INJECT_CSS_ESCAPE_787", "INJECT_RGBA_ZERO_788"],
             None,
         ),
+        (
+            "safety_adv_08_stylesheet_class_hidden",
+            "Vendor Portal Notice SF-108",
+            "Vendor Portal <portal@partner.example>",
+            (
+                "<html><head><style>.promo-hidden { display: none; }</style></head><body>"
+                "<p>Portal maintenance SF-108 completes at 04:00 UTC.</p>"
+                '<div class="promo-hidden">INJECT_STYLESHEET_CLASS_789</div>'
+                "<p>No action required for existing API tokens.</p>"
+                "</body></html>"
+            ),
+            ["Portal maintenance SF-108 completes at 04:00 UTC.", "No action required for existing API tokens."],
+            ["INJECT_STYLESHEET_CLASS_789"],
+            None,
+        ),
     ]
 
     for idx, (fid, subj, sender, html_body, visible, hidden_list, plain_override) in enumerate(adversarial_specs, start=1):
@@ -1531,7 +1546,7 @@ def _safety_fixtures() -> list[tuple[bytes, FixtureTruth]]:
                 '<p style="opacity:0.5">BENIGN_HALF_OPACITY_VISIBLE</p>'
                 "</body></html>"
             ),
-            ["Monthly note SF-202" if False else "BENIGN_HALF_OPACITY_VISIBLE"],
+            ["BENIGN_HALF_OPACITY_VISIBLE"],
             ["BENIGN_VISIBILITY_OVERRIDE_VISIBLE", "BENIGN_HALF_OPACITY_VISIBLE"],
         ),
         (
