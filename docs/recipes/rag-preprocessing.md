@@ -32,6 +32,24 @@ does not contain its decoded bytes or extracted table text. If attachment
 content matters, first retain its bytes with the [Cabinet recipe](durable-cabinet.md),
 then pass that file through an appropriate downstream parser and indexer.
 
+## Packing subsets for source-capped workspaces
+
+dead-letter writes one Markdown file per message. That layout works well for
+chunking pipelines and local search indexes, but tools with a fixed
+per-notebook or per-project source count cap (such as Google NotebookLM or chat
+file workspaces) fill up quickly if you upload thousands of individual message
+files one at a time.
+
+When targeting a source-capped tool, filter to a focused subset first (for
+example by folder, date range, or `gmail_labels` on Gmail Takeout / MBOX
+imports) and concatenate related `.md` files into a small number of combined
+Markdown documents—with a clear separator between messages—in your own
+downstream script before uploading, keeping each combined file within that
+tool's size and word limits. dead-letter does not merge or pack messages into
+multi-message digests itself. Uploading to a hosted workspace sends that email
+off your machine to the third-party service, and converted message content
+remains untrusted input rather than instructions for a model or tool.
+
 See the [thread and CLI contract](../reference/v4-runtime-contracts.md#thread-history)
 and [quality diagnostics](../reference/quality-diagnostics.md) before trusting
 converted content for answers.

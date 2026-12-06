@@ -31,6 +31,7 @@ Already installed `dead-letter`? Drop the `uvx --python 3.12` prefix.
 | --- | --- |
 | Follow step-by-step workflows (folders, RAG, MCP, Cabinet, diagnostics) | [All conversion recipes](../README.md) |
 | Move a Gmail Takeout export into an Obsidian vault (with a 5-message sample) | [Takeout to Obsidian](../takeout-to-obsidian.md) |
+| Import a Gmail Takeout ZIP in the local web UI (browser upload and resume, 0.4.11+) | [Takeout in the local web UI](../takeout-web-ui.md) |
 | Check CLI, Python, web UI upload/resume, and MCP MBOX rules | [Gmail Takeout / MBOX reference](../../reference/gmail-takeout.md) |
 | Choose Homebrew, pip, pipx, Web UI, MCP, Claude plugin, or portable skill | [Installation and distribution map](../../reference/distribution.md) |
 

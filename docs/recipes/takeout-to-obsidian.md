@@ -212,9 +212,10 @@ The archive is never moved or deleted: MBOX conversion only reads it, and
 `--delete-eml` is rejected for MBOX input. Bundles store a copy of every
 message plus decoded attachments, so allow more free space than the size of
 the `.mbox`. If you prefer uploading or pointing at a local Takeout archive
-from a browser after starting `dead-letter-ui`, see
+from a browser after starting `dead-letter-ui`, follow the
+[Takeout web UI recipe](takeout-web-ui.md) (or read the reference sections for
 [Web: browser upload (0.4.11)](../reference/gmail-takeout.md#web-browser-upload-0411)
-and [Web: local-path import (0.4.10)](../reference/gmail-takeout.md#web-local-path-import-0410).
+and [Web: local-path import (0.4.10)](../reference/gmail-takeout.md#web-local-path-import-0410)).
 
 This page demonstrates a five-message sample. It does not show how dead-letter
 or Obsidian behave with a full multi-gigabyte account; real-export acceptance
@@ -241,6 +242,7 @@ Google export (for example, it uses LF line endings). The sample's
 ---
 
 Back to [all conversion recipes](README.md) · Next:
+[Takeout in the local web UI](takeout-web-ui.md) (browser upload and resume),
 [Folder to Markdown](folder-to-markdown.md) (for `.eml` folders),
 [Report and diagnostics](report-and-diagnostics.md), or the
 [Gmail Takeout / MBOX reference](../reference/gmail-takeout.md).
