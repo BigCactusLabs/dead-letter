@@ -908,6 +908,68 @@ async def test_job_manager_keeps_dot_underscore_eml_on_zero_inode_or_appledouble
     assert [err.path for err in terminal.errors] == [str(real_dot)]
 
 
+def test_job_manager_drops_swapped_dot_underscore_candidate_and_skips_lstat_on_ordinary_mail(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import errno
+
+    import dead_letter.backend.jobs as jobs_mod
+    from dead_letter.core.mime import CandidateChangedError, NotRegularFileError
+
+    root = (tmp_path / "in").resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    normal = root / "normal.eml"
+    normal.write_text("From: a@example.com\nSubject: Normal\n\nBody\n", encoding="utf-8")
+    dot_swapped = root / "._swapped.eml"
+    dot_swapped.write_text("From: b@example.com\nSubject: Swapped\n\nBody\n", encoding="utf-8")
+    dot_nonreg = root / "._nonreg.eml"
+    dot_nonreg.write_text("From: c@example.com\nSubject: Nonreg\n\nBody\n", encoding="utf-8")
+    cabinet_root = (tmp_path / "Cabinet").resolve()
+
+    real_lstat = Path.lstat
+    lstat_calls: list[Path] = []
+
+    def fail_normal_lstat(self: Path, *args, **kwargs):
+        lstat_calls.append(self)
+        if self == normal:
+            raise OSError(errno.EIO, "lstat I/O error on ordinary mail")
+        return real_lstat(self, *args, **kwargs)
+
+    def probe_swaps(path: Path) -> bool:
+        if path == dot_swapped:
+            raise CandidateChangedError(f"Candidate changed before reading its header: {path}")
+        if path == dot_nonreg:
+            raise NotRegularFileError(f"Expected a regular file: {path}")
+        return False
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "lstat", fail_normal_lstat)
+        patched.setattr(jobs_mod, "is_appledouble_sidecar", probe_swaps)
+        resolved = JobManager._resolve_files(
+            JobCreateRequest(mode="directory", input_path=str(root)),
+            cabinet_root=cabinet_root,
+        )
+
+    assert resolved == [normal]
+    assert normal not in lstat_calls
+
+    # An EIO from lstat on a ._*.eml entry must not silently drop it either.
+    def fail_dot_lstat(self: Path, *args, **kwargs):
+        if self == dot_swapped:
+            raise OSError(errno.EIO, "lstat I/O error on dot-underscore mail")
+        return real_lstat(self, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "lstat", fail_dot_lstat)
+        patched.setattr(jobs_mod, "is_appledouble_sidecar", lambda _p: False)
+        resolved_eio = JobManager._resolve_files(
+            JobCreateRequest(mode="directory", input_path=str(root)),
+            cabinet_root=cabinet_root,
+        )
+
+    assert resolved_eio == [dot_nonreg, dot_swapped, normal]
+
+
 @pytest.mark.anyio
 async def test_create_job_stores_origin(tmp_path: Path, monkeypatch) -> None:
     source = tmp_path / "Inbox" / "test.eml"

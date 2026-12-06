@@ -11,7 +11,13 @@ from pathlib import Path
 import pytest
 
 from dead_letter.core import ConvertOptions, _pipeline, convert, convert_dir, convert_to_bundle
-from dead_letter.core.mime import APPLEDOUBLE_MAGIC, is_appledouble_sidecar, parse_eml
+from dead_letter.core.mime import (
+    APPLEDOUBLE_MAGIC,
+    CandidateChangedError,
+    NotRegularFileError,
+    is_appledouble_sidecar,
+    parse_eml,
+)
 
 needs_fifo = pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO requires POSIX")
 
@@ -669,3 +675,107 @@ def test_convert_dir_does_not_drop_dot_underscore_eml_when_appledouble_probe_fai
         (real_dot, False),
         (normal, True),
     ]
+
+
+def test_convert_dir_drops_swapped_or_nonregular_dot_underscore_candidate_without_reopening(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root = (tmp_path / "root").resolve()
+    swapped = _eml(root / "._swapped.eml", "inside before swap")
+    normal = _eml(root / "normal.eml", "normal mail")
+    outside = _eml(tmp_path / "outside.eml", "OUTSIDE-SECRET-BODY")
+
+    real_probe = _pipeline.is_appledouble_sidecar
+    real_open = os.open
+    opened_paths: list[Path] = []
+
+    def spy_open(path, *args, **kwargs):
+        opened_paths.append(Path(path))
+        return real_open(path, *args, **kwargs)
+
+    # Swap ._swapped.eml to an escaping symlink right before probing its header.
+    def swap_to_escaping_symlink(path: Path) -> bool:
+        if path == swapped:
+            swapped.unlink()
+            swapped.symlink_to(outside)
+        return real_probe(path)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "open", spy_open)
+        patched.setattr(_pipeline, "is_appledouble_sidecar", swap_to_escaping_symlink)
+        out = tmp_path / "out"
+        try:
+            results = convert_dir(root, output=out)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("symlinks unavailable on this platform")
+            raise
+
+    assert [result.source for result in results] == [normal]
+    assert [result.success for result in results] == [True]
+    assert swapped not in opened_paths
+    assert outside not in opened_paths
+    assert "OUTSIDE-SECRET-BODY" not in _texts(out)
+
+    # Restore as regular file and simulate a non-regular swap during probe.
+    swapped.unlink()
+    _eml(swapped, "restored")
+
+    def raise_nonregular(path: Path) -> bool:
+        if path == swapped:
+            raise NotRegularFileError(f"Expected a regular file: {path}")
+        return real_probe(path)
+
+    monkeypatch.setattr(_pipeline, "is_appledouble_sidecar", raise_nonregular)
+    assert _pipeline._iter_source_eml_files(root) == [normal]
+
+
+def test_is_appledouble_sidecar_raises_candidate_changed_without_opening_symlink_or_on_eloop(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root = tmp_path.resolve()
+    sidecar = _write_appledouble(root / "._sidecar.eml")
+    link = root / "._link.eml"
+    try:
+        link.symlink_to(sidecar)
+    except OSError as exc:
+        if exc.errno in {errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM} or getattr(exc, "winerror", None) == 1314:
+            pytest.skip("symlinks unavailable on this platform")
+        raise
+
+    opened: list[Path] = []
+    real_open = os.open
+
+    def spy_open(path, *args, **kwargs):
+        opened.append(Path(path))
+        return real_open(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "open", spy_open)
+        with pytest.raises(CandidateChangedError, match="Candidate changed"):
+            is_appledouble_sidecar(link)
+    assert opened == []
+
+    # If O_NOFOLLOW catches a symlink swap between lstat() and os.open(), ELOOP maps to CandidateChangedError.
+    def eloop_open(path, *args, **kwargs):
+        if Path(path) == sidecar:
+            raise OSError(errno.ELOOP, "Too many levels of symbolic links")
+        return real_open(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "open", eloop_open)
+        with pytest.raises(CandidateChangedError, match="Candidate changed"):
+            is_appledouble_sidecar(sidecar)
+
+    # A symlink loop encountered during strict resolve also maps to CandidateChangedError.
+    real_resolve = Path.resolve
+
+    def looping_resolve(self: Path, *args, **kwargs):
+        if self == sidecar and kwargs.get("strict"):
+            raise RuntimeError("Symlink loop")
+        return real_resolve(self, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "resolve", looping_resolve)
+        with pytest.raises(CandidateChangedError, match="Candidate changed"):
+            is_appledouble_sidecar(sidecar)

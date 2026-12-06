@@ -21,6 +21,7 @@ from dead_letter.core.html import html_has_italic_nodes, html_to_markdown, unwra
 from dead_letter.core.html_conversation import segment_html_conversation
 from dead_letter.core.image_filter import filter_images_with_remaining_cids
 from dead_letter.core.mime import (
+    CandidateChangedError,
     NotRegularFileError,
     _open_regular_file,
     is_appledouble_sidecar,
@@ -1170,9 +1171,9 @@ def _scan_eml_paths(
                 try:
                     if is_appledouble_sidecar(resolved_candidate):
                         continue
-                except FileNotFoundError:
+                except (FileNotFoundError, CandidateChangedError, NotRegularFileError, RuntimeError):
                     continue
-                except (OSError, RuntimeError):
+                except OSError:
                     pass
             kept = retained.get(resolved_candidate)
             if kept is None:
