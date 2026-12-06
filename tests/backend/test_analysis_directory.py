@@ -206,7 +206,7 @@ def test_case_alias_collision_has_no_execution(tmp_path, monkeypatch, wire):
     source, output = tree(tmp_path, ["x.eml", "safe.eml"])
     # Case-insensitive hosts cannot create two distinct case-only source names.
     # Supply the discovery shape a case-sensitive source volume can contain.
-    monkeypatch.setattr(directory, "_iter_source_eml_files", lambda root: [source / "x.eml", source / "X.EML", source / "safe.eml"])
+    monkeypatch.setattr(directory, "_iter_source_eml_files", lambda root, **_: [source / "x.eml", source / "X.EML", source / "safe.eml"])
     result = run(source, output)
     assert result["counts"]["failed"] == 2 and result["counts"]["succeeded"] == 1
     assert [item["error_code"] for item in result["items"][:2]] == ["analysis_output_collision"] * 2
@@ -241,7 +241,7 @@ def test_preflight_missing_key_stops_before_source_read(tmp_path, monkeypatch, w
 
 
 def test_consent_precedes_discovery(tmp_path, monkeypatch):
-    monkeypatch.setattr(directory, "_iter_source_eml_files", lambda *a: pytest.fail("discovery"))
+    monkeypatch.setattr(directory, "_iter_source_eml_files", lambda *a, **k: pytest.fail("discovery"))
     with pytest.raises(AnalysisError, match="^remote_analysis_not_authorized$"):
         asyncio.run(analyze_directory(tmp_path, tmp_path / "out", provider="typesafe"))
 
@@ -804,7 +804,7 @@ def test_outer_wait_for_directory_keeps_completed_sidecars(tmp_path, wire):
 def test_prefix_collision_refuses_both_before_scheduling(tmp_path, monkeypatch, wire, parent, reverse):
     source, output = tree(tmp_path, ["x.eml", f"{parent}/y.eml"])
     files = _iter_source_eml_files(source)
-    monkeypatch.setattr(directory, "_iter_source_eml_files", lambda root: list(reversed(files)) if reverse else files)
+    monkeypatch.setattr(directory, "_iter_source_eml_files", lambda root, **_: list(reversed(files)) if reverse else files)
     result = run(source, output)
     assert result["counts"]["failed"] == 2 and result["status"] == "completed"
     assert all(item["error_code"] == "analysis_output_collision" for item in result["items"])
@@ -1333,4 +1333,71 @@ def test_alias_retention_keeps_the_real_files_sidecar_path(tmp_path, monkeypatch
     assert (output / "second" / "message.analysis.json").is_file()
     assert not (output / "first").exists()
     assert len(wire["calls"]) == 1
+
+
+def test_missing_key_never_opens_dot_underscore_file(tmp_path, monkeypatch, wire):
+    from dead_letter.core import _pipeline, mime
+
+    source, output = tree(tmp_path, ["._real.eml"])
+    real_dot = (source / "._real.eml").resolve()
+    monkeypatch.delenv("TYPESAFE_API_KEY")
+
+    real_os_open = os.open
+    probe_calls = []
+    opened_paths = []
+
+    def spy_probe(path):
+        probe_calls.append(Path(path))
+        return mime.is_appledouble_sidecar(path)
+
+    def spy_os_open(path, *args, **kwargs):
+        opened_paths.append(Path(path).resolve())
+        return real_os_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(_pipeline, "is_appledouble_sidecar", spy_probe)
+    monkeypatch.setattr(mime, "is_appledouble_sidecar", spy_probe)
+    monkeypatch.setattr(os, "open", spy_os_open)
+
+    result = run(source, output)
+    assert result["stop_reason"] == "preflight_failed"
+    assert result["counts"]["failed"] == 1 and result["counts"]["not_started"] == 0
+    assert result["items"][0]["error_code"] == "typesafe_api_key_missing"
+    assert probe_calls == []
+    assert real_dot not in opened_paths
+    assert not wire["calls"]
+
+
+def test_outside_root_dot_underscore_file_is_never_opened(tmp_path, monkeypatch, wire):
+    from dead_letter.core import _pipeline, mime
+
+    source, output = tree(tmp_path, ["escaped/._real.eml", "safe.eml"])
+    real_dot = (source / "escaped" / "._real.eml").resolve()
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    output.mkdir()
+    (output / "escaped").symlink_to(outside, target_is_directory=True)
+
+    real_os_open = os.open
+    probe_calls = []
+    opened_paths = []
+
+    def spy_probe(path):
+        probe_calls.append(Path(path))
+        return mime.is_appledouble_sidecar(path)
+
+    def spy_os_open(path, *args, **kwargs):
+        opened_paths.append(Path(path).resolve())
+        return real_os_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(_pipeline, "is_appledouble_sidecar", spy_probe)
+    monkeypatch.setattr(mime, "is_appledouble_sidecar", spy_probe)
+    monkeypatch.setattr(os, "open", spy_os_open)
+
+    result = run(source, output)
+    assert [item["error_code"] for item in result["items"]] == ["analysis_output_outside_root", None]
+    assert result["counts"]["failed"] == 1 and result["counts"]["succeeded"] == 1
+    assert probe_calls == []
+    assert real_dot not in opened_paths
+    assert len(wire["calls"]) == 1
+    assert list(outside.iterdir()) == []
 

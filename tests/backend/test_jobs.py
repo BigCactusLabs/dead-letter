@@ -16,6 +16,7 @@ from dead_letter.backend.jobs import (
     bundle_result_to_error,
 )
 from dead_letter.backend.schemas import JobCreateRequest
+from dead_letter.core.mime import APPLEDOUBLE_MAGIC
 from dead_letter.core.types import BundleResult, ConvertOptions
 
 FIXTURES = Path(__file__).resolve().parent.parent / "core" / "fixtures"
@@ -776,6 +777,197 @@ async def test_job_manager_directory_mode_skips_cabinet_descendants(
 
     assert terminal.status == "succeeded"
     assert converted == ["Inbox/new.eml"]
+
+
+@pytest.mark.anyio
+async def test_job_manager_directory_mode_skips_appledouble_but_keeps_real_dot_underscore_eml(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root = tmp_path / "in"
+    root.mkdir(parents=True, exist_ok=True)
+    sidecar = root / "._mail.eml"
+    sidecar.write_bytes(APPLEDOUBLE_MAGIC + b"\x00\x02\x00\x00Mac OS X        ")
+    real_dot = root / "._real.eml"
+    real_dot.write_text("From: a@example.com\nSubject: Real dot\n\nBody\n", encoding="utf-8")
+    normal = root / "normal.eml"
+    normal.write_text("From: b@example.com\nSubject: Normal\n\nBody\n", encoding="utf-8")
+
+    # Single-file mode does not skip AppleDouble sidecar filenames.
+    single_files = JobManager._resolve_files(
+        JobCreateRequest(mode="file", input_path=str(sidecar)),
+        cabinet_root=(tmp_path / "Cabinet").resolve(),
+    )
+    assert single_files == [sidecar.resolve()]
+
+    converted: list[str] = []
+
+    def fake_bundle(path: str | Path, **_kwargs: object) -> BundleResult:
+        src = Path(path)
+        converted.append(src.name)
+        bundle = tmp_path / "Cabinet" / src.stem
+        bundle.mkdir(parents=True, exist_ok=True)
+        markdown = bundle / "message.md"
+        markdown.write_text("ok", encoding="utf-8")
+        return BundleResult(
+            source=src,
+            bundle=bundle,
+            markdown=markdown,
+            source_artifact=bundle / src.name,
+            attachments=[],
+            success=True,
+            error=None,
+            dry_run=False,
+        )
+
+    import dead_letter.backend.jobs as jobs_mod
+
+    monkeypatch.setattr(jobs_mod, "core_convert_to_bundle", fake_bundle)
+
+    manager = _manager(tmp_path)
+    created = await manager.create_job(JobCreateRequest(mode="directory", input_path=str(root)))
+    terminal = await manager.wait_for_terminal(created.id, timeout=2.0)
+
+    assert terminal.status == "succeeded"
+    assert sorted(converted) == ["._real.eml", "normal.eml"]
+    assert sidecar.exists()
+
+
+@pytest.mark.anyio
+async def test_job_manager_keeps_dot_underscore_eml_on_zero_inode_or_appledouble_eacces(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import errno
+    import os
+
+    import dead_letter.backend.jobs as jobs_mod
+
+    root = (tmp_path / "in").resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    real_dot = root / "._real.eml"
+    real_dot.write_text("From: a@example.com\nSubject: Real dot\n\nBody\n", encoding="utf-8")
+    normal = root / "normal.eml"
+    normal.write_text("From: b@example.com\nSubject: Normal\n\nBody\n", encoding="utf-8")
+    cabinet_root = (tmp_path / "Cabinet").resolve()
+
+    # Zero-inode ._*.eml must remain admitted without opening its header.
+    real_lstat = Path.lstat
+    probe_calls: list[Path] = []
+
+    def zero_inode_lstat(self: Path, *args, **kwargs):
+        info = real_lstat(self, *args, **kwargs)
+        if self == real_dot:
+            return os.stat_result((info.st_mode, 0, *tuple(info)[2:10]))
+        return info
+
+    def spy_probe(path: Path) -> bool:
+        probe_calls.append(Path(path))
+        return False
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "lstat", zero_inode_lstat)
+        patched.setattr(jobs_mod, "is_appledouble_sidecar", spy_probe)
+        resolved = JobManager._resolve_files(
+            JobCreateRequest(mode="directory", input_path=str(root)),
+            cabinet_root=cabinet_root,
+        )
+
+    assert resolved == [real_dot, normal]
+    assert probe_calls == []
+
+    # EACCES during AppleDouble probing must not silently drop ._*.eml; the job reports a per-file failure.
+    real_open = os.open
+    real_probe = jobs_mod.is_appledouble_sidecar
+    probe_attempts: list[Path] = []
+
+    def failing_open(path, *args, **kwargs):
+        if Path(path) == real_dot:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_open(path, *args, **kwargs)
+
+    def probe_spy(path: Path) -> bool:
+        probe_attempts.append(Path(path))
+        return real_probe(path)
+
+    monkeypatch.setattr(os, "open", failing_open)
+    monkeypatch.setattr(jobs_mod, "is_appledouble_sidecar", probe_spy)
+
+    resolved_eacces = JobManager._resolve_files(
+        JobCreateRequest(mode="directory", input_path=str(root)),
+        cabinet_root=cabinet_root,
+    )
+    assert resolved_eacces == [real_dot, normal]
+    assert probe_attempts == [real_dot]
+
+    manager = _manager(tmp_path)
+    created = await manager.create_job(JobCreateRequest(mode="directory", input_path=str(root)))
+    terminal = await manager.wait_for_terminal(created.id, timeout=2.0)
+
+    assert terminal.status == "completed_with_errors"
+    assert terminal.summary.written == 1
+    assert terminal.summary.errors == 1
+    assert [err.path for err in terminal.errors] == [str(real_dot)]
+
+
+def test_job_manager_drops_swapped_dot_underscore_candidate_and_skips_lstat_on_ordinary_mail(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import errno
+
+    import dead_letter.backend.jobs as jobs_mod
+    from dead_letter.core.mime import CandidateChangedError, NotRegularFileError
+
+    root = (tmp_path / "in").resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    normal = root / "normal.eml"
+    normal.write_text("From: a@example.com\nSubject: Normal\n\nBody\n", encoding="utf-8")
+    dot_swapped = root / "._swapped.eml"
+    dot_swapped.write_text("From: b@example.com\nSubject: Swapped\n\nBody\n", encoding="utf-8")
+    dot_nonreg = root / "._nonreg.eml"
+    dot_nonreg.write_text("From: c@example.com\nSubject: Nonreg\n\nBody\n", encoding="utf-8")
+    cabinet_root = (tmp_path / "Cabinet").resolve()
+
+    real_lstat = Path.lstat
+    lstat_calls: list[Path] = []
+
+    def fail_normal_lstat(self: Path, *args, **kwargs):
+        lstat_calls.append(self)
+        if self == normal:
+            raise OSError(errno.EIO, "lstat I/O error on ordinary mail")
+        return real_lstat(self, *args, **kwargs)
+
+    def probe_swaps(path: Path) -> bool:
+        if path == dot_swapped:
+            raise CandidateChangedError(f"Candidate changed before reading its header: {path}")
+        if path == dot_nonreg:
+            raise NotRegularFileError(f"Expected a regular file: {path}")
+        return False
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "lstat", fail_normal_lstat)
+        patched.setattr(jobs_mod, "is_appledouble_sidecar", probe_swaps)
+        resolved = JobManager._resolve_files(
+            JobCreateRequest(mode="directory", input_path=str(root)),
+            cabinet_root=cabinet_root,
+        )
+
+    assert resolved == [normal]
+    assert normal not in lstat_calls
+
+    # An EIO from lstat on a ._*.eml entry must not silently drop it either.
+    def fail_dot_lstat(self: Path, *args, **kwargs):
+        if self == dot_swapped:
+            raise OSError(errno.EIO, "lstat I/O error on dot-underscore mail")
+        return real_lstat(self, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "lstat", fail_dot_lstat)
+        patched.setattr(jobs_mod, "is_appledouble_sidecar", lambda _p: False)
+        resolved_eio = JobManager._resolve_files(
+            JobCreateRequest(mode="directory", input_path=str(root)),
+            cabinet_root=cabinet_root,
+        )
+
+    assert resolved_eio == [dot_nonreg, dot_swapped, normal]
 
 
 @pytest.mark.anyio

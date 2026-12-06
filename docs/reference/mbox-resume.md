@@ -75,8 +75,12 @@ binds the resolved archive path, the member name and its archive metadata, and
 the staged member's SHA-256, never the random staging path, so a rerun of the
 same archive and member reuses completed bundles. The member's SHA-256 is the one
 computed while it was staged; resume does not read the staged member a second
-time to hash it unless the staged file's device, inode, size or modification
-time has changed since staging, in which case it hashes every byte again.
+time to hash it unless the staged file's device, nonzero inode, size or modification
+time has changed since staging, in which case it hashes every byte again when
+the current file has a verifiable nonzero inode.
+Resume artifact hashing and bundle directory identity verification require
+nonzero inode numbers and fail closed with `mbox_resume_unsupported` on a
+filesystem that persistently reports inode `0`.
 A different member, or the
 same archive renamed or moved, is `mbox_resume_mismatch`. Provenance and output
 bytes match a non-resumed import of the same member.

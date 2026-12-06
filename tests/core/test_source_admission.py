@@ -11,7 +11,13 @@ from pathlib import Path
 import pytest
 
 from dead_letter.core import ConvertOptions, _pipeline, convert, convert_dir, convert_to_bundle
-from dead_letter.core.mime import parse_eml
+from dead_letter.core.mime import (
+    APPLEDOUBLE_MAGIC,
+    CandidateChangedError,
+    NotRegularFileError,
+    is_appledouble_sidecar,
+    parse_eml,
+)
 
 needs_fifo = pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="FIFO requires POSIX")
 
@@ -271,6 +277,8 @@ def test_bundle_copy_keeps_extended_attributes_of_the_read_file(tmp_path: Path, 
 @pytest.mark.parametrize(("failing", "code"), [
     ("setxattr", errno.EACCES),
     ("setxattr", errno.EPERM),
+    ("setxattr", errno.E2BIG),
+    ("setxattr", errno.ERANGE),
     ("getxattr", errno.EACCES),
 ])
 def test_bundle_copy_skips_attributes_copy2_skips(
@@ -286,15 +294,23 @@ def test_bundle_copy_skips_attributes_copy2_skips(
     assert result.source_artifact.read_bytes() == parsed
 
 
-@pytest.mark.parametrize("failing", ["setxattr", "getxattr"])
-def test_bundle_copy_fails_on_other_attribute_errors(tmp_path: Path, monkeypatch, failing: str) -> None:
+@pytest.mark.parametrize(("failing", "code"), [
+    ("setxattr", errno.EIO),
+    ("setxattr", errno.ENOSPC),
+    ("getxattr", errno.EIO),
+    ("getxattr", errno.E2BIG),
+    ("getxattr", errno.ERANGE),
+])
+def test_bundle_copy_fails_on_other_attribute_errors(
+    tmp_path: Path, monkeypatch, failing: str, code: int
+) -> None:
     source = _eml(tmp_path / "in" / "a.eml", "original")
-    _xattr_stand_ins(monkeypatch, failing, errno.EIO)
+    _xattr_stand_ins(monkeypatch, failing, code)
 
     result = convert_to_bundle(source, bundle_root=tmp_path / "bundles", source_handling="copy")
 
     assert result.success is False
-    assert "Input/output error" in (result.error or "")
+    assert os.strerror(code) in (result.error or "")
 
 
 def _xattr_stand_ins(monkeypatch, failing: str, code: int) -> None:
@@ -513,3 +529,253 @@ def test_admission_without_a_file_index_fails_before_reading(tmp_path: Path, mon
     )
 
     assert [(result.source, result.success) for result in results] == [(unknown, False), (known, True)]
+
+
+# AppleDouble sidecar skipping ------------------------------------------------
+
+
+def _write_appledouble(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(APPLEDOUBLE_MAGIC + b"\x00\x02\x00\x00" + b"Mac OS X        ")
+    return path
+
+
+def test_convert_dir_skips_appledouble_sidecars_but_keeps_real_dot_underscore_eml(
+    tmp_path: Path,
+) -> None:
+    root = (tmp_path / "root").resolve()
+    sidecar = _write_appledouble(root / "._mail.eml")
+    nested_sidecar = _write_appledouble(root / "sub" / "._nested.eml")
+    real_dot = _eml(root / "._real.eml", "actual mail starting with dot-underscore")
+    normal = _eml(root / "mail.eml", "normal mail")
+
+    assert _pipeline._iter_source_eml_files(root) == [real_dot, normal]
+
+    out = tmp_path / "out"
+    results = convert_dir(root, output=out)
+
+    assert [result.source for result in results] == [real_dot, normal]
+    assert all(result.success for result in results)
+    assert sidecar.exists() and nested_sidecar.exists()
+    assert len(list(out.rglob("*.md"))) == 2
+
+
+def test_appledouble_symlink_alias_is_skipped_while_dot_underscore_alias_to_real_is_kept(
+    tmp_path: Path,
+) -> None:
+    root = (tmp_path / "root").resolve()
+    sidecar = _write_appledouble(root / "._hidden.eml")
+    real = _eml(root / "real.eml", "actual mail")
+    try:
+        (root / "alias_to_sidecar.eml").symlink_to(sidecar)
+        (root / "._alias_to_real.eml").symlink_to(real)
+    except OSError as exc:
+        if exc.errno in {errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM} or getattr(exc, "winerror", None) == 1314:
+            pytest.skip("symlinks unavailable on this platform")
+        raise
+
+    assert _pipeline._iter_source_eml_files(root) == [real]
+
+
+@needs_fifo
+def test_appledouble_check_does_not_block_on_fifo(tmp_path: Path) -> None:
+    root = (tmp_path / "root").resolve()
+    root.mkdir()
+    fifo = root / "._fifo.eml"
+    os.mkfifo(fifo)
+    real = _eml(root / "real.eml", "hello")
+
+    def scan_and_convert():
+        admitted = _pipeline._iter_source_eml_files(root)
+        results = convert_dir(root, output=tmp_path / "out")
+        return admitted, results
+
+    admitted, results = _run_bounded(scan_and_convert, fifo)
+    assert admitted == [real]
+    assert [result.source for result in results] == [real]
+    assert results[0].success is True
+
+    def direct_probe():
+        with pytest.raises(OSError, match="regular file"):
+            is_appledouble_sidecar(fifo)
+        return True
+
+    assert _run_bounded(direct_probe, fifo) is True
+
+
+def test_is_appledouble_sidecar_propagates_missing_and_rejects_unresolved_or_swapped(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root = tmp_path.resolve()
+    missing = root / "._missing.eml"
+    with pytest.raises(FileNotFoundError):
+        is_appledouble_sidecar(missing)
+
+    real = _eml(root / "._real.eml", "body")
+    assert is_appledouble_sidecar(real) is False
+
+    sidecar = _write_appledouble(root / "._sidecar.eml")
+    assert is_appledouble_sidecar(sidecar) is True
+
+    # Single-file convert() is NOT skipped for ._ files.
+    single_out = tmp_path / "single-out"
+    single_result = convert(real, output=single_out)
+    assert single_result.success is True
+
+    try:
+        link = root / "._link.eml"
+        link.symlink_to(sidecar)
+    except OSError as exc:
+        if exc.errno in {errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM} or getattr(exc, "winerror", None) == 1314:
+            return
+        raise
+    with pytest.raises(OSError, match="Candidate changed"):
+        is_appledouble_sidecar(link)
+
+    real_fstat = os.fstat
+
+    def zero_inode_fstat(fd: int):
+        info = real_fstat(fd)
+        return os.stat_result((info.st_mode, 0, *tuple(info)[2:10]))
+
+    monkeypatch.setattr(os, "fstat", zero_inode_fstat)
+    with pytest.raises(OSError, match="Candidate changed"):
+        is_appledouble_sidecar(sidecar)
+
+
+def test_convert_dir_does_not_drop_dot_underscore_eml_when_appledouble_probe_fails(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root = (tmp_path / "root").resolve()
+    real_dot = _eml(root / "._real.eml", "actual mail starting with dot-underscore")
+    normal = _eml(root / "normal.eml", "normal mail")
+
+    real_open = os.open
+    real_probe = _pipeline.is_appledouble_sidecar
+    probe_attempts: list[Path] = []
+
+    def spy_probe(path: Path) -> bool:
+        probe_attempts.append(Path(path))
+        return real_probe(path)
+
+    def failing_open(path, *args, **kwargs):
+        if Path(path) == real_dot:
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(_pipeline, "is_appledouble_sidecar", spy_probe)
+    monkeypatch.setattr(os, "open", failing_open)
+
+    assert _pipeline._iter_source_eml_files(root) == [real_dot, normal]
+    assert probe_attempts == [real_dot]
+
+    results = convert_dir(root, output=tmp_path / "out")
+
+    assert [(result.source, result.success) for result in results] == [
+        (real_dot, False),
+        (normal, True),
+    ]
+
+
+def test_convert_dir_drops_swapped_or_nonregular_dot_underscore_candidate_without_reopening(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root = (tmp_path / "root").resolve()
+    swapped = _eml(root / "._swapped.eml", "inside before swap")
+    normal = _eml(root / "normal.eml", "normal mail")
+    outside = _eml(tmp_path / "outside.eml", "OUTSIDE-SECRET-BODY")
+
+    real_probe = _pipeline.is_appledouble_sidecar
+    real_open = os.open
+    opened_paths: list[Path] = []
+
+    def spy_open(path, *args, **kwargs):
+        opened_paths.append(Path(path))
+        return real_open(path, *args, **kwargs)
+
+    # Swap ._swapped.eml to an escaping symlink right before probing its header.
+    def swap_to_escaping_symlink(path: Path) -> bool:
+        if path == swapped:
+            swapped.unlink()
+            swapped.symlink_to(outside)
+        return real_probe(path)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "open", spy_open)
+        patched.setattr(_pipeline, "is_appledouble_sidecar", swap_to_escaping_symlink)
+        out = tmp_path / "out"
+        try:
+            results = convert_dir(root, output=out)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("symlinks unavailable on this platform")
+            raise
+
+    assert [result.source for result in results] == [normal]
+    assert [result.success for result in results] == [True]
+    assert swapped not in opened_paths
+    assert outside not in opened_paths
+    assert "OUTSIDE-SECRET-BODY" not in _texts(out)
+
+    # Restore as regular file and simulate a non-regular swap during probe.
+    swapped.unlink()
+    _eml(swapped, "restored")
+
+    def raise_nonregular(path: Path) -> bool:
+        if path == swapped:
+            raise NotRegularFileError(f"Expected a regular file: {path}")
+        return real_probe(path)
+
+    monkeypatch.setattr(_pipeline, "is_appledouble_sidecar", raise_nonregular)
+    assert _pipeline._iter_source_eml_files(root) == [normal]
+
+
+def test_is_appledouble_sidecar_raises_candidate_changed_without_opening_symlink_or_on_eloop(
+    tmp_path: Path, monkeypatch
+) -> None:
+    root = tmp_path.resolve()
+    sidecar = _write_appledouble(root / "._sidecar.eml")
+    link = root / "._link.eml"
+    try:
+        link.symlink_to(sidecar)
+    except OSError as exc:
+        if exc.errno in {errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM} or getattr(exc, "winerror", None) == 1314:
+            pytest.skip("symlinks unavailable on this platform")
+        raise
+
+    opened: list[Path] = []
+    real_open = os.open
+
+    def spy_open(path, *args, **kwargs):
+        opened.append(Path(path))
+        return real_open(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "open", spy_open)
+        with pytest.raises(CandidateChangedError, match="Candidate changed"):
+            is_appledouble_sidecar(link)
+    assert opened == []
+
+    # If O_NOFOLLOW catches a symlink swap between lstat() and os.open(), ELOOP maps to CandidateChangedError.
+    def eloop_open(path, *args, **kwargs):
+        if Path(path) == sidecar:
+            raise OSError(errno.ELOOP, "Too many levels of symbolic links")
+        return real_open(path, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "open", eloop_open)
+        with pytest.raises(CandidateChangedError, match="Candidate changed"):
+            is_appledouble_sidecar(sidecar)
+
+    # A symlink loop encountered during strict resolve also maps to CandidateChangedError.
+    real_resolve = Path.resolve
+
+    def looping_resolve(self: Path, *args, **kwargs):
+        if self == sidecar and kwargs.get("strict"):
+            raise RuntimeError("Symlink loop")
+        return real_resolve(self, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "resolve", looping_resolve)
+        with pytest.raises(CandidateChangedError, match="Candidate changed"):
+            is_appledouble_sidecar(sidecar)

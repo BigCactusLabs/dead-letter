@@ -50,7 +50,7 @@ Individual commands remain useful for focused debugging:
 | Backend | `uv run pytest -q tests/backend` |
 | Plugin, skill, packaging, release contracts | `uv run pytest -q tests/plugin` |
 | Frontend | `node --test tests/frontend/*.test.js` |
-| Analysis SDK contracts, locked optional extra, fake HTTP | `uv run --locked --extra typesafe pytest -q tests/backend/test_typesafe_provider.py tests/backend/test_analysis_contracts.py tests/backend/test_analysis_eml.py` |
+| Analysis SDK contracts, locked optional extra, fake HTTP | `uv run --locked --extra typesafe pytest -q tests/backend/test_typesafe_provider.py tests/backend/test_analysis_contracts.py tests/backend/test_analysis_eml.py tests/backend/test_analysis_directory.py` |
 | Frontend syntax | `node --check src/dead_letter/frontend/static/app.js` |
 | Plugin schema | `npx --yes @anthropic-ai/claude-code@2.1.295 plugin validate plugin/` |
 | Agent Skill validation | `gh skill publish --dry-run` |
@@ -65,9 +65,10 @@ Individual commands remain useful for focused debugging:
 The skill command needs `gh` with skill support (2.90+); the dry run publishes
 nothing. The analysis command installs the optional SDK into `.venv`; restore
 SDK-free development with `uv sync --extra dev --locked` after testing it.
-The exclusive-rename tests fail when the temp directory is on a volume without
-the call (FAT, exFAT, some network mounts); set
-`DEAD_LETTER_TESTS_ALLOW_NO_EXCLUSIVE_RENAME=1` to skip them there.
+The exclusive-rename tests auto-skip when the OS confirms the test volume lacks
+exclusive rename (for example macOS FAT/exFAT or Linux NFS/9p/eCryptfs), and
+fail by default otherwise; set `DEAD_LETTER_TESTS_ALLOW_NO_EXCLUSIVE_RENAME=1`
+to skip them on an unknown volume without the call.
 Run the targeted suite first, then all Python/frontend checks before
 claiming a shared-interface change is complete. CI also checks maintained
 Markdown links, builds/smokes MCPB on Linux/macOS/Windows, and tests containers

@@ -20,7 +20,14 @@ from dead_letter.core.forwarding import split_forward_marker
 from dead_letter.core.html import html_has_italic_nodes, html_to_markdown, unwrap_italic_tags
 from dead_letter.core.html_conversation import segment_html_conversation
 from dead_letter.core.image_filter import filter_images_with_remaining_cids
-from dead_letter.core.mime import NotRegularFileError, _open_regular_file, parse_eml, parse_eml_bytes
+from dead_letter.core.mime import (
+    CandidateChangedError,
+    NotRegularFileError,
+    _open_regular_file,
+    is_appledouble_sidecar,
+    parse_eml,
+    parse_eml_bytes,
+)
 from dead_letter.core.render import render_markdown, serialize_markdown
 from dead_letter.core.sanitize import sanitize_html
 from dead_letter.core.slugs import slugify_subject
@@ -1017,6 +1024,9 @@ def _require_unchanged_source(source: Path, opened: os.stat_result) -> None:
 # and attributes the caller lacks permission to copy.
 _XATTR_UNAVAILABLE = {errno.ENOTSUP, errno.EINVAL, getattr(errno, "ENODATA", errno.ENOTSUP)}
 _XATTR_SKIPPABLE = _XATTR_UNAVAILABLE | {errno.EPERM, errno.EACCES}
+_XATTR_SET_SKIPPABLE = _XATTR_SKIPPABLE | {
+    code for code in (getattr(errno, "E2BIG", None), getattr(errno, "ERANGE", None)) if code is not None
+}
 
 
 def _source_xattrs(fd: int) -> dict[str, bytes]:
@@ -1053,7 +1063,7 @@ def _write_source_artifact(
         try:
             os.setxattr(target, name, value)
         except OSError as exc:
-            if exc.errno not in _XATTR_SKIPPABLE:
+            if exc.errno not in _XATTR_SET_SKIPPABLE:
                 raise
     os.chmod(target, stat.S_IMODE(opened.st_mode))
     flags = getattr(opened, "st_flags", None)
@@ -1124,6 +1134,7 @@ def _scan_eml_paths(
     *,
     limit: int | None = None,
     identities: dict[Path, tuple[int, int]] | None = None,
+    skip_appledouble: bool = True,
 ) -> dict[Path, Path]:
     """Map each resolved .eml target to its retained path under ``source_dir``.
 
@@ -1148,10 +1159,22 @@ def _scan_eml_paths(
                 if not stat.S_ISREG(info.st_mode):
                     continue
                 resolved_candidate = candidate.resolve()
+                if not resolved_candidate.is_relative_to(source_dir):
+                    continue
             except (OSError, RuntimeError):
                 continue
-            if not resolved_candidate.is_relative_to(source_dir):
-                continue
+            if (
+                skip_appledouble
+                and info.st_ino != 0
+                and (candidate.name.startswith("._") or resolved_candidate.name.startswith("._"))
+            ):
+                try:
+                    if is_appledouble_sidecar(resolved_candidate):
+                        continue
+                except (FileNotFoundError, CandidateChangedError, NotRegularFileError, RuntimeError):
+                    continue
+                except OSError:
+                    pass
             kept = retained.get(resolved_candidate)
             if kept is None:
                 retained[resolved_candidate] = candidate
@@ -1167,8 +1190,8 @@ def _scan_eml_paths(
     return retained
 
 
-def _iter_source_eml_files(source_dir: Path) -> list[Path]:
-    return sorted(_scan_eml_paths(source_dir).values())
+def _iter_source_eml_files(source_dir: Path, *, skip_appledouble: bool = True) -> list[Path]:
+    return sorted(_scan_eml_paths(source_dir, skip_appledouble=skip_appledouble).values())
 
 
 def _admit_source_eml_files(source_dir: Path, *, limit: int) -> dict[Path, tuple[int, int]]:
@@ -1427,11 +1450,14 @@ def convert_dir(
     files = _iter_source_eml_files(source_dir)
 
     for file_path in files:
-        result = convert(
-            file_path,
-            output=_dir_file_output(source_dir, file_path, output_root),
-            options=opts,
-        )
+        try:
+            result = convert(
+                file_path,
+                output=_dir_file_output(source_dir, file_path, output_root),
+                options=opts,
+            )
+        except (ValueError, RuntimeError) as exc:
+            result = _admitted_file_failure(source_dir, file_path, opts, error=str(exc))
         results.append(result)
 
     return results
@@ -1446,7 +1472,13 @@ def _dir_file_output(source_dir: Path, file_path: Path, output_root: Path | None
     return f"{output_root / relative_parent}{os.sep}"
 
 
-def _admitted_file_failure(source_dir: Path, file_path: Path, options: ConvertOptions) -> ConvertResult:
+def _admitted_file_failure(
+    source_dir: Path,
+    file_path: Path,
+    options: ConvertOptions,
+    *,
+    error: str | None = None,
+) -> ConvertResult:
     # ConvertResult resolves its source, which would follow an escaping symlink
     # or raise on a symlink loop; build it on the resolved root, then report
     # the admitted path as it was listed.
@@ -1458,7 +1490,7 @@ def _admitted_file_failure(source_dir: Path, file_path: Path, options: ConvertOp
         date=None,
         attachments=[],
         success=False,
-        error=f"Cannot verify the admitted source file: {file_path}",
+        error=error if error is not None else f"Cannot verify the admitted source file: {file_path}",
         dry_run=options.dry_run,
     )
     failure.source = file_path

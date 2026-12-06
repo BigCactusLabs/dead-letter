@@ -1,17 +1,20 @@
 from __future__ import annotations
 
+import errno
 import re
 from pathlib import Path
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+import dead_letter.backend._upload_publish as publish_mod
 import dead_letter.backend.api as api_mod
 import dead_letter.backend.jobs as jobs_mod
 from dead_letter.backend.api import create_app
 from dead_letter.backend.filesystem import FilesystemBrowser
 from dead_letter.backend.jobs import JobManager
 from dead_letter.backend.schemas import JobCreateRequest, JobCreateResponse, OutputLocation
+from dead_letter.core.mime import APPLEDOUBLE_MAGIC
 from dead_letter.core.types import BundleResult
 
 from .helpers import csrf_headers
@@ -339,3 +342,179 @@ async def test_import_batch_rejects_aggregate_size_with_413_and_cleans_up(
     assert "batch upload exceeds 100 MB limit" in payload["errors"][0]["message"]
     assert manager.requests == []
     assert sorted(inbox.iterdir()) == []
+
+
+@pytest.mark.anyio
+async def test_import_batch_skips_appledouble_sidecars_and_converts_real_dot_underscore_eml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inbox = tmp_path / "Inbox"
+    cabinet = tmp_path / "Cabinet"
+    manager = JobManager(worker_count=1, inbox_root=inbox, cabinet_root=cabinet)
+    app = create_app(
+        browser=FilesystemBrowser(root=tmp_path),
+        settings_path=tmp_path / "settings.json",
+        manager=manager,
+        worker_count=1,
+    )
+    app.state.settings.save(inbox_path=inbox, cabinet_path=cabinet)
+
+    converted: list[str] = []
+
+    def fake_convert(path: str | Path, *, bundle_root: str | Path, options, source_handling):
+        _ = (options, source_handling)
+        src = Path(path)
+        converted.append(src.name)
+        bundle = Path(bundle_root).resolve() / src.stem
+        bundle.mkdir(parents=True, exist_ok=True)
+        markdown = bundle / "message.md"
+        markdown.write_text("ok", encoding="utf-8")
+        source_artifact = bundle / src.name
+        source_artifact.write_text("x", encoding="utf-8")
+        src.unlink(missing_ok=True)
+        return BundleResult(
+            source=src,
+            bundle=bundle,
+            markdown=markdown,
+            source_artifact=source_artifact,
+            attachments=[],
+            success=True,
+            error=None,
+            dry_run=False,
+        ), None
+
+    monkeypatch.setattr(jobs_mod, "run_bundle_conversion", fake_convert)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+        response = await client.post(
+            "/api/import-batch",
+            headers=await csrf_headers(client),
+            files=[
+                ("files", ("._mail.eml", APPLEDOUBLE_MAGIC + b"\x00\x02\x00\x00", "message/rfc822")),
+                ("files", ("._real.eml", b"From: a@b\nSubject: Real\n\nBody\n", "message/rfc822")),
+                ("files", ("normal.eml", b"From: c@d\nSubject: Normal\n\nBody\n", "message/rfc822")),
+            ],
+        )
+        assert response.status_code == 202
+        terminal = await manager.wait_for_terminal(response.json()["id"], timeout=5.0)
+
+    assert terminal.status == "succeeded"
+    assert terminal.summary.written == 2
+    assert sorted(converted) == ["._real.eml", "normal.eml"]
+
+
+@pytest.mark.anyio
+async def test_import_batch_copy_failure_does_not_cite_deleted_partial_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def no_link(_src: object, _dst: object) -> None:
+        raise OSError(errno.ENOTSUP, "no link")
+
+    def no_rename(_src: Path, _dst: Path) -> None:
+        raise OSError(errno.ENOTSUP, "no rename")
+
+    def failing_copy(source, target, *args: object) -> None:
+        target.write(source.read(4))
+        target.flush()
+        raise OSError(errno.EIO, "I/O error")
+
+    monkeypatch.setattr(api_mod.os, "link", no_link)
+    monkeypatch.setattr(api_mod, "rename_noreplace", no_rename)
+    monkeypatch.setattr(publish_mod.shutil, "copyfileobj", failing_copy)
+    manager = _StubJobManager()
+    app = _make_app(tmp_path, manager)
+    inbox = tmp_path / "Inbox"
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+        response = await client.post(
+            "/api/import-batch",
+            headers=await csrf_headers(client),
+            files=[("files", ("a.eml", b"From: a@b\n\nOne\n", "message/rfc822"))],
+        )
+
+    assert response.status_code == 500
+    error = response.json()["errors"][0]
+    assert error["code"] == "backend_error"
+    assert error["message"].startswith("Batch upload copy failed and temporary staging directory was removed:")
+    assert "I/O error" in error["message"]
+    assert ".partial" not in error["message"]
+    assert "_batch-" not in error["message"]
+    assert manager.requests == []
+    assert sorted(inbox.iterdir()) == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("scenario", ["replaced_removed", "partial_removed_dir_remains", "partial_and_dir_remain"])
+async def test_import_batch_copy_failure_formats_rmtree_and_replacement_outcomes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str,
+) -> None:
+    import os
+
+    if scenario == "replaced_removed" and os.name == "nt":
+        pytest.skip("Windows cannot replace a file that is open for writing")
+
+    def no_link(_src: object, _dst: object) -> None:
+        raise OSError(errno.ENOTSUP, "no link")
+
+    def no_rename(_src: Path, _dst: Path) -> None:
+        raise OSError(errno.ENOTSUP, "no rename")
+
+    real_copy = publish_mod.shutil.copyfileobj
+
+    def copy_hook(source, target, length) -> None:
+        if scenario == "replaced_removed":
+            real_copy(source, target, length)
+            target.flush()
+            dst_path = Path(target.name)
+            other = dst_path.with_name("other.tmp")
+            other.write_bytes(b"other writer")
+            os.replace(other, dst_path)
+            return
+        target.write(source.read(4))
+        target.flush()
+        raise OSError(errno.EIO, "I/O error")
+
+    monkeypatch.setattr(api_mod.os, "link", no_link)
+    monkeypatch.setattr(api_mod, "rename_noreplace", no_rename)
+    monkeypatch.setattr(publish_mod.shutil, "copyfileobj", copy_hook)
+
+    if scenario == "partial_removed_dir_remains":
+        def partial_rmtree(path: Path, ignore_errors: bool = False) -> None:
+            _ = ignore_errors
+            for child in Path(path).iterdir():
+                if child.name.endswith(".partial"):
+                    child.unlink()
+
+        monkeypatch.setattr(api_mod.shutil, "rmtree", partial_rmtree)
+    elif scenario == "partial_and_dir_remain":
+        monkeypatch.setattr(api_mod.shutil, "rmtree", lambda *_args, **_kwargs: None)
+
+    manager = _StubJobManager()
+    app = _make_app(tmp_path, manager)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+        response = await client.post(
+            "/api/import-batch",
+            headers=await csrf_headers(client),
+            files=[("files", ("a.eml", b"From: a@b\n\nOne\n", "message/rfc822"))],
+        )
+
+    assert response.status_code == 500
+    message = response.json()["errors"][0]["message"]
+    assert manager.requests == []
+    if scenario == "replaced_removed":
+        assert message == (
+            "Batch upload copy failed and temporary staging directory was removed: "
+            "upload destination was replaced during copy"
+        )
+        assert "_batch-" not in message
+        assert "left untouched" not in message
+    elif scenario == "partial_removed_dir_remains":
+        assert "partial file was removed, but temporary staging directory" in message
+        assert "could not be removed" in message
+        assert ".partial" not in message
+        assert "I/O error" in message
+    else:
+        assert "could not be removed and partial file remains at" in message
+        assert ".partial" in message
+        assert "I/O error" in message

@@ -22,7 +22,7 @@ runtime contracts and historical design notes serve different purposes.
 | Install a portable skill or understand discovery | [Agent Discovery](reference/agent-discovery.md) |
 | Run isolated MCP with selected mounts | [Containers](reference/containers.md) |
 | Interpret conversion quality and retained attachments | [Quality Diagnostics](reference/quality-diagnostics.md) |
-| Reproduce the token/fidelity comparison | [Benchmarks](../benchmarks/README.md) |
+| Reproduce token/fidelity or runtime/memory benchmarks | [Benchmarks](../benchmarks/README.md) |
 | Preview the experimental BYOK semantic analysis from a checkout | [Experimental analysis](reference/experimental-analysis.md) |
 
 ## Develop and maintain

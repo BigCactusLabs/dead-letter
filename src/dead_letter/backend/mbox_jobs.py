@@ -154,6 +154,8 @@ def _admit_resolved(
         raise ValueError(
             "MBOX input must be a regular file, not a directory or live mail spool"
         )
+    if not admitted.st_ino:
+        raise ValueError("Cannot verify MBOX source identity on this filesystem")
     if admitted.st_size > MAX_MBOX_ARCHIVE_BYTES:
         raise MboxArchiveTooLargeError("MBOX web jobs accept archives up to 16 GiB")
     return MboxAdmission(
@@ -226,7 +228,12 @@ def read_job_descriptor(folder: Path) -> MboxJobDescriptor | None:
         fd = os.open(path, flags)
         with os.fdopen(fd, "rb") as stream:
             opened = os.fstat(stream.fileno())
-            if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(before, opened):
+            if (
+                not stat.S_ISREG(opened.st_mode)
+                or not before.st_ino
+                or not opened.st_ino
+                or not os.path.samestat(before, opened)
+            ):
                 return None
             raw = stream.read(_MAX_DESCRIPTOR_BYTES + 1)
         if len(raw) > _MAX_DESCRIPTOR_BYTES:
@@ -270,7 +277,12 @@ def _source_matches(descriptor: MboxJobDescriptor) -> bool:
         current = Path(descriptor.source).stat()
     except OSError:
         return False
-    return stat.S_ISREG(current.st_mode) and resume_identity(_source_identity(current)) == descriptor.identity
+    return (
+        stat.S_ISREG(current.st_mode)
+        and bool(current.st_ino)
+        and descriptor.identity[1] != 0
+        and resume_identity(_source_identity(current)) == descriptor.identity
+    )
 
 
 def scan_resumable_jobs(
@@ -404,10 +416,13 @@ class MboxJobRunner:
     def _check_source(self) -> None:
         source = self.admission.source
         try:
+            current = source.stat()
             unchanged = (
-                source.resolve() == source
+                bool(self.admission.identity[1])
+                and bool(current.st_ino)
+                and source.resolve() == source
                 and source.is_relative_to(self.admission.source_root)
-                and _source_identity(source.stat()) == self.admission.identity
+                and _source_identity(current) == self.admission.identity
             )
         except OSError:
             unchanged = False

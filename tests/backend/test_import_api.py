@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import asyncio
+import errno
+import os
 from pathlib import Path
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+import dead_letter.backend._upload_publish as publish_mod
 import dead_letter.backend.api as api_mod
 import dead_letter.backend.jobs as jobs_mod
+from dead_letter.backend._upload_publish import PublishedUpload, unlink_if_unchanged
 from dead_letter.backend.api import create_app
 from dead_letter.backend.filesystem import FilesystemBrowser
 from dead_letter.backend.jobs import JobManager
@@ -530,3 +535,207 @@ async def test_import_does_not_suppress_watch_path_when_job_creation_fails(tmp_p
 
     assert response.status_code == 500
     assert watcher.suppressed_paths == []
+
+
+def test_unlink_if_unchanged_identity_guards(tmp_path: Path) -> None:
+    target = tmp_path / "hello.eml"
+    assert unlink_if_unchanged(PublishedUpload(target, (1, 1))) is False
+
+    target.write_bytes(b"original")
+    st = target.lstat()
+    identity = (st.st_dev, st.st_ino)
+
+    assert unlink_if_unchanged(PublishedUpload(target, None)) is False
+    assert target.read_bytes() == b"original"
+
+    other = tmp_path / "other.eml"
+    other.write_bytes(b"replacement")
+    os.replace(other, target)
+    assert unlink_if_unchanged(PublishedUpload(target, identity)) is False
+    assert target.read_bytes() == b"replacement"
+
+    real_target = tmp_path / "real.eml"
+    real_target.write_bytes(b"real")
+    try:
+        symlink_path = tmp_path / "link.eml"
+        symlink_path.symlink_to(real_target)
+    except OSError as exc:
+        if exc.errno in {errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM}:
+            symlink_path = None
+        else:
+            raise
+    if symlink_path is not None:
+        real_st = real_target.lstat()
+        assert unlink_if_unchanged(PublishedUpload(symlink_path, (real_st.st_dev, real_st.st_ino))) is False
+        assert symlink_path.is_symlink()
+
+    target_st = target.lstat()
+    assert unlink_if_unchanged(PublishedUpload(target, (target_st.st_dev, target_st.st_ino))) is True
+    assert not target.exists()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failure_mode", ["error", "cancel"])
+async def test_import_rollback_preserves_swapped_file_when_job_creation_fails(
+    tmp_path: Path, failure_mode: str,
+) -> None:
+    inbox = tmp_path / "Inbox"
+    cabinet = tmp_path / "Cabinet"
+    watcher = _StubWatchManager(str(inbox.resolve()))
+    app = create_app(
+        browser=FilesystemBrowser(root=tmp_path),
+        settings_path=tmp_path / "settings.json",
+        watch_manager=watcher,
+        worker_count=1,
+    )
+    app.state.settings.save(inbox_path=inbox, cabinet_path=cabinet)
+    admitting = asyncio.Event()
+
+    async def swap_and_fail(request: JobCreateRequest, *, origin: str = "manual") -> JobCreateResponse:
+        _ = origin
+        other = inbox / "other.tmp"
+        other.write_bytes(b"other writer")
+        os.replace(other, request.input_path)
+        if failure_mode == "cancel":
+            admitting.set()
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+        raise RuntimeError("boom creating job")
+
+    app.state.job_manager.create_job = swap_and_fail
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+        headers = await csrf_headers(client)
+        call = asyncio.create_task(client.post(
+            "/api/import",
+            headers=headers,
+            files={"file": ("hello.eml", b"From: a@b\nSubject: hi\n\nHello\n", "message/rfc822")},
+        ))
+        if failure_mode == "cancel":
+            await asyncio.wait_for(admitting.wait(), timeout=5)
+            call.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await call
+        else:
+            response = await call
+            assert response.status_code == 500
+
+    assert (inbox / "hello.eml").read_bytes() == b"other writer"
+    assert watcher.suppressed_paths == []
+
+
+@pytest.mark.anyio
+async def test_import_rollback_preserves_file_when_inode_is_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inbox = tmp_path / "Inbox"
+    cabinet = tmp_path / "Cabinet"
+    monkeypatch.setattr(publish_mod, "stat_identity", lambda _path: None)
+    monkeypatch.setattr(publish_mod, "fd_identity", lambda _target: None)
+    app = create_app(
+        browser=FilesystemBrowser(root=tmp_path),
+        settings_path=tmp_path / "settings.json",
+        worker_count=1,
+    )
+    app.state.settings.save(inbox_path=inbox, cabinet_path=cabinet)
+
+    async def boom(_request: JobCreateRequest, *, origin: str = "manual") -> JobCreateResponse:
+        _ = origin
+        raise RuntimeError("boom creating job")
+
+    app.state.job_manager.create_job = boom
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+        response = await client.post(
+            "/api/import",
+            headers=await csrf_headers(client),
+            files={"file": ("hello.eml", b"From: a@b\nSubject: hi\n\nHello\n", "message/rfc822")},
+        )
+
+    assert response.status_code == 500
+    assert (inbox / "hello.eml").read_bytes() == b"From: a@b\nSubject: hi\n\nHello\n"
+
+
+@pytest.mark.anyio
+async def test_import_rolls_back_published_file_only_once_when_job_creation_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inbox = tmp_path / "Inbox"
+    cabinet = tmp_path / "Cabinet"
+    unlinked_paths: list[Path] = []
+    real_unlink = api_mod.unlink_if_unchanged
+
+    def spy_unlink(published: PublishedUpload) -> bool:
+        unlinked_paths.append(published.path)
+        return real_unlink(published)
+
+    monkeypatch.setattr(api_mod, "unlink_if_unchanged", spy_unlink)
+    app = create_app(
+        browser=FilesystemBrowser(root=tmp_path),
+        settings_path=tmp_path / "settings.json",
+        worker_count=1,
+    )
+    app.state.settings.save(inbox_path=inbox, cabinet_path=cabinet)
+
+    async def boom(_request: JobCreateRequest, *, origin: str = "manual") -> JobCreateResponse:
+        _ = origin
+        raise RuntimeError("boom creating job")
+
+    app.state.job_manager.create_job = boom
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+        response = await client.post(
+            "/api/import",
+            headers=await csrf_headers(client),
+            files={"file": ("hello.eml", b"From: a@b\nSubject: hi\n\nHello\n", "message/rfc822")},
+        )
+
+    assert response.status_code == 500
+    assert sorted(path.name for path in inbox.iterdir()) == []
+    assert [path for path in unlinked_paths if path.name == "hello.eml"] == [(inbox / "hello.eml").resolve()]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("release_exc", [RuntimeError("release boom"), OSError("release io")])
+async def test_import_does_not_double_unlink_when_release_suppressed_path_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, release_exc: Exception,
+) -> None:
+    inbox = tmp_path / "Inbox"
+    cabinet = tmp_path / "Cabinet"
+    watcher = _StubWatchManager(str(inbox.resolve()))
+    unlinked_paths: list[Path] = []
+    real_unlink = api_mod.unlink_if_unchanged
+
+    def spy_unlink(published: PublishedUpload) -> bool:
+        unlinked_paths.append(published.path)
+        return real_unlink(published)
+
+    def failing_release(_path: str | Path) -> None:
+        raise release_exc
+
+    monkeypatch.setattr(api_mod, "unlink_if_unchanged", spy_unlink)
+    monkeypatch.setattr(watcher, "release_suppressed_path", failing_release)
+    app = create_app(
+        browser=FilesystemBrowser(root=tmp_path),
+        settings_path=tmp_path / "settings.json",
+        watch_manager=watcher,
+        worker_count=1,
+    )
+    app.state.settings.save(inbox_path=inbox, cabinet_path=cabinet)
+
+    async def boom(_request: JobCreateRequest, *, origin: str = "manual") -> JobCreateResponse:
+        _ = origin
+        raise RuntimeError("boom creating job")
+
+    app.state.job_manager.create_job = boom
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+        response = await client.post(
+            "/api/import",
+            headers=await csrf_headers(client),
+            files={"file": ("hello.eml", b"From: a@b\nSubject: hi\n\nHello\n", "message/rfc822")},
+        )
+
+    assert response.status_code == 500
+    assert sorted(path.name for path in inbox.iterdir()) == []
+    assert [path for path in unlinked_paths if path.name == "hello.eml"] == [(inbox / "hello.eml").resolve()]

@@ -117,7 +117,7 @@ async def analyze_directory(
             root = _resolve_strictly(output)
         except (OSError, RuntimeError, ValueError):
             raise AnalysisError("analysis_output_invalid") from None
-        files = _iter_source_eml_files(source)
+        files = _iter_source_eml_files(source, skip_appledouble=False)
     except (OSError, RuntimeError, ValueError) as exc:
         if isinstance(exc, AnalysisError):
             raise

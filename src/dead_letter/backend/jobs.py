@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import stat
 from contextlib import asynccontextmanager
 from contextvars import copy_context
 from dataclasses import dataclass, field
@@ -47,6 +48,11 @@ from dead_letter.backend.schemas import (
 )
 from dead_letter.core import convert_to_bundle as core_convert_to_bundle
 from dead_letter.core._pipeline import convert_to_bundle_with_diagnostics as core_convert_to_bundle_with_diagnostics
+from dead_letter.core.mime import (
+    CandidateChangedError,
+    NotRegularFileError,
+    is_appledouble_sidecar,
+)
 from dead_letter.core.types import BundleResult, ConvertOptions
 
 logger = logging.getLogger(__name__)
@@ -327,7 +333,9 @@ class JobManager:
                 "The original MBOX source is missing or no longer allowed; start a new import"
             ) from exc
         if (
-            str(admission.source) != descriptor.source
+            not admission.identity[1]
+            or not descriptor.identity[1]
+            or str(admission.source) != descriptor.source
             or resume_identity(admission.identity) != descriptor.identity
         ):
             raise MboxResumeSourceChangedError(
@@ -648,8 +656,31 @@ class JobManager:
                         continue
                     if resolved_candidate in seen_resolved:
                         continue
-                except OSError:
+                except (OSError, RuntimeError):
                     continue
+                if candidate.name.startswith("._") or resolved_candidate.name.startswith("._"):
+                    try:
+                        resolved_stat = resolved_candidate.lstat()
+                    except FileNotFoundError:
+                        continue
+                    except OSError:
+                        resolved_stat = None
+                    if resolved_stat is not None:
+                        if not stat.S_ISREG(resolved_stat.st_mode):
+                            continue
+                        if resolved_stat.st_ino != 0:
+                            try:
+                                if is_appledouble_sidecar(resolved_candidate):
+                                    continue
+                            except (
+                                FileNotFoundError,
+                                CandidateChangedError,
+                                NotRegularFileError,
+                                RuntimeError,
+                            ):
+                                continue
+                            except OSError:
+                                pass
                 seen_resolved.add(resolved_candidate)
                 files.append(resolved_candidate)
         return sorted(files)

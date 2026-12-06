@@ -91,8 +91,9 @@ def test_any_changed_member_is_conflict_without_writes(tmp_path, phase, change):
         else:
             shutil.rmtree(bundle / "attachments")
         before = tree(bundle)
-        with pytest.raises(resume.MboxResumeError):
+        with pytest.raises(resume.MboxResumeError) as caught:
             j.recover(IDENTITY)
+        assert caught.value.code == "mbox_resume_conflict"
         assert tree(bundle) == before
         assert j.load(IDENTITY)["phase"] == phase
 
@@ -111,8 +112,9 @@ def test_foreign_destinations_never_replaced_or_adopted(tmp_path, occupied):
             if occupied == "directory":
                 (target / "user.txt").write_bytes(b"keep")
         before = target.lstat()
-        with pytest.raises(resume.MboxResumeError):
+        with pytest.raises(resume.MboxResumeError) as caught:
             j.recover(IDENTITY)
+        assert caught.value.code == "mbox_resume_conflict"
         assert os.path.samestat(before, target.lstat())
         assert tree(bundle) == FILES
         assert j.load(IDENTITY)["phase"] == "prepared"
@@ -170,7 +172,7 @@ def test_wholly_missing_bundle_retries_at_original_name(tmp_path):
 @pytest.mark.parametrize("field,value", [
     ("manifest", {}), ("manifest", {"attachments": False, "files": {}}),
     ("directory_id", True), ("directory_id", "../outside"),
-    ("directory_id", -1), ("directory_id", [0, 1]), ("diagnostics", []),
+    ("directory_id", 0), ("directory_id", -1), ("directory_id", [0, 1]), ("diagnostics", []),
 ])
 def test_corrupt_bundle_receipts_fail_closed(tmp_path, field, value):
     with journal(tmp_path) as j:
@@ -179,8 +181,9 @@ def test_corrupt_bundle_receipts_fail_closed(tmp_path, field, value):
         receipt[field] = value
         with j.db:
             j.db.execute("UPDATE records SET receipt=?", (json.dumps(receipt),))
-        with pytest.raises(resume.MboxResumeError):
+        with pytest.raises(resume.MboxResumeError) as caught:
             j.recover(IDENTITY)
+        assert caught.value.code == "mbox_resume_conflict"
         assert tree(bundle) == FILES
         assert not (tmp_path / j.name(IDENTITY)).exists()
 
@@ -193,8 +196,9 @@ def test_saved_manifest_cannot_choose_paths(tmp_path, name):
         receipt["manifest"]["files"][name] = [0, "a" * 64]
         with j.db:
             j.db.execute("UPDATE records SET receipt=?", (json.dumps(receipt),))
-        with pytest.raises(resume.MboxResumeError):
+        with pytest.raises(resume.MboxResumeError) as caught:
             j.recover(IDENTITY)
+        assert caught.value.code == "mbox_resume_conflict"
 
 
 @pytest.mark.parametrize("kind", ["members", "receipt"])
@@ -415,3 +419,49 @@ def test_over_limit_cleanup_still_refuses_links_and_extra_depth(tmp_path, monkey
         assert tree(bundle) == before
         assert not list(j.state.glob(".abandoned-*"))
         assert (outside / "private").read_bytes() == b"keep"
+
+
+def test_zero_inode_bundle_directory_and_probe_are_rejected(tmp_path, monkeypatch):
+    real_stat = Path.stat
+    real_lstat = Path.lstat
+
+    def zero_probe_stat(self: Path, *args, **kwargs):
+        value = real_stat(self, *args, **kwargs)
+        if self.name == "target" and ".publish-probe-" in self.parent.name:
+            return os.stat_result((value.st_mode, 0, *tuple(value)[2:10]))
+        return value
+
+    monkeypatch.setattr(Path, "stat", zero_probe_stat)
+    assert resume.supports_bundle_resume(tmp_path) is False
+    with pytest.raises(resume.MboxResumeError, match="mbox_resume_unsupported"):
+        resume._probe_bundle_publication(tmp_path)
+    monkeypatch.undo()
+
+    with journal(tmp_path) as j:
+        _, bundle = stage(j)
+
+        def zero_bundle_lstat(self: Path, *args, **kwargs):
+            value = real_lstat(self, *args, **kwargs)
+            if self == bundle:
+                return os.stat_result((value.st_mode, 0, *tuple(value)[2:10]))
+            return value
+
+        with monkeypatch.context() as patched:
+            patched.setattr(Path, "lstat", zero_bundle_lstat)
+            with pytest.raises(resume.MboxResumeError) as caught_prepare:
+                j._prepare_bundle(IDENTITY, None)
+            assert caught_prepare.value.code == "mbox_resume_unsupported"
+            with pytest.raises(resume.MboxResumeError) as caught_snapshot:
+                resume._bundle_snapshot(bundle)
+            assert caught_snapshot.value.code == "mbox_resume_unsupported"
+
+        def zero_attachments_lstat(self: Path, *args, **kwargs):
+            value = real_lstat(self, *args, **kwargs)
+            if self == bundle / "attachments":
+                return os.stat_result((value.st_mode, 0, *tuple(value)[2:10]))
+            return value
+
+        monkeypatch.setattr(Path, "lstat", zero_attachments_lstat)
+        with pytest.raises(resume.MboxResumeError) as caught_nested:
+            resume._bundle_snapshot(bundle)
+        assert caught_nested.value.code == "mbox_resume_unsupported"

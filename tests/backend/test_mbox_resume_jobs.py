@@ -601,3 +601,107 @@ def test_descriptor_reader_rejects_links_oversize_and_foreign_ids(tmp_path, monk
         # Without O_NOFOLLOW (Windows) the lstat and same-file checks still refuse a link.
         monkeypatch.delattr(os, "O_NOFOLLOW")
         assert mbox_jobs.read_job_descriptor(folder) is None
+
+
+def test_zero_inode_is_rejected_across_mbox_job_identity_checks(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path.resolve()
+    cabinet = root / "Cabinet"
+    folder = cabinet / f"mbox-{'a' * 32}"
+    folder.mkdir(parents=True)
+    source = root / "export.mbox"
+    source.write_bytes(THREE)
+    real_stat = Path.stat
+    real_lstat = Path.lstat
+    real_fstat = os.fstat
+
+    def zero_stat(path: Path) -> os.stat_result:
+        value = real_stat(path)
+        return os.stat_result((value.st_mode, 0, *tuple(value)[2:10]))
+
+    # 1. _admit_resolved rejects st_ino == 0.
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "stat", lambda self, *a, **kw: zero_stat(self) if self == source else real_stat(self, *a, **kw))
+        with pytest.raises(ValueError, match="Cannot verify MBOX source identity"):
+            mbox_jobs.admit_mbox_source(source.name, source_root=root, cabinet_root=cabinet)
+
+    admission = mbox_jobs.admit_mbox_source(source.name, source_root=root, cabinet_root=cabinet)
+    descriptor = mbox_jobs.MboxJobDescriptor(
+        job_id="a" * 32,
+        origin="manual",
+        input_path=source.name,
+        source=str(source),
+        identity=mbox_jobs.resume_identity(admission.identity),
+        options=MboxJobOptions(),
+        state="cancelled",
+        resume_supported=True,
+        resumable=True,
+        updated_at=datetime(2026, 11, 3, tzinfo=UTC),
+    )
+    descriptor_path = folder / mbox_jobs.MBOX_JOB_DESCRIPTOR
+    mbox_jobs.write_job_descriptor(folder, descriptor)
+
+    # 2. read_job_descriptor rejects st_ino == 0 on lstat or fstat.
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "lstat", lambda self, *a, **kw: zero_stat(self) if self == descriptor_path else real_lstat(self, *a, **kw))
+        assert mbox_jobs.read_job_descriptor(folder) is None
+    with monkeypatch.context() as patched:
+        desc_stat = descriptor_path.lstat()
+        patched.setattr(
+            os,
+            "fstat",
+            lambda fd: (
+                os.stat_result((v.st_mode, 0, *tuple(v)[2:10]))
+                if (v := real_fstat(fd)).st_ino == desc_stat.st_ino and v.st_dev == desc_stat.st_dev
+                else v
+            ),
+        )
+        assert mbox_jobs.read_job_descriptor(folder) is None
+
+    # 3. _source_matches rejects zero st_ino on current source or descriptor.
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "stat", lambda self, *a, **kw: zero_stat(self) if self == source else real_stat(self, *a, **kw))
+        assert mbox_jobs._source_matches(descriptor) is False
+    zero_desc = descriptor.model_copy(
+        update={"identity": (descriptor.identity[0], 0, descriptor.identity[2], descriptor.identity[3])}
+    )
+    assert mbox_jobs._source_matches(zero_desc) is False
+
+    # 4. MboxJobRunner._check_source rejects zero st_ino on admission or current source.
+    runner_bad_admission = mbox_jobs.MboxJobRunner(
+        job_id="a" * 32,
+        admission=mbox_jobs.MboxAdmission(
+            source,
+            root,
+            (admission.identity[0], 0, *admission.identity[2:]),
+            admission.size,
+        ),
+        options=MboxJobOptions(),
+        cabinet_root=cabinet,
+        origin="manual",
+    )
+    with pytest.raises(mbox_jobs._SourceChangedError):
+        runner_bad_admission._check_source()
+
+    runner = mbox_jobs.MboxJobRunner(
+        job_id="a" * 32,
+        admission=admission,
+        options=MboxJobOptions(),
+        cabinet_root=cabinet,
+        origin="manual",
+    )
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "stat", lambda self, *a, **kw: zero_stat(self) if self == source else real_stat(self, *a, **kw))
+        with pytest.raises(mbox_jobs._SourceChangedError):
+            runner._check_source()
+
+    # 5. JobManager._readmit_mbox_source rejects zero st_ino on descriptor or admission.
+    manager = jobs.JobManager(inbox_root=root / "Inbox", cabinet_root=cabinet)
+    with pytest.raises(mbox_jobs.MboxResumeSourceChangedError):
+        manager._readmit_mbox_source(zero_desc, source_root=root, cabinet_root=cabinet)
+    zero_admission = mbox_jobs.MboxAdmission(
+        source, root, (admission.identity[0], 0, *admission.identity[2:]), admission.size
+    )
+    with monkeypatch.context() as patched:
+        patched.setattr(jobs, "admit_mbox_source", lambda *_a, **_kw: zero_admission)
+        with pytest.raises(mbox_jobs.MboxResumeSourceChangedError):
+            manager._readmit_mbox_source(descriptor, source_root=root, cabinet_root=cabinet)
