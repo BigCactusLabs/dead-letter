@@ -441,3 +441,80 @@ async def test_import_batch_copy_failure_does_not_cite_deleted_partial_path(
     assert "_batch-" not in error["message"]
     assert manager.requests == []
     assert sorted(inbox.iterdir()) == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("scenario", ["replaced_removed", "partial_removed_dir_remains", "partial_and_dir_remain"])
+async def test_import_batch_copy_failure_formats_rmtree_and_replacement_outcomes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str,
+) -> None:
+    import os
+
+    if scenario == "replaced_removed" and os.name == "nt":
+        pytest.skip("Windows cannot replace a file that is open for writing")
+
+    def no_link(_src: object, _dst: object) -> None:
+        raise OSError(errno.ENOTSUP, "no link")
+
+    def no_rename(_src: Path, _dst: Path) -> None:
+        raise OSError(errno.ENOTSUP, "no rename")
+
+    real_copy = publish_mod.shutil.copyfileobj
+
+    def copy_hook(source, target, length) -> None:
+        if scenario == "replaced_removed":
+            real_copy(source, target, length)
+            target.flush()
+            dst_path = Path(target.name)
+            other = dst_path.with_name("other.tmp")
+            other.write_bytes(b"other writer")
+            os.replace(other, dst_path)
+            return
+        target.write(source.read(4))
+        target.flush()
+        raise OSError(errno.EIO, "I/O error")
+
+    monkeypatch.setattr(api_mod.os, "link", no_link)
+    monkeypatch.setattr(api_mod, "rename_noreplace", no_rename)
+    monkeypatch.setattr(publish_mod.shutil, "copyfileobj", copy_hook)
+
+    if scenario == "partial_removed_dir_remains":
+        def partial_rmtree(path: Path, ignore_errors: bool = False) -> None:
+            _ = ignore_errors
+            for child in Path(path).iterdir():
+                if child.name.endswith(".partial"):
+                    child.unlink()
+
+        monkeypatch.setattr(api_mod.shutil, "rmtree", partial_rmtree)
+    elif scenario == "partial_and_dir_remain":
+        monkeypatch.setattr(api_mod.shutil, "rmtree", lambda *_args, **_kwargs: None)
+
+    manager = _StubJobManager()
+    app = _make_app(tmp_path, manager)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+        response = await client.post(
+            "/api/import-batch",
+            headers=await csrf_headers(client),
+            files=[("files", ("a.eml", b"From: a@b\n\nOne\n", "message/rfc822"))],
+        )
+
+    assert response.status_code == 500
+    message = response.json()["errors"][0]["message"]
+    assert manager.requests == []
+    if scenario == "replaced_removed":
+        assert message == (
+            "Batch upload copy failed and temporary staging directory was removed: "
+            "upload destination was replaced during copy"
+        )
+        assert "_batch-" not in message
+        assert "left untouched" not in message
+    elif scenario == "partial_removed_dir_remains":
+        assert "partial file was removed, but temporary staging directory" in message
+        assert "could not be removed" in message
+        assert ".partial" not in message
+        assert "I/O error" in message
+    else:
+        assert "could not be removed and partial file remains at" in message
+        assert ".partial" in message
+        assert "I/O error" in message

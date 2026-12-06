@@ -1506,3 +1506,160 @@ async def test_sync_true_honors_fsync_with_patched_copyfileobj_and_custom_copy_f
     )
     assert published_b.path.stat().st_ino in fsync_inodes
     assert published_b.path.read_bytes() == PAYLOAD
+
+
+@pytest.mark.anyio
+async def test_zero_inode_eml_fallback_copy_proceeds_without_swap_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(api_mod.os, "link", _no_links(errno.ENOTSUP))
+    monkeypatch.setattr(api_mod, "rename_noreplace", _no_exclusive_rename("ENOTSUP"))
+    monkeypatch.setattr(api_mod._upload_publish, "fd_identity", lambda _target: None)
+    monkeypatch.setattr(api_mod._upload_publish, "stat_identity", lambda _path: None)
+    inbox = tmp_path / "Inbox"
+    manager = _RecordingJobManager()
+    app = create_app(
+        browser=FilesystemBrowser(root=tmp_path),
+        settings_path=tmp_path / "settings.json",
+        manager=manager,
+        worker_count=1,
+    )
+    app.state.settings.save(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+        response = await client.post(
+            "/api/import",
+            headers=await csrf_headers(client),
+            files={"file": ("hello.eml", PAYLOAD, "message/rfc822")},
+        )
+
+    assert response.status_code == 202
+    assert (inbox / "hello.eml").read_bytes() == PAYLOAD
+    assert manager.requests == [("import", str((inbox / "hello.eml").resolve()))]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("zero_inode", [False, True])
+@pytest.mark.usefixtures("requires_exclusive_rename")
+async def test_part_consumed_recorded_before_on_publish_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, zero_inode: bool,
+) -> None:
+    monkeypatch.setattr(api_mod.os, "link", _no_links(errno.ENOTSUP))
+    if zero_inode:
+        monkeypatch.setattr(api_mod._upload_publish, "fd_identity", lambda _target: None)
+        monkeypatch.setattr(api_mod._upload_publish, "stat_identity", lambda _path: None)
+    real_rename = api_mod.rename_noreplace
+    recreated: list[Path] = []
+
+    def rename_and_recreate(source: Path, target: Path) -> None:
+        real_rename(source, target)
+        source.write_bytes(b"recreated part before on_publish")
+        recreated.append(source)
+
+    def failing_on_publish(_path: Path) -> None:
+        raise RuntimeError("on_publish failed")
+
+    monkeypatch.setattr(api_mod, "rename_noreplace", rename_and_recreate)
+    inbox = tmp_path / "Inbox"
+    settings = WorkflowSettings(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
+
+    with pytest.raises(RuntimeError, match="on_publish failed"):
+        await api_mod._write_import_file(
+            settings,
+            "hello.eml",
+            _PausingReader([PAYLOAD], pause_at=-1),
+            on_publish=failing_on_publish,
+        )
+
+    assert len(recreated) == 1
+    assert recreated[0].read_bytes() == b"recreated part before on_publish"
+    assert (inbox / "hello.eml").read_bytes() == PAYLOAD
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("closes_target", [True, False])
+async def test_sync_true_custom_copy_fn_when_os_dup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, closes_target: bool,
+) -> None:
+    import dead_letter.backend._upload_publish as publish_mod
+
+    inbox = tmp_path / "Inbox"
+    inbox.mkdir()
+    part = inbox / ".upload-test.part"
+    part.write_bytes(PAYLOAD)
+    fsync_inodes: list[int] = []
+    real_fsync = os.fsync
+
+    def spy_fsync(fd: int) -> None:
+        fsync_inodes.append(os.fstat(fd).st_ino)
+        real_fsync(fd)
+
+    def failing_dup(_fd: int) -> int:
+        raise OSError(errno.EMFILE, "Too many open files")
+
+    def custom_copy(src: Path, dst) -> None:
+        if closes_target:
+            with dst:
+                dst.write(src.read_bytes())
+        else:
+            dst.write(src.read_bytes())
+
+    monkeypatch.setattr(publish_mod.os, "fsync", spy_fsync)
+    monkeypatch.setattr(publish_mod.os, "dup", failing_dup)
+
+    if closes_target:
+        with pytest.raises(UploadPublishError, match="Too many open files") as caught:
+            await publish_mod.publish_upload(
+                part,
+                lambda i: inbox / f"c-{i}.eml",
+                sync=True,
+                link_fn=_no_links(errno.ENOTSUP),
+                rename_fn=_no_exclusive_rename("ENOTSUP"),
+                copy_fn=custom_copy,
+            )
+        assert caught.value.errno == errno.EMFILE
+        assert caught.value.state == "quarantined"
+        assert fsync_inodes == []
+        assert _visible_eml(inbox) == []
+    else:
+        published = await publish_mod.publish_upload(
+            part,
+            lambda i: inbox / f"c-{i}.eml",
+            sync=True,
+            link_fn=_no_links(errno.ENOTSUP),
+            rename_fn=_no_exclusive_rename("ENOTSUP"),
+            copy_fn=custom_copy,
+        )
+        assert published.path.stat().st_ino in fsync_inodes
+        assert published.path.read_bytes() == PAYLOAD
+
+
+@pytest.mark.anyio
+async def test_pre_copy_oserror_reports_pre_copy_failure_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(api_mod.os, "link", _no_links(errno.ENOTSUP))
+    monkeypatch.setattr(api_mod, "rename_noreplace", _no_exclusive_rename("ENOTSUP"))
+    inbox = tmp_path / "Inbox"
+    settings = WorkflowSettings(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
+
+    @contextmanager
+    def failing_reserve(_path: Path) -> Iterator[None]:
+        raise OSError(errno.EIO, "reserve I/O failure")
+        yield  # pragma: no cover
+
+    with pytest.raises(
+        UploadPublishError,
+        match=r"Upload publication failed before copy; empty destination file retained at .*reserve I/O failure",
+    ) as caught:
+        await api_mod._write_import_file(
+            settings,
+            "hello.eml",
+            _PausingReader([PAYLOAD], pause_at=-1),
+            reserve_copy=failing_reserve,
+        )
+
+    assert caught.value.state == "quarantined"
+    assert caught.value.retained_path is not None
+    assert caught.value.retained_path.read_bytes() == b""
+    assert _visible_eml(inbox) == []

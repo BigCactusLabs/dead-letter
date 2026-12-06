@@ -229,9 +229,12 @@ async def _finish_upload_copy(
 
         def run_copy() -> None:
             dup_fd: int | None = None
+            dup_exc: Exception | None = None
             if sync:
-                with suppress(OSError, ValueError, TypeError, AttributeError):
+                try:
                     dup_fd = os.dup(target.fileno())
+                except (OSError, ValueError, TypeError, AttributeError) as exc:
+                    dup_exc = exc
             try:
                 custom_copy(part, target)
                 if sync:
@@ -240,6 +243,13 @@ async def _finish_upload_copy(
                         os.fsync(target.fileno())
                     elif dup_fd is not None:
                         os.fsync(dup_fd)
+                    else:
+                        if isinstance(dup_exc, OSError):
+                            raise dup_exc
+                        raise OSError(
+                            errno.EBADF,
+                            "Cannot fsync upload destination after custom copy closed it",
+                        ) from dup_exc
             finally:
                 if dup_fd is not None:
                     with suppress(OSError):
@@ -324,19 +334,23 @@ def _format_publish_error(
     retained_path: Path | None,
     state: str,
     exc: BaseException,
+    *,
+    started_copy: bool = True,
 ) -> str:
+    prefix = "Upload copy failed" if started_copy else "Upload publication failed before copy"
+    artifact = "partial file" if started_copy else "empty destination file"
     if state == "quarantined":
-        return f"Upload copy failed; partial file retained at {retained_path}: {exc}"
+        return f"{prefix}; {artifact} retained at {retained_path}: {exc}"
     if state == "replaced":
         return (
-            f"Upload copy failed; destination {candidate} was replaced by another file "
+            f"{prefix}; destination {candidate} was replaced by another file "
             f"and left untouched: {exc}"
         )
     if state == "missing":
-        return f"Upload copy failed ({candidate} no longer present): {exc}"
+        return f"{prefix} ({candidate} no longer present): {exc}"
     if state == "cleaned":
-        return f"Upload copy failed; partial file was removed: {exc}"
-    return f"Upload copy failed at {candidate}: {exc}"
+        return f"{prefix}; {artifact} was removed: {exc}"
+    return f"{prefix}; {artifact} retained at {candidate}: {exc}"
 
 
 async def publish_upload(
@@ -345,6 +359,7 @@ async def publish_upload(
     *,
     max_attempts: int = _MAX_COLLISION_INDEX,
     on_publish: Callable[[Path], None] | None = None,
+    on_part_consumed: Callable[[], None] | None = None,
     reserve_copy: Callable[[Path], AbstractContextManager[None]] | None = None,
     sync: bool = False,
     any_link_error_falls_back: bool | None = None,
@@ -374,6 +389,9 @@ async def publish_upload(
         except FileExistsError:
             continue
 
+        if part_consumed and on_part_consumed is not None:
+            on_part_consumed()
+
         if target is None:
             published = PublishedUpload(candidate, part_identity, part_consumed=part_consumed)
         else:
@@ -400,12 +418,21 @@ async def publish_upload(
                 if not worker_started:
                     with suppress(OSError):
                         target.close()
-                is_mid_copy_no_space = (
+                is_direct_mid_copy_no_space = (
                     exc is mid_copy_space_exc and getattr(exc, "status_code", None) == 507
                 )
+                cause = exc.__cause__ if isinstance(exc, asyncio.CancelledError) else None
+                is_cause_mid_copy_no_space = (
+                    cause is not None
+                    and cause is mid_copy_space_exc
+                    and getattr(cause, "status_code", None) == 507
+                )
                 is_no_space = (
-                    isinstance(exc, OSError) and exc.errno in _NO_SPACE_ERRNOS
-                ) or is_mid_copy_no_space
+                    is_direct_mid_copy_no_space
+                    or is_cause_mid_copy_no_space
+                    or (isinstance(exc, OSError) and exc.errno in _NO_SPACE_ERRNOS)
+                    or (isinstance(cause, OSError) and cause.errno in _NO_SPACE_ERRNOS)
+                )
                 retained_path, state = _quarantine_partial_copy(
                     candidate,
                     copy_identity,
@@ -418,22 +445,38 @@ async def publish_upload(
                     and state == "quarantined"
                     and retained_path is not None
                 ):
-                    with suppress(OSError):
-                        retained_path.unlink(missing_ok=True)
                     try:
-                        still_exists = retained_path.exists(follow_symlinks=False)
+                        removed = unlink_if_unchanged(PublishedUpload(retained_path, copy_identity))
                     except OSError:
-                        still_exists = True
-                    if not still_exists:
+                        removed = False
+                    if removed:
                         retained_path = None
                         state = "cleaned"
-                if isinstance(exc, OSError) or is_mid_copy_no_space:
+                    else:
+                        try:
+                            st = retained_path.lstat()
+                        except FileNotFoundError:
+                            retained_path = None
+                            state = "cleaned"
+                        except OSError:
+                            pass
+                        else:
+                            if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != copy_identity:
+                                retained_path = None
+                                state = "replaced"
+                if isinstance(exc, OSError) or is_direct_mid_copy_no_space:
                     err_no = (
                         (exc.errno or errno.EIO)
                         if isinstance(exc, OSError)
                         else errno.ENOSPC
                     )
-                    detail = _format_publish_error(candidate, retained_path, state, exc)
+                    detail = _format_publish_error(
+                        candidate,
+                        retained_path,
+                        state,
+                        exc,
+                        started_copy=worker_started,
+                    )
                     return UploadPublishError(
                         err_no,
                         detail,
@@ -454,8 +497,18 @@ async def publish_upload(
                                 pre_copy_space_failed = True
                                 with suppress(OSError):
                                     target.close()
+                                removed = False
                                 with suppress(OSError):
-                                    unlink_if_unchanged(PublishedUpload(candidate, copy_identity))
+                                    removed = unlink_if_unchanged(
+                                        PublishedUpload(candidate, copy_identity)
+                                    )
+                                if not removed:
+                                    _quarantine_partial_copy(
+                                        candidate,
+                                        copy_identity,
+                                        rename_fn=rename_fn,
+                                        rename_unsupported_errnos=rename_unsupported_errnos,
+                                    )
                                 raise
                         await _finish_upload_copy(
                             part,
@@ -474,6 +527,9 @@ async def publish_upload(
                         if wrapped is not None:
                             raise wrapped from exc
                         raise
+                    # Zero-inode filesystems (copy_identity is None) skip mid-copy
+                    # swap verification for EML fallback copies; MBOX uploads reject
+                    # zero-inode staging filesystems before calling publish_upload.
                     if copy_identity is not None and stat_identity(candidate) != copy_identity:
                         raise UploadPublishError(
                             errno.EEXIST,

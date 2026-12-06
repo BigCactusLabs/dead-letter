@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from io import BufferedWriter
@@ -261,6 +261,11 @@ async def stage_mbox_upload_with_identity(
     part_created = False
     part_identity: tuple[int, int] | None = None
     part_consumed = False
+
+    def _mark_part_consumed() -> None:
+        nonlocal part_consumed
+        part_consumed = True
+
     try:
         # Creating the part file, writing, closing and publishing can each hit
         # a full disk or quota (bytes or inodes).
@@ -277,8 +282,10 @@ async def stage_mbox_upload_with_identity(
                     )
                 await _receive_body(request, handle, staging_dir=staging_dir, length=length)
                 await asyncio.to_thread(_flush_and_sync, handle)
-            published = await _publish(part, staging_dir, stem, suffix)
-            part_consumed = published.part_consumed
+            published = await _publish(
+                part, staging_dir, stem, suffix, on_part_consumed=_mark_part_consumed,
+            )
+            part_consumed = part_consumed or published.part_consumed
             return published
     finally:
         if part_created and not part_consumed:
@@ -370,13 +377,19 @@ def _candidate_path(staging_dir: Path, stem: str, extension: str, index: int) ->
 
 
 async def _publish(
-    part: Path, staging_dir: Path, stem: str, extension: str = ".mbox",
+    part: Path,
+    staging_dir: Path,
+    stem: str,
+    extension: str = ".mbox",
+    *,
+    on_part_consumed: Callable[[], None] | None = None,
 ) -> PublishedUpload:
     """Publish ``part`` at the first free ``<stem>[-n]<extension>`` name."""
     return await publish_upload(
         part,
         lambda index: _candidate_path(staging_dir, stem, extension, index),
         max_attempts=_MAX_COLLISION_INDEX,
+        on_part_consumed=on_part_consumed,
         sync=True,
         check_space=lambda remaining: ensure_upload_space(staging_dir, remaining),
         space_recheck_bytes=_SPACE_RECHECK_BYTES,

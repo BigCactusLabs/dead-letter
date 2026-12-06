@@ -693,3 +693,49 @@ async def test_import_rolls_back_published_file_only_once_when_job_creation_fail
     assert response.status_code == 500
     assert sorted(path.name for path in inbox.iterdir()) == []
     assert [path for path in unlinked_paths if path.name == "hello.eml"] == [(inbox / "hello.eml").resolve()]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("release_exc", [RuntimeError("release boom"), OSError("release io")])
+async def test_import_does_not_double_unlink_when_release_suppressed_path_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, release_exc: Exception,
+) -> None:
+    inbox = tmp_path / "Inbox"
+    cabinet = tmp_path / "Cabinet"
+    watcher = _StubWatchManager(str(inbox.resolve()))
+    unlinked_paths: list[Path] = []
+    real_unlink = api_mod.unlink_if_unchanged
+
+    def spy_unlink(published: PublishedUpload) -> bool:
+        unlinked_paths.append(published.path)
+        return real_unlink(published)
+
+    def failing_release(_path: str | Path) -> None:
+        raise release_exc
+
+    monkeypatch.setattr(api_mod, "unlink_if_unchanged", spy_unlink)
+    monkeypatch.setattr(watcher, "release_suppressed_path", failing_release)
+    app = create_app(
+        browser=FilesystemBrowser(root=tmp_path),
+        settings_path=tmp_path / "settings.json",
+        watch_manager=watcher,
+        worker_count=1,
+    )
+    app.state.settings.save(inbox_path=inbox, cabinet_path=cabinet)
+
+    async def boom(_request: JobCreateRequest, *, origin: str = "manual") -> JobCreateResponse:
+        _ = origin
+        raise RuntimeError("boom creating job")
+
+    app.state.job_manager.create_job = boom
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+        response = await client.post(
+            "/api/import",
+            headers=await csrf_headers(client),
+            files={"file": ("hello.eml", b"From: a@b\nSubject: hi\n\nHello\n", "message/rfc822")},
+        )
+
+    assert response.status_code == 500
+    assert sorted(path.name for path in inbox.iterdir()) == []
+    assert [path for path in unlinked_paths if path.name == "hello.eml"] == [(inbox / "hello.eml").resolve()]

@@ -180,12 +180,14 @@ async def _publish_upload(
     target_for_index: Callable[[int], Path],
     on_publish: Callable[[Path], None] | None,
     reserve_copy: Callable[[Path], AbstractContextManager[None]] | None,
+    on_part_consumed: Callable[[], None] | None = None,
 ) -> PublishedUpload:
     return await publish_upload(
         part,
         target_for_index,
         max_attempts=_MAX_IMPORT_COLLISION_INDEX,
         on_publish=on_publish,
+        on_part_consumed=on_part_consumed,
         reserve_copy=reserve_copy,
         sync=False,
         any_link_error_falls_back=_ANY_LINK_ERROR_FALLS_BACK,
@@ -206,9 +208,20 @@ async def _write_upload(
 ) -> PublishedUpload:
     part, part_identity = await _stream_upload_to_part(directory, content)
     part_consumed = False
+
+    def _mark_part_consumed() -> None:
+        nonlocal part_consumed
+        part_consumed = True
+
     try:
-        published = await _publish_upload(part, target_for_index, on_publish, reserve_copy)
-        part_consumed = published.part_consumed
+        published = await _publish_upload(
+            part,
+            target_for_index,
+            on_publish,
+            reserve_copy,
+            on_part_consumed=_mark_part_consumed,
+        )
+        part_consumed = part_consumed or published.part_consumed
         return published
     finally:
         if not part_consumed:
@@ -259,6 +272,44 @@ async def _write_batch_import_file(batch_dir: Path, filename: str, content: _Upl
         lambda index: _batch_import_target_path(batch_dir, filename, index=index),
     )
     return published.path
+
+
+def _format_batch_import_error(batch_dir: Path, exc: OSError | RuntimeError) -> str:
+    if not isinstance(exc, UploadPublishError):
+        return str(exc)
+    try:
+        batch_dir_exists = batch_dir.exists()
+    except OSError:
+        batch_dir_exists = True
+    cause = exc.__cause__
+    if cause is not None:
+        detail = str(cause)
+    elif exc.state == "replaced":
+        detail = "upload destination was replaced during copy"
+    else:
+        detail = exc.strerror or str(exc)
+    if not batch_dir_exists:
+        return f"Batch upload copy failed and temporary staging directory was removed: {detail}"
+    retained_exists = False
+    if exc.retained_path is not None:
+        try:
+            retained_exists = exc.retained_path.exists(follow_symlinks=False)
+        except OSError:
+            retained_exists = True
+    if exc.retained_path is not None and retained_exists:
+        return (
+            f"Batch upload copy failed; temporary staging directory {batch_dir} could not be removed "
+            f"and partial file remains at {exc.retained_path}: {detail}"
+        )
+    if exc.retained_path is not None:
+        return (
+            f"Batch upload copy failed; partial file was removed, but temporary staging directory "
+            f"{batch_dir} could not be removed: {detail}"
+        )
+    return (
+        f"Batch upload copy failed; temporary staging directory {batch_dir} could not be removed: "
+        f"{detail}"
+    )
 
 
 def _validation_error_payload(exc: RequestValidationError) -> dict[str, object]:
@@ -862,13 +913,14 @@ def create_app(
             except BaseException:
                 # No job took the file: withdraw the suppression and roll back
                 # only if the published inode is still at that path.
+                rollback = imported
+                imported = None
                 try:
                     with suppress(OSError):
-                        unlink_if_unchanged(imported)
+                        unlink_if_unchanged(rollback)
                 finally:
                     if hasattr(watcher, "release_suppressed_path"):
-                        watcher.release_suppressed_path(imported.path)
-                    imported = None
+                        watcher.release_suppressed_path(rollback.path)
                 raise
         except UploadTooLargeError as exc:
             if imported is not None:
@@ -993,11 +1045,7 @@ def create_app(
             )
         except (OSError, RuntimeError) as exc:
             shutil.rmtree(batch_dir, ignore_errors=True)
-            message = (
-                f"Batch upload copy failed and temporary staging directory was removed: {exc.__cause__ or exc}"
-                if isinstance(exc, UploadPublishError) and not batch_dir.exists()
-                else str(exc)
-            )
+            message = _format_batch_import_error(batch_dir, exc)
             return _error_response(
                 500,
                 code="backend_error",
