@@ -50,7 +50,7 @@ Individual commands remain useful for focused debugging:
 | Backend | `uv run pytest -q tests/backend` |
 | Plugin, skill, packaging, release contracts | `uv run pytest -q tests/plugin` |
 | Frontend | `node --test tests/frontend/*.test.js` |
-| Analysis SDK contracts, locked optional extra, fake HTTP | `uv run --locked --extra typesafe pytest -q tests/backend/test_typesafe_provider.py tests/backend/test_analysis_contracts.py tests/backend/test_analysis_eml.py` |
+| Analysis SDK contracts, locked optional extra, fake HTTP | `uv run --locked --extra typesafe pytest -q tests/backend/test_typesafe_provider.py tests/backend/test_analysis_contracts.py tests/backend/test_analysis_eml.py tests/backend/test_analysis_directory.py` |
 | Frontend syntax | `node --check src/dead_letter/frontend/static/app.js` |
 | Plugin schema | `npx --yes @anthropic-ai/claude-code@2.1.295 plugin validate plugin/` |
 | Agent Skill validation | `gh skill publish --dry-run` |

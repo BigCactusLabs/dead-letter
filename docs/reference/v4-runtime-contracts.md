@@ -2,7 +2,7 @@
 title: dead-letter v4 Runtime Contracts
 doc_type: reference
 status: canonical
-last_updated: 2026-10-27
+last_updated: 2026-12-06
 audience:
   - maintainers
   - contributors

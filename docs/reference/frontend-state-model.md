@@ -2,7 +2,7 @@
 title: dead-letter v4 Frontend State Model
 doc_type: reference
 status: canonical
-last_updated: 2026-07-14
+last_updated: 2026-12-06
 audience:
   - maintainers
   - frontend contributors
