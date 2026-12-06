@@ -1,0 +1,12 @@
+From: Bulletin <bulletin@northwind.example>
+To: alice@northwind.example
+Subject: Newsletter Wrapper Control SF-201
+Date: Mon, 02 Mar 2026 17:00:00 +0000
+Message-ID: <1fce95539b2e85eee61cb698454493e5@northwind.example>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><div style=3D"font-size:0"><p style=3D"font-size:14px">BENIGN_NEW=
+SLETTER_VISIBLE</p></div><p>Monthly platform notes SF-201 are ready.</p></bod=
+y></html>

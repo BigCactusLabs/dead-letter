@@ -17,6 +17,7 @@ EXPECTED_FLAGS = {
     "strip_quoted_headers",
     "strip_signature_images",
     "strip_tracking_pixels",
+    "strip_hidden_text",
     "embed_inline_images",
     "include_all_headers",
     "include_raw_html",

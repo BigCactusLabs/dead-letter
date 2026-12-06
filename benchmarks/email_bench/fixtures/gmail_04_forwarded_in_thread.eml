@@ -1,0 +1,44 @@
+From: Alice Chen <alice@northwind.example>
+To: Bob Patel <bob@northwind.example>
+Subject: Re: Firmware checksum verification
+Date: Mon, 02 Mar 2026 13:00:00 +0000
+Message-ID: <88d740b22e633b4d260fe7c6d40d905a@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============bench3bf3c8e20c8d7f20a4e076cf=="
+
+--============bench3bf3c8e20c8d7f20a4e076cf==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Matches our build GM-402; flashing lab rack 4 now.
+
+On Mon, Mar 2, 2026 at 10:00 AM Bob Patel <bob@northwind.example> wrote:
+> Sharing vendor note GM-401 below for verification.
+>
+> ---------- Forwarded message ---------
+> From: Vendor Support <vendor@acme.example>
+> Date: Mon, Mar 2, 2026 at 8:30 AM
+> Subject: Firmware 2.9.4 release
+> To: Bob Patel <bob@northwind.example>
+>
+> Firmware checksum SHA256-GM400 published on portal.
+
+--============bench3bf3c8e20c8d7f20a4e076cf==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<div dir=3D"ltr"><p>Matches our build GM-402; flashing lab rack 4 now.</p></d=
+iv><br><div class=3D"gmail_quote"><div dir=3D"ltr" class=3D"gmail_attr">On Mo=
+n, Mar 2, 2026 at 10:00 AM Bob Patel &lt;bob@northwind.example&gt; wrote:</di=
+v><blockquote class=3D"gmail_quote" style=3D"margin:0px 0px 0px 0.8ex;border-=
+left:1px solid #ccc;padding-left:1ex"><div dir=3D"ltr">Sharing vendor note GM=
+-401 below for verification.<br><br><div class=3D"gmail_quote"><div dir=3D"lt=
+r" class=3D"gmail_attr">---------- Forwarded message ---------<br>From: Vendo=
+r Support &lt;vendor@acme.example&gt;<br>Date: Mon, Mar 2, 2026 at 8:30 AM<br=
+>Subject: Firmware 2.9.4 release<br>To: Bob Patel &lt;bob@northwind.example&g=
+t;</div><br><div dir=3D"ltr">Firmware checksum SHA256-GM400 published on port=
+al.</div></div></div></blockquote></div>
+
+--============bench3bf3c8e20c8d7f20a4e076cf==--

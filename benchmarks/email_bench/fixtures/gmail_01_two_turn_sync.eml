@@ -1,0 +1,32 @@
+From: Bob Patel <bob@northwind.example>
+To: Alice Chen <alice@northwind.example>
+Subject: Re: Staging cutover window
+Date: Mon, 02 Mar 2026 10:00:00 +0000
+Message-ID: <1c340f703b4035d6aa9e4e25e829af6c@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============bencha104b744e80411dfb336095e=="
+
+--============bencha104b744e80411dfb336095e==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Confirmed: cutover window GM-101 starts at 22:00 UTC.
+
+On Mon, Mar 2, 2026 at 9:10 AM Alice Chen <alice@northwind.example> wrote:
+> Proposed blue-green switch for cluster GM-100 runs Friday.
+
+--============bencha104b744e80411dfb336095e==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<div dir=3D"ltr"><p>Confirmed: cutover window GM-101 starts at 22:00 UTC.</p>=
+</div><br><div class=3D"gmail_quote gmail_quote_container"><div dir=3D"ltr" c=
+lass=3D"gmail_attr">On Mon, Mar 2, 2026 at 9:10 AM Alice Chen &lt;alice@north=
+wind.example&gt; wrote:</div><blockquote class=3D"gmail_quote" style=3D"margi=
+n:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex">=
+<div dir=3D"ltr"><p>Proposed blue-green switch for cluster GM-100 runs Friday=
+.</p></div></blockquote></div>
+
+--============bencha104b744e80411dfb336095e==--

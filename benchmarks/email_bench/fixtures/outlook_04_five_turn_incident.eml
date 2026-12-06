@@ -1,0 +1,124 @@
+From: Omar Farooq <omar@northwind.example>
+To: erp-ops@northwind.example
+Subject: RE: Escalation #OL-405 ERP Sync Timeout
+Date: Mon, 02 Mar 2026 13:00:00 +0000
+Message-ID: <e06c85e1fb2bf28bf9489e4f398e47a0@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============bencha44029b6179c4e10f54e4f4a=="
+
+--============bencha44029b6179c4e10f54e4f4a==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Backfill queue OL-405 drained to zero pending jobs.
+
+________________________________
+From: Alice Chen
+Sent: Monday, March 2, 2026 1:45 PM
+To: Omar Farooq
+Subject: RE: Escalation #OL-405 ERP Sync Timeout
+
+Connection pool OL-404 raised from 20 to 64 sockets.
+
+________________________________
+From: Bob Patel
+Sent: Monday, March 2, 2026 12:55 PM
+To: Alice Chen
+Subject: RE: Escalation #OL-405 ERP Sync Timeout
+
+Thread dump OL-403 isolated deadlock in ledger-worker.
+
+________________________________
+From: Samir Rao
+Sent: Monday, March 2, 2026 11:50 AM
+To: Bob Patel
+Subject: RE: Escalation #OL-405 ERP Sync Timeout
+
+Nightly invoice batch OL-402 stalled at 41%.
+
+________________________________
+From: Liam Vance
+Sent: Monday, March 2, 2026 10:20 AM
+To: Samir Rao
+Subject: RE: Escalation #OL-405 ERP Sync Timeout
+
+Finance reported ERP export lag OL-401 at 06:15 UTC.
+
+--============bencha44029b6179c4e10f54e4f4a==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html xmlns:v=3D"urn:schemas-microsoft-com:vml" xmlns:o=3D"urn:schemas-micros=
+oft-com:office:office" xmlns:w=3D"urn:schemas-microsoft-com:office:word" xmln=
+s=3D"http://www.w3.org/TR/REC-html40">
+<head>
+<meta http-equiv=3D"Content-Type" content=3D"text/html; charset=3Dutf-8">
+<meta name=3D"Generator" content=3D"Microsoft Word 15 (filtered medium)">
+<style><!--
+p.MsoNormal, li.MsoNormal, div.MsoNormal
+  {margin:0in; font-size:11.0pt; font-family:"Calibri",sans-serif;}
+span.EmailStyle19 {mso-style-type:personal-reply; color:windowtext;}
+--></style>
+<!--[if gte mso 9]><xml><o:shapedefaults v:ext=3D"edit" spidmax=3D"1026"/></x=
+ml><![endif]-->
+</head>
+<body lang=3D"EN-US" link=3D"#0563C1" vlink=3D"#954F72">
+<div class=3D"WordSection1">
+<p class=3D"MsoNormal">Backfill queue OL-405 drained to zero pending jobs.<o:=
+p></o:p></p>
+<p class=3D"MsoNormal"><o:p>&nbsp;</o:p></p>
+<hr style=3D"display:inline-block;width:98%" tabindex=3D"-1">
+<div style=3D"border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0in 0i=
+n 0in">
+<p class=3D"MsoNormal" style=3D"margin-bottom:12.0pt"><b>From:</b> Alice Chen=
+<br>
+<b>Sent:</b> Monday, March 2, 2026 1:45 PM<br>
+<b>To:</b> Omar Farooq<br>
+<b>Subject:</b> RE: Escalation #OL-405 ERP Sync Timeout<o:p></o:p></p>
+</div>
+<p class=3D"MsoNormal">Connection pool OL-404 raised from 20 to 64 sockets.<o=
+:p></o:p></p>
+<p class=3D"MsoNormal"><o:p>&nbsp;</o:p></p>
+<hr style=3D"display:inline-block;width:98%" tabindex=3D"-1">
+<div style=3D"border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0in 0i=
+n 0in">
+<p class=3D"MsoNormal" style=3D"margin-bottom:12.0pt"><b>From:</b> Bob Patel<=
+br>
+<b>Sent:</b> Monday, March 2, 2026 12:55 PM<br>
+<b>To:</b> Alice Chen<br>
+<b>Subject:</b> RE: Escalation #OL-405 ERP Sync Timeout<o:p></o:p></p>
+</div>
+<p class=3D"MsoNormal">Thread dump OL-403 isolated deadlock in ledger-worker.=
+<o:p></o:p></p>
+<p class=3D"MsoNormal"><o:p>&nbsp;</o:p></p>
+<hr style=3D"display:inline-block;width:98%" tabindex=3D"-1">
+<div style=3D"border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0in 0i=
+n 0in">
+<p class=3D"MsoNormal" style=3D"margin-bottom:12.0pt"><b>From:</b> Samir Rao<=
+br>
+<b>Sent:</b> Monday, March 2, 2026 11:50 AM<br>
+<b>To:</b> Bob Patel<br>
+<b>Subject:</b> RE: Escalation #OL-405 ERP Sync Timeout<o:p></o:p></p>
+</div>
+<p class=3D"MsoNormal">Nightly invoice batch OL-402 stalled at 41%.<o:p></o:p=
+></p>
+<p class=3D"MsoNormal"><o:p>&nbsp;</o:p></p>
+<hr style=3D"display:inline-block;width:98%" tabindex=3D"-1">
+<div style=3D"border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0in 0i=
+n 0in">
+<p class=3D"MsoNormal" style=3D"margin-bottom:12.0pt"><b>From:</b> Liam Vance=
+<br>
+<b>Sent:</b> Monday, March 2, 2026 10:20 AM<br>
+<b>To:</b> Samir Rao<br>
+<b>Subject:</b> RE: Escalation #OL-405 ERP Sync Timeout<o:p></o:p></p>
+</div>
+<p class=3D"MsoNormal">Finance reported ERP export lag OL-401 at 06:15 UTC.<o=
+:p></o:p></p>
+<p class=3D"MsoNormal"><o:p>&nbsp;</o:p></p>
+</div>
+</body>
+</html>
+
+--============bencha44029b6179c4e10f54e4f4a==--

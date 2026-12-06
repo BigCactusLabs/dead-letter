@@ -572,8 +572,10 @@ def parse_eml_bytes(
         text_body = "\n".join(top_level_plain)
         html_bodies = [body for body in top_level_html if body]
     else:
-        text_body = "\n".join(parsed.text_plain or []) or parsed.body or ""
         html_bodies = [body for body in (parsed.text_html or []) if body]
+        # mailparser.body falls back to raw HTML when text/plain is absent; keep
+        # text_body empty for HTML-only mail so stripped HTML is never resurrected.
+        text_body = "\n".join(parsed.text_plain or []) or ("" if html_bodies else (parsed.body or ""))
     defects = _extract_part_defects(parsed)
     mime_model = build_mime_model(text_body=text_body, html_bodies=html_bodies, defects=defects)
     selected_candidate = select_body_candidate(mime_model) if mime_model.body_candidates else None

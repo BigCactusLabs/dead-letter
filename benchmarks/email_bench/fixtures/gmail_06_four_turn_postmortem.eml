@@ -1,0 +1,48 @@
+From: Omar Farooq <omar@northwind.example>
+To: sre@northwind.example
+Subject: Re: INC-604 Redis failover follow-up
+Date: Mon, 02 Mar 2026 15:00:00 +0000
+Message-ID: <3a1b56f6368d81bf43516407ebf5a6ca@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============benche34a2e4c5531ecd94e4e5f50=="
+
+--============benche34a2e4c5531ecd94e4e5f50==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Runbook PR GM-604 merged; sentinel timeout raised to 8s.
+
+On Mon, Mar 2, 2026 at 1:15 PM Nora Park <nora@northwind.example> wrote:
+> Replica lag GM-603 cleared after memory cap bump.
+
+> On Mon, Mar 2, 2026 at 12:30 PM Alice Chen <alice@northwind.example> wrote:
+>> Failover event GM-602 triggered 90 seconds of 502s.
+
+>> On Mon, Mar 2, 2026 at 11:45 AM Bob Patel <bob@northwind.example> wrote:
+>>> Primary node redis-02 GM-601 stalled during snapshot.
+
+--============benche34a2e4c5531ecd94e4e5f50==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<div dir=3D"ltr"><p>Runbook PR GM-604 merged; sentinel timeout raised to 8s.<=
+/p></div><br><div class=3D"gmail_quote gmail_quote_container"><div dir=3D"ltr=
+" class=3D"gmail_attr">On Mon, Mar 2, 2026 at 1:15 PM Nora Park &lt;nora@nort=
+hwind.example&gt; wrote:</div><blockquote class=3D"gmail_quote" style=3D"marg=
+in:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex"=
+><div dir=3D"ltr"><p>Replica lag GM-603 cleared after memory cap bump.</p></d=
+iv><div class=3D"gmail_quote gmail_quote_container"><div dir=3D"ltr" class=3D=
+"gmail_attr">On Mon, Mar 2, 2026 at 12:30 PM Alice Chen &lt;alice@northwind.e=
+xample&gt; wrote:</div><blockquote class=3D"gmail_quote" style=3D"margin:0px =
+0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex"><div d=
+ir=3D"ltr"><p>Failover event GM-602 triggered 90 seconds of 502s.</p></div><d=
+iv class=3D"gmail_quote gmail_quote_container"><div dir=3D"ltr" class=3D"gmai=
+l_attr">On Mon, Mar 2, 2026 at 11:45 AM Bob Patel &lt;bob@northwind.example&g=
+t; wrote:</div><blockquote class=3D"gmail_quote" style=3D"margin:0px 0px 0px =
+0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex"><div dir=3D"lt=
+r"><p>Primary node redis-02 GM-601 stalled during snapshot.</p></div></blockq=
+uote></div></blockquote></div></blockquote></div>
+
+--============benche34a2e4c5531ecd94e4e5f50==--

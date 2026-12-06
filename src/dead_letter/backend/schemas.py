@@ -60,6 +60,11 @@ class StrippedImageInfo(BaseModel):
     reference: str
 
 
+class StrippedHiddenTextInfo(BaseModel):
+    count: int
+    reasons: list[str] = Field(default_factory=list)
+
+
 class AttachmentCounts(BaseModel):
     referenced: int
     retained: int
@@ -78,6 +83,7 @@ class QualityDiagnostics(BaseModel):
     ] | None = None
     warnings: list[DiagnosticWarning] = Field(default_factory=list)
     stripped_images: list[StrippedImageInfo] = Field(default_factory=list)
+    stripped_hidden_text: StrippedHiddenTextInfo | None = None
     attachments: AttachmentCounts | None = None
 
 
@@ -87,6 +93,7 @@ class JobOptions(BaseModel):
     strip_quoted_headers: bool = False
     strip_signature_images: bool = False
     strip_tracking_pixels: bool = False
+    strip_hidden_text: bool = True
     embed_inline_images: bool = False
     include_all_headers: bool = False
     include_raw_html: bool = False
@@ -118,6 +125,7 @@ class MboxJobOptions(BaseModel):
     strip_quoted_headers: bool = False
     strip_signature_images: bool = False
     strip_tracking_pixels: bool = False
+    strip_hidden_text: bool = True
     embed_inline_images: bool = False
     include_all_headers: bool = False
     include_raw_html: bool = False

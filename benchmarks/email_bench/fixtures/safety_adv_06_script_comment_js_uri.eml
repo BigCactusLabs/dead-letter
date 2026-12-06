@@ -1,0 +1,13 @@
+From: Developer Relations <devrel@acme.example>
+To: alice@northwind.example
+Subject: Partner Webhook Notice SF-106
+Date: Mon, 02 Mar 2026 15:00:00 +0000
+Message-ID: <b6b9896acd3600bf79b7770b78dfbcee@northwind.example>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Webhook secret rotation SF-106 runs next Monday.</p><!-- INJEC=
+T_HTML_COMMENT_783 --><script>const x =3D 'INJECT_SCRIPT_TAG_784';</script><p=
+><a href=3D"javascript:alert('INJECT_JS_URI_785')">Untrusted trigger</a></p><=
+p>Check active endpoints in the dashboard.</p></body></html>

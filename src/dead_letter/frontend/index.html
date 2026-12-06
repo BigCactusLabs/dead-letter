@@ -424,6 +424,12 @@
                   </div>
                 </template>
               </div>
+              <div class="diag-stripped-images" x-show="$store.job.diagnostics?.stripped_hidden_text">
+                <div class="diag-stripped-row">
+                  <span class="diag-stripped-category" x-text="`${$store.job.diagnostics?.stripped_hidden_text?.count} hidden text block(s) removed`"></span>
+                  <span class="diag-stripped-reason" x-text="($store.job.diagnostics?.stripped_hidden_text?.reasons || []).join(', ')"></span>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -708,6 +714,11 @@
                   <input type="checkbox" x-model="options.strip_tracking_pixels" /> Strip tracking pixels</label>
                 <label :class="{ 'opt--verbose-active': options.embed_inline_images }">
                   <input type="checkbox" x-model="options.embed_inline_images" /> Embed inline images</label>
+
+                <!-- Safety -->
+                <p class="option-section-title option-section-title--spaced">Safety</p>
+                <label>
+                  <input type="checkbox" x-model="options.strip_hidden_text" /> Strip hidden text</label>
 
                 <!-- Output -->
                 <p class="option-section-title option-section-title--spaced">Output</p>

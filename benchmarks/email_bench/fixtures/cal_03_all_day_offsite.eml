@@ -1,0 +1,30 @@
+From: Nora Park <nora@northwind.example>
+To: engineering@northwind.example
+Subject: Engineering Planning Offsite
+Date: Mon, 02 Mar 2026 12:00:00 +0000
+Message-ID: <90e308e2909e322c5450ee597dce6eb7@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/mixed;
+ boundary="============bench7324c0592ce94204fb31b246=="
+
+--============bench7324c0592ce94204fb31b246==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+All-day offsite CAL-303 on 2026-05-20 at Portland Hub (Organizer: Nora Park).
+
+--============bench7324c0592ce94204fb31b246==
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="invite.ics"
+MIME-Version: 1.0
+Content-Type: text/calendar; method="REQUEST"
+
+QkVHSU46VkNBTEVOREFSDQpWRVJTSU9OOjIuMA0KUFJPRElEOi0vL05vcnRod2luZC8vQ2FsZW5k
+YXIvL0VODQpNRVRIT0Q6UkVRVUVTVA0KQkVHSU46VkVWRU5UDQpVSUQ6YTZiNjU0YzI5OWQzNjlh
+NDZjMzVkMWI1QG5vcnRod2luZC5leGFtcGxlDQpEVFNUQU1QOjIwMjYwMzAyVDA5MDAwMFoNCkRU
+U1RBUlQ7VkFMVUU9REFURToyMDI2MDUyMA0KRFRFTkQ7VkFMVUU9REFURToyMDI2MDUyMQ0KU1VN
+TUFSWTpFbmdpbmVlcmluZyBQbGFubmluZyBPZmZzaXRlDQpMT0NBVElPTjpQb3J0bGFuZCBIdWIN
+Ck9SR0FOSVpFUjtDTj1Ob3JhIFBhcms6bWFpbHRvOm5vcmFAbm9ydGh3aW5kLmV4YW1wbGUNCkVO
+RDpWRVZFTlQNCkVORDpWQ0FMRU5EQVINCg==
+
+--============bench7324c0592ce94204fb31b246==--

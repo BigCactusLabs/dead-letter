@@ -1,0 +1,29 @@
+From: Digest Desk <digest@northwind.example>
+To: engineering@northwind.example
+Subject: Engineering Weekly #42
+Date: Mon, 02 Mar 2026 11:00:00 +0000
+Message-ID: <011230593659c0f26e8a872ed90bc5a7@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============benchf312f9b4876147c83d46002d=="
+
+--============benchf312f9b4876147c83d46002d==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+STUB_ONLY_VIEW_IN_BROWSER: This email requires an HTML-capable client.
+Open https://news.northwind.example/stub-42 in your browser.
+
+--============benchf312f9b4876147c83d46002d==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><h1>Engineering Weekly #42</h1><p>Storage compaction cut S3 footp=
+rint RH-201 by 34% across US-East.</p><p>Read the <a href=3D"https://docs.nor=
+thwind.example/rfc/compaction-42">Architecture RFC</a>.</p><table><thead><tr>=
+<th>Service</th><th>Delta</th><th>Lead</th></tr></thead><tbody><tr><td>ingest=
+-v2</td><td>-34%</td><td>Alice</td></tr><tr><td>query-proxy</td><td>-19%</td>=
+<td>Bob</td></tr></tbody></table></body></html>
+
+--============benchf312f9b4876147c83d46002d==--

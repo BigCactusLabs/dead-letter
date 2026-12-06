@@ -1,0 +1,64 @@
+From: Dana Whitfield <dana@northwind.example>
+To: Samir Rao <samir@northwind.example>
+Subject: RE: Q2 Cloud Compute Budget
+Date: Mon, 02 Mar 2026 10:00:00 +0000
+Message-ID: <dec91b82bf588884c8942d144188939f@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============bench2387a01add6c81c565f1813c=="
+
+--============bench2387a01add6c81c565f1813c==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Approved GPU budget cap OL-102 at $48,000 per month.
+
+________________________________
+From: Samir Rao
+Sent: Monday, March 2, 2026 9:20 AM
+To: Dana Whitfield
+Subject: RE: Q2 Cloud Compute Budget
+
+Forecast OL-101 requires 16 reserved A100 nodes.
+
+--============bench2387a01add6c81c565f1813c==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html xmlns:v=3D"urn:schemas-microsoft-com:vml" xmlns:o=3D"urn:schemas-micros=
+oft-com:office:office" xmlns:w=3D"urn:schemas-microsoft-com:office:word" xmln=
+s=3D"http://www.w3.org/TR/REC-html40">
+<head>
+<meta http-equiv=3D"Content-Type" content=3D"text/html; charset=3Dutf-8">
+<meta name=3D"Generator" content=3D"Microsoft Word 15 (filtered medium)">
+<style><!--
+p.MsoNormal, li.MsoNormal, div.MsoNormal
+  {margin:0in; font-size:11.0pt; font-family:"Calibri",sans-serif;}
+span.EmailStyle19 {mso-style-type:personal-reply; color:windowtext;}
+--></style>
+<!--[if gte mso 9]><xml><o:shapedefaults v:ext=3D"edit" spidmax=3D"1026"/></x=
+ml><![endif]-->
+</head>
+<body lang=3D"EN-US" link=3D"#0563C1" vlink=3D"#954F72">
+<div class=3D"WordSection1">
+<p class=3D"MsoNormal">Approved GPU budget cap OL-102 at $48,000 per month.<o=
+:p></o:p></p>
+<p class=3D"MsoNormal"><o:p>&nbsp;</o:p></p>
+<hr style=3D"display:inline-block;width:98%" tabindex=3D"-1">
+<div style=3D"border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0in 0i=
+n 0in">
+<p class=3D"MsoNormal" style=3D"margin-bottom:12.0pt"><b>From:</b> Samir Rao<=
+br>
+<b>Sent:</b> Monday, March 2, 2026 9:20 AM<br>
+<b>To:</b> Dana Whitfield<br>
+<b>Subject:</b> RE: Q2 Cloud Compute Budget<o:p></o:p></p>
+</div>
+<p class=3D"MsoNormal">Forecast OL-101 requires 16 reserved A100 nodes.<o:p><=
+/o:p></p>
+<p class=3D"MsoNormal"><o:p>&nbsp;</o:p></p>
+</div>
+</body>
+</html>
+
+--============bench2387a01add6c81c565f1813c==--

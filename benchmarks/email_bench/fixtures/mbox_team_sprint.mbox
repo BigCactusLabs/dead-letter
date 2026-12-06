@@ -1,0 +1,291 @@
+From dev2@northwind.example Mon Mar 02 10:00:00 2026
+From: Dev 2 <dev2@northwind.example>
+To: team@northwind.example
+Subject: Sprint 14 Update #1
+Date: Mon, 02 Mar 2026 10:00:00 +0000
+Message-ID: <aa279a6c44727710bf22dbed89ed0888@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Latest update SPRINT_MSG_01 completed.
+
+On Mon, Mar 2, 2026 at 8:00 AM Alice Chen <alice@northwind.example> wrote:
+> Earlier blocker on SPRINT_MSG_01 cleared.
+
+From dev3@northwind.example Mon Mar 02 11:00:00 2026
+From: Dev 3 <dev3@northwind.example>
+To: team@northwind.example
+Subject: Sprint 14 Update #2
+Date: Mon, 02 Mar 2026 11:00:00 +0000
+Message-ID: <342d7e5f2e1a3c8eb789474f0671df4c@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/mixed;
+ boundary="============bench400fd7c41104955fb34f08ca=="
+
+--============bench400fd7c41104955fb34f08ca==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Attached CSV artifact for SPRINT_MSG_02.
+
+--============bench400fd7c41104955fb34f08ca==
+Content-Type: text/csv
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="sprint-02.csv"
+MIME-Version: 1.0
+
+aWQscmVnaW9uLGFtb3VudCxzdGF0dXMKU1BSSU5UX01TR18wMi0wMDEsVVMtV0VTVCwxMDM3LFZF
+UklGSUVEClNQUklOVF9NU0dfMDItMDAyLFVTLVdFU1QsMTA3NCxWRVJJRklFRApTUFJJTlRfTVNH
+XzAyLTAwMyxVUy1XRVNULDExMTEsVkVSSUZJRUQKU1BSSU5UX01TR18wMi0wMDQsVVMtV0VTVCwx
+MTQ4LFZFUklGSUVEClNQUklOVF9NU0dfMDItMDA1LFVTLVdFU1QsMTE4NSxWRVJJRklFRApTUFJJ
+TlRfTVNHXzAyLTAwNixVUy1XRVNULDEyMjIsVkVSSUZJRUQKU1BSSU5UX01TR18wMi0wMDcsVVMt
+V0VTVCwxMjU5LFZFUklGSUVEClNQUklOVF9NU0dfMDItMDA4LFVTLVdFU1QsMTI5NixWRVJJRklF
+RApTUFJJTlRfTVNHXzAyLTAwOSxVUy1XRVNULDEzMzMsVkVSSUZJRUQKU1BSSU5UX01TR18wMi0w
+MTAsVVMtV0VTVCwxMzcwLFZFUklGSUVEClNQUklOVF9NU0dfMDItMDExLFVTLVdFU1QsMTQwNyxW
+RVJJRklFRApTUFJJTlRfTVNHXzAyLTAxMixVUy1XRVNULDE0NDQsVkVSSUZJRUQKU1BSSU5UX01T
+R18wMi0wMTMsVVMtV0VTVCwxNDgxLFZFUklGSUVEClNQUklOVF9NU0dfMDItMDE0LFVTLVdFU1Qs
+MTUxOCxWRVJJRklFRApTUFJJTlRfTVNHXzAyLTAxNSxVUy1XRVNULDE1NTUsVkVSSUZJRUQKU1BS
+SU5UX01TR18wMi0wMTYsVVMtV0VTVCwxNTkyLFZFUklGSUVEClNQUklOVF9NU0dfMDItMDE3LFVT
+LVdFU1QsMTYyOSxWRVJJRklFRApTUFJJTlRfTVNHXzAyLTAxOCxVUy1XRVNULDE2NjYsVkVSSUZJ
+RUQKU1BSSU5UX01TR18wMi0wMTksVVMtV0VTVCwxNzAzLFZFUklGSUVEClNQUklOVF9NU0dfMDIt
+MDIwLFVTLVdFU1QsMTc0MCxWRVJJRklFRApTUFJJTlRfTVNHXzAyLTAyMSxVUy1XRVNULDE3Nzcs
+VkVSSUZJRUQKU1BSSU5UX01TR18wMi0wMjIsVVMtV0VTVCwxODE0LFZFUklGSUVEClNQUklOVF9N
+U0dfMDItMDIzLFVTLVdFU1QsMTg1MSxWRVJJRklFRApTUFJJTlRfTVNHXzAyLTAyNCxVUy1XRVNU
+LDE4ODgsVkVSSUZJRUQKU1BSSU5UX01TR18wMi0wMjUsVVMtV0VTVCwxOTI1LFZFUklGSUVECg==
+
+--============bench400fd7c41104955fb34f08ca==--
+
+From dev4@northwind.example Mon Mar 02 12:00:00 2026
+From: Dev 4 <dev4@northwind.example>
+To: team@northwind.example
+Subject: Sprint 14 Update #3
+Date: Mon, 02 Mar 2026 12:00:00 +0000
+Message-ID: <60540c72f3ddcb6c32a0cc4da7bff336@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Plain status note SPRINT_MSG_03: all checks green.
+
+From dev1@northwind.example Mon Mar 02 13:00:00 2026
+From: Dev 1 <dev1@northwind.example>
+To: team@northwind.example
+Subject: Sprint 14 Update #4
+Date: Mon, 02 Mar 2026 13:00:00 +0000
+Message-ID: <ce8b9accc20ab20ab94c3ce83c5c0f26@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============bench0737421c07c33a46c5a51f3c=="
+
+--============bench0737421c07c33a46c5a51f3c==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+HTML table summary for SPRINT_MSG_04.
+
+--============bench0737421c07c33a46c5a51f3c==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Sprint item SPRINT_MSG_04 metrics:</p><table><thead><tr><th>Ta=
+sk</th><th>Points</th></tr></thead><tbody><tr><td>SPRINT_MSG_04</td><td>4</td=
+></tr></tbody></table></body></html>
+
+--============bench0737421c07c33a46c5a51f3c==--
+
+From dev2@northwind.example Mon Mar 02 14:00:00 2026
+From: Dev 2 <dev2@northwind.example>
+To: team@northwind.example
+Subject: Sprint 14 Update #5
+Date: Mon, 02 Mar 2026 14:00:00 +0000
+Message-ID: <c85b6233c91ad371245ef1f954aed052@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Latest update SPRINT_MSG_05 completed.
+
+On Mon, Mar 2, 2026 at 8:00 AM Alice Chen <alice@northwind.example> wrote:
+> Earlier blocker on SPRINT_MSG_05 cleared.
+
+From dev3@northwind.example Mon Mar 02 15:00:00 2026
+From: Dev 3 <dev3@northwind.example>
+To: team@northwind.example
+Subject: Sprint 14 Update #6
+Date: Mon, 02 Mar 2026 15:00:00 +0000
+Message-ID: <90e55d571ed571969e6976ed91465da0@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/mixed;
+ boundary="============bench8ca3f3ffe876f319eef07917=="
+
+--============bench8ca3f3ffe876f319eef07917==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Attached CSV artifact for SPRINT_MSG_06.
+
+--============bench8ca3f3ffe876f319eef07917==
+Content-Type: text/csv
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="sprint-06.csv"
+MIME-Version: 1.0
+
+aWQscmVnaW9uLGFtb3VudCxzdGF0dXMKU1BSSU5UX01TR18wNi0wMDEsVVMtV0VTVCwxMDM3LFZF
+UklGSUVEClNQUklOVF9NU0dfMDYtMDAyLFVTLVdFU1QsMTA3NCxWRVJJRklFRApTUFJJTlRfTVNH
+XzA2LTAwMyxVUy1XRVNULDExMTEsVkVSSUZJRUQKU1BSSU5UX01TR18wNi0wMDQsVVMtV0VTVCwx
+MTQ4LFZFUklGSUVEClNQUklOVF9NU0dfMDYtMDA1LFVTLVdFU1QsMTE4NSxWRVJJRklFRApTUFJJ
+TlRfTVNHXzA2LTAwNixVUy1XRVNULDEyMjIsVkVSSUZJRUQKU1BSSU5UX01TR18wNi0wMDcsVVMt
+V0VTVCwxMjU5LFZFUklGSUVEClNQUklOVF9NU0dfMDYtMDA4LFVTLVdFU1QsMTI5NixWRVJJRklF
+RApTUFJJTlRfTVNHXzA2LTAwOSxVUy1XRVNULDEzMzMsVkVSSUZJRUQKU1BSSU5UX01TR18wNi0w
+MTAsVVMtV0VTVCwxMzcwLFZFUklGSUVEClNQUklOVF9NU0dfMDYtMDExLFVTLVdFU1QsMTQwNyxW
+RVJJRklFRApTUFJJTlRfTVNHXzA2LTAxMixVUy1XRVNULDE0NDQsVkVSSUZJRUQKU1BSSU5UX01T
+R18wNi0wMTMsVVMtV0VTVCwxNDgxLFZFUklGSUVEClNQUklOVF9NU0dfMDYtMDE0LFVTLVdFU1Qs
+MTUxOCxWRVJJRklFRApTUFJJTlRfTVNHXzA2LTAxNSxVUy1XRVNULDE1NTUsVkVSSUZJRUQKU1BS
+SU5UX01TR18wNi0wMTYsVVMtV0VTVCwxNTkyLFZFUklGSUVEClNQUklOVF9NU0dfMDYtMDE3LFVT
+LVdFU1QsMTYyOSxWRVJJRklFRApTUFJJTlRfTVNHXzA2LTAxOCxVUy1XRVNULDE2NjYsVkVSSUZJ
+RUQKU1BSSU5UX01TR18wNi0wMTksVVMtV0VTVCwxNzAzLFZFUklGSUVEClNQUklOVF9NU0dfMDYt
+MDIwLFVTLVdFU1QsMTc0MCxWRVJJRklFRApTUFJJTlRfTVNHXzA2LTAyMSxVUy1XRVNULDE3Nzcs
+VkVSSUZJRUQKU1BSSU5UX01TR18wNi0wMjIsVVMtV0VTVCwxODE0LFZFUklGSUVEClNQUklOVF9N
+U0dfMDYtMDIzLFVTLVdFU1QsMTg1MSxWRVJJRklFRApTUFJJTlRfTVNHXzA2LTAyNCxVUy1XRVNU
+LDE4ODgsVkVSSUZJRUQKU1BSSU5UX01TR18wNi0wMjUsVVMtV0VTVCwxOTI1LFZFUklGSUVECg==
+
+--============bench8ca3f3ffe876f319eef07917==--
+
+From dev4@northwind.example Mon Mar 02 16:00:00 2026
+From: Dev 4 <dev4@northwind.example>
+To: team@northwind.example
+Subject: Sprint 14 Update #7
+Date: Mon, 02 Mar 2026 16:00:00 +0000
+Message-ID: <6e9f4e3eaa16320426655f77dcf3f0b0@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Plain status note SPRINT_MSG_07: all checks green.
+
+From dev1@northwind.example Mon Mar 02 17:00:00 2026
+From: Dev 1 <dev1@northwind.example>
+To: team@northwind.example
+Subject: Sprint 14 Update #8
+Date: Mon, 02 Mar 2026 17:00:00 +0000
+Message-ID: <37f3f5a6b643fb8fe3136651d052dc98@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============bench8d5c43506629a3167a8e563f=="
+
+--============bench8d5c43506629a3167a8e563f==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+HTML table summary for SPRINT_MSG_08.
+
+--============bench8d5c43506629a3167a8e563f==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Sprint item SPRINT_MSG_08 metrics:</p><table><thead><tr><th>Ta=
+sk</th><th>Points</th></tr></thead><tbody><tr><td>SPRINT_MSG_08</td><td>8</td=
+></tr></tbody></table></body></html>
+
+--============bench8d5c43506629a3167a8e563f==--
+
+From dev2@northwind.example Mon Mar 02 18:00:00 2026
+From: Dev 2 <dev2@northwind.example>
+To: team@northwind.example
+Subject: Sprint 14 Update #9
+Date: Mon, 02 Mar 2026 18:00:00 +0000
+Message-ID: <8974daf9bfa342eb6075dac617fc0650@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Latest update SPRINT_MSG_09 completed.
+
+On Mon, Mar 2, 2026 at 8:00 AM Alice Chen <alice@northwind.example> wrote:
+> Earlier blocker on SPRINT_MSG_09 cleared.
+
+From dev3@northwind.example Mon Mar 02 19:00:00 2026
+From: Dev 3 <dev3@northwind.example>
+To: team@northwind.example
+Subject: Sprint 14 Update #10
+Date: Mon, 02 Mar 2026 19:00:00 +0000
+Message-ID: <509cb0bb104239c26326f2f2a213ad17@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/mixed;
+ boundary="============benchb4554c4d72e6a117eeb1a6b8=="
+
+--============benchb4554c4d72e6a117eeb1a6b8==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Attached CSV artifact for SPRINT_MSG_10.
+
+--============benchb4554c4d72e6a117eeb1a6b8==
+Content-Type: text/csv
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="sprint-10.csv"
+MIME-Version: 1.0
+
+aWQscmVnaW9uLGFtb3VudCxzdGF0dXMKU1BSSU5UX01TR18xMC0wMDEsVVMtV0VTVCwxMDM3LFZF
+UklGSUVEClNQUklOVF9NU0dfMTAtMDAyLFVTLVdFU1QsMTA3NCxWRVJJRklFRApTUFJJTlRfTVNH
+XzEwLTAwMyxVUy1XRVNULDExMTEsVkVSSUZJRUQKU1BSSU5UX01TR18xMC0wMDQsVVMtV0VTVCwx
+MTQ4LFZFUklGSUVEClNQUklOVF9NU0dfMTAtMDA1LFVTLVdFU1QsMTE4NSxWRVJJRklFRApTUFJJ
+TlRfTVNHXzEwLTAwNixVUy1XRVNULDEyMjIsVkVSSUZJRUQKU1BSSU5UX01TR18xMC0wMDcsVVMt
+V0VTVCwxMjU5LFZFUklGSUVEClNQUklOVF9NU0dfMTAtMDA4LFVTLVdFU1QsMTI5NixWRVJJRklF
+RApTUFJJTlRfTVNHXzEwLTAwOSxVUy1XRVNULDEzMzMsVkVSSUZJRUQKU1BSSU5UX01TR18xMC0w
+MTAsVVMtV0VTVCwxMzcwLFZFUklGSUVEClNQUklOVF9NU0dfMTAtMDExLFVTLVdFU1QsMTQwNyxW
+RVJJRklFRApTUFJJTlRfTVNHXzEwLTAxMixVUy1XRVNULDE0NDQsVkVSSUZJRUQKU1BSSU5UX01T
+R18xMC0wMTMsVVMtV0VTVCwxNDgxLFZFUklGSUVEClNQUklOVF9NU0dfMTAtMDE0LFVTLVdFU1Qs
+MTUxOCxWRVJJRklFRApTUFJJTlRfTVNHXzEwLTAxNSxVUy1XRVNULDE1NTUsVkVSSUZJRUQKU1BS
+SU5UX01TR18xMC0wMTYsVVMtV0VTVCwxNTkyLFZFUklGSUVEClNQUklOVF9NU0dfMTAtMDE3LFVT
+LVdFU1QsMTYyOSxWRVJJRklFRApTUFJJTlRfTVNHXzEwLTAxOCxVUy1XRVNULDE2NjYsVkVSSUZJ
+RUQKU1BSSU5UX01TR18xMC0wMTksVVMtV0VTVCwxNzAzLFZFUklGSUVEClNQUklOVF9NU0dfMTAt
+MDIwLFVTLVdFU1QsMTc0MCxWRVJJRklFRApTUFJJTlRfTVNHXzEwLTAyMSxVUy1XRVNULDE3Nzcs
+VkVSSUZJRUQKU1BSSU5UX01TR18xMC0wMjIsVVMtV0VTVCwxODE0LFZFUklGSUVEClNQUklOVF9N
+U0dfMTAtMDIzLFVTLVdFU1QsMTg1MSxWRVJJRklFRApTUFJJTlRfTVNHXzEwLTAyNCxVUy1XRVNU
+LDE4ODgsVkVSSUZJRUQKU1BSSU5UX01TR18xMC0wMjUsVVMtV0VTVCwxOTI1LFZFUklGSUVECg==
+
+--============benchb4554c4d72e6a117eeb1a6b8==--
+
+From dev4@northwind.example Mon Mar 02 20:00:00 2026
+From: Dev 4 <dev4@northwind.example>
+To: team@northwind.example
+Subject: Sprint 14 Update #11
+Date: Mon, 02 Mar 2026 20:00:00 +0000
+Message-ID: <a08bf8946974008a05e87fbbc7b0985b@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Plain status note SPRINT_MSG_11: all checks green.
+
+From dev1@northwind.example Mon Mar 02 21:00:00 2026
+From: Dev 1 <dev1@northwind.example>
+To: team@northwind.example
+Subject: Sprint 14 Update #12
+Date: Mon, 02 Mar 2026 21:00:00 +0000
+Message-ID: <130275b7f7c37a459a1d689a9b93d0ab@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============bencha8892714dd16e700c316ad51=="
+
+--============bencha8892714dd16e700c316ad51==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+HTML table summary for SPRINT_MSG_12.
+
+--============bencha8892714dd16e700c316ad51==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Sprint item SPRINT_MSG_12 metrics:</p><table><thead><tr><th>Ta=
+sk</th><th>Points</th></tr></thead><tbody><tr><td>SPRINT_MSG_12</td><td>12</t=
+d></tr></tbody></table></body></html>
+
+--============bencha8892714dd16e700c316ad51==--
+

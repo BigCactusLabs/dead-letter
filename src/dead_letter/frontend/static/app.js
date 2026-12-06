@@ -29,6 +29,7 @@ Alpine.data("deadLetterApp", () => ({
     strip_quoted_headers: false,
     strip_signature_images: false,
     strip_tracking_pixels: false,
+    strip_hidden_text: true,
     embed_inline_images: false,
     include_all_headers: false,
     include_raw_html: false,

@@ -1,0 +1,34 @@
+From: Devon Brooks <devon@northwind.example>
+To: Priya Nair <priya@northwind.example>
+Subject: Re: Billing & credit memo #GM-502
+Date: Mon, 02 Mar 2026 14:00:00 +0000
+Message-ID: <545ffb9641826caa503ac1881832525d@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============benchef63169ccaf78ff68cdd8ae7=="
+
+--============benchef63169ccaf78ff68cdd8ae7==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Credit memo GM-503 for =E2=82=AC4,200 posted to Billing Portal (https://billi=
+ng.northwind.example/memos/GM-503) & closed.
+
+On Mon, Mar 2, 2026 at 11:00 AM Priya Nair <priya@northwind.example> wrote:
+> Check tax line <VAT-DE> on invoice GM-501 before issuing credit.
+
+--============benchef63169ccaf78ff68cdd8ae7==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<div dir=3D"ltr"><p>Credit memo GM-503 for &euro;4,200 posted to <a href=3D"h=
+ttps://billing.northwind.example/memos/GM-503">Billing Portal</a> &amp; close=
+d.</p></div><br><div class=3D"gmail_quote gmail_quote_container"><div dir=3D"=
+ltr" class=3D"gmail_attr">On Mon, Mar 2, 2026 at 11:00 AM Priya Nair &lt;priy=
+a@northwind.example&gt; wrote:</div><blockquote class=3D"gmail_quote" style=
+=3D"margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-l=
+eft:1ex"><div dir=3D"ltr"><p>Check tax line &lt;VAT-DE&gt; on invoice GM-501 =
+before issuing credit.</p></div></blockquote></div>
+
+--============benchef63169ccaf78ff68cdd8ae7==--

@@ -116,6 +116,7 @@ cancellation limitations.
 - `strip_quoted_headers`
 - `strip_signature_images`
 - `strip_tracking_pixels`
+- `strip_hidden_text` — default `true` (keyword-only on `ConvertOptions` to preserve positional compatibility). Prompt-injection defence: before sanitization, removes HTML text hidden via inline CSS or attributes (`display:none`, the `hidden` attribute, `mso-hide:all`, `opacity:0`, `visibility:hidden|collapse`, zero `font-size`, zero-size `overflow:hidden` clip boxes, positioned `clip: rect(0,0,0,0)` / `clip-path: inset(>=50%)`, clipped or nowrap large negative `text-indent`, transparent text colour, and text colour matching an explicitly declared background). Visible descendants that explicitly override the hiding (for example `visibility:visible`, a positive `font-size`, or a contrasting `color`) are preserved, and a background is never assumed when none is declared. Unicode Tag characters U+E0000–U+E007F are removed from HTML and plain-text bodies (and from `stripped_images[].reference` in diagnostics), re-sanitizing HTML whenever stripping mutates it. Diagnostics report only a count and reason labels (`stripped_hidden_text`), never the stripped text.
 - `embed_inline_images`
 - `include_all_headers`
 - `include_raw_html`
@@ -376,6 +377,7 @@ Request:
     "strip_quoted_headers": "bool",
     "strip_signature_images": "bool",
     "strip_tracking_pixels": "bool",
+    "strip_hidden_text": "bool (default true)",
     "embed_inline_images": "bool",
     "include_all_headers": "bool",
     "include_raw_html": "bool",
@@ -464,7 +466,7 @@ Admission and output rules:
   there, so a stopped job can continue in the same folder
   ([MBOX job resume](#mbox-job-resume-0411)).
 - Options accept the conversion flags `strip_signatures`, `strip_disclaimers`,
-  `strip_quoted_headers`, `strip_signature_images`, `strip_tracking_pixels`,
+  `strip_quoted_headers`, `strip_signature_images`, `strip_tracking_pixels`, `strip_hidden_text`,
   `embed_inline_images`, `include_all_headers`, `include_raw_html`,
   `no_calendar_summary`, `allow_fallback_on_html_error`,
   `allow_html_repair_on_panic`, `thread_mode` and `thread_order`, with their
@@ -864,6 +866,7 @@ Response (`200`):
     "fallback_used": "plain_text_reply_parser|html_failure_plain_text_fallback|html_markdown_panic_repaired|null",
     "warnings": [{"code": "string", "message": "string", "severity": "warning"}],
     "stripped_images": [{"category": "signature_image|tracking_pixel", "reason": "string", "reference": "string"}],
+    "stripped_hidden_text": {"count": 0, "reasons": ["string"]},
     "attachments": {"referenced": 0, "retained": 0}
   },
   "report_path": "string|null",
@@ -899,6 +902,7 @@ defined above. The following diagnostics/report rules describe EML jobs:
 - `state="review_recommended"` means conversion succeeded, but the operator should inspect the Markdown before relying on it.
 - `diagnostics` is an operator-safe summary, not the raw internal conversion trace.
 - `diagnostics.stripped_images[].reason` is a detector label such as `gmail_signature_wrapper`, `front_signature_wrapper`, `dimension_heuristic`, or `hidden_image`.
+- `diagnostics.stripped_hidden_text` is populated only when `strip_hidden_text` is enabled and at least one hidden-text block or Unicode tag character run was removed (returned as `null` by the job-status API when absent, matching `attachments`, and omitted from raw MCP diagnostics dicts and per-job reports). `reasons` is a sorted, de-duplicated list of labels such as `css_display_none`, `html_hidden_attr`, `css_mso_hide`, `css_opacity_zero`, `css_visibility_hidden`, `css_font_size_zero`, `css_zero_size_clip`, `css_clip_hidden`, `css_offscreen_indent`, `css_color_transparent`, `css_matching_bg_color`, `unicode_tag_smuggling`. It never contains the stripped text and does not affect `state`.
 
 `404` means unknown job id or a previously terminal job that has been evicted from retention.
 
@@ -1279,6 +1283,7 @@ Flags (all `store_true`, default `false`):
 - `--strip-quoted-headers`
 - `--strip-signature-images`
 - `--strip-tracking-pixels`
+- `--strip-hidden-text` / `--no-strip-hidden-text` (default on)
 - `--embed-inline-images`
 - `--include-all-headers`
 - `--include-raw-html`
@@ -1361,11 +1366,11 @@ added in 0.4.5; 0.4.0 and earlier expose the other four.
 | `convert_eml_to_bundle` | `eml_path`, `bundle_root` | JSON: `bundle_path`, `markdown_path`, `attachment_paths`, and `diagnostics` when available. |
 | `convert_directory` | `directory`, `output_directory` | JSON: `total`, `successes`, `failures`, `output_paths`, `errors`. |
 | `convert_mbox` | `path`, `output_directory` | JSON: `output_directory`, `processed`, `converted`, `skipped`, `failed`, `truncated`, `report_path`, `failures` (at most 20 of `index`, `code`, `message`), `failures_omitted`, and `message` when truncated. Never returns message content. |
-| `get_diagnostics` | `eml_path` | Diagnostics JSON — `state`, `selected_body`, `segmentation_path`, `client_hint`, `confidence`, `fallback_used`, `warnings`, plus conditional `stripped_images` and `attachments` (see [quality-diagnostics.md](quality-diagnostics.md)). Writes nothing permanent. |
+| `get_diagnostics` | `eml_path` | Diagnostics JSON — `state`, `selected_body`, `segmentation_path`, `client_hint`, `confidence`, `fallback_used`, `warnings`, plus conditional `stripped_images`, `stripped_hidden_text` (count and reason labels only) and `attachments` (see [quality-diagnostics.md](quality-diagnostics.md)). Writes nothing permanent. |
 
 All five accept `preset` (`default`, `clean`, `verbose`, `raw`) plus per-flag
 overrides: `strip_signatures`, `strip_disclaimers`, `strip_tracking_pixels`,
-`strip_signature_images`, `strip_quoted_headers`, `embed_inline_images`,
+`strip_hidden_text`, `strip_signature_images`, `strip_quoted_headers`, `embed_inline_images`,
 `include_all_headers`, `include_raw_html`, `no_calendar_summary`, `thread_mode`,
 and `thread_order`. An explicit flag overrides the preset; `None` leaves the
 preset value in place.
@@ -1374,10 +1379,10 @@ Presets:
 
 | Preset | Flags set |
 | --- | --- |
-| `default` | `strip_signatures`, `strip_tracking_pixels`, `strip_signature_images` |
+| `default` | `strip_signatures`, `strip_tracking_pixels`, `strip_hidden_text`, `strip_signature_images` |
 | `clean` | `default` plus `strip_disclaimers`, `strip_quoted_headers` |
-| `verbose` | `include_all_headers`, `include_raw_html` |
-| `raw` | none |
+| `verbose` | `include_all_headers`, `include_raw_html`; `strip_hidden_text` is off (hidden text preserved) |
+| `raw` | none; `strip_hidden_text` is off (hidden text preserved) |
 
 ### MCP-only constraints
 

@@ -26,11 +26,37 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from email.message import EmailMessage
-from email.utils import format_datetime, make_msgid
+from email.utils import format_datetime
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import argparse
+import hashlib
 
 HERE = Path(__file__).resolve().parent
+
+# Fixed seed for derived identifiers (Message-ID, Content-ID, MIME boundaries).
+SEED = "dead-letter-bench-v1"
+
+
+def _det_id(fixture: str, label: str, domain: str = "example.com") -> str:
+    """Deterministic ``<id@domain>`` value derived from seed + fixture + label."""
+    digest = hashlib.sha256(f"{SEED}:{fixture}:{label}".encode()).hexdigest()
+    return f"<{digest[:32]}@{domain}>"
+
+
+def _det_boundary(fixture: str, label: str) -> str:
+    digest = hashlib.sha256(f"{SEED}:{fixture}:boundary:{label}".encode()).hexdigest()
+    return f"===============bench{digest[:24]}=="
+
+
+def _fix_boundaries(msg: EmailMessage, fixture: str) -> None:
+    """Replace the random MIME boundaries chosen at serialization time."""
+    index = 0
+    for part in msg.walk():
+        if part.is_multipart():
+            part.set_boundary(_det_boundary(fixture, str(index)))
+            index += 1
+
 
 # Fixed clock so regeneration is byte-stable.
 EPOCH = datetime(2026, 3, 2, 9, 0, tzinfo=timezone.utc)
@@ -55,7 +81,8 @@ def _fake_binary(size: int, seed: int) -> bytes:
 # --------------------------------------------------------------------------
 
 
-def _outlook_html(messages: list[tuple[str, str, str, str]]) -> str:
+def _outlook_html(messages: list[tuple[str, str, str, str]],
+                  signature: bool = False) -> str:
     """Render an Outlook-style HTML thread. ``messages`` is newest-first:
     (from, to, sent, body)."""
     head = (
@@ -99,6 +126,12 @@ def _outlook_html(messages: list[tuple[str, str, str, str]]) -> str:
         "<p class=MsoNormal>Dana<o:p></o:p></p>\n"
         "<p class=MsoNormal><o:p>&nbsp;</o:p></p>\n"
     )
+    if signature:
+        parts.append(
+            "<p class=MsoNormal>-- <br>"
+            + "<br>".join(SIGNATURE_LINES_OUTLOOK[1:])
+            + "<o:p></o:p></p>\n"
+        )
     for frm, to, sent, body in messages[1:]:
         parts.append(
             "<div style='border:none;border-top:solid #E1E1E1 1.0pt;"
@@ -116,9 +149,27 @@ def _outlook_html(messages: list[tuple[str, str, str, str]]) -> str:
     return head + "".join(parts) + tail
 
 
-def _outlook_plain(messages: list[tuple[str, str, str, str]]) -> str:
+SIGNATURE_LINES_OUTLOOK = (
+    "-- ",
+    "Dana Whitfield",
+    "Director of Procurement, Northwind Traders",
+)
+
+SIGNATURE_LINES_PARKING = (
+    "-- ",
+    "Facilities Desk",
+    "Building Operations, Ext. 4410",
+)
+
+
+def _outlook_plain(messages: list[tuple[str, str, str, str]],
+                   signature: bool = False) -> str:
     """Degraded text/plain alternative, as Outlook actually emits it."""
     lines = [messages[0][3], "", "Thanks,", "Dana", ""]
+    if signature:
+        # RFC 3676 section 4.3 delimiter: dash dash space, newline.
+        lines += list(SIGNATURE_LINES_OUTLOOK)
+        lines.append("")
     for frm, to, sent, body in messages[1:]:
         lines += [
             "________________________________",
@@ -211,18 +262,19 @@ def _newsletter_html() -> str:
 @dataclass
 class Fixture:
     name: str                       # filename stem; prefix before "__" is category
-    build: Callable[[], EmailMessage]
+    build: Callable[[str], EmailMessage]   # called with the fixture name
 
 
-def _base(msg: EmailMessage, subject: str, frm: str, to: str, when: datetime) -> None:
+def _base(msg: EmailMessage, subject: str, frm: str, to: str, when: datetime,
+          fixture: str) -> None:
     msg["Subject"] = subject
     msg["From"] = frm
     msg["To"] = to
     msg["Date"] = format_datetime(when)
-    msg["Message-ID"] = make_msgid(domain="example.com")
+    msg["Message-ID"] = _det_id(fixture, "message-id")
 
 
-def _outlook_thread(n: int) -> EmailMessage:
+def _outlook_thread(n: int, fixture: str, signature: bool = False) -> EmailMessage:
     people = [
         ("Dana Whitfield <dana.whitfield@example.com>",
          "Marcus Lee <marcus.lee@vendor.example>"),
@@ -248,13 +300,13 @@ def _outlook_thread(n: int) -> EmailMessage:
         msgs.append((frm, to, format_datetime(_dt(-i * 18)), bodies[i % len(bodies)]))
     msg = EmailMessage()
     _base(msg, "RE: Q1 vendor SOW & budget sign-off",
-          people[0][0], people[0][1], _dt(0))
-    msg.set_content(_outlook_plain(msgs))
-    msg.add_alternative(_outlook_html(msgs), subtype="html")
+          people[0][0], people[0][1], _dt(0), fixture)
+    msg.set_content(_outlook_plain(msgs, signature))
+    msg.add_alternative(_outlook_html(msgs, signature), subtype="html")
     return msg
 
 
-def _gmail_thread(n: int) -> EmailMessage:
+def _gmail_thread(n: int, fixture: str) -> EmailMessage:
     bodies = [
         "Pushed the fix to staging — can you sanity check the webhook retries "
         "when you get a sec? Mostly worried about the backoff jitter.",
@@ -273,29 +325,30 @@ def _gmail_thread(n: int) -> EmailMessage:
     msgs = [(attrs[i % len(attrs)], bodies[i % len(bodies)]) for i in range(n)]
     msg = EmailMessage()
     _base(msg, "Re: webhook retry + DLQ double-count",
-          "Sam Ortiz <sam@example.com>", "Priya Nair <priya@example.com>", _dt(0))
+          "Sam Ortiz <sam@example.com>", "Priya Nair <priya@example.com>", _dt(0),
+          fixture)
     plain = "\n\n".join(body.replace("&#8212;", "—") for _, body in msgs)
     msg.set_content(plain)
     msg.add_alternative(_gmail_html(msgs), subtype="html")
     return msg
 
 
-def _newsletter() -> EmailMessage:
+def _newsletter(fixture: str) -> EmailMessage:
     msg = EmailMessage()
     _base(msg, "Acme Weekly: 6 updates you might have missed",
           "Acme Weekly <newsletter@example-mail.net>",
-          "subscriber@example.com", _dt(0))
+          "subscriber@example.com", _dt(0), fixture)
     msg.set_content("Acme Weekly. View this email in your browser. "
                     "Unsubscribe: https://example-mail.net/unsub?u=42198")
     msg.add_alternative(_newsletter_html(), subtype="html")
     return msg
 
 
-def _html_only_alert() -> EmailMessage:
+def _html_only_alert(fixture: str) -> EmailMessage:
     """HTML-only system alert with no plain-text alternative (common in the wild)."""
     msg = EmailMessage()
     _base(msg, "[Alert] Build #4821 failed on main",
-          "CI Bot <ci@example.com>", "dev-team@example.com", _dt(0))
+          "CI Bot <ci@example.com>", "dev-team@example.com", _dt(0), fixture)
     html = (
         "<html><body style=\"font-family:Arial,sans-serif;color:#222;\">"
         "<table width=\"600\" style=\"border:1px solid #e1e1e1;\">"
@@ -316,8 +369,8 @@ def _html_only_alert() -> EmailMessage:
     return msg
 
 
-def _with_pdf(size_kb: int, seed: int) -> EmailMessage:
-    msg = _outlook_thread(2)
+def _with_pdf(size_kb: int, seed: int, fixture: str) -> EmailMessage:
+    msg = _outlook_thread(2, fixture)
     del msg["Subject"]
     msg["Subject"] = "Q1 vendor SOW — signed copy attached"
     payload = _fake_binary(size_kb * 1024, seed)
@@ -328,13 +381,13 @@ def _with_pdf(size_kb: int, seed: int) -> EmailMessage:
     return msg
 
 
-def _with_inline_images(seed: int) -> EmailMessage:
+def _with_inline_images(seed: int, fixture: str) -> EmailMessage:
     msg = EmailMessage()
     _base(msg, "Brand refresh — logo proofs for review",
           "Jordan Park <jordan@agency.example>",
-          "Dana Whitfield <dana.whitfield@example.com>", _dt(0))
-    cid1 = make_msgid(domain="agency.example")[1:-1]
-    cid2 = make_msgid(domain="agency.example")[1:-1]
+          "Dana Whitfield <dana.whitfield@example.com>", _dt(0), fixture)
+    cid1 = _det_id(fixture, "cid-1", "agency.example")[1:-1]
+    cid2 = _det_id(fixture, "cid-2", "agency.example")[1:-1]
     html = (
         "<html><body style=\"font-family:Helvetica,Arial,sans-serif;\">"
         "<p>Hi Dana, two proofs below — let me know which direction you prefer.</p>"
@@ -357,11 +410,12 @@ def _with_inline_images(seed: int) -> EmailMessage:
     return msg
 
 
-def _plain_text(thread: bool) -> EmailMessage:
+def _plain_text(thread: bool, fixture: str) -> EmailMessage:
     msg = EmailMessage()
     if thread:
         _base(msg, "Re: lunch + standup moved to 10",
-              "Alex Rivera <alex@example.com>", "team@example.com", _dt(0))
+              "Alex Rivera <alex@example.com>", "team@example.com", _dt(0),
+              fixture)
         body = (
             "Works for me, see you at 10.\n\n"
             "On Mon, Mar 2 at 8:45 AM, Robin Cho wrote:\n"
@@ -372,40 +426,60 @@ def _plain_text(thread: bool) -> EmailMessage:
     else:
         _base(msg, "parking validation reminder",
               "Facilities <facilities@example.com>", "all-staff@example.com",
-              _dt(0))
+              _dt(0), fixture)
         body = (
             "Reminder: get your parking ticket validated at the front desk "
             "before 6pm. Unvalidated tickets are charged at the daily rate.\n\n"
             "Thanks,\nFacilities\n"
+            + "\n".join(SIGNATURE_LINES_PARKING) + "\n"
         )
     msg.set_content(body)
     return msg
 
 
 FIXTURES: list[Fixture] = [
-    Fixture("outlook-html__sow-thread-3", lambda: _outlook_thread(3)),
-    Fixture("outlook-html__sow-thread-5", lambda: _outlook_thread(5)),
-    Fixture("gmail-html__webhook-thread-3", lambda: _gmail_thread(3)),
-    Fixture("gmail-html__webhook-thread-4", lambda: _gmail_thread(4)),
+    Fixture("outlook-html__sow-thread-3",
+            lambda n: _outlook_thread(3, n, signature=True)),
+    Fixture("outlook-html__sow-thread-5", lambda n: _outlook_thread(5, n)),
+    Fixture("gmail-html__webhook-thread-3", lambda n: _gmail_thread(3, n)),
+    Fixture("gmail-html__webhook-thread-4", lambda n: _gmail_thread(4, n)),
     Fixture("newsletter__acme-weekly", _newsletter),
     Fixture("html-only__ci-alert", _html_only_alert),
-    Fixture("attachment__sow-pdf-small", lambda: _with_pdf(40, 11)),
-    Fixture("attachment__sow-pdf-large", lambda: _with_pdf(180, 23)),
-    Fixture("attachment__logo-proofs", lambda: _with_inline_images(31)),
-    Fixture("plaintext__standup-thread", lambda: _plain_text(thread=True)),
-    Fixture("plaintext__parking-notice", lambda: _plain_text(thread=False)),
+    Fixture("attachment__sow-pdf-small", lambda n: _with_pdf(40, 11, n)),
+    Fixture("attachment__sow-pdf-large", lambda n: _with_pdf(180, 23, n)),
+    Fixture("attachment__logo-proofs", lambda n: _with_inline_images(31, n)),
+    Fixture("plaintext__standup-thread", lambda n: _plain_text(True, n)),
+    Fixture("plaintext__parking-notice", lambda n: _plain_text(False, n)),
 ]
 
 
-def main() -> None:
-    written = []
+def build_bytes(fx: Fixture) -> bytes:
+    """Serialize one fixture with deterministic MIME boundaries."""
+    msg = fx.build(fx.name)
+    _fix_boundaries(msg, fx.name)
+    return msg.as_bytes()
+
+
+def generate_all(out_dir: Path = HERE) -> list[Path]:
+    """Write every fixture into ``out_dir`` (created if missing); return paths."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    paths = []
     for fx in FIXTURES:
-        msg = fx.build()
-        path = HERE / f"{fx.name}.eml"
-        path.write_bytes(msg.as_bytes())
-        written.append((path.name, path.stat().st_size))
+        path = out_dir / f"{fx.name}.eml"
+        path.write_bytes(build_bytes(fx))
+        paths.append(path)
+    return paths
+
+
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(description="Generate the benchmark .eml corpus.")
+    ap.add_argument("--out-dir", type=Path, default=HERE,
+                    help="output directory (default: this fixtures directory)")
+    args = ap.parse_args(argv)
+    written = [(p.name, p.stat().st_size) for p in generate_all(args.out_dir)]
     width = max(len(n) for n, _ in written)
-    print(f"Wrote {len(written)} fixtures to {HERE}:")
+    print(f"Wrote {len(written)} fixtures to {args.out_dir}:")
     for name, size in written:
         print(f"  {name.ljust(width)}  {size:>8,} bytes")
 

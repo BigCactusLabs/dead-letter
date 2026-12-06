@@ -99,6 +99,7 @@ def _options() -> ConvertOptions:
         thread_mode=ThreadMode.STRUCTURED,
         strip_signature_images=True,
         strip_tracking_pixels=True,
+        strip_hidden_text=True,
         no_calendar_summary=True,
         # Signatures/disclaimers may contain real requests. Keep their text.
         # Defaults also exclude raw HTML, all-headers output and inline data URIs.

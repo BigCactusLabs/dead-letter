@@ -18,6 +18,12 @@ from dead_letter.core.attribution import annotate_quoted_zones
 from dead_letter.core.calendar import MAX_CALENDAR_PARSE_BYTES, summarize_calendar_parts_within_cap
 from dead_letter.core.forwarding import split_forward_marker
 from dead_letter.core.html import html_has_italic_nodes, html_to_markdown, unwrap_italic_tags
+from dead_letter.core.hidden_text import (
+    HiddenTextStats,
+    may_contain_hidden_html,
+    strip_hidden_html,
+    strip_unicode_tags,
+)
 from dead_letter.core.html_conversation import segment_html_conversation
 from dead_letter.core.image_filter import filter_images_with_remaining_cids
 from dead_letter.core.mime import (
@@ -723,12 +729,24 @@ def _build_pipeline_snapshot(
     stripped_images: list[StrippedImage] = []
     filtered_html_body = parsed.html_body
     remaining_cids: set[str] = set()
+    # Hidden-text stats carry a count and reason labels only, never content.
+    hidden_text_stats = HiddenTextStats() if options.strip_hidden_text else None
     if parsed.html_body and (options.strip_signature_images or options.strip_tracking_pixels):
+        # Share the image filter's parse when the cheap pre-check says hidden
+        # text may be present; otherwise the hidden-text pass costs no parse.
+        share_tree = hidden_text_stats is not None and may_contain_hidden_html(parsed.html_body)
         filtered_html_body, stripped_images, remaining_cids = filter_images_with_remaining_cids(
             parsed.html_body,
             strip_signature_images=options.strip_signature_images,
             strip_tracking_pixels=options.strip_tracking_pixels,
+            hidden_text_stats=hidden_text_stats if share_tree else None,
         )
+    elif parsed.html_body and hidden_text_stats is not None:
+        filtered_html_body = strip_hidden_html(parsed.html_body, hidden_text_stats)
+    if hidden_text_stats is not None and parsed.text_body:
+        cleaned_text_body = strip_unicode_tags(parsed.text_body, hidden_text_stats)
+        if cleaned_text_body != parsed.text_body:
+            parsed = replace(parsed, text_body=cleaned_text_body)
     stripped_cids = {
         s.reference.removeprefix("cid:")
         for s in stripped_images
@@ -745,6 +763,12 @@ def _build_pipeline_snapshot(
     # exact unmodified string pass already_sanitized=True. Reconstructed or
     # mutated HTML fragments must keep already_sanitized=False.
     sanitized_html_body = sanitize_html(filtered_html_body) if filtered_html_body else filtered_html_body
+    if hidden_text_stats is not None and sanitized_html_body:
+        # After sanitization so entity-encoded tag characters are decoded first;
+        # re-sanitize whenever stripping mutates the HTML before trusting it.
+        cleaned_html_body = strip_unicode_tags(sanitized_html_body, hidden_text_stats)
+        if cleaned_html_body != sanitized_html_body:
+            sanitized_html_body = sanitize_html(cleaned_html_body)
 
     raw_html: str | None = None
     threaded: ThreadedContent | None = None
@@ -942,9 +966,17 @@ def _build_pipeline_snapshot(
     )
     if diagnostics is not None and stripped_images:
         diagnostics["stripped_images"] = [
-            {"category": s.category.value, "reason": s.reason, "reference": s.reference}
+            {
+                "category": s.category.value,
+                "reason": s.reason,
+                "reference": strip_unicode_tags(s.reference) if options.strip_hidden_text else s.reference,
+            }
             for s in stripped_images
         ]
+    if diagnostics is not None and hidden_text_stats is not None:
+        hidden_text_summary = hidden_text_stats.as_diagnostics()
+        if hidden_text_summary is not None:
+            diagnostics["stripped_hidden_text"] = hidden_text_summary
     if diagnostics is not None and referenced_attachments:
         diagnostics["attachments"] = {
             "referenced": referenced_attachments,

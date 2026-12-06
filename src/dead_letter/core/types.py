@@ -86,6 +86,7 @@ class ConvertOptions:
     thread_mode: ThreadMode = ThreadMode.LATEST
     thread_order: ThreadOrder = ThreadOrder.OLDEST_FIRST
     report: bool = False
+    strip_hidden_text: bool = field(default=True, kw_only=True)
 
     def __post_init__(self) -> None:
         if not isinstance(self.thread_mode, ThreadMode):

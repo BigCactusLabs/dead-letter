@@ -24,6 +24,10 @@ def _add_convert_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--strip-quoted-headers", action="store_true")
     parser.add_argument("--strip-signature-images", action="store_true")
     parser.add_argument("--strip-tracking-pixels", action="store_true")
+    parser.add_argument(
+        "--strip-hidden-text", action=argparse.BooleanOptionalAction, default=True,
+        help="Remove CSS/HTML-hidden text and Unicode tag characters (prompt-injection defence); on by default.",
+    )
     parser.add_argument("--embed-inline-images", action="store_true")
     parser.add_argument("--include-all-headers", action="store_true")
     parser.add_argument("--include-raw-html", action="store_true")
@@ -112,6 +116,7 @@ def _to_core_options(args: argparse.Namespace) -> ConvertOptions:
         strip_quoted_headers=args.strip_quoted_headers,
         strip_signature_images=args.strip_signature_images,
         strip_tracking_pixels=args.strip_tracking_pixels,
+        strip_hidden_text=args.strip_hidden_text,
         embed_inline_images=args.embed_inline_images,
         include_all_headers=args.include_all_headers,
         include_raw_html=args.include_raw_html,

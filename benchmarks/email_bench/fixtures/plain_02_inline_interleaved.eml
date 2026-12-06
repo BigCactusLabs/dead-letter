@@ -1,0 +1,24 @@
+From: Omar Farooq <omar@northwind.example>
+To: Alice Chen <alice@northwind.example>
+Subject: Re: Kubernetes node pool upgrade
+Date: Mon, 02 Mar 2026 11:00:00 +0000
+Message-ID: <cab76fb7afd85e70cb70ed157d6f61a6@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Answers inline below:
+
+On Mon, Mar 2, 2026 at 9:30 AM Alice Chen <alice@northwind.example> wrote:
+> Should we drain stateful worker pool PT-201 first?
+
+Yes, drain stateful pool PT-202 one availability zone at a time.
+
+> What surge max should we set on node group PT-203?
+
+Keep maxSurge at 2 nodes per zone during PT-204 rollout.
+
+-- 
+Omar Farooq
+Platform Reliability
+SIG_NOISE_PT202
