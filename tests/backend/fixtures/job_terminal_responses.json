@@ -484,7 +484,7 @@
       "created_at": "<time>",
       "generator": {
         "name": "dead-letter",
-        "version": "0.4.11"
+        "version": "<version>"
       },
       "job": {
         "duration_ms": "<duration>",
@@ -535,7 +535,7 @@
       "created_at": "<time>",
       "generator": {
         "name": "dead-letter",
-        "version": "0.4.11"
+        "version": "<version>"
       },
       "job": {
         "duration_ms": "<duration>",
@@ -581,7 +581,7 @@
       "created_at": "<time>",
       "generator": {
         "name": "dead-letter",
-        "version": "0.4.11"
+        "version": "<version>"
       },
       "job": {
         "duration_ms": "<duration>",
@@ -632,7 +632,7 @@
       "created_at": "<time>",
       "generator": {
         "name": "dead-letter",
-        "version": "0.4.11"
+        "version": "<version>"
       },
       "job": {
         "duration_ms": "<duration>",

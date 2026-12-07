@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from dead_letter import __version__
 import dead_letter.backend.jobs as jobs_mod
 import dead_letter.core.report as report_mod
 from dead_letter.backend.api import create_app
@@ -56,6 +57,8 @@ def _normalize(value: object, *, tmp: str, ids: dict[str, str]) -> object:
                 out[key] = "<time>"
             elif key == "duration_ms":
                 out[key] = "<duration>"
+            elif key == "generator" and isinstance(item, dict) and item.get("version") == __version__:
+                out[key] = _normalize({**item, "version": "<version>"}, tmp=tmp, ids=ids)
             else:
                 out[key] = _normalize(item, tmp=tmp, ids=ids)
         return out
