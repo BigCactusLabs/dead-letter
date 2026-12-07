@@ -24,6 +24,7 @@ runtime contracts and historical design notes serve different purposes.
 | Run isolated MCP with selected mounts | [Containers](reference/containers.md) |
 | Interpret conversion quality and retained attachments | [Quality Diagnostics](reference/quality-diagnostics.md) |
 | Reproduce token/fidelity or runtime/memory benchmarks | [Benchmarks](../benchmarks/README.md) |
+| Compare converters on the standalone email-to-Markdown and hidden-text safety suite | [email_bench](../benchmarks/email_bench/README.md) |
 | Preview the experimental BYOK semantic analysis from a checkout | [Experimental analysis](reference/experimental-analysis.md) |
 
 ## Develop and maintain

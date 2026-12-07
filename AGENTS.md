@@ -18,11 +18,11 @@ capability in user-facing docs.
 
 ## Repo map
 
-- `src/dead_letter/core/` — MIME parse → sanitize → thread/zone → Markdown render; `mbox*.py` and `stream_report.py` stream `.mbox` imports through the same pipeline; `snapshot.py` exposes a read-only parsed snapshot for analysis
+- `src/dead_letter/core/` — MIME parse → sanitize → thread/zone → Markdown render; `mbox*.py` and `stream_report.py` stream `.mbox` imports through the same pipeline; `snapshot.py` exposes a read-only parsed snapshot for analysis; `hidden_text.py` strips hidden HTML and Unicode-tag text before sanitization (default on)
 - `src/dead_letter/analysis/` — experimental BYOK semantic analysis (single-message analysis released in 0.4.5; directory execution, #165, in 0.4.9): normalized evidence, profiles, result envelopes, and the opt-in TypeSafe provider; see [Experimental analysis](docs/reference/experimental-analysis.md) before widening it
 - `src/dead_letter/backend/` — CLI (`mbox_cli.py` for MBOX, `analysis_cli.py` for `analyze`), FastAPI API, upload publication (`_upload_publish.py`, `uploads.py`), job runner, watch, MCP, doctor
 - `src/dead_letter/frontend/` — static Alpine.js ES modules; no build step
-- `benchmarks/` — token-cost benchmark (`run.py`) and manual runtime/memory benchmark (`perf.py`)
+- `benchmarks/` — token-cost benchmark (`run.py`) and manual runtime/memory benchmark (`perf.py`); `email_bench/` is the standalone Apache-2.0 head-to-head suite, `discovery_probe/` the opt-in AI discovery probe (offline `--dry-run` by default), `analysis_eval/` the offline analysis-profile evaluation
 - `plugin/` — Claude manifest, commands, context skill, exact MCP launcher pin
   and its locked runtime (`pyproject.toml`, `uv.lock`)
 - `skills/dead-letter/` — portable Agent Skill; keep Claude slash commands and

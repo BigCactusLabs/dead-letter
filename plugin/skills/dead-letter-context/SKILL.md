@@ -46,10 +46,10 @@ The three side-effecting redirects exist because:
 
 The underlying MCP tools accept a `preset` flag that bundles common conversion options:
 
-- `default` — strips signatures, tracking pixels, and signature images. Use for general-purpose conversion.
+- `default` — strips signatures, tracking pixels, signature images, and hidden text (text hidden with inline CSS or HTML attributes, and Unicode tag characters). Use for general-purpose conversion.
 - `clean` — `default` plus strips disclaimers and quoted headers. Use when producing human summaries.
-- `verbose` — includes all headers and raw HTML. Use for forensic / troubleshooting work only.
-- `raw` — no stripping. Use only when the user asks for the email exactly as received.
+- `verbose` — includes all headers and raw HTML, and keeps hidden text. Use for forensic / troubleshooting work only.
+- `raw` — no stripping, hidden text included. Use only when the user asks for the email exactly as received.
 
 Pass non-default presets when the user's intent matches: e.g., for `/dead-letter:summarize`, use `clean`.
 

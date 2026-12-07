@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   text stripping (`strip_hidden_text=True` in `default` and `clean` presets),
   the single-walk TOCTOU-hardened `convert_directory` MCP tool, and the core
   0.4.12 performance and safety fixes.
+- The portable skill and the plugin's context skill describe default-on
+  hidden-text stripping: which presets apply it and that
+  `--strip-hidden-text` is the one CLI filter enabled by default.
 
 ## [0.4.12] - 2026-12-06
 
