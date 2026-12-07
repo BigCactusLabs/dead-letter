@@ -169,7 +169,7 @@ mechanics belong in the publishing guide.
 
 ## Pointers
 
-- [Runtime Contracts](docs/reference/v4-runtime-contracts.md) — core/API/MCP behavior
+- [Runtime Contracts](docs/reference/v4-runtime-contracts.md) — hub for the core, HTTP API, CLI, and MCP contract pages (`docs/reference/contracts-*.md`)
 - [Agent Discovery](docs/reference/agent-discovery.md) — portable skill, ARD, submissions
 - [Plugin testing](plugin/TESTING.md) — manual Claude Code/Cowork checks
 - [Brand & Style Guide](docs/brand/style-guide.md) — frontend design language

@@ -26,15 +26,15 @@ source-relative paths, so `clients/` and `ops/` remain distinguishable.
 
 In released 0.4.0, this CLI report does **not** contain the detailed
 `diagnostics` object. For a single message, call MCP `get_diagnostics` with
-its absolute `eml_path`, or inspect the [file-job API's diagnostics](../reference/v4-runtime-contracts.md#get-apijobsid)
+its absolute `eml_path`, or inspect the [file-job API's diagnostics](../reference/contracts-http-api.md#get-apijobsid)
 when using the UI. The real MCP call on this sample reported one referenced
 and one retained attachment. Review `state`, `confidence`, `warnings`, and
 `attachments` counts; a successful report alone does not prove that extracted
 text is complete or suitable for retrieval. `get_diagnostics` writes no
 permanent files. Its quality signal does not inspect the CSV's content.
 
-See the [CLI report contract](../reference/v4-runtime-contracts.md#cli-dead-letter),
-[MCP tool contract](../reference/v4-runtime-contracts.md#mcp-server-dead_letterbackendmcp_server),
+See the [CLI report contract](../reference/contracts-cli.md#cli-dead-letter),
+[MCP tool contract](../reference/contracts-mcp.md#mcp-server-dead_letterbackendmcp_server),
 and [field definitions](../reference/quality-diagnostics.md).
 
 ---

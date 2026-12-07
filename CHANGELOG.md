@@ -683,7 +683,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   report under a collision-safe name. It returns counts, `truncated`, the report
   path and at most 20 failure entries, never message content. Compressed archives
   are rejected, the source is never modified, and MCP call cancellation is not
-  supported. See the [runtime contract](docs/reference/v4-runtime-contracts.md#mcp-server-dead_letterbackendmcp_server) (#145).
+  supported. See the [runtime contract](docs/reference/contracts-mcp.md#mcp-server-dead_letterbackendmcp_server) (#145).
 - Claude plugin: a user-typed `/dead-letter:mbox <path> [output-dir]` command
   calls `convert_mbox` with an explicit output folder (`outputs/mbox/<run-id>`
   in Cowork, the given folder or a fresh temp directory in Claude Code), never

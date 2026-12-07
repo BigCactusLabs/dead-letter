@@ -249,7 +249,7 @@ the source with the checks a new job gets and refuses the resume when the
 source's device, inode, size or modification time changed. Each run writes a
 new collision-safe report; earlier reports stay. A Cabinet whose filesystem
 cannot publish bundles without replacement runs new jobs without resume. See
-the [runtime contract](v4-runtime-contracts.md#mbox-job-resume-0411) for the
+the [runtime contract](contracts-http-api.md#mbox-job-resume-0411) for the
 endpoints, the job descriptor and which outcomes can be resumed.
 
 ## Concurrency, durability and limits

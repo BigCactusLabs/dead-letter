@@ -397,7 +397,7 @@ unused cached data. See [uv cache management](https://docs.astral.sh/uv/concepts
 | `convert_mbox` | `path`, `output_directory` | JSON summary. One flat `.mbox`, at most 256 MiB and 1000 messages per call. 0.4.5 and later. |
 | `get_diagnostics` | `eml_path` | Quality and structure JSON. Writes nothing permanent. |
 
-All five take a `preset` (`default`, `clean`, `verbose`, `raw`) and per-flag overrides. Full contract, including the MCP-only constraints and the error-text table: [`docs/reference/v4-runtime-contracts.md`](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/v4-runtime-contracts.md#mcp-server-dead_letterbackendmcp_server).
+All five take a `preset` (`default`, `clean`, `verbose`, `raw`) and per-flag overrides. Full contract, including the MCP-only constraints and the error-text table: [MCP server contract](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/contracts-mcp.md).
 
 ## 🗂 Project Structure
 

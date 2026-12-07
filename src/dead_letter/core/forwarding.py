@@ -1,7 +1,7 @@
 """Forwarded-message markers shared by the HTML and plain-text segmenters.
 
 Sources for the marker strings (Gmail, Thunderbird/Yahoo, Apple Mail) are
-recorded in docs/reference/v4-runtime-contracts.md under forwarded content.
+recorded in docs/reference/contracts-core.md under forwarded content.
 """
 
 from __future__ import annotations
@@ -127,7 +127,7 @@ OUTLOOK_HEADER_LABELS: dict[str, tuple[str, ...]] = {
 }
 
 # Forwarded-header labels per field, across clients and locales. Sources and
-# confidence: docs/reference/v4-runtime-contracts.md under forwarded content
+# confidence: docs/reference/contracts-core.md under forwarded content
 # (crisp-oss/email-forward-parser fixtures, Thunderbird l10n, Proton
 # WebClients locales, mail-parser-reply Outlook tables). Short words such as
 # "A", "An", "Da" and "De" are only read inside a header block that follows a

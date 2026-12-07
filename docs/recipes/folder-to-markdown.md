@@ -29,7 +29,7 @@ decoded attachment bytes. Use the [Cabinet recipe](durable-cabinet.md) when
 you need them. An Obsidian vault is only a destination directory here; no
 Obsidian plugin or indexing step is required.
 
-See the [CLI and directory rules](../reference/v4-runtime-contracts.md#cli-dead-letter)
+See the [CLI and directory rules](../reference/contracts-cli.md#cli-dead-letter)
 and [quality diagnostics](../reference/quality-diagnostics.md).
 
 ---

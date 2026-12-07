@@ -83,7 +83,7 @@ errors use fixed messages and `stage: worker`:
 
 The core yields these as record failures, allowing callers to decide whether
 later records should continue. The 0.4.10
-[web job runner](v4-runtime-contracts.md#post-apimboxjobs-0410) stops on
+[web job runner](contracts-http-api.md#post-apimboxjobs-0410) stops on
 `mbox_publish_failed` and `mbox_storage_error`; ordinary message errors,
 timeouts and generic crashes remain recoverable there. Empty/oversized records already
 rejected by the scanner do not launch a worker and retain their existing error
@@ -119,7 +119,7 @@ Without a callback, existing CLI/Python callers keep their behavior. The web
 runner always supplies timed workers and the callback; the MCP tool does not
 gain cancellation implicitly. In 0.4.10 and earlier, resume and compressed input do not
 expose this callback; 0.4.11 accepts it for both, and a resume run
-retries the record that was in progress. See the [core runtime contract](v4-runtime-contracts.md#streaming-mbox-conversion).
+retries the record that was in progress. See the [core runtime contract](contracts-core.md#streaming-mbox-conversion).
 
 ## Optional resource budgets
 

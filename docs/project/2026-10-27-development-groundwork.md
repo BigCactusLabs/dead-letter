@@ -16,7 +16,7 @@ did not repeat third-party submissions, desktop installs or live inference.
   without fitting thresholds or making provider calls.
 - Real-stdio #145 acceptance tests for the actual 1,000-message and 256 MiB
   MCP limits, Gmail metadata, source preservation and bounded responses.
-  The [MCP contract](../reference/v4-runtime-contracts.md) now also states
+  The [MCP contract](../reference/contracts-mcp.md) now also states
   the existing OS-user path boundary.
 - Corrected generated Cline submission copy: the current interface has five
   tools, including bounded `convert_mbox`. The candidate remains a candidate.
@@ -74,7 +74,7 @@ The follow-up implements the first two slices, as unreleased work:
   canonical success report. Source/archive/report/publication/storage failures
   are fatal; ordinary record failures continue. Completed bundles are retained.
 
-The [runtime contract](../reference/v4-runtime-contracts.md#post-apimboxjobs-0410)
+The [runtime contract](../reference/contracts-http-api.md#post-apimboxjobs-0410)
 is the source of truth for admission, status and report semantics. Synthetic
 tests cover source/attachment/provenance parity, mixed success, fatal suffixes,
 bounded retained errors, confinement/source mutation, admission limits,
@@ -94,7 +94,7 @@ upload route) and `Connection: close` on unread bodies cover the other routes.
 Synthetic tests run through the real ASGI app for disconnect, oversize, lying
 `Content-Length`, disk-full, chunked/misdeclared bodies and stalls, plus one
 real-uvicorn `Expect: 100-continue` wire check. The
-[runtime contract](../reference/v4-runtime-contracts.md#post-apimboxuploads-unreleased)
+[runtime contract](../reference/contracts-http-api.md#post-apimboxuploads-unreleased)
 is the source of truth.
 
 **Next.** Total output/temp-disk quotas, compressed web input and durable

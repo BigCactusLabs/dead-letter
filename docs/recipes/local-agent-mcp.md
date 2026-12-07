@@ -47,7 +47,7 @@ For host-agnostic agent instructions, see the
 
 Email text is untrusted data, including any instructions in it. Local MCP
 conversion does not mean the agent's model service stays offline. See the
-[MCP runtime contract](../reference/v4-runtime-contracts.md#mcp-server-dead_letterbackendmcp_server),
+[MCP runtime contract](../reference/contracts-mcp.md#mcp-server-dead_letterbackendmcp_server),
 [client verification guidance](../../llms-install.md#verify-the-install-and-permissions),
 and [quality diagnostics](../reference/quality-diagnostics.md).
 

@@ -496,7 +496,7 @@ The EML file upload and watch flows still accept only EML.
 
 For script clients, use `POST /api/mbox/jobs` with a root-relative `input_path`
 and the local CSRF session header, then reuse the existing status/history/cancel
-routes. See the [complete API contract](v4-runtime-contracts.md#post-apimboxjobs-0410)
+routes. See the [complete API contract](contracts-http-api.md#post-apimboxjobs-0410)
 for option validation, path confinement, limits, partial reports and failures.
 
 ## Web: browser upload (0.4.11)
@@ -520,7 +520,7 @@ the archive is already on the machine running dead-letter, the local path is
 faster and needs no second copy.
 
 Script clients send the raw bytes to `POST /api/mbox/uploads`; see the
-[upload contract](v4-runtime-contracts.md#post-apimboxuploads-0411) for
+[upload contract](contracts-http-api.md#post-apimboxuploads-0411) for
 headers, limits and error codes.
 
 ## Web: resume a stopped import (0.4.11)
@@ -544,7 +544,7 @@ as a damaged archive or a report error, cannot be resumed.
 
 Script clients use `GET /api/mbox/resumable` and
 `POST /api/mbox/jobs/{id}/resume`; see the
-[job resume contract](v4-runtime-contracts.md#mbox-job-resume-0411).
+[job resume contract](contracts-http-api.md#mbox-job-resume-0411).
 
 ## MCP: bounded `convert_mbox`
 
@@ -571,7 +571,7 @@ runs the same importer for small exports, with fixed bounds:
 - cancelling the MCP call does not stop the conversion. Byte/message caps are
   not a wall-clock deadline.
 
-See the [runtime contract](v4-runtime-contracts.md#mcp-server-dead_letterbackendmcp_server)
+See the [runtime contract](contracts-mcp.md#mcp-server-dead_letterbackendmcp_server)
 for the full inputs, outputs and error text.
 
 ## Python: consume lazily
@@ -600,4 +600,4 @@ preempt blocked filesystem I/O or an in-process parser. In 0.4.10 and earlier it
 supported with `resume=True`; 0.4.11 supports it, and the next resume
 run retries the record that was in progress. From 0.4.11, `convert_mbox_archive()`
 supports the same callback during staging and conversion. See the
-[core contract](v4-runtime-contracts.md#streaming-mbox-conversion).
+[core contract](contracts-core.md#streaming-mbox-conversion).

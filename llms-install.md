@@ -169,7 +169,7 @@ Use an approved synthetic message first. Verify the Markdown, expected retained
 attachments, and original source. Surface errors rather than claiming the
 archive was processed. SDK errors may prefix an actionable message with
 `Error executing tool <name>: `; match the message, not an exception class.
-See the [runtime contract](docs/reference/v4-runtime-contracts.md) for details.
+See the [MCP server contract](docs/reference/contracts-mcp.md) for details.
 
 ## Claude Code / Cowork
 
