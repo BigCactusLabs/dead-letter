@@ -12,7 +12,7 @@ profile has empirical email-triage quality results. Ordinary conversion, bundles
 MCP tools and UI remain local and do not enable analysis when a key is present.
 
 The package includes an optional `typesafe` extra, pinned to
-`typesafe-sdk==0.7.6` on `main`; released packages through 0.4.11 pin 0.7.5.
+`typesafe-sdk==0.7.6` from 0.4.12 (released packages through 0.4.11 pin 0.7.5).
 Base and normal development installs remain SDK-free.
 The extra and the `analyze` command are available in 0.4.5 and later; 0.4.0
 and earlier do not include them. The commands below run from a development
@@ -439,7 +439,7 @@ use the shared snapshot rather than build another MIME parser.
 
 ## Provider, credentials and privacy
 
-The adapter lazily imports exactly the pinned SDK version (0.7.6 on `main`,
+The adapter lazily imports exactly the pinned SDK version (0.7.6 from 0.4.12,
 0.7.5 in releases through 0.4.11). Missing or different versions fail
 preflight rather than silently using an untested API. Normal conversion, previews,
 help and imports do not load the SDK. `dead-letter doctor` reports only installed
