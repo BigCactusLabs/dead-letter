@@ -543,30 +543,13 @@ Script clients use `GET /api/mbox/resumable` and
 
 ## MCP: bounded `convert_mbox`
 
-The MCP server's `convert_mbox` tool
-runs the same importer for small exports, with fixed bounds:
-
-- one flat `.mbox` file (suffix checked case-insensitively); compressed
-  archives and Apple Mail `.mbox` directories are rejected;
-- at most 256 MiB of source, checked before conversion and again on the bytes
-  read. An archive that grows past the cap or changes during the call fails
-  with a partial report marked `failed`;
-- at most 1000 messages per call. When an archive holds more, the call stops
-  cleanly and returns `truncated: true`; the remaining messages are not
-  converted and there is no resume. Use the CLI for the whole archive;
-- default `preserve` quoting and default per-message limits. The MCP tool does
-  not expose unescape modes, `--max-message-mib` or timed workers;
-- `output_directory` is required. Output names and the
-  `.dead-letter-report.json` report are collision-safe: a second call into the
-  same folder writes `.dead-letter-report-2.json` and suffixed messages;
-- the response is a bounded summary with counts, the report path and at most
-  20 failure entries (index, error code, generic message). It never contains
-  message content;
-- cancelling the MCP call does not stop the conversion. Byte/message caps are
-  not a wall-clock deadline.
-
-See the [runtime contract](contracts-mcp.md#mcp-server-dead_letterbackendmcp_server)
-for the full inputs, outputs and error text.
+The MCP server's `convert_mbox` tool runs the same importer on one small flat
+`.mbox`, with a fixed source-size cap and message cap. It takes no compressed
+input, has no resume, exposes no unescape modes or timed workers, and is not
+stopped by cancelling the MCP call. When an archive exceeds the caps, use the
+CLI for the whole archive. The
+[MCP server contract](contracts-mcp.md#mcp-server-dead_letterbackendmcp_server)
+states the caps and the full inputs, outputs and error text.
 
 ## Python: consume lazily
 
