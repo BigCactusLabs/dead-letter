@@ -15,9 +15,8 @@ runtime contracts and historical design notes serve different purposes.
 | Contain MBOX parser hangs or crashes with per-message deadlines | [MBOX Workers](reference/mbox-workers.md) |
 | Resume an interrupted MBOX import (from 0.4.6) | [Resumable MBOX imports](reference/mbox-resume.md) |
 | Measure or audit a full MBOX import | [MBOX Validation](reference/mbox-validation.md) |
-| Install the MCP server in VS Code, Cursor, or Cline | [Client Installation](reference/client-installation.md) |
 | Choose CLI, UI, MCPB, plugin, container, or skill | [Installation and distribution map](reference/distribution.md) |
-| Configure an agent/MCP client safely | [Agent install guide](../llms-install.md) |
+| Configure an agent or MCP client (Claude Desktop, VS Code, Cursor, Cline) safely | [Agent install guide](../llms-install.md) |
 | Install or update the Claude plugin | [Plugin README](../plugin/README.md) |
 | Install a portable skill or understand discovery | [Agent Discovery](reference/agent-discovery.md) |
 | Run isolated MCP with selected mounts | [Containers](reference/containers.md) |
@@ -36,8 +35,7 @@ runtime contracts and historical design notes serve different purposes.
 | Run quick, full, or packaging checks and read their JSON outcomes | [Verification](reference/verification.md) |
 | Change core, CLI, API, or MCP behavior | [Runtime Contracts](reference/v4-runtime-contracts.md) |
 | Change UI stores, job handling, or onboarding | [Frontend State Model](reference/frontend-state-model.md) |
-| Prepare, tag, publish, or recover a release | [Publishing](reference/publishing.md) |
-| Reconcile shipped channels or prepare a reviewed tap PR | [Release operations](reference/release-operations.md) |
+| Prepare, tag, publish, verify, or recover a release, and prepare a tap PR | [Publishing](reference/publishing.md) |
 | Track the draft-first immutable-release redesign | [Immutable sequencing plan](project/immutable-release-sequencing.md) |
 | Check catalog listings and pending marketplace submissions | [MCP Distribution Ledger](reference/mcp-distribution.md) |
 | Validate Claude-specific behavior manually | [Plugin testing](../plugin/TESTING.md) |

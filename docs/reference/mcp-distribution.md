@@ -270,7 +270,7 @@ cursor.directory's parser (`parse.ts` at `9120ca2`) would detect only the root
 portable skill, `skills/dead-letter/SKILL.md`, because the repository has no
 Cursor plugin manifest. No plugin manifest is added. Cursor's first-party
 [install links](https://cursor.com/docs/mcp/install-links) remain available;
-see [client installation](client-installation.md).
+see [client installation](../../llms-install.md#mcp-server).
 
 ## GitHub MCP Registry and Agent Finder
 
@@ -341,3 +341,45 @@ mcpservers.org, PulseMCP, and Glama again on September 30, 2026:
 [Cursor plugins](https://cursor.com/docs/plugins),
 [GitHub MCP Registry onboarding](https://github.blog/ai-and-ml/generative-ai/how-to-find-install-and-manage-mcp-servers-with-the-github-mcp-registry/),
 [PulseMCP v0.1 API](https://www.pulsemcp.com/api/docs/v0.1).
+
+## Client install examples
+
+`server.json` is the canonical launch contract. The stdlib-only generator
+translates that contract into the three examples, README links, and the Cline
+submission candidate. It never changes installed client settings or publishes
+anything. Unsupported changes to the canonical launch contract fail explicitly.
+
+```bash
+python scripts/generate_client_installs.py --write
+python scripts/generate_client_installs.py --check
+uv run pytest -q tests/plugin/test_client_installs.py
+python scripts/smoke_client_install.py
+```
+
+The last command requires network access on first use. It launches the public
+PyPI command from a temporary working directory and isolated uv cache, performs
+an MCP handshake, lists tools, and converts synthetic mail. CI repeats it on
+Linux, macOS, and Windows, pointing `DEAD_LETTER_SMOKE_UV_CACHE_DIR` at a uv
+cache restored between runs so repeated checks do not inflate public PyPI
+download counts. Before each launch the smoke deletes uv's cached tool
+environments and index pages from that cache, so the unpinned command still
+resolves against the live index; only downloaded files are reused. It tests
+the generated executable configuration,
+**not** browser deep-link handling, a named GUI release, or Cline's autonomous
+README installation. Record those client/version/OS observations separately.
+
+The additional `scripts/smoke_cline_registration.py` harness tests actual
+registration, the persisted transport, and removal in a disposable profile.
+It passed on Linux x64 with the official native
+`@cline/cli-linux-x64@3.0.62` package. It excludes inherited credentials and
+execution hooks, never calls a model, and never modifies a real user profile.
+Its noninteractive `--yes` is confined to that test; it does not change normal
+user approval guidance. The `cline@3.0.62` npm wrapper probe failed to expose
+an executable, so native-package success does not establish wrapper-install
+success. 
+
+Primary references reviewed September 18, 2026:
+[VS Code MCP developer guide](https://code.visualstudio.com/api/extension-guides/ai/mcp),
+[Cursor MCP](https://cursor.com/docs/mcp),
+[Cursor install links](https://cursor.com/docs/mcp/install-links), and
+[Cline marketplace contribution format](https://github.com/cline/marketplace/blob/main/CONTRIBUTING.md).

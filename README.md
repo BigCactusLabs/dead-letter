@@ -300,7 +300,7 @@ Requires `uv`/`uvx` on the desktop client's PATH. These links configure a local
 stdio server using the published PyPI package; no catalog admission is needed.
 First use may download Python and dependencies. Review the command, scope, and
 tool permissions before accepting. Cline setup, manual JSON examples, and
-verification: [Client installation](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/client-installation.md).
+verification: [Client installation](https://github.com/BigCactusLabs/dead-letter/blob/main/llms-install.md#mcp-server).
 
 Launch it directly with `uvx`:
 

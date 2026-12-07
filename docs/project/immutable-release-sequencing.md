@@ -57,6 +57,6 @@ Run a maintainer-authorized rehearsal, record partial-failure recovery evidence,
 and update AGENTS.md, Publishing, workflow contracts, and release-status guidance
 in the same implementation. Only then consider enabling immutable releases.
 
-The new [read-only status helper](../reference/release-operations.md) can flag an
+The new [read-only status helper](../reference/publishing.md#reconcile-what-actually-shipped) can flag an
 immutable release with missing assets; that is not implementation or validation
 of this proposed sequence.
