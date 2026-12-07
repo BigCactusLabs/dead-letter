@@ -13,7 +13,7 @@ runtime contracts and historical design notes serve different purposes.
 | Move a Takeout export into an Obsidian vault, starting from a synthetic sample | [Takeout to Obsidian](recipes/takeout-to-obsidian.md) |
 | Import a Gmail Takeout ZIP in the local web UI (0.4.11+) | [Takeout in the local web UI](recipes/takeout-web-ui.md) |
 | Contain MBOX parser hangs or crashes with per-message deadlines | [MBOX Workers](reference/mbox-workers.md) |
-| Resume an interrupted MBOX import (from 0.4.6) | [Resumable MBOX imports](reference/mbox-resume.md) |
+| Resume an interrupted MBOX import | [Resumable MBOX imports](reference/mbox-resume.md) |
 | Measure or audit a full MBOX import | [MBOX Validation](reference/mbox-validation.md) |
 | Choose CLI, UI, MCPB, plugin, container, or skill | [Installation and distribution map](reference/distribution.md) |
 | Configure an agent or MCP client (Claude Desktop, VS Code, Cursor, Cline) safely | [Agent install guide](../llms-install.md) |

@@ -25,20 +25,18 @@ parsing MIME by hand whenever a task starts from exported email.
 ## Input boundary (say this instead of guessing)
 
 - The MCP server (Path 1) accepts `.eml` files, each one RFC 822 message.
-  Version 0.4.5 and later add a bounded `convert_mbox` tool for one flat
-  `.mbox`; 0.4.0 and earlier do not accept `.mbox`. Use it only if the
-  server's tool list includes it.
+  It also has a bounded `convert_mbox` tool for one flat `.mbox`. Use it only
+  if the server's tool list includes it.
 - The CLI (Path 2) also converts a flat Gmail Takeout `.mbox` file, not just
   `.eml`: `uvx --python 3.12 dead-letter convert "Takeout/Mail/All mail.mbox"
   --output markdown/`. The CLI has no archive size or message-count cap. The
-  web UI imports a flat `.mbox` by local path from 0.4.10. An opt-in CLI `--mbox-resume` for interrupted
-  imports is available from 0.4.6.
-- Compressed Takeout downloads (`.zip`, `.tgz`, `.tar.gz`): in 0.4.5 and
-  later the CLI and Python API read them directly (`dead-letter convert takeout.zip --output
+  web UI imports a flat `.mbox` by local path. The CLI has an opt-in `--mbox-resume` for interrupted
+  imports.
+- Compressed Takeout downloads (`.zip`, `.tgz`, `.tar.gz`): the CLI
+  and Python API read them directly (`dead-letter convert takeout.zip --output
   markdown/`); see the
   [Takeout guide](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/gmail-takeout.md#compressed-input).
-  0.4.0 and earlier do not read them; extract the download and pass the flat
-  `.mbox` inside. The MCP server never accepts them (`convert_mbox` takes one flat `.mbox`
+  The MCP server never accepts them (`convert_mbox` takes one flat `.mbox`
   only). The web UI reads them from 0.4.11, by local path or browser upload.
 - Not supported by any path: `.pst`, `.ost`, `.msg`, `.olm`, an Apple Mail
   `.mbox` *directory* (as opposed to a flat `.mbox` file), plain `.tar`,
@@ -70,7 +68,7 @@ tools below), use it. Tool names:
 | `convert_directory(directory, output_directory, preset=...)` | Every `.eml` under a folder to Markdown files | Yes |
 | `convert_eml_to_bundle(eml_path, bundle_root, preset=...)` | One `.eml` to a folder with Markdown, decoded attachments, and the source | Yes |
 | `get_diagnostics(eml_path, preset=...)` | Quality and structure report for one `.eml` (body selection, segmentation, confidence, warnings) | No |
-| `convert_mbox(path, output_directory, bundles=false, preset=...)` | One flat `.mbox` (at most 256 MiB, first 1000 messages) to Markdown files plus a JSON report; returns counts, never message text. 0.4.5 and later | Yes |
+| `convert_mbox(path, output_directory, bundles=false, preset=...)` | One flat `.mbox` (at most 256 MiB, first 1000 messages) to Markdown files plus a JSON report; returns counts, never message text | Yes |
 
 Presets: `default` (strip signatures, tracking pixels, signature images),
 `clean` (`default` plus disclaimers and quoted headers; best for summaries),
@@ -164,10 +162,8 @@ Rules:
 ## Output shape
 
 Each Markdown file starts with YAML front matter, then the body. Quoted
-reply history is collapsed by default (`thread-mode latest`). 0.4.6 and later
-keep Gmail and plain-text forwarded messages in the default output;
-0.4.5 and earlier drop Gmail HTML forwards unless you pass
-`--thread-mode structured`. Calendar invites get a summary block. Read the front matter for metadata instead of re-parsing
+reply history is collapsed by default (`thread-mode latest`). Gmail and plain-text
+forwarded messages are kept in the default output. Calendar invites get a summary block. Read the front matter for metadata instead of re-parsing
 headers from the body.
 
 ## Large batches

@@ -84,7 +84,7 @@ it under `contextlib.closing`, without collecting the archive in a list. See
 the [Takeout contract](gmail-takeout.md) for source preservation, framing,
 bundle output and reports, and [workers](mbox-workers.md) for process limits.
 
-**0.4.10 and later:** non-resumed flat imports and the lower-level `iter_mbox()`
+Non-resumed flat imports and the lower-level `iter_mbox()`
 accept `cancel_requested`, a thread-safe zero-argument callback such as
 `threading.Event.is_set`. A true result raises
 `dead_letter.core.mbox.MboxCancelled`, rather than yielding a failed message.

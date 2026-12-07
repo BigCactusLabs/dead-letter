@@ -2,9 +2,9 @@
 
 **Problem.** You want an agent to read one selected local `.eml` (or a small
 flat `.mbox`) as Markdown without pasting raw MIME into the conversation. The
-released MCP server runs locally over stdio and exposes five tools from 0.4.5
+released MCP server runs locally over stdio and exposes five tools
 (`convert_eml`, `convert_eml_to_bundle`, `convert_directory`, `convert_mbox`,
-and `get_diagnostics`; 0.4.0 and earlier expose the four `.eml` tools only).
+and `get_diagnostics`).
 
 Install and register the server using the canonical [Claude or Codex MCP
 instructions](../../README.md#-mcp-server). For Codex, the documented
@@ -30,11 +30,11 @@ source `.eml` remains unchanged. To retain a local bundle, use
 `.eml`, and `attachments/order-4821.csv`; the result returns `bundle_path`,
 `markdown_path`, and `attachment_paths`. `convert_directory` needs an
 `output_directory`, mirrors `clients/` and `ops/`, and accepts at most 50
-`.eml` files per call. `get_diagnostics` returns quality signals without a permanent output file. From
-0.4.5, `convert_mbox` converts one flat `.mbox` into an explicit
+`.eml` files per call. `get_diagnostics` returns quality signals without a permanent output file. 
+`convert_mbox` converts one flat `.mbox` into an explicit
 `output_directory` within fixed bounds (at most 256 MiB and 1,000 messages per
-call; no compressed archives or resume — use the CLI, or the local web UI from
-0.4.10 / compressed from 0.4.11, for larger or compressed Takeout exports; see
+call; no compressed archives or resume — use the CLI, or the local web UI
+(compressed input from 0.4.11), for larger or compressed Takeout exports; see
 [MCP: bounded `convert_mbox`](../reference/gmail-takeout.md#mcp-bounded-convert_mbox)).
 The four `.eml` calls and their stdio handshake were tested with released
 0.4.0; registration and behavior inside named Claude or Codex clients require

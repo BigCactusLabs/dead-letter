@@ -1,7 +1,7 @@
 # MBOX message workers: timeouts and crash containment
 
 **Availability:** shipped as an optional CLI/Python follow-up (#118) to the
-streaming MBOX importer (#103/#115), released together in 0.4.0. Install any
+streaming MBOX importer (#103/#115). Install any
 CLI/Python route from the
 [installation and distribution map](distribution.md). The examples below use
 `uv run` for a development checkout; drop that prefix once dead-letter is
@@ -79,11 +79,11 @@ errors use fixed messages and `stage: worker`:
 | `mbox_worker_invalid_result` | The receipt is missing, malformed, oversized, or inconsistent with the record. No output is published even if some temporary artifacts exist. |
 | `conversion_error` / `html_markdown_failed` | The existing conversion pipeline returned a recoverable message error. |
 | `mbox_publish_failed` | The worker completed but artifact validation or final copying failed. Newly created incomplete final output is cleaned up. |
-| `mbox_storage_error` (0.4.10) | Conversion or worker bookkeeping encountered storage exhaustion (`ENOSPC`/`EDQUOT`), or the worker returned the reserved storage-failure exit status. Private exception text is not exposed. |
+| `mbox_storage_error` | Conversion or worker bookkeeping encountered storage exhaustion (`ENOSPC`/`EDQUOT`), or the worker returned the reserved storage-failure exit status. Private exception text is not exposed. |
 
 The core yields these as record failures, allowing callers to decide whether
-later records should continue. The 0.4.10
-[web job runner](contracts-http-api.md#post-apimboxjobs-0410) stops on
+later records should continue. The
+[web job runner](contracts-http-api.md#post-apimboxjobs) stops on
 `mbox_publish_failed` and `mbox_storage_error`; ordinary message errors,
 timeouts and generic crashes remain recoverable there. Empty/oversized records already
 rejected by the scanner do not launch a worker and retain their existing error
@@ -95,7 +95,7 @@ The report stores the effective setting in `mbox_options.timeout_seconds`, with
 partial-success status, exit code 1 for errors, and Ctrl-C exit code 130 remain.
 No new report schema version or inference/remote-analysis behavior is introduced.
 
-**Storage transport (0.4.10):** a failure receipt carries
+**Storage transport:** a failure receipt carries
 `mbox_storage_error` when conversion catches an actual `ENOSPC`/`EDQUOT`.
 If storage exhaustion prevents writing even that receipt or budget control
 status, the worker returns reserved exit status 5. That path deliberately needs
@@ -104,7 +104,9 @@ an ordinary crash; a native `os._exit(5)` cannot be distinguished from the
 reserved outcome and also yields `mbox_storage_error`. This is a fail-closed
 worker protocol result, not proof of a particular native failure's cause.
 
-## Cooperative cancellation (0.4.10)
+<a id="cooperative-cancellation-0410"></a>
+
+## Cooperative cancellation
 
 Non-resumed flat `convert_mbox()` imports accept a thread-safe
 `cancel_requested` callback. The framer checks it between bounded reads and
@@ -123,9 +125,7 @@ retries the record that was in progress. See the [core runtime contract](contrac
 
 ## Optional resource budgets
 
-**Availability:** POSIX budgets shipped in 0.4.5 (#140); 0.4.0 and earlier do
-not accept these flags. Windows CPU and committed-memory budgets shipped in
-0.4.10 (#188). Budgets are opt-in
+Budgets (#140; Windows CPU and committed-memory budgets, #188) are opt-in
 and apply only in worker mode. Without them, worker conversion is unchanged.
 
 ```bash
@@ -133,21 +133,21 @@ and apply only in worker mode. Without them, worker conversion is unchanged.
 uv run dead-letter convert archive.mbox --output markdown/ --report \
   --mbox-timeout 60 --mbox-cpu-seconds 30 --mbox-max-output-mib 256
 
-# Linux: address space. Windows (0.4.10+): committed memory, not RSS.
+# Linux: address space. Windows: committed memory, not RSS.
 uv run dead-letter convert archive.mbox --output markdown/ --report \
   --mbox-timeout 60 --mbox-cpu-seconds 30 --mbox-memory-mib 2048
 ```
 
 ```python
 convert_mbox("archive.mbox", output="markdown", timeout_seconds=60,
-             cpu_seconds=30, memory_limit_mib=2048)  # Linux / Windows 0.4.10+
+             cpu_seconds=30, memory_limit_mib=2048)  # Linux / Windows
 ```
 
 Each value is a positive integer. A budget without `--mbox-timeout`
 (`timeout_seconds`) is a usage error, reported before any conversion or output.
 The wall-clock timeout remains the universal backstop on every platform.
 
-| Control | CLI / Python | Linux | macOS | Windows (0.4.10+) | Mechanism and limitation |
+| Control | CLI / Python | Linux | macOS | Windows | Mechanism and limitation |
 | --- | --- | --- | --- | --- | --- |
 | Memory | `--mbox-memory-mib` / `memory_limit_mib` | Supported | **Unavailable** | Supported | MiB of virtual address space with Linux `RLIMIT_AS`; MiB of committed memory with Windows `JOB_OBJECT_LIMIT_PROCESS_MEMORY`. Neither is an RSS ceiling. Linux counts interpreter/native-library mappings and reservations; Windows denies commits over its limit. The same numeric value does not mean the same accounting on both platforms. |
 | CPU time | `--mbox-cpu-seconds` / `cpu_seconds` | Supported | Supported | Supported | POSIX `RLIMIT_CPU`: `SIGXCPU` at the limit, with the hard limit one second later. Windows `JOB_OBJECT_LIMIT_JOB_TIME`: user-mode CPU seconds, checked periodically by the OS, so termination may overshoot. Neither bounds blocked time; the wall timeout does. |
@@ -345,8 +345,8 @@ being copied, and ordinary exceptions trigger cleanup. Output plus report receip
 are **not one transaction**. Parent SIGKILL/power loss, repeated interruption
 during cleanup, and a machine-wide resource failure remain outside recovery
 guarantees. Reruns remain collision-safe, not deduplicated or resumable, unless
-you opt into the `--mbox-resume` journal (available from 0.4.6;
-see [resumable MBOX imports](mbox-resume.md)). See the
+you opt into the `--mbox-resume` journal (see
+[resumable MBOX imports](mbox-resume.md)). See the
 [base Takeout contract](gmail-takeout.md) for immutable-source and dialect limits.
 
 ### Measured synthetic amplification (2026-11-02)
@@ -499,5 +499,5 @@ archive has not been tested; that remains
 [synthetic worker benchmark](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-09-24-mbox-worker-benchmark.md)
 measures startup/copy overhead and defers reuse. An optional macOS memory
 watchdog is deferred to #220. Durable resume (#139) is
-implemented separately and is available from 0.4.6; see
+implemented separately; see
 [resumable MBOX imports](mbox-resume.md). Neither is implied by the timeout option.

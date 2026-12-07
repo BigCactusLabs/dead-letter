@@ -160,7 +160,7 @@ multi-gigabyte real-export behavior (tracked in
 file-upload limits across every browser.
 
 See [Web: browser upload (0.4.11)](../reference/gmail-takeout.md#web-browser-upload-0411),
-[Web: local-path import (0.4.10)](../reference/gmail-takeout.md#web-local-path-import-0410),
+[Web: local-path import](../reference/gmail-takeout.md#web-local-path-import),
 [Web: resume a stopped import (0.4.11)](../reference/gmail-takeout.md#web-resume-a-stopped-import-0411),
 and the full HTTP contracts in
 [Runtime Contracts](../reference/contracts-http-api.md#post-apimboxuploads-0411)

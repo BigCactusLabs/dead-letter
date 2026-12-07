@@ -197,7 +197,9 @@ Output placement is server-owned:
 - `delete_eml=true` changes successful file handling to delete the source instead of retaining a `.eml` artifact in Cabinet.
 - Failed file jobs leave the source at its original path.
 
-### `POST /api/mbox/jobs` (0.4.10)
+<a id="post-apimboxjobs-0410"></a>
+
+### `POST /api/mbox/jobs`
 
 Starts an explicit local-path archive import. Configure Inbox/Cabinet first,
 then use the same loopback Host, same-origin and CSRF protections as other

@@ -1,7 +1,7 @@
 # Resumable MBOX imports
 
-**Availability: 0.4.6 and later (#139).** Opt-in CLI/Python
-resume supports one immutable, flat `.mbox` export with either Markdown files
+Opt-in CLI/Python
+resume (#139) supports one immutable, flat `.mbox` export with either Markdown files
 or Cabinet-style bundles. Ordinary conversion keeps its existing behavior.
 
 **From 0.4.11 (#272):** Python resume also accepts cooperative cancellation and

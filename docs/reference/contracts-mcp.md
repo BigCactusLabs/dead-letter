@@ -19,7 +19,7 @@ Canonical contract for the stdio MCP server: tools, presets, limits, and error t
 Published as the `dead-letter-mcp` console script (`dead-letter[mcp]`, MCP Python
 SDK 2.x) and described by `server.json` for the MCP Registry.
 
-From 0.4.5, `serverInfo` also carries a `title`, `description`,
+`serverInfo` also carries a `title`, `description`,
 `websiteUrl`, the package `version`, and a 64×64 PNG icon embedded as a
 `data:` URI (no network fetch), and each tool has a human-readable `title`.
 Clients decide whether and where to display these fields.
@@ -33,7 +33,7 @@ larger or compressed archives to the CLI, and marks email content as
 untrusted data. It adds no capability and changes no tool. Claude Code cuts
 server instructions at 4,096 characters, so the task words come first.
 
-From 0.4.6, each tool also declares MCP annotations.
+Each tool also declares MCP annotations.
 `get_diagnostics` is `readOnlyHint: true`. The four conversion tools are
 `readOnlyHint: false`, `destructiveHint: false` and `idempotentHint: false`:
 they only create new, collision-safe output paths and never modify or remove
@@ -41,8 +41,7 @@ sources, and a repeat call adds numbered copies. Every tool is
 `openWorldHint: false`; none makes network requests. Hints describe behavior
 for clients; they are not a security boundary.
 
-Packages from 0.4.5 expose the five tools below. `convert_mbox` (#145) was
-added in 0.4.5; 0.4.0 and earlier expose the other four.
+The server exposes the five tools below.
 
 | Tool | Required arguments | Returns |
 | --- | --- | --- |
@@ -105,7 +104,7 @@ These differ from the CLI and the Python API:
   before opening it and continues with the other files. The identity check
   cannot detect inode reuse after deletion, hard links to the admitted file,
   in-place edits, or a replacement during the admission walk itself.
-- **`convert_mbox` is bounded (0.4.5 and later, #145).** It reuses the CLI's MBOX
+- **`convert_mbox` is bounded (#145).** It reuses the CLI's MBOX
   importer with the default `preserve` unescape mode and default per-message
   limits. It exposes only `bundles` plus the conversion options above
   (including `dry_run`); unescape modes, worker timeouts and the per-message
@@ -156,7 +155,7 @@ These differ from the CLI and the Python API:
 
 ### Directory success-JSON contract
 
-**From 0.4.8 (#186):** `convert_directory` replaces each `errors[].error`
+**Changed in #186:** `convert_directory` replaces each `errors[].error`
 (raw exception text) with `errors[].error_code`. This is an intentional change
 to the successful tool response, not just the tool-error envelope. The legacy
 `error` key is not retained; callers must read `error_code` instead.
@@ -250,7 +249,7 @@ tool convert_mbox: `:
   completed but report publication failed. Existing message outputs remain;
   a failed report reservation is removed where filesystem cleanup succeeds.
 
-**Hardening from 0.4.6 (#187):** MBOX conversion/report failure reasons use
+**Hardening (#187):** MBOX conversion/report failure reasons use
 `mbox_io_error` (optionally followed by a known errno name and the OS-generated
 reason), `mbox_invalid_input`, or `mbox_conversion_error`. The fixed core output
 validation message and MCP-owned archive-limit/change messages above remain
@@ -269,7 +268,7 @@ of the importer's error text. The report retains the original error details
 and provenance. Local reports and logs can contain private metadata and must
 not be treated as sanitized, model-safe summaries.
 
-**Cleanup ordering from 0.4.6 (#145):** the importer is closed before final
+**Cleanup ordering (#145):** the importer is closed before final
 source verification and report publication. A failure during early-stop
 iterator cleanup is inside the same failure boundary as iteration: the
 partial report is marked failed, never successful. This is not durable resume,
