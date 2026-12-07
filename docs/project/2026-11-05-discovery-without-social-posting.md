@@ -39,7 +39,7 @@ the [distribution map](../reference/distribution.md) and
 | The released [UI HTML][released-ui] and the baseline frontend HTML/JavaScript have no project, documentation, or GitHub return link. | Someone can successfully use the UI without visiting the repository. This is a concrete gap to test, not evidence that adding a link will produce stars. |
 | MCP Find (`www.mcpfind.org/servers/io-github-bigcactuslabs-dead-letter`, observed 2026-11-05; the domain no longer resolved on 2026-11-10, so it is not linked) generated `uvx dead-letter` as an MCP launch command. [mcpcost][mcpcost] reports `needs args`, with a CLI error containing `invalid choice: '3.12'`. | Public discovery routes can present a failing invocation. These observations do not identify the root cause or demonstrate that the documented MCP server is broken. |
 
-The [November 4 channel refresh](2026-11-04-distribution-refresh.md) remains the
+The [November 4 channel refresh](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-11-04-distribution-refresh.md) remains the
 detailed catalog baseline. Glama ownership was already resolved; do not infer
 that it needs claiming from a stale search snapshot. Existing owner holds in
 the distribution ledger, including Agent Finder and mcpservers.org, remain in

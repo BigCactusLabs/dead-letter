@@ -217,7 +217,7 @@ hashing warms caches, and the host is not tuned or isolated from other work.
 Private-function timing hooks exist only in the helper; runtime code, timeout
 behavior and receipt validation remain unchanged.
 
-See the [September 24 evidence and reuse decision](../project/2026-09-24-mbox-worker-benchmark.md)
+See the [September 24 evidence and reuse decision](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-09-24-mbox-worker-benchmark.md)
 for the measured machine, exact helper hashes, full samples and limits. The
 helper exits 0 only when every matrix cell passes parity. A worker timeout or
 trial failure stops the matrix with a nonzero exit; incomplete output is not a
@@ -386,7 +386,7 @@ Reviewed September 19, 2026.
 Complete an authorized real-corpus run and inspect sample quality before claiming
 broad Takeout compatibility. The bounded synthetic worker-cost matrix supports
 retaining fresh-worker isolation; see the
-[reuse decision](../project/2026-09-24-mbox-worker-benchmark.md) before reopening it.
+[reuse decision](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-09-24-mbox-worker-benchmark.md) before reopening it.
 Opt-in durable resume (available from 0.4.6; see
 [resumable MBOX imports](mbox-resume.md)) reconciles completed-but-unreceipted
 output and preserves user-edited files; matching hashes in this audit does not

@@ -300,7 +300,7 @@ staging and parent framing are not covered by a per-worker resource budget.
 **These are resource limits, not a sandbox.** They do not restrict filesystem
 or network access, user privileges, or what native code can read. Existing
 synthetic amplification measurements (parent RSS, staging and final disk use)
-are in the [worker benchmark](../project/2026-09-24-mbox-worker-benchmark.md);
+are in the [worker benchmark](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-09-24-mbox-worker-benchmark.md);
 they are not a recommendation for budget values.
 
 ## Precise limits
@@ -496,7 +496,7 @@ enforcement evidence. PR check results and commit SHAs are the execution record.
 No private email was used or uploaded, and a real authorized multi-GB Takeout
 archive has not been tested; that remains
 [#138](https://github.com/BigCactusLabs/dead-letter/issues/138). The
-[synthetic worker benchmark](../project/2026-09-24-mbox-worker-benchmark.md)
+[synthetic worker benchmark](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-09-24-mbox-worker-benchmark.md)
 measures startup/copy overhead and defers reuse. An optional macOS memory
 watchdog is deferred to #220. Durable resume (#139) is
 implemented separately and is available from 0.4.6; see

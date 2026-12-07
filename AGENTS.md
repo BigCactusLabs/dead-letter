@@ -55,7 +55,7 @@ capability in user-facing docs.
 - `tests/{core,backend,plugin,frontend}/` — suites split by module; synthetic
   `.eml` fixtures under `tests/core/fixtures/`
 - `docs/reference/` — durable public contracts and runbooks
-- `docs/project/` — plans, decisions, and audit records
+- `docs/project/` — open plans, decisions, and current records; completed ones live only in release tags (local copies in gitignored `docs/archive/`)
 - `docs/brand/` — visual identity and brand assets
 
 ## Setup and verification
@@ -158,8 +158,9 @@ patterns, and add regression tests for changed behavior.
 Put new plans and audit records in `docs/project/`, not the removed
 `docs/superpowers/` hierarchy. Durable contracts belong in `docs/reference/`.
 Link to the canonical install/release guide instead of copying a current
-version into another document. Preserve useful old URLs and label completed
-plans as history rather than silently reviving them as work queues.
+version into another document. Preserve useful old URLs. When a plan or audit record is complete, move it to
+the gitignored `docs/archive/` and link its last tagged copy instead of keeping
+it on `main`.
 
 Keep the README's logo, concise personality, practical examples, fidelity-per-
 token positioning, and “Tools We Love.” Correct unsupported claims without

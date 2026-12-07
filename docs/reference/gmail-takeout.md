@@ -391,7 +391,7 @@ could misidentify body text as additional messages. Unknown postmark
 syntaxes, unsupported compressed formats, live mail spools, PST/MSG and Apple
 Mail bundle directories are outside this slice. ZIP/TGZ support is described
 [above](#compressed-input). See
-the [implementation history](../project/2026-09-18-mbox-ingestion.md).
+the [implementation history](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-09-18-mbox-ingestion.md).
 
 ### Content-Length framing: mboxcl and mboxcl2
 

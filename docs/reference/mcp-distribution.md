@@ -19,26 +19,26 @@ need for catalog admission without bypassing client consent.
 Official Registry publication is not proof of a listing in GitHub's curated
 catalog, every Copilot host, PulseMCP, or another directory.
 
-The current checkpoint is the [September 30 refresh](../project/2026-09-30-distribution-refresh.md):
+The current checkpoint is the [September 30 refresh](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-09-30-distribution-refresh.md):
 read-only API, `gh`, and signed-out browser lookups after the 0.4.5 release.
 It records the Smithery CLI blocker and the revalidated Agent Finder entry.
 The table below reflects it, with the November 4, November 10 and November 18 notes added.
 
-**November 4 refresh:** the [November 4 record](../project/2026-11-04-distribution-refresh.md)
+**November 4 refresh:** the [November 4 record](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-11-04-distribution-refresh.md)
 is a read-only pass using git snapshots plus npm, PyPI and Registry API reads.
 Direct `api.mcp.github.com`, Cline, Smithery and mcpservers.org lookups were
 not possible in that run, so those surfaces are unknown on 2026-11-04, not
 absent. September 30 observations below stay as history unless a row says
 otherwise.
 
-**November 10 refresh:** the [November 10 record](../project/2026-11-10-distribution-refresh.md)
+**November 10 refresh:** the [November 10 record](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-11-10-distribution-refresh.md)
 is a read-only pass with direct API, `gh` and `git ls-remote` reads. The hosts
 that were unreachable on November 4 answered, except the mcpservers.org
 search and listing pages (HTTP 403) and `api.smithery.ai` search (HTTP 500),
 which stay unknown. Smithery discontinued self-serve publishing on 2026-10-31.
 No submission was made.
 
-**November 18 refresh:** the [November 18 record](../project/2026-11-18-distribution-refresh.md)
+**November 18 refresh:** the [November 18 record](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-11-18-distribution-refresh.md)
 is a read-only pass with direct API, `gh`, `git ls-remote` and signed-out
 browser reads. The mcpservers.org listing is now verified by browser. GitHub's
 MCP Registry grew to 896 entries without dead-letter, and in VS Code stable
@@ -57,7 +57,7 @@ CLI, so runtime use there was not observed. Cursor is recorded as untested and
 [#315](https://github.com/BigCactusLabs/dead-letter/issues/315) invites results.
 No submission was made in that run.
 
-**Earlier checkpoint (September 23):** the [September 23 evidence report](../project/discovery/2026-09-23T165452Z.json),
+**Earlier checkpoint (September 23):** the [September 23 evidence report](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/discovery/2026-09-23T165452Z.json),
 written by `scripts/audit_mcp_discovery.py` at 16:54:52 UTC (12:54 in New
 York). It was run locally, not in CI, so no Actions run backs it. The script
 covers the Official Registry, the Cline `marketplace` catalog, and Awesome.
@@ -66,7 +66,7 @@ only) between 16:58 and 17:12 UTC. Those lookups are summarized in the table;
 they are not part of the JSON report.
 
 **Earlier checkpoint (September 18/19):** the first follow-up audit has a
-[preserved public evidence report](../project/discovery/2026-09-19T030205Z.json),
+[preserved public evidence report](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/discovery/2026-09-19T030205Z.json),
 produced by [Actions run 35417383963](https://github.com/BigCactusLabs/dead-letter/actions/runs/35417383963)
 at source commit `1c4a3cc`. The receipt time, September 19 at 03:02 UTC, is
 September 18 at 23:02 in New York. It superseded the first pass's unknown
@@ -244,9 +244,9 @@ owner page does not say whether the curated directory takes nominations.
 History: before the shutdown the route was already blocked. `@smithery/cli`
 4.11.1 and its renamed successor `smithery` 1.2.0 (2026-05-31; `src/lib/mcpb.ts`
 at `407ac3b`) rejected bundles with `server.type: "uv"`, which our manifest
-declares. See the [September 30 refresh](../project/2026-09-30-distribution-refresh.md#smithery-cli-rejects-uv-bundles),
-the [November 4 refresh](../project/2026-11-04-distribution-refresh.md#smithery-renamed-cli-keeps-the-uv-rejection)
-and the [November 10 refresh](../project/2026-11-10-distribution-refresh.md#smithery-152).
+declares. See the [September 30 refresh](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-09-30-distribution-refresh.md#smithery-cli-rejects-uv-bundles),
+the [November 4 refresh](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-11-04-distribution-refresh.md#smithery-renamed-cli-keeps-the-uv-rejection)
+and the [November 10 refresh](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-11-10-distribution-refresh.md#smithery-152).
 
 [mcpservers.org](https://mcpservers.org/submit) is already listed (November
 18 browser check; see the table). For any future change there, use the free

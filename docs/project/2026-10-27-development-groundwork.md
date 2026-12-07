@@ -251,7 +251,7 @@ The same inbox supports #156 client installs and #157 skill selection. In a
 named client/OS/version, record the link handoff, consent, saved configuration,
 five tools, task-triggered skill selection, source hashes and outputs. A single
 Cursor session can supply both receipts, with separate outcomes. Codex CLI/MCP
-runtime already passed in the [September 24 record](2026-09-24-issue-109-discovery-evidence.md);
+runtime already passed in the [September 24 record](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-09-24-issue-109-discovery-evidence.md);
 Copilot/Cursor remain. A subprocess smoke is not a desktop installation result.
 
 Use the [distribution ledger](../reference/mcp-distribution.md) for catalog

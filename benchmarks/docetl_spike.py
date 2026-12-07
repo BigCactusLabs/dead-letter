@@ -1,7 +1,7 @@
 """Offline, synthetic-only compatibility probe; not a production integration.
 
 Run export with dead-letter's environment, then check with DocETL's environment.
-See docs/project/2026-10-11-docetl-spike.md for pinned revisions and commands.
+See docs/project/2026-10-11-docetl-spike.md at tag v0.4.12 for pinned revisions and commands.
 No semantic operator or optimizer is executed.
 """
 

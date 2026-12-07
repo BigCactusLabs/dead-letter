@@ -15,7 +15,6 @@ runtime contracts and historical design notes serve different purposes.
 | Contain MBOX parser hangs or crashes with per-message deadlines | [MBOX Workers](reference/mbox-workers.md) |
 | Resume an interrupted MBOX import (from 0.4.6) | [Resumable MBOX imports](reference/mbox-resume.md) |
 | Measure or audit a full MBOX import | [MBOX Validation](reference/mbox-validation.md) |
-| Compare fresh MBOX worker costs and review the reuse decision | [Worker benchmark evidence](project/2026-09-24-mbox-worker-benchmark.md) |
 | Install the MCP server in VS Code, Cursor, or Cline | [Client Installation](reference/client-installation.md) |
 | Choose CLI, UI, MCPB, plugin, container, or skill | [Installation and distribution map](reference/distribution.md) |
 | Configure an agent/MCP client safely | [Agent install guide](../llms-install.md) |
@@ -53,43 +52,21 @@ filename. Machine-readable versions live in package/distribution metadata;
 
 ## Project decisions and history
 
-[Reach & Distribution](project/reach.md) retains the product/discovery
-strategy and outstanding evidence requirements. The
-[November 5 discovery plan](project/2026-11-05-discovery-without-social-posting.md)
-records source-backed distribution experiments without regular social posting,
-their priorities, and completion evidence. The
-[November 30 distribution refresh](project/2026-11-30-distribution-refresh.md)
-is the latest read-only status check of the MCP and agent-discovery channels;
-the [November 18](project/2026-11-18-distribution-refresh.md),
-[November 10](project/2026-11-10-distribution-refresh.md),
-[November 4](project/2026-11-04-distribution-refresh.md) and
-[September 30](project/2026-09-30-distribution-refresh.md) records are its
-baselines. The
-[November 10 assistant-recommendation record](project/2026-11-10-agent-recommendation.md)
-probes whether ChatGPT and Claude name dead-letter for its tasks, traces the
-wrong facts they repeat, and ranks the remaining discovery work. The
-[October 8 ChatGPT and Codex plugin exploration](project/2026-10-08-openai-plugin-discovery.md)
-is a research record that proposes a hosted single-`.eml` MCP experiment;
-nothing in it was built, submitted or published. The
-[MBOX ingestion design notes](project/2026-09-18-mbox-ingestion.md) are a
-history record of the research and boundaries behind the streaming Takeout
-importer and its worker follow-up, both shipped in 0.4.0; current availability
-lives in [Gmail Takeout / MBOX](reference/gmail-takeout.md) and
-[MBOX Workers](reference/mbox-workers.md). The
-[analysis foundation checkpoint](project/2026-09-18-issue-110-analysis-foundation.md)
-records what #117, #195, #237 and #238 landed for issue #110 and what remains. The
-[issue #166 evaluation design](project/2026-09-28-issue-166-evaluation-design.md)
-describes the synthetic triage corpus, split and scorer merged in #195. The
-[DocETL research spike](project/2026-10-11-docetl-spike.md) evaluates a separate
-archive-analysis worker and records an offline compatibility probe; it is not
-a shipped integration. The
-[issue #109 discovery evidence](project/2026-09-24-issue-109-discovery-evidence.md)
-records portable-skill runtime, install, ARD, and Agent Finder checks. The
-[docs and release audit](project/docs-release-audit.md) records this refresh,
-its scope, and remaining validation boundaries. The completed
-[html-to-markdown v3 migration](reference/html-to-markdown-v3-migration.md)
-remains at its original URL for design history, not as a new implementation
-queue.
+Open plans and current records in `docs/project/`:
+
+- [Reach & Distribution](project/reach.md): product and discovery strategy, with outstanding evidence requirements.
+- [November 5 discovery plan](project/2026-11-05-discovery-without-social-posting.md): distribution experiments without regular social posting, their priorities, and completion evidence.
+- [November 30 distribution refresh](project/2026-11-30-distribution-refresh.md): the latest read-only status check of the MCP and agent-discovery channels.
+- [November 10 assistant-recommendation record](project/2026-11-10-agent-recommendation.md): whether ChatGPT and Claude name dead-letter for its tasks, and the ranked remaining discovery work.
+- [Analysis foundation checkpoint](project/2026-09-18-issue-110-analysis-foundation.md): what has landed for issue #110 and what remains.
+- [Issue #166 evaluation design](project/2026-09-28-issue-166-evaluation-design.md): the synthetic triage corpus, split, and scorer.
+- [Immutable sequencing plan](project/immutable-release-sequencing.md): the draft-first release redesign.
+
+Completed plans, earlier distribution refreshes, research spikes, and audit
+records are no longer kept on `main`. Their last published copies are in
+[`docs/project/` at tag v0.4.12](https://github.com/BigCactusLabs/dead-letter/tree/v0.4.12/docs/project),
+and the completed html-to-markdown v3 migration is at
+[its v0.4.12 path](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/reference/html-to-markdown-v3-migration.md).
 
 ## Keep the map useful
 

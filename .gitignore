@@ -14,6 +14,8 @@ htmlcov/
 .superpowers/
 .uv-cache/
 docs/superpowers/
+# Completed plans and audit records, kept locally; published copies are at tag v0.4.12.
+docs/archive/
 *.egg-info/
 
 # Keep committed vendor assets for frontend runtime.
