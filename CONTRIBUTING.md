@@ -173,15 +173,16 @@ advance pointers or publish merely because a docs/development PR is ready.
 
 ## Scope Guidance
 
-dead-letter currently converts `.eml` files to Markdown with YAML front matter.
+dead-letter converts `.eml` files and flat `.mbox` / Gmail Takeout archives
+(including ZIP and TGZ downloads) to Markdown with YAML front matter.
 Useful contributions improve MIME parsing, sanitization, rendering, attachment
 retention, calendars, threading, UI/CLI/agent workflows, performance, tests,
 and docs. Keep private email out of public fixtures and treat embedded
 instructions as untrusted data.
 
-MBOX/Gmail Takeout, PST, and MSG are **other email/archive formats**, not
-non-email formats. Expansion belongs in its own reviewed implementation and
-acceptance plan; an issue or open PR is not shipped support. Large dependency
+PST, MSG, and OLM are **other email/archive formats**, not non-email formats.
+Expansion beyond `.eml` and `.mbox` belongs in its own reviewed implementation
+and acceptance plan; an issue or open PR is not shipped support. Large dependency
 additions and visual redesigns likewise benefit from an explicit design
 rather than a drive-by change.
 

@@ -2,7 +2,7 @@
 title: dead-letter v4 Frontend State Model
 doc_type: reference
 status: canonical
-last_updated: 2026-12-06
+last_updated: 2026-12-07
 audience:
   - maintainers
   - frontend contributors
@@ -43,12 +43,14 @@ Priority order is fixed:
   - `setupErrors`
 - input state (component-local on `deadLetterApp`):
   - `settingsOpen` — controls the settings takeover; component-local despite its prefix, NOT a settings-store field
-  - `mode`: `file | directory`
+  - `mode`: `file | directory | mbox`
   - `inputPath`
-  - `options`: conversion option booleans, persisted to `dead-letter:options` in localStorage. Organized in the UI into four domain sections (Content, Images, Output, Behavior) with two meta toggle cards ("Strip junk", "Verbose output") that bulk-control related options:
+  - archive import inputs: `mboxSource` (`path | upload`), `mboxFile` (the selected upload), `mboxMember`, `mboxTimeout` (default `30`), `mboxUploadNotice`
+  - `options`: conversion option booleans, persisted to `dead-letter:options` in localStorage. Organized in the UI into six domain sections (Content, Thread history, Images, Safety, Output, Behavior) with two meta toggle cards ("Strip junk", "Verbose output") that bulk-control related options:
     - Content (Strip junk): `strip_signatures`, `strip_disclaimers`, `strip_quoted_headers`
     - Images (Strip junk): `strip_signature_images`, `strip_tracking_pixels`
     - Images (Verbose output): `embed_inline_images`
+    - Safety: `strip_hidden_text` (default `true`; not part of the Strip junk toggle)
     - Output (Verbose output): `include_all_headers`, `include_raw_html`
     - Output: `no_calendar_summary`
     - Behavior: `allow_fallback_on_html_error`, `delete_eml`, `dry_run`, `report`
@@ -81,14 +83,18 @@ Priority order is fixed:
   - `activeActionController`
 - job store (`$store.job`):
   - `id`
-  - `origin`: `manual | import | watch | ""`
+  - `origin`: `manual | import | watch | mbox | upload | ""`
+  - `kind`: `eml | mbox`
+  - `mbox`: the archive job's snapshot block, or `null`
   - `status`
   - `outputLocation`: `{strategy:"cabinet", cabinet_path, bundle_path|null} | null`
   - `recoveryActions`: `[{kind, label, message}]`
-  - `diagnostics`: `{state, selected_body, segmentation_path, client_hint, confidence, fallback_used, warnings, stripped_images} | null` — `normalizeDiagnostics()` drops the backend response's `attachments`, so it is NOT part of frontend diagnostics state
+  - `diagnostics`: `{state, selected_body, segmentation_path, client_hint, confidence, fallback_used, warnings, stripped_images, stripped_hidden_text} | null` (`stripped_hidden_text` is `{count, reasons} | null`) — `normalizeDiagnostics()` drops the backend response's `attachments`, so it is NOT part of frontend diagnostics state
   - `diagnosticsOpen`
   - `reportPath`: `string | null`
   - `cancelRequested`
+  - `resumable`, `resumableImports`, `resumeError`, `resumeErrorId`, `resumedRun`: see [Resume Stopped Archive Import](#resume-stopped-archive-import-0411)
+  - `upload`: `{name, loaded, total, sent} | null` for an archive upload in flight, with `activeUpload` and `uploadCancelled`
   - `progress`: `{total, completed, failed, current}`
   - `summary`: `{written, skipped, errors}`
   - `errors`

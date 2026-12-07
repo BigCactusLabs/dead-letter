@@ -269,7 +269,7 @@ until it passes. Rerun **failed jobs** after a few minutes.
 
 A CLI smoke test is distinct from opening the extension in a named Claude
 Desktop version on macOS/Windows. Record fresh install, restart/update,
-four-tool discovery, conversion, and source preservation separately. First
+five-tool discovery, conversion, and source preservation separately. First
 launch can download Python/dependencies; an exact direct dependency pin alone
 does not freeze every transitive dependency.
 

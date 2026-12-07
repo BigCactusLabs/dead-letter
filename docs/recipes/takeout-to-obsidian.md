@@ -76,10 +76,10 @@ vault/Email/Gmail/
 └── 00000005-a53ee1f0d3803c19/
 ```
 
-On released 0.4.10 and 0.4.11, `diff -r vault ../docs/recipes/takeout-sample/vault`
+On released 0.4.10, 0.4.11 and 0.4.12, `diff -r vault ../docs/recipes/takeout-sample/vault`
 (from a checkout) shows differences only in `.dead-letter-report.json`
-(timestamps, duration, the archive's inode and file times, and `generator.version`
-on 0.4.11); the notes, source copies, and attachments match byte for byte. Later
+(timestamps, duration, the archive's inode and file times, `generator.version`
+from 0.4.11, and an added `options.strip_hidden_text` key from 0.4.12); the notes, source copies, and attachments match byte for byte. Later
 releases may change note formatting (see the [changelog](../../CHANGELOG.md)).
 The ZIP itself is left unchanged; its SHA-256 before and after conversion is
 recorded in [`capture.json`](takeout-sample/capture.json).

@@ -2,7 +2,7 @@
 title: Quality Diagnostics
 doc_type: reference
 status: canonical
-last_updated: 2026-06-24
+last_updated: 2026-12-07
 audience:
   - operators
   - maintainers
@@ -78,6 +78,9 @@ Warning codes emitted by the pipeline:
 - `attachment_reference_without_attachments` — rendered message body references attached files, but no retained attachments were extracted
 - `attachment_discarded_with_source_deleted` — `source_handling="delete"` removed the source `.eml`, but one or more attachment parts were discarded during conversion (`retained < referenced`), so bytes were permanently lost; severity `warning`. Not emitted on dry runs, which never delete the source or discard bytes.
 - `calendar_summary_skipped` — one or more `text/calendar` parts exceeded the 2 MiB (2,097,152 decoded bytes) parse cap, so no front matter `calendar` summary was produced for them; the attachment listing is unchanged
+- `html_depth_flattened` — HTML nested deeper than 512 elements or 64 blockquotes was flattened; text is kept and formatting is reduced
+- `html_depth_limit` — the renderer hit its traversal-depth limit, so block-separated text was used
+- `html_content_skipped` — the renderer reported truncated input, so block-separated text was used
 - `html_markdown_failed` — HTML-to-Markdown conversion panicked; plain-text fallback was used
 - `html_markdown_repaired` — HTML-to-Markdown conversion initially panicked, then succeeded on the explicit repair retry path
 

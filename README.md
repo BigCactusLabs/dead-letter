@@ -49,6 +49,7 @@ Or install with Homebrew or pip below. Agents and MCP clients can use the client
 ## ✨ Features
 
 - **Full-fidelity conversion** — HTML sanitization, Gmail/Outlook thread segmentation, inline image handling, and calendar event summaries
+- **Hidden-text stripping** — from 0.4.12, text hidden with inline CSS or HTML attributes and Unicode tag characters is removed by default, so it does not reach a model as invisible instructions; `--no-strip-hidden-text` keeps it
 - **CLI** — point it at a file or a directory and go
 - **MBOX and Gmail Takeout** — convert a flat `.mbox` or a Takeout ZIP/TGZ straight to Markdown from the CLI or Python; see the [Takeout guide](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/gmail-takeout.md)
 - **Local web UI** — dark command-center interface with drag-and-drop import, watch mode, conversion grade badges, processing history, and per-job diagnostics
@@ -248,6 +249,12 @@ result = convert("message.eml", options=ConvertOptions(
 
 When enabled, these filters remove matched images from rendered Markdown and omit
 stripped inline signature/tracking assets from bundle attachment output.
+
+`strip_hidden_text` is the one filter that is on by default (0.4.12 and later).
+Pass `strip_hidden_text=False` to keep text hidden with inline CSS, HTML
+attributes, or Unicode tag characters; see
+[quality diagnostics](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/quality-diagnostics.md)
+for the `stripped_hidden_text` counts.
 
 Bundle conversion (Markdown + attachments + source in one directory):
 

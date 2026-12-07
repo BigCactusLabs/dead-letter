@@ -46,10 +46,10 @@ The three side-effecting redirects exist because:
 
 The underlying MCP tools accept a `preset` flag that bundles common conversion options:
 
-- `default` — strips signatures, tracking pixels, and signature images. Use for general-purpose conversion.
+- `default` — strips signatures, tracking pixels, signature images, and hidden text (text hidden with inline CSS or HTML attributes, and Unicode tag characters). Use for general-purpose conversion.
 - `clean` — `default` plus strips disclaimers and quoted headers. Use when producing human summaries.
-- `verbose` — includes all headers and raw HTML. Use for forensic / troubleshooting work only.
-- `raw` — no stripping. Use only when the user asks for the email exactly as received.
+- `verbose` — includes all headers and raw HTML, and keeps hidden text. Use for forensic / troubleshooting work only.
+- `raw` — no stripping, hidden text included. Use only when the user asks for the email exactly as received.
 
 Pass non-default presets when the user's intent matches: e.g., for `/dead-letter:summarize`, use `clean`.
 
@@ -97,4 +97,4 @@ If the count is over 50, refuse the batch and tell the user to either narrow the
 ## Out of scope
 
 - Compressed Takeout downloads (`.zip`, `.tgz`, `.tar.gz`), `.mbox` archives over 256 MiB or with more than 1000 messages, Apple Mail `.mbox` directories, and other email-archive container formats (`.pst`, `.msg`, and similar). `/dead-letter:mbox` takes one flat `.mbox` within those caps. For anything larger or compressed, point the user at the dead-letter CLI and the [Gmail Takeout / MBOX guide](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/gmail-takeout.md) rather than attempting conversion yourself.
-- Bulk archive processing beyond 50 files. Deferred to a future v2 sub-agent.
+- Bulk folder processing beyond 50 files. Point the user at the dead-letter CLI, which has no file cap.

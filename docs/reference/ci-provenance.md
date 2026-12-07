@@ -7,8 +7,8 @@ or memory thresholds. A passing job for a different commit is not validation.
 ## Evidence in each test job
 
 The `Checkout and import provenance` step runs after dependency setup and before
-pytest, using the same uv environment. Both the main test job and the Linux,
-macOS and Windows MBOX/MCPB jobs print a JSON report from
+pytest, using the same uv environment. The `core`, `backend` and `plugin` jobs and the
+Linux, macOS and Windows `mcpb` matrix jobs each print a JSON report from
 `scripts/ci_provenance.py`. No new action, dependency, permission or release
 operation is introduced.
 
@@ -67,7 +67,7 @@ loosening memory limits, or claiming a parser regression was fixed.
 
 Security scanning is independent: inspect that workflow's actual error before
 changing dependencies or scanner policy. This diagnostic does not fix or waive
-a Grype finding, and does not retrospectively validate earlier CI reports.
+a scanner finding, and does not retrospectively validate earlier CI reports.
 
 ## Limits
 

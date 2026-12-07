@@ -64,7 +64,7 @@ Synthetic-corpus results, tokenizer `o200k_base` (tiktoken), medians per categor
 
 - Command: `uv run python benchmarks/run.py --markdown-only`
 - Run date: 2026-12-06 (`dead-letter 0.4.11` source with Phase 1 hidden-text
-  and benchmark-hygiene changes; locked `tiktoken 0.14.0`, `o200k_base`).
+  and benchmark-hygiene changes, the tree released as 0.4.12; locked `tiktoken 0.14.0`, `o200k_base`).
 
 <!-- BENCHMARK-TABLE:START (regenerate with: uv run python benchmarks/run.py --markdown-only) -->
 | Category | N | Raw `.eml` | Naive (plain) | Naive (HTML) | dead-letter | vs raw | Attachments kept |

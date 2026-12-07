@@ -837,7 +837,7 @@ Response (`200`):
   "id": "string",
   "status": "queued|running|succeeded|completed_with_errors|failed|cancelled",
   "kind": "eml|mbox",
-  "origin": "manual|import|watch",
+  "origin": "manual|import|watch|upload",
   "cancel_requested": true,
   "resumable": false,
   "output_location": {
@@ -1268,7 +1268,14 @@ Common error codes:
 
 ### `dead-letter convert <path> [flags]`
 
-Converts one `.eml` file or a directory of `.eml` files.
+Converts one `.eml` file or a directory of `.eml` files. `input_path` may also
+be an `.mbox`, `.zip`, `.tgz` or `.tar.gz` archive; the archive options
+(`--mbox-unescape`, `--max-message-mib`, `--mbox-bundles`, `--mbox-resume`,
+`--mbox-member`, `--mbox-staging-dir`, `--mbox-timeout`, `--mbox-memory-mib`,
+`--mbox-cpu-seconds`, `--mbox-max-output-mib`) are specified in
+[Gmail Takeout / MBOX](gmail-takeout.md), [resumable imports](mbox-resume.md)
+and [MBOX Workers](mbox-workers.md). The separate `dead-letter analyze`
+subcommand is specified in [Experimental analysis](experimental-analysis.md).
 
 Options:
 
@@ -1276,7 +1283,7 @@ Options:
 - `--thread-mode {latest,structured}` — thread history rendering; defaults to `latest`
 - `--thread-order {oldest-first,latest-first}` — section order in `structured` mode; defaults to `oldest-first` (no effect when `--thread-mode latest`)
 
-Flags (all `store_true`, default `false`):
+Flags (`store_true`, default `false`, except `--strip-hidden-text`, which defaults on):
 
 - `--strip-signatures`
 - `--strip-disclaimers`
@@ -1308,8 +1315,9 @@ Validates runtime environment. Checks:
 2. Core dependencies importable (mail-parser, nh3, html-to-markdown, selectolax, icalendar, pyyaml, mail-parser-reply)
 3. CLI extras (watchfiles)
 4. UI extras (FastAPI, uvicorn, httpx)
-5. Inbox path readable and traversable (from saved settings)
-6. Cabinet path writable and traversable, confirmed by a temp-file write probe (from saved settings)
+5. Experimental analysis (`typesafe_analysis`): whether the TypeSafe SDK is installed and `TYPESAFE_API_KEY` is set. Presence only; the provider is never contacted, and the check is `skip` unless both are present
+6. Inbox path readable and traversable (from saved settings)
+7. Cabinet path writable and traversable, confirmed by a temp-file write probe (from saved settings)
 
 Exit codes:
 
@@ -1541,7 +1549,7 @@ internal invariant or an unexpected crash) reaches the client only as
 these by design, and dead-letter relies on that so internal and email-derived
 text stays on the server.
 
-`convert_mbox` raises `ToolError`, so the MCP Python SDK 2.2 locked in
+`convert_mbox` raises `ToolError`, so the MCP Python SDK version locked in
 `uv.lock` delivers its message to the client, prefixed by `Error executing
 tool convert_mbox: `:
 

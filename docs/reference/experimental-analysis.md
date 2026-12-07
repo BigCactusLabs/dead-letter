@@ -126,7 +126,10 @@ canonical JSON containing the result schema version, exact source SHA-256 and
 byte size, existing `PreparedRequest.fingerprint`, profile SHA-256,
 normalizer/state-builder versions, state SHA-256, provider, endpoint, requested
 model, adapter version and SDK version. Adapter or SDK upgrades invalidate reuse.
-State identity covers the focus identity and context selection. Native
+State identity covers the focus identity, context selection, and the installed
+versions of the conversion packages recorded in the snapshot (dead-letter,
+mail-parser, html-to-markdown and the others listed there), so upgrading one
+of them also invalidates existing sidecars (`analysis_output_mismatch`). Native
 answers, distributions and the provider-returned model retain their existing
 meaning. No body/attachment text, raw SDK response, headers or keys are added.
 Sidecars and attempt records **do contain the source basename and configured

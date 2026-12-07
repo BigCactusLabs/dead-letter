@@ -1,6 +1,6 @@
 # dead-letter
 
-Convert local `.eml` email exports to Markdown with YAML front matter, retain
+Convert local `.eml` files and flat `.mbox` archives to Markdown with YAML front matter, retain
 attachments in bundles, and inspect conversion diagnostics over stdio MCP.
 
 Configure separate existing input and output directories, then use `/input`

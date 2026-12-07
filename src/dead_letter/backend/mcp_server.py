@@ -198,9 +198,10 @@ def convert_eml(
     latest mode too; a plain-text forward inside ">" quoting is not.
 
     Presets bundle common flag combinations:
-    - default: strips signatures, tracking pixels, signature images
+    - default: strips signatures, tracking pixels, signature images, and
+      hidden text (CSS/HTML-hidden text and Unicode tag characters)
     - clean: default + strips disclaimers and quoted headers
-    - verbose: includes all headers and raw HTML
+    - verbose: includes all headers and raw HTML; keeps hidden text
     - raw: no stripping, preserves everything
 
     Individual flags override the preset when provided.
