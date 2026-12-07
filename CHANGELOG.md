@@ -16,7 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0.4.12 performance and safety fixes.
 - The portable skill and the plugin's context skill describe default-on
   hidden-text stripping: which presets apply it and that
-  `--strip-hidden-text` is the one CLI filter enabled by default.
+  `--strip-hidden-text` is the one CLI filter enabled by default. The MCP
+  `convert_eml` tool description lists hidden-text stripping in its preset
+  summary, and the portable skill notes that `--mbox-bundles` and
+  `convert_mbox(bundles=true)` write per-message bundles.
 
 ## [0.4.12] - 2026-12-06
 

@@ -153,9 +153,11 @@ Rules:
   directory (or diff your snapshot) and read only the newly created `.md`
   files. Reusing a directory that already holds Markdown risks summarizing an
   older email.
-- Attachment bundles (decoded attachment files kept next to the Markdown)
-  are only available through the MCP server's `convert_eml_to_bundle`.
-  The CLI writes Markdown plus attachment metadata only.
+- For `.eml` input, attachment bundles (decoded attachment files kept next to
+  the Markdown) are only available through the MCP server's
+  `convert_eml_to_bundle`; the CLI writes Markdown plus attachment metadata.
+  For `.mbox` input, the CLI's `--mbox-bundles` and MCP
+  `convert_mbox(bundles=true)` write one bundle per message.
 - If `uvx` is missing, tell the user to install uv
   (https://docs.astral.sh/uv/) rather than falling back to `pip`.
 

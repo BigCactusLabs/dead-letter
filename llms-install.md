@@ -7,12 +7,15 @@ For development in this repo, use [AGENTS.md](AGENTS.md), not this install guide
 
 ## What dead-letter does
 
-dead-letter converts local `.eml` email exports to Markdown with YAML front
-matter. Bundle workflows additionally retain decoded attachments. Four local
-stdio MCP tools expose conversion and diagnostics.
+dead-letter converts local `.eml` files and `.mbox` archives to Markdown with
+YAML front matter. Bundle workflows additionally retain decoded attachments.
+Five local stdio MCP tools expose conversion and diagnostics.
 
-Supported input is `.eml`; MBOX/Gmail Takeout containers, PST, and MSG are not
-yet supported directly. It does not connect to a live mailbox. Conversion
+Supported input is `.eml` files, folders of `.eml` files, and flat `.mbox`
+archives such as a Gmail Takeout export. The CLI also reads `.zip`, `.tgz` and
+`.tar.gz` Takeout downloads; the MCP server takes one flat `.mbox` within fixed
+limits. PST, MSG and OLM are not supported. It does not connect to a live
+mailbox. Conversion
 requires no account, API key, or hosted dead-letter service. An AI client may
 send tool results to its model provider: local conversion does not make the
 whole agent workflow offline.

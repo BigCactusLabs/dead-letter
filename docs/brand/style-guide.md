@@ -144,7 +144,7 @@ Usage guidance:
 - Diagnostics grid (`.diag-grid`) with state-specific color classes.
 - Toggle switch (`.toggle`) and mode toggle (`.mode-toggle`).
 - Meta toggle card (`.meta-card`) — panel-surface card (`--panel` bg, `1px solid --line` border) used for bulk-toggling option groups. States: `.active` (accent border when all controlled options checked), `.indeterminate` (accent border when some checked). Contains `.meta-card__icon` (10×10, shows ✓/–/empty) and `.meta-card__label` (`--accent-2` text). Two cards sit in a `.meta-toggle-row` flex container. Use `--accent` border for Strip junk, `--accent-2` border for Verbose output (via `.active--accent-2` / `.indeterminate--accent-2` modifiers).
-- Option section title (`.option-section-title`) — `--font-size-2xs`, uppercase, `--faint` color, dashed bottom border. Separates domain groups (Content, Images, Output, Behavior) within the option grid. `.option-section-title--spaced` adds top margin for subsequent sections.
+- Option section title (`.option-section-title`) — `--font-size-2xs`, uppercase, `--faint` color, dashed bottom border. Separates domain groups (Content, Thread history, Images, Safety, Output, Behavior) within the option grid. `.option-section-title--spaced` adds top margin for subsequent sections.
 - Controlled option accent borders (`.opt--strip-active`, `.opt--verbose-active`) — 2px left border on option labels when their checkbox is checked, indicating meta toggle group membership. Strip uses `--accent`, Verbose uses `--accent-2`.
 - Buttons:
   - `.btn-primary`

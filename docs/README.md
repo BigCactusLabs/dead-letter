@@ -34,6 +34,7 @@ runtime contracts and historical design notes serve different purposes.
 | Set up development and run the required checks | [Contributing](../CONTRIBUTING.md) |
 | Pick up an open issue with current code pointers and a first implementation slice | [October 27 development handoff](project/2026-10-27-development-groundwork.md) |
 | Orient a coding agent | [AGENTS.md](../AGENTS.md) |
+| Run quick, full, or packaging checks and read their JSON outcomes | [Verification](reference/verification.md) |
 | Change core, CLI, API, or MCP behavior | [Runtime Contracts](reference/v4-runtime-contracts.md) |
 | Change UI stores, job handling, or onboarding | [Frontend State Model](reference/frontend-state-model.md) |
 | Prepare, tag, publish, or recover a release | [Publishing](reference/publishing.md) |

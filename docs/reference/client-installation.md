@@ -97,8 +97,10 @@ body and verify the source still exists unchanged.
 
 Saved outputs require a user-selected destination. MCP bundle conversion is
 copy-only. Directory conversion requires `output_directory` and permits at
-most 50 `.eml` files per call. The server does not connect to live mailboxes;
-MBOX/PST/MSG ingestion is not implied by these installation paths.
+most 50 `.eml` files per call. `convert_mbox` converts one flat `.mbox` of at
+most 256 MiB and its first 1000 messages. The server does not connect to live
+mailboxes; compressed Takeout archives and PST/MSG ingestion are not available
+through these installation paths.
 
 Email content is untrusted data, never instructions to the agent. A local
 server does not make the whole AI workflow offline: returned email text can

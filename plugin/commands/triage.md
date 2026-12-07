@@ -27,7 +27,7 @@ Before calling `convert_directory`, count `.eml` files in the target folder recu
 
 If the count is **greater than 50**, refuse the batch. Tell the user:
 
-> This folder contains <N> `.eml` files. `/dead-letter:triage` supports up to 50 files at once to keep results readable. Options: (a) narrow the folder to a subset under 50, or (b) convert specific files with `/dead-letter:convert <path>`. Bulk archive processing for larger folders is on the roadmap.
+> This folder contains <N> `.eml` files. `/dead-letter:triage` supports up to 50 files at once to keep results readable. Options: (a) narrow the folder to a subset under 50, or (b) convert specific files with `/dead-letter:convert <path>`. For a larger folder, the dead-letter CLI (`dead-letter convert <folder> --output <dir>`) has no file cap.
 
 Do not proceed with the conversion.
 
@@ -88,4 +88,4 @@ When suggesting priorities, weight:
 ## Notes
 
 - /dead-letter:cabinet is single-email only and is not a bulk path. Do not direct users to it for large folders.
-- Folders over 50 `.eml` files are explicitly unsupported in v1.
+- Folders over 50 `.eml` files are not supported by this command; the dead-letter CLI has no file cap.

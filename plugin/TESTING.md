@@ -74,8 +74,9 @@ result is a stdio runtime check, not a fresh Claude Code or Cowork install test.
    `tests/core/fixtures/<some-fixture>.eml`.
 2. Expect: JSON containing `state`, `selected_body`, `segmentation_path`,
    `client_hint`, `confidence`, `fallback_used`, and `warnings`. No files are
-   written. `stripped_images` and `attachments` are conditional — they appear
-   only when the fixture actually had images stripped or attachments retained,
+   written. `stripped_images`, `stripped_hidden_text` and `attachments` are
+   conditional — they appear only when the fixture actually had images or
+   hidden text stripped or attachments retained,
    so their absence is not a failure.
 
 ### 10. Convert (filesystem path)

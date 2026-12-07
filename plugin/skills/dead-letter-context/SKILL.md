@@ -97,4 +97,4 @@ If the count is over 50, refuse the batch and tell the user to either narrow the
 ## Out of scope
 
 - Compressed Takeout downloads (`.zip`, `.tgz`, `.tar.gz`), `.mbox` archives over 256 MiB or with more than 1000 messages, Apple Mail `.mbox` directories, and other email-archive container formats (`.pst`, `.msg`, and similar). `/dead-letter:mbox` takes one flat `.mbox` within those caps. For anything larger or compressed, point the user at the dead-letter CLI and the [Gmail Takeout / MBOX guide](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/gmail-takeout.md) rather than attempting conversion yourself.
-- Bulk archive processing beyond 50 files. Deferred to a future v2 sub-agent.
+- Bulk folder processing beyond 50 files. Point the user at the dead-letter CLI, which has no file cap.
