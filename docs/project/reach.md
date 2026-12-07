@@ -15,7 +15,7 @@ Takeout-to-Obsidian workflow and inspectable sample vault; the
 [Takeout to Obsidian recipe](../recipes/takeout-to-obsidian.md) and its
 [synthetic sample](../recipes/takeout-sample/) now exist in the repository,
 pending a public site (#159). The
-[November 4 refresh](2026-11-04-distribution-refresh.md) and
+[November 4 refresh](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-11-04-distribution-refresh.md) and
 [distribution ledger](../reference/mcp-distribution.md) retain detailed
 catalog status and existing owner holds.
 
@@ -182,5 +182,5 @@ permission under the project's licensing terms.
 
 Use a tested, versioned install contract. Do not claim an input format,
 platform, listing, or license approval without the corresponding evidence.
-The [docs/release audit](docs-release-audit.md) records the September 19
+The [docs/release audit](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/docs-release-audit.md) records the September 19
 maintenance pass; release notes and linked issues retain channel outcomes.

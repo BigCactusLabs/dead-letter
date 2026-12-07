@@ -10,7 +10,7 @@ second email converter.
 | You need | Route | What it includes | Instructions |
 | --- | --- | --- | --- |
 | Convert a file or folder | `uvx`, pip, or pipx | Core converter and CLI | [README](../../README.md#-install) |
-| A Homebrew-managed CLI and MCP server | `BigCactusLabs/tap` | CLI, plus the MCP server for 0.4.7+; no UI/watch extras | [README](../../README.md#-install) |
+| A Homebrew-managed CLI and MCP server | `BigCactusLabs/tap` | CLI and MCP server; no UI/watch extras | [README](../../README.md#-install) |
 | Drag-and-drop and Inbox/Cabinet | `dead-letter[ui]` | Local UI, API, and watch dependencies | [Quick Start](../../README.md#-quick-start) |
 | Tools in an MCP client | `dead-letter[mcp]` via `uvx` or pipx | Local stdio server and its MCP tools | [Agent install guide](../../llms-install.md) |
 | Claude Desktop extension | Release `.mcpb` plus its checksum | Managed uv launcher with an exact package pin | [MCP setup](../../README.md#-mcp-server) |
@@ -18,8 +18,8 @@ second email converter.
 | Container-isolated MCP | GHCR version or digest | Non-root stdio server; explicit input/output mounts | [Containers](containers.md) |
 | A portable task skill | `skills/dead-letter/` | Instructions for an existing MCP server or CLI | [Agent Discovery](agent-discovery.md) |
 
-Normal installs do not require Docker. Homebrew formulas for 0.4.7 and later
-include the MCP server; optional UI/watch dependencies are not included.
+Normal installs do not require Docker. The Homebrew formula
+includes the MCP server; optional UI/watch dependencies are not included.
 Installing a skill does not install the Claude plugin; installing the plugin
 does not install the portable skill.
 
@@ -27,9 +27,9 @@ The CLI and Python API routes above can also convert a Gmail Takeout `.mbox`
 export, not only `.eml` files or folders; see
 [Gmail Takeout / MBOX](gmail-takeout.md) and
 [MBOX Workers](mbox-workers.md). Resumable MBOX imports (`--mbox-resume`) are
-available from 0.4.6; see [resume contract](mbox-resume.md). The web UI imports
-`.eml` files and, from 0.4.10, one flat `.mbox` by local path; from 0.4.11 it also
-accepts Takeout archives and browser upload, and resumes stopped imports. The MCP server accepts `.eml` and, from 0.4.5, one bounded flat
+opt-in; see [resume contract](mbox-resume.md). The web UI imports
+`.eml` files and one flat `.mbox` by local path; from 0.4.11 it also
+accepts Takeout archives and browser upload, and resumes stopped imports. The MCP server accepts `.eml` and one bounded flat
 `.mbox` through `convert_mbox`; it does not resume imports.
 
 ## Artifacts are not listings

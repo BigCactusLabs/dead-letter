@@ -32,6 +32,10 @@ def test_docs_do_not_reference_removed_contract_fields() -> None:
     doc_files = [
         repo_root / "README.md",
         repo_root / "docs/reference/v4-runtime-contracts.md",
+        repo_root / "docs/reference/contracts-core.md",
+        repo_root / "docs/reference/contracts-http-api.md",
+        repo_root / "docs/reference/contracts-cli.md",
+        repo_root / "docs/reference/contracts-mcp.md",
         repo_root / "docs/reference/frontend-state-model.md",
         repo_root / "src/dead_letter/frontend/style-guide.html",
     ]
@@ -84,6 +88,10 @@ def test_canonical_docs_do_not_reference_pre_restructure_source_paths() -> None:
     doc_files = [
         repo_root / "README.md",
         repo_root / "docs/reference/v4-runtime-contracts.md",
+        repo_root / "docs/reference/contracts-core.md",
+        repo_root / "docs/reference/contracts-http-api.md",
+        repo_root / "docs/reference/contracts-cli.md",
+        repo_root / "docs/reference/contracts-mcp.md",
         repo_root / "docs/reference/frontend-state-model.md",
         repo_root / "docs/reference/quality-diagnostics.md",
         repo_root / "docs/brand/style-guide.md",

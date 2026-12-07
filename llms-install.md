@@ -111,15 +111,31 @@ or `(Get-Command uvx).Source` in PowerShell) and use that absolute path for
 paths are not interchangeable, and GUI processes may not share terminal PATH
 or the current working directory.
 
-### Cursor and Cline
+### VS Code, Cursor, and Cline specifics
 
-The README contains generated VS Code and Cursor install links. Manual,
-client-specific configurations live in [examples/mcp/](examples/mcp/), with
-scope and verification details in [Client Installation](docs/reference/client-installation.md).
-Cursor uses `mcpServers` in `.cursor/mcp.json` or `~/.cursor/mcp.json`.
-Cline's example leaves `autoApprove` empty; preserve that approval boundary.
+The README contains generated VS Code and Cursor install links; they open the
+desktop client, which shows the command and scope before installing. Manual
+configurations for each client live in [examples/mcp/](examples/mcp/).
 
-For the current Cline CLI stdio registration format:
+- **VS Code.** Merge the `dead-letter` entry from
+  [examples/mcp/vscode.json](examples/mcp/vscode.json) into a workspace
+  `.vscode/mcp.json`, or use **MCP: Open User Configuration** for a user
+  scope. Start it from **MCP: List Servers** and check the five tools in the
+  chat tool picker. A direct install does not prove the server appears in the
+  `@mcp` gallery, and a VS Code test is not evidence for other Copilot hosts.
+- **Cursor.** Merge [examples/mcp/cursor.json](examples/mcp/cursor.json) into
+  `.cursor/mcp.json` for a project or `~/.cursor/mcp.json` for a user scope.
+  It uses `mcpServers` with an explicit `type: stdio`. The install-link
+  payload is base64-encoded JSON for one server, not an `mcpServers` wrapper.
+  This repository ships no root `.mcp.json`, so contributors do not get a
+  server activated before they choose to install it.
+- **Cline extension.** Merge [examples/mcp/cline.json](examples/mcp/cline.json)
+  into the existing `mcpServers` map. The example leaves `autoApprove` empty;
+  preserve that approval boundary and never replace the whole settings file.
+- **Cline CLI.** Register with the command below. CLI and extension settings
+  are not interchangeable: the tested Cline CLI 3.0.62 stores the command under
+  `mcpServers.dead-letter.transport` with `type: stdio`, while the extension
+  uses a flat server entry.
 
 ```bash
 cline mcp install dead-letter -- uvx --python 3.12 --from 'dead-letter[mcp]' dead-letter-mcp
@@ -137,8 +153,7 @@ uvx --python 3.12 dead-letter doctor
 
 For a pinned install, run the corresponding pinned CLI rather than using an
 unpinned doctor result as evidence about a different environment. For MCP,
-connect in the target client and confirm `tools/list` exposes the tools below
-(0.4.0 and earlier lack `convert_mbox`).
+connect in the target client and confirm `tools/list` exposes the tools below.
 Registration or a silent waiting stdio process is not a successful handshake.
 
 | Tool | Required input | Permanent writes |
@@ -146,14 +161,14 @@ Registration or a silent waiting stdio process is not a successful handshake.
 | `convert_eml` | `eml_path` | Only when `output_path` is supplied |
 | `convert_eml_to_bundle` | `eml_path`, `bundle_root` | Creates a copy-only bundle; original remains |
 | `convert_directory` | `directory`, `output_directory` | Batch output; at most 50 `.eml` files per call |
-| `convert_mbox` | `path`, `output_directory` | One flat `.mbox`; at most 256 MiB and 1000 messages per call (0.4.5 and later) |
+| `convert_mbox` | `path`, `output_directory` | One flat `.mbox`; at most 256 MiB and 1000 messages per call |
 | `get_diagnostics` | `eml_path` | None; temporary files are cleaned up |
 
 Use an approved synthetic message first. Verify the Markdown, expected retained
 attachments, and original source. Surface errors rather than claiming the
 archive was processed. SDK errors may prefix an actionable message with
 `Error executing tool <name>: `; match the message, not an exception class.
-See the [runtime contract](docs/reference/v4-runtime-contracts.md) for details.
+See the [MCP server contract](docs/reference/contracts-mcp.md) for details.
 
 ## Claude Code / Cowork
 

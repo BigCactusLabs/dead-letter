@@ -3,8 +3,7 @@
 The container is an **optional stdio MCP launch path**. Normal CLI, `uvx`,
 plugin, and MCPB installations do not require Docker. It exposes the same five
 local tools: `convert_eml`, `convert_eml_to_bundle`, `convert_directory`,
-`convert_mbox`, and `get_diagnostics` (images for 0.4.0 and earlier lack
-`convert_mbox`). It does not start the web UI or listen on a network port.
+`convert_mbox`, and `get_diagnostics`. It does not start the web UI or listen on a network port.
 
 ## Availability
 

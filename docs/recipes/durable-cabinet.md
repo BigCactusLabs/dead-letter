@@ -39,7 +39,7 @@ source stem; collision suffixes can change the exact directory name on a
 repeat run. A bundle stores attachment bytes, not extracted PDF/CSV prose for
 search. Parse retained files separately if their content must be indexed.
 
-See the [bundle and source-handling contract](../reference/v4-runtime-contracts.md#convert_to_bundlepath--bundle_root-optionsnone-source_handlingmove---bundleresult)
+See the [bundle and source-handling contract](../reference/contracts-core.md#convert_to_bundlepath--bundle_root-optionsnone-source_handlingmove---bundleresult)
 and [quality diagnostics](../reference/quality-diagnostics.md).
 
 ---

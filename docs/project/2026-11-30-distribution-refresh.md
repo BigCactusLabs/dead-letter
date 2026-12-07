@@ -10,7 +10,7 @@ any directory**. Two local installs happened during the Cursor check and are
 described in that section: the portable skill went into a scratch git
 repository, and Cursor's own CLI wrapper installed `cursor-agent` as an
 unrequested side effect. Neither touched a catalog.
-The baseline is the [November 18 refresh](2026-11-18-distribution-refresh.md)
+The baseline is the [November 18 refresh](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-11-18-distribution-refresh.md)
 and the [distribution ledger](../reference/mcp-distribution.md).
 
 Not rechecked this run: the Official MCP Registry entry, Glama, mcpservers.org

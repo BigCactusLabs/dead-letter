@@ -134,7 +134,7 @@ An interrupted **upload** and a stopped **import** behave differently:
   process leaves completed bundles in `Cabinet/mbox-<job-id>/` and marks the
   job resumable when the Cabinet filesystem supports no-replace bundle
   publication (otherwise the job runs without resume; see the
-  [job resume contract](../reference/v4-runtime-contracts.md#mbox-job-resume-0411)).
+  [job resume contract](../reference/contracts-http-api.md#mbox-job-resume-0411)).
 
 To continue a stopped import (after freeing disk space, if needed), click
 **Resume import** on the done panel or **Resume** under **Stopped archive
@@ -160,10 +160,10 @@ multi-gigabyte real-export behavior (tracked in
 file-upload limits across every browser.
 
 See [Web: browser upload (0.4.11)](../reference/gmail-takeout.md#web-browser-upload-0411),
-[Web: local-path import (0.4.10)](../reference/gmail-takeout.md#web-local-path-import-0410),
+[Web: local-path import](../reference/gmail-takeout.md#web-local-path-import),
 [Web: resume a stopped import (0.4.11)](../reference/gmail-takeout.md#web-resume-a-stopped-import-0411),
 and the full HTTP contracts in
-[Runtime Contracts](../reference/v4-runtime-contracts.md#post-apimboxuploads-0411)
+[Runtime Contracts](../reference/contracts-http-api.md#post-apimboxuploads-0411)
 for script clients and error codes.
 
 ---

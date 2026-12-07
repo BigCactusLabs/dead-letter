@@ -104,9 +104,8 @@ brew tap BigCactusLabs/tap
 brew install dead-letter
 ```
 
-The Homebrew formula installs the CLI (`dead-letter convert`, `dead-letter doctor`).
-Formulas for 0.4.7 and later also install the `dead-letter-mcp` server; the
-optional web UI is not included.
+The Homebrew formula installs the CLI (`dead-letter convert`, `dead-letter doctor`)
+and the `dead-letter-mcp` server; the optional web UI is not included.
 
 With pip:
 
@@ -300,7 +299,7 @@ Requires `uv`/`uvx` on the desktop client's PATH. These links configure a local
 stdio server using the published PyPI package; no catalog admission is needed.
 First use may download Python and dependencies. Review the command, scope, and
 tool permissions before accepting. Cline setup, manual JSON examples, and
-verification: [Client installation](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/client-installation.md).
+verification: [Client installation](https://github.com/BigCactusLabs/dead-letter/blob/main/llms-install.md#mcp-server).
 
 Launch it directly with `uvx`:
 
@@ -308,7 +307,7 @@ Launch it directly with `uvx`:
 uvx --python 3.12 --from 'dead-letter[mcp]' dead-letter-mcp
 ```
 
-Or install it first (from 0.4.7 the MCP SDK is a core dependency; `[mcp]` is
+Or install it first (the MCP SDK is a core dependency; `[mcp]` is
 kept as a compatibility extra):
 
 ```bash
@@ -394,10 +393,10 @@ unused cached data. See [uv cache management](https://docs.astral.sh/uv/concepts
 | `convert_eml` | `eml_path` | Markdown text. Also writes a file when `output_path` is given. |
 | `convert_eml_to_bundle` | `eml_path`, `bundle_root` | JSON with `bundle_path`, `markdown_path`, `attachment_paths`. Copy-only: the original `.eml` is never moved or deleted. |
 | `convert_directory` | `directory`, `output_directory` | JSON summary. Capped at 50 `.eml` files per call. |
-| `convert_mbox` | `path`, `output_directory` | JSON summary. One flat `.mbox`, at most 256 MiB and 1000 messages per call. 0.4.5 and later. |
+| `convert_mbox` | `path`, `output_directory` | JSON summary. One flat `.mbox`, at most 256 MiB and 1000 messages per call. |
 | `get_diagnostics` | `eml_path` | Quality and structure JSON. Writes nothing permanent. |
 
-All five take a `preset` (`default`, `clean`, `verbose`, `raw`) and per-flag overrides. Full contract, including the MCP-only constraints and the error-text table: [`docs/reference/v4-runtime-contracts.md`](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/v4-runtime-contracts.md#mcp-server-dead_letterbackendmcp_server).
+All five take a `preset` (`default`, `clean`, `verbose`, `raw`) and per-flag overrides. Full contract, including the MCP-only constraints and the error-text table: [MCP server contract](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/contracts-mcp.md).
 
 ## 🗂 Project Structure
 
@@ -450,16 +449,16 @@ CI also validates plugin/skill schemas, frontend syntax, maintained Markdown lin
 
 ## ⚠️ Known Limitations
 
-- CLI/Python accept `.eml`, flat `.mbox` exports, and (from 0.4.5) ZIP/TGZ
+- CLI/Python accept `.eml`, flat `.mbox` exports, and ZIP/TGZ
   Takeout downloads; see the [Takeout guide](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/gmail-takeout.md). The web UI
-  imports `.eml` files and, from 0.4.10, one flat `.mbox` by local path.
+  imports `.eml` files and one flat `.mbox` by local path.
   From 0.4.11 it also accepts `.zip`, `.tgz` and `.tar.gz` input by path or browser
   upload, with a 1 GiB staging/output free-space reserve, and resumes stopped
   web imports in their job folder.
-  Its watch and file-import flows stay EML-only. From 0.4.5 the MCP server adds a bounded `convert_mbox` tool for
+  Its watch and file-import flows stay EML-only. The MCP server has a bounded `convert_mbox` tool for
   one flat `.mbox`. PST, MSG and live-mailbox connections are unsupported.
   An opt-in resumable MBOX import (`--mbox-resume`, CLI/Python) is
-  available from 0.4.6; see the [resume contract](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/mbox-resume.md).
+  available; see the [resume contract](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/mbox-resume.md).
 - Local-only, single-user, single-machine; no remote server or authentication service. An MCP host may send results to its model provider.
 - In-memory job registry: state resets on restart. From 0.4.11 a
   stopped archive import stays resumable across restarts. Retained binary attachments need a separate parser for text indexing.

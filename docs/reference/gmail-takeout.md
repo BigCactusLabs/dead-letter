@@ -2,29 +2,26 @@
 
 > **Looking for a step-by-step recipe instead of the full MBOX reference?**
 > - Guided Obsidian vault import with a 5-message synthetic sample: [Takeout to Obsidian](../recipes/takeout-to-obsidian.md)
-> - Local web UI walkthrough (browser upload and resume from 0.4.11; local flat `.mbox` from 0.4.10): [Takeout in the local web UI](../recipes/takeout-web-ui.md) (reference: [browser upload (0.4.11)](#web-browser-upload-0411), [local-path import (0.4.10)](#web-local-path-import-0410))
+> - Local web UI walkthrough (browser upload and resume from 0.4.11): [Takeout in the local web UI](../recipes/takeout-web-ui.md) (reference: [browser upload (0.4.11)](#web-browser-upload-0411), [local-path import](#web-local-path-import))
 > - All email conversion workflows (`.eml` folders, Cabinet, MCP, diagnostics): [Conversion recipes](../recipes/README.md)
 
-**Availability:** plain MBOX shipped in the CLI and Python API in the 0.4.0
-release (#103). Compressed ZIP/TGZ input shipped in 0.4.5 (#144).
 Install any CLI/Python route from the
 [installation and distribution map](distribution.md); once dead-letter is
 installed, run the commands below without a `uv run` prefix. Keep `uv run` only
-when working from a development checkout. Web UI versions before 0.4.10 are
-EML-only; 0.4.10 adds the [local-path web workflow](#web-local-path-import-0410),
-the first web/API slice of [#146](https://github.com/BigCactusLabs/dead-letter/issues/146).
+when working from a development checkout. The local web UI has a
+[local-path workflow](#web-local-path-import)
+([#146](https://github.com/BigCactusLabs/dead-letter/issues/146)).
 Version 0.4.11 adds compressed Takeout archive support, [browser upload](#web-browser-upload-0411),
 and [stopped-import resume](#web-resume-a-stopped-import-0411) in the local web UI.
-MCP servers from 0.4.5 add a bounded
-[`convert_mbox` MCP tool](#mcp-bounded-convert_mbox) (#145); 0.4.0 and earlier
-MCP servers are EML-only. Watch
+The MCP server has a bounded
+[`convert_mbox` MCP tool](#mcp-bounded-convert_mbox) (#145). Watch
 mode and recursive EML directory conversion also remain EML-only. No Google
 login, API key, or hosted email processing is needed.
 
 ## Convert an export
 
 Export Mail from [Google Takeout](https://takeout.google.com/) and download it.
-The CLI/Python importer in 0.4.5 and later can read the ZIP/TGZ directly; see
+The CLI/Python importer can read the ZIP/TGZ directly; see
 [compressed input](#compressed-input). As an alternative, extract
 the download locally and select an actual **flat `.mbox` file**, not an Apple
 Mail `.mbox` directory. Work on an
@@ -53,7 +50,7 @@ conversations, interpret historical messages as current tasks, or upload data.
 
 ## Resume an interrupted flat export
 
-**Available from 0.4.6 (#139).** Start with a fresh output directory
+Start with a fresh output directory
 and enable the journal on the first run, then rerun the same command:
 
 ```bash
@@ -81,7 +78,6 @@ limits. The rest of this guide describes default conversion unless noted.
 
 ## Compressed input
 
-Available in 0.4.5 and later; 0.4.0 and earlier do not read ZIP/TGZ input.
 Compressed input shipped first for CLI and Python. Web/API from 0.4.11
 also accepts these containers by local path or browser upload; MCP still
 requires a flat `.mbox`.
@@ -330,8 +326,8 @@ Resume reports instead use collision-safe names and resume writers share a lock.
 
 ## Optional timed message workers
 
-Byte limits do not stop a stuck parser or a native-library crash. Shipped
-alongside the base importer in 0.4.0, `--mbox-timeout` opts into a per-message
+Byte limits do not stop a stuck parser or a native-library crash.
+`--mbox-timeout` opts into a per-message
 budget (#118, follow-up to #103):
 
 ```bash
@@ -352,9 +348,9 @@ process-tree cleanup after a hard-killed parent. See the
 [worker contract and practitioner sources](mbox-workers.md) for error codes,
 Python usage, tests, and precise limits.
 
-In 0.4.5 and later, worker mode also accepts opt-in resource budgets:
+Worker mode also accepts opt-in resource budgets:
 `--mbox-cpu-seconds` and `--mbox-max-output-mib` (Linux and macOS) and
-`--mbox-memory-mib` (Linux only). 0.4.10 adds Windows support for
+`--mbox-memory-mib` (Linux). Windows supports
 `--mbox-cpu-seconds` and `--mbox-memory-mib` (committed memory) (#188).
 Windows output size stays unsupported. An unsupported
 control is refused before conversion. Budgets apply to ZIP/TGZ input as well
@@ -391,12 +387,9 @@ could misidentify body text as additional messages. Unknown postmark
 syntaxes, unsupported compressed formats, live mail spools, PST/MSG and Apple
 Mail bundle directories are outside this slice. ZIP/TGZ support is described
 [above](#compressed-input). See
-the [implementation history](../project/2026-09-18-mbox-ingestion.md).
+the [implementation history](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-09-18-mbox-ingestion.md).
 
 ### Content-Length framing: mboxcl and mboxcl2
-
-**Availability:** 0.4.5 and later; 0.4.0 and earlier do not accept these
-dialects (see the 0.4.5 section of the [changelog](../../CHANGELOG.md)).
 
 Some local mail tools write a `Content-Length` header that states the body
 size. dead-letter reads these archives only when you select the dialect; it
@@ -455,9 +448,11 @@ and are stricter than [mutt's](https://github.com/muttmua/mutt/blob/b74263bb9381
 which compares only five bytes to `From ` at the endpoint. Dialect names
 follow [de Boyne Pollard's MBOX survey](https://jdebp.uk/FGA/mail-mbox-formats.html).
 
-## Web: local-path import (0.4.10)
+<a id="web-local-path-import-0410"></a>
 
-In 0.4.10 and later, configure
+## Web: local-path import
+
+Configure
 Inbox/Cabinet, choose **Import a local MBOX archive**, and enter the archive's
 path relative to the server's filesystem-browser root (your home directory by
 default), for example `Downloads/Takeout/Mail/All mail.mbox`. The file must be
@@ -496,7 +491,7 @@ The EML file upload and watch flows still accept only EML.
 
 For script clients, use `POST /api/mbox/jobs` with a root-relative `input_path`
 and the local CSRF session header, then reuse the existing status/history/cancel
-routes. See the [complete API contract](v4-runtime-contracts.md#post-apimboxjobs-0410)
+routes. See the [complete API contract](contracts-http-api.md#post-apimboxjobs)
 for option validation, path confinement, limits, partial reports and failures.
 
 ## Web: browser upload (0.4.11)
@@ -520,7 +515,7 @@ the archive is already on the machine running dead-letter, the local path is
 faster and needs no second copy.
 
 Script clients send the raw bytes to `POST /api/mbox/uploads`; see the
-[upload contract](v4-runtime-contracts.md#post-apimboxuploads-0411) for
+[upload contract](contracts-http-api.md#post-apimboxuploads-0411) for
 headers, limits and error codes.
 
 ## Web: resume a stopped import (0.4.11)
@@ -544,35 +539,17 @@ as a damaged archive or a report error, cannot be resumed.
 
 Script clients use `GET /api/mbox/resumable` and
 `POST /api/mbox/jobs/{id}/resume`; see the
-[job resume contract](v4-runtime-contracts.md#mbox-job-resume-0411).
+[job resume contract](contracts-http-api.md#mbox-job-resume-0411).
 
 ## MCP: bounded `convert_mbox`
 
-Available in MCP servers from 0.4.5 and later; 0.4.0 and earlier do not have
-this tool. The MCP server's `convert_mbox` tool
-runs the same importer for small exports, with fixed bounds:
-
-- one flat `.mbox` file (suffix checked case-insensitively); compressed
-  archives and Apple Mail `.mbox` directories are rejected;
-- at most 256 MiB of source, checked before conversion and again on the bytes
-  read. An archive that grows past the cap or changes during the call fails
-  with a partial report marked `failed`;
-- at most 1000 messages per call. When an archive holds more, the call stops
-  cleanly and returns `truncated: true`; the remaining messages are not
-  converted and there is no resume. Use the CLI for the whole archive;
-- default `preserve` quoting and default per-message limits. The MCP tool does
-  not expose unescape modes, `--max-message-mib` or timed workers;
-- `output_directory` is required. Output names and the
-  `.dead-letter-report.json` report are collision-safe: a second call into the
-  same folder writes `.dead-letter-report-2.json` and suffixed messages;
-- the response is a bounded summary with counts, the report path and at most
-  20 failure entries (index, error code, generic message). It never contains
-  message content;
-- cancelling the MCP call does not stop the conversion. Byte/message caps are
-  not a wall-clock deadline.
-
-See the [runtime contract](v4-runtime-contracts.md#mcp-server-dead_letterbackendmcp_server)
-for the full inputs, outputs and error text.
+The MCP server's `convert_mbox` tool runs the same importer on one small flat
+`.mbox`, with a fixed source-size cap and message cap. It takes no compressed
+input, has no resume, exposes no unescape modes or timed workers, and is not
+stopped by cancelling the MCP call. When an archive exceeds the caps, use the
+CLI for the whole archive. The
+[MCP server contract](contracts-mcp.md#mcp-server-dead_letterbackendmcp_server)
+states the caps and the full inputs, outputs and error text.
 
 ## Python: consume lazily
 
@@ -591,7 +568,7 @@ copy its path before advancing the iterator, and close it when stopping early.
 Python callers can set both resource limits through `MboxLimits`; byte counts
 must be integers, not floats or booleans.
 
-**0.4.10 and later:** for non-resumed flat imports, pass
+For non-resumed flat imports, pass
 `cancel_requested=event.is_set` with a `threading.Event`. Catch
 `dead_letter.core.mbox.MboxCancelled` outside the `closing` context. Framing
 checks between bounded reads; use `timeout_seconds` to also stop/reap an active
@@ -600,4 +577,4 @@ preempt blocked filesystem I/O or an in-process parser. In 0.4.10 and earlier it
 supported with `resume=True`; 0.4.11 supports it, and the next resume
 run retries the record that was in progress. From 0.4.11, `convert_mbox_archive()`
 supports the same callback during staging and conversion. See the
-[core contract](v4-runtime-contracts.md#streaming-mbox-conversion).
+[core contract](contracts-core.md#streaming-mbox-conversion).

@@ -110,12 +110,12 @@ Repo-side JSON/version/shape tests are useful but are not proof of all future
 upstream schema rules or live discovery. Host tests should record agent
 version, install scope, skill revision, selected workflow, and successful
 synthetic conversion—not merely file presence. Recorded host results live in
-[the #109 discovery evidence record](../project/2026-09-24-issue-109-discovery-evidence.md);
+[the #109 discovery evidence record](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-09-24-issue-109-discovery-evidence.md);
 a result covers only the host and version it names.
 
 Runtime use is recorded for Claude Code, Codex CLI
-([September 24](../project/2026-09-24-issue-109-discovery-evidence.md)) and
-Copilot CLI ([November 18](../project/2026-11-18-distribution-refresh.md)).
+([September 24](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-09-24-issue-109-discovery-evidence.md)) and
+Copilot CLI ([November 18](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-11-18-distribution-refresh.md)).
 Cursor, now Grok Build, is **untested**: the
 [November 30 attempt](../project/2026-11-30-distribution-refresh.md#cursor-skill-runtime-check-157)
 observed file placement only, and no maintainer run is planned. Results from
@@ -133,7 +133,7 @@ anyone who runs it are welcome in
   `application/agent-skills+md`, pointing at the portable `SKILL.md`. This is
   the ARD v0.91 standard skill type (ard-spec `cbe4bbf`, 2026-10-11); the entry
   used `application/ai-skill+md` before 2026-11-04. See the
-  [November 4 refresh](../project/2026-11-04-distribution-refresh.md#ard-media-type-159).
+  [November 4 refresh](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-11-04-distribution-refresh.md#ard-media-type-159).
 
 Representative queries cover exported email conversion, reading `.eml`, RAG
 preparation, and local archives. These are discovery intents, not measured

@@ -58,7 +58,7 @@ UI's per-job diagnostics report a `stripped_hidden_text` count and reason
 labels for an affected message; the CLI `--report` does not include
 diagnostics.
 
-See the [thread and CLI contract](../reference/v4-runtime-contracts.md#thread-history)
+See the [thread and CLI contract](../reference/contracts-core.md#thread-history)
 and [quality diagnostics](../reference/quality-diagnostics.md) before trusting
 converted content for answers.
 

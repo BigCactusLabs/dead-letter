@@ -1,7 +1,7 @@
 # MBOX validation and full-import measurements
 
 Availability: development-checkout helpers for the streaming importer and
-optional workers released in 0.4.0. Run `uv sync --extra dev --locked` first. This does not change
+optional workers. Run `uv sync --extra dev --locked` first. This does not change
 CLI defaults, release versions, or the worker isolation contract.
 
 The earlier `scripts/benchmark_mbox_stream.py` checks framing, oversized-record
@@ -217,7 +217,7 @@ hashing warms caches, and the host is not tuned or isolated from other work.
 Private-function timing hooks exist only in the helper; runtime code, timeout
 behavior and receipt validation remain unchanged.
 
-See the [September 24 evidence and reuse decision](../project/2026-09-24-mbox-worker-benchmark.md)
+See the [September 24 evidence and reuse decision](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-09-24-mbox-worker-benchmark.md)
 for the measured machine, exact helper hashes, full samples and limits. The
 helper exits 0 only when every matrix cell passes parity. A worker timeout or
 trial failure stops the matrix with a nonzero exit; incomplete output is not a
@@ -263,7 +263,7 @@ parser deadline and can hang on hostile input; use worker mode for that case.
 Workers are not a memory cap or OS sandbox. Hard kills, native crashes in direct
 mode, or repeated interruption may leave temporary files; this helper is not a
 recovery journal or durable resume implementation. Opt-in resume is a separate
-mode, available from 0.4.6 (see
+mode (see
 [resumable MBOX imports](mbox-resume.md)); this helper does
 not use it. See [worker limits](mbox-workers.md).
 
@@ -386,8 +386,8 @@ Reviewed September 19, 2026.
 Complete an authorized real-corpus run and inspect sample quality before claiming
 broad Takeout compatibility. The bounded synthetic worker-cost matrix supports
 retaining fresh-worker isolation; see the
-[reuse decision](../project/2026-09-24-mbox-worker-benchmark.md) before reopening it.
-Opt-in durable resume (available from 0.4.6; see
+[reuse decision](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-09-24-mbox-worker-benchmark.md) before reopening it.
+Opt-in durable resume (see
 [resumable MBOX imports](mbox-resume.md)) reconciles completed-but-unreceipted
 output and preserves user-edited files; matching hashes in this audit does not
 implement that protocol. These experiments do not block the released importer.

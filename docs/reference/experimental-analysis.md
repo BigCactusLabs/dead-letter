@@ -2,10 +2,9 @@
 
 Tracking: [issue #110](https://github.com/BigCactusLabs/dead-letter/issues/110).
 Implementation: [PR #117](https://github.com/BigCactusLabs/dead-letter/pull/117),
-merged to `main` on September 21, 2026 and first released in 0.4.5.
+merged to `main` on September 21, 2026.
 
-**Status: experimental single-message analysis, released in 0.4.5.**
-Directory execution (#165) was released in 0.4.9.
+**Status: experimental single-message and directory (#165) analysis.**
 Local EML preparation now connects to an explicitly enabled TypeSafe SDK adapter.
 CLI and async Python consumers receive versioned JSON results. Neither candidate
 profile has empirical email-triage quality results. Ordinary conversion, bundles,
@@ -14,8 +13,7 @@ MCP tools and UI remain local and do not enable analysis when a key is present.
 The package includes an optional `typesafe` extra, pinned to
 `typesafe-sdk==0.7.6` from 0.4.12 (released packages through 0.4.11 pin 0.7.5).
 Base and normal development installs remain SDK-free.
-The extra and the `analyze` command are available in 0.4.5 and later; 0.4.0
-and earlier do not include them. The commands below run from a development
+The commands below run from a development
 checkout. With an installed package, drop the `uv run` prefix and its options;
 remote execution needs the package installed with the `typesafe` extra.
 Commands with `--extra typesafe` install the SDK into the project environment.
@@ -212,7 +210,7 @@ semantics.
 
 ## Directory execution (#165)
 
-Released in 0.4.9. From a checkout, analyze a directory with one independent
+From a checkout, analyze a directory with one independent
 inference per message:
 
 ```bash

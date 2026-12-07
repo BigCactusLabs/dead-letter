@@ -1,0 +1,90 @@
+---
+title: dead-letter CLI Contract
+doc_type: reference
+status: canonical
+last_updated: 2026-12-07
+audience:
+  - maintainers
+  - contributors
+scope:
+  - src/dead_letter/backend/cli.py
+  - src/dead_letter/backend/doctor.py
+---
+
+# CLI contract
+
+Canonical contract for the `dead-letter` command line. Part of the [Runtime Contracts](v4-runtime-contracts.md).
+
+## CLI (`dead-letter`)
+
+### `dead-letter convert <path> [flags]`
+
+Converts one `.eml` file or a directory of `.eml` files. `input_path` may also
+be an `.mbox`, `.zip`, `.tgz` or `.tar.gz` archive; the archive options
+(`--mbox-unescape`, `--max-message-mib`, `--mbox-bundles`, `--mbox-resume`,
+`--mbox-member`, `--mbox-staging-dir`, `--mbox-timeout`, `--mbox-memory-mib`,
+`--mbox-cpu-seconds`, `--mbox-max-output-mib`) are specified in
+[Gmail Takeout / MBOX](gmail-takeout.md), [resumable imports](mbox-resume.md)
+and [MBOX Workers](mbox-workers.md). The separate `dead-letter analyze`
+subcommand is specified in [Experimental analysis](experimental-analysis.md).
+
+Options:
+
+- `--output PATH` — output file or directory
+- `--thread-mode {latest,structured}` — thread history rendering; defaults to `latest`
+- `--thread-order {oldest-first,latest-first}` — section order in `structured` mode; defaults to `oldest-first` (no effect when `--thread-mode latest`)
+
+Flags (`store_true`, default `false`, except `--strip-hidden-text`, which defaults on):
+
+- `--strip-signatures`
+- `--strip-disclaimers`
+- `--strip-quoted-headers`
+- `--strip-signature-images`
+- `--strip-tracking-pixels`
+- `--strip-hidden-text` / `--no-strip-hidden-text` (default on)
+- `--embed-inline-images`
+- `--include-all-headers`
+- `--include-raw-html`
+- `--no-calendar-summary`
+- `--allow-fallback-on-html-error`
+- `--allow-html-repair-on-panic`
+- `--delete-eml`
+- `--dry-run`
+- `--report` — write `.dead-letter-report.json`
+  - when `--output PATH` is provided, the report is written under that output directory
+  - without `--output`, file conversions write the report next to the source `.eml`
+  - without `--output`, directory conversions write the report to the input directory root
+  - report `results[].source` uses the source basename for file mode and source-relative POSIX paths for directory mode
+
+Backward compatibility: bare `dead-letter <path>` (without `convert` subcommand) is treated as `dead-letter convert <path>` when the first argument is not a registered subcommand and does not start with `-`.
+
+### `dead-letter doctor [--json]`
+
+Validates runtime environment. Checks:
+
+1. Python version (>= 3.12 required)
+2. Core dependencies importable (mail-parser, nh3, html-to-markdown, selectolax, icalendar, pyyaml, mail-parser-reply)
+3. CLI extras (watchfiles)
+4. UI extras (FastAPI, uvicorn, httpx)
+5. Experimental analysis (`typesafe_analysis`): whether the TypeSafe SDK is installed and `TYPESAFE_API_KEY` is set. Presence only; the provider is never contacted, and the check is `skip` unless both are present
+6. Inbox path readable and traversable (from saved settings)
+7. Cabinet path writable and traversable, confirmed by a temp-file write probe (from saved settings)
+
+Exit codes:
+
+- `0` — all checks pass or skip
+- `1` — one or more checks failed
+
+`--json` emits structured output:
+
+```json
+{
+  "version": "0.2.4",
+  "python": "3.14.0",
+  "platform": "darwin",
+  "checks": [
+    {"name": "python_version", "status": "ok", "message": "..."},
+    {"name": "cabinet_path", "status": "err", "message": "...", "fix": "..."}
+  ]
+}
+```
