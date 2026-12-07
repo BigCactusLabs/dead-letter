@@ -1,12 +1,10 @@
 # MCP distribution ledger
 
 Issue [#104](https://github.com/BigCactusLabs/dead-letter/issues/104) tracks
-catalog reach independently of local client installation. Reviewed
-**September 30, 2026 (America/New_York)** after the 0.4.5 release; machine
-receipts use UTC. Earlier reviews were September 18 and 23, 2026. A candidate,
-a submission, an accepted listing, and an observed client install are
-different states. No submission, sign-in, fork, payment, or release was made in
-the September 23 or September 30 sweeps.
+catalog reach independently of local client installation. This page records
+the current state of each surface and the date it was last checked (UTC). A
+candidate, a submission, an accepted listing, and an observed client install
+are different states.
 
 ## Source of truth and evidence
 
@@ -19,82 +17,37 @@ need for catalog admission without bypassing client consent.
 Official Registry publication is not proof of a listing in GitHub's curated
 catalog, every Copilot host, PulseMCP, or another directory.
 
-The current checkpoint is the [September 30 refresh](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-09-30-distribution-refresh.md):
-read-only API, `gh`, and signed-out browser lookups after the 0.4.5 release.
-It records the Smithery CLI blocker and the revalidated Agent Finder entry.
-The table below reflects it, with the November 4, November 10 and November 18 notes added.
+The latest sweep is the [November 30 refresh](../project/2026-11-30-distribution-refresh.md).
+Earlier sweeps, with their methods, counts, and receipts, are kept at tag
+v0.4.12: [September 30](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-09-30-distribution-refresh.md),
+[November 4](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-11-04-distribution-refresh.md),
+[November 10](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-11-10-distribution-refresh.md), and
+[November 18](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-11-18-distribution-refresh.md), plus the audit-script reports from
+[September 19](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/discovery/2026-09-19T030205Z.json) and
+[September 23](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/discovery/2026-09-23T165452Z.json). A row's history is in
+those records, not in this table. The sweeps were read-only; the submissions
+that were made (mcpservers.org on November 10, mcp.directory on November 18)
+each had the maintainer's go-ahead.
 
-**November 4 refresh:** the [November 4 record](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-11-04-distribution-refresh.md)
-is a read-only pass using git snapshots plus npm, PyPI and Registry API reads.
-Direct `api.mcp.github.com`, Cline, Smithery and mcpservers.org lookups were
-not possible in that run, so those surfaces are unknown on 2026-11-04, not
-absent. September 30 observations below stay as history unless a row says
-otherwise.
+| Surface | Current state | Last checked | Next step |
+| --- | --- | --- | --- |
+| Official MCP Registry | **Present.** `io.github.BigCactusLabs/dead-letter` is active with 0.4.12 as latest, verified with `release.py status --version 0.4.12`. | 2026-12-07 | Recheck after the next release; do not advertise unreleased artifacts as published. |
+| Glama | **Present, claimed** by the owner. The [listing](https://glama.ai/mcp/servers/BigCactusLabs/dead-letter) re-indexes on its own. | 2026-09-30 | None. Request a re-sync from the admin page if the listing lags a release. |
+| GitHub MCP Registry / VS Code gallery | **Not listed** among 922 entries. In VS Code stable 1.147.0 the gallery is GitHub's registry and is off by default, so a by-name link would not resolve in a default install even after a listing. | 2026-11-30 (VS Code: 2026-11-18) | The partnerships email is the only owner-documented route, and sending it is the maintainer's decision; see [GitHub MCP Registry and Agent Finder](#github-mcp-registry-and-agent-finder). Keep the direct install links as the primary VS Code path. |
+| PulseMCP | **Present.** The [listing](https://www.pulsemcp.com/servers/bigcactuslabs-dead-letter) shows the registry name; the site has paused submissions and listing changes. | 2026-09-30 | None. Recheck when the listing copy matters. |
+| Cline `marketplace` | **Not listed** in the 203-entry published catalog or the 199-entry `api.cline.bot` response. Upstream has merged nothing since 2026-09-18 and has 525 open PRs. The validator pin `e59b03e` matches upstream HEAD `6969aa8`. | 2026-11-30 | Submit the prepared entry from an authorized fork when the maintainer decides to; expect no quick review. |
+| Cline `mcp-marketplace` | **Not listed.** The route asks for an observed autonomous README-only install, which has not been done. 3,868 issues are open. | 2026-11-30 | Complete that named-client test before confirming it; avoid duplicate submissions. |
+| `punkpeye/awesome-mcp-servers` | **Present** under Communication. The entry does not mention `.mbox` or MCPB. | 2026-11-04 | Do not submit a duplicate. Update the existing entry when its description or install contract changes. |
+| Smithery | **Not listed; no route.** Self-serve publishing ended on 2026-10-31 ([owner page](https://www.smithery.ai/future)). | 2026-11-18 | None; see [below](#other-submission-copy-and-boundaries). |
+| mcp.so | **Not listed.** Signed out, the site shows a $39 paid flow and mentions a free queued review. | 2026-09-30 | Deferred ([#154](https://github.com/BigCactusLabs/dead-letter/issues/154)): no payment. The free review may be used after owner sign-in. |
+| mcpservers.org | **Present** under Communication at `https://mcpservers.org/servers/bigcactuslabs/dead-letter`. The site answers 403 to non-browser clients, so the URL is not linked. | 2026-11-18 | None. Recheck when the listing copy matters. |
+| mcp.directory | **Submitted 2026-11-18, no listing visible.** | 2026-11-30 | None. |
+| cursor.directory | **Unknown.** Lookups returned 429. | 2026-09-30 | Deferred with Cursor Marketplace ([#155](https://github.com/BigCactusLabs/dead-letter/issues/155)); see [Cursor](#cursor-deferred). |
+| Agent Finder / ARD | **Not listed** among 2,046 entries at `efd4ac2`. The prepared skill entry last passed the catalog generator at `abb4a13`, and the owner holds the fork PR. The ARD catalog is served from `bigcactuslabs.xyz/.well-known/ard.json`. | 2026-11-30 | A GitHub MCP Registry listing is the primary route for the MCP entry. Re-run the generator at the current pin before any PR; see [below](#github-mcp-registry-and-agent-finder) and [Agent Discovery](agent-discovery.md). |
+| Cursor skill runtime | **Untested.** The November 30 check was blocked by an out-of-date desktop app and a signed-out CLI; Cursor's documentation now redirects to docs.grok.com. | 2026-11-30 | None planned; [#315](https://github.com/BigCactusLabs/dead-letter/issues/315) invites results. |
+| Copilot CLI skill runtime | **Passed** on Copilot CLI 1.0.114 for both the CLI and MCP paths of the portable skill. | 2026-11-18 | None. |
 
-**November 10 refresh:** the [November 10 record](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-11-10-distribution-refresh.md)
-is a read-only pass with direct API, `gh` and `git ls-remote` reads. The hosts
-that were unreachable on November 4 answered, except the mcpservers.org
-search and listing pages (HTTP 403) and `api.smithery.ai` search (HTTP 500),
-which stay unknown. Smithery discontinued self-serve publishing on 2026-10-31.
-No submission was made.
-
-**November 18 refresh:** the [November 18 record](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-11-18-distribution-refresh.md)
-is a read-only pass with direct API, `gh`, `git ls-remote` and signed-out
-browser reads. The mcpservers.org listing is now verified by browser. GitHub's
-MCP Registry grew to 896 entries without dead-letter, and in VS Code stable
-its gallery is off by default. Agent Finder merged refresh PR #89 and its first
-fork PR since September 30. No submission was made in that run. Later that day, on the maintainer's go-ahead, the free mcp.directory form was submitted (**submitted, not listed**; review promised within 24 hours) and Copilot CLI 1.0.114 passed the portable-skill runtime check on both the CLI and MCP paths. Its hunt for
-new directories is recorded there as early signals, not recommendations.
-
-**November 30 refresh:** the [November 30 record](../project/2026-11-30-distribution-refresh.md)
-reads the catalogs with direct API, `gh` and `curl -I` calls and submits
-nothing; its Cursor check made two local installs. GitHub's MCP
-Registry grew to 922 entries without dead-letter, and Agent Finder's HEAD moved
-to `efd4ac2` with 2,046 entries and no change in policy. Cline merged nothing.
-Cursor's documentation now redirects to docs.grok.com. The Cursor skill
-runtime check (#157) was blocked by an out-of-date desktop app and a signed-out
-CLI, so runtime use there was not observed. Cursor is recorded as untested and
-[#315](https://github.com/BigCactusLabs/dead-letter/issues/315) invites results.
-No submission was made in that run.
-
-**Earlier checkpoint (September 23):** the [September 23 evidence report](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/discovery/2026-09-23T165452Z.json),
-written by `scripts/audit_mcp_discovery.py` at 16:54:52 UTC (12:54 in New
-York). It was run locally, not in CI, so no Actions run backs it. The script
-covers the Official Registry, the Cline `marketplace` catalog, and Awesome.
-The other rows below come from same-day manual read-only lookups (HTTP GET
-only) between 16:58 and 17:12 UTC. Those lookups are summarized in the table;
-they are not part of the JSON report.
-
-**Earlier checkpoint (September 18/19):** the first follow-up audit has a
-[preserved public evidence report](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/discovery/2026-09-19T030205Z.json),
-produced by [Actions run 35417383963](https://github.com/BigCactusLabs/dead-letter/actions/runs/35417383963)
-at source commit `1c4a3cc`. The receipt time, September 19 at 03:02 UTC, is
-September 18 at 23:02 in New York. It superseded the first pass's unknown
-Official Registry and Awesome states, not the unresolved other directories.
-
-| Surface | Observed state (September 30) | Next concrete step |
-| --- | --- | --- |
-| Official MCP Registry | **present**. Exact identity active at **0.4.12** (latest, confirmed 2026-12-07 UTC via `release.py status --version 0.4.12` and the registry's versions list), with PyPI `dead-letter` 0.4.12, the v0.4.12 MCPB release asset, and an OCI digest `ghcr.io/bigcactuslabs/dead-letter@sha256:1704ad37393b0c9c9a828b8e5a417e5d6038319881f0e3323f127d32e6716b85`. Twelve versions are listed: 0.4.12, 0.4.11, 0.4.10, 0.4.9, 0.4.8, 0.4.7, 0.4.6, 0.4.5, 0.4.0, 0.3.1, 0.2.5, 0.2.4; earlier rechecks on 2026-11-28 had 0.4.11 `isLatest` (11 versions) and October 29, 2026-11-04 and 2026-11-10 had 0.4.10 `isLatest` (10 active versions). | Recheck after the next maintainer release; do not advertise unreleased artifacts as already published. |
-| Glama | **present, claimed**. The owner claimed the [listing](https://glama.ai/mcp/servers/BigCactusLabs/dead-letter) by GitHub sign-in on September 30; afterward the signed-out listing no longer shows a Claim button. Its schema changelog picked up v0.4.5 the same day; `convert_directory` states the required output directory and the 50-file limit. | None. Use the admin page to request a re-sync after a release if the listing lags. |
-| GitHub MCP Registry / VS Code gallery | **not_in_snapshot**. All 339 entries (September 30; 288 on September 23) of `api.mcp.github.com/v0.1/servers` were enumerated; dead-letter is not among them. November 4 (derived, direct host not reachable): GitHub's MCP catalog as imported by Agent Finder had 647 entries at `agentfinder-catalog@d6c5e84` (2026-10-29) and 773 at refresh PR head `1467118` (2026-11-04); dead-letter absent. Import counts are not comparable one-to-one with direct counts (288 imported vs 339 direct on September 30). November 10 (direct): 771 entries over 26 pages of `api.mcp.github.com/v0.1/servers`; no dead-letter or BigCactusLabs match. November 18 (direct): 896 entries over 9 pages at limit 100; no dead-letter or BigCactusLabs match, and `versions/latest` for the exact registry name returns 404. In VS Code stable 1.147.0 the built-in MCP gallery is GitHub's registry, but `chat.mcp.gallery.enabled` defaults to false, so `vscode:mcp/by-name/io.github.BigCactusLabs/dead-letter` does not resolve in a default install even after a listing (reported from VS Code source; the 1.147.0 gallery URL is inferred from 1.137.0). | Onboarding route is contested (a GitHub collaborator said on 2026-11-05 that onboarding is manually curated, and since 2026-11-13 points requesters to the partnerships email); see [GitHub MCP Registry and Agent Finder](#github-mcp-registry-and-agent-finder). VS Code's `@mcp` search now opens the Customization Marketplace; test discovery via Browse → GitHub Feed `@type:mcp` in a Copilot-harness session (Local sessions lack GitHub Feed). |
-| PulseMCP | **present**. [Listing](https://www.pulsemcp.com/servers/bigcactuslabs-dead-letter) shows registry name `io.github.BigCactusLabs/dead-letter` and "server.json file available"; the page does not say how it was ingested. A site banner says submissions and listing changes are paused. (September 23: unknown; APIs returned 410/401.) | None. Recheck when the listing copy matters. |
-| Cline `marketplace` | **not_in_snapshot**. Not in the 199-entry `api.cline.bot/v1/mcp/marketplace` response on September 30 (endpoint not confirmed as Cline's documented one), nor the complete **203-entry** published catalog (generated 2026-09-18); no open PR or repository path mentions dead-letter. 111 PRs are open and no fork PR has ever been merged. The validator pin `e59b03e` still matches the current schema (HEAD `6969aa8`). Native Linux CLI registration passed earlier. November 4: upstream HEAD still `6969aa8` (2026-09-18), so no merges since; 203 source entries; no PR head adds dead-letter. The published catalog was unknown on 2026-11-04 (not reachable). November 10: published catalog still 203 entries (generated 2026-09-18) and `api.cline.bot` 199 entries, neither with dead-letter; upstream HEADs unchanged (`6969aa8`, `87390ab`); 398 open PRs. November 18: same catalogs (203 and 199 entries) with no dead-letter; HEADs still unchanged, nothing merged in `cline/marketplace` since 2026-09-18; 453 open PRs. | Submit the prepared entry from an authorized fork and record review/outcome. |
-| Cline `mcp-marketplace` | **not_in_snapshot**. No open issue mentions dead-letter. The repository has 2,312 open issues; the last closure by someone other than the issue author was 2025-12-08. The route still requests an observed autonomous README-only install, which has not been done. | Complete that specific named-client test before making the required confirmation; avoid duplicate submissions. |
-| `punkpeye/awesome-mcp-servers` | **present**. Listed under Communication, line 884 at `3c30195615095be4f22ac120a7cee82f215cf547` (September 30; line 996 at `29f2d49` on 2026-11-04; line 920 at `77bbee4` on September 23). The entry does not mention `.mbox` or MCPB. Full README length and Git blob identity verified before scanning. | Do not submit a duplicate. Verify the existing entry when its description or install contract changes. |
-| Smithery | **not_in_snapshot**. `api.smithery.ai/servers/bigcactuslabs/dead-letter` returned 404 and the `q=dead-letter` search (191 records) has no BigCactusLabs record. **Blocked:** Smithery CLI 4.11.1 and its renamed successor `smithery` 1.2.0 both reject bundles with `server.type: "uv"`. Presence: unknown on 2026-11-04 (not reachable). **November 10: self-serve publishing was discontinued on 2026-10-31** (API, accounts, API keys, CLI and SDKs shut down; [owner page](https://www.smithery.ai/future)). `api.smithery.ai/servers/bigcactuslabs/dead-letter` returns 404; search returns 500 (unknown). The uv blocker is history. | None; no documented self-serve route (the owner page says nothing about nominations). See [below](#other-submission-copy-and-boundaries). |
-| mcp.so | **not_in_snapshot**. Neither the `dead-letter` nor the exact repository search returned the project. Signed out, the site shows a $39 paid flow; its site strings also include a free queued-review option. | **Deferred** ([#154](https://github.com/BigCactusLabs/dead-letter/issues/154), owner decision 2026-09-23): no payment. The free queued review may be used later after owner sign-in. |
-| mcpservers.org | **present** (listed, verified by browser on November 18; earlier states below). It was **not_in_snapshot** for the query `dead-letter` (September 30, browser; September 23 got a Cloudflare 403). Free review ($0, within two weeks) requires a contact email; optional paid promotion is also offered. No form submitted; owner held submission on September 30. November 10: search and listing pages returned 403 (access-limited, presence unknown); the submit form is live with an optional "Official MCP Registry Name" field and a $39 premium tier. Later on November 10: a browser search for `dead-letter` returned one unrelated server, so no prior listing; the maintainer authorized the free submission and the site confirmed it ("Review within 2 weeks"). **Submitted, not yet listed.** **November 18: listed, verified by browser** (signed-out headless Chromium): `https://mcpservers.org/servers/bigcactuslabs/dead-letter` loads under category Communication with the submitted description, and the `dead-letter` search shows the entry. The sitemap `lastmod` 2026-11-16T17:36:24Z is the earliest listing evidence found. The site answers 403 to non-browser clients, so the URL is not linked. | None. Recheck when the listing copy matters. |
-| cursor.directory | **unknown**. Lookups returned 429. | **Deferred** with Cursor Marketplace ([#155](https://github.com/BigCactusLabs/dead-letter/issues/155)); see [Cursor](#cursor-deferred). |
-| Agent Finder / ARD | **not_in_snapshot**. Not among the 2,143 entries of `ai-catalog.json` at `abb4a13` (September 30), the 1,718 at `3286bfd` (2026-10-28), or the 1,844 at refresh PR head `1467118` (2026-11-04); the catalog was pruned from 2,143. The prepared skill entry passed the catalog generator at `abb4a13`; it was not re-run at the new pin, and the owner held submission; no open PR mentions dead-letter; the complete repository tree has no dead-letter path. Portable skill and ARD metadata exist in main; natural-language retrieval not tested. November 10: HEAD still `3286bfd` (1,718 entries); refresh PR #89 head `d3024d9` has 1,842 entries (771 MCP); no dead-letter in either. `bigcactuslabs.xyz/.well-known/ard.json` returned 404 at the first check; site PR `BigCactusLabs/bcl-web#9` was merged and deployed later that day and the hosted catalog now returns 200 (see [Agent Discovery](agent-discovery.md)). November 18: refresh PR #89 was merged (2026-11-10, after the observations above) and fork PR #102 was merged 2026-11-12 (the first fork merge since September 30; a first-party catalog fix, not evidence of third-party acceptance), so HEAD is `b8f7aa4` with 1,843 entries (771 MCP); no dead-letter; `CONTRIBUTING.md` unchanged since 2026-10-14. | A GitHub MCP Registry listing is the primary route for the MCP entry; see [below](#github-mcp-registry-and-agent-finder) and [Agent Discovery](agent-discovery.md). |
-
-No submission, sign-in, fork, comment, payment, catalog edit, or release was
-made in the September 23 or September 30 sweeps. No API key was used. No versions, release
-pointers, licenses, account permissions, or billing settings were changed.
-
-In the September 18 sweep, the connected GitHub actions could edit this
-repository but exposed no fork-creation action; no existing Cline marketplace
-fork was found. Interactive directory/account forms were not authenticated.
-Prepared files are a handoff, not an invented upstream submission.
+Prepared files are a handoff, not an upstream submission.
 
 ## Repeatable public discovery audit
 
@@ -274,11 +227,9 @@ see [client installation](../../llms-install.md#mcp-server).
 
 ## GitHub MCP Registry and Agent Finder
 
-GitHub's curated registry (`api.mcp.github.com/v0.1/servers`) was enumerated
-completely on September 23 (288 entries), September 30 (339 entries),
-November 10 (771 entries), November 18 (896 entries) and November 30
-(922 entries); no snapshot contains
-dead-letter. The onboarding
+GitHub's curated registry (`api.mcp.github.com/v0.1/servers`) has been enumerated
+completely in each sweep since September 23, most recently on November 30
+(922 entries); no snapshot contains dead-letter. The onboarding
 route is contested. GitHub's
 [October 24, 2025 post](https://github.blog/ai-and-ml/generative-ai/how-to-find-install-and-manage-mcp-servers-with-the-github-mcp-registry/)
 says to email partnerships@github.com. A September 16, 2025 GitHub post
