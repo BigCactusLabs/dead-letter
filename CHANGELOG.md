@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Claude plugin 0.4.15 pins package 0.4.12 (`dead-letter==0.4.12`) and relocks
+  `plugin/uv.lock`. Plugin users get default-on hidden-HTML and Unicode-tag
+  text stripping (`strip_hidden_text=True` in `default` and `clean` presets),
+  the single-walk TOCTOU-hardened `convert_directory` MCP tool, and the core
+  0.4.12 performance and safety fixes.
+
 ## [0.4.12] - 2026-12-06
 
 ### Added
