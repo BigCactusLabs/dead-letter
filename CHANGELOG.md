@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.12] - 2026-12-06
+
 ### Added
 
 - Default-on hidden-HTML and Unicode-tag text stripping (`strip_hidden_text=True`

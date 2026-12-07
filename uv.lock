@@ -465,7 +465,7 @@ wheels = [
 
 [[package]]
 name = "dead-letter"
-version = "0.4.11"
+version = "0.4.12"
 source = { editable = "." }
 dependencies = [
     { name = "html-to-markdown" },
