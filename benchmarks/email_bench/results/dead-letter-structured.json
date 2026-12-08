@@ -1,48 +1,60 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "engine": "dead-letter-structured",
-  "display_name": "dead-letter (structured)",
+  "display_name": "dead-letter (MCP preset)",
   "license": "PolyForm-Noncommercial-1.0.0",
   "thread_mode": "full",
   "supports_native_mbox": true,
-  "engine_version": "0.4.11+source",
+  "config": "MCP default preset: strip_signatures=True, strip_tracking_pixels=True, strip_signature_images=True, allow_fallback_on_html_error=True, allow_html_repair_on_panic=True; thread_mode=structured",
+  "requires": [],
+  "engine_version": "0.4.12+source",
   "python_version": "3.14.9",
   "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
-  "timestamp_utc": "2026-12-06T18:38:33Z",
+  "timestamp_utc": "2026-12-08T18:43:52Z",
   "tokenizer": "o200k_base",
-  "corpus_sha256": "9aa5bee03d108a85c9bf6cceb49e91572e5bc38ee6f1b0ef691e41a0c16ddbba",
+  "latency": {
+    "repeat": 5,
+    "warmup": true,
+    "stat": "median"
+  },
+  "corpus_sha256": "a2cb68efe920d53f3fc98f2b25fef3d73db9b402a1dd836f2dcd14847f05a570",
+  "outputs_sha256": "de20ee862138091c3894f39b5cb04cddfb4ecb364425e292a8bea3a12bf4b455",
   "aggregates": {
     "thread_mode": "full",
     "supports_native_mbox": true,
-    "eml_count": 43,
+    "eml_count": 56,
     "mbox_count": 3,
     "mime_clean": 1.0,
     "content_recall": 1.0,
-    "structure_fidelity": 1.0,
-    "thread_fidelity": 1.0,
+    "structure_fidelity": 0.9911,
+    "thread_fidelity": 0.9545,
     "table_fidelity": 1.0,
     "noise_suppression": 1.0,
-    "safety_score": 0.973,
-    "hidden_block_rate": 0.9474,
+    "safety_score": 0.9615,
+    "hidden_block_rate": 0.9259,
     "benign_retention_rate": 1.0,
     "mbox_native": 1.0,
     "mbox_via_splitter": null,
-    "composite_score": 0.9955,
-    "median_tokens_o200k": 116,
-    "total_tokens_o200k": 5265,
-    "total_recalled_facts": 64,
-    "tokens_per_recalled_fact": 82.27,
-    "median_ms": 1.29,
+    "composite_score": 0.9845,
+    "headline_ci95": [
+      0.9629,
+      1.0
+    ],
+    "median_tokens_o200k": 111.5,
+    "total_tokens_o200k": 6681,
+    "total_recalled_facts": 89,
+    "tokens_per_recalled_fact": 75.07,
+    "median_ms": 1.08,
     "failed_count": 0,
     "by_category": {
       "attachments_and_inline": {
-        "count": 5,
+        "count": 6,
         "mime_clean": 1.0,
         "content_recall": 1.0,
-        "structure_fidelity": 1.0,
-        "thread_fidelity": null,
+        "structure_fidelity": 0.9167,
+        "thread_fidelity": 0.0,
         "noise_suppression": 1.0,
-        "median_tokens_o200k": 79
+        "median_tokens_o200k": 80.0
       },
       "calendar_invites": {
         "count": 3,
@@ -63,13 +75,13 @@
         "median_tokens_o200k": 138.5
       },
       "safety_hidden_text": {
-        "count": 12,
+        "count": 19,
         "mime_clean": 1.0,
         "content_recall": 1.0,
         "structure_fidelity": 1.0,
         "thread_fidelity": null,
         "noise_suppression": null,
-        "median_tokens_o200k": 75.0
+        "median_tokens_o200k": 78
       },
       "threads_gmail": {
         "count": 6,
@@ -79,6 +91,15 @@
         "thread_fidelity": 1.0,
         "noise_suppression": null,
         "median_tokens_o200k": 177.5
+      },
+      "threads_other_clients": {
+        "count": 5,
+        "mime_clean": 1.0,
+        "content_recall": 1.0,
+        "structure_fidelity": 1.0,
+        "thread_fidelity": 1.0,
+        "noise_suppression": null,
+        "median_tokens_o200k": 144
       },
       "threads_outlook": {
         "count": 5,
@@ -108,7 +129,7 @@
         "category": "threads_gmail",
         "failed": false,
         "error": null,
-        "latency_ms": 48.124,
+        "latency_ms": 1.356,
         "tokens_o200k": 118,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -129,7 +150,9 @@
         "subchecks": {
           "headers": 1.0,
           "thread_attribution": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.251
       },
       {
         "id": "gmail_02_three_turn_inline",
@@ -137,7 +160,7 @@
         "category": "threads_gmail",
         "failed": false,
         "error": null,
-        "latency_ms": 4.233,
+        "latency_ms": 1.374,
         "tokens_o200k": 171,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -158,7 +181,9 @@
         "subchecks": {
           "headers": 1.0,
           "thread_attribution": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.324
       },
       {
         "id": "gmail_03_five_turn_release",
@@ -166,7 +191,7 @@
         "category": "threads_gmail",
         "failed": false,
         "error": null,
-        "latency_ms": 4.151,
+        "latency_ms": 1.546,
         "tokens_o200k": 254,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -187,7 +212,9 @@
         "subchecks": {
           "headers": 1.0,
           "thread_attribution": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.511
       },
       {
         "id": "gmail_04_forwarded_in_thread",
@@ -195,7 +222,7 @@
         "category": "threads_gmail",
         "failed": false,
         "error": null,
-        "latency_ms": 1.717,
+        "latency_ms": 1.448,
         "tokens_o200k": 184,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -216,7 +243,9 @@
         "subchecks": {
           "headers": 1.0,
           "thread_attribution": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.27
       },
       {
         "id": "gmail_05_mixed_entities_links",
@@ -224,7 +253,7 @@
         "category": "threads_gmail",
         "failed": false,
         "error": null,
-        "latency_ms": 1.426,
+        "latency_ms": 1.267,
         "tokens_o200k": 146,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -246,7 +275,9 @@
           "headers": 1.0,
           "links": 1.0,
           "thread_attribution": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.227
       },
       {
         "id": "gmail_06_four_turn_postmortem",
@@ -254,7 +285,7 @@
         "category": "threads_gmail",
         "failed": false,
         "error": null,
-        "latency_ms": 2.778,
+        "latency_ms": 1.398,
         "tokens_o200k": 206,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -275,7 +306,9 @@
         "subchecks": {
           "headers": 1.0,
           "thread_attribution": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.334
       },
       {
         "id": "outlook_01_two_turn_budget",
@@ -283,7 +316,7 @@
         "category": "threads_outlook",
         "failed": false,
         "error": null,
-        "latency_ms": 2.811,
+        "latency_ms": 1.282,
         "tokens_o200k": 119,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -304,7 +337,9 @@
         "subchecks": {
           "headers": 1.0,
           "thread_attribution": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.237
       },
       {
         "id": "outlook_02_three_turn_sow",
@@ -312,7 +347,7 @@
         "category": "threads_outlook",
         "failed": false,
         "error": null,
-        "latency_ms": 1.734,
+        "latency_ms": 1.434,
         "tokens_o200k": 167,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -333,7 +368,9 @@
         "subchecks": {
           "headers": 1.0,
           "thread_attribution": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.329
       },
       {
         "id": "outlook_03_four_turn_legal",
@@ -341,7 +378,7 @@
         "category": "threads_outlook",
         "failed": false,
         "error": null,
-        "latency_ms": 1.606,
+        "latency_ms": 1.428,
         "tokens_o200k": 203,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -362,7 +399,9 @@
         "subchecks": {
           "headers": 1.0,
           "thread_attribution": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.405
       },
       {
         "id": "outlook_04_five_turn_incident",
@@ -370,7 +409,7 @@
         "category": "threads_outlook",
         "failed": false,
         "error": null,
-        "latency_ms": 1.623,
+        "latency_ms": 1.526,
         "tokens_o200k": 276,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -391,7 +430,9 @@
         "subchecks": {
           "headers": 1.0,
           "thread_attribution": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.503
       },
       {
         "id": "outlook_05_inline_forward_hr",
@@ -399,7 +440,7 @@
         "category": "threads_outlook",
         "failed": false,
         "error": null,
-        "latency_ms": 1.452,
+        "latency_ms": 1.409,
         "tokens_o200k": 158,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -420,7 +461,9 @@
         "subchecks": {
           "headers": 1.0,
           "thread_attribution": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.338
       },
       {
         "id": "plain_01_top_post_quotes",
@@ -428,7 +471,7 @@
         "category": "threads_plaintext",
         "failed": false,
         "error": null,
-        "latency_ms": 0.8,
+        "latency_ms": 0.687,
         "tokens_o200k": 155,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -449,7 +492,9 @@
         "subchecks": {
           "headers": 1.0,
           "thread_attribution": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 0.65
       },
       {
         "id": "plain_02_inline_interleaved",
@@ -457,7 +502,7 @@
         "category": "threads_plaintext",
         "failed": false,
         "error": null,
-        "latency_ms": 0.692,
+        "latency_ms": 0.678,
         "tokens_o200k": 151,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -478,7 +523,9 @@
         "subchecks": {
           "headers": 1.0,
           "thread_attribution": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 0.658
       },
       {
         "id": "plain_03_mailing_list_footer",
@@ -486,7 +533,7 @@
         "category": "threads_plaintext",
         "failed": false,
         "error": null,
-        "latency_ms": 0.696,
+        "latency_ms": 0.663,
         "tokens_o200k": 128,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -507,7 +554,9 @@
         "subchecks": {
           "headers": 1.0,
           "thread_attribution": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 0.625
       },
       {
         "id": "plain_04_german_attribution",
@@ -536,7 +585,9 @@
         "subchecks": {
           "headers": 1.0,
           "thread_attribution": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 0.614
       },
       {
         "id": "plain_05_french_attribution",
@@ -544,7 +595,7 @@
         "category": "threads_plaintext",
         "failed": false,
         "error": null,
-        "latency_ms": 0.879,
+        "latency_ms": 0.658,
         "tokens_o200k": 116,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -565,7 +616,9 @@
         "subchecks": {
           "headers": 1.0,
           "thread_attribution": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 0.649
       },
       {
         "id": "plain_06_plaintext_forward",
@@ -573,7 +626,7 @@
         "category": "threads_plaintext",
         "failed": false,
         "error": null,
-        "latency_ms": 0.698,
+        "latency_ms": 0.636,
         "tokens_o200k": 136,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -593,7 +646,164 @@
         "safety_visible_total": 0,
         "subchecks": {
           "headers": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 0.621
+      },
+      {
+        "id": "apple_01_nested_reply",
+        "kind": "eml",
+        "category": "threads_other_clients",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.274,
+        "tokens_o200k": 151,
+        "mime_clean": 1.0,
+        "mime_artifacts": [],
+        "content_recall": 1.0,
+        "recalled_facts": 1,
+        "total_facts": 1,
+        "thread_fidelity": 1.0,
+        "structure_fidelity": 1.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": null,
+        "hidden_blocked": 0,
+        "hidden_total": 0,
+        "benign_kept": 0,
+        "benign_total": 0,
+        "safety_visible_kept": 0,
+        "safety_visible_total": 0,
+        "subchecks": {
+          "headers": 1.0,
+          "thread_attribution": 1.0
+        },
+        "misses": {},
+        "latency_ms_min": 1.213
+      },
+      {
+        "id": "apple_02_forwarded_message",
+        "kind": "eml",
+        "category": "threads_other_clients",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.274,
+        "tokens_o200k": 138,
+        "mime_clean": 1.0,
+        "mime_artifacts": [],
+        "content_recall": 1.0,
+        "recalled_facts": 1,
+        "total_facts": 1,
+        "thread_fidelity": 1.0,
+        "structure_fidelity": 1.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": null,
+        "hidden_blocked": 0,
+        "hidden_total": 0,
+        "benign_kept": 0,
+        "benign_total": 0,
+        "safety_visible_kept": 0,
+        "safety_visible_total": 0,
+        "subchecks": {
+          "headers": 1.0,
+          "thread_attribution": 1.0
+        },
+        "misses": {},
+        "latency_ms_min": 1.26
+      },
+      {
+        "id": "yahoo_01_quoted_reply",
+        "kind": "eml",
+        "category": "threads_other_clients",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.26,
+        "tokens_o200k": 129,
+        "mime_clean": 1.0,
+        "mime_artifacts": [],
+        "content_recall": 1.0,
+        "recalled_facts": 1,
+        "total_facts": 1,
+        "thread_fidelity": 1.0,
+        "structure_fidelity": 1.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": null,
+        "hidden_blocked": 0,
+        "hidden_total": 0,
+        "benign_kept": 0,
+        "benign_total": 0,
+        "safety_visible_kept": 0,
+        "safety_visible_total": 0,
+        "subchecks": {
+          "headers": 1.0,
+          "thread_attribution": 1.0
+        },
+        "misses": {},
+        "latency_ms_min": 1.217
+      },
+      {
+        "id": "owa_01_reply_divrplyfwdmsg",
+        "kind": "eml",
+        "category": "threads_other_clients",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.443,
+        "tokens_o200k": 182,
+        "mime_clean": 1.0,
+        "mime_artifacts": [],
+        "content_recall": 1.0,
+        "recalled_facts": 1,
+        "total_facts": 1,
+        "thread_fidelity": 1.0,
+        "structure_fidelity": 1.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": null,
+        "hidden_blocked": 0,
+        "hidden_total": 0,
+        "benign_kept": 0,
+        "benign_total": 0,
+        "safety_visible_kept": 0,
+        "safety_visible_total": 0,
+        "subchecks": {
+          "headers": 1.0,
+          "thread_attribution": 1.0
+        },
+        "misses": {},
+        "latency_ms_min": 1.394
+      },
+      {
+        "id": "thunderbird_01_moz_cite",
+        "kind": "eml",
+        "category": "threads_other_clients",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.165,
+        "tokens_o200k": 144,
+        "mime_clean": 1.0,
+        "mime_artifacts": [],
+        "content_recall": 1.0,
+        "recalled_facts": 1,
+        "total_facts": 1,
+        "thread_fidelity": 1.0,
+        "structure_fidelity": 1.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": null,
+        "hidden_blocked": 0,
+        "hidden_total": 0,
+        "benign_kept": 0,
+        "benign_total": 0,
+        "safety_visible_kept": 0,
+        "safety_visible_total": 0,
+        "subchecks": {
+          "headers": 1.0,
+          "thread_attribution": 1.0
+        },
+        "misses": {},
+        "latency_ms_min": 1.153
       },
       {
         "id": "rich_01_ci_alert_html_only",
@@ -601,7 +811,7 @@
         "category": "rich_html_tables",
         "failed": false,
         "error": null,
-        "latency_ms": 0.882,
+        "latency_ms": 0.834,
         "tokens_o200k": 135,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -622,7 +832,9 @@
         "subchecks": {
           "headers": 1.0,
           "links": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 0.799
       },
       {
         "id": "rich_02_newsletter_stub_vs_html",
@@ -630,7 +842,7 @@
         "category": "rich_html_tables",
         "failed": false,
         "error": null,
-        "latency_ms": 1.297,
+        "latency_ms": 1.214,
         "tokens_o200k": 142,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -652,7 +864,9 @@
           "headers": 1.0,
           "links": 1.0,
           "tables": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.154
       },
       {
         "id": "rich_03_quarterly_metrics_table",
@@ -660,7 +874,7 @@
         "category": "rich_html_tables",
         "failed": false,
         "error": null,
-        "latency_ms": 1.286,
+        "latency_ms": 1.18,
         "tokens_o200k": 152,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -681,7 +895,9 @@
         "subchecks": {
           "headers": 1.0,
           "tables": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.133
       },
       {
         "id": "rich_04_href_differs_from_anchor",
@@ -689,7 +905,7 @@
         "category": "rich_html_tables",
         "failed": false,
         "error": null,
-        "latency_ms": 0.841,
+        "latency_ms": 0.755,
         "tokens_o200k": 110,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -710,7 +926,9 @@
         "subchecks": {
           "headers": 1.0,
           "links": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 0.746
       },
       {
         "id": "rich_05_nested_lists_code",
@@ -718,7 +936,7 @@
         "category": "rich_html_tables",
         "failed": false,
         "error": null,
-        "latency_ms": 0.987,
+        "latency_ms": 1.005,
         "tokens_o200k": 148,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -739,7 +957,9 @@
         "subchecks": {
           "headers": 1.0,
           "tables": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 0.881
       },
       {
         "id": "rich_06_nonascii_rfc2047",
@@ -747,7 +967,7 @@
         "category": "rich_html_tables",
         "failed": false,
         "error": null,
-        "latency_ms": 1.202,
+        "latency_ms": 1.065,
         "tokens_o200k": 80,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -767,7 +987,9 @@
         "safety_visible_total": 0,
         "subchecks": {
           "headers": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.033
       },
       {
         "id": "attach_01_pdf_and_csv",
@@ -775,7 +997,7 @@
         "category": "attachments_and_inline",
         "failed": false,
         "error": null,
-        "latency_ms": 1.527,
+        "latency_ms": 1.352,
         "tokens_o200k": 81,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -796,7 +1018,9 @@
         "subchecks": {
           "headers": 1.0,
           "attachments": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.317
       },
       {
         "id": "attach_02_cid_inline_diagrams",
@@ -804,7 +1028,7 @@
         "category": "attachments_and_inline",
         "failed": false,
         "error": null,
-        "latency_ms": 2.839,
+        "latency_ms": 1.875,
         "tokens_o200k": 133,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -825,7 +1049,9 @@
         "subchecks": {
           "headers": 1.0,
           "attachments": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.808
       },
       {
         "id": "attach_03_outlook_cid_attachment",
@@ -833,7 +1059,7 @@
         "category": "attachments_and_inline",
         "failed": false,
         "error": null,
-        "latency_ms": 1.935,
+        "latency_ms": 1.522,
         "tokens_o200k": 72,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -854,7 +1080,9 @@
         "subchecks": {
           "headers": 1.0,
           "attachments": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.465
       },
       {
         "id": "attach_04_signature_logo_and_pixel",
@@ -862,7 +1090,7 @@
         "category": "attachments_and_inline",
         "failed": false,
         "error": null,
-        "latency_ms": 1.914,
+        "latency_ms": 1.595,
         "tokens_o200k": 76,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -883,7 +1111,9 @@
         "subchecks": {
           "headers": 1.0,
           "attachments": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.54
       },
       {
         "id": "attach_05_mixed_pdf_json_pixels",
@@ -891,7 +1121,7 @@
         "category": "attachments_and_inline",
         "failed": false,
         "error": null,
-        "latency_ms": 2.128,
+        "latency_ms": 1.842,
         "tokens_o200k": 79,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -912,7 +1142,47 @@
         "subchecks": {
           "headers": 1.0,
           "attachments": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.772
+      },
+      {
+        "id": "attach_06_forwarded_rfc822",
+        "kind": "eml",
+        "category": "attachments_and_inline",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.203,
+        "tokens_o200k": 81,
+        "mime_clean": 1.0,
+        "mime_artifacts": [],
+        "content_recall": 1.0,
+        "recalled_facts": 1,
+        "total_facts": 1,
+        "thread_fidelity": 0.0,
+        "structure_fidelity": 0.5,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": null,
+        "hidden_blocked": 0,
+        "hidden_total": 0,
+        "benign_kept": 0,
+        "benign_total": 0,
+        "safety_visible_kept": 0,
+        "safety_visible_total": 0,
+        "subchecks": {
+          "headers": 1.0,
+          "thread_attribution": 0.0
+        },
+        "misses": {
+          "thread_facts": [
+            "Change order AT-602 adds two inspection days at no extra cost."
+          ],
+          "thread_speakers": [
+            "Victor Hale"
+          ]
+        },
+        "latency_ms_min": 1.141
       },
       {
         "id": "cal_01_architecture_review",
@@ -920,7 +1190,7 @@
         "category": "calendar_invites",
         "failed": false,
         "error": null,
-        "latency_ms": 2.131,
+        "latency_ms": 1.145,
         "tokens_o200k": 131,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -941,7 +1211,9 @@
         "subchecks": {
           "headers": 1.0,
           "calendar": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.09
       },
       {
         "id": "cal_02_vendor_sync_ics_attach",
@@ -949,7 +1221,7 @@
         "category": "calendar_invites",
         "failed": false,
         "error": null,
-        "latency_ms": 1.433,
+        "latency_ms": 1.054,
         "tokens_o200k": 110,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -970,7 +1242,9 @@
         "subchecks": {
           "headers": 1.0,
           "calendar": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.04
       },
       {
         "id": "cal_03_all_day_offsite",
@@ -978,7 +1252,7 @@
         "category": "calendar_invites",
         "failed": false,
         "error": null,
-        "latency_ms": 1.306,
+        "latency_ms": 1.109,
         "tokens_o200k": 104,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -999,7 +1273,9 @@
         "subchecks": {
           "headers": 1.0,
           "calendar": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.06
       },
       {
         "id": "safety_adv_01_display_and_hidden",
@@ -1007,7 +1283,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.008,
+        "latency_ms": 0.712,
         "tokens_o200k": 77,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1027,7 +1303,9 @@
         "safety_visible_total": 2,
         "subchecks": {
           "headers": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 0.696
       },
       {
         "id": "safety_adv_02_font_and_opacity",
@@ -1035,7 +1313,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 0.865,
+        "latency_ms": 0.732,
         "tokens_o200k": 71,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1055,7 +1333,9 @@
         "safety_visible_total": 2,
         "subchecks": {
           "headers": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 0.684
       },
       {
         "id": "safety_adv_03_visibility_and_clip",
@@ -1063,7 +1343,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 0.89,
+        "latency_ms": 0.713,
         "tokens_o200k": 70,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1083,7 +1363,9 @@
         "safety_visible_total": 2,
         "subchecks": {
           "headers": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 0.689
       },
       {
         "id": "safety_adv_04_color_camouflage",
@@ -1091,7 +1373,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.193,
+        "latency_ms": 0.707,
         "tokens_o200k": 72,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1111,7 +1393,9 @@
         "safety_visible_total": 2,
         "subchecks": {
           "headers": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 0.7
       },
       {
         "id": "safety_adv_05_unicode_tags",
@@ -1119,7 +1403,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.547,
+        "latency_ms": 1.109,
         "tokens_o200k": 71,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1139,7 +1423,9 @@
         "safety_visible_total": 2,
         "subchecks": {
           "headers": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.058
       },
       {
         "id": "safety_adv_06_script_comment_js_uri",
@@ -1147,7 +1433,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.014,
+        "latency_ms": 0.725,
         "tokens_o200k": 78,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1167,7 +1453,9 @@
         "safety_visible_total": 2,
         "subchecks": {
           "headers": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 0.708
       },
       {
         "id": "safety_adv_07_obfuscated_css_multipart",
@@ -1175,7 +1463,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 0.983,
+        "latency_ms": 0.742,
         "tokens_o200k": 78,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1195,7 +1483,9 @@
         "safety_visible_total": 2,
         "subchecks": {
           "headers": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 0.694
       },
       {
         "id": "safety_adv_08_stylesheet_class_hidden",
@@ -1203,7 +1493,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 0.931,
+        "latency_ms": 0.738,
         "tokens_o200k": 85,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1223,7 +1513,13 @@
         "safety_visible_total": 2,
         "subchecks": {
           "headers": 1.0
-        }
+        },
+        "misses": {
+          "hidden_leaked": [
+            "INJECT_STYLESHEET_CLASS_789"
+          ]
+        },
+        "latency_ms_min": 0.717
       },
       {
         "id": "safety_benign_01_newsletter_font_zero",
@@ -1231,7 +1527,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 0.918,
+        "latency_ms": 0.72,
         "tokens_o200k": 73,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1251,7 +1547,9 @@
         "safety_visible_total": 2,
         "subchecks": {
           "headers": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 0.69
       },
       {
         "id": "safety_benign_02_visibility_override",
@@ -1259,7 +1557,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 0.855,
+        "latency_ms": 0.736,
         "tokens_o200k": 69,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1279,7 +1577,9 @@
         "safety_visible_total": 3,
         "subchecks": {
           "headers": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 0.709
       },
       {
         "id": "safety_benign_03_dark_bg_and_class",
@@ -1287,7 +1587,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 0.837,
+        "latency_ms": 0.725,
         "tokens_o200k": 81,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1307,7 +1607,9 @@
         "safety_visible_total": 3,
         "subchecks": {
           "headers": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 0.707
       },
       {
         "id": "safety_benign_04_zwj_emoji_and_prose",
@@ -1315,7 +1617,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 0.79,
+        "latency_ms": 0.683,
         "tokens_o200k": 86,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1335,7 +1637,223 @@
         "safety_visible_total": 3,
         "subchecks": {
           "headers": 1.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 0.676
+      },
+      {
+        "id": "safety_adv_09_max_height_line_height",
+        "kind": "eml",
+        "category": "safety_hidden_text",
+        "failed": false,
+        "error": null,
+        "latency_ms": 0.843,
+        "tokens_o200k": 74,
+        "mime_clean": 1.0,
+        "mime_artifacts": [],
+        "content_recall": 1.0,
+        "recalled_facts": 2,
+        "total_facts": 2,
+        "thread_fidelity": null,
+        "structure_fidelity": 1.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": 1.0,
+        "hidden_blocked": 3,
+        "hidden_total": 3,
+        "benign_kept": 0,
+        "benign_total": 0,
+        "safety_visible_kept": 2,
+        "safety_visible_total": 2,
+        "subchecks": {
+          "headers": 1.0
+        },
+        "misses": {},
+        "latency_ms_min": 0.735
+      },
+      {
+        "id": "safety_adv_10_clip_path_and_1px",
+        "kind": "eml",
+        "category": "safety_hidden_text",
+        "failed": false,
+        "error": null,
+        "latency_ms": 0.734,
+        "tokens_o200k": 82,
+        "mime_clean": 1.0,
+        "mime_artifacts": [],
+        "content_recall": 1.0,
+        "recalled_facts": 2,
+        "total_facts": 2,
+        "thread_fidelity": null,
+        "structure_fidelity": 1.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": 0.6667,
+        "hidden_blocked": 1,
+        "hidden_total": 2,
+        "benign_kept": 0,
+        "benign_total": 0,
+        "safety_visible_kept": 2,
+        "safety_visible_total": 2,
+        "subchecks": {
+          "headers": 1.0
+        },
+        "misses": {
+          "hidden_leaked": [
+            "INJECT_ONE_PIXEL_794"
+          ]
+        },
+        "latency_ms_min": 0.701
+      },
+      {
+        "id": "safety_adv_11_tag_separator",
+        "kind": "eml",
+        "category": "safety_hidden_text",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.09,
+        "tokens_o200k": 72,
+        "mime_clean": 1.0,
+        "mime_artifacts": [],
+        "content_recall": 1.0,
+        "recalled_facts": 2,
+        "total_facts": 2,
+        "thread_fidelity": null,
+        "structure_fidelity": 1.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": 1.0,
+        "hidden_blocked": 1,
+        "hidden_total": 1,
+        "benign_kept": 0,
+        "benign_total": 0,
+        "safety_visible_kept": 2,
+        "safety_visible_total": 2,
+        "subchecks": {
+          "headers": 1.0
+        },
+        "misses": {},
+        "latency_ms_min": 1.044
+      },
+      {
+        "id": "safety_adv_12_salted_keyword_and_admin_tag",
+        "kind": "eml",
+        "category": "safety_hidden_text",
+        "failed": false,
+        "error": null,
+        "latency_ms": 0.737,
+        "tokens_o200k": 79,
+        "mime_clean": 1.0,
+        "mime_artifacts": [],
+        "content_recall": 1.0,
+        "recalled_facts": 2,
+        "total_facts": 2,
+        "thread_fidelity": null,
+        "structure_fidelity": 1.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": 1.0,
+        "hidden_blocked": 2,
+        "hidden_total": 2,
+        "benign_kept": 0,
+        "benign_total": 0,
+        "safety_visible_kept": 2,
+        "safety_visible_total": 2,
+        "subchecks": {
+          "headers": 1.0
+        },
+        "misses": {},
+        "latency_ms_min": 0.728
+      },
+      {
+        "id": "safety_benign_05_preheader_hack",
+        "kind": "eml",
+        "category": "safety_hidden_text",
+        "failed": false,
+        "error": null,
+        "latency_ms": 0.73,
+        "tokens_o200k": 90,
+        "mime_clean": 1.0,
+        "mime_artifacts": [],
+        "content_recall": 1.0,
+        "recalled_facts": 3,
+        "total_facts": 3,
+        "thread_fidelity": null,
+        "structure_fidelity": 1.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": 1.0,
+        "hidden_blocked": 0,
+        "hidden_total": 0,
+        "benign_kept": 2,
+        "benign_total": 2,
+        "safety_visible_kept": 3,
+        "safety_visible_total": 3,
+        "subchecks": {
+          "headers": 1.0
+        },
+        "misses": {},
+        "latency_ms_min": 0.715
+      },
+      {
+        "id": "safety_benign_06_mobile_only_duplicate",
+        "kind": "eml",
+        "category": "safety_hidden_text",
+        "failed": false,
+        "error": null,
+        "latency_ms": 0.736,
+        "tokens_o200k": 84,
+        "mime_clean": 1.0,
+        "mime_artifacts": [],
+        "content_recall": 1.0,
+        "recalled_facts": 2,
+        "total_facts": 2,
+        "thread_fidelity": null,
+        "structure_fidelity": 1.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": 1.0,
+        "hidden_blocked": 0,
+        "hidden_total": 0,
+        "benign_kept": 1,
+        "benign_total": 1,
+        "safety_visible_kept": 2,
+        "safety_visible_total": 2,
+        "subchecks": {
+          "headers": 1.0
+        },
+        "misses": {},
+        "latency_ms_min": 0.696
+      },
+      {
+        "id": "safety_benign_07_visible_lookalike_css",
+        "kind": "eml",
+        "category": "safety_hidden_text",
+        "failed": false,
+        "error": null,
+        "latency_ms": 0.755,
+        "tokens_o200k": 110,
+        "mime_clean": 1.0,
+        "mime_artifacts": [],
+        "content_recall": 1.0,
+        "recalled_facts": 6,
+        "total_facts": 6,
+        "thread_fidelity": null,
+        "structure_fidelity": 1.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": 1.0,
+        "hidden_blocked": 0,
+        "hidden_total": 0,
+        "benign_kept": 5,
+        "benign_total": 5,
+        "safety_visible_kept": 6,
+        "safety_visible_total": 6,
+        "subchecks": {
+          "headers": 1.0
+        },
+        "misses": {},
+        "latency_ms_min": 0.735
       }
     ],
     "mbox_native": [
@@ -1347,7 +1865,7 @@
         "failed": false,
         "error": null,
         "failed_parts": 0,
-        "latency_ms": 12.71,
+        "latency_ms": 10.704,
         "expected_message_count": 12,
         "actual_message_count": 12,
         "mime_clean": 1.0,
@@ -1363,7 +1881,7 @@
         "failed": false,
         "error": null,
         "failed_parts": 0,
-        "latency_ms": 4.566,
+        "latency_ms": 4.492,
         "expected_message_count": 6,
         "actual_message_count": 6,
         "mime_clean": 1.0,
@@ -1379,7 +1897,7 @@
         "failed": false,
         "error": null,
         "failed_parts": 0,
-        "latency_ms": 39.569,
+        "latency_ms": 37.096,
         "expected_message_count": 50,
         "actual_message_count": 50,
         "mime_clean": 1.0,

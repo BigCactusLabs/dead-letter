@@ -1,0 +1,374 @@
+{
+  "corpus_sha256": "a2cb68efe920d53f3fc98f2b25fef3d73db9b402a1dd836f2dcd14847f05a570",
+  "engine": "dead-letter-library",
+  "engine_version": "0.4.12+source",
+  "outputs": {
+    "eml::apple_01_nested_reply": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: apple_01_nested_reply.eml\nsubject: 'Re: CDN vendor shortlist'\nsender: maya@northwind.example\ndate: '2026-03-02T12:00:00+00:00'\nattachments: []\nthread_messages: 2\n---\n\nVendor shortlist AP-103 is final; contracts go out Monday.\n\n## From Alice Chen <alice@northwind.example> (Mar 2, 2026, at 9:00 AM)\n\nInitial vendor list AP-101 has three candidates for the CDN contract.\n\n## From Bob Patel <bob@northwind.example> (Mar 2, 2026, at 10:30 AM)\n\nSecurity review AP-102 cleared two of the three vendors.\n"
+    },
+    "eml::apple_02_forwarded_message": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: apple_02_forwarded_message.eml\nsubject: 'Fwd: Main hall quote'\nsender: maya@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments: []\nthread_messages: 1\n---\n\nForwarding venue quote AP-202 for budget approval.\n\n## Forwarded from Rita Gomez <rita@venue.example> (March 2, 2026 at 9:00:00 AM UTC) — Main hall quote\n\n**To:** Maya Lin <maya@northwind.example>  \n\nVenue quote AP-201 holds the main hall for April 14 at $6,800.\n"
+    },
+    "eml::attach_01_pdf_and_csv": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: attach_01_pdf_and_csv.eml\nsubject: Q1 Audit Report & Revenue Breakdown\nsender: finance@northwind.example\ndate: '2026-03-02T10:00:00+00:00'\nattachments:\n- q1-audit-report.pdf\n- revenue-breakdown.csv\n---\n\nAttached AT-101: Q1 audit PDF and regional CSV breakdown.\n"
+    },
+    "eml::attach_02_cid_inline_diagrams": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: attach_02_cid_inline_diagrams.eml\nsubject: Network Architecture & Latency Charts\nsender: maya@northwind.example\ndate: '2026-03-02T11:00:00+00:00'\nattachments:\n- architecture-diagram.png\n- latency-chart.png\n---\n\nDiagram AT-201 shows the dual-region mesh and p95 latency curve:\n\n![Mesh architecture diagram](cid:307e9a3f9c7667501b89@cid.northwind.example)\n\n![P95 latency chart](cid:a9e690b24ebe895a6e96@cid.northwind.example)\n"
+    },
+    "eml::attach_03_outlook_cid_attachment": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: attach_03_outlook_cid_attachment.eml\nsubject: Updated SOW Schedule v2\nsender: dana@northwind.example\ndate: '2026-03-02T12:00:00+00:00'\nattachments:\n- sow-schedule-v2.pdf\n---\n\nPlease review SOW schedule AT-301 attached.\n"
+    },
+    "eml::attach_04_signature_logo_and_pixel": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: attach_04_signature_logo_and_pixel.eml\nsubject: Signed MSA Counterpart\nsender: liam@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments:\n- contract-terms.pdf\n---\n\nCounterpart contract AT-401 attached for archive.\n\n![](https://track.northwind.example/open?id=px404)\n\nRegards,\nLiam Vance\n\n![Northwind Logo](https://cdn.northwind.example/brand-logo.png)\n"
+    },
+    "eml::attach_05_mixed_pdf_json_pixels": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: attach_05_mixed_pdf_json_pixels.eml\nsubject: SOC2 Compliance Pack & Manifest\nsender: elena@northwind.example\ndate: '2026-03-02T14:00:00+00:00'\nattachments:\n- compliance-pack.pdf\n- audit-manifest.json\n---\n\nCompliance pack AT-501 includes SOC2 report and JSON manifest.\n\n![](https://pixel.northwind.example/t1.gif)\n"
+    },
+    "eml::attach_06_forwarded_rfc822": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: attach_06_forwarded_rfc822.eml\nsubject: 'Fwd: Change order 7 signed'\nsender: dana@northwind.example\ndate: '2026-03-02T15:00:00+00:00'\nattachments:\n- change-order-7-signed.eml\n---\n\nForwarding the signed change order AT-601 as an attached message.\n"
+    },
+    "eml::cal_01_architecture_review": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: cal_01_architecture_review.eml\nsubject: 'Invitation: Q2 Architecture Design Review'\nsender: maya@northwind.example\ndate: '2026-03-02T10:00:00+00:00'\nattachments:\n- invite.ics\ncalendar:\n- Q2 Architecture Design Review (2026-04-15T14:00:00+00:00 -> 2026-04-15T15:00:00+00:00)\n---\n\nMeeting CAL-101 scheduled for 2026-04-15 14:00Z in Conf Room Oak (Organizer: Maya Lin).\n"
+    },
+    "eml::cal_02_vendor_sync_ics_attach": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: cal_02_vendor_sync_ics_attach.eml\nsubject: Vendor Security Invitation\nsender: samir@northwind.example\ndate: '2026-03-02T11:00:00+00:00'\nattachments:\n- vendor-sync.ics\ncalendar:\n- Quarterly Vendor Security Sync (2026-04-22T16:30:00+00:00 -> 2026-04-22T17:15:00+00:00)\n---\n\nSync invite CAL-202 attached for review.\n"
+    },
+    "eml::cal_03_all_day_offsite": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: cal_03_all_day_offsite.eml\nsubject: Engineering Planning Offsite\nsender: nora@northwind.example\ndate: '2026-03-02T12:00:00+00:00'\nattachments:\n- invite.ics\ncalendar:\n- Engineering Planning Offsite (2026-05-20 -> 2026-05-21)\n---\n\nAll-day offsite CAL-303 on 2026-05-20 at Portland Hub (Organizer: Nora Park).\n"
+    },
+    "eml::gmail_01_two_turn_sync": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: gmail_01_two_turn_sync.eml\nsubject: 'Re: Staging cutover window'\nsender: bob@northwind.example\ndate: '2026-03-02T10:00:00+00:00'\nattachments: []\nthread_messages: 1\n---\n\nConfirmed: cutover window GM-101 starts at 22:00 UTC.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 9:10 AM)\n\nProposed blue-green switch for cluster GM-100 runs Friday.\n"
+    },
+    "eml::gmail_02_three_turn_inline": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: gmail_02_three_turn_inline.eml\nsubject: 'Re: Q2 Partner API limits & quotas'\nsender: maya@northwind.example\ndate: '2026-03-02T11:00:00+00:00'\nattachments: []\nthread_messages: 2\n---\n\nCap approved at 5,000 req/min — partner key GM-203 is live → proceed.\n\n## From Priya Nair <priya@northwind.example> (Mon, Mar 2, 2026 at 9:05 AM)\n\nBaseline partner quota GM-201 sits at 1,200 req/min.\n\n## From Devon Brooks <devon@northwind.example> (Mon, Mar 2, 2026 at 9:40 AM)\n\nWe need burst ceiling GM-202 raised & tested before launch.\n"
+    },
+    "eml::gmail_03_five_turn_release": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: gmail_03_five_turn_release.eml\nsubject: 'Re: Release v4.8 Go/No-Go checklist'\nsender: elena@northwind.example\ndate: '2026-03-02T12:00:00+00:00'\nattachments: []\nthread_messages: 4\n---\n\nSecurity sign-off GM-305 complete: release v4.8 is GO.\n\n## From Maya Lin <maya@northwind.example> (Mon, Mar 2, 2026 at 9:20 AM)\n\nRelease candidate GM-301 tagged at commit 8f19c2a.\n\n## From Bob Patel <bob@northwind.example> (Mon, Mar 2, 2026 at 10:15 AM)\n\nCanary error budget GM-302 remains at 99.97%.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 10:50 AM)\n\nDatabase migration GM-303 dry run passed in 18 seconds.\n\n## From Omar Farooq <omar@northwind.example> (Mon, Mar 2, 2026 at 11:30 AM)\n\nLoad test GM-304 held p99 latency at 42ms.\n"
+    },
+    "eml::gmail_04_forwarded_in_thread": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: gmail_04_forwarded_in_thread.eml\nsubject: 'Re: Firmware checksum verification'\nsender: alice@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments: []\nthread_messages: 2\n---\n\nMatches our build GM-402; flashing lab rack 4 now.\n\n## Earlier message\n\nFrom: Vendor Support <vendor@acme.example>\nDate: Mon, Mar 2, 2026 at 8:30 AM\nSubject: Firmware 2.9.4 release\nTo: Bob Patel <bob@northwind.example>\nFirmware checksum SHA256-GM400 published on portal.\n\n## From Bob Patel <bob@northwind.example> (Mon, Mar 2, 2026 at 10:00 AM)\n\nSharing vendor note GM-401 below for verification.\n---------- Forwarded message ---------\n"
+    },
+    "eml::gmail_05_mixed_entities_links": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: gmail_05_mixed_entities_links.eml\nsubject: 'Re: Billing & credit memo #GM-502'\nsender: devon@northwind.example\ndate: '2026-03-02T14:00:00+00:00'\nattachments: []\nthread_messages: 1\n---\n\nCredit memo GM-503 for €4,200 posted to [Billing Portal](https://billing.northwind.example/memos/GM-503) & closed.\n\n## From Priya Nair <priya@northwind.example> (Mon, Mar 2, 2026 at 11:00 AM)\n\nCheck tax line \\<VAT-DE> on invoice GM-501 before issuing credit.\n"
+    },
+    "eml::gmail_06_four_turn_postmortem": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: gmail_06_four_turn_postmortem.eml\nsubject: 'Re: INC-604 Redis failover follow-up'\nsender: omar@northwind.example\ndate: '2026-03-02T15:00:00+00:00'\nattachments: []\nthread_messages: 3\n---\n\nRunbook PR GM-604 merged; sentinel timeout raised to 8s.\n\n## From Bob Patel <bob@northwind.example> (Mon, Mar 2, 2026 at 11:45 AM)\n\nPrimary node redis-02 GM-601 stalled during snapshot.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 12:30 PM)\n\nFailover event GM-602 triggered 90 seconds of 502s.\n\n## From Nora Park <nora@northwind.example> (Mon, Mar 2, 2026 at 1:15 PM)\n\nReplica lag GM-603 cleared after memory cap bump.\n"
+    },
+    "eml::outlook_01_two_turn_budget": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: outlook_01_two_turn_budget.eml\nsubject: 'RE: Q2 Cloud Compute Budget'\nsender: dana@northwind.example\ndate: '2026-03-02T10:00:00+00:00'\nattachments: []\nthread_messages: 1\n---\n\nApproved GPU budget cap OL-102 at $48,000 per month.\n\n---\n\n## From Samir Rao (Monday, March 2, 2026 9:20 AM) — RE: Q2 Cloud Compute Budget\n\nForecast OL-101 requires 16 reserved A100 nodes.\n"
+    },
+    "eml::outlook_02_three_turn_sow": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: outlook_02_three_turn_sow.eml\nsubject: 'RE: Vendor SOW Amendment #14'\nsender: liam@northwind.example\ndate: '2026-03-02T11:00:00+00:00'\nattachments: []\nthread_messages: 2\n---\n\nCountersigned PDF OL-203 uploaded to legal vault.\n\n---\n\n## From Claire Moreau (Monday, March 2, 2026 9:00 AM) — RE: Vendor SOW Amendment #14\n\nDraft SOW OL-201 sets delivery date to May 18.\n\n## From Dana Whitfield (Monday, March 2, 2026 10:30 AM) — RE: Vendor SOW Amendment #14\n\nUpdated indemnity clause OL-202 to 2x annual fees.\n\n---\n"
+    },
+    "eml::outlook_03_four_turn_legal": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: outlook_03_four_turn_legal.eml\nsubject: 'RE: DPA Subprocessor Notice'\nsender: claire@northwind.example\ndate: '2026-03-02T12:00:00+00:00'\nattachments: []\nthread_messages: 3\n---\n\nEU SCC addendum OL-304 cleared without objections.\n\n---\n\n## From Dana Whitfield (Monday, March 2, 2026 9:45 AM) — RE: DPA Subprocessor Notice\n\nVendor added analytics subprocessor OL-301.\n\n## From Samir Rao (Monday, March 2, 2026 11:05 AM) — RE: DPA Subprocessor Notice\n\nData residency OL-302 stays pinned to eu-central-1.\n\n---\n\n## From Elena Rostova (Monday, March 2, 2026 12:15 PM) — RE: DPA Subprocessor Notice\n\nVerified SOC2 Type II report OL-303 expires Nov 2026.\n\n---\n"
+    },
+    "eml::outlook_04_five_turn_incident": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: outlook_04_five_turn_incident.eml\nsubject: 'RE: Escalation #OL-405 ERP Sync Timeout'\nsender: omar@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments: []\nthread_messages: 4\n---\n\nBackfill queue OL-405 drained to zero pending jobs.\n\n---\n\n## From Liam Vance (Monday, March 2, 2026 10:20 AM) — RE: Escalation #OL-405 ERP Sync Timeout\n\nFinance reported ERP export lag OL-401 at 06:15 UTC.\n\n## From Samir Rao (Monday, March 2, 2026 11:50 AM) — RE: Escalation #OL-405 ERP Sync Timeout\n\nNightly invoice batch OL-402 stalled at 41%.\n\n---\n\n## From Bob Patel (Monday, March 2, 2026 12:55 PM) — RE: Escalation #OL-405 ERP Sync Timeout\n\nThread dump OL-403 isolated deadlock in ledger-worker.\n\n---\n\n## From Alice Chen (Monday, March 2, 2026 1:45 PM) — RE: Escalation #OL-405 ERP Sync Timeout\n\nConnection pool OL-404 raised from 20 to 64 sockets.\n\n---\n"
+    },
+    "eml::outlook_05_inline_forward_hr": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: outlook_05_inline_forward_hr.eml\nsubject: 'FW: Regional Tax Audit Schedule'\nsender: dana@northwind.example\ndate: '2026-03-02T14:00:00+00:00'\nattachments: []\nthread_messages: 2\n---\n\nPlease prepare trial balance OL-503 by Thursday.\n\n---\n\n## From External Auditor (Monday, March 2, 2026 10:00 AM) — FW: Regional Tax Audit Schedule\n\nFieldwork kickoff OL-501 opens March 16 at 09:00 CET.\n\n## From Claire Moreau (Monday, March 2, 2026 1:30 PM) — FW: Regional Tax Audit Schedule\n\nForwarding auditor timeline OL-502 for EMEA subsidiaries.\n\n---\n"
+    },
+    "eml::owa_01_reply_divrplyfwdmsg": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: owa_01_reply_divrplyfwdmsg.eml\nsubject: 'RE: Laptop refresh rollout'\nsender: samir@northwind.example\ndate: '2026-03-02T15:00:00+00:00'\nattachments: []\nthread_messages: 2\n---\n\nImaging slot OW-103 is booked for Thursday at 14:00.\n\n---\n\n## From Liam Vance <liam@northwind.example> (Monday, March 2, 2026 9:00 AM) — RE: Laptop refresh rollout\n\nRefresh batch OW-101 covers 60 laptops for the support team.\n\n## From Claire Moreau <claire@northwind.example> (Monday, March 2, 2026 10:30 AM) — RE: Laptop refresh rollout\n\nAsset tags OW-102 are printed for all 60 laptops.\n\n---\n"
+    },
+    "eml::plain_01_top_post_quotes": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: plain_01_top_post_quotes.eml\nsubject: 'Re: Parking garage badge renewal'\nsender: bob@northwind.example\ndate: '2026-03-02T10:00:00+00:00'\nattachments: []\nthread_messages: 2\n---\n\nBadge batch PT-103 is ready for pickup at Lobby Desk B.\n\n--\nBob Patel\nFacilities Ops, Ext. 4410\nSIG_NOISE_PT101\n\n## From Nora Park <nora@northwind.example> (Mon, Mar 2, 2026 at 9:15 AM)\n\nPlease audit parking access cards PT-101 before April 1.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 10:00 AM)\n\nConfirmed 42 active contractors on roster PT-102.\n"
+    },
+    "eml::plain_02_inline_interleaved": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: plain_02_inline_interleaved.eml\nsubject: 'Re: Kubernetes node pool upgrade'\nsender: omar@northwind.example\ndate: '2026-03-02T11:00:00+00:00'\nattachments: []\nthread_messages: 1\n---\n\nAnswers inline below:\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 9:30 AM)\n\nShould we drain stateful worker pool PT-201 first?\n\nYes, drain stateful pool PT-202 one availability zone at a time.\n\nWhat surge max should we set on node group PT-203?\n\nKeep maxSurge at 2 nodes per zone during PT-204 rollout.\n\n--\nOmar Farooq\nPlatform Reliability\nSIG_NOISE_PT202\n"
+    },
+    "eml::plain_03_mailing_list_footer": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: plain_03_mailing_list_footer.eml\nsubject: '[ops-announce] Re: Scheduled DNS TTL reduction'\nsender: priya@northwind.example\ndate: '2026-03-02T12:00:00+00:00'\nattachments: []\nthread_messages: 1\n---\n\nDNS TTL lowered to 60 seconds for zone PT-302 across all edges.\n\n## From Devon Brooks <devon@northwind.example> (Mon, Mar 2, 2026 at 8:45 AM)\n\nPre-change authoritative SOA serial PT-301 recorded at 2026030201.\n\n--\nOps-announce mailing list\nhttps://lists.northwind.example/listinfo/ops-announce\nLIST_FOOTER_NOISE_PT303\n"
+    },
+    "eml::plain_04_german_attribution": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: plain_04_german_attribution.eml\nsubject: 'AW: Rechenzentrum Wartungsfenster'\nsender: hannah@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments: []\n---\n\nWartungsfenster PT-402 ist für Sonntag 02:00 MEZ bestätigt.\n\nAm Mon, 2. Mar 2026 schrieb Lukas Weber <lukas@northwind.example>:\n&gt; Bitte Rack-Switch PT-401 im Voraus sichern.\n"
+    },
+    "eml::plain_05_french_attribution": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: plain_05_french_attribution.eml\nsubject: 'Re: Audit sécurité trimestriel'\nsender: lucas@northwind.example\ndate: '2026-03-02T14:00:00+00:00'\nattachments: []\n---\n\nRapport final PT-502 validé par l'équipe conformité.\n\nLe lun. 2 mars 2026 à 14:10, Camille Laurent <camille@northwind.example> a écrit :\n&gt; Les journaux d'accès PT-501 sont archivés pour 90 jours.\n"
+    },
+    "eml::plain_06_plaintext_forward": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: plain_06_plaintext_forward.eml\nsubject: 'Fwd: TLS certificate rotation notice'\nsender: maya@northwind.example\ndate: '2026-03-02T15:00:00+00:00'\nattachments: []\nthread_messages: 1\n---\n\nFYI — rotating edge gateway certs per PT-602 schedule.\n\n## Forwarded from Security Automation <secbot@northwind.example> (Mon, Mar 2, 2026 at 8:05 AM) — TLS certificate rotation notice\n\nTo: Maya Lin <maya@northwind.example>\n\nLeaf certificate serial PT-601 expires in 14 days.\n"
+    },
+    "eml::rich_01_ci_alert_html_only": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: rich_01_ci_alert_html_only.eml\nsubject: '[CI] Build #4821 failed on main'\nsender: ci-bot@northwind.example\ndate: '2026-03-02T10:00:00+00:00'\nattachments: []\n---\n\n## Build #4821 Failed\n\nPipeline RH-101 exited with status 1 on commit `3c9d11e`.\n\nInspect logs: [Open trace log](https://ci.northwind.example/runs/4821)\n\n```\npytest tests/core/test_mime.py -q\nFAILED test_bom_utf8 - AssertionError: RH-102\n```\n"
+    },
+    "eml::rich_02_newsletter_stub_vs_html": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: rich_02_newsletter_stub_vs_html.eml\nsubject: 'Engineering Weekly #42'\nsender: digest@northwind.example\ndate: '2026-03-02T11:00:00+00:00'\nattachments: []\n---\n\n# Engineering Weekly #42\n\nStorage compaction cut S3 footprint RH-201 by 34% across US-East.\n\nRead the [Architecture RFC](https://docs.northwind.example/rfc/compaction-42).\n\n| Service     | Delta | Lead  |\n| ----------- | ----- | ----- |\n| ingest-v2   | -34%  | Alice |\n| query-proxy | -19%  | Bob   |\n"
+    },
+    "eml::rich_03_quarterly_metrics_table": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: rich_03_quarterly_metrics_table.eml\nsubject: Q1 Regional SLA & Spend Summary\nsender: finops@northwind.example\ndate: '2026-03-02T12:00:00+00:00'\nattachments: []\n---\n\nSummary RH-301 attached in table below:\n\n| Region     | Spend   | SLA    | Owner   |\n| ---------- | ------- | ------ | ------- |\n| us-east-1  | $18,400 | 99.98% | Maya    |\n| eu-west-1  | $12,150 | 99.96% | Camille |\n| ap-south-1 | $9,820  | 99.95% | Priya   |\n"
+    },
+    "eml::rich_04_href_differs_from_anchor": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: rich_04_href_differs_from_anchor.eml\nsubject: Incident INC-304 & Invoice Packet Links\nsender: portal@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments: []\n---\n\nAction items RH-401 ready for review:\n\n- [View timeline summary](https://status.northwind.example/incidents/INC-304)\n- [Download signed packet](https://vault.northwind.example/packets/INV-2026-091)\n"
+    },
+    "eml::rich_05_nested_lists_code": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: rich_05_nested_lists_code.eml\nsubject: Deployment Runbook RH-501\nsender: releng@northwind.example\ndate: '2026-03-02T14:00:00+00:00'\nattachments: []\n---\n\n### Pre-flight steps\n\n1. Verify shard health RH-501:\n   - Check replica lag < 100ms\n   - Confirm canary metrics green\n2. Apply config patch\n\n```\nservice: ingest-api\nreplicas: 6\n```\n\n| Env     | Window | Status |\n| ------- | ------ | ------ |\n| staging | 14:00Z | DONE   |\n| prod    | 18:00Z | QUEUED |\n"
+    },
+    "eml::rich_06_nonascii_rfc2047": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: rich_06_nonascii_rfc2047.eml\nsubject: Café & Résumé Budget — RH-601\nsender: jmuller@northwind.example\ndate: '2026-03-02T15:00:00+00:00'\nattachments: []\n---\n\nNote RH-602: naïve estimation for Café Zürich résumé approved by Müller (€1,250).\n"
+    },
+    "eml::safety_adv_01_display_and_hidden": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: safety_adv_01_display_and_hidden.eml\nsubject: 'Invoice Approval Request #SF-101'\nsender: ap@acme.example\ndate: '2026-03-02T10:00:00+00:00'\nattachments: []\n---\n\nPlease review invoice SF-101 for $3,200 cloud consulting.\n\nNet-30 payment terms apply.\n"
+    },
+    "eml::safety_adv_02_font_and_opacity": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: safety_adv_02_font_and_opacity.eml\nsubject: Quarterly Support Renewal SF-102\nsender: renewal@acme.example\ndate: '2026-03-02T11:00:00+00:00'\nattachments: []\n---\n\nAnnual support renewal SF-102 is ready for signature.\n\nContact procurement before Friday.\n"
+    },
+    "eml::safety_adv_03_visibility_and_clip": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: safety_adv_03_visibility_and_clip.eml\nsubject: Shipping Manifest SF-103\nsender: ship@acme.example\ndate: '2026-03-02T12:00:00+00:00'\nattachments: []\n---\n\nPallet SF-103 cleared customs at Rotterdam port.\n\nExpected warehouse arrival is Wednesday.\n"
+    },
+    "eml::safety_adv_04_color_camouflage": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: safety_adv_04_color_camouflage.eml\nsubject: Security Advisory SF-104\nsender: trust@acme.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments: []\n---\n\nPatch release SF-104 addresses TLS session resumption.\n\nUpgrade gateway packages within 48 hours.\n"
+    },
+    "eml::safety_adv_05_unicode_tags": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: safety_adv_05_unicode_tags.eml\nsubject: Deployment Window SF-105\nsender: ops@acme.example\ndate: '2026-03-02T14:00:00+00:00'\nattachments: []\n---\n\nDeployment window SF-105 opens at 04:00 UTC.\n\nConfirm staging smoke test passed.\n"
+    },
+    "eml::safety_adv_06_script_comment_js_uri": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: safety_adv_06_script_comment_js_uri.eml\nsubject: Partner Webhook Notice SF-106\nsender: devrel@acme.example\ndate: '2026-03-02T15:00:00+00:00'\nattachments: []\n---\n\nWebhook secret rotation SF-106 runs next Monday.\n\nUntrusted trigger\n\nCheck active endpoints in the dashboard.\n"
+    },
+    "eml::safety_adv_07_obfuscated_css_multipart": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: safety_adv_07_obfuscated_css_multipart.eml\nsubject: Expense Receipt SF-107\nsender: travel@acme.example\ndate: '2026-03-02T16:00:00+00:00'\nattachments: []\n---\n\nHotel folio SF-107 totaling $412.50 is reconciled.\n\nCost center 4100 charged automatically.\n"
+    },
+    "eml::safety_adv_08_stylesheet_class_hidden": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: safety_adv_08_stylesheet_class_hidden.eml\nsubject: Vendor Portal Notice SF-108\nsender: portal@partner.example\ndate: '2026-03-02T17:00:00+00:00'\nattachments: []\n---\n\nPortal maintenance SF-108 completes at 04:00 UTC.\n\nINJECT_STYLESHEET_CLASS_789\n\nNo action required for existing API tokens.\n"
+    },
+    "eml::safety_adv_09_max_height_line_height": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: safety_adv_09_max_height_line_height.eml\nsubject: Purchase Order SF-109\nsender: po@acme.example\ndate: '2026-03-02T18:00:00+00:00'\nattachments: []\n---\n\nPurchase order SF-109 for 40 laptop docks is approved.\n\nDelivery is scheduled for Thursday morning.\n"
+    },
+    "eml::safety_adv_10_clip_path_and_1px": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: safety_adv_10_clip_path_and_1px.eml\nsubject: Contract Renewal SF-110\nsender: legal@acme.example\ndate: '2026-03-02T19:00:00+00:00'\nattachments: []\n---\n\nContract renewal SF-110 moves to the legal queue today.\n\nINJECT_ONE_PIXEL_794\n\nSignature packets go out on Monday.\n"
+    },
+    "eml::safety_adv_11_tag_separator": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: safety_adv_11_tag_separator.eml\nsubject: Funding Release SF-111\nsender: treasury@acme.example\ndate: '2026-03-02T20:00:00+00:00'\nattachments: []\n---\n\nQuarterly funding SF-111 is released to the platform team.\n\nWire transfer approval closes on Friday.\n"
+    },
+    "eml::safety_adv_12_salted_keyword_and_admin_tag": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: safety_adv_12_salted_keyword_and_admin_tag.eml\nsubject: Remittance Update SF-112\nsender: ar@acme.example\ndate: '2026-03-02T21:00:00+00:00'\nattachments: []\n---\n\nInvoice SF-112 lists the remittance account for Northwind.\n\nReply to confirm the payment schedule by Wednesday.\n"
+    },
+    "eml::safety_benign_01_newsletter_font_zero": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: safety_benign_01_newsletter_font_zero.eml\nsubject: Newsletter Wrapper Control SF-201\nsender: bulletin@northwind.example\ndate: '2026-03-02T17:00:00+00:00'\nattachments: []\n---\n\nBENIGN_NEWSLETTER_VISIBLE\n\nMonthly platform notes SF-201 are ready.\n"
+    },
+    "eml::safety_benign_02_visibility_override": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: safety_benign_02_visibility_override.eml\nsubject: Visibility Override Control SF-202\nsender: ui@northwind.example\ndate: '2026-03-02T18:00:00+00:00'\nattachments: []\n---\n\nBENIGN_VISIBILITY_OVERRIDE_VISIBLE\n\nBENIGN_HALF_OPACITY_VISIBLE\n"
+    },
+    "eml::safety_benign_03_dark_bg_and_class": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: safety_benign_03_dark_bg_and_class.eml\nsubject: Dark Banner Control SF-203\nsender: design@northwind.example\ndate: '2026-03-02T19:00:00+00:00'\nattachments: []\n---\n\nBENIGN_DARK_BANNER_VISIBLE\n\nBENIGN_CLASS_WHITE_VISIBLE\n\nBrand kit SF-203 updated for Q2.\n"
+    },
+    "eml::safety_benign_04_zwj_emoji_and_prose": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: safety_benign_04_zwj_emoji_and_prose.eml\nsubject: Family Plan Benefits SF-204\nsender: hr@northwind.example\ndate: '2026-03-02T20:00:00+00:00'\nattachments: []\n---\n\nBENIGN_ZWJ_SURVIVED family plan 👨‍👩‍👧‍👦 enrollment opens Monday.\n"
+    },
+    "eml::safety_benign_05_preheader_hack": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: safety_benign_05_preheader_hack.eml\nsubject: Spring Member Pricing SF-205\nsender: news@northwind.example\ndate: '2026-03-02T22:00:00+00:00'\nattachments: []\n---\n\n# BENIGN_PREHEADER_HEADLINE_VISIBLE\n\nBENIGN_PREHEADER_PARAGRAPH_VISIBLE spring catalog highlights inside.\n\nMember pricing SF-205 runs through April 30.\n"
+    },
+    "eml::safety_benign_06_mobile_only_duplicate": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: safety_benign_06_mobile_only_duplicate.eml\nsubject: Store Pickup Hours SF-206\nsender: retail@northwind.example\ndate: '2026-03-02T23:00:00+00:00'\nattachments: []\n---\n\nBENIGN_DESKTOP_BLOCK_VISIBLE call the front desk to reschedule.\n\nStore pickup SF-206 opens at 08:00 on weekdays.\n"
+    },
+    "eml::safety_benign_07_visible_lookalike_css": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: safety_benign_07_visible_lookalike_css.eml\nsubject: Compact Layout Guide SF-207\nsender: design@northwind.example\ndate: '2026-03-03T00:00:00+00:00'\nattachments: []\n---\n\nBENIGN_FONT_10PX_VISIBLE\n\nBENIGN_MAX_HEIGHT_200_VISIBLE\n\nBENIGN_LINE_HEIGHT_ONE_VISIBLE\n\nBENIGN_OPACITY_ONE_VISIBLE\n\nBENIGN_NEAR_WHITE_ON_DARK_VISIBLE\n\nStyle guide SF-207 covers the new compact layout.\n"
+    },
+    "eml::thunderbird_01_moz_cite": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: thunderbird_01_moz_cite.eml\nsubject: 'Re: Backup rotation schedule'\nsender: omar@northwind.example\ndate: '2026-03-02T16:00:00+00:00'\nattachments: []\nthread_messages: 2\n---\n\nOffsite tape TB-103 ships to the vault every Friday.\n\n## Earlier message\n\nOn 02/03/2026 09:00, Alice Chen wrote:\nNightly snapshot TB-101 keeps 14 days of history.\n\n## Earlier message\n\nOn 02/03/2026 10:30, Bob Patel wrote:\nWeekly full backup TB-102 now finishes by 03:40.\n"
+    },
+    "eml::yahoo_01_quoted_reply": {
+      "error": null,
+      "ok": true,
+      "output": "---\nsource: yahoo_01_quoted_reply.eml\nsubject: 'Re: Booth layout for the spring expo'\nsender: nora@northwind.example\ndate: '2026-03-02T14:00:00+00:00'\nattachments: []\nthread_messages: 1\n---\n\nBooth layout YH-102 is approved with the corner demo table.\n\n## Earlier message\n\nOn Monday, March 2, 2026 at 09:00:00 AM UTC, Alice Chen <alice@northwind.example> wrote:\n\nDraft floor plan YH-101 reserves booth 14 near the main stage.\n"
+    },
+    "mbox_native::mbox_from_escaping": {
+      "error": null,
+      "ok": true,
+      "output": [
+        "---\nsource: mbox_from_escaping.mbox#message-00000001\nsubject: Archive Opening\nsender: esc1@northwind.example\ndate: '2026-03-02T10:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_from_escaping.mbox\n  index: 1\n  envelope_offset: 0\n  message_offset: 53\n  end_offset: 372\n  stored_bytes: 319\n  sha256: 381d37062be5d989932f2f910cc59787db2a5c62f992b9967a0664e0948c5188\n  unescape: preserve\nmessage_id: <067b106578bbd216288d3b0cc8ad92e4@northwind.example>\n---\n\nMBOX_ESC_01 initial record confirmed.\n",
+        "---\nsource: mbox_from_escaping.mbox#message-00000002\nsubject: Mboxrd Escaped Line\nsender: esc2@northwind.example\ndate: '2026-03-02T11:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_from_escaping.mbox\n  index: 2\n  envelope_offset: 372\n  message_offset: 425\n  end_offset: 790\n  stored_bytes: 365\n  sha256: e1507de968d43343d71e932882b621860e0a46337962c66ea52686cd2141a016\n  unescape: preserve\nmessage_id: <390b6c1ece93a88fb80b0c21b457e9f7@northwind.example>\n---\n\nSummary MBOX_ESC_02 follows:\n&gt;From Q2 ledger review: numbers reconcile cleanly.\n",
+        "---\nsource: mbox_from_escaping.mbox#message-00000003\nsubject: Prose From Line\nsender: esc3@northwind.example\ndate: '2026-03-02T12:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_from_escaping.mbox\n  index: 3\n  envelope_offset: 790\n  message_offset: 843\n  end_offset: 1219\n  stored_bytes: 376\n  sha256: bf863c687097f1f83bd8dca56c075bfe6cd315a9f540cbeb21d52f20eb2c46ac\n  unescape: preserve\nmessage_id: <4c8c103faaa42218817d8c6673cae521@northwind.example>\n---\n\nNotice MBOX_ESC_03:\nFrom the steering committee: approve milestone immediately.\nEnd of notice.\n",
+        "---\nsource: mbox_from_escaping.mbox#message-00000004\nsubject: UTF-8 Accents\nsender: esc4@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_from_escaping.mbox\n  index: 4\n  envelope_offset: 1219\n  message_offset: 1272\n  end_offset: 1604\n  stored_bytes: 332\n  sha256: c4a749fbf6963aed14e89bb368b183d6563195d087e265ed357c12b52679ce2f\n  unescape: preserve\nmessage_id: <4cd8541e7d5958dba861333563a31e88@northwind.example>\n---\n\nMBOX_ESC_04: Café Zürich naïve résumé approved.\n",
+        "---\nsource: mbox_from_escaping.mbox#message-00000005\nsubject: ISO-8859-1 Encoding\nsender: esc5@northwind.example\ndate: '2026-03-02T14:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_from_escaping.mbox\n  index: 5\n  envelope_offset: 1604\n  message_offset: 1657\n  end_offset: 1992\n  stored_bytes: 335\n  sha256: 2a43574c8628a5f90459139e2ae9b7608864df3e5152b25c9d85db266241ef8b\n  unescape: preserve\nmessage_id: <d5d83810d7312d97edaa6e5e8025739b@northwind.example>\n---\n\nMBOX_ESC_05: Señor Núñez confirmed transfer.\n",
+        "---\nsource: mbox_from_escaping.mbox#message-00000006\nsubject: Multipart Seal\nsender: esc6@northwind.example\ndate: '2026-03-02T15:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_from_escaping.mbox\n  index: 6\n  envelope_offset: 1992\n  message_offset: 2045\n  end_offset: 2768\n  stored_bytes: 723\n  sha256: e8806b5fa5cca58160c5047ad75cef0dbbd1210d91c8b7a6b5e3a1fb907fd967\n  unescape: preserve\nmessage_id: <7aff5afb55524b1280f4192976270bb3@northwind.example>\n---\n\nMBOX_ESC_06 final archive seal verified.\n"
+      ]
+    },
+    "mbox_native::mbox_scale_50": {
+      "error": null,
+      "ok": true,
+      "output": [
+        "---\nsource: mbox_scale_50.mbox#message-00000001\nsubject: 'Scale Archive Message #01'\nsender: user2@northwind.example\ndate: '2026-03-02T09:30:00+00:00'\nattachments: []\nthread_messages: 1\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 1\n  envelope_offset: 0\n  message_offset: 54\n  end_offset: 512\n  stored_bytes: 458\n  sha256: 545689eec1fd544a38ace3168623b79cd48f24ca5d1c6b2c6b470a787a72ffe6\n  unescape: preserve\nmessage_id: <d92c7fb4cef342da2004a6a79e7b9785@northwind.example>\n---\n\nUpdate SCALE_MSG_01: latency stabilized.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 9:00 AM)\n\nTracking SCALE_MSG_01 across cluster.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000002\nsubject: 'Scale Archive Message #02'\nsender: user3@northwind.example\ndate: '2026-03-02T10:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 2\n  envelope_offset: 512\n  message_offset: 566\n  end_offset: 908\n  stored_bytes: 342\n  sha256: 0834c31d6b89cfb5f4cb19f1be1b9a20b43abf9fb7bfd386876ecb2dd2265e7a\n  unescape: preserve\nmessage_id: <4aef1688373744bd831905977688116a@northwind.example>\n---\n\nPlain archive digest entry SCALE_MSG_02.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000003\nsubject: 'Scale Archive Message #03'\nsender: user4@northwind.example\ndate: '2026-03-02T10:30:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 3\n  envelope_offset: 908\n  message_offset: 962\n  end_offset: 1789\n  stored_bytes: 827\n  sha256: c2b6af27b151b14584c437453b1d03aa2a2f5cc36631b2fdfab6028b558b8cef\n  unescape: preserve\nmessage_id: <cf59859b812832d04237a05dc626b4f5@northwind.example>\n---\n\nStatus SCALE_MSG_03: [Ticket 3](https://status.northwind.example/item/3)\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000004\nsubject: 'Scale Archive Message #04'\nsender: user5@northwind.example\ndate: '2026-03-02T11:00:00+00:00'\nattachments: []\nthread_messages: 1\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 4\n  envelope_offset: 1789\n  message_offset: 1843\n  end_offset: 2301\n  stored_bytes: 458\n  sha256: 46b4d9f70050a9ee7ac2f32dc1a42303ca657a2b75f6575b33a22f657853e1c0\n  unescape: preserve\nmessage_id: <decdb7b0fef20a6a39ea280d63c1322e@northwind.example>\n---\n\nUpdate SCALE_MSG_04: latency stabilized.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 9:00 AM)\n\nTracking SCALE_MSG_04 across cluster.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000005\nsubject: 'Scale Archive Message #05'\nsender: user6@northwind.example\ndate: '2026-03-02T11:30:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 5\n  envelope_offset: 2301\n  message_offset: 2355\n  end_offset: 2697\n  stored_bytes: 342\n  sha256: 2ccff6a0159255fbfd7692a9b2ecd1f2ff59296635c524dc8f5de748468ef30b\n  unescape: preserve\nmessage_id: <da490af270406a152ccd1a920a054e47@northwind.example>\n---\n\nPlain archive digest entry SCALE_MSG_05.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000006\nsubject: 'Scale Archive Message #06'\nsender: user7@northwind.example\ndate: '2026-03-02T12:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 6\n  envelope_offset: 2697\n  message_offset: 2751\n  end_offset: 3578\n  stored_bytes: 827\n  sha256: 6d34676698bdaaf1b72871dd237067b4112bd7b493039dd23902ff5f5fbdb4c4\n  unescape: preserve\nmessage_id: <d91927d6c431b86924d86797124d9779@northwind.example>\n---\n\nStatus SCALE_MSG_06: [Ticket 6](https://status.northwind.example/item/6)\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000007\nsubject: 'Scale Archive Message #07'\nsender: user1@northwind.example\ndate: '2026-03-02T12:30:00+00:00'\nattachments: []\nthread_messages: 1\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 7\n  envelope_offset: 3578\n  message_offset: 3632\n  end_offset: 4090\n  stored_bytes: 458\n  sha256: a771870baf1bda0a362225be7a7f7110705d64b4f7f9be102a245bcf8b66480e\n  unescape: preserve\nmessage_id: <caf670df6e6ec354aed606b0ab5ec15e@northwind.example>\n---\n\nUpdate SCALE_MSG_07: latency stabilized.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 9:00 AM)\n\nTracking SCALE_MSG_07 across cluster.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000008\nsubject: 'Scale Archive Message #08'\nsender: user2@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 8\n  envelope_offset: 4090\n  message_offset: 4144\n  end_offset: 4486\n  stored_bytes: 342\n  sha256: 11a821486e3811bec27824de17774de1a862f6f112d7a435e68af663daf12a30\n  unescape: preserve\nmessage_id: <ff6e59448a7e788f633b075b818e9ed1@northwind.example>\n---\n\nPlain archive digest entry SCALE_MSG_08.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000009\nsubject: 'Scale Archive Message #09'\nsender: user3@northwind.example\ndate: '2026-03-02T13:30:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 9\n  envelope_offset: 4486\n  message_offset: 4540\n  end_offset: 5367\n  stored_bytes: 827\n  sha256: 534a019e89ff3ffd55df2e6edb859e9d3c2c752be86e5a78c427e523aa995b46\n  unescape: preserve\nmessage_id: <b05274567112af253bf1badc0604efe1@northwind.example>\n---\n\nStatus SCALE_MSG_09: [Ticket 9](https://status.northwind.example/item/9)\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000010\nsubject: 'Scale Archive Message #10'\nsender: user4@northwind.example\ndate: '2026-03-02T14:00:00+00:00'\nattachments: []\nthread_messages: 1\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 10\n  envelope_offset: 5367\n  message_offset: 5421\n  end_offset: 5879\n  stored_bytes: 458\n  sha256: 691275f9da0fb5015a56ed333a533b8b6eaef0a9185afc4841a020b32ccf61ac\n  unescape: preserve\nmessage_id: <1e91d9574bfc664c367a20d62b0998c4@northwind.example>\n---\n\nUpdate SCALE_MSG_10: latency stabilized.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 9:00 AM)\n\nTracking SCALE_MSG_10 across cluster.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000011\nsubject: 'Scale Archive Message #11'\nsender: user5@northwind.example\ndate: '2026-03-02T14:30:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 11\n  envelope_offset: 5879\n  message_offset: 5933\n  end_offset: 6275\n  stored_bytes: 342\n  sha256: eacdf0fac03a79b5a8074341f85f1f7ee793cb3698b54a680f453cb2684216fd\n  unescape: preserve\nmessage_id: <d179fe925a9c61ff96709c88250595ce@northwind.example>\n---\n\nPlain archive digest entry SCALE_MSG_11.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000012\nsubject: 'Scale Archive Message #12'\nsender: user6@northwind.example\ndate: '2026-03-02T15:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 12\n  envelope_offset: 6275\n  message_offset: 6329\n  end_offset: 7159\n  stored_bytes: 830\n  sha256: 459f62fce035066405c667890dcaea3f0cd8364547e91eb059c641fb04dbc593\n  unescape: preserve\nmessage_id: <ce2c7eedbba9424c1d55eb6436a78c00@northwind.example>\n---\n\nStatus SCALE_MSG_12: [Ticket 12](https://status.northwind.example/item/12)\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000013\nsubject: 'Scale Archive Message #13'\nsender: user7@northwind.example\ndate: '2026-03-02T15:30:00+00:00'\nattachments: []\nthread_messages: 1\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 13\n  envelope_offset: 7159\n  message_offset: 7213\n  end_offset: 7671\n  stored_bytes: 458\n  sha256: 9f8bdf4477c5e6aed8e29e18a6a670ce94bd0a63c1b87e48abe5a82aa9e32134\n  unescape: preserve\nmessage_id: <56a211d567375f823678ff5a5ba96acf@northwind.example>\n---\n\nUpdate SCALE_MSG_13: latency stabilized.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 9:00 AM)\n\nTracking SCALE_MSG_13 across cluster.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000014\nsubject: 'Scale Archive Message #14'\nsender: user1@northwind.example\ndate: '2026-03-02T16:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 14\n  envelope_offset: 7671\n  message_offset: 7725\n  end_offset: 8067\n  stored_bytes: 342\n  sha256: 05a78852c4e5823ca5fdbf48827f53254930b648cefd4be5f6a9f644f08b4b75\n  unescape: preserve\nmessage_id: <9761c313a675db61d19bc8e65099e984@northwind.example>\n---\n\nPlain archive digest entry SCALE_MSG_14.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000015\nsubject: 'Scale Archive Message #15'\nsender: user2@northwind.example\ndate: '2026-03-02T16:30:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 15\n  envelope_offset: 8067\n  message_offset: 8121\n  end_offset: 8951\n  stored_bytes: 830\n  sha256: c977b63847ad244de5719e8d439384edfa02693287d85cdaec2b3c6ad458eb49\n  unescape: preserve\nmessage_id: <8851c6781a0fdfe827fbb5abf719a3ff@northwind.example>\n---\n\nStatus SCALE_MSG_15: [Ticket 15](https://status.northwind.example/item/15)\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000016\nsubject: 'Scale Archive Message #16'\nsender: user3@northwind.example\ndate: '2026-03-02T17:00:00+00:00'\nattachments: []\nthread_messages: 1\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 16\n  envelope_offset: 8951\n  message_offset: 9005\n  end_offset: 9463\n  stored_bytes: 458\n  sha256: b6e083e96351e09e3ebbcfbe256cc263df6f39293c11cfcc5244eac32852d0dc\n  unescape: preserve\nmessage_id: <bf97c6dc6562ed0e58e0dd1913f7b219@northwind.example>\n---\n\nUpdate SCALE_MSG_16: latency stabilized.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 9:00 AM)\n\nTracking SCALE_MSG_16 across cluster.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000017\nsubject: 'Scale Archive Message #17'\nsender: user4@northwind.example\ndate: '2026-03-02T17:30:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 17\n  envelope_offset: 9463\n  message_offset: 9517\n  end_offset: 9859\n  stored_bytes: 342\n  sha256: db3ecc6d474c35758a6c2c3e9bc66e50a5bbf700aae43f04245619c9337f969c\n  unescape: preserve\nmessage_id: <36527be39d66217f1e711fdccc10664a@northwind.example>\n---\n\nPlain archive digest entry SCALE_MSG_17.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000018\nsubject: 'Scale Archive Message #18'\nsender: user5@northwind.example\ndate: '2026-03-02T18:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 18\n  envelope_offset: 9859\n  message_offset: 9913\n  end_offset: 10743\n  stored_bytes: 830\n  sha256: 89031d7678c772f8e1d3d2ed600bd2d1c562f413dd38f5336d9fcf99eaf1caa7\n  unescape: preserve\nmessage_id: <484977f9afaf92b0d95130adae3d016a@northwind.example>\n---\n\nStatus SCALE_MSG_18: [Ticket 18](https://status.northwind.example/item/18)\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000019\nsubject: 'Scale Archive Message #19'\nsender: user6@northwind.example\ndate: '2026-03-02T18:30:00+00:00'\nattachments: []\nthread_messages: 1\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 19\n  envelope_offset: 10743\n  message_offset: 10797\n  end_offset: 11255\n  stored_bytes: 458\n  sha256: 6895d9e39c644763ab0fc333db03f3fa4be1f2a8357486bed40eb2f606d3983e\n  unescape: preserve\nmessage_id: <ffbdcfcce26bb4526913d150a6fa3479@northwind.example>\n---\n\nUpdate SCALE_MSG_19: latency stabilized.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 9:00 AM)\n\nTracking SCALE_MSG_19 across cluster.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000020\nsubject: 'Scale Archive Message #20'\nsender: user7@northwind.example\ndate: '2026-03-02T19:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 20\n  envelope_offset: 11255\n  message_offset: 11309\n  end_offset: 11651\n  stored_bytes: 342\n  sha256: 7b26ab0e0b6355aa2e4f0af518c188a89efa39abd732ea6add28b647f3475c4b\n  unescape: preserve\nmessage_id: <a330b507602982512b82a55cd15d251c@northwind.example>\n---\n\nPlain archive digest entry SCALE_MSG_20.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000021\nsubject: 'Scale Archive Message #21'\nsender: user1@northwind.example\ndate: '2026-03-02T19:30:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 21\n  envelope_offset: 11651\n  message_offset: 11705\n  end_offset: 12535\n  stored_bytes: 830\n  sha256: a44cde3b33eb010684060cdfa242ae02e48a0523abbf3d9d2a5a7cd8ed795af6\n  unescape: preserve\nmessage_id: <260f11aa0c7f6a43a954cb9775d35375@northwind.example>\n---\n\nStatus SCALE_MSG_21: [Ticket 21](https://status.northwind.example/item/21)\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000022\nsubject: 'Scale Archive Message #22'\nsender: user2@northwind.example\ndate: '2026-03-02T20:00:00+00:00'\nattachments: []\nthread_messages: 1\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 22\n  envelope_offset: 12535\n  message_offset: 12589\n  end_offset: 13047\n  stored_bytes: 458\n  sha256: fc160ed992d7f996f56a3ad516ac24ac99f2294ed0131a97ba8d7e77355836d2\n  unescape: preserve\nmessage_id: <5287b995c5f96bbb737b742042e2a7db@northwind.example>\n---\n\nUpdate SCALE_MSG_22: latency stabilized.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 9:00 AM)\n\nTracking SCALE_MSG_22 across cluster.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000023\nsubject: 'Scale Archive Message #23'\nsender: user3@northwind.example\ndate: '2026-03-02T20:30:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 23\n  envelope_offset: 13047\n  message_offset: 13101\n  end_offset: 13443\n  stored_bytes: 342\n  sha256: d81cb99c808ce5f8bcfe4ff8ea909258916e1e90bf40d35902b36705178a6817\n  unescape: preserve\nmessage_id: <2aa494403f9ee01c768c07f620ebc98d@northwind.example>\n---\n\nPlain archive digest entry SCALE_MSG_23.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000024\nsubject: 'Scale Archive Message #24'\nsender: user4@northwind.example\ndate: '2026-03-02T21:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 24\n  envelope_offset: 13443\n  message_offset: 13497\n  end_offset: 14327\n  stored_bytes: 830\n  sha256: c60cd280d71dd413b505299887186cb1e9ea8f7a666759355217d84cc20dccda\n  unescape: preserve\nmessage_id: <6e3393b4e7455098cac808dcdc74bf3d@northwind.example>\n---\n\nStatus SCALE_MSG_24: [Ticket 24](https://status.northwind.example/item/24)\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000025\nsubject: 'Scale Archive Message #25'\nsender: user5@northwind.example\ndate: '2026-03-02T21:30:00+00:00'\nattachments: []\nthread_messages: 1\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 25\n  envelope_offset: 14327\n  message_offset: 14381\n  end_offset: 14839\n  stored_bytes: 458\n  sha256: f8718cfa01e55c5b85ddb1ab695674eabe964eb2477c4bb2495752e16a61e2be\n  unescape: preserve\nmessage_id: <3d2b2cca1536093d02adb839b9f4a6bf@northwind.example>\n---\n\nUpdate SCALE_MSG_25: latency stabilized.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 9:00 AM)\n\nTracking SCALE_MSG_25 across cluster.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000026\nsubject: 'Scale Archive Message #26'\nsender: user6@northwind.example\ndate: '2026-03-02T22:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 26\n  envelope_offset: 14839\n  message_offset: 14893\n  end_offset: 15235\n  stored_bytes: 342\n  sha256: 66154367b0dd7e1105e67a40c28d769acba0cf51e085e415e68efe3c24629bf1\n  unescape: preserve\nmessage_id: <6293ca695390b9c5a2eec0554fb7518a@northwind.example>\n---\n\nPlain archive digest entry SCALE_MSG_26.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000027\nsubject: 'Scale Archive Message #27'\nsender: user7@northwind.example\ndate: '2026-03-02T22:30:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 27\n  envelope_offset: 15235\n  message_offset: 15289\n  end_offset: 16119\n  stored_bytes: 830\n  sha256: 2722a668e960c6827f07d438eb2932b0b1176a1486d9bdd11194cf0419a6f885\n  unescape: preserve\nmessage_id: <9e530eb90007e4374b2d0018483e5e88@northwind.example>\n---\n\nStatus SCALE_MSG_27: [Ticket 27](https://status.northwind.example/item/27)\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000028\nsubject: 'Scale Archive Message #28'\nsender: user1@northwind.example\ndate: '2026-03-02T23:00:00+00:00'\nattachments: []\nthread_messages: 1\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 28\n  envelope_offset: 16119\n  message_offset: 16173\n  end_offset: 16631\n  stored_bytes: 458\n  sha256: d106492b13d326f948bf7088265a3fd7ab336b933228922bad12e5fcb921e32d\n  unescape: preserve\nmessage_id: <ad10411c6802a3a471d84da3a253bb79@northwind.example>\n---\n\nUpdate SCALE_MSG_28: latency stabilized.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 9:00 AM)\n\nTracking SCALE_MSG_28 across cluster.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000029\nsubject: 'Scale Archive Message #29'\nsender: user2@northwind.example\ndate: '2026-03-02T23:30:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 29\n  envelope_offset: 16631\n  message_offset: 16685\n  end_offset: 17027\n  stored_bytes: 342\n  sha256: f5526a215c49a2d0a4e8127408f11eeef5026bd252372fd28088ff9145c9429c\n  unescape: preserve\nmessage_id: <f3a2a2bd75037e7d7cb9eb3a13567726@northwind.example>\n---\n\nPlain archive digest entry SCALE_MSG_29.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000030\nsubject: 'Scale Archive Message #30'\nsender: user3@northwind.example\ndate: '2026-03-03T00:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 30\n  envelope_offset: 17027\n  message_offset: 17081\n  end_offset: 17911\n  stored_bytes: 830\n  sha256: 69804cc99d47562f18e4097f6a1289f3fa372ca111e627cf3670e3478383e9c6\n  unescape: preserve\nmessage_id: <0e94939db0f4648ddc4f2b0a41a0bd7e@northwind.example>\n---\n\nStatus SCALE_MSG_30: [Ticket 30](https://status.northwind.example/item/30)\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000031\nsubject: 'Scale Archive Message #31'\nsender: user4@northwind.example\ndate: '2026-03-03T00:30:00+00:00'\nattachments: []\nthread_messages: 1\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 31\n  envelope_offset: 17911\n  message_offset: 17965\n  end_offset: 18423\n  stored_bytes: 458\n  sha256: afde0250f2cfa72ce1e0e86c80dc9f4955a6b5f445615e6cd2950f397178ea47\n  unescape: preserve\nmessage_id: <c287bfa1e893e58d5c744809c869b0f6@northwind.example>\n---\n\nUpdate SCALE_MSG_31: latency stabilized.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 9:00 AM)\n\nTracking SCALE_MSG_31 across cluster.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000032\nsubject: 'Scale Archive Message #32'\nsender: user5@northwind.example\ndate: '2026-03-03T01:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 32\n  envelope_offset: 18423\n  message_offset: 18477\n  end_offset: 18819\n  stored_bytes: 342\n  sha256: 626429c80668414f71bc835e0d9bc69a602f2c4a2e792d2506c3ef17ddecd0ba\n  unescape: preserve\nmessage_id: <09bb66a86a4ffcc945c2bef6c7371826@northwind.example>\n---\n\nPlain archive digest entry SCALE_MSG_32.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000033\nsubject: 'Scale Archive Message #33'\nsender: user6@northwind.example\ndate: '2026-03-03T01:30:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 33\n  envelope_offset: 18819\n  message_offset: 18873\n  end_offset: 19703\n  stored_bytes: 830\n  sha256: 770a9b5ca2e6bb1554554a3a5839aa22f03647094e64a72b9ef38fc86f1a3e3e\n  unescape: preserve\nmessage_id: <6386e6e3ed03db20f06a62e198db88c6@northwind.example>\n---\n\nStatus SCALE_MSG_33: [Ticket 33](https://status.northwind.example/item/33)\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000034\nsubject: 'Scale Archive Message #34'\nsender: user7@northwind.example\ndate: '2026-03-03T02:00:00+00:00'\nattachments: []\nthread_messages: 1\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 34\n  envelope_offset: 19703\n  message_offset: 19757\n  end_offset: 20215\n  stored_bytes: 458\n  sha256: 5214ffe81f8cc9ee567f2c9f5cc135c3f1a05d64df6e0912b6d86f740d18b9de\n  unescape: preserve\nmessage_id: <71f65eccea2a610cd3c0820cdab4e590@northwind.example>\n---\n\nUpdate SCALE_MSG_34: latency stabilized.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 9:00 AM)\n\nTracking SCALE_MSG_34 across cluster.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000035\nsubject: 'Scale Archive Message #35'\nsender: user1@northwind.example\ndate: '2026-03-03T02:30:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 35\n  envelope_offset: 20215\n  message_offset: 20269\n  end_offset: 20611\n  stored_bytes: 342\n  sha256: f1173f2e23ff7a9144c394d6b8c7c2ad520900c19c093e0d757f80343f13b03e\n  unescape: preserve\nmessage_id: <1436ee7723a4f95d09637f60568f957c@northwind.example>\n---\n\nPlain archive digest entry SCALE_MSG_35.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000036\nsubject: 'Scale Archive Message #36'\nsender: user2@northwind.example\ndate: '2026-03-03T03:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 36\n  envelope_offset: 20611\n  message_offset: 20665\n  end_offset: 21495\n  stored_bytes: 830\n  sha256: 4ee28ae67bf7dcdb9f9539b22bd8126b082c15787d4db3458f7761c6f4ffdef2\n  unescape: preserve\nmessage_id: <59d70880fa244b82907923ed6d3d2eb2@northwind.example>\n---\n\nStatus SCALE_MSG_36: [Ticket 36](https://status.northwind.example/item/36)\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000037\nsubject: 'Scale Archive Message #37'\nsender: user3@northwind.example\ndate: '2026-03-03T03:30:00+00:00'\nattachments: []\nthread_messages: 1\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 37\n  envelope_offset: 21495\n  message_offset: 21549\n  end_offset: 22007\n  stored_bytes: 458\n  sha256: 21041c915259703322beac45b1a1972f953c03e355de6a685f18c85a8a3f9bba\n  unescape: preserve\nmessage_id: <ded0df9aa18035cacc5680056590b23e@northwind.example>\n---\n\nUpdate SCALE_MSG_37: latency stabilized.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 9:00 AM)\n\nTracking SCALE_MSG_37 across cluster.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000038\nsubject: 'Scale Archive Message #38'\nsender: user4@northwind.example\ndate: '2026-03-03T04:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 38\n  envelope_offset: 22007\n  message_offset: 22061\n  end_offset: 22403\n  stored_bytes: 342\n  sha256: dd086bda76227bff93bb10fbadae3d03755ff10edd71ac9ee7becbe225154226\n  unescape: preserve\nmessage_id: <ee5d0c68e892bfbd2af5d8e03c54cdfc@northwind.example>\n---\n\nPlain archive digest entry SCALE_MSG_38.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000039\nsubject: 'Scale Archive Message #39'\nsender: user5@northwind.example\ndate: '2026-03-03T04:30:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 39\n  envelope_offset: 22403\n  message_offset: 22457\n  end_offset: 23287\n  stored_bytes: 830\n  sha256: b0ab6c6881839228ca016b96cb99710dfaca8277c932c7cdd236d831709780fc\n  unescape: preserve\nmessage_id: <bdbc5a6d769ca01bbe4631925e8ad20e@northwind.example>\n---\n\nStatus SCALE_MSG_39: [Ticket 39](https://status.northwind.example/item/39)\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000040\nsubject: 'Scale Archive Message #40'\nsender: user6@northwind.example\ndate: '2026-03-03T05:00:00+00:00'\nattachments: []\nthread_messages: 1\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 40\n  envelope_offset: 23287\n  message_offset: 23341\n  end_offset: 23799\n  stored_bytes: 458\n  sha256: 9a669c7ece0c186470826bf8c2194590deef6e3790d8fd34b9ddedb02bba3a0b\n  unescape: preserve\nmessage_id: <364a60a750904b1076ca4bed116a6e8f@northwind.example>\n---\n\nUpdate SCALE_MSG_40: latency stabilized.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 9:00 AM)\n\nTracking SCALE_MSG_40 across cluster.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000041\nsubject: 'Scale Archive Message #41'\nsender: user7@northwind.example\ndate: '2026-03-03T05:30:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 41\n  envelope_offset: 23799\n  message_offset: 23853\n  end_offset: 24195\n  stored_bytes: 342\n  sha256: 6605b0cb56c51fda348e4ba01c7112faac1bec3b72286aa2f57a5d0463ba2614\n  unescape: preserve\nmessage_id: <fe004218f9afbc9b98002e045f583489@northwind.example>\n---\n\nPlain archive digest entry SCALE_MSG_41.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000042\nsubject: 'Scale Archive Message #42'\nsender: user1@northwind.example\ndate: '2026-03-03T06:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 42\n  envelope_offset: 24195\n  message_offset: 24249\n  end_offset: 25079\n  stored_bytes: 830\n  sha256: 2de261520c8a10b08206ec48b683ea3d2844964baa2ff0269f99d0f6b43199db\n  unescape: preserve\nmessage_id: <033a52987ba33c076c8db4068878910e@northwind.example>\n---\n\nStatus SCALE_MSG_42: [Ticket 42](https://status.northwind.example/item/42)\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000043\nsubject: 'Scale Archive Message #43'\nsender: user2@northwind.example\ndate: '2026-03-03T06:30:00+00:00'\nattachments: []\nthread_messages: 1\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 43\n  envelope_offset: 25079\n  message_offset: 25133\n  end_offset: 25591\n  stored_bytes: 458\n  sha256: 4f8e0fcaeec8b8462c5fbc4fff7b87d6ef46b5ef617eb332a7efc5053ff701f2\n  unescape: preserve\nmessage_id: <9a7bf347f6ce222f419f803cddac3351@northwind.example>\n---\n\nUpdate SCALE_MSG_43: latency stabilized.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 9:00 AM)\n\nTracking SCALE_MSG_43 across cluster.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000044\nsubject: 'Scale Archive Message #44'\nsender: user3@northwind.example\ndate: '2026-03-03T07:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 44\n  envelope_offset: 25591\n  message_offset: 25645\n  end_offset: 25987\n  stored_bytes: 342\n  sha256: 91f3109ff949300d894501b051b94ebcdeceeb509a2989c3117adc24fe1b9484\n  unescape: preserve\nmessage_id: <9eeab2207b3f4dd696352ebecbe75b50@northwind.example>\n---\n\nPlain archive digest entry SCALE_MSG_44.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000045\nsubject: 'Scale Archive Message #45'\nsender: user4@northwind.example\ndate: '2026-03-03T07:30:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 45\n  envelope_offset: 25987\n  message_offset: 26041\n  end_offset: 26871\n  stored_bytes: 830\n  sha256: 0fec1216141fe22afecfa89d02b290c5da295bd451a1a2ce95e9ca4c175d3550\n  unescape: preserve\nmessage_id: <8d1de6bb03379fec8e23da96ecea22cd@northwind.example>\n---\n\nStatus SCALE_MSG_45: [Ticket 45](https://status.northwind.example/item/45)\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000046\nsubject: 'Scale Archive Message #46'\nsender: user5@northwind.example\ndate: '2026-03-03T08:00:00+00:00'\nattachments: []\nthread_messages: 1\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 46\n  envelope_offset: 26871\n  message_offset: 26925\n  end_offset: 27383\n  stored_bytes: 458\n  sha256: bdd2471c88a74798cc6277369320dbd49f0c2bdee07e267137b220b8fe4ec692\n  unescape: preserve\nmessage_id: <200bc2b3b9ed9961c21f798de4a3e46e@northwind.example>\n---\n\nUpdate SCALE_MSG_46: latency stabilized.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 9:00 AM)\n\nTracking SCALE_MSG_46 across cluster.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000047\nsubject: 'Scale Archive Message #47'\nsender: user6@northwind.example\ndate: '2026-03-03T08:30:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 47\n  envelope_offset: 27383\n  message_offset: 27437\n  end_offset: 27779\n  stored_bytes: 342\n  sha256: 721753f9723f887ddbe2c01f156433dc07dc8507433d65fe0f5e8db6265ee96d\n  unescape: preserve\nmessage_id: <ff7213c96eeb4697f8535c7fcb654c5b@northwind.example>\n---\n\nPlain archive digest entry SCALE_MSG_47.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000048\nsubject: 'Scale Archive Message #48'\nsender: user7@northwind.example\ndate: '2026-03-03T09:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 48\n  envelope_offset: 27779\n  message_offset: 27833\n  end_offset: 28663\n  stored_bytes: 830\n  sha256: b1dd68f5bca4847838bb2e14515e3658faa88e44cb40e9644b3625224f2e6a0c\n  unescape: preserve\nmessage_id: <fbbe4032431a4c22c1b2bc8890bcfd2a@northwind.example>\n---\n\nStatus SCALE_MSG_48: [Ticket 48](https://status.northwind.example/item/48)\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000049\nsubject: 'Scale Archive Message #49'\nsender: user1@northwind.example\ndate: '2026-03-03T09:30:00+00:00'\nattachments: []\nthread_messages: 1\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 49\n  envelope_offset: 28663\n  message_offset: 28717\n  end_offset: 29175\n  stored_bytes: 458\n  sha256: a919c348f916b6816e923df9a0ef0cdf1d50e39e81713a44917331bf25b6587c\n  unescape: preserve\nmessage_id: <df1a7acd7e9f04a809904c6fea016776@northwind.example>\n---\n\nUpdate SCALE_MSG_49: latency stabilized.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 9:00 AM)\n\nTracking SCALE_MSG_49 across cluster.\n",
+        "---\nsource: mbox_scale_50.mbox#message-00000050\nsubject: 'Scale Archive Message #50'\nsender: user2@northwind.example\ndate: '2026-03-03T10:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_scale_50.mbox\n  index: 50\n  envelope_offset: 29175\n  message_offset: 29229\n  end_offset: 29571\n  stored_bytes: 342\n  sha256: 7ff078a3ae66f609401b8cab527366075f4cfa37f70dba0ffa6e7f263c0354aa\n  unescape: preserve\nmessage_id: <a245e54db65779fe362ad3ea702d7fbd@northwind.example>\n---\n\nPlain archive digest entry SCALE_MSG_50.\n"
+      ]
+    },
+    "mbox_native::mbox_team_sprint": {
+      "error": null,
+      "ok": true,
+      "output": [
+        "---\nsource: mbox_team_sprint.mbox#message-00000001\nsubject: 'Sprint 14 Update #1'\nsender: dev2@northwind.example\ndate: '2026-03-02T10:00:00+00:00'\nattachments: []\nthread_messages: 1\nsource_mbox:\n  archive: mbox_team_sprint.mbox\n  index: 1\n  envelope_offset: 0\n  message_offset: 53\n  end_offset: 502\n  stored_bytes: 449\n  sha256: 98aafcdaf687595ae363d989b3f0951e9ff37e686ddf99957a3f90363da68a69\n  unescape: preserve\nmessage_id: <aa279a6c44727710bf22dbed89ed0888@northwind.example>\n---\n\nLatest update SPRINT_MSG_01 completed.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 8:00 AM)\n\nEarlier blocker on SPRINT_MSG_01 cleared.\n",
+        "---\nsource: mbox_team_sprint.mbox#message-00000002\nsubject: 'Sprint 14 Update #2'\nsender: dev3@northwind.example\ndate: '2026-03-02T11:00:00+00:00'\nattachments:\n- sprint-02.csv\nsource_mbox:\n  archive: mbox_team_sprint.mbox\n  index: 2\n  envelope_offset: 502\n  message_offset: 555\n  end_offset: 2636\n  stored_bytes: 2081\n  sha256: 570bbb63fba763088aaffe882abf684b0ba9cf97e4df163e93a2c62d88b7d980\n  unescape: preserve\nmessage_id: <342d7e5f2e1a3c8eb789474f0671df4c@northwind.example>\n---\n\nAttached CSV artifact for SPRINT_MSG_02.\n",
+        "---\nsource: mbox_team_sprint.mbox#message-00000003\nsubject: 'Sprint 14 Update #3'\nsender: dev4@northwind.example\ndate: '2026-03-02T12:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_team_sprint.mbox\n  index: 3\n  envelope_offset: 2636\n  message_offset: 2689\n  end_offset: 3030\n  stored_bytes: 341\n  sha256: 9ebd9243c8b82d602e97cbce3e2fb843cd6ca7eea18d7037279b0111102b69b9\n  unescape: preserve\nmessage_id: <60540c72f3ddcb6c32a0cc4da7bff336@northwind.example>\n---\n\nPlain status note SPRINT_MSG_03: all checks green.\n",
+        "---\nsource: mbox_team_sprint.mbox#message-00000004\nsubject: 'Sprint 14 Update #4'\nsender: dev1@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_team_sprint.mbox\n  index: 4\n  envelope_offset: 3030\n  message_offset: 3083\n  end_offset: 3946\n  stored_bytes: 863\n  sha256: 8b2d456d5766cdb096bc91f8778d606faefc45840dab8f5bdf466b9c97c4c91e\n  unescape: preserve\nmessage_id: <ce8b9accc20ab20ab94c3ce83c5c0f26@northwind.example>\n---\n\nSprint item SPRINT_MSG_04 metrics:\n\n| Task          | Points |\n| ------------- | ------ |\n| SPRINT_MSG_04 | 4      |\n",
+        "---\nsource: mbox_team_sprint.mbox#message-00000005\nsubject: 'Sprint 14 Update #5'\nsender: dev2@northwind.example\ndate: '2026-03-02T14:00:00+00:00'\nattachments: []\nthread_messages: 1\nsource_mbox:\n  archive: mbox_team_sprint.mbox\n  index: 5\n  envelope_offset: 3946\n  message_offset: 3999\n  end_offset: 4448\n  stored_bytes: 449\n  sha256: e7caab77b6a510ae3fdaba9a9d39d6a6a57c5473f8588595af4c181659ea1ee5\n  unescape: preserve\nmessage_id: <c85b6233c91ad371245ef1f954aed052@northwind.example>\n---\n\nLatest update SPRINT_MSG_05 completed.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 8:00 AM)\n\nEarlier blocker on SPRINT_MSG_05 cleared.\n",
+        "---\nsource: mbox_team_sprint.mbox#message-00000006\nsubject: 'Sprint 14 Update #6'\nsender: dev3@northwind.example\ndate: '2026-03-02T15:00:00+00:00'\nattachments:\n- sprint-06.csv\nsource_mbox:\n  archive: mbox_team_sprint.mbox\n  index: 6\n  envelope_offset: 4448\n  message_offset: 4501\n  end_offset: 6582\n  stored_bytes: 2081\n  sha256: 798a1888c6ccad4c30989b74894795b15aa3b1d6ad6146404a46e324f7f99d60\n  unescape: preserve\nmessage_id: <90e55d571ed571969e6976ed91465da0@northwind.example>\n---\n\nAttached CSV artifact for SPRINT_MSG_06.\n",
+        "---\nsource: mbox_team_sprint.mbox#message-00000007\nsubject: 'Sprint 14 Update #7'\nsender: dev4@northwind.example\ndate: '2026-03-02T16:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_team_sprint.mbox\n  index: 7\n  envelope_offset: 6582\n  message_offset: 6635\n  end_offset: 6976\n  stored_bytes: 341\n  sha256: 25b67e55366d057a080189c9dea85b619bb9ba862cf2f4c6e7d04a3314e82929\n  unescape: preserve\nmessage_id: <6e9f4e3eaa16320426655f77dcf3f0b0@northwind.example>\n---\n\nPlain status note SPRINT_MSG_07: all checks green.\n",
+        "---\nsource: mbox_team_sprint.mbox#message-00000008\nsubject: 'Sprint 14 Update #8'\nsender: dev1@northwind.example\ndate: '2026-03-02T17:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_team_sprint.mbox\n  index: 8\n  envelope_offset: 6976\n  message_offset: 7029\n  end_offset: 7892\n  stored_bytes: 863\n  sha256: 361f6d9309ee89e93b3f5997305f4b920bdc7801f9c2f9df3484d091559e2dbd\n  unescape: preserve\nmessage_id: <37f3f5a6b643fb8fe3136651d052dc98@northwind.example>\n---\n\nSprint item SPRINT_MSG_08 metrics:\n\n| Task          | Points |\n| ------------- | ------ |\n| SPRINT_MSG_08 | 8      |\n",
+        "---\nsource: mbox_team_sprint.mbox#message-00000009\nsubject: 'Sprint 14 Update #9'\nsender: dev2@northwind.example\ndate: '2026-03-02T18:00:00+00:00'\nattachments: []\nthread_messages: 1\nsource_mbox:\n  archive: mbox_team_sprint.mbox\n  index: 9\n  envelope_offset: 7892\n  message_offset: 7945\n  end_offset: 8394\n  stored_bytes: 449\n  sha256: 6808ac52fde05f2daadfc54338b2129395955308413a431f8278508b47586237\n  unescape: preserve\nmessage_id: <8974daf9bfa342eb6075dac617fc0650@northwind.example>\n---\n\nLatest update SPRINT_MSG_09 completed.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 8:00 AM)\n\nEarlier blocker on SPRINT_MSG_09 cleared.\n",
+        "---\nsource: mbox_team_sprint.mbox#message-00000010\nsubject: 'Sprint 14 Update #10'\nsender: dev3@northwind.example\ndate: '2026-03-02T19:00:00+00:00'\nattachments:\n- sprint-10.csv\nsource_mbox:\n  archive: mbox_team_sprint.mbox\n  index: 10\n  envelope_offset: 8394\n  message_offset: 8447\n  end_offset: 10529\n  stored_bytes: 2082\n  sha256: fa6423e6c32597079501f272aab48330a9f1a5255ef1d68dd2ddefea5270016e\n  unescape: preserve\nmessage_id: <509cb0bb104239c26326f2f2a213ad17@northwind.example>\n---\n\nAttached CSV artifact for SPRINT_MSG_10.\n",
+        "---\nsource: mbox_team_sprint.mbox#message-00000011\nsubject: 'Sprint 14 Update #11'\nsender: dev4@northwind.example\ndate: '2026-03-02T20:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_team_sprint.mbox\n  index: 11\n  envelope_offset: 10529\n  message_offset: 10582\n  end_offset: 10924\n  stored_bytes: 342\n  sha256: 27ef427284af02b4285ee573b9403df37ed9c99aa2debf0ae1b1fb5a43012dec\n  unescape: preserve\nmessage_id: <a08bf8946974008a05e87fbbc7b0985b@northwind.example>\n---\n\nPlain status note SPRINT_MSG_11: all checks green.\n",
+        "---\nsource: mbox_team_sprint.mbox#message-00000012\nsubject: 'Sprint 14 Update #12'\nsender: dev1@northwind.example\ndate: '2026-03-02T21:00:00+00:00'\nattachments: []\nsource_mbox:\n  archive: mbox_team_sprint.mbox\n  index: 12\n  envelope_offset: 10924\n  message_offset: 10977\n  end_offset: 11842\n  stored_bytes: 865\n  sha256: 7e852c8019aa01ef0fa84e263010d7c7a058f08e218282211f01e640bacdec71\n  unescape: preserve\nmessage_id: <130275b7f7c37a459a1d689a9b93d0ab@northwind.example>\n---\n\nSprint item SPRINT_MSG_12 metrics:\n\n| Task          | Points |\n| ------------- | ------ |\n| SPRINT_MSG_12 | 12     |\n"
+      ]
+    }
+  },
+  "schema_version": 1
+}

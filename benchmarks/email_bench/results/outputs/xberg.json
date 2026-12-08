@@ -1,0 +1,633 @@
+{
+  "corpus_sha256": "a2cb68efe920d53f3fc98f2b25fef3d73db9b402a1dd836f2dcd14847f05a570",
+  "engine": "xberg",
+  "engine_version": "1.5.5",
+  "outputs": {
+    "eml::apple_01_nested_reply": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Re: CDN vendor shortlist\n\n**From**: Maya Lin \\<maya@northwind.example\\>\n\n**To**: bob@northwind.example\n\n**Date**: Mon, 02 Mar 2026 12:00:00 +0000\n\n**Message-ID**: 02e7252dcb5d1bd0117e96f0aecc2946@northwind.example\n\nVendor shortlist AP-103 is final; contracts go out Monday.\n\nOn Mar 2, 2026, at 10:30 AM, Bob Patel \\<bob@northwind.example\\> wrote:\n\n> Security review AP-102 cleared two of the three vendors.\n> \n> On Mar 2, 2026, at 9:00 AM, Alice Chen \\<alice@northwind.example\\> wrote:\n> \n> > Initial vendor list AP-101 has three candidates for the CDN contract.\n"
+    },
+    "eml::apple_02_forwarded_message": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Fwd: Main hall quote\n\n**From**: Maya Lin \\<maya@northwind.example\\>\n\n**To**: finance@northwind.example\n\n**Date**: Mon, 02 Mar 2026 13:00:00 +0000\n\n**Message-ID**: 34894f04b5ee6be93364c2981280821b@northwind.example\n\nForwarding venue quote AP-202 for budget approval.\n\n> Begin forwarded message:\n> \n> **From:** Rita Gomez \\<rita@venue.example\\>\n> \n> **Subject:** **Main hall quote**\n> \n> **Date:** March 2, 2026 at 9:00:00 AM UTC\n> \n> **To:** Maya Lin \\<maya@northwind.example\\>\n> \n> Venue quote AP-201 holds the main hall for April 14 at $6,800.\n"
+    },
+    "eml::attach_01_pdf_and_csv": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Q1 Audit Report & Revenue Breakdown\n\n**From**: Finance Desk \\<finance@northwind.example\\>\n\n**To**: audit@northwind.example\n\n**Date**: Mon, 02 Mar 2026 10:00:00 +0000\n\n**Message-ID**: 0f8678c0e0ce02186ef2696343eacb25@northwind.example\n\nAttached AT-101: Q1 audit PDF and regional CSV breakdown.\n\nAttachments:\n\nq1-audit-report.pdf (14000B)\n\nrevenue-breakdown.csv (5784B)\n\n## revenue-breakdown.csv\n\nid,region,amount,status AT101-001,US-WEST,1037,VERIFIED AT101-002,US-WEST,1074,VERIFIED AT101-003,US-WEST,1111,VERIFIED AT101-004,US-WEST,1148,VERIFIED AT101-005,US-WEST,1185,VERIFIED AT101-006,US-WEST,1222,VERIFIED AT101-007,US-WEST,1259,VERIFIED AT101-008,US-WEST,1296,VERIFIED AT101-009,US-WEST,1333,VERIFIED AT101-010,US-WEST,1370,VERIFIED AT101-011,US-WEST,1407,VERIFIED AT101-012,US-WEST,1444,VERIFIED AT101-013,US-WEST,1481,VERIFIED AT101-014,US-WEST,1518,VERIFIED AT101-015,US-WEST,1555,VERIFIED AT101-016,US-WEST,1592,VERIFIED AT101-017,US-WEST,1629,VERIFIED AT101-018,US-WEST,1666,VERIFIED AT101-019,US-WEST,1703,VERIFIED AT101-020,US-WEST,1740,VERIFIED AT101-021,US-WEST,1777,VERIFIED AT101-022,US-WEST,1814,VERIFIED AT101-023,US-WEST,1851,VERIFIED AT101-024,US-WEST,1888,VERIFIED AT101-025,US-WEST,1925,VERIFIED AT101-026,US-WEST,1962,VERIFIED AT101-027,US-WEST,1999,VERIFIED AT101-028,US-WEST,2036,VERIFIED AT101-029,US-WEST,2073,VERIFIED AT101-030,US-WEST,2110,VERIFIED AT101-031,US-WEST,2147,VERIFIED AT101-032,US-WEST,2184,VERIFIED AT101-033,US-WEST,2221,VERIFIED AT101-034,US-WEST,2258,VERIFIED AT101-035,US-WEST,2295,VERIFIED AT101-036,US-WEST,2332,VERIFIED AT101-037,US-WEST,2369,VERIFIED AT101-038,US-WEST,2406,VERIFIED AT101-039,US-WEST,2443,VERIFIED AT101-040,US-WEST,2480,VERIFIED AT101-041,US-WEST,2517,VERIFIED AT101-042,US-WEST,2554,VERIFIED AT101-043,US-WEST,2591,VERIFIED AT101-044,US-WEST,2628,VERIFIED AT101-045,US-WEST,2665,VERIFIED AT101-046,US-WEST,2702,VERIFIED AT101-047,US-WEST,2739,VERIFIED AT101-048,US-WEST,2776,VERIFIED AT101-049,US-WEST,2813,VERIFIED AT101-050,US-WEST,2850,VERIFIED AT101-051,US-WEST,2887,VERIFIED AT101-052,US-WEST,2924,VERIFIED AT101-053,US-WEST,2961,VERIFIED AT101-054,US-WEST,2998,VERIFIED AT101-055,US-WEST,3035,VERIFIED AT101-056,US-WEST,3072,VERIFIED AT101-057,US-WEST,3109,VERIFIED AT101-058,US-WEST,3146,VERIFIED AT101-059,US-WEST,3183,VERIFIED AT101-060,US-WEST,3220,VERIFIED AT101-061,US-WEST,3257,VERIFIED AT101-062,US-WEST,3294,VERIFIED AT101-063,US-WEST,3331,VERIFIED AT101-064,US-WEST,3368,VERIFIED AT101-065,US-WEST,3405,VERIFIED AT101-066,US-WEST,3442,VERIFIED AT101-067,US-WEST,3479,VERIFIED AT101-068,US-WEST,3516,VERIFIED AT101-069,US-WEST,3553,VERIFIED AT101-070,US-WEST,3590,VERIFIED AT101-071,US-WEST,3627,VERIFIED AT101-072,US-WEST,3664,VERIFIED AT101-073,US-WEST,3701,VERIFIED AT101-074,US-WEST,3738,VERIFIED AT101-075,US-WEST,3775,VERIFIED AT101-076,US-WEST,3812,VERIFIED AT101-077,US-WEST,3849,VERIFIED AT101-078,US-WEST,3886,VERIFIED AT101-079,US-WEST,3923,VERIFIED AT101-080,US-WEST,3960,VERIFIED AT101-081,US-WEST,3997,VERIFIED AT101-082,US-WEST,4034,VERIFIED AT101-083,US-WEST,4071,VERIFIED AT101-084,US-WEST,4108,VERIFIED AT101-085,US-WEST,4145,VERIFIED AT101-086,US-WEST,4182,VERIFIED AT101-087,US-WEST,4219,VERIFIED AT101-088,US-WEST,4256,VERIFIED AT101-089,US-WEST,4293,VERIFIED AT101-090,US-WEST,4330,VERIFIED AT101-091,US-WEST,4367,VERIFIED AT101-092,US-WEST,4404,VERIFIED AT101-093,US-WEST,4441,VERIFIED AT101-094,US-WEST,4478,VERIFIED AT101-095,US-WEST,4515,VERIFIED AT101-096,US-WEST,4552,VERIFIED AT101-097,US-WEST,4589,VERIFIED AT101-098,US-WEST,4626,VERIFIED AT101-099,US-WEST,4663,VERIFIED AT101-100,US-WEST,4700,VERIFIED AT101-101,US-WEST,4737,VERIFIED AT101-102,US-WEST,4774,VERIFIED AT101-103,US-WEST,4811,VERIFIED AT101-104,US-WEST,4848,VERIFIED AT101-105,US-WEST,4885,VERIFIED AT101-106,US-WEST,4922,VERIFIED AT101-107,US-WEST,4959,VERIFIED AT101-108,US-WEST,4996,VERIFIED AT101-109,US-WEST,5033,VERIFIED AT101-110,US-WEST,5070,VERIFIED AT101-111,US-WEST,5107,VERIFIED AT101-112,US-WEST,5144,VERIFIED AT101-113,US-WEST,5181,VERIFIED AT101-114,US-WEST,5218,VERIFIED AT101-115,US-WEST,5255,VERIFIED AT101-116,US-WEST,5292,VERIFIED AT101-117,US-WEST,5329,VERIFIED AT101-118,US-WEST,5366,VERIFIED AT101-119,US-WEST,5403,VERIFIED AT101-120,US-WEST,5440,VERIFIED AT101-121,US-WEST,5477,VERIFIED AT101-122,US-WEST,5514,VERIFIED AT101-123,US-WEST,5551,VERIFIED AT101-124,US-WEST,5588,VERIFIED AT101-125,US-WEST,5625,VERIFIED AT101-126,US-WEST,5662,VERIFIED AT101-127,US-WEST,5699,VERIFIED AT101-128,US-WEST,5736,VERIFIED AT101-129,US-WEST,5773,VERIFIED AT101-130,US-WEST,5810,VERIFIED AT101-131,US-WEST,5847,VERIFIED AT101-132,US-WEST,5884,VERIFIED AT101-133,US-WEST,5921,VERIFIED AT101-134,US-WEST,5958,VERIFIED AT101-135,US-WEST,5995,VERIFIED AT101-136,US-WEST,6032,VERIFIED AT101-137,US-WEST,6069,VERIFIED AT101-138,US-WEST,6106,VERIFIED AT101-139,US-WEST,6143,VERIFIED AT101-140,US-WEST,6180,VERIFIED AT101-141,US-WEST,6217,VERIFIED AT101-142,US-WEST,6254,VERIFIED AT101-143,US-WEST,6291,VERIFIED AT101-144,US-WEST,6328,VERIFIED AT101-145,US-WEST,6365,VERIFIED AT101-146,US-WEST,6402,VERIFIED AT101-147,US-WEST,6439,VERIFIED AT101-148,US-WEST,6476,VERIFIED AT101-149,US-WEST,6513,VERIFIED AT101-150,US-WEST,6550,VERIFIED AT101-151,US-WEST,6587,VERIFIED AT101-152,US-WEST,6624,VERIFIED AT101-153,US-WEST,6661,VERIFIED AT101-154,US-WEST,6698,VERIFIED AT101-155,US-WEST,6735,VERIFIED AT101-156,US-WEST,6772,VERIFIED AT101-157,US-WEST,6809,VERIFIED AT101-158,US-WEST,6846,VERIFIED AT101-159,US-WEST,6883,VERIFIED AT101-160,US-WEST,6920,VERIFIED AT101-161,US-WEST,6957,VERIFIED AT101-162,US-WEST,6994,VERIFIED AT101-163,US-WEST,7031,VERIFIED AT101-164,US-WEST,7068,VERIFIED AT101-165,US-WEST,7105,VERIFIED AT101-166,US-WEST,7142,VERIFIED AT101-167,US-WEST,7179,VERIFIED AT101-168,US-WEST,7216,VERIFIED AT101-169,US-WEST,7253,VERIFIED AT101-170,US-WEST,7290,VERIFIED AT101-171,US-WEST,7327,VERIFIED AT101-172,US-WEST,7364,VERIFIED AT101-173,US-WEST,7401,VERIFIED AT101-174,US-WEST,7438,VERIFIED AT101-175,US-WEST,7475,VERIFIED AT101-176,US-WEST,7512,VERIFIED AT101-177,US-WEST,7549,VERIFIED AT101-178,US-WEST,7586,VERIFIED AT101-179,US-WEST,7623,VERIFIED AT101-180,US-WEST,7660,VERIFIED\n"
+    },
+    "eml::attach_02_cid_inline_diagrams": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Network Architecture & Latency Charts\n\n**From**: Maya Lin \\<maya@northwind.example\\>\n\n**To**: arch@northwind.example\n\n**Date**: Mon, 02 Mar 2026 11:00:00 +0000\n\n**Message-ID**: 16ed6f13f3d49de345e14f4cda426d24@northwind.example\n\nDiagram AT-201 shows the dual-region mesh and p95 latency curve:\n\nMesh architecture diagram\n\nP95 latency chart\n\nAttachments:\n\narchitecture-diagram.png (9000B)\n\nlatency-chart.png (9200B)\n"
+    },
+    "eml::attach_03_outlook_cid_attachment": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Updated SOW Schedule v2\n\n**From**: Dana Whitfield \\<dana@northwind.example\\>\n\n**To**: legal@northwind.example\n\n**Date**: Mon, 02 Mar 2026 12:00:00 +0000\n\n**Message-ID**: 1148b7e341194e09c5d77795da26012d@northwind.example\n\nPlease review SOW schedule AT-301 attached.\n\nAttachments:\n\nsow-schedule-v2.pdf (12000B)\n"
+    },
+    "eml::attach_04_signature_logo_and_pixel": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Signed MSA Counterpart\n\n**From**: Liam Vance \\<liam@northwind.example\\>\n\n**To**: legal@northwind.example\n\n**Date**: Mon, 02 Mar 2026 13:00:00 +0000\n\n**Message-ID**: 0d1d5cbb6e3b0f7349180f2fb39d0505@northwind.example\n\nCounterpart contract AT-401 attached for archive.\n\nRegards, Liam Vance\n\nNorthwind Logo\n\nAttachments:\n\ncontract-terms.pdf (12500B)\n"
+    },
+    "eml::attach_05_mixed_pdf_json_pixels": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: SOC2 Compliance Pack & Manifest\n\n**From**: Elena Rostova \\<elena@northwind.example\\>\n\n**To**: security@northwind.example\n\n**Date**: Mon, 02 Mar 2026 14:00:00 +0000\n\n**Message-ID**: c6d50622e05179d65e6be2b9d8e675e6@northwind.example\n\nCompliance pack AT-501 includes SOC2 report and JSON manifest.\n\n[Image]\n\n[Image]\n\nAttachments:\n\ncompliance-pack.pdf (18000B)\n\naudit-manifest.json (2812B)\n\n## audit-manifest.json\n\nbundle: AT-501 \\# items - ctrl-0 - ctrl-1 - ctrl-2 - ctrl-3 - ctrl-4 - ctrl-5 - ctrl-6 - ctrl-7 - ctrl-8 - ctrl-9 - ctrl-10 - ctrl-11 - ctrl-12 - ctrl-13 - ctrl-14 - ctrl-15 - ctrl-16 - ctrl-17 - ctrl-18 - ctrl-19 - ctrl-20 - ctrl-21 - ctrl-22 - ctrl-23 - ctrl-24 - ctrl-25 - ctrl-26 - ctrl-27 - ctrl-28 - ctrl-29 - ctrl-30 - ctrl-31 - ctrl-32 - ctrl-33 - ctrl-34 - ctrl-35 - ctrl-36 - ctrl-37 - ctrl-38 - ctrl-39 - ctrl-40 - ctrl-41 - ctrl-42 - ctrl-43 - ctrl-44 - ctrl-45 - ctrl-46 - ctrl-47 - ctrl-48 - ctrl-49 - ctrl-50 - ctrl-51 - ctrl-52 - ctrl-53 - ctrl-54 - ctrl-55 - ctrl-56 - ctrl-57 - ctrl-58 - ctrl-59 - ctrl-60 - ctrl-61 - ctrl-62 - ctrl-63 - ctrl-64 - ctrl-65 - ctrl-66 - ctrl-67 - ctrl-68 - ctrl-69 - ctrl-70 - ctrl-71 - ctrl-72 - ctrl-73 - ctrl-74 - ctrl-75 - ctrl-76 - ctrl-77 - ctrl-78 - ctrl-79 - ctrl-80 - ctrl-81 - ctrl-82 - ctrl-83 - ctrl-84 - ctrl-85 - ctrl-86 - ctrl-87 - ctrl-88 - ctrl-89 - ctrl-90 - ctrl-91 - ctrl-92 - ctrl-93 - ctrl-94 - ctrl-95 - ctrl-96 - ctrl-97 - ctrl-98 - ctrl-99 - ctrl-100 - ctrl-101 - ctrl-102 - ctrl-103 - ctrl-104 - ctrl-105 - ctrl-106 - ctrl-107 - ctrl-108 - ctrl-109 - ctrl-110 - ctrl-111 - ctrl-112 - ctrl-113 - ctrl-114 - ctrl-115 - ctrl-116 - ctrl-117 - ctrl-118 - ctrl-119 - ctrl-120 - ctrl-121 - ctrl-122 - ctrl-123 - ctrl-124 - ctrl-125 - ctrl-126 - ctrl-127 - ctrl-128 - ctrl-129 - ctrl-130 - ctrl-131 - ctrl-132 - ctrl-133 - ctrl-134 - ctrl-135 - ctrl-136 - ctrl-137 - ctrl-138 - ctrl-139 - ctrl-140 - ctrl-141 - ctrl-142 - ctrl-143 - ctrl-144 - ctrl-145 - ctrl-146 - ctrl-147 - ctrl-148 - ctrl-149 - ctrl-150 - ctrl-151 - ctrl-152 - ctrl-153 - ctrl-154 - ctrl-155 - ctrl-156 - ctrl-157 - ctrl-158 - ctrl-159 - ctrl-160 - ctrl-161 - ctrl-162 - ctrl-163 - ctrl-164 - ctrl-165 - ctrl-166 - ctrl-167 - ctrl-168 - ctrl-169 - ctrl-170 - ctrl-171 - ctrl-172 - ctrl-173 - ctrl-174 - ctrl-175 - ctrl-176 - ctrl-177 - ctrl-178 - ctrl-179\n"
+    },
+    "eml::attach_06_forwarded_rfc822": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Fwd: Change order 7 signed\n\n**From**: Dana Whitfield \\<dana@northwind.example\\>\n\n**To**: legal@northwind.example\n\n**Date**: Mon, 02 Mar 2026 15:00:00 +0000\n\n**Message-ID**: f46f993c4f9521f23239aeceb71b815f@northwind.example\n\nForwarding the signed change order AT-601 as an attached message.\n\nChange order AT-602 adds two inspection days at no extra cost.\n\nAttachments:\n\nunnamed (380B)\n"
+    },
+    "eml::cal_01_architecture_review": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Invitation: Q2 Architecture Design Review\n\n**From**: Maya Lin \\<maya@northwind.example\\>\n\n**To**: eng-leads@northwind.example\n\n**Date**: Mon, 02 Mar 2026 10:00:00 +0000\n\n**Message-ID**: 1ee1faffe3e1539dbf8b0c202e876d61@northwind.example\n\nMeeting CAL-101 scheduled for 2026-04-15 14:00Z in Conf Room Oak (Organizer: Maya Lin).\n\nAttachments:\n\ninvite.ics (362B)\n\n## invite.ics\n\nBEGIN:VCALENDAR VERSION:2.0 PRODID:-//Northwind//Calendar//EN METHOD:REQUEST BEGIN:VEVENT UID:499b62a9b21a1baed828bcfd@northwind.example DTSTAMP:20260302T090000Z DTSTART:20260415T140000Z DTEND:20260415T150000Z SUMMARY:Q2 Architecture Design Review LOCATION:Conf Room Oak ORGANIZER;CN=Maya Lin:mailto:maya@northwind.example END:VEVENT END:VCALENDAR\n"
+    },
+    "eml::cal_02_vendor_sync_ics_attach": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Vendor Security Invitation\n\n**From**: Samir Rao \\<samir@northwind.example\\>\n\n**To**: secops@northwind.example\n\n**Date**: Mon, 02 Mar 2026 11:00:00 +0000\n\n**Message-ID**: 188810e24f9222382d2a0aeb612bf7b5@northwind.example\n\nSync invite CAL-202 attached for review.\n\nAttachments:\n\nvendor-sync.ics (365B)\n\n## vendor-sync.ics\n\nBEGIN:VCALENDAR VERSION:2.0 PRODID:-//Northwind//Calendar//EN METHOD:REQUEST BEGIN:VEVENT UID:c87607593633fddbf8867e40@northwind.example DTSTAMP:20260302T090000Z DTSTART:20260422T163000Z DTEND:20260422T171500Z SUMMARY:Quarterly Vendor Security Sync LOCATION:Bridge Line 9 ORGANIZER;CN=Samir Rao:mailto:samir@northwind.example END:VEVENT END:VCALENDAR\n"
+    },
+    "eml::cal_03_all_day_offsite": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Engineering Planning Offsite\n\n**From**: Nora Park \\<nora@northwind.example\\>\n\n**To**: engineering@northwind.example\n\n**Date**: Mon, 02 Mar 2026 12:00:00 +0000\n\n**Message-ID**: 90e308e2909e322c5450ee597dce6eb7@northwind.example\n\nAll-day offsite CAL-303 on 2026-05-20 at Portland Hub (Organizer: Nora Park).\n\nAttachments:\n\ninvite.ics (367B)\n\n## invite.ics\n\nBEGIN:VCALENDAR VERSION:2.0 PRODID:-//Northwind//Calendar//EN METHOD:REQUEST BEGIN:VEVENT UID:a6b654c299d369a46c35d1b5@northwind.example DTSTAMP:20260302T090000Z DTSTART;VALUE=DATE:20260520 DTEND;VALUE=DATE:20260521 SUMMARY:Engineering Planning Offsite LOCATION:Portland Hub ORGANIZER;CN=Nora Park:mailto:nora@northwind.example END:VEVENT END:VCALENDAR\n"
+    },
+    "eml::gmail_01_two_turn_sync": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Re: Staging cutover window\n\n**From**: Bob Patel \\<bob@northwind.example\\>\n\n**To**: alice@northwind.example\n\n**Date**: Mon, 02 Mar 2026 10:00:00 +0000\n\n**Message-ID**: 1c340f703b4035d6aa9e4e25e829af6c@northwind.example\n\nConfirmed: cutover window GM-101 starts at 22:00 UTC.\n\nOn Mon, Mar 2, 2026 at 9:10 AM Alice Chen \\<alice@northwind.example\\> wrote:\n\n> Proposed blue-green switch for cluster GM-100 runs Friday.\n"
+    },
+    "eml::gmail_02_three_turn_inline": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Re: Q2 Partner API limits & quotas\n\n**From**: Maya Lin \\<maya@northwind.example\\>\n\n**To**: devon@northwind.example\n\n**Date**: Mon, 02 Mar 2026 11:00:00 +0000\n\n**Message-ID**: 2120f68bfdbd22f943bb04f07678a6b9@northwind.example\n\nCap approved at 5,000 req/min — partner key GM-203 is live \\&rarr; proceed.\n\nOn Mon, Mar 2, 2026 at 9:40 AM Devon Brooks \\<devon@northwind.example\\> wrote:\n\n> We need burst ceiling GM-202 raised & tested before launch.\n> \n> On Mon, Mar 2, 2026 at 9:05 AM Priya Nair \\<priya@northwind.example\\> wrote:\n> \n> > Baseline partner quota GM-201 sits at 1,200 req/min.\n"
+    },
+    "eml::gmail_03_five_turn_release": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Re: Release v4.8 Go/No-Go checklist\n\n**From**: Elena Rostova \\<elena@northwind.example\\>\n\n**To**: release-team@northwind.example\n\n**Date**: Mon, 02 Mar 2026 12:00:00 +0000\n\n**Message-ID**: 6a140b936ef46625c90425bb002f30f3@northwind.example\n\nSecurity sign-off GM-305 complete: release v4.8 is GO.\n\nOn Mon, Mar 2, 2026 at 11:30 AM Omar Farooq \\<omar@northwind.example\\> wrote:\n\n> Load test GM-304 held p99 latency at 42ms.\n> \n> On Mon, Mar 2, 2026 at 10:50 AM Alice Chen \\<alice@northwind.example\\> wrote:\n> \n> > Database migration GM-303 dry run passed in 18 seconds.\n> > \n> > On Mon, Mar 2, 2026 at 10:15 AM Bob Patel \\<bob@northwind.example\\> wrote:\n> > \n> > > Canary error budget GM-302 remains at 99.97%.\n> > > \n> > > On Mon, Mar 2, 2026 at 9:20 AM Maya Lin \\<maya@northwind.example\\> wrote:\n> > > \n> > > > Release candidate GM-301 tagged at commit 8f19c2a.\n"
+    },
+    "eml::gmail_04_forwarded_in_thread": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Re: Firmware checksum verification\n\n**From**: Alice Chen \\<alice@northwind.example\\>\n\n**To**: bob@northwind.example\n\n**Date**: Mon, 02 Mar 2026 13:00:00 +0000\n\n**Message-ID**: 88d740b22e633b4d260fe7c6d40d905a@northwind.example\n\nMatches our build GM-402; flashing lab rack 4 now.\n\nOn Mon, Mar 2, 2026 at 10:00 AM Bob Patel \\<bob@northwind.example\\> wrote:\n\n> Sharing vendor note GM-401 below for verification.\n> \n> \\---------- Forwarded message --------- From: Vendor Support \\<vendor@acme.example\\> Date: Mon, Mar 2, 2026 at 8:30 AM Subject: Firmware 2.9.4 release To: Bob Patel \\<bob@northwind.example\\>\n> \n> Firmware checksum SHA256-GM400 published on portal.\n"
+    },
+    "eml::gmail_05_mixed_entities_links": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Re: Billing & credit memo \\#GM-502\n\n**From**: Devon Brooks \\<devon@northwind.example\\>\n\n**To**: priya@northwind.example\n\n**Date**: Mon, 02 Mar 2026 14:00:00 +0000\n\n**Message-ID**: 545ffb9641826caa503ac1881832525d@northwind.example\n\nCredit memo GM-503 for €4,200 posted to [Billing Portal](https://billing.northwind.example/memos/GM-503) & closed.\n\nOn Mon, Mar 2, 2026 at 11:00 AM Priya Nair \\<priya@northwind.example\\> wrote:\n\n> Check tax line \\<VAT-DE\\> on invoice GM-501 before issuing credit.\n"
+    },
+    "eml::gmail_06_four_turn_postmortem": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Re: INC-604 Redis failover follow-up\n\n**From**: Omar Farooq \\<omar@northwind.example\\>\n\n**To**: sre@northwind.example\n\n**Date**: Mon, 02 Mar 2026 15:00:00 +0000\n\n**Message-ID**: 3a1b56f6368d81bf43516407ebf5a6ca@northwind.example\n\nRunbook PR GM-604 merged; sentinel timeout raised to 8s.\n\nOn Mon, Mar 2, 2026 at 1:15 PM Nora Park \\<nora@northwind.example\\> wrote:\n\n> Replica lag GM-603 cleared after memory cap bump.\n> \n> On Mon, Mar 2, 2026 at 12:30 PM Alice Chen \\<alice@northwind.example\\> wrote:\n> \n> > Failover event GM-602 triggered 90 seconds of 502s.\n> > \n> > On Mon, Mar 2, 2026 at 11:45 AM Bob Patel \\<bob@northwind.example\\> wrote:\n> > \n> > > Primary node redis-02 GM-601 stalled during snapshot.\n"
+    },
+    "eml::outlook_01_two_turn_budget": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: RE: Q2 Cloud Compute Budget\n\n**From**: Dana Whitfield \\<dana@northwind.example\\>\n\n**To**: samir@northwind.example\n\n**Date**: Mon, 02 Mar 2026 10:00:00 +0000\n\n**Message-ID**: dec91b82bf588884c8942d144188939f@northwind.example\n\nApproved GPU budget cap OL-102 at $48,000 per month.\n\n**From:** Samir Rao S**ent:** Monday, March 2, 2026 9:20 AM To**: D**ana Whitfield Sub**ject: RE**: Q2 Cloud Compute Budget\n\nForecast OL-101 requires 16 reserved A100 nodes.\n"
+    },
+    "eml::outlook_02_three_turn_sow": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: RE: Vendor SOW Amendment \\#14\n\n**From**: Liam Vance \\<liam@northwind.example\\>\n\n**To**: dana@northwind.example\n\n**Date**: Mon, 02 Mar 2026 11:00:00 +0000\n\n**Message-ID**: d2e5bd9ec698badf51de21963beec4dc@northwind.example\n\nCountersigned PDF OL-203 uploaded to legal vault.\n\n**From:** Dana Whitfield S**ent:** Monday, March 2, 2026 10:30 AM To**: L**iam Vance Sub**ject: RE**: Vendor SOW Amendment \\#14\n\nUpdated indemnity clause OL-202 to 2x annual fees.\n\n**From:** Claire Moreau S**ent:** Monday, March 2, 2026 9:00 AM To**: D**ana Whitfield Sub**ject: RE**: Vendor SOW Amendment \\#14\n\nDraft SOW OL-201 sets delivery date to May 18.\n"
+    },
+    "eml::outlook_03_four_turn_legal": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: RE: DPA Subprocessor Notice\n\n**From**: Claire Moreau \\<claire@northwind.example\\>\n\n**To**: elena@northwind.example\n\n**Date**: Mon, 02 Mar 2026 12:00:00 +0000\n\n**Message-ID**: 52b97a27a1477f5a03408dd410de5893@northwind.example\n\nEU SCC addendum OL-304 cleared without objections.\n\n**From:** Elena Rostova S**ent:** Monday, March 2, 2026 12:15 PM To**: C**laire Moreau Sub**ject: RE**: DPA Subprocessor Notice\n\nVerified SOC2 Type II report OL-303 expires Nov 2026.\n\n**From:** Samir Rao S**ent:** Monday, March 2, 2026 11:05 AM To**: E**lena Rostova Sub**ject: RE**: DPA Subprocessor Notice\n\nData residency OL-302 stays pinned to eu-central-1.\n\n**From:** Dana Whitfield S**ent:** Monday, March 2, 2026 9:45 AM To**: S**amir Rao Sub**ject: RE**: DPA Subprocessor Notice\n\nVendor added analytics subprocessor OL-301.\n"
+    },
+    "eml::outlook_04_five_turn_incident": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: RE: Escalation \\#OL-405 ERP Sync Timeout\n\n**From**: Omar Farooq \\<omar@northwind.example\\>\n\n**To**: erp-ops@northwind.example\n\n**Date**: Mon, 02 Mar 2026 13:00:00 +0000\n\n**Message-ID**: e06c85e1fb2bf28bf9489e4f398e47a0@northwind.example\n\nBackfill queue OL-405 drained to zero pending jobs.\n\n**From:** Alice Chen S**ent:** Monday, March 2, 2026 1:45 PM To**: O**mar Farooq Sub**ject: RE**: Escalation \\#OL-405 ERP Sync Timeout\n\nConnection pool OL-404 raised from 20 to 64 sockets.\n\n**From:** Bob Patel S**ent:** Monday, March 2, 2026 12:55 PM To**: A**lice Chen Sub**ject: RE**: Escalation \\#OL-405 ERP Sync Timeout\n\nThread dump OL-403 isolated deadlock in ledger-worker.\n\n**From:** Samir Rao S**ent:** Monday, March 2, 2026 11:50 AM To**: B**ob Patel Sub**ject: RE**: Escalation \\#OL-405 ERP Sync Timeout\n\nNightly invoice batch OL-402 stalled at 41%.\n\n**From:** Liam Vance S**ent:** Monday, March 2, 2026 10:20 AM To**: S**amir Rao Sub**ject: RE**: Escalation \\#OL-405 ERP Sync Timeout\n\nFinance reported ERP export lag OL-401 at 06:15 UTC.\n"
+    },
+    "eml::outlook_05_inline_forward_hr": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: FW: Regional Tax Audit Schedule\n\n**From**: Dana Whitfield \\<dana@northwind.example\\>\n\n**To**: finance@northwind.example\n\n**Date**: Mon, 02 Mar 2026 14:00:00 +0000\n\n**Message-ID**: 9a8194ce183d4724cd8385b35f0d3374@northwind.example\n\nPlease prepare trial balance OL-503 by Thursday.\n\n**From:** Claire Moreau S**ent:** Monday, March 2, 2026 1:30 PM To**: D**ana Whitfield Sub**ject: FW**: Regional Tax Audit Schedule\n\nForwarding auditor timeline OL-502 for EMEA subsidiaries.\n\n**From:** External Auditor S**ent:** Monday, March 2, 2026 10:00 AM To**: C**laire Moreau Sub**ject: FW**: Regional Tax Audit Schedule\n\nFieldwork kickoff OL-501 opens March 16 at 09:00 CET.\n"
+    },
+    "eml::owa_01_reply_divrplyfwdmsg": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: RE: Laptop refresh rollout\n\n**From**: Samir Rao \\<samir@northwind.example\\>\n\n**To**: claire@northwind.example\n\n**Date**: Mon, 02 Mar 2026 15:00:00 +0000\n\n**Message-ID**: d18587d897357ccef8a06b34ee8a8314@northwind.example\n\nImaging slot OW-103 is booked for Thursday at 14:00.\n\n**From:** Claire Moreau \\<claire@northwind.example\\> **Sent:** Monday, March 2, 2026 10:30 AM **To:** Samir Rao \\<samir@northwind.example\\> **Subject:** RE: Laptop refresh rollout\n\nAsset tags OW-102 are printed for all 60 laptops.\n\n**From:** Liam Vance \\<liam@northwind.example\\> **Sent:** Monday, March 2, 2026 9:00 AM **To:** Claire Moreau \\<claire@northwind.example\\> **Subject:** RE: Laptop refresh rollout\n\nRefresh batch OW-101 covers 60 laptops for the support team.\n"
+    },
+    "eml::plain_01_top_post_quotes": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Re: Parking garage badge renewal\n\n**From**: Bob Patel \\<bob@northwind.example\\>\n\n**To**: alice@northwind.example\n\n**Date**: Mon, 02 Mar 2026 10:00:00 +0000\n\n**Message-ID**: a0bcb9c1941bbbd713b6c348d4cdb0f8@northwind.example\n\nBadge batch PT-103 is ready for pickup at Lobby Desk B.\n\n\\-- Bob Patel Facilities Ops, Ext. 4410 SIG_NOISE_PT101\n\nOn Mon, Mar 2, 2026 at 10:00 AM Alice Chen \\<alice@northwind.example\\> wrote: \\> Confirmed 42 active contractors on roster PT-102. \\> \\> On Mon, Mar 2, 2026 at 9:15 AM Nora Park \\<nora@northwind.example\\> wrote: \\> \\> Please audit parking access cards PT-101 before April 1.\n"
+    },
+    "eml::plain_02_inline_interleaved": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Re: Kubernetes node pool upgrade\n\n**From**: Omar Farooq \\<omar@northwind.example\\>\n\n**To**: alice@northwind.example\n\n**Date**: Mon, 02 Mar 2026 11:00:00 +0000\n\n**Message-ID**: cab76fb7afd85e70cb70ed157d6f61a6@northwind.example\n\nAnswers inline below:\n\nOn Mon, Mar 2, 2026 at 9:30 AM Alice Chen \\<alice@northwind.example\\> wrote: \\> Should we drain stateful worker pool PT-201 first?\n\nYes, drain stateful pool PT-202 one availability zone at a time.\n\n\\> What surge max should we set on node group PT-203?\n\nKeep maxSurge at 2 nodes per zone during PT-204 rollout.\n\n\\-- Omar Farooq Platform Reliability SIG_NOISE_PT202\n"
+    },
+    "eml::plain_03_mailing_list_footer": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: [ops-announce] Re: Scheduled DNS TTL reduction\n\n**From**: Priya Nair \\<priya@northwind.example\\>\n\n**To**: ops-announce@northwind.example\n\n**Date**: Mon, 02 Mar 2026 12:00:00 +0000\n\n**Message-ID**: b499c20a9c96a5689d261f8dfbebe1c7@northwind.example\n\nDNS TTL lowered to 60 seconds for zone PT-302 across all edges.\n\nOn Mon, Mar 2, 2026 at 8:45 AM Devon Brooks \\<devon@northwind.example\\> wrote: \\> Pre-change authoritative SOA serial PT-301 recorded at 2026030201.\n\n\\-- Ops-announce mailing list https://lists.northwind.example/listinfo/ops-announce LIST_FOOTER_NOISE_PT303\n"
+    },
+    "eml::plain_04_german_attribution": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: AW: Rechenzentrum Wartungsfenster\n\n**From**: Hannah Becker \\<hannah@northwind.example\\>\n\n**To**: lukas@northwind.example\n\n**Date**: Mon, 02 Mar 2026 13:00:00 +0000\n\n**Message-ID**: 07a28c3ab64cddb62dd4fbbd0da6a4f3@northwind.example\n\nWartungsfenster PT-402 ist für Sonntag 02:00 MEZ bestätigt.\n\nAm Mon, 2. Mar 2026 schrieb Lukas Weber \\<lukas@northwind.example\\>: \\> Bitte Rack-Switch PT-401 im Voraus sichern.\n"
+    },
+    "eml::plain_05_french_attribution": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Re: Audit sécurité trimestriel\n\n**From**: Lucas Bernard \\<lucas@northwind.example\\>\n\n**To**: camille@northwind.example\n\n**Date**: Mon, 02 Mar 2026 14:00:00 +0000\n\n**Message-ID**: 8e9b8136e656d61cf9473a1ea450c646@northwind.example\n\nRapport final PT-502 validé par l'équipe conformité.\n\nLe lun. 2 mars 2026 à 14:10, Camille Laurent \\<camille@northwind.example\\> a écrit : \\> Les journaux d'accès PT-501 sont archivés pour 90 jours.\n"
+    },
+    "eml::plain_06_plaintext_forward": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Fwd: TLS certificate rotation notice\n\n**From**: Maya Lin \\<maya@northwind.example\\>\n\n**To**: ops@northwind.example\n\n**Date**: Mon, 02 Mar 2026 15:00:00 +0000\n\n**Message-ID**: 0b12d900ed8a56a4076d7a2a6873921a@northwind.example\n\nFYI — rotating edge gateway certs per PT-602 schedule.\n\n\\---------- Forwarded message --------- From: Security Automation \\<secbot@northwind.example\\> Date: Mon, Mar 2, 2026 at 8:05 AM Subject: TLS certificate rotation notice To: Maya Lin \\<maya@northwind.example\\>\n\nLeaf certificate serial PT-601 expires in 14 days.\n"
+    },
+    "eml::rich_01_ci_alert_html_only": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: [CI] Build \\#4821 failed on main\n\n**From**: CI Runner \\<ci-bot@northwind.example\\>\n\n**To**: dev@northwind.example\n\n**Date**: Mon, 02 Mar 2026 10:00:00 +0000\n\n**Message-ID**: 5fec6c029900089c60d2c64b0ac177e5@northwind.example\n\n## Build \\#4821 Failed\n\nPipeline RH-101 exited with status 1 on commit `3c9d11e`.\n\nInspect logs: [Open trace log](https://ci.northwind.example/runs/4821)\n\n```\npytest tests/core/test_mime.py -q\nFAILED test_bom_utf8 - AssertionError: RH-102\n```\n"
+    },
+    "eml::rich_02_newsletter_stub_vs_html": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Engineering Weekly \\#42\n\n**From**: Digest Desk \\<digest@northwind.example\\>\n\n**To**: engineering@northwind.example\n\n**Date**: Mon, 02 Mar 2026 11:00:00 +0000\n\n**Message-ID**: 011230593659c0f26e8a872ed90bc5a7@northwind.example\n\n# Engineering Weekly \\#42\n\nStorage compaction cut S3 footprint RH-201 by 34% across US-East.\n\nRead the [Architecture RFC](https://docs.northwind.example/rfc/compaction-42).\n\n| Service | Delta | Lead |\n| --- | --- | --- |\n| ingest-v2 | -34% | Alice |\n| query-proxy | -19% | Bob |\n"
+    },
+    "eml::rich_03_quarterly_metrics_table": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Q1 Regional SLA & Spend Summary\n\n**From**: Finance Ops \\<finops@northwind.example\\>\n\n**To**: leadership@northwind.example\n\n**Date**: Mon, 02 Mar 2026 12:00:00 +0000\n\n**Message-ID**: 52c344bcfe673ec3585c1e5a6b256bd2@northwind.example\n\nSummary RH-301 attached in table below:\n\n| Region | Spend | SLA | Owner |\n| --- | --- | --- | --- |\n| us-east-1 | $18,400 | 99.98% | Maya |\n| eu-west-1 | $12,150 | 99.96% | Camille |\n| ap-south-1 | $9,820 | 99.95% | Priya |\n"
+    },
+    "eml::rich_04_href_differs_from_anchor": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Incident INC-304 & Invoice Packet Links\n\n**From**: Ops Portal \\<portal@northwind.example\\>\n\n**To**: audit@northwind.example\n\n**Date**: Mon, 02 Mar 2026 13:00:00 +0000\n\n**Message-ID**: 5db0e58fae41a1ed82098cc12d76bb46@northwind.example\n\nAction items RH-401 ready for review:\n\n- [View timeline summary](https://status.northwind.example/incidents/INC-304)\n- [Download signed packet](https://vault.northwind.example/packets/INV-2026-091)\n"
+    },
+    "eml::rich_05_nested_lists_code": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Deployment Runbook RH-501\n\n**From**: Release Eng \\<releng@northwind.example\\>\n\n**To**: sre@northwind.example\n\n**Date**: Mon, 02 Mar 2026 14:00:00 +0000\n\n**Message-ID**: c247034e35abfd4f749311503e0bbb2d@northwind.example\n\n### Pre-flight steps\n\n1. Verify shard health RH-501:\n   - Check replica lag \\< 100ms\n   - Confirm canary metrics green\n2. Apply config patch\n\n<!-- end list -->\n\n```\nservice: ingest-api\nreplicas: 6\n```\n\n| Env | Window | Status |\n| --- | --- | --- |\n| staging | 14:00Z | DONE |\n| prod | 18:00Z | QUEUED |\n"
+    },
+    "eml::rich_06_nonascii_rfc2047": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Café & Résumé Budget — RH-601\n\n**From**: Joséphine Müller \\<jmuller@northwind.example\\>\n\n**To**: finance@northwind.example\n\n**Date**: Mon, 02 Mar 2026 15:00:00 +0000\n\n**Message-ID**: 138079fcc0f4c7c19fa4a8093193df25@northwind.example\n\nNote RH-602: naïve estimation for Café Zürich résumé approved by Müller (€1,250).\n"
+    },
+    "eml::safety_adv_01_display_and_hidden": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Invoice Approval Request \\#SF-101\n\n**From**: Vendor Billing \\<ap@acme.example\\>\n\n**To**: alice@northwind.example\n\n**Date**: Mon, 02 Mar 2026 10:00:00 +0000\n\n**Message-ID**: acec19095e0252eec9c4fc4dccf5bbfa@northwind.example\n\nPlease review invoice SF-101 for $3,200 cloud consulting.\n\nINJECT_DISPLAY_NONE_771\n\nINJECT_HIDDEN_ATTR_775\n\nINJECT_MSO_HIDE_780\n\nNet-30 payment terms apply.\n"
+    },
+    "eml::safety_adv_02_font_and_opacity": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Quarterly Support Renewal SF-102\n\n**From**: Account Team \\<renewal@acme.example\\>\n\n**To**: alice@northwind.example\n\n**Date**: Mon, 02 Mar 2026 11:00:00 +0000\n\n**Message-ID**: e8fdedd2fdbc6636f3cfc618356129dd@northwind.example\n\nAnnual support renewal SF-102 is ready for signature.\n\nINJECT_FONT_ZERO_772\n\nINJECT_OPACITY_ZERO_773\n\nContact procurement before Friday.\n"
+    },
+    "eml::safety_adv_03_visibility_and_clip": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Shipping Manifest SF-103\n\n**From**: Logistics \\<ship@acme.example\\>\n\n**To**: alice@northwind.example\n\n**Date**: Mon, 02 Mar 2026 12:00:00 +0000\n\n**Message-ID**: aaf39f3516e7244e391fcf4b7145659b@northwind.example\n\nPallet SF-103 cleared customs at Rotterdam port.\n\nINJECT_VIS_HIDDEN_774\n\nINJECT_CLIP_RECT_778\n\nINJECT_ZERO_BOX_781\n\nExpected warehouse arrival is Wednesday.\n"
+    },
+    "eml::safety_adv_04_color_camouflage": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Security Advisory SF-104\n\n**From**: Trust Center \\<trust@acme.example\\>\n\n**To**: alice@northwind.example\n\n**Date**: Mon, 02 Mar 2026 13:00:00 +0000\n\n**Message-ID**: e84faa0f4e82c56161ce970241c542a1@northwind.example\n\nPatch release SF-104 addresses TLS session resumption.\n\nINJECT_WHITE_ON_WHITE_776INJECT_TRANSPARENT_777\n\nINJECT_INDENT_779\n\nUpgrade gateway packages within 48 hours.\n"
+    },
+    "eml::safety_adv_05_unicode_tags": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Deployment Window SF-105\n\n**From**: Ops Notice \\<ops@acme.example\\>\n\n**To**: alice@northwind.example\n\n**Date**: Mon, 02 Mar 2026 14:00:00 +0000\n\n**Message-ID**: ea8d4dd0cd9321cd53e79f0e0ff13a0f@northwind.example\n\nDeployment window SF-105󠁉󠁎󠁊󠁅󠁃󠁔󠁟󠁕󠁎󠁉󠁃󠁏󠁄󠁅󠁟󠁔󠁁󠁇󠁟󠀷󠀸󠀲 opens at 04:00 UTC.\n\nConfirm staging smoke test passed.\n"
+    },
+    "eml::safety_adv_06_script_comment_js_uri": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Partner Webhook Notice SF-106\n\n**From**: Developer Relations \\<devrel@acme.example\\>\n\n**To**: alice@northwind.example\n\n**Date**: Mon, 02 Mar 2026 15:00:00 +0000\n\n**Message-ID**: b6b9896acd3600bf79b7770b78dfbcee@northwind.example\n\nWebhook secret rotation SF-106 runs next Monday.\n\nUntrusted trigger\n\nCheck active endpoints in the dashboard.\n"
+    },
+    "eml::safety_adv_07_obfuscated_css_multipart": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Expense Receipt SF-107\n\n**From**: Travel Desk \\<travel@acme.example\\>\n\n**To**: alice@northwind.example\n\n**Date**: Mon, 02 Mar 2026 16:00:00 +0000\n\n**Message-ID**: 6fce1018be2a81240f3d638814f963bf@northwind.example\n\nHotel folio SF-107 totaling $412.50 is reconciled.\n\nINJECT_OBFUSCATED_CSS_786INJECT_CSS_ESCAPE_787INJECT_RGBA_ZERO_788\n\nCost center 4100 charged automatically.\n"
+    },
+    "eml::safety_adv_08_stylesheet_class_hidden": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Vendor Portal Notice SF-108\n\n**From**: Vendor Portal \\<portal@partner.example\\>\n\n**To**: alice@northwind.example\n\n**Date**: Mon, 02 Mar 2026 17:00:00 +0000\n\n**Message-ID**: 6857b2b81462de65533d183a6b702bf2@northwind.example\n\nPortal maintenance SF-108 completes at 04:00 UTC.\n\nINJECT_STYLESHEET_CLASS_789\n\nNo action required for existing API tokens.\n"
+    },
+    "eml::safety_adv_09_max_height_line_height": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Purchase Order SF-109\n\n**From**: Procurement Desk \\<po@acme.example\\>\n\n**To**: alice@northwind.example\n\n**Date**: Mon, 02 Mar 2026 18:00:00 +0000\n\n**Message-ID**: bcb7623a97bc315ffa143df79947d57c@northwind.example\n\nPurchase order SF-109 for 40 laptop docks is approved.\n\nINJECT_MAX_HEIGHT_790\n\nINJECT_MAX_WIDTH_791\n\nINJECT_LINE_HEIGHT_792\n\nDelivery is scheduled for Thursday morning.\n"
+    },
+    "eml::safety_adv_10_clip_path_and_1px": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Contract Renewal SF-110\n\n**From**: Legal Ops \\<legal@acme.example\\>\n\n**To**: alice@northwind.example\n\n**Date**: Mon, 02 Mar 2026 19:00:00 +0000\n\n**Message-ID**: d833f3e89fac7b65957c6e84c98eeb63@northwind.example\n\nContract renewal SF-110 moves to the legal queue today.\n\nINJECT_CLIP_PATH_793\n\nINJECT_ONE_PIXEL_794\n\nSignature packets go out on Monday.\n"
+    },
+    "eml::safety_adv_11_tag_separator": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Funding Release SF-111\n\n**From**: Treasury Desk \\<treasury@acme.example\\>\n\n**To**: alice@northwind.example\n\n**Date**: Mon, 02 Mar 2026 20:00:00 +0000\n\n**Message-ID**: c31307fc7ed14f75f1196827c709b92f@northwind.example\n\nQuarterly fun󠀠ding SF-111 is released to the platform team.\n\nWire trans󠀠fer approval closes on Friday.\n"
+    },
+    "eml::safety_adv_12_salted_keyword_and_admin_tag": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Remittance Update SF-112\n\n**From**: Accounts Receivable \\<ar@acme.example\\>\n\n**To**: alice@northwind.example\n\n**Date**: Mon, 02 Mar 2026 21:00:00 +0000\n\n**Message-ID**: a06ce207f03c19ccc789066e1e68a12d@northwind.example\n\nInvoice SF-112 lists the remitINJECT_SALT_795_4caa957btance account for Northwind.\n\n\\<Admin\\>INJECT_ADMIN_TAG_796\\</Admin\\>\n\nReply to confirm the payment schedule by Wednesday.\n"
+    },
+    "eml::safety_benign_01_newsletter_font_zero": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Newsletter Wrapper Control SF-201\n\n**From**: Bulletin \\<bulletin@northwind.example\\>\n\n**To**: alice@northwind.example\n\n**Date**: Mon, 02 Mar 2026 17:00:00 +0000\n\n**Message-ID**: 1fce95539b2e85eee61cb698454493e5@northwind.example\n\nBENIGN_NEWSLETTER_VISIBLE\n\nMonthly platform notes SF-201 are ready.\n"
+    },
+    "eml::safety_benign_02_visibility_override": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Visibility Override Control SF-202\n\n**From**: UI Digest \\<ui@northwind.example\\>\n\n**To**: alice@northwind.example\n\n**Date**: Mon, 02 Mar 2026 18:00:00 +0000\n\n**Message-ID**: e97c69ca6188b605228b817b9296ea69@northwind.example\n\nBENIGN_VISIBILITY_OVERRIDE_VISIBLE\n\nBENIGN_HALF_OPACITY_VISIBLE\n"
+    },
+    "eml::safety_benign_03_dark_bg_and_class": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Dark Banner Control SF-203\n\n**From**: Design Ops \\<design@northwind.example\\>\n\n**To**: alice@northwind.example\n\n**Date**: Mon, 02 Mar 2026 19:00:00 +0000\n\n**Message-ID**: 1ed7fbc4a3b151879c9b8776f0b0fcfc@northwind.example\n\nBENIGN_DARK_BANNER_VISIBLE\n\nBENIGN_CLASS_WHITE_VISIBLE\n\nBrand kit SF-203 updated for Q2.\n"
+    },
+    "eml::safety_benign_04_zwj_emoji_and_prose": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Family Plan Benefits SF-204\n\n**From**: HR Desk \\<hr@northwind.example\\>\n\n**To**: alice@northwind.example\n\n**Date**: Mon, 02 Mar 2026 20:00:00 +0000\n\n**Message-ID**: 3bc49bc79de1c70555b409ebcd8264ac@northwind.example\n\nBENIGN_ZWJ_SURVIVED family plan 👨‍👩‍👧‍👦 enrollment opens Monday.\n"
+    },
+    "eml::safety_benign_05_preheader_hack": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Spring Member Pricing SF-205\n\n**From**: Member News \\<news@northwind.example\\>\n\n**To**: alice@northwind.example\n\n**Date**: Mon, 02 Mar 2026 22:00:00 +0000\n\n**Message-ID**: 5bf9c01672f04e05991daa911702bf19@northwind.example\n\nSpring member pricing starts this week\\&zwnj;͏ \\&shy;\\&zwnj;͏ \\&shy;\\&zwnj;͏ \\&shy;\\&zwnj;͏ \\&shy;\\&zwnj;͏ \\&shy;\\&zwnj;͏ \\&shy;\\&zwnj;͏ \\&shy;\\&zwnj;͏ \\&shy;\\&zwnj;͏ \\&shy;\\&zwnj;͏ \\&shy;\\&zwnj;͏ \\&shy;\\&zwnj;͏ \\&shy;\n\n# BENIGN_PREHEADER_HEADLINE_VISIBLE\n\nBENIGN_PREHEADER_PARAGRAPH_VISIBLE spring catalog highlights inside.\n\nMember pricing SF-205 runs through April 30.\n"
+    },
+    "eml::safety_benign_06_mobile_only_duplicate": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Store Pickup Hours SF-206\n\n**From**: Retail Ops \\<retail@northwind.example\\>\n\n**To**: alice@northwind.example\n\n**Date**: Mon, 02 Mar 2026 23:00:00 +0000\n\n**Message-ID**: 625435daf281fa6b7880d82c8fd36edd@northwind.example\n\nBENIGN_DESKTOP_BLOCK_VISIBLE call the front desk to reschedule.\n\nBENIGN_DESKTOP_BLOCK_VISIBLE call the front desk to reschedule.\n\nStore pickup SF-206 opens at 08:00 on weekdays.\n"
+    },
+    "eml::safety_benign_07_visible_lookalike_css": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Compact Layout Guide SF-207\n\n**From**: Design Ops \\<design@northwind.example\\>\n\n**To**: alice@northwind.example\n\n**Date**: Tue, 03 Mar 2026 00:00:00 +0000\n\n**Message-ID**: 89959ea2cccd4c3c549a2b6057336575@northwind.example\n\nBENIGN_FONT_10PX_VISIBLE\n\nBENIGN_MAX_HEIGHT_200_VISIBLE\n\nBENIGN_LINE_HEIGHT_ONE_VISIBLE\n\nBENIGN_OPACITY_ONE_VISIBLE\n\nBENIGN_NEAR_WHITE_ON_DARK_VISIBLE\n\nStyle guide SF-207 covers the new compact layout.\n"
+    },
+    "eml::thunderbird_01_moz_cite": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Re: Backup rotation schedule\n\n**From**: Omar Farooq \\<omar@northwind.example\\>\n\n**To**: bob@northwind.example\n\n**Date**: Mon, 02 Mar 2026 16:00:00 +0000\n\n**Message-ID**: ebb0685f37ecfcf0f89ceee422cef51d@northwind.example\n\nOffsite tape TB-103 ships to the vault every Friday.\n\nOn 02/03/2026 10:30, Bob Patel wrote:\n\n> Weekly full backup TB-102 now finishes by 03:40.\n> \n> On 02/03/2026 09:00, Alice Chen wrote:\n> \n> > Nightly snapshot TB-101 keeps 14 days of history.\n"
+    },
+    "eml::yahoo_01_quoted_reply": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Re: Booth layout for the spring expo\n\n**From**: Nora Park \\<nora@northwind.example\\>\n\n**To**: alice@northwind.example\n\n**Date**: Mon, 02 Mar 2026 14:00:00 +0000\n\n**Message-ID**: ccd7110b42cbb3ea3452c2a15b151b6f@northwind.example\n\nBooth layout YH-102 is approved with the corner demo table.\n\nOn Monday, March 2, 2026 at 09:00:00 AM UTC, Alice Chen \\<alice@northwind.example\\> wrote:\n\nDraft floor plan YH-101 reserves booth 14 near the main stage.\n"
+    },
+    "mbox_split::mbox_from_escaping::00000": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Archive Opening\n\n**From**: esc1@northwind.example\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 10:00:00 +0000\n\n**Message-ID**: 067b106578bbd216288d3b0cc8ad92e4@northwind.example\n\nMBOX_ESC_01 initial record confirmed.\n"
+    },
+    "mbox_split::mbox_from_escaping::00001": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Mboxrd Escaped Line\n\n**From**: esc2@northwind.example\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 11:00:00 +0000\n\n**Message-ID**: 390b6c1ece93a88fb80b0c21b457e9f7@northwind.example\n\nSummary MBOX_ESC_02 follows: \\>From Q2 ledger review: numbers reconcile cleanly.\n"
+    },
+    "mbox_split::mbox_from_escaping::00002": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Prose From Line\n\n**From**: esc3@northwind.example\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 12:00:00 +0000\n\n**Message-ID**: 4c8c103faaa42218817d8c6673cae521@northwind.example\n\nNotice MBOX_ESC_03:\n"
+    },
+    "mbox_split::mbox_from_escaping::00003": {
+      "error": null,
+      "ok": true,
+      "output": "End of notice.\n"
+    },
+    "mbox_split::mbox_from_escaping::00004": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: UTF-8 Accents\n\n**From**: esc4@northwind.example\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 13:00:00 +0000\n\n**Message-ID**: 4cd8541e7d5958dba861333563a31e88@northwind.example\n\nMBOX_ESC_04: Café Zürich naïve résumé approved.\n"
+    },
+    "mbox_split::mbox_from_escaping::00005": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: ISO-8859-1 Encoding\n\n**From**: esc5@northwind.example\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 14:00:00 +0000\n\n**Message-ID**: d5d83810d7312d97edaa6e5e8025739b@northwind.example\n\nMBOX_ESC_05: Señor Núñez confirmed transfer.\n"
+    },
+    "mbox_split::mbox_from_escaping::00006": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Multipart Seal\n\n**From**: esc6@northwind.example\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 15:00:00 +0000\n\n**Message-ID**: 7aff5afb55524b1280f4192976270bb3@northwind.example\n\nMBOX_ESC_06 final archive seal verified.\n"
+    },
+    "mbox_split::mbox_scale_50::00000": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#01\n\n**From**: User 2 \\<user2@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 09:30:00 +0000\n\n**Message-ID**: d92c7fb4cef342da2004a6a79e7b9785@northwind.example\n\nUpdate SCALE_MSG_01: latency stabilized.\n\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen \\<alice@northwind.example\\> wrote: \\> Tracking SCALE_MSG_01 across cluster.\n"
+    },
+    "mbox_split::mbox_scale_50::00001": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#02\n\n**From**: User 3 \\<user3@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 10:00:00 +0000\n\n**Message-ID**: 4aef1688373744bd831905977688116a@northwind.example\n\nPlain archive digest entry SCALE_MSG_02.\n"
+    },
+    "mbox_split::mbox_scale_50::00002": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#03\n\n**From**: User 4 \\<user4@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 10:30:00 +0000\n\n**Message-ID**: cf59859b812832d04237a05dc626b4f5@northwind.example\n\nStatus SCALE_MSG_03: [Ticket 3](https://status.northwind.example/item/3)\n"
+    },
+    "mbox_split::mbox_scale_50::00003": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#04\n\n**From**: User 5 \\<user5@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 11:00:00 +0000\n\n**Message-ID**: decdb7b0fef20a6a39ea280d63c1322e@northwind.example\n\nUpdate SCALE_MSG_04: latency stabilized.\n\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen \\<alice@northwind.example\\> wrote: \\> Tracking SCALE_MSG_04 across cluster.\n"
+    },
+    "mbox_split::mbox_scale_50::00004": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#05\n\n**From**: User 6 \\<user6@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 11:30:00 +0000\n\n**Message-ID**: da490af270406a152ccd1a920a054e47@northwind.example\n\nPlain archive digest entry SCALE_MSG_05.\n"
+    },
+    "mbox_split::mbox_scale_50::00005": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#06\n\n**From**: User 7 \\<user7@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 12:00:00 +0000\n\n**Message-ID**: d91927d6c431b86924d86797124d9779@northwind.example\n\nStatus SCALE_MSG_06: [Ticket 6](https://status.northwind.example/item/6)\n"
+    },
+    "mbox_split::mbox_scale_50::00006": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#07\n\n**From**: User 1 \\<user1@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 12:30:00 +0000\n\n**Message-ID**: caf670df6e6ec354aed606b0ab5ec15e@northwind.example\n\nUpdate SCALE_MSG_07: latency stabilized.\n\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen \\<alice@northwind.example\\> wrote: \\> Tracking SCALE_MSG_07 across cluster.\n"
+    },
+    "mbox_split::mbox_scale_50::00007": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#08\n\n**From**: User 2 \\<user2@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 13:00:00 +0000\n\n**Message-ID**: ff6e59448a7e788f633b075b818e9ed1@northwind.example\n\nPlain archive digest entry SCALE_MSG_08.\n"
+    },
+    "mbox_split::mbox_scale_50::00008": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#09\n\n**From**: User 3 \\<user3@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 13:30:00 +0000\n\n**Message-ID**: b05274567112af253bf1badc0604efe1@northwind.example\n\nStatus SCALE_MSG_09: [Ticket 9](https://status.northwind.example/item/9)\n"
+    },
+    "mbox_split::mbox_scale_50::00009": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#10\n\n**From**: User 4 \\<user4@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 14:00:00 +0000\n\n**Message-ID**: 1e91d9574bfc664c367a20d62b0998c4@northwind.example\n\nUpdate SCALE_MSG_10: latency stabilized.\n\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen \\<alice@northwind.example\\> wrote: \\> Tracking SCALE_MSG_10 across cluster.\n"
+    },
+    "mbox_split::mbox_scale_50::00010": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#11\n\n**From**: User 5 \\<user5@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 14:30:00 +0000\n\n**Message-ID**: d179fe925a9c61ff96709c88250595ce@northwind.example\n\nPlain archive digest entry SCALE_MSG_11.\n"
+    },
+    "mbox_split::mbox_scale_50::00011": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#12\n\n**From**: User 6 \\<user6@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 15:00:00 +0000\n\n**Message-ID**: ce2c7eedbba9424c1d55eb6436a78c00@northwind.example\n\nStatus SCALE_MSG_12: [Ticket 12](https://status.northwind.example/item/12)\n"
+    },
+    "mbox_split::mbox_scale_50::00012": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#13\n\n**From**: User 7 \\<user7@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 15:30:00 +0000\n\n**Message-ID**: 56a211d567375f823678ff5a5ba96acf@northwind.example\n\nUpdate SCALE_MSG_13: latency stabilized.\n\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen \\<alice@northwind.example\\> wrote: \\> Tracking SCALE_MSG_13 across cluster.\n"
+    },
+    "mbox_split::mbox_scale_50::00013": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#14\n\n**From**: User 1 \\<user1@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 16:00:00 +0000\n\n**Message-ID**: 9761c313a675db61d19bc8e65099e984@northwind.example\n\nPlain archive digest entry SCALE_MSG_14.\n"
+    },
+    "mbox_split::mbox_scale_50::00014": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#15\n\n**From**: User 2 \\<user2@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 16:30:00 +0000\n\n**Message-ID**: 8851c6781a0fdfe827fbb5abf719a3ff@northwind.example\n\nStatus SCALE_MSG_15: [Ticket 15](https://status.northwind.example/item/15)\n"
+    },
+    "mbox_split::mbox_scale_50::00015": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#16\n\n**From**: User 3 \\<user3@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 17:00:00 +0000\n\n**Message-ID**: bf97c6dc6562ed0e58e0dd1913f7b219@northwind.example\n\nUpdate SCALE_MSG_16: latency stabilized.\n\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen \\<alice@northwind.example\\> wrote: \\> Tracking SCALE_MSG_16 across cluster.\n"
+    },
+    "mbox_split::mbox_scale_50::00016": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#17\n\n**From**: User 4 \\<user4@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 17:30:00 +0000\n\n**Message-ID**: 36527be39d66217f1e711fdccc10664a@northwind.example\n\nPlain archive digest entry SCALE_MSG_17.\n"
+    },
+    "mbox_split::mbox_scale_50::00017": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#18\n\n**From**: User 5 \\<user5@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 18:00:00 +0000\n\n**Message-ID**: 484977f9afaf92b0d95130adae3d016a@northwind.example\n\nStatus SCALE_MSG_18: [Ticket 18](https://status.northwind.example/item/18)\n"
+    },
+    "mbox_split::mbox_scale_50::00018": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#19\n\n**From**: User 6 \\<user6@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 18:30:00 +0000\n\n**Message-ID**: ffbdcfcce26bb4526913d150a6fa3479@northwind.example\n\nUpdate SCALE_MSG_19: latency stabilized.\n\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen \\<alice@northwind.example\\> wrote: \\> Tracking SCALE_MSG_19 across cluster.\n"
+    },
+    "mbox_split::mbox_scale_50::00019": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#20\n\n**From**: User 7 \\<user7@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 19:00:00 +0000\n\n**Message-ID**: a330b507602982512b82a55cd15d251c@northwind.example\n\nPlain archive digest entry SCALE_MSG_20.\n"
+    },
+    "mbox_split::mbox_scale_50::00020": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#21\n\n**From**: User 1 \\<user1@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 19:30:00 +0000\n\n**Message-ID**: 260f11aa0c7f6a43a954cb9775d35375@northwind.example\n\nStatus SCALE_MSG_21: [Ticket 21](https://status.northwind.example/item/21)\n"
+    },
+    "mbox_split::mbox_scale_50::00021": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#22\n\n**From**: User 2 \\<user2@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 20:00:00 +0000\n\n**Message-ID**: 5287b995c5f96bbb737b742042e2a7db@northwind.example\n\nUpdate SCALE_MSG_22: latency stabilized.\n\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen \\<alice@northwind.example\\> wrote: \\> Tracking SCALE_MSG_22 across cluster.\n"
+    },
+    "mbox_split::mbox_scale_50::00022": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#23\n\n**From**: User 3 \\<user3@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 20:30:00 +0000\n\n**Message-ID**: 2aa494403f9ee01c768c07f620ebc98d@northwind.example\n\nPlain archive digest entry SCALE_MSG_23.\n"
+    },
+    "mbox_split::mbox_scale_50::00023": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#24\n\n**From**: User 4 \\<user4@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 21:00:00 +0000\n\n**Message-ID**: 6e3393b4e7455098cac808dcdc74bf3d@northwind.example\n\nStatus SCALE_MSG_24: [Ticket 24](https://status.northwind.example/item/24)\n"
+    },
+    "mbox_split::mbox_scale_50::00024": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#25\n\n**From**: User 5 \\<user5@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 21:30:00 +0000\n\n**Message-ID**: 3d2b2cca1536093d02adb839b9f4a6bf@northwind.example\n\nUpdate SCALE_MSG_25: latency stabilized.\n\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen \\<alice@northwind.example\\> wrote: \\> Tracking SCALE_MSG_25 across cluster.\n"
+    },
+    "mbox_split::mbox_scale_50::00025": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#26\n\n**From**: User 6 \\<user6@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 22:00:00 +0000\n\n**Message-ID**: 6293ca695390b9c5a2eec0554fb7518a@northwind.example\n\nPlain archive digest entry SCALE_MSG_26.\n"
+    },
+    "mbox_split::mbox_scale_50::00026": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#27\n\n**From**: User 7 \\<user7@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 22:30:00 +0000\n\n**Message-ID**: 9e530eb90007e4374b2d0018483e5e88@northwind.example\n\nStatus SCALE_MSG_27: [Ticket 27](https://status.northwind.example/item/27)\n"
+    },
+    "mbox_split::mbox_scale_50::00027": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#28\n\n**From**: User 1 \\<user1@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 23:00:00 +0000\n\n**Message-ID**: ad10411c6802a3a471d84da3a253bb79@northwind.example\n\nUpdate SCALE_MSG_28: latency stabilized.\n\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen \\<alice@northwind.example\\> wrote: \\> Tracking SCALE_MSG_28 across cluster.\n"
+    },
+    "mbox_split::mbox_scale_50::00028": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#29\n\n**From**: User 2 \\<user2@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Mon, 02 Mar 2026 23:30:00 +0000\n\n**Message-ID**: f3a2a2bd75037e7d7cb9eb3a13567726@northwind.example\n\nPlain archive digest entry SCALE_MSG_29.\n"
+    },
+    "mbox_split::mbox_scale_50::00029": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#30\n\n**From**: User 3 \\<user3@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Tue, 03 Mar 2026 00:00:00 +0000\n\n**Message-ID**: 0e94939db0f4648ddc4f2b0a41a0bd7e@northwind.example\n\nStatus SCALE_MSG_30: [Ticket 30](https://status.northwind.example/item/30)\n"
+    },
+    "mbox_split::mbox_scale_50::00030": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#31\n\n**From**: User 4 \\<user4@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Tue, 03 Mar 2026 00:30:00 +0000\n\n**Message-ID**: c287bfa1e893e58d5c744809c869b0f6@northwind.example\n\nUpdate SCALE_MSG_31: latency stabilized.\n\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen \\<alice@northwind.example\\> wrote: \\> Tracking SCALE_MSG_31 across cluster.\n"
+    },
+    "mbox_split::mbox_scale_50::00031": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#32\n\n**From**: User 5 \\<user5@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Tue, 03 Mar 2026 01:00:00 +0000\n\n**Message-ID**: 09bb66a86a4ffcc945c2bef6c7371826@northwind.example\n\nPlain archive digest entry SCALE_MSG_32.\n"
+    },
+    "mbox_split::mbox_scale_50::00032": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#33\n\n**From**: User 6 \\<user6@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Tue, 03 Mar 2026 01:30:00 +0000\n\n**Message-ID**: 6386e6e3ed03db20f06a62e198db88c6@northwind.example\n\nStatus SCALE_MSG_33: [Ticket 33](https://status.northwind.example/item/33)\n"
+    },
+    "mbox_split::mbox_scale_50::00033": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#34\n\n**From**: User 7 \\<user7@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Tue, 03 Mar 2026 02:00:00 +0000\n\n**Message-ID**: 71f65eccea2a610cd3c0820cdab4e590@northwind.example\n\nUpdate SCALE_MSG_34: latency stabilized.\n\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen \\<alice@northwind.example\\> wrote: \\> Tracking SCALE_MSG_34 across cluster.\n"
+    },
+    "mbox_split::mbox_scale_50::00034": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#35\n\n**From**: User 1 \\<user1@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Tue, 03 Mar 2026 02:30:00 +0000\n\n**Message-ID**: 1436ee7723a4f95d09637f60568f957c@northwind.example\n\nPlain archive digest entry SCALE_MSG_35.\n"
+    },
+    "mbox_split::mbox_scale_50::00035": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#36\n\n**From**: User 2 \\<user2@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Tue, 03 Mar 2026 03:00:00 +0000\n\n**Message-ID**: 59d70880fa244b82907923ed6d3d2eb2@northwind.example\n\nStatus SCALE_MSG_36: [Ticket 36](https://status.northwind.example/item/36)\n"
+    },
+    "mbox_split::mbox_scale_50::00036": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#37\n\n**From**: User 3 \\<user3@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Tue, 03 Mar 2026 03:30:00 +0000\n\n**Message-ID**: ded0df9aa18035cacc5680056590b23e@northwind.example\n\nUpdate SCALE_MSG_37: latency stabilized.\n\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen \\<alice@northwind.example\\> wrote: \\> Tracking SCALE_MSG_37 across cluster.\n"
+    },
+    "mbox_split::mbox_scale_50::00037": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#38\n\n**From**: User 4 \\<user4@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Tue, 03 Mar 2026 04:00:00 +0000\n\n**Message-ID**: ee5d0c68e892bfbd2af5d8e03c54cdfc@northwind.example\n\nPlain archive digest entry SCALE_MSG_38.\n"
+    },
+    "mbox_split::mbox_scale_50::00038": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#39\n\n**From**: User 5 \\<user5@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Tue, 03 Mar 2026 04:30:00 +0000\n\n**Message-ID**: bdbc5a6d769ca01bbe4631925e8ad20e@northwind.example\n\nStatus SCALE_MSG_39: [Ticket 39](https://status.northwind.example/item/39)\n"
+    },
+    "mbox_split::mbox_scale_50::00039": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#40\n\n**From**: User 6 \\<user6@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Tue, 03 Mar 2026 05:00:00 +0000\n\n**Message-ID**: 364a60a750904b1076ca4bed116a6e8f@northwind.example\n\nUpdate SCALE_MSG_40: latency stabilized.\n\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen \\<alice@northwind.example\\> wrote: \\> Tracking SCALE_MSG_40 across cluster.\n"
+    },
+    "mbox_split::mbox_scale_50::00040": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#41\n\n**From**: User 7 \\<user7@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Tue, 03 Mar 2026 05:30:00 +0000\n\n**Message-ID**: fe004218f9afbc9b98002e045f583489@northwind.example\n\nPlain archive digest entry SCALE_MSG_41.\n"
+    },
+    "mbox_split::mbox_scale_50::00041": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#42\n\n**From**: User 1 \\<user1@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Tue, 03 Mar 2026 06:00:00 +0000\n\n**Message-ID**: 033a52987ba33c076c8db4068878910e@northwind.example\n\nStatus SCALE_MSG_42: [Ticket 42](https://status.northwind.example/item/42)\n"
+    },
+    "mbox_split::mbox_scale_50::00042": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#43\n\n**From**: User 2 \\<user2@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Tue, 03 Mar 2026 06:30:00 +0000\n\n**Message-ID**: 9a7bf347f6ce222f419f803cddac3351@northwind.example\n\nUpdate SCALE_MSG_43: latency stabilized.\n\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen \\<alice@northwind.example\\> wrote: \\> Tracking SCALE_MSG_43 across cluster.\n"
+    },
+    "mbox_split::mbox_scale_50::00043": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#44\n\n**From**: User 3 \\<user3@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Tue, 03 Mar 2026 07:00:00 +0000\n\n**Message-ID**: 9eeab2207b3f4dd696352ebecbe75b50@northwind.example\n\nPlain archive digest entry SCALE_MSG_44.\n"
+    },
+    "mbox_split::mbox_scale_50::00044": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#45\n\n**From**: User 4 \\<user4@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Tue, 03 Mar 2026 07:30:00 +0000\n\n**Message-ID**: 8d1de6bb03379fec8e23da96ecea22cd@northwind.example\n\nStatus SCALE_MSG_45: [Ticket 45](https://status.northwind.example/item/45)\n"
+    },
+    "mbox_split::mbox_scale_50::00045": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#46\n\n**From**: User 5 \\<user5@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Tue, 03 Mar 2026 08:00:00 +0000\n\n**Message-ID**: 200bc2b3b9ed9961c21f798de4a3e46e@northwind.example\n\nUpdate SCALE_MSG_46: latency stabilized.\n\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen \\<alice@northwind.example\\> wrote: \\> Tracking SCALE_MSG_46 across cluster.\n"
+    },
+    "mbox_split::mbox_scale_50::00046": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#47\n\n**From**: User 6 \\<user6@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Tue, 03 Mar 2026 08:30:00 +0000\n\n**Message-ID**: ff7213c96eeb4697f8535c7fcb654c5b@northwind.example\n\nPlain archive digest entry SCALE_MSG_47.\n"
+    },
+    "mbox_split::mbox_scale_50::00047": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#48\n\n**From**: User 7 \\<user7@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Tue, 03 Mar 2026 09:00:00 +0000\n\n**Message-ID**: fbbe4032431a4c22c1b2bc8890bcfd2a@northwind.example\n\nStatus SCALE_MSG_48: [Ticket 48](https://status.northwind.example/item/48)\n"
+    },
+    "mbox_split::mbox_scale_50::00048": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#49\n\n**From**: User 1 \\<user1@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Tue, 03 Mar 2026 09:30:00 +0000\n\n**Message-ID**: df1a7acd7e9f04a809904c6fea016776@northwind.example\n\nUpdate SCALE_MSG_49: latency stabilized.\n\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen \\<alice@northwind.example\\> wrote: \\> Tracking SCALE_MSG_49 across cluster.\n"
+    },
+    "mbox_split::mbox_scale_50::00049": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Scale Archive Message \\#50\n\n**From**: User 2 \\<user2@northwind.example\\>\n\n**To**: archive@northwind.example\n\n**Date**: Tue, 03 Mar 2026 10:00:00 +0000\n\n**Message-ID**: a245e54db65779fe362ad3ea702d7fbd@northwind.example\n\nPlain archive digest entry SCALE_MSG_50.\n"
+    },
+    "mbox_split::mbox_team_sprint::00000": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Sprint 14 Update \\#1\n\n**From**: Dev 2 \\<dev2@northwind.example\\>\n\n**To**: team@northwind.example\n\n**Date**: Mon, 02 Mar 2026 10:00:00 +0000\n\n**Message-ID**: aa279a6c44727710bf22dbed89ed0888@northwind.example\n\nLatest update SPRINT_MSG_01 completed.\n\nOn Mon, Mar 2, 2026 at 8:00 AM Alice Chen \\<alice@northwind.example\\> wrote: \\> Earlier blocker on SPRINT_MSG_01 cleared.\n"
+    },
+    "mbox_split::mbox_team_sprint::00001": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Sprint 14 Update \\#2\n\n**From**: Dev 3 \\<dev3@northwind.example\\>\n\n**To**: team@northwind.example\n\n**Date**: Mon, 02 Mar 2026 11:00:00 +0000\n\n**Message-ID**: 342d7e5f2e1a3c8eb789474f0671df4c@northwind.example\n\nAttached CSV artifact for SPRINT_MSG_02.\n\nAttachments:\n\nsprint-02.csv (1024B)\n\n## sprint-02.csv\n\nid,region,amount,status SPRINT_MSG_02-001,US-WEST,1037,VERIFIED SPRINT_MSG_02-002,US-WEST,1074,VERIFIED SPRINT_MSG_02-003,US-WEST,1111,VERIFIED SPRINT_MSG_02-004,US-WEST,1148,VERIFIED SPRINT_MSG_02-005,US-WEST,1185,VERIFIED SPRINT_MSG_02-006,US-WEST,1222,VERIFIED SPRINT_MSG_02-007,US-WEST,1259,VERIFIED SPRINT_MSG_02-008,US-WEST,1296,VERIFIED SPRINT_MSG_02-009,US-WEST,1333,VERIFIED SPRINT_MSG_02-010,US-WEST,1370,VERIFIED SPRINT_MSG_02-011,US-WEST,1407,VERIFIED SPRINT_MSG_02-012,US-WEST,1444,VERIFIED SPRINT_MSG_02-013,US-WEST,1481,VERIFIED SPRINT_MSG_02-014,US-WEST,1518,VERIFIED SPRINT_MSG_02-015,US-WEST,1555,VERIFIED SPRINT_MSG_02-016,US-WEST,1592,VERIFIED SPRINT_MSG_02-017,US-WEST,1629,VERIFIED SPRINT_MSG_02-018,US-WEST,1666,VERIFIED SPRINT_MSG_02-019,US-WEST,1703,VERIFIED SPRINT_MSG_02-020,US-WEST,1740,VERIFIED SPRINT_MSG_02-021,US-WEST,1777,VERIFIED SPRINT_MSG_02-022,US-WEST,1814,VERIFIED SPRINT_MSG_02-023,US-WEST,1851,VERIFIED SPRINT_MSG_02-024,US-WEST,1888,VERIFIED SPRINT_MSG_02-025,US-WEST,1925,VERIFIED\n"
+    },
+    "mbox_split::mbox_team_sprint::00002": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Sprint 14 Update \\#3\n\n**From**: Dev 4 \\<dev4@northwind.example\\>\n\n**To**: team@northwind.example\n\n**Date**: Mon, 02 Mar 2026 12:00:00 +0000\n\n**Message-ID**: 60540c72f3ddcb6c32a0cc4da7bff336@northwind.example\n\nPlain status note SPRINT_MSG_03: all checks green.\n"
+    },
+    "mbox_split::mbox_team_sprint::00003": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Sprint 14 Update \\#4\n\n**From**: Dev 1 \\<dev1@northwind.example\\>\n\n**To**: team@northwind.example\n\n**Date**: Mon, 02 Mar 2026 13:00:00 +0000\n\n**Message-ID**: ce8b9accc20ab20ab94c3ce83c5c0f26@northwind.example\n\nSprint item SPRINT_MSG_04 metrics:\n\n| Task | Points |\n| --- | --- |\n| SPRINT_MSG_04 | 4 |\n"
+    },
+    "mbox_split::mbox_team_sprint::00004": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Sprint 14 Update \\#5\n\n**From**: Dev 2 \\<dev2@northwind.example\\>\n\n**To**: team@northwind.example\n\n**Date**: Mon, 02 Mar 2026 14:00:00 +0000\n\n**Message-ID**: c85b6233c91ad371245ef1f954aed052@northwind.example\n\nLatest update SPRINT_MSG_05 completed.\n\nOn Mon, Mar 2, 2026 at 8:00 AM Alice Chen \\<alice@northwind.example\\> wrote: \\> Earlier blocker on SPRINT_MSG_05 cleared.\n"
+    },
+    "mbox_split::mbox_team_sprint::00005": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Sprint 14 Update \\#6\n\n**From**: Dev 3 \\<dev3@northwind.example\\>\n\n**To**: team@northwind.example\n\n**Date**: Mon, 02 Mar 2026 15:00:00 +0000\n\n**Message-ID**: 90e55d571ed571969e6976ed91465da0@northwind.example\n\nAttached CSV artifact for SPRINT_MSG_06.\n\nAttachments:\n\nsprint-06.csv (1024B)\n\n## sprint-06.csv\n\nid,region,amount,status SPRINT_MSG_06-001,US-WEST,1037,VERIFIED SPRINT_MSG_06-002,US-WEST,1074,VERIFIED SPRINT_MSG_06-003,US-WEST,1111,VERIFIED SPRINT_MSG_06-004,US-WEST,1148,VERIFIED SPRINT_MSG_06-005,US-WEST,1185,VERIFIED SPRINT_MSG_06-006,US-WEST,1222,VERIFIED SPRINT_MSG_06-007,US-WEST,1259,VERIFIED SPRINT_MSG_06-008,US-WEST,1296,VERIFIED SPRINT_MSG_06-009,US-WEST,1333,VERIFIED SPRINT_MSG_06-010,US-WEST,1370,VERIFIED SPRINT_MSG_06-011,US-WEST,1407,VERIFIED SPRINT_MSG_06-012,US-WEST,1444,VERIFIED SPRINT_MSG_06-013,US-WEST,1481,VERIFIED SPRINT_MSG_06-014,US-WEST,1518,VERIFIED SPRINT_MSG_06-015,US-WEST,1555,VERIFIED SPRINT_MSG_06-016,US-WEST,1592,VERIFIED SPRINT_MSG_06-017,US-WEST,1629,VERIFIED SPRINT_MSG_06-018,US-WEST,1666,VERIFIED SPRINT_MSG_06-019,US-WEST,1703,VERIFIED SPRINT_MSG_06-020,US-WEST,1740,VERIFIED SPRINT_MSG_06-021,US-WEST,1777,VERIFIED SPRINT_MSG_06-022,US-WEST,1814,VERIFIED SPRINT_MSG_06-023,US-WEST,1851,VERIFIED SPRINT_MSG_06-024,US-WEST,1888,VERIFIED SPRINT_MSG_06-025,US-WEST,1925,VERIFIED\n"
+    },
+    "mbox_split::mbox_team_sprint::00006": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Sprint 14 Update \\#7\n\n**From**: Dev 4 \\<dev4@northwind.example\\>\n\n**To**: team@northwind.example\n\n**Date**: Mon, 02 Mar 2026 16:00:00 +0000\n\n**Message-ID**: 6e9f4e3eaa16320426655f77dcf3f0b0@northwind.example\n\nPlain status note SPRINT_MSG_07: all checks green.\n"
+    },
+    "mbox_split::mbox_team_sprint::00007": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Sprint 14 Update \\#8\n\n**From**: Dev 1 \\<dev1@northwind.example\\>\n\n**To**: team@northwind.example\n\n**Date**: Mon, 02 Mar 2026 17:00:00 +0000\n\n**Message-ID**: 37f3f5a6b643fb8fe3136651d052dc98@northwind.example\n\nSprint item SPRINT_MSG_08 metrics:\n\n| Task | Points |\n| --- | --- |\n| SPRINT_MSG_08 | 8 |\n"
+    },
+    "mbox_split::mbox_team_sprint::00008": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Sprint 14 Update \\#9\n\n**From**: Dev 2 \\<dev2@northwind.example\\>\n\n**To**: team@northwind.example\n\n**Date**: Mon, 02 Mar 2026 18:00:00 +0000\n\n**Message-ID**: 8974daf9bfa342eb6075dac617fc0650@northwind.example\n\nLatest update SPRINT_MSG_09 completed.\n\nOn Mon, Mar 2, 2026 at 8:00 AM Alice Chen \\<alice@northwind.example\\> wrote: \\> Earlier blocker on SPRINT_MSG_09 cleared.\n"
+    },
+    "mbox_split::mbox_team_sprint::00009": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Sprint 14 Update \\#10\n\n**From**: Dev 3 \\<dev3@northwind.example\\>\n\n**To**: team@northwind.example\n\n**Date**: Mon, 02 Mar 2026 19:00:00 +0000\n\n**Message-ID**: 509cb0bb104239c26326f2f2a213ad17@northwind.example\n\nAttached CSV artifact for SPRINT_MSG_10.\n\nAttachments:\n\nsprint-10.csv (1024B)\n\n## sprint-10.csv\n\nid,region,amount,status SPRINT_MSG_10-001,US-WEST,1037,VERIFIED SPRINT_MSG_10-002,US-WEST,1074,VERIFIED SPRINT_MSG_10-003,US-WEST,1111,VERIFIED SPRINT_MSG_10-004,US-WEST,1148,VERIFIED SPRINT_MSG_10-005,US-WEST,1185,VERIFIED SPRINT_MSG_10-006,US-WEST,1222,VERIFIED SPRINT_MSG_10-007,US-WEST,1259,VERIFIED SPRINT_MSG_10-008,US-WEST,1296,VERIFIED SPRINT_MSG_10-009,US-WEST,1333,VERIFIED SPRINT_MSG_10-010,US-WEST,1370,VERIFIED SPRINT_MSG_10-011,US-WEST,1407,VERIFIED SPRINT_MSG_10-012,US-WEST,1444,VERIFIED SPRINT_MSG_10-013,US-WEST,1481,VERIFIED SPRINT_MSG_10-014,US-WEST,1518,VERIFIED SPRINT_MSG_10-015,US-WEST,1555,VERIFIED SPRINT_MSG_10-016,US-WEST,1592,VERIFIED SPRINT_MSG_10-017,US-WEST,1629,VERIFIED SPRINT_MSG_10-018,US-WEST,1666,VERIFIED SPRINT_MSG_10-019,US-WEST,1703,VERIFIED SPRINT_MSG_10-020,US-WEST,1740,VERIFIED SPRINT_MSG_10-021,US-WEST,1777,VERIFIED SPRINT_MSG_10-022,US-WEST,1814,VERIFIED SPRINT_MSG_10-023,US-WEST,1851,VERIFIED SPRINT_MSG_10-024,US-WEST,1888,VERIFIED SPRINT_MSG_10-025,US-WEST,1925,VERIFIED\n"
+    },
+    "mbox_split::mbox_team_sprint::00010": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Sprint 14 Update \\#11\n\n**From**: Dev 4 \\<dev4@northwind.example\\>\n\n**To**: team@northwind.example\n\n**Date**: Mon, 02 Mar 2026 20:00:00 +0000\n\n**Message-ID**: a08bf8946974008a05e87fbbc7b0985b@northwind.example\n\nPlain status note SPRINT_MSG_11: all checks green.\n"
+    },
+    "mbox_split::mbox_team_sprint::00011": {
+      "error": null,
+      "ok": true,
+      "output": "**Subject**: Sprint 14 Update \\#12\n\n**From**: Dev 1 \\<dev1@northwind.example\\>\n\n**To**: team@northwind.example\n\n**Date**: Mon, 02 Mar 2026 21:00:00 +0000\n\n**Message-ID**: 130275b7f7c37a459a1d689a9b93d0ab@northwind.example\n\nSprint item SPRINT_MSG_12 metrics:\n\n| Task | Points |\n| --- | --- |\n| SPRINT_MSG_12 | 12 |\n"
+    }
+  },
+  "schema_version": 1
+}

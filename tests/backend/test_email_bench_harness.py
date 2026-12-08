@@ -407,7 +407,7 @@ def test_headline_score_matches_aggregates_on_committed_results() -> None:
             rows, f["mbox_native"], f["mbox_via_splitter"],
             thread_mode=report["thread_mode"], supports_native_mbox=report["supports_native_mbox"],
         )
-        assert {k: v for k, v in recomputed.items() if k != "headline_ci95"} == stored, report["engine"]
+        assert recomputed == stored, report["engine"]
         lo, hi = recomputed["headline_ci95"]
         assert lo <= stored[key] <= hi, report["engine"]
 

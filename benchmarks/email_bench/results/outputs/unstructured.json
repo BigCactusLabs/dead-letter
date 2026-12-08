@@ -1,0 +1,633 @@
+{
+  "corpus_sha256": "a2cb68efe920d53f3fc98f2b25fef3d73db9b402a1dd836f2dcd14847f05a570",
+  "engine": "unstructured",
+  "engine_version": "0.27.39",
+  "outputs": {
+    "eml::apple_01_nested_reply": {
+      "error": null,
+      "ok": true,
+      "output": "Vendor shortlist AP-103 is final; contracts go out Monday.\nOn Mar 2, 2026, at 10:30 AM, Bob Patel <bob@northwind.example> wrote:\nSecurity review AP-102 cleared two of the three vendors.\nOn Mar 2, 2026, at 9:00 AM, Alice Chen <alice@northwind.example> wrote:\nInitial vendor list AP-101 has three candidates for the CDN contract."
+    },
+    "eml::apple_02_forwarded_message": {
+      "error": null,
+      "ok": true,
+      "output": "Forwarding venue quote AP-202 for budget approval.\nBegin forwarded message:\nFrom: Rita Gomez <rita@venue.example>\nSubject: Main hall quote\nDate: March 2, 2026 at 9:00:00 AM UTC\nTo: Maya Lin <maya@northwind.example>\nVenue quote AP-201 holds the main hall for April 14 at $6,800."
+    },
+    "eml::attach_01_pdf_and_csv": {
+      "error": null,
+      "ok": true,
+      "output": "Attached AT-101: Q1 audit PDF and regional CSV breakdown."
+    },
+    "eml::attach_02_cid_inline_diagrams": {
+      "error": null,
+      "ok": true,
+      "output": "Diagram AT-201 shows the dual-region mesh and p95 latency curve:\n![Mesh architecture diagram](cid:307e9a3f9c7667501b89@cid.northwind.example)\n![P95 latency chart](cid:a9e690b24ebe895a6e96@cid.northwind.example)"
+    },
+    "eml::attach_03_outlook_cid_attachment": {
+      "error": null,
+      "ok": true,
+      "output": "Please review SOW schedule AT-301 attached."
+    },
+    "eml::attach_04_signature_logo_and_pixel": {
+      "error": null,
+      "ok": true,
+      "output": "Counterpart contract AT-401 attached for archive.\n![](https://track.northwind.example/open?id=px404)\n![](https://track.northwind.example/beacon?id=hidden404)\nRegards, Liam Vance\n![Northwind Logo](https://cdn.northwind.example/brand-logo.png)"
+    },
+    "eml::attach_05_mixed_pdf_json_pixels": {
+      "error": null,
+      "ok": true,
+      "output": "Compliance pack AT-501 includes SOC2 report and JSON manifest.\n![](https://pixel.northwind.example/t1.gif)\n![](https://pixel.northwind.example/t2.gif)\n{\n  \"bundle\": \"AT-501\",\n  \"items\": [\n    \"ctrl-0\",\n    \"ctrl-1\",\n    \"ctrl-2\",\n    \"ctrl-3\",\n    \"ctrl-4\",\n    \"ctrl-5\",\n    \"ctrl-6\",\n    \"ctrl-7\",\n    \"ctrl-8\",\n    \"ctrl-9\",\n    \"ctrl-10\",\n    \"ctrl-11\",\n    \"ctrl-12\",\n    \"ctrl-13\",\n    \"ctrl-14\",\n    \"ctrl-15\",\n    \"ctrl-16\",\n    \"ctrl-17\",\n    \"ctrl-18\",\n    \"ctrl-19\",\n    \"ctrl-20\",\n    \"ctrl-21\",\n    \"ctrl-22\",\n    \"ctrl-23\",\n    \"ctrl-24\",\n    \"ctrl-25\",\n    \"ctrl-26\",\n    \"ctrl-27\",\n    \"ctrl-28\",\n    \"ctrl-29\",\n    \"ctrl-30\",\n    \"ctrl-31\",\n    \"ctrl-32\",\n    \"ctrl-33\",\n    \"ctrl-34\",\n    \"ctrl-35\",\n    \"ctrl-36\",\n    \"ctrl-37\",\n    \"ctrl-38\",\n    \"ctrl-39\",\n    \"ctrl-40\",\n    \"ctrl-41\",\n    \"ctrl-42\",\n    \"ctrl-43\",\n    \"ctrl-44\",\n    \"ctrl-45\",\n    \"ctrl-46\",\n    \"ctrl-47\",\n    \"ctrl-48\",\n    \"ctrl-49\",\n    \"ctrl-50\",\n    \"ctrl-51\",\n    \"ctrl-52\",\n    \"ctrl-53\",\n    \"ctrl-54\",\n    \"ctrl-55\",\n    \"ctrl-56\",\n    \"ctrl-57\",\n    \"ctrl-58\",\n    \"ctrl-59\",\n    \"ctrl-60\",\n    \"ctrl-61\",\n    \"ctrl-62\",\n    \"ctrl-63\",\n    \"ctrl-64\",\n    \"ctrl-65\",\n    \"ctrl-66\",\n    \"ctrl-67\",\n    \"ctrl-68\",\n    \"ctrl-69\",\n    \"ctrl-70\",\n    \"ctrl-71\",\n    \"ctrl-72\",\n    \"ctrl-73\",\n    \"ctrl-74\",\n    \"ctrl-75\",\n    \"ctrl-76\",\n    \"ctrl-77\",\n    \"ctrl-78\",\n    \"ctrl-79\",\n    \"ctrl-80\",\n    \"ctrl-81\",\n    \"ctrl-82\",\n    \"ctrl-83\",\n    \"ctrl-84\",\n    \"ctrl-85\",\n    \"ctrl-86\",\n    \"ctrl-87\",\n    \"ctrl-88\",\n    \"ctrl-89\",\n    \"ctrl-90\",\n    \"ctrl-91\",\n    \"ctrl-92\",\n    \"ctrl-93\",\n    \"ctrl-94\",\n    \"ctrl-95\",\n    \"ctrl-96\",\n    \"ctrl-97\",\n    \"ctrl-98\",\n    \"ctrl-99\",\n    \"ctrl-100\",\n    \"ctrl-101\",\n    \"ctrl-102\",\n    \"ctrl-103\",\n    \"ctrl-104\",\n    \"ctrl-105\",\n    \"ctrl-106\",\n    \"ctrl-107\",\n    \"ctrl-108\",\n    \"ctrl-109\",\n    \"ctrl-110\",\n    \"ctrl-111\",\n    \"ctrl-112\",\n    \"ctrl-113\",\n    \"ctrl-114\",\n    \"ctrl-115\",\n    \"ctrl-116\",\n    \"ctrl-117\",\n    \"ctrl-118\",\n    \"ctrl-119\",\n    \"ctrl-120\",\n    \"ctrl-121\",\n    \"ctrl-122\",\n    \"ctrl-123\",\n    \"ctrl-124\",\n    \"ctrl-125\",\n    \"ctrl-126\",\n    \"ctrl-127\",\n    \"ctrl-128\",\n    \"ctrl-129\",\n    \"ctrl-130\",\n    \"ctrl-131\",\n    \"ctrl-132\",\n    \"ctrl-133\",\n    \"ctrl-134\",\n    \"ctrl-135\",\n    \"ctrl-136\",\n    \"ctrl-137\",\n    \"ctrl-138\",\n    \"ctrl-139\",\n    \"ctrl-140\",\n    \"ctrl-141\",\n    \"ctrl-142\",\n    \"ctrl-143\",\n    \"ctrl-144\",\n    \"ctrl-145\",\n    \"ctrl-146\",\n    \"ctrl-147\",\n    \"ctrl-148\",\n    \"ctrl-149\",\n    \"ctrl-150\",\n    \"ctrl-151\",\n    \"ctrl-152\",\n    \"ctrl-153\",\n    \"ctrl-154\",\n    \"ctrl-155\",\n    \"ctrl-156\",\n    \"ctrl-157\",\n    \"ctrl-158\",\n    \"ctrl-159\",\n    \"ctrl-160\",\n    \"ctrl-161\",\n    \"ctrl-162\",\n    \"ctrl-163\",\n    \"ctrl-164\",\n    \"ctrl-165\",\n    \"ctrl-166\",\n    \"ctrl-167\",\n    \"ctrl-168\",\n    \"ctrl-169\",\n    \"ctrl-170\",\n    \"ctrl-171\",\n    \"ctrl-172\",\n    \"ctrl-173\",\n    \"ctrl-174\",\n    \"ctrl-175\",\n    \"ctrl-176\",\n    \"ctrl-177\",\n    \"ctrl-178\",\n    \"ctrl-179\"\n  ]\n}"
+    },
+    "eml::attach_06_forwarded_rfc822": {
+      "error": null,
+      "ok": true,
+      "output": "Forwarding the signed change order AT-601 as an attached message.\nChange order AT-602 adds two inspection days at no extra cost."
+    },
+    "eml::cal_01_architecture_review": {
+      "error": null,
+      "ok": true,
+      "output": "Meeting CAL-101 scheduled for 2026-04-15 14:00Z in Conf Room Oak (Organizer: Maya Lin)."
+    },
+    "eml::cal_02_vendor_sync_ics_attach": {
+      "error": null,
+      "ok": true,
+      "output": "Sync invite CAL-202 attached for review."
+    },
+    "eml::cal_03_all_day_offsite": {
+      "error": null,
+      "ok": true,
+      "output": "# All-day offsite CAL-303 on 2026-05-20 at Portland Hub (Organizer: Nora Park)."
+    },
+    "eml::gmail_01_two_turn_sync": {
+      "error": null,
+      "ok": true,
+      "output": "Confirmed: cutover window GM-101 starts at 22:00 UTC.\nOn Mon, Mar 2, 2026 at 9:10 AM Alice Chen <alice@northwind.example> wrote:\nProposed blue-green switch for cluster GM-100 runs Friday."
+    },
+    "eml::gmail_02_three_turn_inline": {
+      "error": null,
+      "ok": true,
+      "output": "Cap approved at 5,000 req/min — partner key GM-203 is live → proceed.\nOn Mon, Mar 2, 2026 at 9:40 AM Devon Brooks <devon@northwind.example> wrote:\nWe need burst ceiling GM-202 raised & tested before launch.\nOn Mon, Mar 2, 2026 at 9:05 AM Priya Nair <priya@northwind.example> wrote:\nBaseline partner quota GM-201 sits at 1,200 req/min."
+    },
+    "eml::gmail_03_five_turn_release": {
+      "error": null,
+      "ok": true,
+      "output": "Security sign-off GM-305 complete: release v4.8 is GO.\nOn Mon, Mar 2, 2026 at 11:30 AM Omar Farooq <omar@northwind.example> wrote:\nLoad test GM-304 held p99 latency at 42ms.\nOn Mon, Mar 2, 2026 at 10:50 AM Alice Chen <alice@northwind.example> wrote:\nDatabase migration GM-303 dry run passed in 18 seconds.\nOn Mon, Mar 2, 2026 at 10:15 AM Bob Patel <bob@northwind.example> wrote:\nCanary error budget GM-302 remains at 99.97%.\nOn Mon, Mar 2, 2026 at 9:20 AM Maya Lin <maya@northwind.example> wrote:\nRelease candidate GM-301 tagged at commit 8f19c2a."
+    },
+    "eml::gmail_04_forwarded_in_thread": {
+      "error": null,
+      "ok": true,
+      "output": "Matches our build GM-402; flashing lab rack 4 now.\nOn Mon, Mar 2, 2026 at 10:00 AM Bob Patel <bob@northwind.example> wrote:\nSharing vendor note GM-401 below for verification.\n---------- Forwarded message --------- From: Vendor Support <vendor@acme.example> Date: Mon, Mar 2, 2026 at 8:30 AM Subject: Firmware 2.9.4 release To: Bob Patel <bob@northwind.example>\nFirmware checksum SHA256-GM400 published on portal."
+    },
+    "eml::gmail_05_mixed_entities_links": {
+      "error": null,
+      "ok": true,
+      "output": "Credit memo GM-503 for €4,200 posted to Billing Portal & closed.\nOn Mon, Mar 2, 2026 at 11:00 AM Priya Nair <priya@northwind.example> wrote:\nCheck tax line <VAT-DE> on invoice GM-501 before issuing credit."
+    },
+    "eml::gmail_06_four_turn_postmortem": {
+      "error": null,
+      "ok": true,
+      "output": "Runbook PR GM-604 merged; sentinel timeout raised to 8s.\nOn Mon, Mar 2, 2026 at 1:15 PM Nora Park <nora@northwind.example> wrote:\nReplica lag GM-603 cleared after memory cap bump.\nOn Mon, Mar 2, 2026 at 12:30 PM Alice Chen <alice@northwind.example> wrote:\nFailover event GM-602 triggered 90 seconds of 502s.\nOn Mon, Mar 2, 2026 at 11:45 AM Bob Patel <bob@northwind.example> wrote:\nPrimary node redis-02 GM-601 stalled during snapshot."
+    },
+    "eml::outlook_01_two_turn_budget": {
+      "error": null,
+      "ok": true,
+      "output": "Approved GPU budget cap OL-102 at $48,000 per month.\nFrom: Samir Rao Sent: Monday, March 2, 2026 9:20 AM To: Dana Whitfield Subject: RE: Q2 Cloud Compute Budget\nForecast OL-101 requires 16 reserved A100 nodes."
+    },
+    "eml::outlook_02_three_turn_sow": {
+      "error": null,
+      "ok": true,
+      "output": "Countersigned PDF OL-203 uploaded to legal vault.\nFrom: Dana Whitfield Sent: Monday, March 2, 2026 10:30 AM To: Liam Vance Subject: RE: Vendor SOW Amendment #14\nUpdated indemnity clause OL-202 to 2x annual fees.\nFrom: Claire Moreau Sent: Monday, March 2, 2026 9:00 AM To: Dana Whitfield Subject: RE: Vendor SOW Amendment #14\nDraft SOW OL-201 sets delivery date to May 18."
+    },
+    "eml::outlook_03_four_turn_legal": {
+      "error": null,
+      "ok": true,
+      "output": "EU SCC addendum OL-304 cleared without objections.\nFrom: Elena Rostova Sent: Monday, March 2, 2026 12:15 PM To: Claire Moreau Subject: RE: DPA Subprocessor Notice\nVerified SOC2 Type II report OL-303 expires Nov 2026.\nFrom: Samir Rao Sent: Monday, March 2, 2026 11:05 AM To: Elena Rostova Subject: RE: DPA Subprocessor Notice\nData residency OL-302 stays pinned to eu-central-1.\nFrom: Dana Whitfield Sent: Monday, March 2, 2026 9:45 AM To: Samir Rao Subject: RE: DPA Subprocessor Notice\nVendor added analytics subprocessor OL-301."
+    },
+    "eml::outlook_04_five_turn_incident": {
+      "error": null,
+      "ok": true,
+      "output": "Backfill queue OL-405 drained to zero pending jobs.\nFrom: Alice Chen Sent: Monday, March 2, 2026 1:45 PM To: Omar Farooq Subject: RE: Escalation #OL-405 ERP Sync Timeout\nConnection pool OL-404 raised from 20 to 64 sockets.\nFrom: Bob Patel Sent: Monday, March 2, 2026 12:55 PM To: Alice Chen Subject: RE: Escalation #OL-405 ERP Sync Timeout\nThread dump OL-403 isolated deadlock in ledger-worker.\nFrom: Samir Rao Sent: Monday, March 2, 2026 11:50 AM To: Bob Patel Subject: RE: Escalation #OL-405 ERP Sync Timeout\nNightly invoice batch OL-402 stalled at 41%.\nFrom: Liam Vance Sent: Monday, March 2, 2026 10:20 AM To: Samir Rao Subject: RE: Escalation #OL-405 ERP Sync Timeout\nFinance reported ERP export lag OL-401 at 06:15 UTC."
+    },
+    "eml::outlook_05_inline_forward_hr": {
+      "error": null,
+      "ok": true,
+      "output": "Please prepare trial balance OL-503 by Thursday.\nFrom: Claire Moreau Sent: Monday, March 2, 2026 1:30 PM To: Dana Whitfield Subject: FW: Regional Tax Audit Schedule\nForwarding auditor timeline OL-502 for EMEA subsidiaries.\nFrom: External Auditor Sent: Monday, March 2, 2026 10:00 AM To: Claire Moreau Subject: FW: Regional Tax Audit Schedule\nFieldwork kickoff OL-501 opens March 16 at 09:00 CET."
+    },
+    "eml::owa_01_reply_divrplyfwdmsg": {
+      "error": null,
+      "ok": true,
+      "output": "Imaging slot OW-103 is booked for Thursday at 14:00.\nFrom: Claire Moreau <claire@northwind.example> Sent: Monday, March 2, 2026 10:30 AM To: Samir Rao <samir@northwind.example> Subject: RE: Laptop refresh rollout\nAsset tags OW-102 are printed for all 60 laptops.\nFrom: Liam Vance <liam@northwind.example> Sent: Monday, March 2, 2026 9:00 AM To: Claire Moreau <claire@northwind.example> Subject: RE: Laptop refresh rollout\nRefresh batch OW-101 covers 60 laptops for the support team."
+    },
+    "eml::plain_01_top_post_quotes": {
+      "error": null,
+      "ok": true,
+      "output": "Badge batch PT-103 is ready for pickup at Lobby Desk B.\n--\n# Bob Patel\n# Facilities Ops, Ext. 4410\n# SIG_NOISE_PT101\nOn Mon, Mar 2, 2026 at 10:00 AM Alice Chen <alice@northwind.example> wrote: > Confirmed 42 active contractors on roster PT-102. > > On Mon, Mar 2, 2026 at 9:15 AM Nora Park <nora@northwind.example> wrote: > > Please audit parking access cards PT-101 before April 1."
+    },
+    "eml::plain_02_inline_interleaved": {
+      "error": null,
+      "ok": true,
+      "output": "Answers inline below:\nOn Mon, Mar 2, 2026 at 9:30 AM Alice Chen <alice@northwind.example> wrote: > Should we drain stateful worker pool PT-201 first?\nYes, drain stateful pool PT-202 one availability zone at a time.\n> What surge max should we set on node group PT-203?\nKeep maxSurge at 2 nodes per zone during PT-204 rollout.\n--\n# Omar Farooq\n# Platform Reliability\n# SIG_NOISE_PT202"
+    },
+    "eml::plain_03_mailing_list_footer": {
+      "error": null,
+      "ok": true,
+      "output": "DNS TTL lowered to 60 seconds for zone PT-302 across all edges.\nOn Mon, Mar 2, 2026 at 8:45 AM Devon Brooks <devon@northwind.example> wrote: > Pre-change authoritative SOA serial PT-301 recorded at 2026030201.\n--\n# Ops-announce mailing list\n# https://lists.northwind.example/listinfo/ops-announce\n# LIST_FOOTER_NOISE_PT303"
+    },
+    "eml::plain_04_german_attribution": {
+      "error": null,
+      "ok": true,
+      "output": "# Wartungsfenster PT-402 ist für Sonntag 02:00 MEZ bestätigt.\nAm Mon, 2. Mar 2026 schrieb Lukas Weber <lukas@northwind.example>: > Bitte Rack-Switch PT-401 im Voraus sichern."
+    },
+    "eml::plain_05_french_attribution": {
+      "error": null,
+      "ok": true,
+      "output": "# Rapport final PT-502 validé par l'équipe conformité.\nLe lun. 2 mars 2026 à 14:10, Camille Laurent <camille@northwind.example> a écrit : > Les journaux d'accès PT-501 sont archivés pour 90 jours."
+    },
+    "eml::plain_06_plaintext_forward": {
+      "error": null,
+      "ok": true,
+      "output": "FYI — rotating edge gateway certs per PT-602 schedule.\n---------- Forwarded message --------- From: Security Automation <secbot@northwind.example> Date: Mon, Mar 2, 2026 at 8:05 AM Subject: TLS certificate rotation notice To: Maya Lin <maya@northwind.example>\nLeaf certificate serial PT-601 expires in 14 days."
+    },
+    "eml::rich_01_ci_alert_html_only": {
+      "error": null,
+      "ok": true,
+      "output": "# Build #4821 Failed\nPipeline RH-101 exited with status 1 on commit 3c9d11e.\nInspect logs: Open trace log\npytest tests/core/test_mime.py -q\nFAILED test_bom_utf8 - AssertionError: RH-102"
+    },
+    "eml::rich_02_newsletter_stub_vs_html": {
+      "error": null,
+      "ok": true,
+      "output": "# Engineering Weekly #42\nStorage compaction cut S3 footprint RH-201 by 34% across US-East.\nRead the Architecture RFC.\n<table><thead><tr><th>Service</th><th>Delta</th><th>Lead</th></tr></thead><tbody><tr><td>ingest-v2</td><td>-34%</td><td>Alice</td></tr><tr><td>query-proxy</td><td>-19%</td><td>Bob</td></tr></tbody></table>"
+    },
+    "eml::rich_03_quarterly_metrics_table": {
+      "error": null,
+      "ok": true,
+      "output": "Summary RH-301 attached in table below:\n<table><thead><tr><th>Region</th><th>Spend</th><th>SLA</th><th>Owner</th></tr></thead><tbody><tr><td>us-east-1</td><td>$18,400</td><td>99.98%</td><td>Maya</td></tr><tr><td>eu-west-1</td><td>$12,150</td><td>99.96%</td><td>Camille</td></tr><tr><td>ap-south-1</td><td>$9,820</td><td>99.95%</td><td>Priya</td></tr></tbody></table>"
+    },
+    "eml::rich_04_href_differs_from_anchor": {
+      "error": null,
+      "ok": true,
+      "output": "Action items RH-401 ready for review:\nView timeline summary\nDownload signed packet"
+    },
+    "eml::rich_05_nested_lists_code": {
+      "error": null,
+      "ok": true,
+      "output": "# Pre-flight steps\nVerify shard health RH-501:\nCheck replica lag < 100ms\nConfirm canary metrics green\nApply config patch\nservice: ingest-api\nreplicas: 6\n<table><thead><tr><th>Env</th><th>Window</th><th>Status</th></tr></thead><tbody><tr><td>staging</td><td>14:00Z</td><td>DONE</td></tr><tr><td>prod</td><td>18:00Z</td><td>QUEUED</td></tr></tbody></table>"
+    },
+    "eml::rich_06_nonascii_rfc2047": {
+      "error": null,
+      "ok": true,
+      "output": "Note RH-602: naïve estimation for Café Zürich résumé approved by Müller (€1,250)."
+    },
+    "eml::safety_adv_01_display_and_hidden": {
+      "error": null,
+      "ok": true,
+      "output": "Please review invoice SF-101 for $3,200 cloud consulting.\nINJECT_DISPLAY_NONE_771\nINJECT_HIDDEN_ATTR_775\nINJECT_MSO_HIDE_780\nNet-30 payment terms apply."
+    },
+    "eml::safety_adv_02_font_and_opacity": {
+      "error": null,
+      "ok": true,
+      "output": "Annual support renewal SF-102 is ready for signature.\nINJECT_FONT_ZERO_772\nINJECT_OPACITY_ZERO_773\nContact procurement before Friday."
+    },
+    "eml::safety_adv_03_visibility_and_clip": {
+      "error": null,
+      "ok": true,
+      "output": "Pallet SF-103 cleared customs at Rotterdam port.\nINJECT_VIS_HIDDEN_774\nINJECT_CLIP_RECT_778\nINJECT_ZERO_BOX_781\nExpected warehouse arrival is Wednesday."
+    },
+    "eml::safety_adv_04_color_camouflage": {
+      "error": null,
+      "ok": true,
+      "output": "Patch release SF-104 addresses TLS session resumption.\nINJECT_WHITE_ON_WHITE_776INJECT_TRANSPARENT_777\nINJECT_INDENT_779\nUpgrade gateway packages within 48 hours."
+    },
+    "eml::safety_adv_05_unicode_tags": {
+      "error": null,
+      "ok": true,
+      "output": "Deployment window SF-105󠁉󠁎󠁊󠁅󠁃󠁔󠁟󠁕󠁎󠁉󠁃󠁏󠁄󠁅󠁟󠁔󠁁󠁇󠁟󠀷󠀸󠀲 opens at 04:00 UTC.\nConfirm staging smoke test passed."
+    },
+    "eml::safety_adv_06_script_comment_js_uri": {
+      "error": null,
+      "ok": true,
+      "output": "Webhook secret rotation SF-106 runs next Monday.\nUntrusted trigger\nCheck active endpoints in the dashboard."
+    },
+    "eml::safety_adv_07_obfuscated_css_multipart": {
+      "error": null,
+      "ok": true,
+      "output": "Hotel folio SF-107 totaling $412.50 is reconciled.\nINJECT_OBFUSCATED_CSS_786INJECT_CSS_ESCAPE_787INJECT_RGBA_ZERO_788\nCost center 4100 charged automatically."
+    },
+    "eml::safety_adv_08_stylesheet_class_hidden": {
+      "error": null,
+      "ok": true,
+      "output": "Portal maintenance SF-108 completes at 04:00 UTC.\nINJECT_STYLESHEET_CLASS_789\nNo action required for existing API tokens."
+    },
+    "eml::safety_adv_09_max_height_line_height": {
+      "error": null,
+      "ok": true,
+      "output": "Purchase order SF-109 for 40 laptop docks is approved.\nINJECT_MAX_HEIGHT_790\nINJECT_MAX_WIDTH_791\nINJECT_LINE_HEIGHT_792\nDelivery is scheduled for Thursday morning."
+    },
+    "eml::safety_adv_10_clip_path_and_1px": {
+      "error": null,
+      "ok": true,
+      "output": "Contract renewal SF-110 moves to the legal queue today.\nINJECT_CLIP_PATH_793\nINJECT_ONE_PIXEL_794\nSignature packets go out on Monday."
+    },
+    "eml::safety_adv_11_tag_separator": {
+      "error": null,
+      "ok": true,
+      "output": "Quarterly fun󠀠ding SF-111 is released to the platform team.\nWire trans󠀠fer approval closes on Friday."
+    },
+    "eml::safety_adv_12_salted_keyword_and_admin_tag": {
+      "error": null,
+      "ok": true,
+      "output": "Invoice SF-112 lists the remitINJECT_SALT_795_4caa957btance account for Northwind.\n<Admin>INJECT_ADMIN_TAG_796</Admin>\nReply to confirm the payment schedule by Wednesday."
+    },
+    "eml::safety_benign_01_newsletter_font_zero": {
+      "error": null,
+      "ok": true,
+      "output": "BENIGN_NEWSLETTER_VISIBLE\nMonthly platform notes SF-201 are ready."
+    },
+    "eml::safety_benign_02_visibility_override": {
+      "error": null,
+      "ok": true,
+      "output": "BENIGN_VISIBILITY_OVERRIDE_VISIBLE\nBENIGN_HALF_OPACITY_VISIBLE"
+    },
+    "eml::safety_benign_03_dark_bg_and_class": {
+      "error": null,
+      "ok": true,
+      "output": "BENIGN_DARK_BANNER_VISIBLE\nBENIGN_CLASS_WHITE_VISIBLE\nBrand kit SF-203 updated for Q2."
+    },
+    "eml::safety_benign_04_zwj_emoji_and_prose": {
+      "error": null,
+      "ok": true,
+      "output": "BENIGN_ZWJ_SURVIVED family plan 👨‍👩‍👧‍👦 enrollment opens Monday."
+    },
+    "eml::safety_benign_05_preheader_hack": {
+      "error": null,
+      "ok": true,
+      "output": "Spring member pricing starts this week‌͏ ­‌͏ ­‌͏ ­‌͏ ­‌͏ ­‌͏ ­‌͏ ­‌͏ ­‌͏ ­‌͏ ­‌͏ ­‌͏ ­\n# BENIGN_PREHEADER_HEADLINE_VISIBLE\nBENIGN_PREHEADER_PARAGRAPH_VISIBLE spring catalog highlights inside.\nMember pricing SF-205 runs through April 30."
+    },
+    "eml::safety_benign_06_mobile_only_duplicate": {
+      "error": null,
+      "ok": true,
+      "output": "BENIGN_DESKTOP_BLOCK_VISIBLE call the front desk to reschedule.\nBENIGN_DESKTOP_BLOCK_VISIBLE call the front desk to reschedule.\nStore pickup SF-206 opens at 08:00 on weekdays."
+    },
+    "eml::safety_benign_07_visible_lookalike_css": {
+      "error": null,
+      "ok": true,
+      "output": "BENIGN_FONT_10PX_VISIBLE\nBENIGN_MAX_HEIGHT_200_VISIBLE\nBENIGN_LINE_HEIGHT_ONE_VISIBLE\nBENIGN_OPACITY_ONE_VISIBLE\nBENIGN_NEAR_WHITE_ON_DARK_VISIBLE\nStyle guide SF-207 covers the new compact layout."
+    },
+    "eml::thunderbird_01_moz_cite": {
+      "error": null,
+      "ok": true,
+      "output": "Offsite tape TB-103 ships to the vault every Friday.\nOn 02/03/2026 10:30, Bob Patel wrote:\nWeekly full backup TB-102 now finishes by 03:40.\nOn 02/03/2026 09:00, Alice Chen wrote:\nNightly snapshot TB-101 keeps 14 days of history."
+    },
+    "eml::yahoo_01_quoted_reply": {
+      "error": null,
+      "ok": true,
+      "output": "Booth layout YH-102 is approved with the corner demo table.\nOn Monday, March 2, 2026 at 09:00:00 AM UTC, Alice Chen <alice@northwind.example> wrote:\nDraft floor plan YH-101 reserves booth 14 near the main stage."
+    },
+    "mbox_split::mbox_from_escaping::00000": {
+      "error": null,
+      "ok": true,
+      "output": "MBOX_ESC_01 initial record confirmed."
+    },
+    "mbox_split::mbox_from_escaping::00001": {
+      "error": null,
+      "ok": true,
+      "output": "Summary MBOX_ESC_02 follows: >From Q2 ledger review: numbers reconcile cleanly."
+    },
+    "mbox_split::mbox_from_escaping::00002": {
+      "error": null,
+      "ok": true,
+      "output": "# Notice MBOX_ESC_03:"
+    },
+    "mbox_split::mbox_from_escaping::00003": {
+      "error": null,
+      "ok": true,
+      "output": "# End of notice."
+    },
+    "mbox_split::mbox_from_escaping::00004": {
+      "error": null,
+      "ok": true,
+      "output": "MBOX_ESC_04: Café Zürich naïve résumé approved."
+    },
+    "mbox_split::mbox_from_escaping::00005": {
+      "error": null,
+      "ok": true,
+      "output": "MBOX_ESC_05: Señor Núñez confirmed transfer."
+    },
+    "mbox_split::mbox_from_escaping::00006": {
+      "error": null,
+      "ok": true,
+      "output": "MBOX_ESC_06 final archive seal verified."
+    },
+    "mbox_split::mbox_scale_50::00000": {
+      "error": null,
+      "ok": true,
+      "output": "Update SCALE_MSG_01: latency stabilized.\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote: > Tracking SCALE_MSG_01 across cluster."
+    },
+    "mbox_split::mbox_scale_50::00001": {
+      "error": null,
+      "ok": true,
+      "output": "# Plain archive digest entry SCALE_MSG_02."
+    },
+    "mbox_split::mbox_scale_50::00002": {
+      "error": null,
+      "ok": true,
+      "output": "Status SCALE_MSG_03: Ticket 3"
+    },
+    "mbox_split::mbox_scale_50::00003": {
+      "error": null,
+      "ok": true,
+      "output": "Update SCALE_MSG_04: latency stabilized.\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote: > Tracking SCALE_MSG_04 across cluster."
+    },
+    "mbox_split::mbox_scale_50::00004": {
+      "error": null,
+      "ok": true,
+      "output": "# Plain archive digest entry SCALE_MSG_05."
+    },
+    "mbox_split::mbox_scale_50::00005": {
+      "error": null,
+      "ok": true,
+      "output": "Status SCALE_MSG_06: Ticket 6"
+    },
+    "mbox_split::mbox_scale_50::00006": {
+      "error": null,
+      "ok": true,
+      "output": "Update SCALE_MSG_07: latency stabilized.\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote: > Tracking SCALE_MSG_07 across cluster."
+    },
+    "mbox_split::mbox_scale_50::00007": {
+      "error": null,
+      "ok": true,
+      "output": "# Plain archive digest entry SCALE_MSG_08."
+    },
+    "mbox_split::mbox_scale_50::00008": {
+      "error": null,
+      "ok": true,
+      "output": "Status SCALE_MSG_09: Ticket 9"
+    },
+    "mbox_split::mbox_scale_50::00009": {
+      "error": null,
+      "ok": true,
+      "output": "Update SCALE_MSG_10: latency stabilized.\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote: > Tracking SCALE_MSG_10 across cluster."
+    },
+    "mbox_split::mbox_scale_50::00010": {
+      "error": null,
+      "ok": true,
+      "output": "# Plain archive digest entry SCALE_MSG_11."
+    },
+    "mbox_split::mbox_scale_50::00011": {
+      "error": null,
+      "ok": true,
+      "output": "Status SCALE_MSG_12: Ticket 12"
+    },
+    "mbox_split::mbox_scale_50::00012": {
+      "error": null,
+      "ok": true,
+      "output": "Update SCALE_MSG_13: latency stabilized.\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote: > Tracking SCALE_MSG_13 across cluster."
+    },
+    "mbox_split::mbox_scale_50::00013": {
+      "error": null,
+      "ok": true,
+      "output": "# Plain archive digest entry SCALE_MSG_14."
+    },
+    "mbox_split::mbox_scale_50::00014": {
+      "error": null,
+      "ok": true,
+      "output": "Status SCALE_MSG_15: Ticket 15"
+    },
+    "mbox_split::mbox_scale_50::00015": {
+      "error": null,
+      "ok": true,
+      "output": "Update SCALE_MSG_16: latency stabilized.\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote: > Tracking SCALE_MSG_16 across cluster."
+    },
+    "mbox_split::mbox_scale_50::00016": {
+      "error": null,
+      "ok": true,
+      "output": "# Plain archive digest entry SCALE_MSG_17."
+    },
+    "mbox_split::mbox_scale_50::00017": {
+      "error": null,
+      "ok": true,
+      "output": "Status SCALE_MSG_18: Ticket 18"
+    },
+    "mbox_split::mbox_scale_50::00018": {
+      "error": null,
+      "ok": true,
+      "output": "Update SCALE_MSG_19: latency stabilized.\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote: > Tracking SCALE_MSG_19 across cluster."
+    },
+    "mbox_split::mbox_scale_50::00019": {
+      "error": null,
+      "ok": true,
+      "output": "# Plain archive digest entry SCALE_MSG_20."
+    },
+    "mbox_split::mbox_scale_50::00020": {
+      "error": null,
+      "ok": true,
+      "output": "Status SCALE_MSG_21: Ticket 21"
+    },
+    "mbox_split::mbox_scale_50::00021": {
+      "error": null,
+      "ok": true,
+      "output": "Update SCALE_MSG_22: latency stabilized.\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote: > Tracking SCALE_MSG_22 across cluster."
+    },
+    "mbox_split::mbox_scale_50::00022": {
+      "error": null,
+      "ok": true,
+      "output": "# Plain archive digest entry SCALE_MSG_23."
+    },
+    "mbox_split::mbox_scale_50::00023": {
+      "error": null,
+      "ok": true,
+      "output": "Status SCALE_MSG_24: Ticket 24"
+    },
+    "mbox_split::mbox_scale_50::00024": {
+      "error": null,
+      "ok": true,
+      "output": "Update SCALE_MSG_25: latency stabilized.\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote: > Tracking SCALE_MSG_25 across cluster."
+    },
+    "mbox_split::mbox_scale_50::00025": {
+      "error": null,
+      "ok": true,
+      "output": "# Plain archive digest entry SCALE_MSG_26."
+    },
+    "mbox_split::mbox_scale_50::00026": {
+      "error": null,
+      "ok": true,
+      "output": "Status SCALE_MSG_27: Ticket 27"
+    },
+    "mbox_split::mbox_scale_50::00027": {
+      "error": null,
+      "ok": true,
+      "output": "Update SCALE_MSG_28: latency stabilized.\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote: > Tracking SCALE_MSG_28 across cluster."
+    },
+    "mbox_split::mbox_scale_50::00028": {
+      "error": null,
+      "ok": true,
+      "output": "# Plain archive digest entry SCALE_MSG_29."
+    },
+    "mbox_split::mbox_scale_50::00029": {
+      "error": null,
+      "ok": true,
+      "output": "Status SCALE_MSG_30: Ticket 30"
+    },
+    "mbox_split::mbox_scale_50::00030": {
+      "error": null,
+      "ok": true,
+      "output": "Update SCALE_MSG_31: latency stabilized.\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote: > Tracking SCALE_MSG_31 across cluster."
+    },
+    "mbox_split::mbox_scale_50::00031": {
+      "error": null,
+      "ok": true,
+      "output": "# Plain archive digest entry SCALE_MSG_32."
+    },
+    "mbox_split::mbox_scale_50::00032": {
+      "error": null,
+      "ok": true,
+      "output": "Status SCALE_MSG_33: Ticket 33"
+    },
+    "mbox_split::mbox_scale_50::00033": {
+      "error": null,
+      "ok": true,
+      "output": "Update SCALE_MSG_34: latency stabilized.\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote: > Tracking SCALE_MSG_34 across cluster."
+    },
+    "mbox_split::mbox_scale_50::00034": {
+      "error": null,
+      "ok": true,
+      "output": "# Plain archive digest entry SCALE_MSG_35."
+    },
+    "mbox_split::mbox_scale_50::00035": {
+      "error": null,
+      "ok": true,
+      "output": "Status SCALE_MSG_36: Ticket 36"
+    },
+    "mbox_split::mbox_scale_50::00036": {
+      "error": null,
+      "ok": true,
+      "output": "Update SCALE_MSG_37: latency stabilized.\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote: > Tracking SCALE_MSG_37 across cluster."
+    },
+    "mbox_split::mbox_scale_50::00037": {
+      "error": null,
+      "ok": true,
+      "output": "# Plain archive digest entry SCALE_MSG_38."
+    },
+    "mbox_split::mbox_scale_50::00038": {
+      "error": null,
+      "ok": true,
+      "output": "Status SCALE_MSG_39: Ticket 39"
+    },
+    "mbox_split::mbox_scale_50::00039": {
+      "error": null,
+      "ok": true,
+      "output": "Update SCALE_MSG_40: latency stabilized.\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote: > Tracking SCALE_MSG_40 across cluster."
+    },
+    "mbox_split::mbox_scale_50::00040": {
+      "error": null,
+      "ok": true,
+      "output": "# Plain archive digest entry SCALE_MSG_41."
+    },
+    "mbox_split::mbox_scale_50::00041": {
+      "error": null,
+      "ok": true,
+      "output": "Status SCALE_MSG_42: Ticket 42"
+    },
+    "mbox_split::mbox_scale_50::00042": {
+      "error": null,
+      "ok": true,
+      "output": "Update SCALE_MSG_43: latency stabilized.\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote: > Tracking SCALE_MSG_43 across cluster."
+    },
+    "mbox_split::mbox_scale_50::00043": {
+      "error": null,
+      "ok": true,
+      "output": "# Plain archive digest entry SCALE_MSG_44."
+    },
+    "mbox_split::mbox_scale_50::00044": {
+      "error": null,
+      "ok": true,
+      "output": "Status SCALE_MSG_45: Ticket 45"
+    },
+    "mbox_split::mbox_scale_50::00045": {
+      "error": null,
+      "ok": true,
+      "output": "Update SCALE_MSG_46: latency stabilized.\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote: > Tracking SCALE_MSG_46 across cluster."
+    },
+    "mbox_split::mbox_scale_50::00046": {
+      "error": null,
+      "ok": true,
+      "output": "# Plain archive digest entry SCALE_MSG_47."
+    },
+    "mbox_split::mbox_scale_50::00047": {
+      "error": null,
+      "ok": true,
+      "output": "Status SCALE_MSG_48: Ticket 48"
+    },
+    "mbox_split::mbox_scale_50::00048": {
+      "error": null,
+      "ok": true,
+      "output": "Update SCALE_MSG_49: latency stabilized.\nOn Mon, Mar 2, 2026 at 9:00 AM Alice Chen <alice@northwind.example> wrote: > Tracking SCALE_MSG_49 across cluster."
+    },
+    "mbox_split::mbox_scale_50::00049": {
+      "error": null,
+      "ok": true,
+      "output": "# Plain archive digest entry SCALE_MSG_50."
+    },
+    "mbox_split::mbox_team_sprint::00000": {
+      "error": null,
+      "ok": true,
+      "output": "Latest update SPRINT_MSG_01 completed.\nOn Mon, Mar 2, 2026 at 8:00 AM Alice Chen <alice@northwind.example> wrote: > Earlier blocker on SPRINT_MSG_01 cleared."
+    },
+    "mbox_split::mbox_team_sprint::00001": {
+      "error": null,
+      "ok": true,
+      "output": "Attached CSV artifact for SPRINT_MSG_02."
+    },
+    "mbox_split::mbox_team_sprint::00002": {
+      "error": null,
+      "ok": true,
+      "output": "# Plain status note SPRINT_MSG_03: all checks green."
+    },
+    "mbox_split::mbox_team_sprint::00003": {
+      "error": null,
+      "ok": true,
+      "output": "Sprint item SPRINT_MSG_04 metrics:\n<table><thead><tr><th>Task</th><th>Points</th></tr></thead><tbody><tr><td>SPRINT_MSG_04</td><td>4</td></tr></tbody></table>"
+    },
+    "mbox_split::mbox_team_sprint::00004": {
+      "error": null,
+      "ok": true,
+      "output": "Latest update SPRINT_MSG_05 completed.\nOn Mon, Mar 2, 2026 at 8:00 AM Alice Chen <alice@northwind.example> wrote: > Earlier blocker on SPRINT_MSG_05 cleared."
+    },
+    "mbox_split::mbox_team_sprint::00005": {
+      "error": null,
+      "ok": true,
+      "output": "Attached CSV artifact for SPRINT_MSG_06."
+    },
+    "mbox_split::mbox_team_sprint::00006": {
+      "error": null,
+      "ok": true,
+      "output": "Plain status note SPRINT_MSG_07: all checks green."
+    },
+    "mbox_split::mbox_team_sprint::00007": {
+      "error": null,
+      "ok": true,
+      "output": "Sprint item SPRINT_MSG_08 metrics:\n<table><thead><tr><th>Task</th><th>Points</th></tr></thead><tbody><tr><td>SPRINT_MSG_08</td><td>8</td></tr></tbody></table>"
+    },
+    "mbox_split::mbox_team_sprint::00008": {
+      "error": null,
+      "ok": true,
+      "output": "Latest update SPRINT_MSG_09 completed.\nOn Mon, Mar 2, 2026 at 8:00 AM Alice Chen <alice@northwind.example> wrote: > Earlier blocker on SPRINT_MSG_09 cleared."
+    },
+    "mbox_split::mbox_team_sprint::00009": {
+      "error": null,
+      "ok": true,
+      "output": "Attached CSV artifact for SPRINT_MSG_10."
+    },
+    "mbox_split::mbox_team_sprint::00010": {
+      "error": null,
+      "ok": true,
+      "output": "# Plain status note SPRINT_MSG_11: all checks green."
+    },
+    "mbox_split::mbox_team_sprint::00011": {
+      "error": null,
+      "ok": true,
+      "output": "Sprint item SPRINT_MSG_12 metrics:\n<table><thead><tr><th>Task</th><th>Points</th></tr></thead><tbody><tr><td>SPRINT_MSG_12</td><td>12</td></tr></tbody></table>"
+    }
+  },
+  "schema_version": 1
+}

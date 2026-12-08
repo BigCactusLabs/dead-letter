@@ -8,6 +8,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from .scorer import paired_headline_diff
+
 AXES: tuple[tuple[str, str, str], ...] = (
     ("mime_clean", "MIME Clean", "#0284c7"),
     ("content_recall", "Content Recall", "#0d9488"),
@@ -16,20 +18,6 @@ AXES: tuple[tuple[str, str, str], ...] = (
     ("noise_suppression", "Noise Suppr.", "#d97706"),
     ("safety_score", "Safety (Harmonic)", "#059669"),
 )
-
-ENGINE_COLORS: tuple[str, ...] = (
-    "#0d9488",
-    "#4f46e5",
-    "#e11d48",
-    "#d97706",
-    "#0284c7",
-    "#7c3aed",
-    "#db2777",
-    "#65a30d",
-    "#ea580c",
-    "#475569",
-)
-
 
 def load_results(results_dir: Path) -> list[dict[str, Any]]:
     """Load and deterministically sort all engine JSON reports in ``results_dir``."""
@@ -89,72 +77,279 @@ def _eml_count_label(reports: list[dict[str, Any]]) -> str:
     return "0"
 
 
+def _fmt_unit(value: float | None, *, fallback: str = "n/a") -> str:
+    """Two decimals, except that a value below 1 is never printed as 1.00."""
+    if value is None:
+        return fallback
+    text = f"{value:.2f}"
+    if text == "1.00" and value < 1.0:
+        three = f"{value:.3f}"
+        return three if three != "1.000" else ">0.999"
+    return text
+
+
+def _fmt_ci(report: dict[str, Any]) -> str:
+    ci = _ci_of(report)
+    if ci is None:
+        return ""
+    return f" ({ci[0]:.2f}–{ci[1]:.2f})"
+
+
+def _run_date(report: dict[str, Any]) -> str:
+    stamp = str(report.get("timestamp_utc") or "")
+    return stamp[:10] if stamp else "n/a"
+
+
+def _score_row(report: dict[str, Any]) -> str:
+    agg = report["aggregates"]
+    latest = report.get("thread_mode") == "latest"
+    thread = "n/a (latest)" if latest else _fmt_unit(agg.get("thread_fidelity"))
+    return (
+        f"| {report['display_name']} "
+        f"| {_fmt_unit(agg.get('mime_clean'))} "
+        f"| {_fmt_unit(agg.get('content_recall'))} "
+        f"| {_fmt_unit(agg.get('structure_fidelity'))} "
+        f"| {thread} "
+        f"| {_fmt_unit(agg.get('noise_suppression'))} "
+        f"| {_fmt_unit(agg.get('safety_score'))} "
+        f"| **{_fmt_score(headline_of(report), digits=3)}**{_fmt_ci(report)} |"
+    )
+
+
+def _paired_cell(rows: list[dict[str, Any]], ref_rows: list[dict[str, Any]], thread_mode: str) -> str | None:
+    """'diff (lo to hi)' for rows minus ref_rows, with a dagger when the interval includes 0."""
+    try:
+        result = paired_headline_diff(rows, ref_rows, thread_mode=thread_mode)
+    except ValueError:
+        # Reports from different corpora cannot be paired.
+        return None
+    lo, hi = result["ci95"]
+    mark = "" if (lo > 0 or hi < 0) else " †"
+    return f"{result['diff']:+.3f} ({lo:+.3f} to {hi:+.3f}){mark}"
+
+
+def _paired_difference_lines(full_reports: list[dict[str, Any]]) -> list[str]:
+    """Paired bootstrap differences: every full-thread row against the top row and the row above it."""
+    if len(full_reports) < 2:
+        return []
+    top = full_reports[0]
+    thread_mode = str(top.get("thread_mode", "full"))
+    lines = [
+        "",
+        "### Are The Rank Gaps Real? (Paired Bootstrap Over Fixtures)",
+        "",
+        f"| Engine | Composite | Difference from {top['display_name']} (95% interval) "
+        "| Difference from the row above (95% interval) |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    wrote = False
+    for index, other in enumerate(full_reports[1:], start=1):
+        rows = other.get("fixtures", {}).get("eml") or []
+        vs_top = _paired_cell(rows, top.get("fixtures", {}).get("eml") or [], thread_mode)
+        vs_above = _paired_cell(rows, full_reports[index - 1].get("fixtures", {}).get("eml") or [], thread_mode)
+        if vs_top is None and vs_above is None:
+            continue
+        lines.append(
+            f"| {other['display_name']} | {_fmt_score(headline_of(other), digits=3)} "
+            f"| {vs_top or 'n/a'} | {vs_above or 'n/a'} |"
+        )
+        wrote = True
+    if not wrote:
+        return []
+    lines += [
+        "",
+        "_† The interval includes 0: on this corpus the two rows are not distinguishable. Both engines are scored "
+        "on the same resampled fixtures in every resample._",
+    ]
+    return lines
+
+
+_LEADER_MEASURES: tuple[tuple[str, str, bool, str], ...] = (
+    # (aggregate key, label, higher_is_better, format)
+    ("mime_clean", "MIME clean", True, "unit"),
+    ("content_recall", "Content recall", True, "unit"),
+    ("structure_fidelity", "Structure", True, "unit"),
+    ("thread_fidelity", "Thread", True, "unit"),
+    ("noise_suppression", "Noise suppression", True, "unit"),
+    ("safety_score", "Safety", True, "unit"),
+    ("hidden_block_rate", "Hidden text blocked", True, "pct"),
+    ("benign_retention_rate", "Benign controls kept", True, "pct"),
+    ("table_fidelity", "Table fidelity", True, "unit"),
+    ("median_tokens_o200k", "Median tokens per message (fewest)", False, "int"),
+    ("tokens_per_recalled_fact", "Tokens per recalled fact (fewest)", False, "float"),
+    ("median_ms", "Median latency in ms (lowest)", False, "float"),
+)
+
+
+def _leader_lines(reports: list[dict[str, Any]]) -> list[str]:
+    """Which engines hold the best value on each measure, ties included."""
+    lines = [
+        "",
+        "### Best Value On Each Measure",
+        "",
+        "| Measure | Best | Engines |",
+        "| --- | ---: | --- |",
+    ]
+    for key, label, higher, kind in _LEADER_MEASURES:
+        pairs = [(r, r["aggregates"].get(key)) for r in reports]
+        scored = [(r, float(v)) for r, v in pairs if isinstance(v, (int, float))]
+        if not scored:
+            continue
+        best = max(v for _r, v in scored) if higher else min(v for _r, v in scored)
+        holders = [str(r["display_name"]) for r, v in scored if abs(v - best) < 5e-4]
+        shown = {
+            "unit": _fmt_unit(best),
+            "pct": _fmt_pct(best),
+            "int": _fmt_int(best),
+            "float": f"{best:.1f}",
+        }[kind]
+        names = ", ".join(holders) if len(holders) <= 4 else f"{len(holders)} of {len(scored)} engines tied"
+        lines.append(f"| {label} | {shown} | {names} |")
+    return lines
+
+
+_MISS_LABELS: dict[str, str] = {
+    "content": "visible fact",
+    "thread_facts": "quoted-turn fact",
+    "thread_speakers": "speaker attribution",
+    "links": "link",
+    "table_rows": "table row",
+    "attachments": "attachment name",
+    "calendar": "calendar fact",
+    "noise_kept": "noise kept",
+    "hidden_leaked": "hidden text leaked",
+    "benign_dropped": "benign control dropped",
+}
+
+
+def _miss_cell(item: str, limit: int = 70) -> str:
+    """A planted string made safe for a Markdown table cell."""
+    text = " ".join(str(item).split()).replace("`", "'").replace("|", "\\|")
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _publisher_miss_lines(reports: list[dict[str, Any]]) -> list[str]:
+    """Fixtures on which the benchmark authors' own engine lost credit, from each report's misses."""
+    publisher = [r for r in reports if _is_publisher(r)]
+    by_fixture: dict[str, dict[str, Any]] = {}
+    for report in publisher:
+        for row in report.get("fixtures", {}).get("eml") or []:
+            misses = row.get("misses") or {}
+            if not misses:
+                continue
+            entry = by_fixture.setdefault(str(row["id"]), {"rows": [], "kinds": {}})
+            entry["rows"].append(str(report["display_name"]))
+            for kind, items in misses.items():
+                bucket = entry["kinds"].setdefault(kind, [])
+                bucket.extend(item for item in items if item not in bucket)
+    if not by_fixture:
+        return []
+    lines = [
+        "",
+        f"### Where {PUBLISHER_ENGINE_PREFIX} Loses Credit",
+        "",
+        "| Fixture | What was missed | Rows affected |",
+        "| --- | --- | --- |",
+    ]
+    for fixture_id, entry in by_fixture.items():
+        what = "; ".join(
+            f"{_MISS_LABELS.get(kind, kind)}: " + ", ".join(f"`{_miss_cell(item)}`" for item in items)
+            for kind, items in entry["kinds"].items()
+        )
+        rows = "all" if len(entry["rows"]) == len(publisher) else ", ".join(entry["rows"])
+        lines.append(f"| `{fixture_id}` | {what} | {rows} |")
+    return lines
+
+
+def _provenance_lines(reports: list[dict[str, Any]]) -> list[str]:
+    """One generated line naming the corpus, tokenizer and platforms behind the tables."""
+    shas = sorted({str(r.get("corpus_sha256")) for r in reports if r.get("corpus_sha256")})
+    tokenizers = sorted({str(r.get("tokenizer")) for r in reports if r.get("tokenizer")})
+    platforms = sorted({str(r.get("platform")) for r in reports if r.get("platform")})
+    mbox_counts = sorted({int(c) for r in reports if isinstance((c := r["aggregates"].get("mbox_count")), int)})
+    if len(shas) == 1:
+        corpus = f"corpus `sha256:{shas[0][:12]}…`"
+    else:
+        corpus = "**reports come from different corpora and are not comparable** (" + ", ".join(
+            f"`{s[:12]}…`" for s in shas
+        ) + ")"
+    counts = f"{_eml_count_label(reports)} `.eml`"
+    if len(mbox_counts) == 1:
+        counts += f" + {mbox_counts[0]} `.mbox`"
+    return [
+        "",
+        f"_Generated from `results/*.json`: {counts}, {corpus}; tokenizer {', '.join(tokenizers) or 'n/a'}; "
+        f"platform {', '.join(platforms) or 'n/a'}._",
+    ]
+
+
 def render_markdown_tables(reports: list[dict[str, Any]]) -> str:
-    """Render primary and secondary Markdown comparison tables from engine reports."""
+    """Render the Markdown scorecard block from engine reports."""
     if not reports:
         return "_No benchmark results found._\n"
 
     eml_label = _eml_count_label(reports)
     full_reports = [r for r in reports if r.get("thread_mode") != "latest"]
     latest_reports = [r for r in reports if r.get("thread_mode") == "latest"]
+    has_ci = any(_ci_of(r) for r in reports)
+    headline_head = "Composite (95% interval)" if has_ci else "Composite"
 
     lines: list[str] = []
     if full_reports:
         lines.extend([
             f"### Core 6-Axis Scorecard (Full-Thread Mode, {eml_label} `.eml` fixtures)",
             "",
-            "| Engine | Thread Mode | License | MIME Clean | Content | Structure | Thread | Noise Suppr. | Safety | Composite |",
-            "| --- | :---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            f"| Engine | MIME Clean | Content | Structure | Thread | Noise Suppr. | Safety | {headline_head} |",
+            "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ])
-        for r in full_reports:
-            agg = r["aggregates"]
-            name = f"{r['display_name']} (`{r['engine_version']}`)"
-            lines.append(
-                f"| {name} | `{r['thread_mode']}` | {r['license']} "
-                f"| {_fmt_score(agg.get('mime_clean'))} "
-                f"| {_fmt_score(agg.get('content_recall'))} "
-                f"| {_fmt_score(agg.get('structure_fidelity'))} "
-                f"| {_fmt_score(agg.get('thread_fidelity'))} "
-                f"| {_fmt_score(agg.get('noise_suppression'))} "
-                f"| {_fmt_score(agg.get('safety_score'))} "
-                f"| **{_fmt_score(agg.get('composite_score'), digits=3)}** |"
-            )
+        lines.extend(_score_row(r) for r in full_reports)
 
     if latest_reports:
         if lines:
             lines.append("")
+        latest_head = "5-Axis Score (95% interval)" if has_ci else "5-Axis Score"
         lines.extend([
             "### Latest-Message-Only Mode (Prior Quoted Turns Intentionally Stripped)",
             "",
-            "| Engine | Thread Mode | License | MIME Clean | Content | Structure | Thread | Noise Suppr. | Safety | 5-Axis Score |",
-            "| --- | :---: | --- | ---: | ---: | ---: | :---: | ---: | ---: | ---: |",
+            f"| Engine | MIME Clean | Content | Structure | Thread | Noise Suppr. | Safety | {latest_head} |",
+            "| --- | ---: | ---: | ---: | :---: | ---: | ---: | ---: |",
         ])
-        for r in latest_reports:
-            agg = r["aggregates"]
-            name = f"{r['display_name']} (`{r['engine_version']}`)"
-            score_5 = agg.get("latest_5axis_score")
-            lines.append(
-                f"| {name} | `{r['thread_mode']}` | {r['license']} "
-                f"| {_fmt_score(agg.get('mime_clean'))} "
-                f"| {_fmt_score(agg.get('content_recall'))} "
-                f"| {_fmt_score(agg.get('structure_fidelity'))} "
-                "| n/a (latest) "
-                f"| {_fmt_score(agg.get('noise_suppression'))} "
-                f"| {_fmt_score(agg.get('safety_score'))} "
-                f"| **{_fmt_score(score_5, digits=3)}** |"
-            )
+        lines.extend(_score_row(r) for r in latest_reports)
         lines.extend([
             "",
-            "_Latest-message mode intentionally omits quoted prior turns to reduce token cost; "
-            "`Thread` is `n/a` rather than `0.00`, and its 5-axis score is kept separate from "
-            "the 6-axis full-thread ranking above._",
+            "_Latest-message mode omits quoted prior turns on purpose, so Thread is not scored "
+            "and the 5-axis score is not comparable with the 6-axis composite above._",
         ])
 
+    lines.extend(_paired_difference_lines(full_reports))
+
+    lines.extend([
+        "",
+        "### Engines As Tested",
+        "",
+        "| Engine | Version | License | Options the adapter passes | Run date (UTC) | Python |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ])
+    for r in reports:
+        lines.append(
+            f"| {r['display_name']} | `{r['engine_version']}` | {r['license']} "
+            f"| {r.get('config') or 'not recorded'} | {_run_date(r)} | {r.get('python_version', 'n/a')} |"
+        )
+
+    repeats = sorted({
+        int(rep)
+        for r in reports
+        if isinstance((rep := (r.get("latency") or {}).get("repeat")), int)
+    })
+    latency_head = "Median ms"
+    if len(repeats) == 1:
+        latency_head = f"Median ms (median of {repeats[0]} timed runs after a warm-up)"
     lines.extend([
         "",
         "### Safety Breakdown, MBOX, Tables & Token Efficiency",
         "",
-        "| Engine | Hidden Blocked | Benign Kept | Table Fidelity | MBOX Native | MBOX Splitter | Median Tokens (`o200k`) | Tok/Fact | Median ms | Failed |",
+        "| Engine | Hidden Blocked | Benign Kept | Table Fidelity | MBOX Native | MBOX Splitter "
+        f"| Median Tokens (`o200k`) | Tok/Fact | {latency_head} | Failed |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ])
     for r in reports:
@@ -184,201 +379,376 @@ def render_markdown_tables(reports: list[dict[str, Any]]) -> str:
             f"| {agg.get('failed_count', 0)} |"
         )
 
+    lines.extend(_leader_lines(reports))
+    lines.extend(_publisher_miss_lines(reports))
+    lines.extend(_provenance_lines(reports))
     return "\n".join(lines) + "\n"
 
 
-def generate_scorecard_svg(reports: list[dict[str, Any]]) -> str:
-    """Build a crisp horizontal grouped-bar SVG across the 6 primary axes."""
-    width = 960
-    left_pad = 240
-    right_pad = 64
-    plot_width = width - left_pad - right_pad
-    top_pad = 96
-    bar_h = 13
-    bar_gap = 4
-    axes_count = len(AXES)
-    group_h = axes_count * (bar_h + bar_gap) + 22
-    height = max(260, top_pad + max(1, len(reports)) * group_h + 36)
+# ---------------------------------------------------------------------------
+# SVG charts
+# ---------------------------------------------------------------------------
 
-    eml_label = _eml_count_label(reports)
-    parts: list[str] = [
+#: Engines published by the people who publish this benchmark. Charts mark them
+#: so a reader can see which rows are the authors' own.
+PUBLISHER_ENGINE_PREFIX = "dead-letter"
+
+# One-hue sequential ramp, light to dark (13 steps).
+_RAMP: tuple[str, ...] = (
+    "#cce3fd", "#b6d5f8", "#9dc8f7", "#84b9f3", "#6aabf1", "#519ced", "#338ced",
+    "#257de0", "#2370cd", "#1b64be", "#1757ac", "#0f4a96", "#0e3d7e",
+)
+
+THEMES: dict[str, dict[str, Any]] = {
+    "light": {
+        "surface": "#ffffff",
+        "ink": "#191919",
+        "ink2": "#666666",
+        "grid": "#e7e7e7",
+        "axis": "#c2c2c2",
+        "publisher": "#f47230",
+        "other": "#8a8a8a",
+        "na": "#f3f3f3",
+        # More is darker on a light surface.
+        "ramp": _RAMP,
+    },
+    "dark": {
+        "surface": "#0d1117",
+        "ink": "#e6edf3",
+        "ink2": "#8b949e",
+        "grid": "#21262d",
+        "axis": "#30363d",
+        "publisher": "#e76624",
+        "other": "#8b949e",
+        "na": "#161b22",
+        # On a dark surface the low end recedes into the surface instead.
+        "ramp": tuple(reversed(_RAMP[2:])),
+    },
+}
+
+#: Column headers short enough for a matrix cell.
+_CHART_AXIS_LABELS: dict[str, str] = {
+    "mime_clean": "MIME clean",
+    "content_recall": "Content",
+    "structure_fidelity": "Structure",
+    "thread_fidelity": "Thread",
+    "noise_suppression": "Noise",
+    "safety_score": "Safety",
+}
+
+_SANS = "system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif"
+
+
+def _text_w(text: str, size: float, *, bold: bool = False) -> float:
+    """Estimate rendered text width without font metrics (errs slightly wide)."""
+    units = 0.0
+    for ch in text:
+        if ch in " .,:;|!'ilIjtf()[]":
+            units += 0.30
+        elif ch in "mwMW@%":
+            units += 0.88
+        elif ch in "-–·/":
+            units += 0.42
+        elif ch.isupper():
+            units += 0.68
+        elif ch.isdigit():
+            units += 0.58
+        else:
+            units += 0.55
+    return units * size * (1.04 if bold else 0.98)
+
+
+def _luminance(hex_color: str) -> float:
+    def channel(c: int) -> float:
+        s = c / 255.0
+        return s / 12.92 if s <= 0.03928 else ((s + 0.055) / 1.055) ** 2.4
+
+    r, g, b = (int(hex_color[i : i + 2], 16) for i in (1, 3, 5))
+    return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+
+
+def _ink_on(fill: str) -> str:
+    """White or near-black, whichever contrasts more with the fill."""
+    lum = _luminance(fill)
+    return "#ffffff" if (1.05 / (lum + 0.05)) >= ((lum + 0.05) / 0.05) else "#0b0b0b"
+
+
+def _ramp_color(value: float, theme: dict[str, Any]) -> str:
+    ramp = theme["ramp"]
+    clamped = max(0.0, min(1.0, value))
+    return ramp[round(clamped * (len(ramp) - 1))]
+
+
+def _text(
+    x: float,
+    y: float,
+    content: str,
+    *,
+    size: float,
+    fill: str,
+    anchor: str = "start",
+    weight: int = 400,
+    tabular: bool = False,
+) -> str:
+    style = ' style="font-variant-numeric: tabular-nums"' if tabular else ""
+    return (
+        f'<text x="{x:.1f}" y="{y:.1f}" font-family="{_SANS}" font-size="{size:g}" '
+        f'font-weight="{weight}" text-anchor="{anchor}" fill="{fill}"{style}>{escape(content)}</text>'
+    )
+
+
+def _svg_open(width: int, height: int, theme: dict[str, Any], label: str) -> list[str]:
+    return [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
-        f'viewBox="0 0 {width} {height}" role="img" aria-label="Email-to-Markdown 6-axis scorecard">',
-        '<rect x="0" y="0" width="100%" height="100%" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>',
-        '<text x="24" y="34" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" '
-        'font-size="18" font-weight="700" fill="#0f172a">Email-to-Markdown &amp; Safety Benchmark Scorecard</text>',
-        '<text x="24" y="54" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" '
-        f'font-size="12" fill="#475569">{escape(eml_label)} planted-truth .eml fixtures across 6 axes (0.00 = worst, 1.00 = ideal)</text>',
+        f'viewBox="0 0 {width} {height}" role="img" aria-label="{escape(label)}">',
+        f'<rect x="0" y="0" width="{width}" height="{height}" rx="8" fill="{theme["surface"]}"/>',
     ]
 
-    # Top legend
-    lx = 24
-    for _key, label, color in AXES:
-        parts.append(f'<rect x="{lx}" y="68" width="10" height="10" rx="2" fill="{color}"/>')
-        parts.append(
-            f'<text x="{lx + 14}" y="77" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" '
-            f'font-size="11" fill="#334155">{escape(label)}</text>'
-        )
-        lx += 14 + len(label) * 6.5 + 16
 
-    # Vertical gridlines 0.00 .. 1.00
-    grid_top = top_pad - 6
-    grid_bottom = height - 26
-    for tick in (0.0, 0.25, 0.50, 0.75, 1.00):
-        gx = left_pad + tick * plot_width
-        parts.append(
-            f'<line x1="{gx:.1f}" y1="{grid_top}" x2="{gx:.1f}" y2="{grid_bottom}" '
-            f'stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>'
+def _is_publisher(report: dict[str, Any]) -> bool:
+    return str(report.get("engine", "")).startswith(PUBLISHER_ENGINE_PREFIX)
+
+
+def headline_of(report: dict[str, Any]) -> float | None:
+    """The score an engine is ranked by: 6-axis composite, or 5-axis for latest mode."""
+    agg = report["aggregates"]
+    if report.get("thread_mode") == "latest":
+        return agg.get("latest_5axis_score")
+    return agg.get("composite_score")
+
+
+def _ci_of(report: dict[str, Any]) -> tuple[float, float] | None:
+    ci = report["aggregates"].get("headline_ci95")
+    if isinstance(ci, (list, tuple)) and len(ci) == 2 and all(isinstance(v, (int, float)) for v in ci):
+        return float(ci[0]), float(ci[1])
+    return None
+
+
+def _legend(parts: list[str], x: float, y: float, theme: dict[str, Any], reports: list[dict[str, Any]]) -> float:
+    """Draw the engine-identity legend; return the x where it ends."""
+    entries: list[tuple[str, str]] = []
+    if any(_is_publisher(r) for r in reports):
+        entries.append((theme["publisher"], "dead-letter, published by this benchmark's authors"))
+    if any(not _is_publisher(r) for r in reports):
+        entries.append((theme["other"], "other engines"))
+    for color, label in entries:
+        parts.append(f'<circle cx="{x + 5:.1f}" cy="{y - 4:.1f}" r="5" fill="{color}"/>')
+        parts.append(_text(x + 16, y, label, size=12, fill=theme["ink2"]))
+        x += 16 + _text_w(label, 12) + 22
+    return x
+
+
+def generate_scorecard_svg(reports: list[dict[str, Any]], *, theme: str = "light") -> str:
+    """Engines x axes score matrix, with the headline score and its 95% interval."""
+    t = THEMES[theme]
+    width = 960
+    pad = 24
+    cell_w, cell_h, gap = 64, 30, 3
+    pitch = 38
+    name_size, meta_size = 13.0, 11.0
+
+    full = [r for r in reports if r.get("thread_mode") != "latest"]
+    latest = [r for r in reports if r.get("thread_mode") == "latest"]
+    groups: list[tuple[str | None, list[dict[str, Any]]]] = []
+    if full:
+        groups.append((None, full))
+    if latest:
+        groups.append(
+            ("Latest message only: quoted history is dropped on purpose, so Thread is not scored (5-axis mean)", latest)
         )
-        parts.append(
-            f'<text x="{gx:.1f}" y="{height - 10}" text-anchor="middle" '
-            f'font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#64748b">'
-            f'{tick:.2f}</text>'
+
+    label_w = 150.0
+    for r in reports:
+        label_w = max(
+            label_w,
+            _text_w(str(r["display_name"]), name_size, bold=True),
+            _text_w(str(r["engine_version"]), meta_size),
         )
+    label_w = min(label_w, 270.0)
+    cells_x = pad + label_w + 18
+    cells_w = len(AXES) * cell_w + (len(AXES) - 1) * gap
+    value_w = 48.0
+    hp_x = cells_x + cells_w + 34
+    hp_w = width - pad - value_w - hp_x
+
+    head_y = 124.0
+    body_h = sum(len(rows) * pitch + (30 if title else 0) for title, rows in groups) + (14 * max(0, len(groups) - 1))
+    height = int(head_y + 12 + body_h + 34) if reports else 220
+
+    parts = _svg_open(width, height, t, "Email-to-Markdown benchmark: score by axis for each engine")
+    parts.append(_text(pad, 34, "Score by axis", size=17, fill=t["ink"], weight=600))
+    eml_label = _eml_count_label(reports)
+    has_ci = any(_ci_of(r) for r in reports)
+    subtitle = f"{eml_label} planted-truth .eml fixtures. 0 is worst, 1 is ideal. Composite is the unweighted mean of the axes"
+    subtitle += "; the line through each dot is its 95% bootstrap interval." if has_ci else "."
+    parts.append(_text(pad, 55, subtitle, size=12, fill=t["ink2"]))
 
     if not reports:
-        parts.append(
-            f'<text x="{width / 2:.1f}" y="{height / 2:.1f}" text-anchor="middle" '
-            f'font-family="ui-sans-serif, sans-serif" font-size="14" fill="#64748b">'
-            'No engine result JSONs found.</text>'
-        )
+        parts.append(_text(width / 2, 130, "No engine result JSONs found.", size=13, fill=t["ink2"], anchor="middle"))
         parts.append("</svg>\n")
         return "\n".join(parts)
 
-    for r_idx, report in enumerate(reports):
-        agg = report["aggregates"]
-        gy = top_pad + r_idx * group_h
-        if r_idx > 0:
-            parts.append(
-                f'<line x1="24" y1="{gy - 10}" x2="{width - 24}" y2="{gy - 10}" stroke="#f1f5f9" stroke-width="1"/>'
-            )
-
-        title = escape(f"{report['display_name']}")
-        if report.get("thread_mode") == "latest":
-            sub = escape(
-                f"{report['engine_version']} | mode: latest | 5-axis: {_fmt_score(agg.get('latest_5axis_score'), digits=3)}"
-            )
-        else:
-            sub = escape(
-                f"{report['engine_version']} | mode: {report['thread_mode']} | comp: {_fmt_score(agg.get('composite_score'), digits=3)}"
-            )
-        mid_y = gy + (axes_count * (bar_h + bar_gap)) / 2
+    _legend(parts, pad, 82, t, reports)
+    # Ramp key, right-aligned.
+    key_steps = 7
+    key_w = key_steps * 14
+    key_x = width - pad - key_w - 12
+    parts.append(_text(key_x - 8, 82, "score 0", size=11, fill=t["ink2"], anchor="end"))
+    for i in range(key_steps):
         parts.append(
-            f'<text x="24" y="{mid_y - 4:.1f}" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" '
-            f'font-size="13" font-weight="600" fill="#0f172a">{title}</text>'
+            f'<rect x="{key_x + i * 14:.1f}" y="72" width="12" height="12" rx="2" '
+            f'fill="{_ramp_color(i / (key_steps - 1), t)}"/>'
         )
-        parts.append(
-            f'<text x="24" y="{mid_y + 12:.1f}" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" '
-            f'font-size="10.5" fill="#64748b">{sub}</text>'
-        )
+    parts.append(_text(key_x + key_w + 2, 82, "1", size=11, fill=t["ink2"]))
 
-        for a_idx, (key, _label, color) in enumerate(AXES):
-            raw_val = agg.get(key)
-            by = gy + a_idx * (bar_h + bar_gap)
+    # Column headers.
+    for a_idx, (key, _label, _color) in enumerate(AXES):
+        cx = cells_x + a_idx * (cell_w + gap) + cell_w / 2
+        parts.append(_text(cx, head_y - 8, _CHART_AXIS_LABELS[key], size=11.5, fill=t["ink2"], anchor="middle"))
+    parts.append(_text(hp_x + hp_w / 2, head_y - 8, "Composite", size=11.5, fill=t["ink2"], anchor="middle"))
+
+    y = head_y + 6
+    for g_idx, (title, rows) in enumerate(groups):
+        if g_idx > 0:
+            y += 14
+        if title:
+            parts.append(_text(pad, y + 14, title, size=12, fill=t["ink2"]))
+            y += 30
+        group_top = y
+        group_bottom = y + len(rows) * pitch - (pitch - cell_h)
+        for tick in (0.0, 0.5, 1.0):
+            gx = hp_x + tick * hp_w
             parts.append(
-                f'<rect x="{left_pad}" y="{by}" width="{plot_width}" height="{bar_h}" rx="3" fill="#f8fafc"/>'
+                f'<line x1="{gx:.1f}" y1="{group_top - 3:.1f}" x2="{gx:.1f}" y2="{group_bottom + 3:.1f}" '
+                f'stroke="{t["grid"]}" stroke-width="1"/>'
             )
-            if raw_val is None and key == "thread_fidelity" and report.get("thread_mode") == "latest":
+            if g_idx == len(groups) - 1:
                 parts.append(
-                    f'<rect x="{left_pad}" y="{by}" width="{plot_width}" height="{bar_h}" rx="3" '
-                    'fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.75" stroke-dasharray="3,2"/>'
+                    _text(gx, group_bottom + 20, f"{tick:g}", size=11, fill=t["ink2"], anchor="middle", tabular=True)
                 )
+        for report in rows:
+            agg = report["aggregates"]
+            name = str(report["display_name"])
+            parts.append(_text(pad, y + 13, name, size=name_size, fill=t["ink"], weight=600))
+            parts.append(_text(pad, y + 27, str(report["engine_version"]), size=meta_size, fill=t["ink2"]))
+            for a_idx, (key, label, _color) in enumerate(AXES):
+                x = cells_x + a_idx * (cell_w + gap)
+                raw = agg.get(key)
+                if raw is None:
+                    reason = (
+                        "n/a (latest mode: quoted prior turns are stripped on purpose)"
+                        if key == "thread_fidelity" and report.get("thread_mode") == "latest"
+                        else "n/a (no applicable fixtures)"
+                    )
+                    parts.append(
+                        f'<g><title>{escape(name)}, {escape(label)}: {escape(reason)}</title>'
+                        f'<rect x="{x:.1f}" y="{y:.1f}" width="{cell_w}" height="{cell_h}" rx="4" fill="{t["na"]}"/>'
+                        + _text(x + cell_w / 2, y + 19.5, "n/a", size=12, fill=t["ink2"], anchor="middle")
+                        + "</g>"
+                    )
+                    continue
+                value = float(raw)
+                fill = _ramp_color(value, t)
                 parts.append(
-                    f'<text x="{left_pad + 8}" y="{by + bar_h - 2.5}" '
-                    'font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" '
-                    'font-size="10" font-style="italic" fill="#64748b">'
-                    'n/a (latest mode — quoted prior turns intentionally stripped)</text>'
+                    f'<g><title>{escape(name)}, {escape(label)}: {value:.3f}</title>'
+                    f'<rect x="{x:.1f}" y="{y:.1f}" width="{cell_w}" height="{cell_h}" rx="4" fill="{fill}"/>'
+                    + _text(
+                        x + cell_w / 2, y + 19.5, _fmt_unit(value), size=12, fill=_ink_on(fill), anchor="middle",
+                        weight=500, tabular=True,
+                    )
+                    + "</g>"
                 )
-                continue
-            val = float(raw_val or 0.0)
-            bw = max(2.0, min(1.0, val) * plot_width) if val > 0 else 2.0
-            parts.append(
-                f'<rect x="{left_pad}" y="{by}" width="{bw:.1f}" height="{bar_h}" rx="3" fill="{color}" opacity="0.9"/>'
-            )
-            parts.append(
-                f'<text x="{left_pad + bw + 6:.1f}" y="{by + bar_h - 2}" '
-                f'font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" fill="#334155">'
-                f'{val:.2f}</text>'
-            )
+            score = headline_of(report)
+            if score is not None:
+                cy = y + cell_h / 2
+                color = t["publisher"] if _is_publisher(report) else t["other"]
+                ci = _ci_of(report)
+                tip = f"{name}, composite: {score:.3f}"
+                marks = ""
+                if ci is not None:
+                    tip += f" (95% interval {ci[0]:.3f} to {ci[1]:.3f})"
+                    marks += (
+                        f'<line x1="{hp_x + max(0.0, ci[0]) * hp_w:.1f}" y1="{cy:.1f}" '
+                        f'x2="{hp_x + min(1.0, ci[1]) * hp_w:.1f}" y2="{cy:.1f}" stroke="{color}" '
+                        f'stroke-width="2" stroke-linecap="round"/>'
+                    )
+                marks += (
+                    f'<circle cx="{hp_x + max(0.0, min(1.0, score)) * hp_w:.1f}" cy="{cy:.1f}" r="5" '
+                    f'fill="{color}" stroke="{t["surface"]}" stroke-width="2"/>'
+                )
+                parts.append(f"<g><title>{escape(tip)}</title>{marks}</g>")
+                parts.append(
+                    _text(width - pad, cy + 4.5, _fmt_unit(score), size=13, fill=t["ink"], anchor="end", weight=600,
+                          tabular=True)
+                )
+            y += pitch
 
     parts.append("</svg>\n")
     return "\n".join(parts)
 
 
-def generate_fidelity_vs_tokens_svg(reports: list[dict[str, Any]]) -> str:
-    """Build a scatter plot SVG of Composite Fidelity+Safety vs Median Tokens (o200k_base)."""
-    width = 960
-    height = 540
-    left = 86
-    right = 44
-    top = 78
-    bottom = 64
+_Box = tuple[float, float, float, float]  # x0, y0, x1, y1
+
+
+def _boxes_overlap(a: _Box, b: _Box) -> bool:
+    return not (a[2] <= b[0] or a[0] >= b[2] or a[3] <= b[1] or a[1] >= b[3])
+
+
+def generate_fidelity_vs_tokens_svg(reports: list[dict[str, Any]], *, theme: str = "light") -> str:
+    """Composite score (with its 95% interval) against median output tokens."""
+    t = THEMES[theme]
+    width, height = 960, 540
+    left, right, top, bottom = 86, 44, 112, 62
     plot_w = width - left - right
     plot_h = height - top - bottom
-    y_pad_top = 18
-    y_pad_bot = 12
-    y_span = plot_h - y_pad_top - y_pad_bot
+    inset = 14.0
 
-    def _y_pos(val: float) -> float:
-        return top + y_pad_top + (1.0 - max(0.0, min(1.0, val))) * y_span
+    def y_pos(val: float) -> float:
+        return top + inset + (1.0 - max(0.0, min(1.0, val))) * (plot_h - 2 * inset)
 
+    parts = _svg_open(width, height, t, "Composite score against median output tokens per message")
+    parts.append(_text(24, 34, "Composite score against output size", size=17, fill=t["ink"], weight=600))
     has_latest = any(r.get("thread_mode") == "latest" for r in reports)
-    subtitle = (
-        "Upper-left is Pareto-optimal across 6 full-thread axes (latest-only mode excluded from 6-axis scale)"
-        if has_latest
-        else "Upper-left is Pareto-optimal: higher composite fidelity &amp; safety at lower token cost"
-    )
-    parts: list[str] = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
-        f'viewBox="0 0 {width} {height}" role="img" aria-label="Composite fidelity vs median token count scatter plot">',
-        '<rect x="0" y="0" width="100%" height="100%" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1"/>',
-        '<text x="24" y="34" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" '
-        'font-size="18" font-weight="700" fill="#0f172a">Composite Fidelity + Safety vs. Median Tokens (o200k_base)</text>',
-        '<text x="24" y="54" font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" '
-        f'font-size="12" fill="#475569">{subtitle}</text>',
-        f'<rect x="{left}" y="{top}" width="{plot_w}" height="{plot_h}" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1"/>',
-        f'<text x="{left + 12}" y="{top + 14}" font-family="ui-sans-serif, sans-serif" font-size="10.5" '
-        'font-weight="600" fill="#0f766e">Better: high fidelity &amp; safety, fewer tokens</text>',
-    ]
+    has_ci = any(_ci_of(r) for r in reports if r.get("thread_mode") != "latest")
+    subtitle = "Full-thread engines. Higher and further left is better: the same score from fewer tokens."
+    if has_ci:
+        subtitle += " Vertical lines are 95% bootstrap intervals."
+    parts.append(_text(24, 55, subtitle, size=12, fill=t["ink2"]))
+    if has_latest:
+        parts.append(
+            _text(24, 72, "Latest-message-only rows are left out: their 5-axis score is on a different scale.",
+                  size=12, fill=t["ink2"])
+        )
 
     points: list[tuple[dict[str, Any], float, float]] = []
     for r in reports:
         agg = r["aggregates"]
         tok = agg.get("median_tokens_o200k")
         comp = agg.get("composite_score")
-        if tok is not None and tok > 0 and comp is not None:
+        if r.get("thread_mode") != "latest" and tok is not None and tok > 0 and comp is not None:
             points.append((r, float(tok), float(comp)))
 
-    # Y-axis gridlines (0.00 to 1.00)
-    for y_tick in (0.0, 0.2, 0.4, 0.6, 0.8, 1.0):
-        py = _y_pos(y_tick)
-        parts.append(
-            f'<line x1="{left}" y1="{py:.1f}" x2="{left + plot_w}" y2="{py:.1f}" '
-            f'stroke="#e2e8f0" stroke-width="1"/>'
-        )
-        parts.append(
-            f'<text x="{left - 10}" y="{py + 4:.1f}" text-anchor="end" '
-            f'font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#475569">'
-            f'{y_tick:.2f}</text>'
-        )
+    _legend(parts, 24, 96, t, [p[0] for p in points] or reports)
 
+    for y_tick in (0.0, 0.2, 0.4, 0.6, 0.8, 1.0):
+        py = y_pos(y_tick)
+        parts.append(
+            f'<line x1="{left}" y1="{py:.1f}" x2="{left + plot_w}" y2="{py:.1f}" stroke="{t["grid"]}" stroke-width="1"/>'
+        )
+        parts.append(_text(left - 10, py + 4, f"{y_tick:.1f}", size=11, fill=t["ink2"], anchor="end", tabular=True))
     parts.append(
-        f'<text x="24" y="{top + plot_h / 2:.1f}" text-anchor="middle" '
-        f'transform="rotate(-90 24 {top + plot_h / 2:.1f})" '
-        'font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#334155">'
-        'Composite Fidelity + Safety (0-1)</text>'
+        f'<text x="24" y="{top + plot_h / 2:.1f}" text-anchor="middle" transform="rotate(-90 24 {top + plot_h / 2:.1f})" '
+        f'font-family="{_SANS}" font-size="12" fill="{t["ink2"]}">Composite score (0 to 1)</text>'
     )
     parts.append(
-        f'<text x="{left + plot_w / 2:.1f}" y="{height - 16}" text-anchor="middle" '
-        'font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#334155">'
-        'Median Tokens per .eml (o200k_base, log scale)</text>'
+        _text(left + plot_w / 2, height - 14, "Median tokens per converted message (o200k_base, log scale)",
+              size=12, fill=t["ink2"], anchor="middle")
     )
 
     if not points:
         parts.append(
-            f'<text x="{left + plot_w / 2:.1f}" y="{top + plot_h / 2:.1f}" text-anchor="middle" '
-            'font-family="ui-sans-serif, sans-serif" font-size="13" fill="#64748b">'
-            'Token counts unavailable (install tiktoken or run benchmark first).</text>'
+            _text(left + plot_w / 2, top + plot_h / 2, "Token counts unavailable (install tiktoken, then run the benchmark).",
+                  size=13, fill=t["ink2"], anchor="middle")
         )
         parts.append("</svg>\n")
         return "\n".join(parts)
@@ -390,136 +760,97 @@ def generate_fidelity_vs_tokens_svg(reports: list[dict[str, Any]]) -> str:
     if log_max - log_min < 0.6:
         log_max = log_min + 0.6
 
-    candidate_ticks = [1, 2, 5, 10, 20, 50, 100, 150, 200, 300, 500, 1000, 2000, 5000, 10000, 25000]
-    for tick in candidate_ticks:
-        lt = math.log10(tick)
-        if log_min <= lt <= log_max:
-            px = left + ((lt - log_min) / (log_max - log_min)) * plot_w
+    def x_pos(tok: float) -> float:
+        return left + ((math.log10(tok) - log_min) / (log_max - log_min)) * plot_w
+
+    for tick in (1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000):
+        if log_min <= math.log10(tick) <= log_max:
+            px = x_pos(tick)
             parts.append(
-                f'<line x1="{px:.1f}" y1="{top}" x2="{px:.1f}" y2="{top + plot_h}" '
-                'stroke="#e2e8f0" stroke-width="1" stroke-dasharray="3,3"/>'
+                f'<line x1="{px:.1f}" y1="{top}" x2="{px:.1f}" y2="{top + plot_h}" stroke="{t["grid"]}" stroke-width="1"/>'
             )
-            label = f"{tick // 1000}k" if tick >= 1000 else str(tick)
-            parts.append(
-                f'<text x="{px:.1f}" y="{top + plot_h + 18}" text-anchor="middle" '
-                f'font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" fill="#475569">'
-                f'{label}</text>'
+            parts.append(_text(px, top + plot_h + 18, f"{tick:,}", size=11, fill=t["ink2"], anchor="middle", tabular=True))
+    parts.append(
+        f'<line x1="{left}" y1="{top + plot_h}" x2="{left + plot_w}" y2="{top + plot_h}" stroke="{t["axis"]}" stroke-width="1"/>'
+    )
+
+    plotted: list[tuple[dict[str, Any], float, float, float, float, tuple[float, float] | None]] = []
+    for report, tok, comp in points:
+        plotted.append((report, tok, comp, x_pos(tok), y_pos(comp), _ci_of(report)))
+
+    label_size = 12.0
+    obstacles: list[_Box] = []
+    for _r, _tok, _comp, px, py, ci in plotted:
+        obstacles.append((px - 8, py - 8, px + 8, py + 8))
+        if ci is not None:
+            obstacles.append((px - 3, y_pos(ci[1]) - 2, px + 3, y_pos(ci[0]) + 2))
+
+    whiskers: list[str] = []
+    dots: list[str] = []
+    leaders: list[str] = []
+    labels: list[str] = []
+    placed: list[_Box] = []
+    order = sorted(range(len(plotted)), key=lambda i: (plotted[i][4], plotted[i][3]))
+    offsets = [(12.0, 0.0), (-12.0, 0.0)]
+    for dy in (16.0, -16.0, 30.0, -30.0, 46.0, -46.0, 62.0, -62.0, 80.0, -80.0):
+        offsets.extend([(14.0, dy), (-14.0, dy)])
+
+    for i in order:
+        report, tok, comp, px, py, ci = plotted[i]
+        color = t["publisher"] if _is_publisher(report) else t["other"]
+        name = str(report["display_name"])
+        tip = f"{name}: composite {comp:.3f}, median {int(round(tok))} tokens"
+        if ci is not None:
+            tip += f" (95% interval {ci[0]:.3f} to {ci[1]:.3f})"
+            whiskers.append(
+                f'<line x1="{px:.1f}" y1="{y_pos(ci[1]):.1f}" x2="{px:.1f}" y2="{y_pos(ci[0]):.1f}" '
+                f'stroke="{color}" stroke-width="2" stroke-linecap="round"/>'
             )
-
-    # Pre-compute dot coordinates so label placement avoids dots and other labels.
-    plotted: list[tuple[int, dict[str, Any], float, float, float, float, str]] = []
-    for idx, (report, tok, comp) in enumerate(points):
-        color = ENGINE_COLORS[idx % len(ENGINE_COLORS)]
-        px = left + ((math.log10(tok) - log_min) / (log_max - log_min)) * plot_w
-        py = _y_pos(comp)
-        plotted.append((idx, report, tok, comp, px, py, color))
-
-    placed_boxes: list[tuple[float, float, float, float]] = [
-        # Reserve the upper-left plot annotation box.
-        (left + 6, left + 270, top + 2, top + 22),
-    ]
-    label_h = 15.0
-    pad_x = 6.0
-    pad_y = 3.0
-
-    def _box_for(anchor: str, lx: float, ly: float, est_w: float) -> tuple[float, float, float, float]:
-        if anchor == "start":
-            return (lx - pad_x, lx + est_w + pad_x, ly - label_h + 2 - pad_y, ly + 4 + pad_y)
-        return (lx - est_w - pad_x, lx + pad_x, ly - label_h + 2 - pad_y, ly + 4 + pad_y)
-
-    def _overlaps(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> bool:
-        return not (a[1] <= b[0] or a[0] >= b[1] or a[3] <= b[2] or a[2] >= b[3])
-
-    def _in_plot(box: tuple[float, float, float, float]) -> bool:
-        return (
-            box[0] >= left + 2
-            and box[1] <= left + plot_w - 2
-            and box[2] >= top + 4
-            and box[3] <= top + plot_h - 4
+        dots.append(
+            f'<circle data-engine="{escape(str(report.get("engine", "")))}" cx="{px:.1f}" cy="{py:.1f}" r="5" '
+            f'fill="{color}" stroke="{t["surface"]}" stroke-width="2">'
+            f"<title>{escape(tip)}</title></circle>"
         )
-
-    def _hits_any_dot(box: tuple[float, float, float, float], self_idx: int) -> bool:
-        for other_idx, _r, _t, _c, ox, oy, _col in plotted:
-            if other_idx == self_idx:
+        text_w = _text_w(name, label_size, bold=_is_publisher(report))
+        own: list[_Box] = [(px - 8, py - 8, px + 8, py + 8)]
+        if ci is not None:
+            own.append((px - 3, y_pos(ci[1]) - 2, px + 3, y_pos(ci[0]) + 2))
+        chosen: tuple[float, float, str, _Box] | None = None
+        fallback: tuple[float, float, str, _Box] | None = None
+        for dx, dy in offsets:
+            anchor = "start" if dx > 0 else "end"
+            lx, ly = px + dx, py + dy + 4
+            x0 = lx if anchor == "start" else lx - text_w
+            box: _Box = (x0 - 3, ly - label_size, x0 + text_w + 3, ly + 4)
+            if box[0] < left + 2 or box[2] > left + plot_w - 2 or box[1] < top + 2 or box[3] > top + plot_h - 2:
                 continue
-            if box[0] - 8 <= ox <= box[1] + 8 and box[2] - 8 <= oy <= box[3] + 8:
-                return True
-        return False
-
-    leader_lines: list[str] = []
-    dot_elements: list[str] = []
-    text_elements: list[str] = []
-
-    for idx, report, tok, comp, px, py, color in plotted:
-        dot_elements.append(
-            f'<circle cx="{px:.1f}" cy="{py:.1f}" r="6.5" fill="{color}" stroke="#ffffff" stroke-width="2"/>'
-        )
-        raw_label = f"{report['display_name']} ({int(round(tok))} tok, {comp:.3f})"
-        est_w = len(raw_label) * 6.4
-
-        # Try natural right/left offsets at increasing vertical deltas until collision-free.
-        prefer_right = px < left + plot_w * 0.65
-        side_order = ("start", "end") if prefer_right else ("end", "start")
-        y_deltas = (0, 18, -18, 36, -36, 54, -54, 72, -72, 90, -90, 108, -108)
-
-        chosen: tuple[str, float, float, tuple[float, float, float, float]] | None = None
-        for dy in y_deltas:
-            for anchor in side_order:
-                lx = px + 11 if anchor == "start" else px - 11
-                ly = py + 4 + dy
-                box = _box_for(anchor, lx, ly, est_w)
-                if not _in_plot(box):
-                    continue
-                if any(_overlaps(box, pb) for pb in placed_boxes):
-                    continue
-                if _hits_any_dot(box, idx):
-                    continue
-                chosen = (anchor, lx, ly, box)
-                break
-            if chosen is not None:
-                break
-
+            if fallback is None:
+                fallback = (lx, ly, anchor, box)
+            if any(_boxes_overlap(box, b) for b in placed):
+                continue
+            if any(_boxes_overlap(box, b) for b in obstacles if b not in own):
+                continue
+            if dy != 0 and any(_boxes_overlap(box, b) for b in own):
+                continue
+            chosen = (lx, ly, anchor, box)
+            break
         if chosen is None:
-            # Fallback: allow near-dot placement while still preventing text-on-text overlap.
-            for dy in y_deltas:
-                for anchor in side_order:
-                    lx = px + 11 if anchor == "start" else px - 11
-                    ly = py + 4 + dy
-                    box = _box_for(anchor, lx, ly, est_w)
-                    if _in_plot(box) and not any(_overlaps(box, pb) for pb in placed_boxes):
-                        chosen = (anchor, lx, ly, box)
-                        break
-                if chosen is not None:
-                    break
-
-        if chosen is None:
-            anchor = side_order[0]
-            lx = px + 11 if anchor == "start" else px - 11
-            ly = max(top + 22.0, min(top + plot_h - 8.0, py + 4))
-            box = _box_for(anchor, lx, ly, est_w)
-            chosen = (anchor, lx, ly, box)
-
-        anchor, lx, ly, box = chosen
-        placed_boxes.append(box)
-
-        if abs((ly - 4) - py) > 10:
-            edge_x = lx - 3 if anchor == "start" else lx + 3
-            leader_lines.append(
-                f'<line x1="{px:.1f}" y1="{py:.1f}" x2="{edge_x:.1f}" y2="{ly - 4:.1f}" '
-                'stroke="#94a3b8" stroke-width="1" stroke-dasharray="2,2"/>'
+            chosen = fallback or (px + 12, py + 4, "start", (px + 9, py - 8, px + 15 + text_w, py + 8))
+        lx, ly, anchor, box = chosen
+        placed.append(box)
+        if abs(ly - 4 - py) > 8:
+            leaders.append(
+                f'<line x1="{px:.1f}" y1="{py:.1f}" x2="{lx + (-3 if anchor == "start" else 3):.1f}" y2="{ly - 4:.1f}" '
+                f'stroke="{t["axis"]}" stroke-width="1"/>'
             )
-
-        label_txt = escape(raw_label)
-        text_elements.append(
-            f'<text x="{lx:.1f}" y="{ly:.1f}" text-anchor="{anchor}" '
-            'font-family="ui-sans-serif, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" '
-            f'font-size="11.5" font-weight="600" fill="#0f172a">{label_txt}</text>'
+        labels.append(
+            _text(lx, ly, name, size=label_size, fill=t["ink"], anchor=anchor, weight=600 if _is_publisher(report) else 400)
         )
 
-    parts.extend(leader_lines)
-    parts.extend(dot_elements)
-    parts.extend(text_elements)
-
+    parts.extend(leaders)
+    parts.extend(whiskers)
+    parts.extend(dots)
+    parts.extend(labels)
     parts.append("</svg>\n")
     return "\n".join(parts)
 
@@ -530,14 +861,17 @@ def render_charts_and_tables(
     *,
     readme_path: Path | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
-    """Generate both SVG charts, return loaded reports and Markdown summary."""
+    """Write the SVG charts (light and dark); return the loaded reports and the Markdown block."""
     reports = load_results(results_dir)
     charts_dir.mkdir(parents=True, exist_ok=True)
-    (charts_dir / "scorecard.svg").write_text(generate_scorecard_svg(reports), encoding="utf-8")
-    (charts_dir / "fidelity_vs_tokens.svg").write_text(
-        generate_fidelity_vs_tokens_svg(reports),
-        encoding="utf-8",
-    )
+    # README embeds pick the "-dark" file for dark themes through a <picture> element.
+    for theme, suffix in (("light", ""), ("dark", "-dark")):
+        (charts_dir / f"scorecard{suffix}.svg").write_text(
+            generate_scorecard_svg(reports, theme=theme), encoding="utf-8"
+        )
+        (charts_dir / f"fidelity_vs_tokens{suffix}.svg").write_text(
+            generate_fidelity_vs_tokens_svg(reports, theme=theme), encoding="utf-8"
+        )
     markdown_tables = render_markdown_tables(reports)
 
     if readme_path is not None and readme_path.exists():

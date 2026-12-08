@@ -533,18 +533,7 @@ def _assert_perfect(scored: dict[str, object]) -> None:
         assert value is None or value == 1.0, (axis, value, scored)
 
 
-@pytest.mark.parametrize(
-    "fid",
-    [
-        pytest.param(
-            fid,
-            marks=pytest.mark.xfail(strict=True, reason="needs scorer tag-separator fix (EB-HARNESS)"),
-        )
-        if fid == "safety_adv_11_tag_separator"
-        else fid
-        for fid in NEW_IDS
-    ],
-)
+@pytest.mark.parametrize("fid", NEW_IDS)
 def test_reference_markdown_scores_perfect(fid: str) -> None:
     truth = _truths()[fid]
     scored = scorer.score_eml_fixture(REFERENCE_MD[fid], truth)

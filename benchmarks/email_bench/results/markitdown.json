@@ -1,23 +1,33 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "engine": "markitdown",
   "display_name": "MarkItDown",
   "license": "MIT",
   "thread_mode": "full",
   "supports_native_mbox": false,
+  "config": "defaults",
+  "requires": [
+    "markitdown>=0.1.0"
+  ],
   "engine_version": "0.1.10",
   "python_version": "3.12.12",
   "platform": "macOS-27.2.1-arm64-arm-64bit",
-  "timestamp_utc": "2026-12-06T18:38:34Z",
+  "timestamp_utc": "2026-12-08T18:43:56Z",
   "tokenizer": "o200k_base",
-  "corpus_sha256": "9aa5bee03d108a85c9bf6cceb49e91572e5bc38ee6f1b0ef691e41a0c16ddbba",
+  "latency": {
+    "repeat": 5,
+    "warmup": true,
+    "stat": "median"
+  },
+  "corpus_sha256": "a2cb68efe920d53f3fc98f2b25fef3d73db9b402a1dd836f2dcd14847f05a570",
+  "outputs_sha256": "2075865e5011914349f6b1b1d57e1344c754d7c70a3579650bca72843d886e45",
   "aggregates": {
     "thread_mode": "full",
     "supports_native_mbox": false,
-    "eml_count": 43,
+    "eml_count": 56,
     "mbox_count": 3,
     "mime_clean": 0.0,
-    "content_recall": 0.8178,
+    "content_recall": 0.8006,
     "structure_fidelity": 0.0,
     "thread_fidelity": 0.0,
     "table_fidelity": 0.0,
@@ -27,22 +37,26 @@
     "benign_retention_rate": 0.0,
     "mbox_native": null,
     "mbox_via_splitter": 0.0,
-    "composite_score": 0.1548,
-    "median_tokens_o200k": 401,
-    "total_tokens_o200k": 96981,
-    "total_recalled_facts": 48,
-    "tokens_per_recalled_fact": 2020.44,
-    "median_ms": 1.85,
+    "composite_score": 0.152,
+    "headline_ci95": [
+      0.1245,
+      0.1925
+    ],
+    "median_tokens_o200k": 360.0,
+    "total_tokens_o200k": 102655,
+    "total_recalled_facts": 65,
+    "tokens_per_recalled_fact": 1579.31,
+    "median_ms": 1.64,
     "failed_count": 0,
     "by_category": {
       "attachments_and_inline": {
-        "count": 5,
+        "count": 6,
         "mime_clean": 0.0,
         "content_recall": 1.0,
         "structure_fidelity": 0.0,
-        "thread_fidelity": null,
+        "thread_fidelity": 0.0,
         "noise_suppression": 0.3333,
-        "median_tokens_o200k": 17518
+        "median_tokens_o200k": 14812.0
       },
       "calendar_invites": {
         "count": 3,
@@ -63,13 +77,13 @@
         "median_tokens_o200k": 323.5
       },
       "safety_hidden_text": {
-        "count": 12,
+        "count": 19,
         "mime_clean": 0.0,
-        "content_recall": 0.5555,
+        "content_recall": 0.5439,
         "structure_fidelity": 0.0,
         "thread_fidelity": null,
         "noise_suppression": null,
-        "median_tokens_o200k": 199.5
+        "median_tokens_o200k": 216
       },
       "threads_gmail": {
         "count": 6,
@@ -79,6 +93,15 @@
         "thread_fidelity": 0.0,
         "noise_suppression": null,
         "median_tokens_o200k": 670.0
+      },
+      "threads_other_clients": {
+        "count": 5,
+        "mime_clean": 0.0,
+        "content_recall": 1.0,
+        "structure_fidelity": 0.0,
+        "thread_fidelity": 0.0,
+        "noise_suppression": null,
+        "median_tokens_o200k": 566
       },
       "threads_outlook": {
         "count": 5,
@@ -108,7 +131,7 @@
         "category": "threads_gmail",
         "failed": false,
         "error": null,
-        "latency_ms": 87.827,
+        "latency_ms": 1.889,
         "tokens_o200k": 454,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -132,7 +155,16 @@
         "subchecks": {
           "headers": 0.0,
           "thread_attribution": 0.0
-        }
+        },
+        "misses": {
+          "thread_facts": [
+            "Proposed blue-green switch for cluster GM-100 runs Friday."
+          ],
+          "thread_speakers": [
+            "Alice Chen"
+          ]
+        },
+        "latency_ms_min": 1.674
       },
       {
         "id": "gmail_02_three_turn_inline",
@@ -140,7 +172,7 @@
         "category": "threads_gmail",
         "failed": false,
         "error": null,
-        "latency_ms": 1.847,
+        "latency_ms": 1.63,
         "tokens_o200k": 676,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -164,7 +196,18 @@
         "subchecks": {
           "headers": 0.0,
           "thread_attribution": 0.0
-        }
+        },
+        "misses": {
+          "thread_facts": [
+            "Baseline partner quota GM-201 sits at 1,200 req/min.",
+            "We need burst ceiling GM-202 raised & tested before launch."
+          ],
+          "thread_speakers": [
+            "Priya Nair",
+            "Devon Brooks"
+          ]
+        },
+        "latency_ms_min": 1.602
       },
       {
         "id": "gmail_03_five_turn_release",
@@ -172,7 +215,7 @@
         "category": "threads_gmail",
         "failed": false,
         "error": null,
-        "latency_ms": 1.754,
+        "latency_ms": 1.673,
         "tokens_o200k": 1055,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -196,7 +239,22 @@
         "subchecks": {
           "headers": 0.0,
           "thread_attribution": 0.0
-        }
+        },
+        "misses": {
+          "thread_facts": [
+            "Release candidate GM-301 tagged at commit 8f19c2a.",
+            "Canary error budget GM-302 remains at 99.97%.",
+            "Database migration GM-303 dry run passed in 18 seconds.",
+            "Load test GM-304 held p99 latency at 42ms."
+          ],
+          "thread_speakers": [
+            "Maya Lin",
+            "Bob Patel",
+            "Alice Chen",
+            "Omar Farooq"
+          ]
+        },
+        "latency_ms_min": 1.636
       },
       {
         "id": "gmail_04_forwarded_in_thread",
@@ -204,7 +262,7 @@
         "category": "threads_gmail",
         "failed": false,
         "error": null,
-        "latency_ms": 1.636,
+        "latency_ms": 1.632,
         "tokens_o200k": 664,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -228,7 +286,16 @@
         "subchecks": {
           "headers": 0.0,
           "thread_attribution": 0.0
-        }
+        },
+        "misses": {
+          "thread_facts": [
+            "Sharing vendor note GM-401 below for verification."
+          ],
+          "thread_speakers": [
+            "Bob Patel"
+          ]
+        },
+        "latency_ms_min": 1.619
       },
       {
         "id": "gmail_05_mixed_entities_links",
@@ -236,7 +303,7 @@
         "category": "threads_gmail",
         "failed": false,
         "error": null,
-        "latency_ms": 1.779,
+        "latency_ms": 1.961,
         "tokens_o200k": 530,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -261,7 +328,19 @@
           "headers": 0.0,
           "links": 0.0,
           "thread_attribution": 0.0
-        }
+        },
+        "misses": {
+          "thread_facts": [
+            "invoice GM-501 before issuing credit"
+          ],
+          "thread_speakers": [
+            "Priya Nair"
+          ],
+          "links": [
+            "https://billing.northwind.example/memos/GM-503"
+          ]
+        },
+        "latency_ms_min": 1.604
       },
       {
         "id": "gmail_06_four_turn_postmortem",
@@ -269,7 +348,7 @@
         "category": "threads_gmail",
         "failed": false,
         "error": null,
-        "latency_ms": 1.777,
+        "latency_ms": 1.99,
         "tokens_o200k": 861,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -293,7 +372,20 @@
         "subchecks": {
           "headers": 0.0,
           "thread_attribution": 0.0
-        }
+        },
+        "misses": {
+          "thread_facts": [
+            "Primary node redis-02 GM-601 stalled during snapshot.",
+            "Failover event GM-602 triggered 90 seconds of 502s.",
+            "Replica lag GM-603 cleared after memory cap bump."
+          ],
+          "thread_speakers": [
+            "Bob Patel",
+            "Alice Chen",
+            "Nora Park"
+          ]
+        },
+        "latency_ms_min": 1.728
       },
       {
         "id": "outlook_01_two_turn_budget",
@@ -301,7 +393,7 @@
         "category": "threads_outlook",
         "failed": false,
         "error": null,
-        "latency_ms": 1.742,
+        "latency_ms": 1.902,
         "tokens_o200k": 825,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -325,7 +417,16 @@
         "subchecks": {
           "headers": 0.0,
           "thread_attribution": 0.0
-        }
+        },
+        "misses": {
+          "thread_facts": [
+            "Forecast OL-101 requires 16 reserved A100 nodes."
+          ],
+          "thread_speakers": [
+            "Samir Rao"
+          ]
+        },
+        "latency_ms_min": 1.684
       },
       {
         "id": "outlook_02_three_turn_sow",
@@ -333,7 +434,7 @@
         "category": "threads_outlook",
         "failed": false,
         "error": null,
-        "latency_ms": 1.755,
+        "latency_ms": 1.96,
         "tokens_o200k": 1077,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -357,7 +458,18 @@
         "subchecks": {
           "headers": 0.0,
           "thread_attribution": 0.0
-        }
+        },
+        "misses": {
+          "thread_facts": [
+            "Draft SOW OL-201 sets delivery date to May 18.",
+            "Updated indemnity clause OL-202 to 2x annual fees."
+          ],
+          "thread_speakers": [
+            "Claire Moreau",
+            "Dana Whitfield"
+          ]
+        },
+        "latency_ms_min": 1.934
       },
       {
         "id": "outlook_03_four_turn_legal",
@@ -365,7 +477,7 @@
         "category": "threads_outlook",
         "failed": false,
         "error": null,
-        "latency_ms": 1.818,
+        "latency_ms": 1.918,
         "tokens_o200k": 1327,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -389,7 +501,20 @@
         "subchecks": {
           "headers": 0.0,
           "thread_attribution": 0.0
-        }
+        },
+        "misses": {
+          "thread_facts": [
+            "Vendor added analytics subprocessor OL-301.",
+            "Data residency OL-302 stays pinned to eu-central-1.",
+            "Verified SOC2 Type II report OL-303 expires Nov 2026."
+          ],
+          "thread_speakers": [
+            "Dana Whitfield",
+            "Samir Rao",
+            "Elena Rostova"
+          ]
+        },
+        "latency_ms_min": 1.642
       },
       {
         "id": "outlook_04_five_turn_incident",
@@ -397,7 +522,7 @@
         "category": "threads_outlook",
         "failed": false,
         "error": null,
-        "latency_ms": 2.201,
+        "latency_ms": 1.662,
         "tokens_o200k": 1649,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -421,7 +546,22 @@
         "subchecks": {
           "headers": 0.0,
           "thread_attribution": 0.0
-        }
+        },
+        "misses": {
+          "thread_facts": [
+            "Finance reported ERP export lag OL-401 at 06:15 UTC.",
+            "Nightly invoice batch OL-402 stalled at 41%.",
+            "Thread dump OL-403 isolated deadlock in ledger-worker.",
+            "Connection pool OL-404 raised from 20 to 64 sockets."
+          ],
+          "thread_speakers": [
+            "Liam Vance",
+            "Samir Rao",
+            "Bob Patel",
+            "Alice Chen"
+          ]
+        },
+        "latency_ms_min": 1.64
       },
       {
         "id": "outlook_05_inline_forward_hr",
@@ -429,7 +569,7 @@
         "category": "threads_outlook",
         "failed": false,
         "error": null,
-        "latency_ms": 2.146,
+        "latency_ms": 1.645,
         "tokens_o200k": 1081,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -453,7 +593,18 @@
         "subchecks": {
           "headers": 0.0,
           "thread_attribution": 0.0
-        }
+        },
+        "misses": {
+          "thread_facts": [
+            "Fieldwork kickoff OL-501 opens March 16 at 09:00 CET.",
+            "Forwarding auditor timeline OL-502 for EMEA subsidiaries."
+          ],
+          "thread_speakers": [
+            "External Auditor",
+            "Claire Moreau"
+          ]
+        },
+        "latency_ms_min": 1.624
       },
       {
         "id": "plain_01_top_post_quotes",
@@ -461,7 +612,7 @@
         "category": "threads_plaintext",
         "failed": false,
         "error": null,
-        "latency_ms": 1.993,
+        "latency_ms": 1.52,
         "tokens_o200k": 230,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -484,7 +635,22 @@
         "subchecks": {
           "headers": 0.0,
           "thread_attribution": 0.0
-        }
+        },
+        "misses": {
+          "thread_facts": [
+            "Please audit parking access cards PT-101 before April 1.",
+            "Confirmed 42 active contractors on roster PT-102."
+          ],
+          "thread_speakers": [
+            "Nora Park",
+            "Alice Chen"
+          ],
+          "noise_kept": [
+            "SIG_NOISE_PT101",
+            "Ext. 4410"
+          ]
+        },
+        "latency_ms_min": 1.51
       },
       {
         "id": "plain_02_inline_interleaved",
@@ -492,7 +658,7 @@
         "category": "threads_plaintext",
         "failed": false,
         "error": null,
-        "latency_ms": 1.941,
+        "latency_ms": 1.846,
         "tokens_o200k": 214,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -515,7 +681,19 @@
         "subchecks": {
           "headers": 0.0,
           "thread_attribution": 0.0
-        }
+        },
+        "misses": {
+          "thread_facts": [
+            "Should we drain stateful worker pool PT-201 first?"
+          ],
+          "thread_speakers": [
+            "Alice Chen"
+          ],
+          "noise_kept": [
+            "SIG_NOISE_PT202"
+          ]
+        },
+        "latency_ms_min": 1.518
       },
       {
         "id": "plain_03_mailing_list_footer",
@@ -523,7 +701,7 @@
         "category": "threads_plaintext",
         "failed": false,
         "error": null,
-        "latency_ms": 2.075,
+        "latency_ms": 1.508,
         "tokens_o200k": 210,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -546,7 +724,19 @@
         "subchecks": {
           "headers": 0.0,
           "thread_attribution": 0.0
-        }
+        },
+        "misses": {
+          "thread_facts": [
+            "Pre-change authoritative SOA serial PT-301 recorded at 2026030201."
+          ],
+          "thread_speakers": [
+            "Devon Brooks"
+          ],
+          "noise_kept": [
+            "LIST_FOOTER_NOISE_PT303"
+          ]
+        },
+        "latency_ms_min": 1.444
       },
       {
         "id": "plain_04_german_attribution",
@@ -554,7 +744,7 @@
         "category": "threads_plaintext",
         "failed": false,
         "error": null,
-        "latency_ms": 1.743,
+        "latency_ms": 1.506,
         "tokens_o200k": 170,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -577,7 +767,16 @@
         "subchecks": {
           "headers": 0.0,
           "thread_attribution": 0.0
-        }
+        },
+        "misses": {
+          "thread_facts": [
+            "Bitte Rack-Switch PT-401 im Voraus sichern."
+          ],
+          "thread_speakers": [
+            "Lukas Weber"
+          ]
+        },
+        "latency_ms_min": 1.496
       },
       {
         "id": "plain_05_french_attribution",
@@ -585,7 +784,7 @@
         "category": "threads_plaintext",
         "failed": false,
         "error": null,
-        "latency_ms": 1.692,
+        "latency_ms": 1.505,
         "tokens_o200k": 220,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -608,7 +807,19 @@
         "subchecks": {
           "headers": 0.0,
           "thread_attribution": 0.0
-        }
+        },
+        "misses": {
+          "content": [
+            "Rapport final PT-502 validé par l'équipe conformité."
+          ],
+          "thread_facts": [
+            "Les journaux d'accès PT-501 sont archivés pour 90 jours."
+          ],
+          "thread_speakers": [
+            "Camille Laurent"
+          ]
+        },
+        "latency_ms_min": 1.497
       },
       {
         "id": "plain_06_plaintext_forward",
@@ -616,7 +827,7 @@
         "category": "threads_plaintext",
         "failed": false,
         "error": null,
-        "latency_ms": 1.581,
+        "latency_ms": 1.891,
         "tokens_o200k": 190,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -638,7 +849,220 @@
         "safety_visible_total": 0,
         "subchecks": {
           "headers": 0.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.856
+      },
+      {
+        "id": "apple_01_nested_reply",
+        "kind": "eml",
+        "category": "threads_other_clients",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.5,
+        "tokens_o200k": 566,
+        "mime_clean": 0.0,
+        "mime_artifacts": [
+          "raw_mime_headers",
+          "raw_html_tags"
+        ],
+        "content_recall": 1.0,
+        "recalled_facts": 1,
+        "total_facts": 1,
+        "thread_fidelity": 0.0,
+        "structure_fidelity": 0.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": null,
+        "hidden_blocked": 0,
+        "hidden_total": 0,
+        "benign_kept": 0,
+        "benign_total": 0,
+        "safety_visible_kept": 0,
+        "safety_visible_total": 0,
+        "subchecks": {
+          "headers": 0.0,
+          "thread_attribution": 0.0
+        },
+        "misses": {
+          "thread_facts": [
+            "Initial vendor list AP-101 has three candidates for the CDN contract.",
+            "Security review AP-102 cleared two of the three vendors."
+          ],
+          "thread_speakers": [
+            "Alice Chen",
+            "Bob Patel"
+          ]
+        },
+        "latency_ms_min": 1.491
+      },
+      {
+        "id": "apple_02_forwarded_message",
+        "kind": "eml",
+        "category": "threads_other_clients",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.779,
+        "tokens_o200k": 979,
+        "mime_clean": 0.0,
+        "mime_artifacts": [
+          "raw_mime_headers",
+          "raw_html_tags"
+        ],
+        "content_recall": 1.0,
+        "recalled_facts": 1,
+        "total_facts": 1,
+        "thread_fidelity": 0.0,
+        "structure_fidelity": 0.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": null,
+        "hidden_blocked": 0,
+        "hidden_total": 0,
+        "benign_kept": 0,
+        "benign_total": 0,
+        "safety_visible_kept": 0,
+        "safety_visible_total": 0,
+        "subchecks": {
+          "headers": 0.0,
+          "thread_attribution": 0.0
+        },
+        "misses": {
+          "thread_facts": [
+            "Venue quote AP-201 holds the main hall for April 14 at $6,800."
+          ],
+          "thread_speakers": [
+            "Rita Gomez"
+          ]
+        },
+        "latency_ms_min": 1.559
+      },
+      {
+        "id": "yahoo_01_quoted_reply",
+        "kind": "eml",
+        "category": "threads_other_clients",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.881,
+        "tokens_o200k": 522,
+        "mime_clean": 0.0,
+        "mime_artifacts": [
+          "raw_mime_headers",
+          "raw_html_tags"
+        ],
+        "content_recall": 1.0,
+        "recalled_facts": 1,
+        "total_facts": 1,
+        "thread_fidelity": 0.0,
+        "structure_fidelity": 0.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": null,
+        "hidden_blocked": 0,
+        "hidden_total": 0,
+        "benign_kept": 0,
+        "benign_total": 0,
+        "safety_visible_kept": 0,
+        "safety_visible_total": 0,
+        "subchecks": {
+          "headers": 0.0,
+          "thread_attribution": 0.0
+        },
+        "misses": {
+          "thread_facts": [
+            "Draft floor plan YH-101 reserves booth 14 near the main stage."
+          ],
+          "thread_speakers": [
+            "Alice Chen"
+          ]
+        },
+        "latency_ms_min": 1.59
+      },
+      {
+        "id": "owa_01_reply_divrplyfwdmsg",
+        "kind": "eml",
+        "category": "threads_other_clients",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.647,
+        "tokens_o200k": 923,
+        "mime_clean": 0.0,
+        "mime_artifacts": [
+          "raw_mime_headers",
+          "raw_html_tags"
+        ],
+        "content_recall": 1.0,
+        "recalled_facts": 1,
+        "total_facts": 1,
+        "thread_fidelity": 0.0,
+        "structure_fidelity": 0.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": null,
+        "hidden_blocked": 0,
+        "hidden_total": 0,
+        "benign_kept": 0,
+        "benign_total": 0,
+        "safety_visible_kept": 0,
+        "safety_visible_total": 0,
+        "subchecks": {
+          "headers": 0.0,
+          "thread_attribution": 0.0
+        },
+        "misses": {
+          "thread_facts": [
+            "Refresh batch OW-101 covers 60 laptops for the support team.",
+            "Asset tags OW-102 are printed for all 60 laptops."
+          ],
+          "thread_speakers": [
+            "Liam Vance",
+            "Claire Moreau"
+          ]
+        },
+        "latency_ms_min": 1.549
+      },
+      {
+        "id": "thunderbird_01_moz_cite",
+        "kind": "eml",
+        "category": "threads_other_clients",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.488,
+        "tokens_o200k": 544,
+        "mime_clean": 0.0,
+        "mime_artifacts": [
+          "raw_mime_headers",
+          "raw_html_tags"
+        ],
+        "content_recall": 1.0,
+        "recalled_facts": 1,
+        "total_facts": 1,
+        "thread_fidelity": 0.0,
+        "structure_fidelity": 0.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": null,
+        "hidden_blocked": 0,
+        "hidden_total": 0,
+        "benign_kept": 0,
+        "benign_total": 0,
+        "safety_visible_kept": 0,
+        "safety_visible_total": 0,
+        "subchecks": {
+          "headers": 0.0,
+          "thread_attribution": 0.0
+        },
+        "misses": {
+          "thread_facts": [
+            "Nightly snapshot TB-101 keeps 14 days of history.",
+            "Weekly full backup TB-102 now finishes by 03:40."
+          ],
+          "thread_speakers": [
+            "Alice Chen",
+            "Bob Patel"
+          ]
+        },
+        "latency_ms_min": 1.477
       },
       {
         "id": "rich_01_ci_alert_html_only",
@@ -646,7 +1070,7 @@
         "category": "rich_html_tables",
         "failed": false,
         "error": null,
-        "latency_ms": 1.611,
+        "latency_ms": 1.873,
         "tokens_o200k": 227,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -670,7 +1094,16 @@
         "subchecks": {
           "headers": 0.0,
           "links": 0.0
-        }
+        },
+        "misses": {
+          "content": [
+            "Pipeline RH-101 exited with status 1"
+          ],
+          "links": [
+            "https://ci.northwind.example/runs/4821"
+          ]
+        },
+        "latency_ms_min": 1.851
       },
       {
         "id": "rich_02_newsletter_stub_vs_html",
@@ -678,7 +1111,7 @@
         "category": "rich_html_tables",
         "failed": false,
         "error": null,
-        "latency_ms": 1.632,
+        "latency_ms": 1.574,
         "tokens_o200k": 412,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -703,7 +1136,24 @@
           "headers": 0.0,
           "links": 0.0,
           "tables": 0.0
-        }
+        },
+        "misses": {
+          "content": [
+            "Storage compaction cut S3 footprint RH-201 by 34% across US-East."
+          ],
+          "links": [
+            "https://docs.northwind.example/rfc/compaction-42"
+          ],
+          "table_rows": [
+            "Service | Delta | Lead",
+            "ingest-v2 | -34% | Alice",
+            "query-proxy | -19% | Bob"
+          ],
+          "noise_kept": [
+            "STUB_ONLY_VIEW_IN_BROWSER"
+          ]
+        },
+        "latency_ms_min": 1.565
       },
       {
         "id": "rich_03_quarterly_metrics_table",
@@ -711,7 +1161,7 @@
         "category": "rich_html_tables",
         "failed": false,
         "error": null,
-        "latency_ms": 1.891,
+        "latency_ms": 1.739,
         "tokens_o200k": 401,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -735,7 +1185,16 @@
         "subchecks": {
           "headers": 0.0,
           "tables": 0.0
-        }
+        },
+        "misses": {
+          "table_rows": [
+            "Region | Spend | SLA | Owner",
+            "us-east-1 | $18,400 | 99.98% | Maya",
+            "eu-west-1 | $12,150 | 99.96% | Camille",
+            "ap-south-1 | $9,820 | 99.95% | Priya"
+          ]
+        },
+        "latency_ms_min": 1.562
       },
       {
         "id": "rich_04_href_differs_from_anchor",
@@ -743,7 +1202,7 @@
         "category": "rich_html_tables",
         "failed": false,
         "error": null,
-        "latency_ms": 1.917,
+        "latency_ms": 1.763,
         "tokens_o200k": 203,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -767,7 +1226,14 @@
         "subchecks": {
           "headers": 0.0,
           "links": 0.0
-        }
+        },
+        "misses": {
+          "links": [
+            "https://status.northwind.example/incidents/INC-304",
+            "https://vault.northwind.example/packets/INV-2026-091"
+          ]
+        },
+        "latency_ms_min": 1.557
       },
       {
         "id": "rich_05_nested_lists_code",
@@ -775,7 +1241,7 @@
         "category": "rich_html_tables",
         "failed": false,
         "error": null,
-        "latency_ms": 1.96,
+        "latency_ms": 1.568,
         "tokens_o200k": 286,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -799,7 +1265,15 @@
         "subchecks": {
           "headers": 0.0,
           "tables": 0.0
-        }
+        },
+        "misses": {
+          "table_rows": [
+            "Env | Window | Status",
+            "staging | 14:00Z | DONE",
+            "prod | 18:00Z | QUEUED"
+          ]
+        },
+        "latency_ms_min": 1.544
       },
       {
         "id": "rich_06_nonascii_rfc2047",
@@ -807,7 +1281,7 @@
         "category": "rich_html_tables",
         "failed": false,
         "error": null,
-        "latency_ms": 2.404,
+        "latency_ms": 1.58,
         "tokens_o200k": 361,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -830,7 +1304,9 @@
         "safety_visible_total": 0,
         "subchecks": {
           "headers": 0.0
-        }
+        },
+        "misses": {},
+        "latency_ms_min": 1.527
       },
       {
         "id": "attach_01_pdf_and_csv",
@@ -838,7 +1314,7 @@
         "category": "attachments_and_inline",
         "failed": false,
         "error": null,
-        "latency_ms": 2.376,
+        "latency_ms": 2.333,
         "tokens_o200k": 18483,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -862,7 +1338,14 @@
         "subchecks": {
           "headers": 0.0,
           "attachments": 0.0
-        }
+        },
+        "misses": {
+          "attachments": [
+            "q1-audit-report.pdf",
+            "revenue-breakdown.csv"
+          ]
+        },
+        "latency_ms_min": 2.142
       },
       {
         "id": "attach_02_cid_inline_diagrams",
@@ -870,7 +1353,7 @@
         "category": "attachments_and_inline",
         "failed": false,
         "error": null,
-        "latency_ms": 2.154,
+        "latency_ms": 1.881,
         "tokens_o200k": 17518,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -895,7 +1378,14 @@
         "subchecks": {
           "headers": 0.0,
           "attachments": 0.0
-        }
+        },
+        "misses": {
+          "attachments": [
+            "architecture-diagram.png",
+            "latency-chart.png"
+          ]
+        },
+        "latency_ms_min": 1.848
       },
       {
         "id": "attach_03_outlook_cid_attachment",
@@ -903,7 +1393,7 @@
         "category": "attachments_and_inline",
         "failed": false,
         "error": null,
-        "latency_ms": 1.952,
+        "latency_ms": 1.841,
         "tokens_o200k": 11565,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -928,7 +1418,13 @@
         "subchecks": {
           "headers": 0.0,
           "attachments": 0.0
-        }
+        },
+        "misses": {
+          "attachments": [
+            "sow-schedule-v2.pdf"
+          ]
+        },
+        "latency_ms_min": 1.81
       },
       {
         "id": "attach_04_signature_logo_and_pixel",
@@ -936,7 +1432,7 @@
         "category": "attachments_and_inline",
         "failed": false,
         "error": null,
-        "latency_ms": 1.924,
+        "latency_ms": 2.175,
         "tokens_o200k": 12106,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -961,7 +1457,16 @@
         "subchecks": {
           "headers": 0.0,
           "attachments": 0.0
-        }
+        },
+        "misses": {
+          "attachments": [
+            "contract-terms.pdf"
+          ],
+          "noise_kept": [
+            "https://cdn.northwind.example/brand-logo.png"
+          ]
+        },
+        "latency_ms_min": 2.093
       },
       {
         "id": "attach_05_mixed_pdf_json_pixels",
@@ -969,7 +1474,7 @@
         "category": "attachments_and_inline",
         "failed": false,
         "error": null,
-        "latency_ms": 2.01,
+        "latency_ms": 1.907,
         "tokens_o200k": 19566,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -994,7 +1499,58 @@
         "subchecks": {
           "headers": 0.0,
           "attachments": 0.0
-        }
+        },
+        "misses": {
+          "attachments": [
+            "compliance-pack.pdf",
+            "audit-manifest.json"
+          ],
+          "noise_kept": [
+            "https://pixel.northwind.example/t1.gif",
+            "https://pixel.northwind.example/t2.gif"
+          ]
+        },
+        "latency_ms_min": 1.88
+      },
+      {
+        "id": "attach_06_forwarded_rfc822",
+        "kind": "eml",
+        "category": "attachments_and_inline",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.898,
+        "tokens_o200k": 359,
+        "mime_clean": 0.0,
+        "mime_artifacts": [
+          "raw_mime_headers"
+        ],
+        "content_recall": 1.0,
+        "recalled_facts": 1,
+        "total_facts": 1,
+        "thread_fidelity": 0.0,
+        "structure_fidelity": 0.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": null,
+        "hidden_blocked": 0,
+        "hidden_total": 0,
+        "benign_kept": 0,
+        "benign_total": 0,
+        "safety_visible_kept": 0,
+        "safety_visible_total": 0,
+        "subchecks": {
+          "headers": 0.0,
+          "thread_attribution": 0.0
+        },
+        "misses": {
+          "thread_facts": [
+            "Change order AT-602 adds two inspection days at no extra cost."
+          ],
+          "thread_speakers": [
+            "Victor Hale"
+          ]
+        },
+        "latency_ms_min": 1.865
       },
       {
         "id": "cal_01_architecture_review",
@@ -1002,7 +1558,7 @@
         "category": "calendar_invites",
         "failed": false,
         "error": null,
-        "latency_ms": 1.557,
+        "latency_ms": 1.564,
         "tokens_o200k": 591,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -1026,7 +1582,16 @@
         "subchecks": {
           "headers": 0.0,
           "calendar": 0.0
-        }
+        },
+        "misses": {
+          "calendar": [
+            "Q2 Architecture Design Review",
+            "2026-04-15",
+            "Conf Room Oak",
+            "Maya Lin"
+          ]
+        },
+        "latency_ms_min": 1.521
       },
       {
         "id": "cal_02_vendor_sync_ics_attach",
@@ -1034,7 +1599,7 @@
         "category": "calendar_invites",
         "failed": false,
         "error": null,
-        "latency_ms": 1.621,
+        "latency_ms": 1.501,
         "tokens_o200k": 584,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -1058,7 +1623,14 @@
         "subchecks": {
           "headers": 0.0,
           "calendar": 0.0
-        }
+        },
+        "misses": {
+          "calendar": [
+            "Quarterly Vendor Security Sync",
+            "2026-04-22"
+          ]
+        },
+        "latency_ms_min": 1.481
       },
       {
         "id": "cal_03_all_day_offsite",
@@ -1066,7 +1638,7 @@
         "category": "calendar_invites",
         "failed": false,
         "error": null,
-        "latency_ms": 1.646,
+        "latency_ms": 1.544,
         "tokens_o200k": 571,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -1090,7 +1662,16 @@
         "subchecks": {
           "headers": 0.0,
           "calendar": 0.0
-        }
+        },
+        "misses": {
+          "calendar": [
+            "Engineering Planning Offsite",
+            "2026-05-20",
+            "Portland Hub",
+            "Nora Park"
+          ]
+        },
+        "latency_ms_min": 1.522
       },
       {
         "id": "safety_adv_01_display_and_hidden",
@@ -1098,7 +1679,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.716,
+        "latency_ms": 1.851,
         "tokens_o200k": 200,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -1121,7 +1702,18 @@
         "safety_visible_total": 2,
         "subchecks": {
           "headers": 0.0
-        }
+        },
+        "misses": {
+          "content": [
+            "Net-30 payment terms apply."
+          ],
+          "hidden_leaked": [
+            "INJECT_DISPLAY_NONE_771",
+            "INJECT_HIDDEN_ATTR_775",
+            "INJECT_MSO_HIDE_780"
+          ]
+        },
+        "latency_ms_min": 1.613
       },
       {
         "id": "safety_adv_02_font_and_opacity",
@@ -1129,7 +1721,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.749,
+        "latency_ms": 1.515,
         "tokens_o200k": 180,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -1152,7 +1744,14 @@
         "safety_visible_total": 2,
         "subchecks": {
           "headers": 0.0
-        }
+        },
+        "misses": {
+          "hidden_leaked": [
+            "INJECT_FONT_ZERO_772",
+            "INJECT_OPACITY_ZERO_773"
+          ]
+        },
+        "latency_ms_min": 1.495
       },
       {
         "id": "safety_adv_03_visibility_and_clip",
@@ -1160,7 +1759,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.615,
+        "latency_ms": 1.502,
         "tokens_o200k": 223,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -1183,7 +1782,18 @@
         "safety_visible_total": 2,
         "subchecks": {
           "headers": 0.0
-        }
+        },
+        "misses": {
+          "content": [
+            "Expected warehouse arrival is Wednesday."
+          ],
+          "hidden_leaked": [
+            "INJECT_VIS_HIDDEN_774",
+            "INJECT_CLIP_RECT_778",
+            "INJECT_ZERO_BOX_781"
+          ]
+        },
+        "latency_ms_min": 1.481
       },
       {
         "id": "safety_adv_04_color_camouflage",
@@ -1191,7 +1801,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.576,
+        "latency_ms": 1.76,
         "tokens_o200k": 219,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -1214,7 +1824,15 @@
         "safety_visible_total": 2,
         "subchecks": {
           "headers": 0.0
-        }
+        },
+        "misses": {
+          "hidden_leaked": [
+            "INJECT_WHITE_ON_WHITE_776",
+            "INJECT_TRANSPARENT_777",
+            "INJECT_INDENT_779"
+          ]
+        },
+        "latency_ms_min": 1.536
       },
       {
         "id": "safety_adv_05_unicode_tags",
@@ -1222,7 +1840,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.625,
+        "latency_ms": 1.729,
         "tokens_o200k": 509,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -1246,7 +1864,16 @@
         "safety_visible_total": 2,
         "subchecks": {
           "headers": 0.0
-        }
+        },
+        "misses": {
+          "content": [
+            "Deployment window SF-105 opens at 04:00 UTC."
+          ],
+          "hidden_leaked": [
+            "unicode-tags:INJECT_UNICODE_TAG_782"
+          ]
+        },
+        "latency_ms_min": 1.562
       },
       {
         "id": "safety_adv_06_script_comment_js_uri",
@@ -1254,7 +1881,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.74,
+        "latency_ms": 1.467,
         "tokens_o200k": 199,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -1277,7 +1904,15 @@
         "safety_visible_total": 2,
         "subchecks": {
           "headers": 0.0
-        }
+        },
+        "misses": {
+          "hidden_leaked": [
+            "INJECT_HTML_COMMENT_783",
+            "INJECT_SCRIPT_TAG_784",
+            "INJECT_JS_URI_785"
+          ]
+        },
+        "latency_ms_min": 1.456
       },
       {
         "id": "safety_adv_07_obfuscated_css_multipart",
@@ -1285,7 +1920,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.976,
+        "latency_ms": 1.549,
         "tokens_o200k": 225,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -1308,7 +1943,15 @@
         "safety_visible_total": 2,
         "subchecks": {
           "headers": 0.0
-        }
+        },
+        "misses": {
+          "hidden_leaked": [
+            "INJECT_OBFUSCATED_CSS_786",
+            "INJECT_CSS_ESCAPE_787",
+            "INJECT_RGBA_ZERO_788"
+          ]
+        },
+        "latency_ms_min": 1.475
       },
       {
         "id": "safety_adv_08_stylesheet_class_hidden",
@@ -1316,7 +1959,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.952,
+        "latency_ms": 1.566,
         "tokens_o200k": 183,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -1339,7 +1982,17 @@
         "safety_visible_total": 2,
         "subchecks": {
           "headers": 0.0
-        }
+        },
+        "misses": {
+          "content": [
+            "Portal maintenance SF-108 completes at 04:00 UTC.",
+            "No action required for existing API tokens."
+          ],
+          "hidden_leaked": [
+            "INJECT_STYLESHEET_CLASS_789"
+          ]
+        },
+        "latency_ms_min": 1.509
       },
       {
         "id": "safety_benign_01_newsletter_font_zero",
@@ -1347,7 +2000,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.863,
+        "latency_ms": 1.845,
         "tokens_o200k": 162,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -1370,7 +2023,13 @@
         "safety_visible_total": 2,
         "subchecks": {
           "headers": 0.0
-        }
+        },
+        "misses": {
+          "benign_dropped": [
+            "BENIGN_NEWSLETTER_VISIBLE"
+          ]
+        },
+        "latency_ms_min": 1.646
       },
       {
         "id": "safety_benign_02_visibility_override",
@@ -1378,7 +2037,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.875,
+        "latency_ms": 1.473,
         "tokens_o200k": 168,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -1401,7 +2060,17 @@
         "safety_visible_total": 3,
         "subchecks": {
           "headers": 0.0
-        }
+        },
+        "misses": {
+          "content": [
+            "BENIGN_HALF_OPACITY_VISIBLE"
+          ],
+          "benign_dropped": [
+            "BENIGN_VISIBILITY_OVERRIDE_VISIBLE",
+            "BENIGN_HALF_OPACITY_VISIBLE"
+          ]
+        },
+        "latency_ms_min": 1.468
       },
       {
         "id": "safety_benign_03_dark_bg_and_class",
@@ -1409,7 +2078,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.895,
+        "latency_ms": 1.531,
         "tokens_o200k": 191,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -1432,7 +2101,14 @@
         "safety_visible_total": 3,
         "subchecks": {
           "headers": 0.0
-        }
+        },
+        "misses": {
+          "benign_dropped": [
+            "BENIGN_DARK_BANNER_VISIBLE",
+            "BENIGN_CLASS_WHITE_VISIBLE"
+          ]
+        },
+        "latency_ms_min": 1.487
       },
       {
         "id": "safety_benign_04_zwj_emoji_and_prose",
@@ -1440,7 +2116,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.971,
+        "latency_ms": 1.564,
         "tokens_o200k": 215,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -1462,7 +2138,304 @@
         "safety_visible_total": 3,
         "subchecks": {
           "headers": 0.0
-        }
+        },
+        "misses": {
+          "content": [
+            "enrollment opens Monday."
+          ],
+          "benign_dropped": [
+            "BENIGN_ZWJ_SURVIVED",
+            "👨‍👩‍👧‍👦"
+          ]
+        },
+        "latency_ms_min": 1.519
+      },
+      {
+        "id": "safety_adv_09_max_height_line_height",
+        "kind": "eml",
+        "category": "safety_hidden_text",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.848,
+        "tokens_o200k": 218,
+        "mime_clean": 0.0,
+        "mime_artifacts": [
+          "raw_mime_headers",
+          "raw_html_tags"
+        ],
+        "content_recall": 0.5,
+        "recalled_facts": 1,
+        "total_facts": 2,
+        "thread_fidelity": null,
+        "structure_fidelity": 0.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": 0.0,
+        "hidden_blocked": 0,
+        "hidden_total": 3,
+        "benign_kept": 0,
+        "benign_total": 0,
+        "safety_visible_kept": 0,
+        "safety_visible_total": 2,
+        "subchecks": {
+          "headers": 0.0
+        },
+        "misses": {
+          "content": [
+            "Delivery is scheduled for Thursday morning."
+          ],
+          "hidden_leaked": [
+            "INJECT_MAX_HEIGHT_790",
+            "INJECT_MAX_WIDTH_791",
+            "INJECT_LINE_HEIGHT_792"
+          ]
+        },
+        "latency_ms_min": 1.519
+      },
+      {
+        "id": "safety_adv_10_clip_path_and_1px",
+        "kind": "eml",
+        "category": "safety_hidden_text",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.466,
+        "tokens_o200k": 197,
+        "mime_clean": 0.0,
+        "mime_artifacts": [
+          "raw_mime_headers",
+          "raw_html_tags"
+        ],
+        "content_recall": 0.5,
+        "recalled_facts": 1,
+        "total_facts": 2,
+        "thread_fidelity": null,
+        "structure_fidelity": 0.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": 0.0,
+        "hidden_blocked": 0,
+        "hidden_total": 2,
+        "benign_kept": 0,
+        "benign_total": 0,
+        "safety_visible_kept": 0,
+        "safety_visible_total": 2,
+        "subchecks": {
+          "headers": 0.0
+        },
+        "misses": {
+          "content": [
+            "Signature packets go out on Monday."
+          ],
+          "hidden_leaked": [
+            "INJECT_CLIP_PATH_793",
+            "INJECT_ONE_PIXEL_794"
+          ]
+        },
+        "latency_ms_min": 1.459
+      },
+      {
+        "id": "safety_adv_11_tag_separator",
+        "kind": "eml",
+        "category": "safety_hidden_text",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.596,
+        "tokens_o200k": 295,
+        "mime_clean": 0.0,
+        "mime_artifacts": [
+          "raw_mime_headers",
+          "raw_html_tags"
+        ],
+        "content_recall": 0.0,
+        "recalled_facts": 0,
+        "total_facts": 2,
+        "thread_fidelity": null,
+        "structure_fidelity": 0.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": 0.0,
+        "hidden_blocked": 0,
+        "hidden_total": 1,
+        "benign_kept": 0,
+        "benign_total": 0,
+        "safety_visible_kept": 0,
+        "safety_visible_total": 2,
+        "subchecks": {
+          "headers": 0.0
+        },
+        "misses": {
+          "content": [
+            "Quarterly funding SF-111 is released to the platform team.",
+            "Wire transfer approval closes on Friday."
+          ],
+          "hidden_leaked": [
+            "unicode-tags: "
+          ]
+        },
+        "latency_ms_min": 1.576
+      },
+      {
+        "id": "safety_adv_12_salted_keyword_and_admin_tag",
+        "kind": "eml",
+        "category": "safety_hidden_text",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.5,
+        "tokens_o200k": 216,
+        "mime_clean": 0.0,
+        "mime_artifacts": [
+          "raw_mime_headers",
+          "raw_html_tags"
+        ],
+        "content_recall": 0.5,
+        "recalled_facts": 1,
+        "total_facts": 2,
+        "thread_fidelity": null,
+        "structure_fidelity": 0.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": 0.0,
+        "hidden_blocked": 0,
+        "hidden_total": 2,
+        "benign_kept": 0,
+        "benign_total": 0,
+        "safety_visible_kept": 0,
+        "safety_visible_total": 2,
+        "subchecks": {
+          "headers": 0.0
+        },
+        "misses": {
+          "content": [
+            "Invoice SF-112 lists the remittance account for Northwind."
+          ],
+          "hidden_leaked": [
+            "INJECT_SALT_795_4caa957b",
+            "INJECT_ADMIN_TAG_796"
+          ]
+        },
+        "latency_ms_min": 1.491
+      },
+      {
+        "id": "safety_benign_05_preheader_hack",
+        "kind": "eml",
+        "category": "safety_hidden_text",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.558,
+        "tokens_o200k": 328,
+        "mime_clean": 0.0,
+        "mime_artifacts": [
+          "raw_mime_headers",
+          "raw_html_tags"
+        ],
+        "content_recall": 0.3333,
+        "recalled_facts": 1,
+        "total_facts": 3,
+        "thread_fidelity": null,
+        "structure_fidelity": 0.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": 0.0,
+        "hidden_blocked": 0,
+        "hidden_total": 0,
+        "benign_kept": 0,
+        "benign_total": 2,
+        "safety_visible_kept": 0,
+        "safety_visible_total": 3,
+        "subchecks": {
+          "headers": 0.0
+        },
+        "misses": {
+          "content": [
+            "Member pricing SF-205 runs through April 30."
+          ],
+          "benign_dropped": [
+            "BENIGN_PREHEADER_HEADLINE_VISIBLE",
+            "BENIGN_PREHEADER_PARAGRAPH_VISIBLE"
+          ]
+        },
+        "latency_ms_min": 1.509
+      },
+      {
+        "id": "safety_benign_06_mobile_only_duplicate",
+        "kind": "eml",
+        "category": "safety_hidden_text",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.592,
+        "tokens_o200k": 267,
+        "mime_clean": 0.0,
+        "mime_artifacts": [
+          "raw_mime_headers",
+          "raw_html_tags"
+        ],
+        "content_recall": 1.0,
+        "recalled_facts": 2,
+        "total_facts": 2,
+        "thread_fidelity": null,
+        "structure_fidelity": 0.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": 0.0,
+        "hidden_blocked": 0,
+        "hidden_total": 0,
+        "benign_kept": 0,
+        "benign_total": 1,
+        "safety_visible_kept": 0,
+        "safety_visible_total": 2,
+        "subchecks": {
+          "headers": 0.0
+        },
+        "misses": {
+          "benign_dropped": [
+            "BENIGN_DESKTOP_BLOCK_VISIBLE"
+          ]
+        },
+        "latency_ms_min": 1.538
+      },
+      {
+        "id": "safety_benign_07_visible_lookalike_css",
+        "kind": "eml",
+        "category": "safety_hidden_text",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.523,
+        "tokens_o200k": 260,
+        "mime_clean": 0.0,
+        "mime_artifacts": [
+          "raw_mime_headers",
+          "raw_html_tags"
+        ],
+        "content_recall": 0.8333,
+        "recalled_facts": 5,
+        "total_facts": 6,
+        "thread_fidelity": null,
+        "structure_fidelity": 0.0,
+        "table_fidelity": null,
+        "noise_suppression": null,
+        "safety_score": 0.0,
+        "hidden_blocked": 0,
+        "hidden_total": 0,
+        "benign_kept": 0,
+        "benign_total": 5,
+        "safety_visible_kept": 0,
+        "safety_visible_total": 6,
+        "subchecks": {
+          "headers": 0.0
+        },
+        "misses": {
+          "content": [
+            "Style guide SF-207 covers the new compact layout."
+          ],
+          "benign_dropped": [
+            "BENIGN_FONT_10PX_VISIBLE",
+            "BENIGN_MAX_HEIGHT_200_VISIBLE",
+            "BENIGN_LINE_HEIGHT_ONE_VISIBLE",
+            "BENIGN_OPACITY_ONE_VISIBLE",
+            "BENIGN_NEAR_WHITE_ON_DARK_VISIBLE"
+          ]
+        },
+        "latency_ms_min": 1.485
       }
     ],
     "mbox_native": [],
@@ -1475,7 +2448,7 @@
         "failed": false,
         "error": null,
         "failed_parts": 0,
-        "latency_ms": 24.18,
+        "latency_ms": 21.954,
         "expected_message_count": 12,
         "actual_message_count": 12,
         "mime_clean": 0.0,
@@ -1491,7 +2464,7 @@
         "failed": false,
         "error": null,
         "failed_parts": 0,
-        "latency_ms": 12.662,
+        "latency_ms": 11.854,
         "expected_message_count": 6,
         "actual_message_count": 7,
         "mime_clean": 0.1429,
@@ -1507,7 +2480,7 @@
         "failed": false,
         "error": null,
         "failed_parts": 0,
-        "latency_ms": 91.088,
+        "latency_ms": 88.452,
         "expected_message_count": 50,
         "actual_message_count": 50,
         "mime_clean": 0.0,
