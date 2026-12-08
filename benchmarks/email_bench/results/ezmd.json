@@ -1226,7 +1226,11 @@
           "headers": 1.0,
           "calendar": 0.0
         },
-        "misses": {},
+        "misses": {
+          "gates": [
+            "raw_ical_dump"
+          ]
+        },
         "latency_ms_min": 6.059
       },
       {
@@ -1262,6 +1266,9 @@
         "misses": {
           "calendar": [
             "2026-04-22"
+          ],
+          "gates": [
+            "raw_ical_dump"
           ]
         },
         "latency_ms_min": 5.945
@@ -1296,7 +1303,11 @@
           "headers": 1.0,
           "calendar": 0.0
         },
-        "misses": {},
+        "misses": {
+          "gates": [
+            "raw_ical_dump"
+          ]
+        },
         "latency_ms_min": 5.959
       },
       {
