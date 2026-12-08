@@ -23,6 +23,10 @@ MAX_BYTES = 64 * 1024 * 1024
 HEX = re.compile(r"[0-9a-f]{64}")
 SEMVER = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 RESOURCE = re.compile(r'^  resource "([A-Za-z0-9_.-]+)" do\n(.*?)^  end\n', re.M | re.S)
+BOTTLE_BLOCK = re.compile(r'^  bottle do\n(.*?)^  end\n', re.M | re.S)
+BOTTLE_SHA = re.compile(
+    r'^    sha256[ \t]+(?:cellar: (?::any_skip_relocation|:any|"[^"\n]+"),[ \t]+)?([a-z0-9_]+):[ \t]+"([0-9a-f]{64})"$'
+)
 # MCP and its transitive dependencies are core since 0.4.7. In uv.lock,
 # MCP uses httpx2; httpx is still optional, as are uvicorn's standard extras.
 OPTIONAL = frozenset({"fastapi", "watchfiles", "httpx", "tiktoken", "typesafe-sdk",
@@ -195,7 +199,7 @@ def pypi_files(document: dict, version: str, name: str = "dead-letter") -> list[
     return files
 
 
-def released_sdist(client: Client, version: str, checksums: dict[str, str]) -> dict:
+def _released_distribution(client: Client, version: str, checksums: dict[str, str], *, packagetype: str, suffix: str) -> dict:
     """Preparation requires the whole published pair to match original evidence."""
     files = pypi_files(client.json(f"https://pypi.org/pypi/dead-letter/{stable(version)}/json"), version)
     if {f["filename"] for f in files} != set(checksums):
@@ -203,33 +207,98 @@ def released_sdist(client: Client, version: str, checksums: dict[str, str]) -> d
     for item in files:
         if item.get("yanked") or item["digests"]["sha256"] != checksums[item["filename"]]:
             raise Conflict("published files are yanked or differ from recorded build")
-    matches = [item for item in files if item.get("packagetype") == "sdist" and item["filename"].endswith(".tar.gz")]
+    matches = [item for item in files if item.get("packagetype") == packagetype and item["filename"].endswith(suffix)]
     if len(matches) != 1:
-        raise Conflict("expected exactly one released sdist")
+        raise Conflict(f"expected exactly one released {packagetype}")
     return matches[0]
+
+
+def released_sdist(client: Client, version: str, checksums: dict[str, str]) -> dict:
+    return _released_distribution(client, version, checksums, packagetype="sdist", suffix=".tar.gz")
+
+
+def released_wheel(client: Client, version: str, checksums: dict[str, str]) -> dict:
+    return _released_distribution(client, version, checksums, packagetype="bdist_wheel", suffix="-py3-none-any.whl")
 
 
 def normalized(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
+def _parse_bottle(text: str) -> dict | None:
+    blocks = list(BOTTLE_BLOCK.finditer(text))
+    if len(blocks) > 1 or len(blocks) != len(re.findall(r"^\s*bottle\b", text, re.M)):
+        raise Unavailable("unrecognized formula bottle layout")
+    if not blocks:
+        return None
+    body = blocks[0][1]
+    root_url = None
+    rebuild = 0
+    seen_rebuild = False
+    tags: dict[str, dict[str, str | None]] = {}
+    for raw_line in body.splitlines():
+        if not raw_line.strip():
+            continue
+        root_match = re.fullmatch(r'^    root_url "([^"\n]+)"$', raw_line)
+        if root_match:
+            if root_url is not None or "#{" in root_match[1]:
+                raise Unavailable("unrecognized formula bottle root_url")
+            root_url = safe_url(root_match[1], {"github.com"})
+            continue
+        rebuild_match = re.fullmatch(r"^    rebuild ([1-9][0-9]*)$", raw_line)
+        if rebuild_match:
+            if seen_rebuild:
+                raise Unavailable("duplicate bottle rebuild directive")
+            rebuild = int(rebuild_match[1])
+            seen_rebuild = True
+            continue
+        sha_match = BOTTLE_SHA.fullmatch(raw_line)
+        if sha_match:
+            tag, sha = sha_match[1], digest(sha_match[2])
+            if tag in tags:
+                raise Conflict("duplicate bottle platform tag in formula")
+            cellar_match = re.search(r'cellar: (:any_skip_relocation|:any|"[^"\n]+")', raw_line)
+            tags[tag] = {"cellar": cellar_match[1] if cellar_match else None, "sha256": sha}
+            continue
+        raise Unavailable("unrecognized line inside formula bottle block")
+    if not tags:
+        raise Unavailable("formula bottle block has no platform checksums")
+    return {"root_url": root_url, "rebuild": rebuild, "tags": tags}
+
+
 def formula(text: str) -> dict:
     """Read this tap's simple literal Ruby layout without ever executing Ruby."""
     if not text.startswith("class DeadLetter < Formula\n"):
         raise Unavailable("unrecognized formula class/layout")
+    if re.search(r"^=(?:begin|end)\b", text, re.M):
+        raise Unavailable("formula block comments are not supported")
     def field(body, key, indent):
         matches = re.findall(rf'^{indent}{key} "([^"\n]+)"$', body, re.M)
         if len(matches) != 1 or "#{" in matches[0]:
             raise Unavailable(f"formula needs one literal {key}")
         return matches[0]
     url = safe_url(field(text, "url", "  "), {"files.pythonhosted.org"})
-    match = re.fullmatch(r"dead[-_]letter-(\d+\.\d+\.\d+)\.tar\.gz", Path(urlsplit(url).path).name)
-    if not match:
-        raise Unavailable("formula URL does not identify a stable dead-letter sdist")
-    version = stable(match[1])
+    filename = Path(urlsplit(url).path).name
+    wheel_match = re.fullmatch(r"dead[-_]letter-(\d+\.\d+\.\d+)-py3-none-any\.whl", filename)
+    sdist_match = re.fullmatch(r"dead[-_]letter-(\d+\.\d+\.\d+)\.tar\.gz", filename)
+    if wheel_match:
+        version = stable(wheel_match[1])
+        packagetype = "bdist_wheel"
+    elif sdist_match:
+        version = stable(sdist_match[1])
+        packagetype = "sdist"
+    else:
+        raise Unavailable("formula URL does not identify a stable dead-letter wheel or sdist")
     explicit = re.findall(r'^  version "([^"\n]+)"$', text, re.M)
+    if len(explicit) > 1 or len(explicit) != len(re.findall(r"^\s*version\b", text, re.M)):
+        raise Unavailable("unrecognized formula version layout")
     if explicit and explicit != [version]:
-        raise Conflict("formula explicit version disagrees with sdist URL")
+        raise Conflict("formula explicit version disagrees with package URL")
+    revisions = re.findall(r"^  revision ([1-9][0-9]*)$", text, re.M)
+    if len(revisions) > 1 or len(revisions) != len(re.findall(r"^\s*revision\b", text, re.M)):
+        raise Unavailable("unrecognized formula revision layout")
+    revision = int(revisions[0]) if revisions else 0
+    bottle = _parse_bottle(text)
     resources = []
     for block in RESOURCE.finditer(text):
         resources.append({"name": normalized(block[1]), "url": safe_url(field(block[2], "url", "    "), {"files.pythonhosted.org"}),
@@ -245,4 +314,5 @@ def formula(text: str) -> dict:
         raise Conflict("formula must retain the core MCP entrypoint")
     if 'rm bin/"dead-letter-ui"' not in text:
         raise Conflict("formula must remove the optional UI entrypoint")
-    return {"version": version, "url": url, "sha256": digest(field(text, "sha256", "  ")), "resources": resources}
+    return {"version": version, "revision": revision, "url": url, "filename": filename, "packagetype": packagetype,
+            "sha256": digest(field(text, "sha256", "  ")), "bottle": bottle, "resources": resources}

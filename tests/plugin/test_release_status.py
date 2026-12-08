@@ -408,16 +408,113 @@ class EvidenceTests(unittest.TestCase):
             with self.assertRaises(e.Unavailable):
                 e.object_json(text)
 
-    def test_sdist_preparation_needs_matching_full_build(self):
+    def test_sdist_and_wheel_preparation_need_matching_full_build(self):
         client, sums, _ = fixture()
         self.assertEqual(e.released_sdist(client, VERSION, sums)["packagetype"], "sdist")
+        self.assertEqual(e.released_wheel(client, VERSION, sums)["packagetype"], "bdist_wheel")
         sums[next(iter(sums))] = "d" * 64
         with self.assertRaises(e.Conflict):
             e.released_sdist(client, VERSION, sums)
+        with self.assertRaises(e.Conflict):
+            e.released_wheel(client, VERSION, sums)
+
+    def test_formula_accepts_wheel_root_and_bottle_blocks_and_rejects_malformed_bottles(self):
+        wheel_formula = formula_text().replace(
+            f"dead_letter-{VERSION}.tar.gz", f"dead_letter-{VERSION}-py3-none-any.whl"
+        ).replace('sha256 "' + "b" * 64 + '"', 'sha256 "' + "c" * 64 + '"', 1)
+        parsed = e.formula(wheel_formula)
+        self.assertEqual(parsed["packagetype"], "bdist_wheel")
+        self.assertIsNone(parsed["bottle"])
+
+        bottled = wheel_formula.replace(
+            "  depends_on arch: :arm64\n",
+            '  bottle do\n'
+            f'    root_url "https://github.com/{e.TAP}/releases/download/dead-letter-{VERSION}"\n'
+            f'    sha256                               arm64_sequoia: "{"e" * 64}"\n'
+            f'    sha256 cellar: :any_skip_relocation, arm64_tahoe:   "{"f" * 64}"\n'
+            f'    sha256 cellar: "/opt/homebrew/Cellar", arm64_sonoma: "{"1" * 64}"\n'
+            '  end\n'
+            '  depends_on arch: :arm64\n',
+        )
+        parsed_bottle = e.formula(bottled)["bottle"]
+        self.assertEqual(parsed_bottle["rebuild"], 0)
+        self.assertEqual(parsed_bottle["tags"]["arm64_sequoia"], {"cellar": None, "sha256": "e" * 64})
+        self.assertEqual(parsed_bottle["tags"]["arm64_tahoe"], {"cellar": ":any_skip_relocation", "sha256": "f" * 64})
+        self.assertEqual(parsed_bottle["tags"]["arm64_sonoma"], {"cellar": '"/opt/homebrew/Cellar"', "sha256": "1" * 64})
+
+        for bad_block, exc in (
+            ('  bottle do\n    root_url "https://evil.test/x"\n    sha256 arm64_sequoia: "' + "e" * 64 + '"\n  end\n', e.Unavailable),
+            ('  bottle do\n    sha256 arm64_sequoia: "' + "e" * 64 + '"\n    sha256 arm64_sequoia: "' + "f" * 64 + '"\n  end\n', e.Conflict),
+            ('  bottle do\n  end\n', e.Unavailable),
+            ('=begin\n  bottle do\n    sha256 arm64_sequoia: "' + "e" * 64 + '"\n  end\n=end\n', e.Unavailable),
+            ('  version "9.9.9" # trailing comment\n', e.Unavailable),
+        ):
+            with self.subTest(bad_block=bad_block), self.assertRaises(exc):
+                e.formula(wheel_formula.replace("  depends_on arch: :arm64\n", bad_block + "  depends_on arch: :arm64\n"))
 
 
-if __name__ == "__main__":
-    unittest.main()
+class HomebrewBottleStatusTests(unittest.TestCase):
+    def _bottle_fixture(self, *, version=VERSION, rebuild=0, tap_version=VERSION, bottle_bytes=b"synthetic bottle tarball"):
+        client, checksums, _ = fixture(tap_version=tap_version)
+        bottle_sha = hashlib.sha256(bottle_bytes).hexdigest()
+        tag = f"dead-letter-{tap_version}" if rebuild == 0 else f"dead-letter-{tap_version}-rebuild.{rebuild}"
+        root_url = f"https://github.com/{e.TAP}/releases/download/{tag}"
+        suffix = f".bottle.{rebuild}.tar.gz" if rebuild > 0 else ".bottle.tar.gz"
+        asset_name = f"dead-letter-{tap_version}.arm64_sequoia{suffix}"
+        asset_url = f"{root_url}/{asset_name}"
+        rebuild_line = f"    rebuild {rebuild}\n" if rebuild > 0 else ""
+        wheel_formula = formula_text(tap_version).replace(
+            f"dead_letter-{tap_version}.tar.gz", f"dead_letter-{tap_version}-py3-none-any.whl"
+        ).replace('sha256 "' + "b" * 64 + '"', 'sha256 "' + "c" * 64 + '"', 1).replace(
+            "  depends_on arch: :arm64\n",
+            '  bottle do\n'
+            f'    root_url "{root_url}"\n'
+            f'{rebuild_line}'
+            f'    sha256 arm64_sequoia: "{bottle_sha}"\n'
+            '  end\n'
+            '  depends_on arch: :arm64\n',
+        )
+        client.add_file(e.TAP, "Formula/dead-letter.rb", wheel_formula)
+        client.responses[f"{e.API}{e.TAP}/releases/tags/{tag}"] = {
+            "tag_name": tag, "draft": False, "prerelease": False,
+            "assets": [{"name": asset_name, "browser_download_url": asset_url, "size": len(bottle_bytes), "state": "uploaded"}],
+        }
+        client.responses[asset_url] = (bottle_bytes, {})
+        return client, checksums, tag, asset_url, bottle_sha
+
+    def test_bottled_wheel_formula_verifies_asset_bytes(self):
+        client, checksums, tag, _, bottle_sha = self._bottle_fixture()
+        row = s.collect(VERSION, client=client, now=NOW, checksums=checksums)["channels"]["homebrew"]
+        self.assertEqual(row["status"], "verified")
+        self.assertEqual(row["evidence"]["packagetype"], "bdist_wheel")
+        self.assertEqual(row["evidence"]["bottle"], {"status": "verified", "release_tag": tag, "rebuild": 0, "tags": {"arm64_sequoia": bottle_sha}})
+
+    def test_rebuild_bottle_tag_and_asset_name_verified(self):
+        client, checksums, tag, _, _ = self._bottle_fixture(rebuild=2)
+        row = s.collect(VERSION, client=client, now=NOW, checksums=checksums)["channels"]["homebrew"]
+        self.assertEqual(row["status"], "verified")
+        self.assertEqual(row["evidence"]["bottle"]["release_tag"], tag)
+        self.assertEqual(row["evidence"]["bottle"]["rebuild"], 2)
+
+    def test_missing_or_mismatched_bottle_is_conflicting_never_verified_or_deferred(self):
+        client, checksums, tag, _, _ = self._bottle_fixture()
+        client.responses.pop(f"{e.API}{e.TAP}/releases/tags/{tag}")
+        self.assertEqual(s.collect(VERSION, client=client, now=NOW, checksums=checksums)["channels"]["homebrew"]["status"], "conflicting")
+
+        client2, checksums2, _, asset_url2, _ = self._bottle_fixture(tap_version="1.2.2")
+        client2.responses[asset_url2] = (b"tampered bottle bytes!!", {})
+        self.assertEqual(s.collect(VERSION, client=client2, now=NOW, checksums=checksums2)["channels"]["homebrew"]["status"], "conflicting")
+
+        # Incomplete bottle asset metadata is unable-to-verify, not conflicting.
+        client3, checksums3, tag3, _, _ = self._bottle_fixture()
+        del client3.responses[f"{e.API}{e.TAP}/releases/tags/{tag3}"]["assets"][0]["size"]
+        self.assertEqual(s.collect(VERSION, client=client3, now=NOW, checksums=checksums3)["channels"]["homebrew"]["status"], "unable-to-verify")
+
+        # Target root checksum mismatch surfaces as conflicting even if bottle host returns 503.
+        client4, checksums4, tag4, _, _ = self._bottle_fixture()
+        checksums4[f"dead_letter-{VERSION}-py3-none-any.whl"] = "9" * 64
+        client4.responses[f"{e.API}{e.TAP}/releases/tags/{tag4}"] = e.Unavailable("HTTP 503")
+        self.assertEqual(s.collect(VERSION, client=client4, now=NOW, checksums=checksums4)["channels"]["homebrew"]["status"], "conflicting")
 
 
 class GuardedEvidenceTests(unittest.TestCase):
@@ -428,4 +525,8 @@ class GuardedEvidenceTests(unittest.TestCase):
         self.assertEqual(outcome["status"], "unable-to-verify")
         self.assertEqual(outcome["evidence"]["error_type"], "AttributeError")
         self.assertIn("no attribute", outcome["evidence"]["error"])
+
+
+if __name__ == "__main__":
+    unittest.main()
 
