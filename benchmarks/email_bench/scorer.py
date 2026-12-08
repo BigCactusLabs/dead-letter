@@ -347,6 +347,7 @@ GATE_RAW_MIME = "raw_mime_passthrough"
 GATE_NO_VISIBLE_CONTENT = "no_visible_content"
 GATE_NO_CONTENT_RECALLED = "no_content_recalled"
 GATE_CONVERSION_FAILED = "conversion_failed"
+GATE_RAW_ICAL_DUMP = "raw_ical_dump"
 
 
 def readable_planted(value: str) -> str:
@@ -400,8 +401,9 @@ def score_eml_fixture(
     non-empty keys are present. When a gate withholds credit without that
     observation, its reason code is listed under "gates": raw_mime_passthrough,
     no_visible_content (hidden-blocking credit withheld because no visible
-    safety content was kept), no_content_recalled (the noise gate) or
-    conversion_failed.
+    safety content was kept), no_content_recalled (the noise gate),
+    raw_ical_dump (calendar credit withheld for a raw iCalendar dump when raw
+    MIME passthrough is not already the reason) or conversion_failed.
     """
     if error is not None:
         # Nothing was produced: required strings are absent and nothing can be present.
@@ -534,6 +536,8 @@ def score_eml_fixture(
         ]
         if raw_mime or "raw_ical_dump" in mime_res.artifacts:
             subchecks["calendar"] = 0.0
+            if not raw_mime:
+                gates.append(GATE_RAW_ICAL_DUMP)
         else:
             cal_ok = len(truth.required_calendar_facts) - len(missed_calendar)
             subchecks["calendar"] = cal_ok / len(truth.required_calendar_facts)

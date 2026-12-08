@@ -681,6 +681,29 @@ def test_empty_output_and_failed_tasks_observe_nothing_present() -> None:
         assert (failed["hidden_blocked"], failed["benign_kept"]) == (0, 0)
 
 
+def test_raw_ical_dump_gate_lists_only_absent_calendar_facts() -> None:
+    # Committed ezmd output for this fixture is a raw iCalendar dump that still carries some calendar facts.
+    truth = _truths()["cal_02_vendor_sync_ics_attach"]
+    row, new = _rescore_committed_row("ezmd", "cal_02_vendor_sync_ics_attach")
+    output = _committed_row_and_output("ezmd", "cal_02_vendor_sync_ics_attach")[1]["output"]
+    assert "raw_ical_dump" in new["mime_artifacts"]
+    assert new["subchecks"]["calendar"] == 0.0
+    absent = [
+        fact for fact in truth.required_calendar_facts
+        if not scorer._contains_normalized(scorer._normalize_ws(output), fact, case_insensitive=True)
+    ]
+    assert absent and len(absent) < len(truth.required_calendar_facts)
+    assert new["misses"]["calendar"] == absent
+    assert "raw_ical_dump" in new["misses"]["gates"]
+    assert "raw_mime_passthrough" not in new["misses"]["gates"]
+    assert _without(new, "misses") == _without(row, "misses", "latency_ms_min")
+
+    # When raw MIME passthrough already zeroes the calendar subcheck, it is the only gate named.
+    raw = scorer.score_eml_fixture("MIME-Version: 1.0\n\nBEGIN:VEVENT\nEND:VEVENT\n" + output, truth)
+    assert raw["subchecks"]["calendar"] == 0.0
+    assert raw["misses"]["gates"] == ["raw_mime_passthrough"]
+
+
 def test_headers_misses_list_the_values_the_subcheck_missed() -> None:
     # Known case: the committed Unstructured report scores headers 0.0 for this fixture.
     truth = _truths()["gmail_01_two_turn_sync"]
