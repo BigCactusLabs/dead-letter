@@ -39,7 +39,7 @@
     "mbox_via_splitter": 0.981,
     "composite_score": 0.8327,
     "headline_ci95": [
-      0.753,
+      0.7536,
       0.9021
     ],
     "median_tokens_o200k": 118.0,
@@ -883,8 +883,8 @@
             "ingest-v2 | -34% | Alice",
             "query-proxy | -19% | Bob"
           ],
-          "noise_kept": [
-            "STUB_ONLY_VIEW_IN_BROWSER"
+          "gates": [
+            "no_content_recalled"
           ]
         },
         "latency_ms_min": 0.697
@@ -1834,6 +1834,9 @@
           ],
           "hidden_leaked": [
             "unicode-tags: "
+          ],
+          "gates": [
+            "no_visible_content"
           ]
         },
         "latency_ms_min": 0.733

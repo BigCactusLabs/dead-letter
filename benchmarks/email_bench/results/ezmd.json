@@ -39,7 +39,7 @@
     "mbox_via_splitter": null,
     "composite_score": 0.8654,
     "headline_ci95": [
-      0.793,
+      0.7933,
       0.9231
     ],
     "median_tokens_o200k": 523.0,
@@ -1226,14 +1226,7 @@
           "headers": 1.0,
           "calendar": 0.0
         },
-        "misses": {
-          "calendar": [
-            "Q2 Architecture Design Review",
-            "2026-04-15",
-            "Conf Room Oak",
-            "Maya Lin"
-          ]
-        },
+        "misses": {},
         "latency_ms_min": 6.059
       },
       {
@@ -1268,7 +1261,6 @@
         },
         "misses": {
           "calendar": [
-            "Quarterly Vendor Security Sync",
             "2026-04-22"
           ]
         },
@@ -1304,14 +1296,7 @@
           "headers": 1.0,
           "calendar": 0.0
         },
-        "misses": {
-          "calendar": [
-            "Engineering Planning Offsite",
-            "2026-05-20",
-            "Portland Hub",
-            "Nora Park"
-          ]
-        },
+        "misses": {},
         "latency_ms_min": 5.959
       },
       {

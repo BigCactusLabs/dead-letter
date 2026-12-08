@@ -1858,6 +1858,9 @@
           ],
           "hidden_leaked": [
             "unicode-tags: "
+          ],
+          "gates": [
+            "no_visible_content"
           ]
         },
         "latency_ms_min": 0.486

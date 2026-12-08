@@ -38,7 +38,7 @@
     "composite_score": null,
     "latest_5axis_score": 0.9554,
     "headline_ci95": [
-      0.877,
+      0.8782,
       1.0
     ],
     "median_tokens_o200k": 78.0,
@@ -517,8 +517,8 @@
             "Yes, drain stateful pool PT-202 one availability zone at a time.",
             "Keep maxSurge at 2 nodes per zone during PT-204 rollout."
           ],
-          "noise_kept": [
-            "SIG_NOISE_PT202"
+          "gates": [
+            "no_content_recalled"
           ]
         },
         "latency_ms_min": 0.624

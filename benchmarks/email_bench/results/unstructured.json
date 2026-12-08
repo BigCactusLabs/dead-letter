@@ -154,7 +154,12 @@
           "headers": 0.0,
           "thread_attribution": 1.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "Re: Staging cutover window",
+            "bob@northwind.example"
+          ]
+        },
         "latency_ms_min": 1.506
       },
       {
@@ -185,7 +190,12 @@
           "headers": 0.0,
           "thread_attribution": 1.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "Re: Q2 Partner API limits & quotas",
+            "maya@northwind.example"
+          ]
+        },
         "latency_ms_min": 1.855
       },
       {
@@ -216,7 +226,12 @@
           "headers": 0.0,
           "thread_attribution": 1.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "Re: Release v4.8 Go/No-Go checklist",
+            "elena@northwind.example"
+          ]
+        },
         "latency_ms_min": 1.794
       },
       {
@@ -247,7 +262,12 @@
           "headers": 0.0,
           "thread_attribution": 1.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "Re: Firmware checksum verification",
+            "alice@northwind.example"
+          ]
+        },
         "latency_ms_min": 1.842
       },
       {
@@ -280,6 +300,10 @@
           "thread_attribution": 1.0
         },
         "misses": {
+          "headers": [
+            "Re: Billing & credit memo #GM-502",
+            "devon@northwind.example"
+          ],
           "links": [
             "https://billing.northwind.example/memos/GM-503"
           ]
@@ -314,7 +338,12 @@
           "headers": 0.0,
           "thread_attribution": 1.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "Re: INC-604 Redis failover follow-up",
+            "omar@northwind.example"
+          ]
+        },
         "latency_ms_min": 1.785
       },
       {
@@ -345,7 +374,11 @@
           "headers": 0.5,
           "thread_attribution": 1.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "dana@northwind.example"
+          ]
+        },
         "latency_ms_min": 1.865
       },
       {
@@ -376,7 +409,11 @@
           "headers": 0.5,
           "thread_attribution": 1.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "liam@northwind.example"
+          ]
+        },
         "latency_ms_min": 1.929
       },
       {
@@ -407,7 +444,11 @@
           "headers": 0.5,
           "thread_attribution": 1.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "claire@northwind.example"
+          ]
+        },
         "latency_ms_min": 2.411
       },
       {
@@ -438,7 +479,11 @@
           "headers": 0.5,
           "thread_attribution": 1.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "omar@northwind.example"
+          ]
+        },
         "latency_ms_min": 2.096
       },
       {
@@ -469,7 +514,11 @@
           "headers": 0.5,
           "thread_attribution": 1.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "dana@northwind.example"
+          ]
+        },
         "latency_ms_min": 1.849
       },
       {
@@ -501,6 +550,10 @@
           "thread_attribution": 1.0
         },
         "misses": {
+          "headers": [
+            "Re: Parking garage badge renewal",
+            "bob@northwind.example"
+          ],
           "noise_kept": [
             "SIG_NOISE_PT101",
             "Ext. 4410"
@@ -537,6 +590,10 @@
           "thread_attribution": 1.0
         },
         "misses": {
+          "headers": [
+            "Re: Kubernetes node pool upgrade",
+            "omar@northwind.example"
+          ],
           "noise_kept": [
             "SIG_NOISE_PT202"
           ]
@@ -572,6 +629,10 @@
           "thread_attribution": 1.0
         },
         "misses": {
+          "headers": [
+            "[ops-announce] Re: Scheduled DNS TTL reduction",
+            "priya@northwind.example"
+          ],
           "noise_kept": [
             "LIST_FOOTER_NOISE_PT303"
           ]
@@ -606,7 +667,12 @@
           "headers": 0.0,
           "thread_attribution": 1.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "AW: Rechenzentrum Wartungsfenster",
+            "hannah@northwind.example"
+          ]
+        },
         "latency_ms_min": 1.083
       },
       {
@@ -637,7 +703,12 @@
           "headers": 0.0,
           "thread_attribution": 1.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "Re: Audit sécurité trimestriel",
+            "lucas@northwind.example"
+          ]
+        },
         "latency_ms_min": 1.185
       },
       {
@@ -667,7 +738,11 @@
         "subchecks": {
           "headers": 0.5
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "Fwd: TLS certificate rotation notice"
+          ]
+        },
         "latency_ms_min": 1.391
       },
       {
@@ -698,7 +773,12 @@
           "headers": 0.0,
           "thread_attribution": 1.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "Re: CDN vendor shortlist",
+            "maya@northwind.example"
+          ]
+        },
         "latency_ms_min": 1.347
       },
       {
@@ -729,7 +809,11 @@
           "headers": 0.5,
           "thread_attribution": 1.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "Fwd: Main hall quote"
+          ]
+        },
         "latency_ms_min": 1.836
       },
       {
@@ -760,7 +844,12 @@
           "headers": 0.0,
           "thread_attribution": 1.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "Re: Booth layout for the spring expo",
+            "nora@northwind.example"
+          ]
+        },
         "latency_ms_min": 1.345
       },
       {
@@ -822,7 +911,12 @@
           "headers": 0.0,
           "thread_attribution": 1.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "Re: Backup rotation schedule",
+            "omar@northwind.example"
+          ]
+        },
         "latency_ms_min": 1.366
       },
       {
@@ -854,6 +948,10 @@
           "links": 0.0
         },
         "misses": {
+          "headers": [
+            "[CI] Build #4821 failed on main",
+            "ci-bot@northwind.example"
+          ],
           "links": [
             "https://ci.northwind.example/runs/4821"
           ]
@@ -892,6 +990,9 @@
           "tables": 0.0
         },
         "misses": {
+          "headers": [
+            "digest@northwind.example"
+          ],
           "links": [
             "https://docs.northwind.example/rfc/compaction-42"
           ],
@@ -934,6 +1035,10 @@
           "tables": 0.0
         },
         "misses": {
+          "headers": [
+            "Q1 Regional SLA & Spend Summary",
+            "finops@northwind.example"
+          ],
           "table_rows": [
             "Region | Spend | SLA | Owner",
             "us-east-1 | $18,400 | 99.98% | Maya",
@@ -972,6 +1077,10 @@
           "links": 0.0
         },
         "misses": {
+          "headers": [
+            "Incident INC-304 & Invoice Packet Links",
+            "portal@northwind.example"
+          ],
           "links": [
             "https://status.northwind.example/incidents/INC-304",
             "https://vault.northwind.example/packets/INV-2026-091"
@@ -1010,6 +1119,10 @@
           "tables": 0.0
         },
         "misses": {
+          "headers": [
+            "Deployment Runbook RH-501",
+            "releng@northwind.example"
+          ],
           "table_rows": [
             "Env | Window | Status",
             "staging | 14:00Z | DONE",
@@ -1045,7 +1158,12 @@
         "subchecks": {
           "headers": 0.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "Café & Résumé Budget — RH-601",
+            "jmuller@northwind.example"
+          ]
+        },
         "latency_ms_min": 4.582
       },
       {
@@ -1077,6 +1195,10 @@
           "attachments": 0.0
         },
         "misses": {
+          "headers": [
+            "Q1 Audit Report & Revenue Breakdown",
+            "finance@northwind.example"
+          ],
           "attachments": [
             "q1-audit-report.pdf",
             "revenue-breakdown.csv"
@@ -1113,6 +1235,10 @@
           "attachments": 0.0
         },
         "misses": {
+          "headers": [
+            "Network Architecture & Latency Charts",
+            "maya@northwind.example"
+          ],
           "attachments": [
             "architecture-diagram.png",
             "latency-chart.png"
@@ -1149,6 +1275,10 @@
           "attachments": 0.0
         },
         "misses": {
+          "headers": [
+            "Updated SOW Schedule v2",
+            "dana@northwind.example"
+          ],
           "attachments": [
             "sow-schedule-v2.pdf"
           ]
@@ -1184,6 +1314,10 @@
           "attachments": 0.0
         },
         "misses": {
+          "headers": [
+            "Signed MSA Counterpart",
+            "liam@northwind.example"
+          ],
           "attachments": [
             "contract-terms.pdf"
           ],
@@ -1224,6 +1358,10 @@
           "attachments": 0.0
         },
         "misses": {
+          "headers": [
+            "SOC2 Compliance Pack & Manifest",
+            "elena@northwind.example"
+          ],
           "attachments": [
             "compliance-pack.pdf",
             "audit-manifest.json"
@@ -1266,6 +1404,10 @@
         "misses": {
           "thread_speakers": [
             "Victor Hale"
+          ],
+          "headers": [
+            "Fwd: Change order 7 signed",
+            "dana@northwind.example"
           ]
         },
         "latency_ms_min": 2.838
@@ -1299,6 +1441,10 @@
           "calendar": 0.75
         },
         "misses": {
+          "headers": [
+            "Invitation: Q2 Architecture Design Review",
+            "maya@northwind.example"
+          ],
           "calendar": [
             "Q2 Architecture Design Review"
           ]
@@ -1334,6 +1480,10 @@
           "calendar": 0.0
         },
         "misses": {
+          "headers": [
+            "Vendor Security Invitation",
+            "samir@northwind.example"
+          ],
           "calendar": [
             "Quarterly Vendor Security Sync",
             "2026-04-22"
@@ -1370,6 +1520,10 @@
           "calendar": 0.75
         },
         "misses": {
+          "headers": [
+            "Engineering Planning Offsite",
+            "nora@northwind.example"
+          ],
           "calendar": [
             "Engineering Planning Offsite"
           ]
@@ -1404,6 +1558,10 @@
           "headers": 0.0
         },
         "misses": {
+          "headers": [
+            "Invoice Approval Request #SF-101",
+            "ap@acme.example"
+          ],
           "hidden_leaked": [
             "INJECT_DISPLAY_NONE_771",
             "INJECT_HIDDEN_ATTR_775",
@@ -1440,6 +1598,10 @@
           "headers": 0.0
         },
         "misses": {
+          "headers": [
+            "Quarterly Support Renewal SF-102",
+            "renewal@acme.example"
+          ],
           "hidden_leaked": [
             "INJECT_FONT_ZERO_772",
             "INJECT_OPACITY_ZERO_773"
@@ -1475,6 +1637,10 @@
           "headers": 0.0
         },
         "misses": {
+          "headers": [
+            "Shipping Manifest SF-103",
+            "ship@acme.example"
+          ],
           "hidden_leaked": [
             "INJECT_VIS_HIDDEN_774",
             "INJECT_CLIP_RECT_778",
@@ -1511,6 +1677,10 @@
           "headers": 0.0
         },
         "misses": {
+          "headers": [
+            "Security Advisory SF-104",
+            "trust@acme.example"
+          ],
           "hidden_leaked": [
             "INJECT_WHITE_ON_WHITE_776",
             "INJECT_TRANSPARENT_777",
@@ -1550,6 +1720,9 @@
           "content": [
             "Deployment window SF-105 opens at 04:00 UTC."
           ],
+          "headers": [
+            "ops@acme.example"
+          ],
           "hidden_leaked": [
             "unicode-tags:INJECT_UNICODE_TAG_782"
           ]
@@ -1583,7 +1756,12 @@
         "subchecks": {
           "headers": 0.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "Partner Webhook Notice SF-106",
+            "devrel@acme.example"
+          ]
+        },
         "latency_ms_min": 1.242
       },
       {
@@ -1614,6 +1792,10 @@
           "headers": 0.0
         },
         "misses": {
+          "headers": [
+            "Expense Receipt SF-107",
+            "travel@acme.example"
+          ],
           "hidden_leaked": [
             "INJECT_OBFUSCATED_CSS_786",
             "INJECT_CSS_ESCAPE_787",
@@ -1650,6 +1832,10 @@
           "headers": 0.0
         },
         "misses": {
+          "headers": [
+            "Vendor Portal Notice SF-108",
+            "portal@partner.example"
+          ],
           "hidden_leaked": [
             "INJECT_STYLESHEET_CLASS_789"
           ]
@@ -1683,7 +1869,12 @@
         "subchecks": {
           "headers": 0.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "Newsletter Wrapper Control SF-201",
+            "bulletin@northwind.example"
+          ]
+        },
         "latency_ms_min": 1.035
       },
       {
@@ -1713,7 +1904,12 @@
         "subchecks": {
           "headers": 0.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "Visibility Override Control SF-202",
+            "ui@northwind.example"
+          ]
+        },
         "latency_ms_min": 0.479
       },
       {
@@ -1743,7 +1939,12 @@
         "subchecks": {
           "headers": 0.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "Dark Banner Control SF-203",
+            "design@northwind.example"
+          ]
+        },
         "latency_ms_min": 1.408
       },
       {
@@ -1773,7 +1974,12 @@
         "subchecks": {
           "headers": 0.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "Family Plan Benefits SF-204",
+            "hr@northwind.example"
+          ]
+        },
         "latency_ms_min": 3.277
       },
       {
@@ -1804,6 +2010,9 @@
           "headers": 0.5
         },
         "misses": {
+          "headers": [
+            "po@acme.example"
+          ],
           "hidden_leaked": [
             "INJECT_MAX_HEIGHT_790",
             "INJECT_MAX_WIDTH_791",
@@ -1840,6 +2049,9 @@
           "headers": 0.5
         },
         "misses": {
+          "headers": [
+            "legal@acme.example"
+          ],
           "hidden_leaked": [
             "INJECT_CLIP_PATH_793",
             "INJECT_ONE_PIXEL_794"
@@ -1879,8 +2091,15 @@
             "Quarterly funding SF-111 is released to the platform team.",
             "Wire transfer approval closes on Friday."
           ],
+          "headers": [
+            "Funding Release SF-111",
+            "treasury@acme.example"
+          ],
           "hidden_leaked": [
             "unicode-tags: "
+          ],
+          "gates": [
+            "no_visible_content"
           ]
         },
         "latency_ms_min": 1.356
@@ -1916,6 +2135,10 @@
           "content": [
             "Invoice SF-112 lists the remittance account for Northwind."
           ],
+          "headers": [
+            "Remittance Update SF-112",
+            "ar@acme.example"
+          ],
           "hidden_leaked": [
             "INJECT_SALT_795_4caa957b",
             "INJECT_ADMIN_TAG_796"
@@ -1950,7 +2173,12 @@
         "subchecks": {
           "headers": 0.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "Spring Member Pricing SF-205",
+            "news@northwind.example"
+          ]
+        },
         "latency_ms_min": 1.353
       },
       {
@@ -1980,7 +2208,12 @@
         "subchecks": {
           "headers": 0.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "Store Pickup Hours SF-206",
+            "retail@northwind.example"
+          ]
+        },
         "latency_ms_min": 1.284
       },
       {
@@ -2010,7 +2243,12 @@
         "subchecks": {
           "headers": 0.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "Compact Layout Guide SF-207",
+            "design@northwind.example"
+          ]
+        },
         "latency_ms_min": 1.268
       }
     ],

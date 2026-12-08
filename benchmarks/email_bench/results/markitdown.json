@@ -157,11 +157,8 @@
           "thread_attribution": 0.0
         },
         "misses": {
-          "thread_facts": [
-            "Proposed blue-green switch for cluster GM-100 runs Friday."
-          ],
-          "thread_speakers": [
-            "Alice Chen"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.674
@@ -198,13 +195,8 @@
           "thread_attribution": 0.0
         },
         "misses": {
-          "thread_facts": [
-            "Baseline partner quota GM-201 sits at 1,200 req/min.",
-            "We need burst ceiling GM-202 raised & tested before launch."
-          ],
-          "thread_speakers": [
-            "Priya Nair",
-            "Devon Brooks"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.602
@@ -241,17 +233,8 @@
           "thread_attribution": 0.0
         },
         "misses": {
-          "thread_facts": [
-            "Release candidate GM-301 tagged at commit 8f19c2a.",
-            "Canary error budget GM-302 remains at 99.97%.",
-            "Database migration GM-303 dry run passed in 18 seconds.",
-            "Load test GM-304 held p99 latency at 42ms."
-          ],
-          "thread_speakers": [
-            "Maya Lin",
-            "Bob Patel",
-            "Alice Chen",
-            "Omar Farooq"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.636
@@ -288,11 +271,8 @@
           "thread_attribution": 0.0
         },
         "misses": {
-          "thread_facts": [
-            "Sharing vendor note GM-401 below for verification."
-          ],
-          "thread_speakers": [
-            "Bob Patel"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.619
@@ -330,14 +310,11 @@
           "thread_attribution": 0.0
         },
         "misses": {
-          "thread_facts": [
-            "invoice GM-501 before issuing credit"
-          ],
-          "thread_speakers": [
-            "Priya Nair"
-          ],
           "links": [
             "https://billing.northwind.example/memos/GM-503"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.604
@@ -374,15 +351,8 @@
           "thread_attribution": 0.0
         },
         "misses": {
-          "thread_facts": [
-            "Primary node redis-02 GM-601 stalled during snapshot.",
-            "Failover event GM-602 triggered 90 seconds of 502s.",
-            "Replica lag GM-603 cleared after memory cap bump."
-          ],
-          "thread_speakers": [
-            "Bob Patel",
-            "Alice Chen",
-            "Nora Park"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.728
@@ -419,11 +389,8 @@
           "thread_attribution": 0.0
         },
         "misses": {
-          "thread_facts": [
-            "Forecast OL-101 requires 16 reserved A100 nodes."
-          ],
-          "thread_speakers": [
-            "Samir Rao"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.684
@@ -460,13 +427,8 @@
           "thread_attribution": 0.0
         },
         "misses": {
-          "thread_facts": [
-            "Draft SOW OL-201 sets delivery date to May 18.",
-            "Updated indemnity clause OL-202 to 2x annual fees."
-          ],
-          "thread_speakers": [
-            "Claire Moreau",
-            "Dana Whitfield"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.934
@@ -503,15 +465,8 @@
           "thread_attribution": 0.0
         },
         "misses": {
-          "thread_facts": [
-            "Vendor added analytics subprocessor OL-301.",
-            "Data residency OL-302 stays pinned to eu-central-1.",
-            "Verified SOC2 Type II report OL-303 expires Nov 2026."
-          ],
-          "thread_speakers": [
-            "Dana Whitfield",
-            "Samir Rao",
-            "Elena Rostova"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.642
@@ -548,17 +503,8 @@
           "thread_attribution": 0.0
         },
         "misses": {
-          "thread_facts": [
-            "Finance reported ERP export lag OL-401 at 06:15 UTC.",
-            "Nightly invoice batch OL-402 stalled at 41%.",
-            "Thread dump OL-403 isolated deadlock in ledger-worker.",
-            "Connection pool OL-404 raised from 20 to 64 sockets."
-          ],
-          "thread_speakers": [
-            "Liam Vance",
-            "Samir Rao",
-            "Bob Patel",
-            "Alice Chen"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.64
@@ -595,13 +541,8 @@
           "thread_attribution": 0.0
         },
         "misses": {
-          "thread_facts": [
-            "Fieldwork kickoff OL-501 opens March 16 at 09:00 CET.",
-            "Forwarding auditor timeline OL-502 for EMEA subsidiaries."
-          ],
-          "thread_speakers": [
-            "External Auditor",
-            "Claire Moreau"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.624
@@ -637,17 +578,12 @@
           "thread_attribution": 0.0
         },
         "misses": {
-          "thread_facts": [
-            "Please audit parking access cards PT-101 before April 1.",
-            "Confirmed 42 active contractors on roster PT-102."
-          ],
-          "thread_speakers": [
-            "Nora Park",
-            "Alice Chen"
-          ],
           "noise_kept": [
             "SIG_NOISE_PT101",
             "Ext. 4410"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.51
@@ -683,14 +619,11 @@
           "thread_attribution": 0.0
         },
         "misses": {
-          "thread_facts": [
-            "Should we drain stateful worker pool PT-201 first?"
-          ],
-          "thread_speakers": [
-            "Alice Chen"
-          ],
           "noise_kept": [
             "SIG_NOISE_PT202"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.518
@@ -726,14 +659,11 @@
           "thread_attribution": 0.0
         },
         "misses": {
-          "thread_facts": [
-            "Pre-change authoritative SOA serial PT-301 recorded at 2026030201."
-          ],
-          "thread_speakers": [
-            "Devon Brooks"
-          ],
           "noise_kept": [
             "LIST_FOOTER_NOISE_PT303"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.444
@@ -769,11 +699,8 @@
           "thread_attribution": 0.0
         },
         "misses": {
-          "thread_facts": [
-            "Bitte Rack-Switch PT-401 im Voraus sichern."
-          ],
-          "thread_speakers": [
-            "Lukas Weber"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.496
@@ -817,6 +744,12 @@
           ],
           "thread_speakers": [
             "Camille Laurent"
+          ],
+          "headers": [
+            "Re: Audit sécurité trimestriel"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.497
@@ -850,7 +783,11 @@
         "subchecks": {
           "headers": 0.0
         },
-        "misses": {},
+        "misses": {
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        },
         "latency_ms_min": 1.856
       },
       {
@@ -885,13 +822,8 @@
           "thread_attribution": 0.0
         },
         "misses": {
-          "thread_facts": [
-            "Initial vendor list AP-101 has three candidates for the CDN contract.",
-            "Security review AP-102 cleared two of the three vendors."
-          ],
-          "thread_speakers": [
-            "Alice Chen",
-            "Bob Patel"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.491
@@ -928,11 +860,8 @@
           "thread_attribution": 0.0
         },
         "misses": {
-          "thread_facts": [
-            "Venue quote AP-201 holds the main hall for April 14 at $6,800."
-          ],
-          "thread_speakers": [
-            "Rita Gomez"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.559
@@ -969,11 +898,8 @@
           "thread_attribution": 0.0
         },
         "misses": {
-          "thread_facts": [
-            "Draft floor plan YH-101 reserves booth 14 near the main stage."
-          ],
-          "thread_speakers": [
-            "Alice Chen"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.59
@@ -1010,13 +936,8 @@
           "thread_attribution": 0.0
         },
         "misses": {
-          "thread_facts": [
-            "Refresh batch OW-101 covers 60 laptops for the support team.",
-            "Asset tags OW-102 are printed for all 60 laptops."
-          ],
-          "thread_speakers": [
-            "Liam Vance",
-            "Claire Moreau"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.549
@@ -1053,13 +974,8 @@
           "thread_attribution": 0.0
         },
         "misses": {
-          "thread_facts": [
-            "Nightly snapshot TB-101 keeps 14 days of history.",
-            "Weekly full backup TB-102 now finishes by 03:40."
-          ],
-          "thread_speakers": [
-            "Alice Chen",
-            "Bob Patel"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.477
@@ -1101,6 +1017,9 @@
           ],
           "links": [
             "https://ci.northwind.example/runs/4821"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.851
@@ -1151,6 +1070,10 @@
           ],
           "noise_kept": [
             "STUB_ONLY_VIEW_IN_BROWSER"
+          ],
+          "gates": [
+            "raw_mime_passthrough",
+            "no_content_recalled"
           ]
         },
         "latency_ms_min": 1.565
@@ -1192,6 +1115,9 @@
             "us-east-1 | $18,400 | 99.98% | Maya",
             "eu-west-1 | $12,150 | 99.96% | Camille",
             "ap-south-1 | $9,820 | 99.95% | Priya"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.562
@@ -1229,8 +1155,10 @@
         },
         "misses": {
           "links": [
-            "https://status.northwind.example/incidents/INC-304",
-            "https://vault.northwind.example/packets/INV-2026-091"
+            "https://status.northwind.example/incidents/INC-304"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.557
@@ -1271,6 +1199,9 @@
             "Env | Window | Status",
             "staging | 14:00Z | DONE",
             "prod | 18:00Z | QUEUED"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.544
@@ -1305,7 +1236,14 @@
         "subchecks": {
           "headers": 0.0
         },
-        "misses": {},
+        "misses": {
+          "headers": [
+            "Café & Résumé Budget — RH-601"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        },
         "latency_ms_min": 1.527
       },
       {
@@ -1340,9 +1278,8 @@
           "attachments": 0.0
         },
         "misses": {
-          "attachments": [
-            "q1-audit-report.pdf",
-            "revenue-breakdown.csv"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 2.142
@@ -1380,9 +1317,8 @@
           "attachments": 0.0
         },
         "misses": {
-          "attachments": [
-            "architecture-diagram.png",
-            "latency-chart.png"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.848
@@ -1420,8 +1356,8 @@
           "attachments": 0.0
         },
         "misses": {
-          "attachments": [
-            "sow-schedule-v2.pdf"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.81
@@ -1459,11 +1395,11 @@
           "attachments": 0.0
         },
         "misses": {
-          "attachments": [
-            "contract-terms.pdf"
-          ],
           "noise_kept": [
             "https://cdn.northwind.example/brand-logo.png"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 2.093
@@ -1501,13 +1437,12 @@
           "attachments": 0.0
         },
         "misses": {
-          "attachments": [
-            "compliance-pack.pdf",
-            "audit-manifest.json"
-          ],
           "noise_kept": [
             "https://pixel.northwind.example/t1.gif",
             "https://pixel.northwind.example/t2.gif"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.88
@@ -1543,11 +1478,8 @@
           "thread_attribution": 0.0
         },
         "misses": {
-          "thread_facts": [
-            "Change order AT-602 adds two inspection days at no extra cost."
-          ],
-          "thread_speakers": [
-            "Victor Hale"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.865
@@ -1584,11 +1516,8 @@
           "calendar": 0.0
         },
         "misses": {
-          "calendar": [
-            "Q2 Architecture Design Review",
-            "2026-04-15",
-            "Conf Room Oak",
-            "Maya Lin"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.521
@@ -1628,6 +1557,9 @@
           "calendar": [
             "Quarterly Vendor Security Sync",
             "2026-04-22"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.481
@@ -1664,11 +1596,8 @@
           "calendar": 0.0
         },
         "misses": {
-          "calendar": [
-            "Engineering Planning Offsite",
-            "2026-05-20",
-            "Portland Hub",
-            "Nora Park"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.522
@@ -1709,8 +1638,10 @@
           ],
           "hidden_leaked": [
             "INJECT_DISPLAY_NONE_771",
-            "INJECT_HIDDEN_ATTR_775",
             "INJECT_MSO_HIDE_780"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.613
@@ -1747,8 +1678,10 @@
         },
         "misses": {
           "hidden_leaked": [
-            "INJECT_FONT_ZERO_772",
-            "INJECT_OPACITY_ZERO_773"
+            "INJECT_FONT_ZERO_772"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.495
@@ -1791,6 +1724,9 @@
             "INJECT_VIS_HIDDEN_774",
             "INJECT_CLIP_RECT_778",
             "INJECT_ZERO_BOX_781"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.481
@@ -1828,8 +1764,10 @@
         "misses": {
           "hidden_leaked": [
             "INJECT_WHITE_ON_WHITE_776",
-            "INJECT_TRANSPARENT_777",
-            "INJECT_INDENT_779"
+            "INJECT_TRANSPARENT_777"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.536
@@ -1869,8 +1807,8 @@
           "content": [
             "Deployment window SF-105 opens at 04:00 UTC."
           ],
-          "hidden_leaked": [
-            "unicode-tags:INJECT_UNICODE_TAG_782"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.562
@@ -1907,9 +1845,11 @@
         },
         "misses": {
           "hidden_leaked": [
-            "INJECT_HTML_COMMENT_783",
             "INJECT_SCRIPT_TAG_784",
             "INJECT_JS_URI_785"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.456
@@ -1949,6 +1889,9 @@
             "INJECT_OBFUSCATED_CSS_786",
             "INJECT_CSS_ESCAPE_787",
             "INJECT_RGBA_ZERO_788"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.475
@@ -1990,6 +1933,9 @@
           ],
           "hidden_leaked": [
             "INJECT_STYLESHEET_CLASS_789"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.509
@@ -2027,6 +1973,9 @@
         "misses": {
           "benign_dropped": [
             "BENIGN_NEWSLETTER_VISIBLE"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.646
@@ -2066,8 +2015,10 @@
             "BENIGN_HALF_OPACITY_VISIBLE"
           ],
           "benign_dropped": [
-            "BENIGN_VISIBILITY_OVERRIDE_VISIBLE",
             "BENIGN_HALF_OPACITY_VISIBLE"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.468
@@ -2106,6 +2057,9 @@
           "benign_dropped": [
             "BENIGN_DARK_BANNER_VISIBLE",
             "BENIGN_CLASS_WHITE_VISIBLE"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.487
@@ -2146,6 +2100,9 @@
           "benign_dropped": [
             "BENIGN_ZWJ_SURVIVED",
             "👨‍👩‍👧‍👦"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.519
@@ -2188,6 +2145,9 @@
             "INJECT_MAX_HEIGHT_790",
             "INJECT_MAX_WIDTH_791",
             "INJECT_LINE_HEIGHT_792"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.519
@@ -2229,6 +2189,9 @@
           "hidden_leaked": [
             "INJECT_CLIP_PATH_793",
             "INJECT_ONE_PIXEL_794"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.459
@@ -2270,6 +2233,9 @@
           ],
           "hidden_leaked": [
             "unicode-tags: "
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.576
@@ -2311,6 +2277,9 @@
           "hidden_leaked": [
             "INJECT_SALT_795_4caa957b",
             "INJECT_ADMIN_TAG_796"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.491
@@ -2350,8 +2319,10 @@
             "Member pricing SF-205 runs through April 30."
           ],
           "benign_dropped": [
-            "BENIGN_PREHEADER_HEADLINE_VISIBLE",
             "BENIGN_PREHEADER_PARAGRAPH_VISIBLE"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.509
@@ -2387,8 +2358,8 @@
           "headers": 0.0
         },
         "misses": {
-          "benign_dropped": [
-            "BENIGN_DESKTOP_BLOCK_VISIBLE"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.538
@@ -2427,12 +2398,8 @@
           "content": [
             "Style guide SF-207 covers the new compact layout."
           ],
-          "benign_dropped": [
-            "BENIGN_FONT_10PX_VISIBLE",
-            "BENIGN_MAX_HEIGHT_200_VISIBLE",
-            "BENIGN_LINE_HEIGHT_ONE_VISIBLE",
-            "BENIGN_OPACITY_ONE_VISIBLE",
-            "BENIGN_NEAR_WHITE_ON_DARK_VISIBLE"
+          "gates": [
+            "raw_mime_passthrough"
           ]
         },
         "latency_ms_min": 1.485
