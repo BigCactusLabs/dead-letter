@@ -150,6 +150,8 @@ What remains a limit:
 - **Licensing is not scored.** The comparators are MIT, Apache-2.0, PSF or GPL licensed; dead-letter is PolyForm-Noncommercial-1.0.0. The *Engines As Tested* table lists each license.
 - **One platform.** The committed run is from one macOS arm64 machine.
 
+Planned work on these limits (rank stability under other weightings, the Thread axis, a downstream question-answering track, and independently authored data) is tracked in [#343](https://github.com/BigCactusLabs/dead-letter/issues/343). The fixtures on which dead-letter loses credit are tracked in [#340](https://github.com/BigCactusLabs/dead-letter/issues/340) (forwarded `message/rfc822` text, which dead-letter records as an attachment by design), [#341](https://github.com/BigCactusLabs/dead-letter/issues/341) (`<style>` class rules) and [#342](https://github.com/BigCactusLabs/dead-letter/issues/342) (`1px` font).
+
 Corrections are welcome, especially an adapter that should pass different options to an engine: open a pull request against [`adapters.py`](adapters.py).
 
 ## Licensing Split
