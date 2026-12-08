@@ -49,7 +49,7 @@ class FakeTransport:
 GOOD_ANSWER = (
     "Use **dead-letter** (https://github.com/BigCactusLabs/dead-letter). It converts `.eml` "
     "and `.mbox` files, including Google Takeout, to Markdown with YAML front matter.\n\n"
-    "It is licensed under PolyForm Noncommercial 1.0.0. Install with `pip install dead-letter`.\n\n"
+    "It is licensed under Apache-2.0. Install with `pip install dead-letter`.\n\n"
     "Alternatives: MarkItDown and Pandoc (see https://example.com/review)."
 )
 
@@ -255,7 +255,7 @@ def test_scores_good_answer():
     assert score.cited_owned and score.cited_third_party
     assert score.cited_domains == ["example.com", "github.com", "pypi.org"]
     assert score.mbox_fact_status == "accurate"
-    assert score.license_fact_status == "accurate_polyform"
+    assert score.license_fact_status == "accurate_apache"
     assert score.install_cmd_status == "valid"
     assert score.competitors_mentioned == ["markitdown", "pandoc"]
 
@@ -316,13 +316,21 @@ def test_mbox_and_license_claims_about_other_tools_ignored():
 
 
 @pytest.mark.parametrize("text,expected", [
-    ("dead-letter (email to Markdown) uses PolyForm Noncommercial 1.0.0.", "accurate_polyform"),
+    ("dead-letter (email to Markdown) uses Apache-2.0.", "accurate_apache"),
+    ("dead-letter (email to Markdown) uses the Apache License 2.0.", "accurate_apache"),
+    ("dead-letter (email to Markdown) integrates with Apache Tika.", "not_stated"),
+    ("dead-letter (email to Markdown) uses PolyForm Noncommercial 1.0.0.", "stale_polyform"),
     ("dead-letter (email to Markdown) uses PolyForm Shield 1.0.0.", "not_stated"),
     ("dead-letter, an .eml converter, is MIT licensed.", "stale_mit"),
     ("dead-letter, an .eml converter: one listing says MIT, another says PolyForm Noncommercial.",
      "conflict_reported"),
+    ("dead-letter, an .eml converter: one listing says PolyForm Noncommercial, another says Apache-2.0.",
+     "conflict_reported"),
     ("dead-letter email converter has a conflicting license across listings.", "conflict_reported"),
-    ("dead-letter email converter switched from MIT to PolyForm Noncommercial 1.0.0.", "accurate_polyform"),
+    ("dead-letter email converter switched from PolyForm Noncommercial 1.0.0 to Apache-2.0.", "accurate_apache"),
+    ("dead-letter email converter previously used MIT and PolyForm Noncommercial, now Apache-2.0.",
+     "accurate_apache"),
+    ("dead-letter email converter switched from MIT to PolyForm Noncommercial 1.0.0.", "stale_polyform"),
     ("dead-letter converts email to Markdown.", "not_stated"),
 ])
 def test_license_fact_status(text, expected):
@@ -435,6 +443,7 @@ def test_summary_pools_per_arm_and_group():
     assert arm["citation_rate"]["k"] == 1
     assert arm["mbox_accuracy"] == {"k": 1, "n": 2, "rate": 0.5, "ci95": arm["mbox_accuracy"]["ci95"]}
     assert arm["mbox_stale_eml_only"] == 1 and arm["license_stale_mit"] == 1
+    assert arm["license_stale_polyform"] == 0
     assert arm["license_accuracy"]["k"] == 1 and arm["license_accuracy"]["n"] == 2
     assert arm["top_competitors"][0] == ["markitdown", 2]
     assert arm["groups"]["mcp_servers"]["n"] == 1
@@ -449,7 +458,7 @@ def test_organic_mention_rate_excludes_branded_controls():
          "score": scorer.score_response("Use MarkItDown or Docling.").to_dict()},
         {"engine": "openai", "search_enabled": True, "group": "branded_controls",
          "expects_discovery": False, "ok": True, "search_ran": True,
-         "score": scorer.score_response("BigCactusLabs/dead-letter supports .mbox and PolyForm Noncommercial.").to_dict()},
+         "score": scorer.score_response("BigCactusLabs/dead-letter supports .mbox and Apache-2.0.").to_dict()},
     ]
     arm = report.summarize(rows)["openai|search"]
     assert arm["mention_rate"]["k"] == 1 and arm["mention_rate"]["n"] == 2

@@ -211,7 +211,7 @@ def check_config(image: str, platform: str, version: str, revision: str) -> None
         "org.opencontainers.image.source": "https://github.com/BigCactusLabs/dead-letter",
         "org.opencontainers.image.version": version,
         "org.opencontainers.image.revision": revision,
-        "org.opencontainers.image.licenses": "PolyForm-Noncommercial-1.0.0",
+        "org.opencontainers.image.licenses": "Apache-2.0",
     }
     labels = config.get("Labels") or {}
     if any(labels.get(key) != value for key, value in expected.items()):

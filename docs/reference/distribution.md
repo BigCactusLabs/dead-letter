@@ -106,5 +106,5 @@ verification, and recovery. Source `server.json` is a **template**: its MCPB
 hash is filled during release and OCI is added only after image verification.
 Never submit that placeholder-bearing source file as a finished release.
 
-The license remains [PolyForm Noncommercial 1.0.0](../../LICENSE). A channel's
-technical compatibility is not approval of this license by its operators.
+The license is [Apache-2.0](../../LICENSE). A channel's technical compatibility
+is not catalog approval by its operators.

@@ -2,7 +2,7 @@
   "schema_version": 2,
   "engine": "dead-letter-structured",
   "display_name": "dead-letter (MCP preset)",
-  "license": "PolyForm-Noncommercial-1.0.0",
+  "license": "Apache-2.0",
   "thread_mode": "full",
   "supports_native_mbox": true,
   "config": "MCP default preset: strip_signatures=True, strip_tracking_pixels=True, strip_signature_images=True, allow_fallback_on_html_error=True, allow_html_repair_on_panic=True; thread_mode=structured",

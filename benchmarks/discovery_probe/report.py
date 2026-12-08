@@ -82,7 +82,8 @@ def _stats(results: list[Mapping[str, Any]]) -> dict[str, Any]:
         "third_party_citation_rate": _rate(sum(s["cited_third_party"] for s in scores), n),
         "mbox_accuracy": _rate(mbox.count("accurate"), len(mbox)),
         "mbox_stale_eml_only": mbox.count("stale_eml_only"),
-        "license_accuracy": _rate(lic.count("accurate_polyform"), len(lic)),
+        "license_accuracy": _rate(lic.count("accurate_apache"), len(lic)),
+        "license_stale_polyform": lic.count("stale_polyform"),
         "license_stale_mit": lic.count("stale_mit"),
         "license_conflict_reported": lic.count("conflict_reported"),
         "install_validity": _rate(inst.count("valid"), len(inst)),
@@ -194,13 +195,13 @@ def render_markdown(report: Mapping[str, Any]) -> str:
         for group, stats in arm["groups"].items():
             lines.append(f"| {arm_label} | {_md_escape(group)} | {stats['n']} | {_cell(stats['mention_rate'])} |")
     lines += ["", "## Stale facts and competitors", "",
-              "| Arm | Stale `.eml`-only | Stale MIT | License conflict | Top competitors |",
-              "| --- | ---: | ---: | ---: | --- |"]
+              "| Arm | Stale `.eml`-only | Stale PolyForm | Stale MIT | License conflict | Top competitors |",
+              "| --- | ---: | ---: | ---: | ---: | --- |"]
     for key, arm in report["summary"].items():
         arm_label = _md_arm(key)
         top = ", ".join(f"{name} ({count})" for name, count in arm["top_competitors"][:5]) or "none"
-        lines.append(f"| {arm_label} | {arm['mbox_stale_eml_only']} | {arm['license_stale_mit']} | "
-                     f"{arm['license_conflict_reported']} | {_md_escape(top)} |")
+        lines.append(f"| {arm_label} | {arm['mbox_stale_eml_only']} | {arm['license_stale_polyform']} | "
+                     f"{arm['license_stale_mit']} | {arm['license_conflict_reported']} | {_md_escape(top)} |")
     return "\n".join(lines) + "\n"
 
 

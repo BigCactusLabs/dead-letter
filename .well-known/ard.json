@@ -26,7 +26,7 @@
       "metadata": {
         "registry": "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.BigCactusLabs%2Fdead-letter/versions/latest",
         "package": "https://pypi.org/project/dead-letter/",
-        "license": "PolyForm-Noncommercial-1.0.0"
+        "license": "Apache-2.0"
       }
     },
     {
@@ -54,7 +54,7 @@
       ],
       "metadata": {
         "install": "gh skill install BigCactusLabs/dead-letter dead-letter",
-        "license": "PolyForm-Noncommercial-1.0.0"
+        "license": "Apache-2.0"
       }
     }
   ]

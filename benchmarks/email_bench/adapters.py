@@ -386,7 +386,7 @@ ADAPTERS: dict[str, AdapterSpec] = {
     "dead-letter-latest": AdapterSpec(
         name="dead-letter-latest",
         display_name="dead-letter (latest, MCP preset)",
-        license="PolyForm-Noncommercial-1.0.0",
+        license="Apache-2.0",
         supports_native_mbox=True,
         thread_mode="latest",
         version_fn=_dead_letter_version,
@@ -397,7 +397,7 @@ ADAPTERS: dict[str, AdapterSpec] = {
     "dead-letter-structured": AdapterSpec(
         name="dead-letter-structured",
         display_name="dead-letter (MCP preset)",
-        license="PolyForm-Noncommercial-1.0.0",
+        license="Apache-2.0",
         supports_native_mbox=True,
         thread_mode="full",
         version_fn=_dead_letter_version,
@@ -408,7 +408,7 @@ ADAPTERS: dict[str, AdapterSpec] = {
     "dead-letter-library": AdapterSpec(
         name="dead-letter-library",
         display_name="dead-letter (library defaults, full thread)",
-        license="PolyForm-Noncommercial-1.0.0",
+        license="Apache-2.0",
         supports_native_mbox=True,
         thread_mode="full",
         version_fn=_dead_letter_version,

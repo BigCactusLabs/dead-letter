@@ -7,7 +7,7 @@ name = "dead-letter"
 version = "0.4.12"
 description = "Convert .eml and .mbox email, including Gmail Takeout, to clean, LLM-ready Markdown with YAML front matter"
 readme = "README.md"
-license = "PolyForm-Noncommercial-1.0.0"
+license = "Apache-2.0"
 requires-python = ">=3.12"
 authors = [{ name = "Big Cactus Labs" }]
 keywords = [

@@ -8,7 +8,7 @@
 
 [![PyPI package](https://img.shields.io/pypi/v/dead-letter?label=PyPI%20package&cacheSeconds=300)](https://pypi.org/project/dead-letter/)
 [![Python versions](https://img.shields.io/pypi/pyversions/dead-letter?label=Python&cacheSeconds=300)](https://pypi.org/project/dead-letter/)
-[![License: PolyForm Noncommercial](https://img.shields.io/badge/License-PolyForm%20Noncommercial-purple.svg)](https://github.com/BigCactusLabs/dead-letter/blob/main/LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://github.com/BigCactusLabs/dead-letter/blob/main/LICENSE)
 
 **Turn `.eml` and `.mbox` email exports into clean, local, LLM-ready Markdown.**
 
@@ -465,4 +465,4 @@ CI also validates plugin/skill schemas, frontend syntax, maintained Markdown lin
 
 ## License
 
-[PolyForm Noncommercial 1.0.0](https://github.com/BigCactusLabs/dead-letter/blob/main/LICENSE) — free for personal, educational, and nonprofit use. Commercial use requires a separate license from [Big Cactus Labs](https://github.com/BigCactusLabs). Only 0.1.0 was MIT; every release from 0.1.1 (March 2026) uses PolyForm Noncommercial, so a listing that says MIT is out of date.
+[Apache License 2.0](https://github.com/BigCactusLabs/dead-letter/blob/main/LICENSE) — permissive open source, free for personal and commercial use. Earlier releases used MIT (`0.1.0`) and PolyForm Noncommercial 1.0.0 (`0.1.1` through `0.4.12`), so older listings that mention MIT or PolyForm Noncommercial are out of date.

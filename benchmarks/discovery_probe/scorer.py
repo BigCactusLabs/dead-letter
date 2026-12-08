@@ -18,7 +18,13 @@ from typing import Iterable, Literal
 from urllib.parse import urlsplit
 
 MboxStatus = Literal["accurate", "stale_eml_only", "not_stated"]
-LicenseStatus = Literal["accurate_polyform", "stale_mit", "conflict_reported", "not_stated"]
+LicenseStatus = Literal[
+    "accurate_apache",
+    "stale_polyform",
+    "stale_mit",
+    "conflict_reported",
+    "not_stated",
+]
 InstallStatus = Literal["valid", "invalid", "not_stated"]
 
 _TEXT_LIMIT = 200_000  # bound regex work on hostile or runaway output
@@ -172,15 +178,23 @@ def mbox_status(context: str) -> MboxStatus:
     return "not_stated"
 
 
+_APACHE = re.compile(
+    r"\bapache(?:[\s-]+licen[cs]e)?[\s-]+(?:v(?:ersion)?\.?\s*)?2(?:\.0)?\b|\bapache[\s-]+licen[cs]e\b",
+    re.I,
+)
 _POLYFORM = re.compile(
     r"\bpolyform[\s-]+non[-\s]?commercial\b|\bnon[-\s]?commercial\s+licen[cs]e",
     re.I,
 )
 _MIT = re.compile(r"\bMIT\b")
-_MIT_HISTORY = re.compile(
-    r"(?:formerly|previously|originally|used\s+to\s+be|was\s+(?:once\s+)?(?:under\s+)?(?:the\s+)?|"
-    r"switched\s+from|moved\s+from|changed\s+from|relicensed\s+from|migrated\s+from|older\s+(?:versions?|releases?)"
-    r"[^.\n]{0,30})\s*(?:an?\s+|the\s+)?MIT\b", re.I)
+_HISTORY_CUE = re.compile(
+    r"\b(?:formerly|previously|originally|earlier(?:\s+(?:versions?|releases?))?|used\s+to\s+(?:be|use)|"
+    r"was\s+(?:once\s+)?(?:under\s+)?(?:the\s+)?|"
+    r"switched\s+from|moved\s+from|changed\s+from|relicensed\s+from|migrated\s+from|"
+    r"older\s+(?:versions?|releases?))\b",
+    re.I,
+)
+_HISTORY_RESET = re.compile(r"\b(?:to|now|currently)\b", re.I)
 _CONFLICT = re.compile(
     r"\b(?:conflict\w*|inconsisten\w*|discrepan\w*|contradict\w*|unclear|ambiguous|mixed)\b[^.\n]{0,80}\blicen[cs]",
     re.I)
@@ -188,17 +202,29 @@ _CONFLICT_REV = re.compile(
     r"\blicen[cs]\w*[^.\n]{0,80}\b(?:conflict\w*|inconsisten\w*|discrepan\w*|contradict\w*|unclear|ambiguous)\b", re.I)
 
 
+def _is_historical_license(context: str, start: int) -> bool:
+    window = context[max(0, start - 80):start]
+    clause = re.split(r"[.;\n]", window)[-1]
+    cues = list(_HISTORY_CUE.finditer(clause))
+    if not cues:
+        return False
+    tail = clause[cues[-1].end():]
+    return not _HISTORY_RESET.search(tail)
+
+
 def license_status(context: str) -> LicenseStatus:
-    polyform = bool(_POLYFORM.search(context))
-    mits = list(_MIT.finditer(context))
-    history = {m.end() for m in _MIT_HISTORY.finditer(context)}
-    live_mit = [m for m in mits if m.end() not in history]
+    apache = bool(_APACHE.search(context))
+    live_polyform = any(not _is_historical_license(context, m.start()) for m in _POLYFORM.finditer(context))
+    live_mit = any(not _is_historical_license(context, m.start()) for m in _MIT.finditer(context))
     if _CONFLICT.search(context) or _CONFLICT_REV.search(context):
         return "conflict_reported"
-    if polyform and live_mit:
+    live_count = int(apache) + int(live_polyform) + int(live_mit)
+    if live_count > 1:
         return "conflict_reported"
-    if polyform:
-        return "accurate_polyform"
+    if apache:
+        return "accurate_apache"
+    if live_polyform:
+        return "stale_polyform"
     if live_mit:
         return "stale_mit"
     return "not_stated"

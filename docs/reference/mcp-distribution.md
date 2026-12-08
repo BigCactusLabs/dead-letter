@@ -162,8 +162,8 @@ and describe the candidate accurately:
 > and inspecting diagnostics.
 > Requires uv/uvx; no live mailbox login, API key, or hosted email service.
 > Five tools; copy-only MCP bundles and explicit batch output. MBOX accepts
-> up to 256 MiB and stops after 1000 messages with a truncation flag. The public
-> package uses PolyForm Noncommercial 1.0.0, not an unrestricted OSS license.
+> up to 256 MiB and stops after 1000 messages with a truncation flag. The
+> package is licensed under Apache-2.0.
 > Tool results may be sent to the MCP client's model provider. This entry
 > leaves verification and featured status false for maintainer review.
 
@@ -181,11 +181,11 @@ bypass those requirements.
 **Description:** Convert .eml and .mbox email to clean Markdown for RAG, LLM
 pipelines, and local knowledge bases. Supports attachment bundles and
 conversion diagnostics without a mailbox account or upload service.  
-**License:** PolyForm Noncommercial 1.0.0; commercial use requires separate permission.
+**License:** Apache-2.0
 
 Awesome already has an entry. When updating it, match the existing category
-and alphabetical conventions. Do not label the project unrestricted open
-source or claim native MBOX/PST/MSG support based on installation metadata.
+and alphabetical conventions. Do not claim unsupported formats such as PST or
+MSG based on installation metadata.
 
 Smithery discontinued self-serve publishing on 2026-10-31. Its
 [owner page](https://www.smithery.ai/future) says the API, Connect, Toolbox,
@@ -216,9 +216,11 @@ no payment. The free queued review may be used later after owner sign-in.
 ## Cursor (deferred)
 
 Owner decision, September 23
-([#155](https://github.com/BigCactusLabs/dead-letter/issues/155)): deferred.
-The [Cursor plugin docs](https://cursor.com/docs/plugins) state "All plugins
-must be open source"; dead-letter uses PolyForm Noncommercial 1.0.0.
+([#155](https://github.com/BigCactusLabs/dead-letter/issues/155)): deferred
+(at that time dead-letter used PolyForm Noncommercial 1.0.0, whereas the
+[Cursor plugin docs](https://cursor.com/docs/plugins) state "All plugins
+must be open source"; the repository has since moved to Apache-2.0, so this
+can be reconsidered if a Cursor plugin manifest is wanted).
 cursor.directory's parser (`parse.ts` at `9120ca2`) would detect only the root
 portable skill, `skills/dead-letter/SKILL.md`, because the repository has no
 Cursor plugin manifest. No plugin manifest is added. Cursor's first-party

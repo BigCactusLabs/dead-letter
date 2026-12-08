@@ -1,7 +1,7 @@
 {
   "$schema": "https://context7.com/schema/context7.json",
   "projectTitle": "dead-letter (email EML/MBOX to Markdown)",
-  "description": "Python CLI, library and stdio MCP server that converts .eml files and .mbox archives, including Gmail Takeout downloads, to Markdown with YAML front matter. Runs locally. Licensed PolyForm Noncommercial 1.0.0.",
+  "description": "Python CLI, library and stdio MCP server that converts .eml files and .mbox archives, including Gmail Takeout downloads, to Markdown with YAML front matter. Runs locally. Licensed Apache-2.0.",
   "folders": ["docs/reference", "docs/recipes", "skills"],
   "excludeFolders": [
     "docs/project",

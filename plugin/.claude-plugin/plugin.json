@@ -6,7 +6,7 @@
     "name": "Big Cactus Labs"
   },
   "homepage": "https://github.com/BigCactusLabs/dead-letter",
-  "license": "PolyForm-Noncommercial-1.0.0",
+  "license": "Apache-2.0",
   "keywords": [
     "email",
     "eml",

@@ -20,6 +20,5 @@ that host or its model provider may process the returned content remotely.
 Container instructions and limitations:
 https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/containers.md
 
-License: PolyForm Noncommercial 1.0.0. This submission does not relicense the
-server or imply Docker has approved its eligibility. Maintainers and Docker
-must resolve the license review before catalog admission.
+License: Apache-2.0. This submission does not imply Docker has approved
+catalog admission.

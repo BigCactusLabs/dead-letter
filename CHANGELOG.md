@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- License changed from PolyForm Noncommercial 1.0.0 to Apache-2.0 across the
+  package, container image, MCPB bundle, Claude plugin, portable skill, and
+  discovery metadata, unifying the repository with `benchmarks/email_bench/`.
 - Claude plugin 0.4.15 pins package 0.4.12 (`dead-letter==0.4.12`) and relocks
   `plugin/uv.lock`. Plugin users get default-on hidden-HTML and Unicode-tag
   text stripping (`strip_hidden_text=True` in `default` and `clean` presets),

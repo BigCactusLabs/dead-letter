@@ -38,9 +38,9 @@ retain decoded files. Retained binaries are not automatically searchable
 text. Local conversion does not make a cloud-connected agent offline. Use
 synthetic samples, and describe the exact workflow a demo runs.
 
-Keep [PolyForm Noncommercial 1.0.0](../../LICENSE) intact across channels.
-Technical compatibility does not establish eligibility for an OSI-only
-catalog or unrestricted commercial use.
+The project is licensed under [Apache-2.0](../../LICENSE) across channels.
+Technical compatibility still does not imply catalog acceptance without
+evidence.
 
 ## Current state and verification vocabulary
 
@@ -177,8 +177,7 @@ for RAG, LLM pipelines, and local knowledge bases.
 
 **Repository:** https://github.com/BigCactusLabs/dead-letter
 
-**License:** PolyForm Noncommercial 1.0.0; commercial use requires separate
-permission under the project's licensing terms.
+**License:** Apache-2.0
 
 Use a tested, versioned install contract. Do not claim an input format,
 platform, listing, or license approval without the corresponding evidence.

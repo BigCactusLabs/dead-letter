@@ -58,8 +58,8 @@ keep them fixed across runs you intend to compare.
   answer named dead-letter (rejecting message-queue "dead-letter queue"
   mentions), cited URLs and domains, owned versus third-party citations,
   whether it stated MBOX support correctly or repeated the stale "`.eml`
-  only" claim, whether it gave the PolyForm Noncommercial 1.0.0 license,
-  the stale MIT license or a conflict, whether its install commands are
+  only" claim, whether it gave the Apache-2.0 license, a stale PolyForm
+  Noncommercial or MIT license, or a conflict, whether its install commands are
   valid, and which competing tools it named. Rank is not scored.
 - **Untrusted output:** model text is treated as data. It is only matched
   with regular expressions, and Markdown reports contain aggregates only.

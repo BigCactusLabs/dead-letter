@@ -62,8 +62,8 @@ _† The interval includes 0: on this corpus the two rows are not distinguishabl
 
 | Engine | Version | License | Options the adapter passes | Run date (UTC) | Python |
 | --- | --- | --- | --- | --- | --- |
-| dead-letter (MCP preset) | `0.4.12+source` | PolyForm-Noncommercial-1.0.0 | MCP default preset: strip_signatures=True, strip_tracking_pixels=True, strip_signature_images=True, allow_fallback_on_html_error=True, allow_html_repair_on_panic=True; thread_mode=structured | 2026-12-08 | 3.14.9 |
-| dead-letter (library defaults, full thread) | `0.4.12+source` | PolyForm-Noncommercial-1.0.0 | thread_mode=structured (the library default is latest); every other option at its ConvertOptions default | 2026-12-08 | 3.14.9 |
+| dead-letter (MCP preset) | `0.4.12+source` | Apache-2.0 | MCP default preset: strip_signatures=True, strip_tracking_pixels=True, strip_signature_images=True, allow_fallback_on_html_error=True, allow_html_repair_on_panic=True; thread_mode=structured | 2026-12-08 | 3.14.9 |
+| dead-letter (library defaults, full thread) | `0.4.12+source` | Apache-2.0 | thread_mode=structured (the library default is latest); every other option at its ConvertOptions default | 2026-12-08 | 3.14.9 |
 | ezmd | `0.1.1` | Apache-2.0 | defaults | 2026-12-08 | 3.12.12 |
 | Docling | `2.157.0` | MIT | defaults | 2026-12-08 | 3.12.12 |
 | OpenDocKit | `0.4.1` | MIT | defaults | 2026-12-08 | 3.12.12 |
@@ -72,7 +72,7 @@ _† The interval includes 0: on this corpus the two rows are not distinguishabl
 | stdlib + html2text | `2025.4.15` | GPL-3.0-or-later | body_width=0 | 2026-12-08 | 3.12.12 |
 | Unstructured | `0.27.39` | Apache-2.0 | partition_email(include_headers=True); output via elements_to_md | 2026-12-08 | 3.12.12 |
 | MarkItDown | `0.1.10` | MIT | defaults | 2026-12-08 | 3.12.12 |
-| dead-letter (latest, MCP preset) | `0.4.12+source` | PolyForm-Noncommercial-1.0.0 | MCP default preset: strip_signatures=True, strip_tracking_pixels=True, strip_signature_images=True, allow_fallback_on_html_error=True, allow_html_repair_on_panic=True; thread_mode=latest (library default) | 2026-12-08 | 3.14.9 |
+| dead-letter (latest, MCP preset) | `0.4.12+source` | Apache-2.0 | MCP default preset: strip_signatures=True, strip_tracking_pixels=True, strip_signature_images=True, allow_fallback_on_html_error=True, allow_html_repair_on_panic=True; thread_mode=latest (library default) | 2026-12-08 | 3.14.9 |
 
 ### Safety Breakdown, MBOX, Tables & Token Efficiency
 
@@ -147,19 +147,19 @@ What remains a limit:
 - **Small sample.** 56 messages and 3 archives. Noise Suppression rests on 6 fixtures, Safety on 19 and Thread on 22.
 - **String matching.** Scores check whether planted strings are present, absent or in order. Nothing here measures how well a downstream model answers questions from the converted text.
 - **Scope.** Docling, Unstructured, MarkItDown, Xberg, OpenDocKit and ezmd convert PDF, DOCX, PPTX and spreadsheets in one library; dead-letter converts `.eml` and `.mbox` only. This benchmark covers email alone.
-- **Licensing is not scored.** The comparators are MIT, Apache-2.0, PSF or GPL licensed; dead-letter is PolyForm-Noncommercial-1.0.0. The *Engines As Tested* table lists each license.
+- **Licensing is not scored.** The engines are MIT, Apache-2.0, PSF or GPL licensed. The *Engines As Tested* table lists each license.
 - **One platform.** The committed run is from one macOS arm64 machine.
 
 Planned work on these limits (rank stability under other weightings, the Thread axis, a downstream question-answering track, and independently authored data) is tracked in [#343](https://github.com/BigCactusLabs/dead-letter/issues/343). The fixtures on which dead-letter loses credit are tracked in [#340](https://github.com/BigCactusLabs/dead-letter/issues/340) (forwarded `message/rfc822` text, which dead-letter records as an attachment by design), [#341](https://github.com/BigCactusLabs/dead-letter/issues/341) (`<style>` class rules) and [#342](https://github.com/BigCactusLabs/dead-letter/issues/342) (`1px` font).
 
 Corrections are welcome, especially an adapter that should pass different options to an engine: open a pull request against [`adapters.py`](adapters.py).
 
-## Licensing Split
+## Licensing And Standalone Packaging
 
-This benchmark directory (`benchmarks/email_bench/`) is distributed under the **Apache License 2.0** (see [`LICENSE`](LICENSE) and [`pyproject.toml`](pyproject.toml)). The corpus generator, scorer, chart renderer and `stdlib-email` baseline use only the Python standard library.
+This benchmark directory (`benchmarks/email_bench/`) is distributed under the **Apache License 2.0** (see [`LICENSE`](LICENSE) and [`pyproject.toml`](pyproject.toml)) as a standalone package, matching the parent `dead-letter` repository. The corpus generator, scorer, chart renderer and `stdlib-email` baseline use only the Python standard library.
 
 - Researchers, practitioners, and maintainers of commercial or permissively licensed document tools can install, audit, extend, and cite `email-to-markdown-bench` freely under Apache-2.0.
-- The `dead-letter` engine itself remains licensed under **PolyForm-Noncommercial-1.0.0** in the parent repository and is never bundled as a dependency of `email-to-markdown-bench`; the `dead-letter-*` adapters load it dynamically only when present in the target Python interpreter.
+- The `dead-letter` engine is not bundled as a dependency of `email-to-markdown-bench`; the `dead-letter-*` adapters load it dynamically only when present in the target Python interpreter.
 
 ## Planted-Truth Corpus (56 `.eml` + 3 `.mbox`)
 

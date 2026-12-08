@@ -102,13 +102,13 @@ def artifacts(root: Path = ROOT) -> dict[str, str]:
             "MBOX calls require explicit output, accept archives up to 256 MiB, "
             "and stop after 1000 messages with a truncation flag. "
             "The MCP host may send returned text to its model provider. "
-            "PolyForm Noncommercial 1.0.0; commercial use requires separate permission."
+            "Licensed under Apache-2.0."
         ),
         "author": {"name": "Big Cactus Labs", "url": "https://github.com/BigCactusLabs"},
         "homepage": server["repository"]["url"],
         "repo": server["repository"]["url"],
         "tags": ["productivity", "data", "memory"],
-        "license": "PolyForm-Noncommercial-1.0.0",
+        "license": "Apache-2.0",
         "verified": False,
         "featured": False,
         "install": {

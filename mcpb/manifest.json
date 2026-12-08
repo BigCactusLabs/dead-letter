@@ -48,7 +48,7 @@
     }
   ],
   "keywords": ["email", "eml", "markdown", "mcp"],
-  "license": "PolyForm-Noncommercial-1.0.0",
+  "license": "Apache-2.0",
   "compatibility": {
     "claude_desktop": ">=0.10.0",
     "platforms": ["darwin", "win32", "linux"],

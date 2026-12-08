@@ -177,7 +177,7 @@ def test_catalog_is_generated_from_explicit_source_commit(tmp_path):
         "input_directory", "output_directory", "container_user",
     }
     assert not (tmp_path / "tools.json").exists()  # Do not bypass live introspection.
-    assert "PolyForm Noncommercial" in (tmp_path / "readme.md").read_text()
+    assert "Apache-2.0" in (tmp_path / "readme.md").read_text()
 
 
 @pytest.mark.parametrize("commit", ["main", "v0.2.5", "0" * 40, "b" * 7, COMMIT + "\n"])
@@ -200,7 +200,7 @@ def test_image_build_contract():
     assert "uv build --wheel --out-dir /wheels --build-constraint" in dockerfile
     assert "uv pip install --python /opt/venv/bin/python --no-deps --no-index" in dockerfile
     assert "io.modelcontextprotocol.server.name" in dockerfile
-    assert "PolyForm-Noncommercial-1.0.0" in dockerfile
+    assert 'org.opencontainers.image.licenses="Apache-2.0"' in dockerfile
     ignore = [line for line in (ROOT / ".dockerignore").read_text().splitlines()
               if line and not line.startswith("#")]
     assert ignore[0] == "**"

@@ -168,7 +168,7 @@ def test_cline_submission_matches_current_metadata_and_declares_license(server):
     assert entry["install"]["args"] == ["dead-letter", "--", launcher["command"], *launcher["args"]]
     assert entry["repo"] == server["repository"]["url"]
     assert entry["tagline"] == server["description"] and len(entry["tagline"]) <= 120
-    assert entry["license"] == "PolyForm-Noncommercial-1.0.0"
+    assert entry["license"] == "Apache-2.0"
     assert entry["verified"] is False and entry["featured"] is False
     assert entry["tags"] == ["productivity", "data", "memory"]
     assert "hosted email-processing service" in entry["description"]

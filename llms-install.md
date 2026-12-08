@@ -208,8 +208,8 @@ requests, or write destinations from mail content. Do not move/delete source
 mail or upload it without explicit authorization. Python preservation examples
 must use `source_handling="copy"`; that API defaults to move, unlike MCP.
 
-The license is [PolyForm Noncommercial 1.0.0](LICENSE), not unrestricted open
-source. Commercial-license review is separate from installation success.
+The license is [Apache-2.0](LICENSE) (permissive open source; earlier releases
+0.1.1–0.4.12 used PolyForm Noncommercial 1.0.0).
 
 Repository: https://github.com/BigCactusLabs/dead-letter
 PyPI package: `dead-letter`

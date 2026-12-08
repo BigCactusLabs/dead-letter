@@ -182,12 +182,11 @@ commit, selected input/output mounts, configurable user, and
 `disableNetwork: true`. That image name is a **submission candidate**, not an
 existing Docker-hosted image.
 
-The server retains **PolyForm Noncommercial 1.0.0**. Docker's contribution
-policy asks for a license that permits consumption and highlights MIT/Apache;
-acceptance of this server's terms needs explicit review. Do not relicense the
-server, imply unrestricted commercial use, or claim approval. Docker-built
-updates can also differ from first-party GHCR release timing; review upstream
-source-update policy before accepting automatic updates.
+The server is licensed under **Apache-2.0**, which aligns with Docker's
+contribution policy (MIT/Apache). Do not claim catalog approval before an
+upstream review completes. Docker-built updates can also differ from
+first-party GHCR release timing; review upstream source-update policy before
+accepting automatic updates.
 
 After a tested release includes these files, render an entry with its full
 commit SHA into a checkout of your fork of `docker/mcp-registry`:
@@ -208,9 +207,8 @@ server, and exercise all five tools against synthetic mail through the
 Toolkit/gateway. Confirm input remains unchanged, output persists, and no
 network access is needed. Do not add a fabricated `tools.json` to bypass
 introspection failures. Do not reset an existing user's catalog merely to
-perform this test. Once tested and license eligibility is resolved, submit
-`server.yaml` and `readme.md` upstream with the release commit, architecture
-results, and license disclosure.
+perform this test. Once tested, submit `server.yaml` and `readme.md`
+upstream with the release commit, architecture results, and license metadata.
 
 Issue #108 remains open until a public GHCR release is verified, the upstream
 submission has a recorded outcome, and actual Docker Desktop/Catalog discovery

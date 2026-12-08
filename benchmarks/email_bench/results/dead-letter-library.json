@@ -2,7 +2,7 @@
   "schema_version": 2,
   "engine": "dead-letter-library",
   "display_name": "dead-letter (library defaults, full thread)",
-  "license": "PolyForm-Noncommercial-1.0.0",
+  "license": "Apache-2.0",
   "thread_mode": "full",
   "supports_native_mbox": true,
   "config": "thread_mode=structured (the library default is latest); every other option at its ConvertOptions default",
