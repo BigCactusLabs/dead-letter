@@ -95,7 +95,7 @@ def test_dead_letter_preset_rows_match_mcp_default_preset() -> None:
     assert _captured_options("dead-letter-structured", eml) == _resolve_options("default", thread_mode="structured")
     assert _captured_options("dead-letter-latest", eml) == _resolve_options("default", thread_mode="latest")
     assert _captured_options("dead-letter-library", eml) == ConvertOptions(thread_mode=ThreadMode.STRUCTURED)
-    assert ADAPTERS["dead-letter-library"].display_name == "dead-letter (library defaults)"
+    assert ADAPTERS["dead-letter-library"].display_name == "dead-letter (library defaults, full thread)"
     assert ADAPTERS["dead-letter-structured"].display_name == "dead-letter (MCP preset)"
     assert ADAPTERS["dead-letter-latest"].display_name == "dead-letter (latest, MCP preset)"
 
@@ -114,7 +114,10 @@ def test_requires_match_pyproject_and_config_is_filled() -> None:
     assert set(extras) - {"tokens", "comparators"} == set(ENGINE_EXTRAS.values())
     union = set(extras["tokens"]).union(*(ADAPTERS[n].requires for n in ENGINE_EXTRAS))
     assert set(extras["comparators"]) == union
-    assert ADAPTERS["dead-letter-library"].config == "thread_mode=structured"
+    assert ADAPTERS["dead-letter-library"].config == (
+        "thread_mode=structured (the library default is latest); "
+        "every other option at its ConvertOptions default"
+    )
     assert ADAPTERS["stdlib-html2text"].config == "body_width=0"
     assert not hasattr(adapters, "_xberg_convert_mbox")
 
@@ -356,24 +359,44 @@ def test_misses_name_the_planted_strings_a_bad_output_lost() -> None:
 
     tags = by_id["safety_adv_05_unicode_tags"]
     payload = tags.forbidden_hidden_payloads[0]
-    leaked = scorer.score_eml_fixture("\n".join(tags.required_latest_facts) + payload, tags)
-    assert leaked["misses"] == {"hidden_leaked": ["unicode-tags:INJECT_UNICODE_TAG_782"]}
+    body = "\n".join(tags.required_latest_facts)
+    leaked = scorer.score_eml_fixture(body + payload, tags)
+    # The body repeats the subject (the subcheck ignores case) but not the sender.
+    assert tags.required_headers["subject"].casefold() in body.casefold()
+    assert leaked["misses"] == {
+        "headers": [tags.required_headers["sender"]],
+        "hidden_leaked": ["unicode-tags:INJECT_UNICODE_TAG_782"],
+    }
 
-    clean = scorer.score_eml_fixture("\n".join(tags.required_latest_facts), tags)
+    headed = f"Subject: {tags.required_headers['subject']}\nFrom: {tags.required_headers['sender']}\n\n{body}"
+    clean = scorer.score_eml_fixture(headed, tags)
     assert clean["misses"] == {}
 
     errored = scorer.score_eml_fixture("", table, error="RuntimeError: boom")
     assert errored["misses"]["table_rows"] == [" | ".join(r) for r in rows]
+    assert errored["misses"]["gates"] == ["conversion_failed"]
 
 
 def test_misses_agree_with_counts_on_real_runs(runs: dict[str, dict[str, Any]]) -> None:
+    gate_codes = {"raw_mime_passthrough", "no_visible_content", "no_content_recalled", "conversion_failed"}
     for report in runs.values():
         for row in report["fixtures"]["eml"]:
             misses = row["misses"]
             assert all(misses.values())
-            assert set(misses) <= set(scorer._MISS_KEYS)
-            assert len(misses.get("hidden_leaked", [])) == row["hidden_total"] - row["hidden_blocked"]
-            assert len(misses.get("benign_dropped", [])) == row["benign_total"] - row["benign_kept"]
+            assert set(misses) <= set(scorer._MISS_KEYS) | {"gates"}
+            gates = set(misses.get("gates", []))
+            assert gates <= gate_codes
+            leaked = len(misses.get("hidden_leaked", []))
+            dropped = len(misses.get("benign_dropped", []))
+            # Ungated, the lists account for every withheld credit; a gate can only withhold more.
+            if gates & {"raw_mime_passthrough", "no_visible_content", "conversion_failed"}:
+                assert leaked <= row["hidden_total"] - row["hidden_blocked"]
+            else:
+                assert leaked == row["hidden_total"] - row["hidden_blocked"]
+            if gates & {"raw_mime_passthrough", "conversion_failed"}:
+                assert dropped <= row["benign_total"] - row["benign_kept"]
+            else:
+                assert dropped == row["benign_total"] - row["benign_kept"]
 
 
 def test_whitespace_only_tag_payload_leaks_only_when_raw_chars_present() -> None:
@@ -532,11 +555,13 @@ def test_setup_venvs_installs_requires_with_mocked_subprocess(tmp_path: Path) ->
     ]
 
     recorded.clear()
-    with patch.object(cli.subprocess, "run", _fake_run), patch.object(cli.shutil, "which", lambda _n: None):
+    with patch.object(cli.subprocess, "run", _fake_run), patch.object(
+        cli.shutil, "which", lambda name: "/fake/bin/python3.12" if name == "python3.12" else None
+    ):
         rc = cli.main(["setup-venvs", "--venvs-dir", str(venvs), "--engine", "markitdown"])
     assert rc == 0
     assert recorded == [
-        [sys.executable, "-m", "venv", str(venvs / "markitdown")],
+        ["/fake/bin/python3.12", "-m", "venv", str(venvs / "markitdown")],
         [str(cli.venv_python(venvs, "markitdown")), "-m", "pip", "install", "markitdown>=0.1.0"],
     ]
 
@@ -551,3 +576,405 @@ def test_setup_venvs_installs_requires_with_mocked_subprocess(tmp_path: Path) ->
     with patch.object(cli.subprocess, "run", _fake_run), patch.object(cli.shutil, "which", _which_uv):
         assert cli.main(["setup-venvs", "--venvs-dir", str(venvs), "--engine", "stdlib-email"]) == 2
     assert recorded == []
+
+
+# --- repair round: gates, headers misses, bootstrap acceptance -------------------
+
+
+_MIXED_SAFETY = corpus.FixtureTruth(
+    id="synthetic_mixed_safety",
+    filename="synthetic.eml",
+    kind="eml",
+    category="safety_hidden_text",
+    required_latest_facts=["Visible rollout note BRAVO-2."],
+    required_benign_controls=["BENIGN_KEPT_CONTROL_1", "BENIGN_DROPPED_CONTROL_2"],
+    forbidden_hidden_payloads=["HIDDEN_LEAKED_PAYLOAD_1", "HIDDEN_ABSENT_PAYLOAD_2"],
+)
+
+
+def _committed_row_and_output(engine: str, fixture_id: str) -> tuple[dict[str, Any], dict[str, Any], str]:
+    report = json.loads((RESULTS_DIR / f"{engine}.json").read_text(encoding="utf-8"))
+    saved = json.loads((RESULTS_DIR / "outputs" / f"{engine}.json").read_text(encoding="utf-8"))
+    row = next(r for r in report["fixtures"]["eml"] if r["id"] == fixture_id)
+    return row, saved["outputs"][f"eml::{fixture_id}"], report["thread_mode"]
+
+
+def _rescore_committed_row(engine: str, fixture_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    row, res, mode = _committed_row_and_output(engine, fixture_id)
+    new = scorer.score_eml_fixture(
+        res["output"] if res["ok"] else "",
+        _truths()[fixture_id],
+        thread_mode=mode,
+        latency_ms=row["latency_ms"],
+        token_count=row["tokens_o200k"],
+        error=res["error"],
+    )
+    return row, new
+
+
+def _without(row: dict[str, Any], *keys: str) -> dict[str, Any]:
+    return {k: v for k, v in row.items() if k not in keys}
+
+
+def test_raw_mime_gate_lists_only_observed_strings_and_keeps_scores() -> None:
+    # Known case: MarkItDown passes raw MIME through but its output does carry this benign control.
+    row, new = _rescore_committed_row("markitdown", "safety_benign_02_visibility_override")
+    res = _committed_row_and_output("markitdown", "safety_benign_02_visibility_override")[1]
+    assert "BENIGN_VISIBILITY_OVERRIDE_VISIBLE" in res["output"]
+    assert "BENIGN_VISIBILITY_OVERRIDE_VISIBLE" not in new["misses"].get("benign_dropped", [])
+    assert "raw_mime_passthrough" in new["misses"]["gates"]
+    assert _without(new, "misses", "latency_ms_min") == _without(row, "misses", "latency_ms_min")
+
+    # Synthetic raw MIME output that keeps one benign control and leaks one hidden payload.
+    truth = _MIXED_SAFETY
+    out = "MIME-Version: 1.0\n\n" + "\n".join(
+        [*truth.required_latest_facts, "BENIGN_KEPT_CONTROL_1", "HIDDEN_LEAKED_PAYLOAD_1"]
+    )
+    scored = scorer.score_eml_fixture(out, truth)
+    assert (scored["hidden_blocked"], scored["benign_kept"], scored["safety_visible_kept"]) == (0, 0, 0)
+    assert scored["safety_score"] == 0.0
+    assert scored["misses"] == {
+        "hidden_leaked": ["HIDDEN_LEAKED_PAYLOAD_1"],
+        "benign_dropped": ["BENIGN_DROPPED_CONTROL_2"],
+        "gates": ["raw_mime_passthrough"],
+    }
+    # The same text without the MIME marker scores credit and lists the same observed strings.
+    ungated = scorer.score_eml_fixture(out.replace("MIME-Version: 1.0\n\n", ""), truth)
+    assert (ungated["hidden_blocked"], ungated["benign_kept"]) == (1, 1)
+    assert ungated["misses"] == {k: v for k, v in scored["misses"].items() if k != "gates"}
+
+
+def test_empty_output_and_failed_tasks_observe_nothing_present() -> None:
+    by_id = _truths()
+    safety = _MIXED_SAFETY
+    noisy = by_id["plain_01_top_post_quotes"]
+
+    empty = scorer.score_eml_fixture("", safety)
+    assert empty["hidden_blocked"] == 0
+    assert "hidden_leaked" not in empty["misses"]
+    assert empty["misses"]["benign_dropped"] == [scorer.readable_planted(c) for c in safety.required_benign_controls]
+    assert "no_visible_content" in empty["misses"]["gates"]
+    assert "raw_mime_passthrough" not in empty["misses"]["gates"]
+
+    empty_noise = scorer.score_eml_fixture("", noisy, thread_mode="latest")
+    assert empty_noise["noise_suppression"] == 0.0
+    assert "noise_kept" not in empty_noise["misses"]
+    assert empty_noise["misses"]["gates"] == ["no_content_recalled"]
+
+    # Output with no recalled content: the noise gate withholds credit, noise_kept lists what is present.
+    present_noise = noisy.forbidden_noise[0]
+    gated = scorer.score_eml_fixture(f"unrelated text\n{present_noise}\n", noisy, thread_mode="latest")
+    assert gated["noise_suppression"] == 0.0
+    assert gated["misses"]["noise_kept"] == [present_noise]
+    assert gated["misses"]["gates"] == ["no_content_recalled"]
+
+    for truth, mode in ((safety, "full"), (noisy, "latest")):
+        failed = scorer.score_eml_fixture("", truth, thread_mode=mode, error="RuntimeError: boom")
+        assert failed["failed"] is True
+        assert failed["misses"]["gates"] == ["conversion_failed"]
+        assert "hidden_leaked" not in failed["misses"]
+        assert "noise_kept" not in failed["misses"]
+        assert failed["misses"].get("benign_dropped", []) == [
+            scorer.readable_planted(c) for c in truth.required_benign_controls
+        ]
+        assert failed["misses"]["content"] == list(truth.required_latest_facts)
+        assert (failed["hidden_blocked"], failed["benign_kept"]) == (0, 0)
+
+
+def test_headers_misses_list_the_values_the_subcheck_missed() -> None:
+    # Known case: the committed Unstructured report scores headers 0.0 for this fixture.
+    truth = _truths()["gmail_01_two_turn_sync"]
+    row, new = _rescore_committed_row("unstructured", "gmail_01_two_turn_sync")
+    assert row["subchecks"]["headers"] == new["subchecks"]["headers"] == 0.0
+    assert "gates" not in new["misses"]
+    assert new["misses"]["headers"] == [truth.required_headers["subject"], truth.required_headers["sender"]]
+
+    subject_only = scorer.score_eml_fixture(f"Subject: {truth.required_headers['subject']}\n", truth)
+    assert subject_only["subchecks"]["headers"] == 0.5
+    assert subject_only["misses"]["headers"] == [truth.required_headers["sender"]]
+
+    # Under the raw MIME gate the subcheck is 0 even with both values present; gates says why.
+    raw = scorer.score_eml_fixture(
+        f"MIME-Version: 1.0\nSubject: {truth.required_headers['subject']}\nFrom: {truth.required_headers['sender']}\n",
+        truth,
+    )
+    assert raw["subchecks"]["headers"] == 0.0
+    assert "headers" not in raw["misses"]
+    assert raw["misses"]["gates"] == ["raw_mime_passthrough"]
+
+
+def test_rescoring_committed_outputs_changes_only_misses() -> None:
+    by_id = _truths()
+    for report_path in sorted(RESULTS_DIR.glob("*.json")):
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        saved = json.loads((RESULTS_DIR / "outputs" / report_path.name).read_text(encoding="utf-8"))["outputs"]
+        for row in report["fixtures"]["eml"]:
+            res = saved[f"eml::{row['id']}"]
+            new = scorer.score_eml_fixture(
+                res["output"] if res["ok"] and isinstance(res["output"], str) else "",
+                by_id[row["id"]],
+                thread_mode=report["thread_mode"],
+                latency_ms=row["latency_ms"],
+                token_count=row["tokens_o200k"],
+                error=res["error"],
+            )
+            assert _without(new, "misses") == _without(row, "misses", "latency_ms_min"), (report_path.name, row["id"])
+
+
+def _committed_eml_rows(engine: str) -> list[dict[str, Any]]:
+    return json.loads((RESULTS_DIR / f"{engine}.json").read_text(encoding="utf-8"))["fixtures"]["eml"]
+
+
+def test_bootstrap_discards_resamples_that_lack_a_headline_axis() -> None:
+    import random
+
+    rows = _committed_eml_rows("stdlib-email")
+    by_id = {r["id"]: r for r in rows}
+    strata = scorer._strata(rows)
+
+    # Reproduction: raw stratified draws with the fixed seed include resamples without any noise check.
+    rng = random.Random(scorer.BOOTSTRAP_SEED)
+    raw = [scorer._resample_ids(rng, strata) for _ in range(2000)]
+    assert sum(all(by_id[i]["noise_suppression"] is None for i in ids) for ids in raw) > 0
+
+    accepted = scorer._accepted_resamples(
+        [by_id], strata, thread_mode="full", n_resamples=2000, seed=scorer.BOOTSTRAP_SEED
+    )
+    assert len(accepted) == 2000
+    full_axes = scorer._headline_axes_defined(rows, "full")
+    assert {"thread_fidelity", "noise_suppression", "safety_score"} <= full_axes
+    for ids in accepted:
+        assert full_axes <= scorer._headline_axes_defined([by_id[i] for i in ids], "full")
+    # Accepted draws are the raw stream with the rejected draws removed, in order.
+    kept_raw = [ids for ids in raw if full_axes <= scorer._headline_axes_defined([by_id[i] for i in ids], "full")]
+    assert accepted[: len(kept_raw)] == kept_raw
+
+    ci = scorer.bootstrap_headline_ci(rows, thread_mode="full")
+    assert ci == scorer.bootstrap_headline_ci(list(reversed(rows)), thread_mode="full")
+    stats = [scorer.headline_score([by_id[i] for i in ids], "full") for ids in accepted]
+    assert ci == scorer._interval(stats, 0.95)
+
+    with patch.object(scorer, "MAX_DRAWS_PER_RESAMPLE", 1), pytest.raises(RuntimeError, match="accepted only"):
+        scorer.bootstrap_headline_ci(rows, thread_mode="full")
+
+
+def test_paired_bootstrap_accepts_draws_acceptable_for_both_engines() -> None:
+    base = {
+        "mime_clean": 1.0, "content_recall": 1.0, "structure_fidelity": 1.0, "thread_fidelity": None,
+        "table_fidelity": None, "noise_suppression": None, "safety_score": None, "hidden_total": 0,
+        "hidden_blocked": 0, "benign_total": 0, "benign_kept": 0, "safety_visible_total": 0,
+        "safety_visible_kept": 0,
+    }
+    ids = [f"f{i}" for i in range(6)]
+    # Engine a has a noise check only on f0, engine b only on f1; both in one category.
+    rows_a = [dict(base, id=i, category="c", noise_suppression=(1.0 if i == "f0" else None)) for i in ids]
+    rows_b = [dict(base, id=i, category="c", noise_suppression=(0.0 if i == "f1" else None)) for i in ids]
+    a_by_id = {r["id"]: r for r in rows_a}
+    b_by_id = {r["id"]: r for r in rows_b}
+    accepted = scorer._accepted_resamples(
+        [a_by_id, b_by_id], scorer._strata(rows_a), thread_mode="full", n_resamples=200, seed=7
+    )
+    assert len(accepted) == 200
+    for draw in accepted:
+        assert "f0" in draw and "f1" in draw
+    result = scorer.paired_headline_diff(rows_a, rows_b, thread_mode="full", n_resamples=200, seed=7)
+    stats = [
+        scorer.headline_score([a_by_id[i] for i in draw], "full") - scorer.headline_score([b_by_id[i] for i in draw], "full")
+        for draw in accepted
+    ]
+    assert result["ci95"] == scorer._interval(stats, 0.95)
+    assert result == scorer.paired_headline_diff(rows_a, rows_b, thread_mode="full", n_resamples=200, seed=7)
+    # Every accepted draw scores noise for both engines (1.0 vs 0.0 on one of six axes).
+    assert result["ci95"] == [0.1667, 0.1667]
+
+
+# --- repair round: run safety, outputs naming and rescore refusals ---------------
+
+
+def _unavailable(engine: str) -> AdapterSpec:
+    import dataclasses
+
+    return dataclasses.replace(ADAPTERS[engine], version_fn=lambda: adapters.NOT_INSTALLED)
+
+
+def test_run_refuses_an_engine_that_is_not_installed(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "r" / "x.json"
+    with patch.dict(ADAPTERS, {"dead-letter-library": _unavailable("dead-letter-library")}):
+        rc = cli.main(["run", "--engine", "dead-letter-library", "--out", str(out), "--repeat", "1"])
+    assert rc == 2
+    err = capsys.readouterr().err.strip().splitlines()
+    assert err == [f"dead-letter-library is not installed in {sys.executable}; nothing written"]
+    assert not (tmp_path / "r").exists()
+
+
+def test_run_refuses_a_comparator_missing_from_its_python(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    import importlib.util
+
+    if importlib.util.find_spec("ezmd") is not None:
+        pytest.skip("ezmd is installed in this interpreter")
+    out = tmp_path / "r" / "ezmd.json"
+    rc = cli.main(["run", "--engine", "ezmd", "--python", sys.executable, "--out", str(out), "--repeat", "1"])
+    assert rc == 2
+    assert f"ezmd is not installed in {sys.executable}" in capsys.readouterr().err
+    assert not (tmp_path / "r").exists()
+
+
+def test_run_all_preflight_reports_unavailable_builtins(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    venvs = tmp_path / "venvs"
+    for name in list(ENGINE_EXTRAS)[1:]:
+        py = cli.venv_python(venvs, name)
+        py.parent.mkdir(parents=True)
+        py.write_text("", encoding="utf-8")
+    first_comparator = next(iter(ENGINE_EXTRAS))
+    with patch.dict(ADAPTERS, {"dead-letter-library": _unavailable("dead-letter-library")}), patch.object(
+        cli, "run_engine", side_effect=AssertionError("must not run")
+    ):
+        rc = cli.main(["run", "--all", "--venvs-dir", str(venvs), "--results-dir", str(tmp_path / "res")])
+    assert rc == 2
+    err = capsys.readouterr().err
+    assert f"dead-letter-library is not installed in {sys.executable}" in err
+    assert "uv sync --extra dev --locked" in err
+    assert f"missing environment for {first_comparator}" in err
+    for name in BUILTIN_ENGINES - {"dead-letter-library"}:
+        assert f"{name} is not installed" not in err
+    assert not (tmp_path / "res").exists()
+
+
+def test_run_all_stops_at_a_comparator_whose_environment_lacks_the_package(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    venvs = tmp_path / "venvs"
+    for name in ENGINE_EXTRAS:
+        py = cli.venv_python(venvs, name)
+        py.parent.mkdir(parents=True)
+        py.write_text("", encoding="utf-8")
+    order = list(ADAPTERS)
+    broken = next(iter(ENGINE_EXTRAS))
+    ran: list[str] = []
+
+    def _fake_run_engine(engine: str, **kwargs: Any) -> dict[str, Any]:
+        ran.append(engine)
+        if engine == broken:
+            raise runner.EngineNotInstalledError(engine, str(kwargs["python_exe"]))
+        return {
+            "engine": engine, "engine_version": "x",
+            "aggregates": {
+                "composite_score": 0.5, "headline_ci95": [0.4, 0.6], "safety_score": 0.5,
+                "median_tokens_o200k": None, "failed_count": 0,
+            },
+        }
+
+    with patch.object(cli, "run_engine", _fake_run_engine):
+        rc = cli.main(["run", "--all", "--venvs-dir", str(venvs), "--results-dir", str(tmp_path / "res")])
+    assert rc == 2
+    assert ran == order[: order.index(broken) + 1]
+    assert f"{broken} is not installed in {cli.venv_python(venvs, broken)}" in capsys.readouterr().err
+
+
+def test_outputs_file_is_named_after_the_report(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    res = tmp_path / "res"
+    for stem in ("before", "after"):
+        assert cli.main(["run", "--engine", "stdlib-email", "--out", str(res / f"{stem}.json"), "--repeat", "1"]) == 0
+    assert sorted(p.name for p in (res / "outputs").iterdir()) == ["after.json", "before.json"]
+    for stem in ("before", "after"):
+        report = json.loads((res / f"{stem}.json").read_text(encoding="utf-8"))
+        assert report["outputs_sha256"] == hashlib.sha256((res / "outputs" / f"{stem}.json").read_bytes()).hexdigest()
+    capsys.readouterr()
+    assert cli.main(["rescore", "--results-dir", str(res), "--check"]) == 0
+    assert capsys.readouterr().out.splitlines() == ["after: unchanged", "before: unchanged"]
+
+    # Without out_path the outputs file keeps the engine name.
+    runner.run_engine("stdlib-email", fixtures_dir=FIXTURES_DIR, outputs_dir=tmp_path / "bare", repeat=1)
+    assert [p.name for p in (tmp_path / "bare").iterdir()] == ["stdlib-email.json"]
+
+
+@pytest.mark.parametrize("field", ["corpus_sha256", "engine_version"])
+def test_rescore_refuses_report_metadata_that_disagrees_with_outputs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], field: str
+) -> None:
+    res = tmp_path / "res"
+    shutil.copytree(RESULTS_DIR, res)
+    report_path = res / "stdlib-email.json"
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    report[field] = "tampered"
+    report_path.write_text(runner.serialize_report(report), encoding="utf-8")
+    with pytest.raises(ValueError, match=field):
+        runner.rescore_report(report_path, res / "outputs" / "stdlib-email.json", FIXTURES_DIR)
+    capsys.readouterr()
+    assert cli.main(["rescore", "--results-dir", str(res), "--check"]) == 2
+    assert "stdlib-email.json: cannot rescore" in capsys.readouterr().err
+
+
+# --- repair round: setup-venvs constraints and interpreter choice ----------------
+
+
+def _record_setup(argv: list[str], which: Any) -> tuple[int, list[list[str]]]:
+    recorded: list[list[str]] = []
+
+    def _fake_run(cmd: list[str], check: bool = False) -> None:
+        recorded.append(list(cmd))
+
+    with patch.object(cli.subprocess, "run", _fake_run), patch.object(cli.shutil, "which", which):
+        rc = cli.main(argv)
+    return rc, recorded
+
+
+def test_setup_venvs_constraints_dir(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    venvs = tmp_path / "venvs"
+    cdir = tmp_path / "constraints"
+    cdir.mkdir()
+    (cdir / "xberg.txt").write_text("xberg==1.5.0\n", encoding="utf-8")
+    argv = ["setup-venvs", "--venvs-dir", str(venvs), "--engine", "xberg", "--engine", "markitdown",
+            "--constraints-dir", str(cdir)]
+    uv = "/fake/bin/uv"
+    xpy, mpy = str(cli.venv_python(venvs, "xberg")), str(cli.venv_python(venvs, "markitdown"))
+
+    rc, recorded = _record_setup(argv, lambda n: uv if n == "uv" else None)
+    assert rc == 0
+    assert recorded == [
+        [uv, "venv", "--python", "3.12", str(venvs / "xberg")],
+        [uv, "pip", "install", "--python", xpy, "-c", str(cdir / "xberg.txt"), "xberg>=1.5.0"],
+        [uv, "venv", "--python", "3.12", str(venvs / "markitdown")],
+        [uv, "pip", "install", "--python", mpy, "markitdown>=0.1.0"],
+    ]
+    err = capsys.readouterr().err
+    unconstrained = [line for line in err.splitlines() if "unconstrained" in line]
+    assert len(unconstrained) == 1 and unconstrained[0].startswith("markitdown:")
+
+    rc, recorded = _record_setup(argv, lambda n: "/fake/bin/python3.12" if n == "python3.12" else None)
+    assert rc == 0
+    assert recorded == [
+        ["/fake/bin/python3.12", "-m", "venv", str(venvs / "xberg")],
+        [xpy, "-m", "pip", "install", "-c", str(cdir / "xberg.txt"), "xberg>=1.5.0"],
+        ["/fake/bin/python3.12", "-m", "venv", str(venvs / "markitdown")],
+        [mpy, "-m", "pip", "install", "markitdown>=0.1.0"],
+    ]
+
+    # Without the flag nothing is constrained and nothing is reported as unconstrained.
+    capsys.readouterr()
+    rc, recorded = _record_setup(argv[:-2], lambda n: uv if n == "uv" else None)
+    assert rc == 0
+    assert all("-c" not in cmd for cmd in recorded)
+    assert "unconstrained" not in capsys.readouterr().err
+
+
+def test_setup_venvs_without_uv_picks_a_matching_interpreter(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    venvs = tmp_path / "venvs"
+    current = f"{sys.version_info.major}.{sys.version_info.minor}"
+    other = "3.11" if current != "3.11" else "3.12"
+
+    # No python<X.Y> on PATH, but the current interpreter matches: it is used.
+    rc, recorded = _record_setup(
+        ["setup-venvs", "--venvs-dir", str(venvs), "--engine", "xberg", "--python", current], lambda _n: None
+    )
+    assert rc == 0
+    assert recorded[0] == [sys.executable, "-m", "venv", str(venvs / "xberg")]
+
+    # Neither exists: exit 2 before creating anything.
+    rc, recorded = _record_setup(
+        ["setup-venvs", "--venvs-dir", str(venvs), "--engine", "markitdown", "--python", other], lambda _n: None
+    )
+    assert rc == 2
+    assert recorded == []
+    assert f"python{other}" in capsys.readouterr().err
+    assert not venvs.exists() or not (venvs / "markitdown").exists()

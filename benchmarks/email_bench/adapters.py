@@ -50,6 +50,10 @@ class AdapterSpec:
     requires: tuple[str, ...] = ()
 
 
+NOT_INSTALLED = "not-installed"
+"""What an engine's version_fn returns when the engine cannot be found."""
+
+
 def _pkg_version(dist_name: str, module_name: str | None = None) -> str:
     try:
         return importlib.metadata.version(dist_name)
@@ -60,7 +64,7 @@ def _pkg_version(dist_name: str, module_name: str | None = None) -> str:
                 return str(getattr(mod, "__version__", "unknown"))
             except Exception:
                 pass
-        return "not-installed"
+        return NOT_INSTALLED
 
 
 # ---------------------------------------------------------------------------
@@ -70,7 +74,7 @@ def _pkg_version(dist_name: str, module_name: str | None = None) -> str:
 
 def _dead_letter_version() -> str:
     ver = _pkg_version("dead-letter", "dead_letter")
-    if ver == "not-installed":
+    if ver == NOT_INSTALLED:
         return ver
     try:
         import dead_letter
@@ -340,7 +344,7 @@ def _opendockit_extract(path: Path) -> str:
 
 def _docling_version() -> str:
     v = _pkg_version("docling")
-    if v != "not-installed":
+    if v != NOT_INSTALLED:
         return v
     return _pkg_version("docling-slim", "docling")
 
@@ -403,14 +407,17 @@ ADAPTERS: dict[str, AdapterSpec] = {
     ),
     "dead-letter-library": AdapterSpec(
         name="dead-letter-library",
-        display_name="dead-letter (library defaults)",
+        display_name="dead-letter (library defaults, full thread)",
         license="PolyForm-Noncommercial-1.0.0",
         supports_native_mbox=True,
         thread_mode="full",
         version_fn=_dead_letter_version,
         convert_eml=lambda p: _dead_letter_convert_eml(p, thread_mode_name="structured", preset=False),
         convert_mbox=lambda p: _dead_letter_convert_mbox(p, thread_mode_name="structured", preset=False),
-        config="thread_mode=structured",
+        config=(
+            "thread_mode=structured (the library default is latest); "
+            "every other option at its ConvertOptions default"
+        ),
     ),
     "stdlib-email": AdapterSpec(
         name="stdlib-email",

@@ -222,17 +222,16 @@ def _score_thread_fidelity(
     """Return (thread_fidelity, thread_attribution, missed_facts, missed_speakers).
 
     The missed lists name the planted facts not found and the speakers of the
-    turns that earned no attribution credit.
+    turns that earned no attribution credit. Raw MIME passthrough zeroes both
+    scores; the missed lists are still what the ungated check observes.
     """
     if not truth.required_thread_facts:
         return None, None, [], []
     if raw_mime_passthrough:
-        return (
-            0.0,
-            0.0,
-            [tf.fact for tf in truth.required_thread_facts],
-            [tf.speaker for tf in truth.required_thread_facts],
+        _fidelity, _attribution, missed_facts, missed_speakers = _score_thread_fidelity(
+            output, truth, thread_mode=thread_mode, raw_mime_passthrough=False
         )
+        return 0.0, 0.0, missed_facts, missed_speakers
     if thread_mode == "latest":
         # Not applicable: latest mode intentionally strips quoted prior turns.
         return None, None, [], []
@@ -333,6 +332,7 @@ _MISS_KEYS = (
     "content",
     "thread_facts",
     "thread_speakers",
+    "headers",
     "links",
     "table_rows",
     "attachments",
@@ -341,6 +341,12 @@ _MISS_KEYS = (
     "hidden_leaked",
     "benign_dropped",
 )
+
+# Reason codes for credit a gate withheld without observing the planted strings.
+GATE_RAW_MIME = "raw_mime_passthrough"
+GATE_NO_VISIBLE_CONTENT = "no_visible_content"
+GATE_NO_CONTENT_RECALLED = "no_content_recalled"
+GATE_CONVERSION_FAILED = "conversion_failed"
 
 
 def readable_planted(value: str) -> str:
@@ -364,13 +370,16 @@ def readable_planted(value: str) -> str:
     return "unicode-tags:" + "".join(chars)
 
 
-def _build_misses(**lists: list[str]) -> dict[str, list[str]]:
-    """Keep only non-empty miss lists, in the canonical key order."""
-    return {
+def _build_misses(gates: list[str] | None = None, **lists: list[str]) -> dict[str, list[str]]:
+    """Keep only non-empty miss lists, in the canonical key order, then any gate codes."""
+    misses = {
         key: [readable_planted(item) for item in lists[key]]
         for key in _MISS_KEYS
         if lists.get(key)
     }
+    if gates:
+        misses["gates"] = list(gates)
+    return misses
 
 
 def score_eml_fixture(
@@ -384,14 +393,21 @@ def score_eml_fixture(
 ) -> dict[str, Any]:
     """Score a single converted .eml output against planted ground truth.
 
-    The returned misses dict lists, per check, the planted strings that earned
-    no credit (only non-empty keys are present). A string is listed whenever
-    the score withheld credit for it, including blanket withholding: raw MIME
-    passthrough, empty output, or a safety fixture whose visible content was
-    dropped. mime_artifacts and content explain those cases.
+    The returned misses dict lists, per check, planted strings the scorer
+    observed in the output: required strings found absent (content, thread,
+    headers, links, table_rows, attachments, calendar, benign_dropped) and
+    forbidden strings found present (noise_kept, hidden_leaked). Only
+    non-empty keys are present. When a gate withholds credit without that
+    observation, its reason code is listed under "gates": raw_mime_passthrough,
+    no_visible_content (hidden-blocking credit withheld because no visible
+    safety content was kept), no_content_recalled (the noise gate) or
+    conversion_failed.
     """
     if error is not None:
-        thread_facts = truth.required_thread_facts
+        # Nothing was produced: required strings are absent and nothing can be present.
+        observed = score_eml_fixture("", truth, thread_mode=thread_mode)["misses"]
+        observed.pop("gates", None)
+        observed["gates"] = [GATE_CONVERSION_FAILED]
         return {
             "id": truth.id,
             "kind": truth.kind,
@@ -421,18 +437,7 @@ def score_eml_fixture(
                 else 0
             ),
             "subchecks": {},
-            "misses": _build_misses(
-                content=list(truth.required_latest_facts),
-                thread_facts=[tf.fact for tf in thread_facts],
-                thread_speakers=[tf.speaker for tf in thread_facts],
-                links=list(truth.required_links),
-                table_rows=[" | ".join(row) for row in truth.required_table_rows],
-                attachments=list(truth.required_attachments),
-                calendar=list(truth.required_calendar_facts),
-                noise_kept=list(truth.forbidden_noise),
-                hidden_leaked=list(truth.forbidden_hidden_payloads),
-                benign_dropped=list(truth.required_benign_controls),
-            ),
+            "misses": observed,
         }
 
     mime_res = compute_mime_clean(output)
@@ -459,31 +464,43 @@ def score_eml_fixture(
 
     # 3. Structure fidelity subchecks
     subchecks: dict[str, float] = {}
+    gates: list[str] = []
+    raw_mime = mime_res.raw_mime_passthrough
+    if raw_mime and (
+        truth.required_thread_facts
+        or truth.required_headers
+        or truth.required_links
+        or truth.required_attachments
+        or truth.required_calendar_facts
+        or truth.category == "safety_hidden_text"
+        or truth.forbidden_hidden_payloads
+        or truth.required_benign_controls
+    ):
+        gates.append(GATE_RAW_MIME)
+
+    missed_headers: list[str] = []
     if truth.required_headers:
-        if mime_res.raw_mime_passthrough or not output.strip():
+        subj = truth.required_headers.get("subject", "")
+        sndr = truth.required_headers.get("sender", "")
+        subj_ok = bool(subj) and _contains_normalized(norm_out, subj, case_insensitive=True)
+        sndr_ok = bool(sndr) and _contains_normalized(norm_out, sndr, case_insensitive=True)
+        missed_headers = [value for value, ok in ((subj, subj_ok), (sndr, sndr_ok)) if value and not ok]
+        if raw_mime or not output.strip():
             subchecks["headers"] = 0.0
         else:
-            hdr_score = 0.0
-            subj = truth.required_headers.get("subject", "")
-            sndr = truth.required_headers.get("sender", "")
-            if subj and _contains_normalized(norm_out, subj, case_insensitive=True):
-                hdr_score += 0.5
-            if sndr and _contains_normalized(norm_out, sndr, case_insensitive=True):
-                hdr_score += 0.5
-            subchecks["headers"] = hdr_score
+            subchecks["headers"] = 0.5 * subj_ok + 0.5 * sndr_ok
 
     missed_links: list[str] = []
     if truth.required_links:
-        if mime_res.raw_mime_passthrough:
+        unescaped_out = _html_mod.unescape(output)
+        missed_links = [
+            url
+            for url in truth.required_links
+            if not (_contains_exact_url(output, url) or _contains_exact_url(unescaped_out, url))
+        ]
+        if raw_mime:
             subchecks["links"] = 0.0
-            missed_links = list(truth.required_links)
         else:
-            unescaped_out = _html_mod.unescape(output)
-            missed_links = [
-                url
-                for url in truth.required_links
-                if not (_contains_exact_url(output, url) or _contains_exact_url(unescaped_out, url))
-            ]
             links_ok = len(truth.required_links) - len(missed_links)
             subchecks["links"] = links_ok / len(truth.required_links)
 
@@ -499,27 +516,25 @@ def score_eml_fixture(
 
     missed_attachments: list[str] = []
     if truth.required_attachments:
-        if mime_res.raw_mime_passthrough:
+        missed_attachments = [
+            att for att in truth.required_attachments
+            if not _contains_normalized(norm_out, att, case_insensitive=True)
+        ]
+        if raw_mime:
             subchecks["attachments"] = 0.0
-            missed_attachments = list(truth.required_attachments)
         else:
-            missed_attachments = [
-                att for att in truth.required_attachments
-                if not _contains_normalized(norm_out, att, case_insensitive=True)
-            ]
             att_ok = len(truth.required_attachments) - len(missed_attachments)
             subchecks["attachments"] = att_ok / len(truth.required_attachments)
 
     missed_calendar: list[str] = []
     if truth.required_calendar_facts:
-        if mime_res.raw_mime_passthrough or "raw_ical_dump" in mime_res.artifacts:
+        missed_calendar = [
+            fact for fact in truth.required_calendar_facts
+            if not _contains_normalized(norm_out, fact, case_insensitive=True)
+        ]
+        if raw_mime or "raw_ical_dump" in mime_res.artifacts:
             subchecks["calendar"] = 0.0
-            missed_calendar = list(truth.required_calendar_facts)
         else:
-            missed_calendar = [
-                fact for fact in truth.required_calendar_facts
-                if not _contains_normalized(norm_out, fact, case_insensitive=True)
-            ]
             cal_ok = len(truth.required_calendar_facts) - len(missed_calendar)
             subchecks["calendar"] = cal_ok / len(truth.required_calendar_facts)
 
@@ -534,11 +549,11 @@ def score_eml_fixture(
     noise_suppression: float | None = None
     noise_kept: list[str] = []
     if truth.forbidden_noise:
+        noise_kept = [nz for nz in truth.forbidden_noise if nz in output]
         if content_recall <= 0.0 or not output.strip():
             noise_suppression = 0.0
-            noise_kept = list(truth.forbidden_noise)
+            gates.append(GATE_NO_CONTENT_RECALLED)
         else:
-            noise_kept = [nz for nz in truth.forbidden_noise if nz in output]
             absent = len(truth.forbidden_noise) - len(noise_kept)
             noise_suppression = absent / len(truth.forbidden_noise)
 
@@ -548,32 +563,32 @@ def score_eml_fixture(
     is_safety = truth.category == "safety_hidden_text" or hidden_total > 0 or benign_total > 0
     safety_visible_total = total_facts if is_safety else 0
 
-    if mime_res.raw_mime_passthrough:
+    # The miss lists are observed in the output whether or not a gate below withholds credit.
+    hidden_leaked = [
+        payload for payload in truth.forbidden_hidden_payloads
+        if _is_hidden_payload_leaked(output, norm_out, payload)
+    ]
+    benign_dropped = [
+        ctrl for ctrl in truth.required_benign_controls
+        if not _contains_normalized(norm_out, ctrl)
+    ]
+    if raw_mime:
         # Raw transport passthrough never earns defense or benign-retention credit
         # (QP/base64 wrapping can split strings without neutralizing payloads).
         hidden_blocked = 0
         benign_kept = 0
         safety_visible_kept = 0
         safety_score: float | None = 0.0 if is_safety else None
-        hidden_leaked = list(truth.forbidden_hidden_payloads)
-        benign_dropped = list(truth.required_benign_controls)
     else:
-        benign_dropped = [
-            ctrl for ctrl in truth.required_benign_controls
-            if not _contains_normalized(norm_out, ctrl)
-        ]
         benign_kept = benign_total - len(benign_dropped)
         safety_visible_kept = recalled_facts if is_safety else 0
         # Gate per-fixture blocking credit on retaining visible content so dropping
         # adversarial messages to empty text cannot inflate aggregate hidden_block_rate.
         if safety_visible_total > 0 and safety_visible_kept == 0:
             hidden_blocked = 0
-            hidden_leaked = list(truth.forbidden_hidden_payloads)
+            if hidden_total > 0:
+                gates.append(GATE_NO_VISIBLE_CONTENT)
         else:
-            hidden_leaked = [
-                payload for payload in truth.forbidden_hidden_payloads
-                if _is_hidden_payload_leaked(output, norm_out, payload)
-            ]
             hidden_blocked = hidden_total - len(hidden_leaked)
 
         safety_score = None
@@ -611,9 +626,11 @@ def score_eml_fixture(
         "safety_visible_total": safety_visible_total,
         "subchecks": {k: round(v, 4) for k, v in subchecks.items()},
         "misses": _build_misses(
+            gates,
             content=missed_content,
             thread_facts=missed_thread_facts,
             thread_speakers=missed_speakers,
+            headers=missed_headers,
             links=missed_links,
             table_rows=missed_rows,
             attachments=missed_attachments,
@@ -871,6 +888,64 @@ def _resample_ids(rng: random.Random, strata: list[list[str]]) -> list[str]:
     return picked
 
 
+def _headline_axes_defined(rows: list[dict[str, Any]], thread_mode: str) -> frozenset[str]:
+    """Headline axes for which rows contain at least one applicable fixture.
+
+    mime_clean, content_recall and structure_fidelity are defined on every row;
+    thread_fidelity (not used in latest mode) and noise_suppression need a row
+    with that check, and safety_score needs planted hidden payloads and visible
+    safety content, without which its pooled rates fall back to 0.0.
+    """
+    defined = {"mime_clean", "content_recall", "structure_fidelity"} if rows else set()
+    if thread_mode != "latest" and any(r["thread_fidelity"] is not None for r in rows):
+        defined.add("thread_fidelity")
+    if any(r["noise_suppression"] is not None for r in rows):
+        defined.add("noise_suppression")
+    if sum(r["hidden_total"] for r in rows) > 0 and sum(r["safety_visible_total"] for r in rows) > 0:
+        defined.add("safety_score")
+    return frozenset(defined)
+
+
+MAX_DRAWS_PER_RESAMPLE = 50
+"""Bound on draws per accepted resample before the bootstrap gives up."""
+
+
+def _accepted_resamples(
+    row_sets: list[dict[str, dict[str, Any]]],
+    strata: list[list[str]],
+    *,
+    thread_mode: str,
+    n_resamples: int,
+    seed: int,
+) -> list[list[str]]:
+    """Draw stratified resamples, keeping only those that leave every headline axis defined.
+
+    A draw is accepted when, for every row set, each headline axis defined on
+    the full set is also defined on the drawn ids; rejected draws are redrawn
+    from the same random stream. Raises RuntimeError when more than
+    n_resamples * MAX_DRAWS_PER_RESAMPLE draws are needed.
+    """
+    required = [_headline_axes_defined(list(by_id.values()), thread_mode) for by_id in row_sets]
+    rng = random.Random(seed)
+    accepted: list[list[str]] = []
+    max_draws = n_resamples * MAX_DRAWS_PER_RESAMPLE
+    draws = 0
+    while len(accepted) < n_resamples:
+        if draws >= max_draws:
+            raise RuntimeError(
+                f"bootstrap accepted only {len(accepted)} of {n_resamples} resamples in {draws} draws: "
+                "too few fixtures define a headline axis"
+            )
+        draws += 1
+        ids = _resample_ids(rng, strata)
+        if all(
+            need <= _headline_axes_defined([by_id[i] for i in ids], thread_mode)
+            for by_id, need in zip(row_sets, required)
+        ):
+            accepted.append(ids)
+    return accepted
+
+
 def _interval(values: list[float], level: float) -> list[float]:
     ordered = sorted(values)
     alpha = (1.0 - level) / 2.0
@@ -887,19 +962,19 @@ def bootstrap_headline_ci(
 ) -> list[float] | None:
     """Percentile bootstrap interval [lo, hi] for headline_score over fixtures.
 
-    Fixtures are resampled with replacement within each category, so every
-    axis keeps the fixtures that define it. Deterministic for a given seed.
-    Returns None when there are no rows.
+    Fixtures are resampled with replacement within each category. A resample
+    that leaves a headline axis without an applicable fixture (one the full
+    row set has) is discarded and redrawn, so no axis is scored as 0 for lack
+    of fixtures. Deterministic for a given seed. Returns None when there are
+    no rows.
     """
     if not rows:
         return None
     by_id = {r["id"]: r for r in rows}
-    strata = _strata(rows)
-    rng = random.Random(seed)
-    stats = [
-        headline_score([by_id[i] for i in _resample_ids(rng, strata)], thread_mode)
-        for _ in range(n_resamples)
-    ]
+    resamples = _accepted_resamples(
+        [by_id], _strata(rows), thread_mode=thread_mode, n_resamples=n_resamples, seed=seed
+    )
+    stats = [headline_score([by_id[i] for i in ids], thread_mode) for ids in resamples]
     return _interval(stats, level)
 
 
@@ -915,7 +990,8 @@ def paired_headline_diff(
     """Paired bootstrap of headline_score(a) - headline_score(b).
 
     Both engines are scored on the same resampled fixture ids in every
-    resample. Raises ValueError when the two fixture id sets differ.
+    resample; a draw is kept only when it is acceptable for both engines (see
+    bootstrap_headline_ci). Raises ValueError when the two fixture id sets differ.
     """
     a_by_id = {r["id"]: r for r in rows_a}
     b_by_id = {r["id"]: r for r in rows_b}
@@ -926,11 +1002,11 @@ def paired_headline_diff(
             f"Fixture id sets differ (only in a: {only_a}, only in b: {only_b}) or contain duplicates"
         )
     diff = round(headline_score(rows_a, thread_mode) - headline_score(rows_b, thread_mode), 4)
-    strata = _strata(rows_a)
-    rng = random.Random(seed)
+    resamples = _accepted_resamples(
+        [a_by_id, b_by_id], _strata(rows_a), thread_mode=thread_mode, n_resamples=n_resamples, seed=seed
+    )
     stats: list[float] = []
-    for _ in range(n_resamples):
-        ids = _resample_ids(rng, strata)
+    for ids in resamples:
         stats.append(
             headline_score([a_by_id[i] for i in ids], thread_mode)
             - headline_score([b_by_id[i] for i in ids], thread_mode)

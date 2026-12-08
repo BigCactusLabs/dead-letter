@@ -14,7 +14,15 @@ from typing import Any, Sequence
 from .adapters import ADAPTERS, DEFAULT_REPEAT
 from .charts import render_charts_and_tables
 from .corpus import DEFAULT_FIXTURES_DIR, generate_corpus, load_ground_truth
-from .runner import DEFAULT_RESULTS_DIR, list_engines, rescore_report, run_engine, serialize_report
+from .adapters import NOT_INSTALLED
+from .runner import (
+    DEFAULT_RESULTS_DIR,
+    EngineNotInstalledError,
+    list_engines,
+    rescore_report,
+    run_engine,
+    serialize_report,
+)
 from .scorer import score_eml_fixture, score_mbox_fixture
 
 DEFAULT_CHARTS_DIR = Path(__file__).resolve().parent / "charts"
@@ -61,20 +69,26 @@ def _print_summary(report: dict[str, Any], out_path: Path) -> None:
     )
 
 
-def _run_one(args: argparse.Namespace, engine: str, out_path: Path, python_exe: str | None) -> None:
+def _run_one(args: argparse.Namespace, engine: str, out_path: Path, python_exe: str | None) -> bool:
+    """Run one engine and print its summary; False, with nothing written, when it is not installed."""
     outputs_dir = None
     if not args.no_outputs:
         outputs_dir = Path(args.outputs_dir) if args.outputs_dir else out_path.parent / "outputs"
-    report = run_engine(
-        engine,
-        fixtures_dir=Path(args.fixtures_dir),
-        out_path=out_path,
-        python_exe=python_exe,
-        include_splitter=not args.no_splitter,
-        repeat=args.repeat,
-        outputs_dir=outputs_dir,
-    )
+    try:
+        report = run_engine(
+            engine,
+            fixtures_dir=Path(args.fixtures_dir),
+            out_path=out_path,
+            python_exe=python_exe,
+            include_splitter=not args.no_splitter,
+            repeat=args.repeat,
+            outputs_dir=outputs_dir,
+        )
+    except EngineNotInstalledError as exc:
+        print(f"{exc.engine} is not installed in {exc.interpreter}; nothing written", file=sys.stderr)
+        return False
     _print_summary(report, out_path)
+    return True
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
@@ -83,8 +97,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         return 2
     if not args.all:
         out_path = Path(args.out) if args.out else DEFAULT_RESULTS_DIR / f"{args.engine}.json"
-        _run_one(args, args.engine, out_path, args.python)
-        return 0
+        return 0 if _run_one(args, args.engine, out_path, args.python) else 2
 
     if not args.venvs_dir:
         print("--all requires --venvs-dir DIR", file=sys.stderr)
@@ -96,16 +109,27 @@ def _cmd_run(args: argparse.Namespace) -> int:
     results_dir = Path(args.results_dir)
     plan: list[tuple[str, str | None]] = []
     missing: list[tuple[str, Path]] = []
+    unavailable: list[str] = []
     for engine in list_engines():
         spec = ADAPTERS[engine]
         if not spec.requires:
-            plan.append((engine, None))
+            # Built-ins run in this interpreter, which may still lack the engine.
+            if spec.version_fn() == NOT_INSTALLED:
+                unavailable.append(engine)
+            else:
+                plan.append((engine, None))
             continue
         py = venv_python(venvs_dir, engine)
         if py.exists():
             plan.append((engine, str(py)))
         else:
             missing.append((engine, py))
+    for engine in unavailable:
+        print(
+            f"{engine} is not installed in {sys.executable}; built-in engines run in the harness "
+            "interpreter, so run from the repository's `uv sync --extra dev --locked` environment",
+            file=sys.stderr,
+        )
     if missing:
         for engine, py in missing:
             print(f"missing environment for {engine}: {py} not found", file=sys.stderr)
@@ -114,9 +138,11 @@ def _cmd_run(args: argparse.Namespace) -> int:
             f"Create them with: email-bench setup-venvs --venvs-dir {venvs_dir} {names}",
             file=sys.stderr,
         )
+    if unavailable or missing:
         return 2
     for engine, py in plan:
-        _run_one(args, engine, results_dir / f"{engine}.json", py)
+        if not _run_one(args, engine, results_dir / f"{engine}.json", py):
+            return 2
     return 0
 
 
@@ -131,21 +157,41 @@ def _cmd_setup_venvs(args: argparse.Namespace) -> int:
             print(f"{engine} runs in the harness interpreter and needs no environment", file=sys.stderr)
             return 2
     uv = shutil.which("uv")
+    base: str | None = None
+    if not uv and any(not venv_python(venvs_dir, engine).exists() for engine in engines):
+        base = shutil.which(f"python{args.python}")
+        if base is None:
+            if f"{sys.version_info.major}.{sys.version_info.minor}" != args.python:
+                print(
+                    f"uv is not on PATH and neither is python{args.python}; the current interpreter "
+                    f"{sys.executable} is Python {sys.version_info.major}.{sys.version_info.minor}",
+                    file=sys.stderr,
+                )
+                return 2
+            base = sys.executable
+    constraints_dir = Path(args.constraints_dir) if args.constraints_dir else None
     for engine in engines:
         env_dir = venvs_dir / engine
         py = venv_python(venvs_dir, engine)
         requires = list(ADAPTERS[engine].requires)
+        constraint_args: list[str] = []
+        if constraints_dir is not None:
+            constraints = constraints_dir / f"{engine}.txt"
+            if constraints.is_file():
+                constraint_args = ["-c", str(constraints)]
+            else:
+                print(f"{engine}: no {constraints}; installing unconstrained", file=sys.stderr)
         if uv:
             commands: list[list[str]] = []
             if not py.exists():
                 commands.append([uv, "venv", "--python", args.python, str(env_dir)])
-            commands.append([uv, "pip", "install", "--python", str(py), *requires])
+            commands.append([uv, "pip", "install", "--python", str(py), *constraint_args, *requires])
         else:
-            base = shutil.which(f"python{args.python}") or sys.executable
             commands = []
             if not py.exists():
+                assert base is not None
                 commands.append([base, "-m", "venv", str(env_dir)])
-            commands.append([str(py), "-m", "pip", "install", *requires])
+            commands.append([str(py), "-m", "pip", "install", *constraint_args, *requires])
         print(f"setting up {engine} in {env_dir}", file=sys.stderr)
         for cmd in commands:
             try:
@@ -173,23 +219,24 @@ def _cmd_rescore(args: argparse.Namespace) -> int:
         if not isinstance(current, dict) or "aggregates" not in current or "engine" not in current:
             continue
         seen += 1
-        engine = current["engine"]
+        # Each report <name>.json is paired with <outputs-dir>/<name>.json.
+        name = report_path.stem
         try:
-            new_report = rescore_report(report_path, outputs_dir / f"{engine}.json", fixtures_dir)
+            new_report = rescore_report(report_path, outputs_dir / report_path.name, fixtures_dir)
         except (OSError, ValueError, KeyError) as exc:
             print(f"{report_path.name}: cannot rescore: {exc}", file=sys.stderr)
             errors += 1
             continue
         new_text = serialize_report(new_report)
         if new_text == report_path.read_text(encoding="utf-8"):
-            print(f"{engine}: unchanged")
+            print(f"{name}: unchanged")
             continue
-        differs.append(engine)
+        differs.append(name)
         if args.check:
-            print(f"{engine}: differs")
+            print(f"{name}: differs")
         else:
             report_path.write_text(new_text, encoding="utf-8")
-            print(f"{engine}: rewritten")
+            print(f"{name}: rewritten")
     if seen == 0:
         print(f"No reports found in {results_dir}", file=sys.stderr)
         return 2
@@ -281,6 +328,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Engine to set up (repeatable; default: every comparator).",
     )
     p_setup.add_argument("--python", default="3.12", help="Python version for new environments (default 3.12).")
+    p_setup.add_argument(
+        "--constraints-dir",
+        default=None,
+        help="Install each engine with DIR/<engine>.txt as a pip constraints file when it exists.",
+    )
     p_setup.set_defaults(func=_cmd_setup_venvs)
 
     p_rescore = sub.add_parser("rescore", help="Re-score reports from their saved outputs with the current scorer.")

@@ -9,11 +9,12 @@ import mailbox
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 from typing import Any, Callable
 
-from .adapters import ADAPTERS, DEFAULT_REPEAT, execute_tasks, get_adapter
+from .adapters import ADAPTERS, DEFAULT_REPEAT, NOT_INSTALLED, execute_tasks, get_adapter
 from .corpus import DEFAULT_FIXTURES_DIR, FixtureTruth, load_ground_truth
 from .scorer import aggregate_scores, score_eml_fixture, score_mbox_fixture
 
@@ -281,6 +282,15 @@ def serialize_outputs(payload: dict[str, Any]) -> bytes:
     return (json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
 
 
+class EngineNotInstalledError(RuntimeError):
+    """The engine's version probe reported "not-installed" in the interpreter that ran it."""
+
+    def __init__(self, engine: str, interpreter: str) -> None:
+        super().__init__(f"{engine} is not installed in {interpreter}")
+        self.engine = engine
+        self.interpreter = interpreter
+
+
 def run_engine(
     engine: str,
     *,
@@ -296,7 +306,10 @@ def run_engine(
     """Run a benchmark engine across all corpus fixtures and write JSON results.
 
     When outputs_dir is given, every task's raw output is saved to
-    <outputs_dir>/<engine>.json so the report can be re-scored later.
+    <outputs_dir>/<out_path.stem>.json (<outputs_dir>/<engine>.json when
+    out_path is None) so the report can be re-scored later. Raises
+    EngineNotInstalledError, writing nothing, when the worker's version probe
+    reports the engine as not installed.
     """
     spec = get_adapter(engine)
     gt_file = fixtures_dir / "ground_truth.json"
@@ -344,6 +357,9 @@ def run_engine(
             timeout_seconds=worker_timeout_seconds,
             repeat=repeat,
         )
+
+    if worker_payload["engine_version"] == NOT_INSTALLED:
+        raise EngineNotInstalledError(spec.name, str(python_exe) if python_exe is not None else sys.executable)
 
     by_task_id = {item["id"]: item for item in worker_payload["results"]}
     outputs = {
@@ -406,7 +422,8 @@ def run_engine(
         }
         data = serialize_outputs(outputs_payload)
         outputs_dir.mkdir(parents=True, exist_ok=True)
-        (outputs_dir / f"{spec.name}.json").write_bytes(data)
+        outputs_name = out_path.stem if out_path is not None else spec.name
+        (outputs_dir / f"{outputs_name}.json").write_bytes(data)
         report["outputs_sha256"] = hashlib.sha256(data).hexdigest()
 
     report["aggregates"] = aggregates
@@ -429,8 +446,9 @@ def rescore_report(report_path: Path, outputs_path: Path, fixtures_dir: Path = D
     Engine metadata, the timestamp, latencies and stored token counts are kept;
     token counts are recounted only when the tiktoken encoder is available.
     Raises ValueError when the outputs file's SHA-256 differs from the report's
-    outputs_sha256, when the report has none, or when the outputs' corpus_sha256
-    differs from the fixtures dir's ground truth.
+    outputs_sha256, when the report has none, when the outputs' corpus_sha256
+    differs from the fixtures dir's ground truth, or when the report's
+    corpus_sha256 or engine_version differs from the saved outputs'.
     """
     report = json.loads(Path(report_path).read_text(encoding="utf-8"))
     expected_sha = report.get("outputs_sha256")
@@ -445,6 +463,12 @@ def rescore_report(report_path: Path, outputs_path: Path, fixtures_dir: Path = D
     saved = json.loads(outputs_bytes.decode("utf-8"))
     if saved.get("engine") != report.get("engine"):
         raise ValueError(f"{outputs_path}: outputs engine {saved.get('engine')!r} != report engine {report.get('engine')!r}")
+    for field in ("corpus_sha256", "engine_version"):
+        if report.get(field) != saved.get(field):
+            raise ValueError(
+                f"{report_path}: report {field} {report.get(field)!r} does not match "
+                f"the saved outputs' {saved.get(field)!r}"
+            )
     corpus_sha256 = _sha256_file(Path(fixtures_dir) / "ground_truth.json")
     if saved.get("corpus_sha256") != corpus_sha256:
         raise ValueError(
