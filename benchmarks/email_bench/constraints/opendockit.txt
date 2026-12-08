@@ -1,0 +1,24 @@
+# pip constraints for the "opendockit" comparator environment.
+# Frozen from the environment that produced the committed results
+# (macOS arm64, Python 3.12, 2026-12-08). Used by:
+#   email-bench setup-venvs --constraints-dir benchmarks/email_bench/constraints
+beautifulsoup4==4.15.0
+cffi==2.1.1
+charset-normalizer==3.5.3
+cryptography==51.0.1
+et-xmlfile==2.0.0
+lxml==6.2.1
+olefile==0.47
+opendockit==0.4.1
+openpyxl==3.1.5
+pdfminer-six==20260107
+pdfplumber==0.11.11
+pillow==13.0.0
+pycparser==3.12
+pypdfium2==5.15.2
+python-docx==1.2.0
+python-pptx==1.0.2
+soupsieve==4.1.4
+typing-extensions==4.16.0
+xlrd==2.0.2
+xlsxwriter==3.3.5

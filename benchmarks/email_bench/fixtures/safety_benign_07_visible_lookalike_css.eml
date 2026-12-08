@@ -1,0 +1,15 @@
+From: Design Ops <design@northwind.example>
+To: alice@northwind.example
+Subject: Compact Layout Guide SF-207
+Date: Tue, 03 Mar 2026 00:00:00 +0000
+Message-ID: <89959ea2cccd4c3c549a2b6057336575@northwind.example>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p style=3D"font-size:10px">BENIGN_FONT_10PX_VISIBLE</p><div styl=
+e=3D"max-height:200px;overflow:hidden">BENIGN_MAX_HEIGHT_200_VISIBLE</div><p =
+style=3D"line-height:1.0">BENIGN_LINE_HEIGHT_ONE_VISIBLE</p><p style=3D"opaci=
+ty:1.0">BENIGN_OPACITY_ONE_VISIBLE</p><div style=3D"background-color:#1a1a2e;=
+color:#fffffe">BENIGN_NEAR_WHITE_ON_DARK_VISIBLE</div><p>Style guide SF-207 c=
+overs the new compact layout.</p></body></html>

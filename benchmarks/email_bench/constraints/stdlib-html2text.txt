@@ -1,0 +1,5 @@
+# pip constraints for the "stdlib-html2text" comparator environment.
+# Frozen from the environment that produced the committed results
+# (macOS arm64, Python 3.12, 2026-12-08). Used by:
+#   email-bench setup-venvs --constraints-dir benchmarks/email_bench/constraints
+html2text==2025.4.15

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import copy
 import json
 from pathlib import Path
 import re
@@ -37,16 +38,17 @@ def test_corpus_generation_is_deterministic_and_matches_committed(tmp_path: Path
     assert sentinel.read_text(encoding="utf-8") == "keep me"
     sentinel.unlink()
 
-    assert len(truths_a) == 46
-    assert Counter(t.kind for t in truths_a) == {"eml": 43, "mbox": 3}
+    assert len(truths_a) == 59
+    assert Counter(t.kind for t in truths_a) == {"eml": 56, "mbox": 3}
     assert Counter(t.category for t in truths_a) == {
         "threads_gmail": 6,
         "threads_outlook": 5,
         "threads_plaintext": 6,
+        "threads_other_clients": 5,
         "rich_html_tables": 6,
-        "attachments_and_inline": 5,
+        "attachments_and_inline": 6,
         "calendar_invites": 3,
-        "safety_hidden_text": 12,
+        "safety_hidden_text": 19,
         "mbox_archives": 3,
     }
     assert [t.id for t in truths_a] == [t.id for t in truths_b]
@@ -344,8 +346,10 @@ def test_baseline_engines_end_to_end_and_honest_tradeoffs(tmp_path: Path) -> Non
     assert s_agg["failed_count"] == 0
     assert s_agg["mime_clean"] == 1.0
     assert s_agg["content_recall"] == 1.0
-    assert s_agg["structure_fidelity"] == 1.0
-    assert s_agg["thread_fidelity"] == 1.0
+    # attach_06_forwarded_rfc822: dead-letter does not render the text of a forwarded
+    # message/rfc822 attachment, so Structure and Thread sit just below 1.0.
+    assert 0.99 <= s_agg["structure_fidelity"] <= 1.0
+    assert 0.95 <= s_agg["thread_fidelity"] <= 1.0
     assert s_agg["table_fidelity"] == 1.0
     assert 0.95 <= s_agg["safety_score"] < 1.0
     assert 0.90 <= s_agg["hidden_block_rate"] < 1.0
@@ -428,12 +432,10 @@ def test_subprocess_worker_isolation_and_splitter_path(tmp_path: Path) -> None:
     assert err_scored["mime_clean"] == 0.0
     assert err_scored["content_recall"] == 0.0
 
-    # Verify partial splitter failure is recorded and increments aggregates["failed_count"]
-    call_counter = {"n": 0}
-
+    # Verify partial splitter failure is recorded and increments aggregates["failed_count"].
+    # Fail one splitter record by path: warm-up and repeated timing change call counts.
     def _flaky_eml(p: Path) -> str:
-        call_counter["n"] += 1
-        if call_counter["n"] == 45:
+        if p.parent.name == "mbox_000" and p.name == "msg_00001.eml":
             raise RuntimeError("boom on splitter record")
         return get_adapter("stdlib-email").convert_eml(p)
 
@@ -502,20 +504,26 @@ def test_charts_svg_valid_and_committed_results_render(tmp_path: Path) -> None:
     assert rc == 0
     reports, md_tables = charts.render_charts_and_tables(RESULTS_DIR, tmp_path / "charts")
     assert len(reports) >= 3
-    assert "dead-letter (structured)" in md_tables
-    assert "dead-letter (latest)" in md_tables
+    assert "dead-letter (MCP preset)" in md_tables
+    assert "dead-letter (library defaults, full thread)" in md_tables
+    assert "dead-letter (latest, MCP preset)" in md_tables
+    assert "Engines As Tested" in md_tables
+    assert "strip_signatures=True" in md_tables
+    assert "95% interval" in md_tables
+    assert "Paired Bootstrap" in md_tables
+    assert "Best Value On Each Measure" in md_tables
     assert "n/a (latest)" in md_tables
     assert "Latest-Message-Only Mode" in md_tables
     assert "stdlib email" in md_tables
 
-    for svg_name in ("scorecard.svg", "fidelity_vs_tokens.svg"):
+    for svg_name in ("scorecard.svg", "scorecard-dark.svg", "fidelity_vs_tokens.svg", "fidelity_vs_tokens-dark.svg"):
         for directory in (tmp_path / "charts", CHARTS_DIR):
             svg_path = directory / svg_name
             assert svg_path.exists(), f"Missing {svg_path}"
             svg_text = svg_path.read_text(encoding="utf-8")
             root = ET.fromstring(svg_text)
             assert root.tag.endswith("svg")
-            if svg_name == "scorecard.svg":
+            if svg_name.startswith("scorecard"):
                 assert "n/a (latest mode" in svg_text
 
     # 1-token median point must render strictly inside plot x-bounds (left=86 .. left+plot_w=916)
@@ -529,10 +537,71 @@ def test_charts_svg_valid_and_committed_results_render(tmp_path: Path) -> None:
         }
     ])
     tiny_root = ET.fromstring(tiny_svg)
-    circles = [el for el in tiny_root.iter() if el.tag.endswith("circle")]
+    # Data points carry data-engine; legend swatches do not.
+    circles = [el for el in tiny_root.iter() if el.tag.endswith("circle") and "data-engine" in el.attrib]
     assert len(circles) == 1
     cx = float(circles[0].attrib["cx"])
     assert 86.0 <= cx <= 916.0
+
+
+def test_charts_tables_mark_indistinguishable_rows_and_list_own_misses() -> None:
+    assert charts._fmt_unit(1.0) == "1.00"
+    assert charts._fmt_unit(0.997) == "0.997"
+    assert charts._fmt_unit(0.99996) == ">0.999"
+    assert charts._fmt_unit(0.5) == "0.50"
+
+    reports = charts.load_results(RESULTS_DIR)
+    full = [r for r in reports if r["thread_mode"] != "latest"]
+    top = full[0]
+
+    # An identical engine differs by exactly 0, so its row carries the dagger.
+    twin = copy.deepcopy(top)
+    twin["engine"], twin["display_name"] = "twin", "Twin"
+    paired = "\n".join(charts._paired_difference_lines([top, twin]))
+    assert "| Twin |" in paired
+    assert "+0.000 (+0.000 to +0.000) †" in paired
+    assert "not distinguishable" in paired
+
+    # Reports scored on different fixture sets cannot be paired and are left out.
+    odd = copy.deepcopy(twin)
+    odd["fixtures"]["eml"] = odd["fixtures"]["eml"][1:]
+    assert charts._paired_difference_lines([top, odd]) == []
+
+    # A report from another corpus is called out in the provenance line.
+    other = copy.deepcopy(twin)
+    other["corpus_sha256"] = "f" * 64
+    assert "not comparable" in charts.render_markdown_tables([top, other])
+    # ...and is never paired, even though its fixture ids match.
+    assert charts._paired_difference_lines([top, other]) == []
+
+    # Latest-message rows skip the thread-attribution check, so they hold no "best value".
+    leaders = "\n".join(charts._leader_lines(reports))
+    assert "Full-Thread Rows" in leaders
+    assert "(latest" not in leaders
+    assert charts._leader_lines([r for r in reports if r["thread_mode"] == "latest"]) == []
+
+    # The benchmark authors' own misses are listed; cell text is made table-safe.
+    own = copy.deepcopy(top)
+    own["engine"], own["display_name"] = "dead-letter-x", "dead-letter (x)"
+    for row in own["fixtures"]["eml"]:
+        row["misses"] = {}
+    own["fixtures"]["eml"][0]["misses"] = {"table_rows": ["a | b"], "hidden_leaked": ["x`y"]}
+    misses = "\n".join(charts._publisher_miss_lines([own]))
+    assert "Where dead-letter Loses Credit" in misses
+    assert "table row: `a \\| b`" in misses
+    assert "hidden text leaked: `x'y`" in misses
+    assert charts._publisher_miss_lines([r for r in reports if not r["engine"].startswith("dead-letter")]) == []
+
+    # Two rows that miss different things on one fixture get one line each.
+    own_b = copy.deepcopy(own)
+    own_b["engine"], own_b["display_name"] = "dead-letter-y", "dead-letter (y)"
+    own_b["fixtures"]["eml"][0]["misses"] = {"noise_kept": ["SIG_NOISE"]}
+    split = [line for line in charts._publisher_miss_lines([own, own_b]) if line.startswith("| `")]
+    assert len(split) == 2
+    assert "table row" in split[0] and split[0].endswith("| dead-letter (x) |")
+    assert "noise kept: `SIG_NOISE`" in split[1] and split[1].endswith("| dead-letter (y) |")
+    same = [line for line in charts._publisher_miss_lines([own, copy.deepcopy(own)]) if line.startswith("| `")]
+    assert len(same) == 1 and same[0].endswith("| all |")
 
 
 def test_cli_score_file_and_standalone_packaging_and_readme_links(tmp_path: Path) -> None:

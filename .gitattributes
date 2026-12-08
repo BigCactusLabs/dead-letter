@@ -1,0 +1,4 @@
+# Byte-exact benchmark artifacts. `email-bench rescore --check` compares SHA-256
+# digests of these files, so Git must not convert their line endings on checkout.
+benchmarks/email_bench/fixtures/** -text
+benchmarks/email_bench/results/outputs/*.json -text

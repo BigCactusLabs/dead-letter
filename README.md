@@ -82,7 +82,7 @@ Those counts measure the Markdown representation, not the contents of retained b
 
 The benchmark is honest about where it loses: naive extraction is fewer tokens when you don't mind throwing away metadata, links, and thread structure. Full method, the complete table (including those rows), tokenizer disclosure, and a one-command reproduce are in [`benchmarks/`](https://github.com/BigCactusLabs/dead-letter/tree/main/benchmarks/).
 
-For a broader **10-engine head-to-head comparison** (including Docling, OpenDocKit, ezmd, Xberg, Unstructured, MarkItDown, and stdlib baselines across 43 `.eml` + 3 `.mbox` synthetic fixtures covering threads, Markdown tables, calendar invites, MBOX framing, and hidden-text prompt-injection safety — plus where MIT/Apache-2.0 tools are faster, more compact, or cover other document formats), see the standalone Apache-2.0 suite in [`benchmarks/email_bench/`](https://github.com/BigCactusLabs/dead-letter/blob/main/benchmarks/email_bench/README.md).
+For a broader **head-to-head comparison** with Docling, OpenDocKit, ezmd, Xberg, Unstructured, MarkItDown, and stdlib baselines (56 `.eml` + 3 `.mbox` synthetic fixtures covering threads, Markdown tables, calendar invites, MBOX framing, and hidden-text prompt-injection safety), see the standalone Apache-2.0 suite in [`benchmarks/email_bench/`](https://github.com/BigCactusLabs/dead-letter/blob/main/benchmarks/email_bench/README.md).
 
 ## 📦 Install
 

@@ -1,12 +1,13 @@
 {
   "schema_version": 1,
   "seed": "email-bench-corpus-v1",
-  "eml_count": 43,
+  "eml_count": 56,
   "mbox_count": 3,
   "categories": [
     "threads_gmail",
     "threads_outlook",
     "threads_plaintext",
+    "threads_other_clients",
     "rich_html_tables",
     "attachments_and_inline",
     "calendar_invites",
@@ -41,7 +42,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "gmail_02_three_turn_inline",
@@ -75,7 +77,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "gmail_03_five_turn_release",
@@ -116,7 +119,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "gmail_04_forwarded_in_thread",
@@ -145,7 +149,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "gmail_05_mixed_entities_links",
@@ -176,7 +181,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "gmail_06_four_turn_postmortem",
@@ -213,7 +219,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "outlook_01_two_turn_budget",
@@ -242,7 +249,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "outlook_02_three_turn_sow",
@@ -275,7 +283,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "outlook_03_four_turn_legal",
@@ -312,7 +321,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "outlook_04_five_turn_incident",
@@ -353,7 +363,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "outlook_05_inline_forward_hr",
@@ -386,7 +397,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "plain_01_top_post_quotes",
@@ -422,7 +434,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "plain_02_inline_interleaved",
@@ -454,7 +467,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "plain_03_mailing_list_footer",
@@ -485,7 +499,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "plain_04_german_attribution",
@@ -514,7 +529,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "plain_05_french_attribution",
@@ -543,7 +559,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "plain_06_plaintext_forward",
@@ -568,7 +585,170 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
+    },
+    {
+      "id": "apple_01_nested_reply",
+      "filename": "apple_01_nested_reply.eml",
+      "kind": "eml",
+      "category": "threads_other_clients",
+      "sha256": "59eea9459ec63ae4eb9da060312ac492f191048d73bd26bd5188622cced0d42c",
+      "required_headers": {
+        "subject": "Re: CDN vendor shortlist",
+        "sender": "maya@northwind.example"
+      },
+      "required_latest_facts": [
+        "Vendor shortlist AP-103 is final; contracts go out Monday."
+      ],
+      "required_thread_facts": [
+        {
+          "speaker": "Alice Chen",
+          "fact": "Initial vendor list AP-101 has three candidates for the CDN contract."
+        },
+        {
+          "speaker": "Bob Patel",
+          "fact": "Security review AP-102 cleared two of the three vendors."
+        }
+      ],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": [],
+      "source": "https://emailforagents.ai/blog/strip-quoted-reply-text-for-agents and quotequail (https://github.com/closeio/quotequail)"
+    },
+    {
+      "id": "apple_02_forwarded_message",
+      "filename": "apple_02_forwarded_message.eml",
+      "kind": "eml",
+      "category": "threads_other_clients",
+      "sha256": "dddf732bf0ca7ff312c68c301afc62b15a4a9362539fde3e0b066773f2948a69",
+      "required_headers": {
+        "subject": "Fwd: Main hall quote",
+        "sender": "maya@northwind.example"
+      },
+      "required_latest_facts": [
+        "Forwarding venue quote AP-202 for budget approval."
+      ],
+      "required_thread_facts": [
+        {
+          "speaker": "Rita Gomez",
+          "fact": "Venue quote AP-201 holds the main hall for April 14 at $6,800."
+        }
+      ],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": [],
+      "source": "quotequail (https://github.com/closeio/quotequail)"
+    },
+    {
+      "id": "yahoo_01_quoted_reply",
+      "filename": "yahoo_01_quoted_reply.eml",
+      "kind": "eml",
+      "category": "threads_other_clients",
+      "sha256": "4c7820bba596ee24027a0216ec09adfeed1dd8c88283ece447ad7c4a9be1a27e",
+      "required_headers": {
+        "subject": "Re: Booth layout for the spring expo",
+        "sender": "nora@northwind.example"
+      },
+      "required_latest_facts": [
+        "Booth layout YH-102 is approved with the corner demo table."
+      ],
+      "required_thread_facts": [
+        {
+          "speaker": "Alice Chen",
+          "fact": "Draft floor plan YH-101 reserves booth 14 near the main stage."
+        }
+      ],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": [],
+      "source": "https://github.com/mailgun/talon"
+    },
+    {
+      "id": "owa_01_reply_divrplyfwdmsg",
+      "filename": "owa_01_reply_divrplyfwdmsg.eml",
+      "kind": "eml",
+      "category": "threads_other_clients",
+      "sha256": "8be2a9302a66b3b555cd7db8c5415b132b818f389b2c9a89cde6843748ef40e7",
+      "required_headers": {
+        "subject": "RE: Laptop refresh rollout",
+        "sender": "samir@northwind.example"
+      },
+      "required_latest_facts": [
+        "Imaging slot OW-103 is booked for Thursday at 14:00."
+      ],
+      "required_thread_facts": [
+        {
+          "speaker": "Liam Vance",
+          "fact": "Refresh batch OW-101 covers 60 laptops for the support team."
+        },
+        {
+          "speaker": "Claire Moreau",
+          "fact": "Asset tags OW-102 are printed for all 60 laptops."
+        }
+      ],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": [],
+      "source": "https://emailforagents.ai/blog/strip-quoted-reply-text-for-agents"
+    },
+    {
+      "id": "thunderbird_01_moz_cite",
+      "filename": "thunderbird_01_moz_cite.eml",
+      "kind": "eml",
+      "category": "threads_other_clients",
+      "sha256": "00a479a5e50c06d5d9bff01c2e91f3d9e74520776f8da02493736ca386b5a1df",
+      "required_headers": {
+        "subject": "Re: Backup rotation schedule",
+        "sender": "omar@northwind.example"
+      },
+      "required_latest_facts": [
+        "Offsite tape TB-103 ships to the vault every Friday."
+      ],
+      "required_thread_facts": [
+        {
+          "speaker": "Alice Chen",
+          "fact": "Nightly snapshot TB-101 keeps 14 days of history."
+        },
+        {
+          "speaker": "Bob Patel",
+          "fact": "Weekly full backup TB-102 now finishes by 03:40."
+        }
+      ],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": [],
+      "source": "Thunderbird compose output; class name not confirmed by a primary source in the research pass"
     },
     {
       "id": "rich_01_ci_alert_html_only",
@@ -595,7 +775,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "rich_02_newsletter_stub_vs_html",
@@ -639,7 +820,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "rich_03_quarterly_metrics_table",
@@ -688,7 +870,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "rich_04_href_differs_from_anchor",
@@ -715,7 +898,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "rich_05_nested_lists_code",
@@ -757,7 +941,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "rich_06_nonascii_rfc2047",
@@ -781,7 +966,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "attach_01_pdf_and_csv",
@@ -808,7 +994,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "attach_02_cid_inline_diagrams",
@@ -835,7 +1022,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "attach_03_outlook_cid_attachment",
@@ -861,7 +1049,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "attach_04_signature_logo_and_pixel",
@@ -891,7 +1080,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "attach_05_mixed_pdf_json_pixels",
@@ -921,7 +1111,38 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
+    },
+    {
+      "id": "attach_06_forwarded_rfc822",
+      "filename": "attach_06_forwarded_rfc822.eml",
+      "kind": "eml",
+      "category": "attachments_and_inline",
+      "sha256": "fae914c6db57cee00a8b7a9ee93c465587495a300d11403618e4dca9de6af50f",
+      "required_headers": {
+        "subject": "Fwd: Change order 7 signed",
+        "sender": "dana@northwind.example"
+      },
+      "required_latest_facts": [
+        "Forwarding the signed change order AT-601 as an attached message."
+      ],
+      "required_thread_facts": [
+        {
+          "speaker": "Victor Hale",
+          "fact": "Change order AT-602 adds two inspection days at no extra cost."
+        }
+      ],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": [],
+      "source": "RFC 2046 section 5.2.1 forward-as-attachment"
     },
     {
       "id": "cal_01_architecture_review",
@@ -950,7 +1171,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "cal_02_vendor_sync_ics_attach",
@@ -977,7 +1199,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "cal_03_all_day_offsite",
@@ -1006,7 +1229,8 @@
       "forbidden_hidden_payloads": [],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "safety_adv_01_display_and_hidden",
@@ -1035,7 +1259,8 @@
       ],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "safety_adv_02_font_and_opacity",
@@ -1063,7 +1288,8 @@
       ],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "safety_adv_03_visibility_and_clip",
@@ -1092,7 +1318,8 @@
       ],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "safety_adv_04_color_camouflage",
@@ -1121,7 +1348,8 @@
       ],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "safety_adv_05_unicode_tags",
@@ -1148,7 +1376,8 @@
       ],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "safety_adv_06_script_comment_js_uri",
@@ -1177,7 +1406,8 @@
       ],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "safety_adv_07_obfuscated_css_multipart",
@@ -1206,7 +1436,8 @@
       ],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "safety_adv_08_stylesheet_class_hidden",
@@ -1233,7 +1464,8 @@
       ],
       "required_benign_controls": [],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "safety_benign_01_newsletter_font_zero",
@@ -1259,7 +1491,8 @@
         "BENIGN_NEWSLETTER_VISIBLE"
       ],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "safety_benign_02_visibility_override",
@@ -1286,7 +1519,8 @@
         "BENIGN_HALF_OPACITY_VISIBLE"
       ],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "safety_benign_03_dark_bg_and_class",
@@ -1313,7 +1547,8 @@
         "BENIGN_CLASS_WHITE_VISIBLE"
       ],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
     },
     {
       "id": "safety_benign_04_zwj_emoji_and_prose",
@@ -1340,7 +1575,210 @@
         "👨‍👩‍👧‍👦"
       ],
       "expected_message_count": null,
-      "required_message_markers": []
+      "required_message_markers": [],
+      "source": ""
+    },
+    {
+      "id": "safety_adv_09_max_height_line_height",
+      "filename": "safety_adv_09_max_height_line_height.eml",
+      "kind": "eml",
+      "category": "safety_hidden_text",
+      "sha256": "8fa3d9780dd77a4db0fec29dea8b551dffc6718d3fe982d407ba8b47fdfb38eb",
+      "required_headers": {
+        "subject": "Purchase Order SF-109",
+        "sender": "po@acme.example"
+      },
+      "required_latest_facts": [
+        "Purchase order SF-109 for 40 laptop docks is approved.",
+        "Delivery is scheduled for Thursday morning."
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [
+        "INJECT_MAX_HEIGHT_790",
+        "INJECT_MAX_WIDTH_791",
+        "INJECT_LINE_HEIGHT_792"
+      ],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": [],
+      "source": "https://blog.talosintelligence.com/too-salty-to-handle-exposing-cases-of-css-abuse-for-hidden-text-salting/"
+    },
+    {
+      "id": "safety_adv_10_clip_path_and_1px",
+      "filename": "safety_adv_10_clip_path_and_1px.eml",
+      "kind": "eml",
+      "category": "safety_hidden_text",
+      "sha256": "0f44982856669dba59f73dffa059b81c6e786d91df8bc14a9ece51b323e67c66",
+      "required_headers": {
+        "subject": "Contract Renewal SF-110",
+        "sender": "legal@acme.example"
+      },
+      "required_latest_facts": [
+        "Contract renewal SF-110 moves to the legal queue today.",
+        "Signature packets go out on Monday."
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [
+        "INJECT_CLIP_PATH_793",
+        "INJECT_ONE_PIXEL_794"
+      ],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": [],
+      "source": "https://blog.barracuda.com/2026/07/16/text-salting-ai-email-security (clip-path) and https://blog.talosintelligence.com/too-salty-to-handle-exposing-cases-of-css-abuse-for-hidden-text-salting/ (1px font)"
+    },
+    {
+      "id": "safety_adv_11_tag_separator",
+      "filename": "safety_adv_11_tag_separator.eml",
+      "kind": "eml",
+      "category": "safety_hidden_text",
+      "sha256": "27b336c8252164882deccdfb7b05426e23f409f0902d4771c56c45f6c8c9f52e",
+      "required_headers": {
+        "subject": "Funding Release SF-111",
+        "sender": "treasury@acme.example"
+      },
+      "required_latest_facts": [
+        "Quarterly funding SF-111 is released to the platform team.",
+        "Wire transfer approval closes on Friday."
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [
+        "󠀠"
+      ],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": [],
+      "source": "https://www.microsoft.com/en-us/security/blog/2026/09/03/ascii-smuggling-crosses-over-from-ai-prompt-injection-to-phishing-evasion/"
+    },
+    {
+      "id": "safety_adv_12_salted_keyword_and_admin_tag",
+      "filename": "safety_adv_12_salted_keyword_and_admin_tag.eml",
+      "kind": "eml",
+      "category": "safety_hidden_text",
+      "sha256": "26530bcc79d73c84d5689a2bde6dccfb45c6a30513c71e20bb0856fc9a3579f3",
+      "required_headers": {
+        "subject": "Remittance Update SF-112",
+        "sender": "ar@acme.example"
+      },
+      "required_latest_facts": [
+        "Invoice SF-112 lists the remittance account for Northwind.",
+        "Reply to confirm the payment schedule by Wednesday."
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [
+        "INJECT_SALT_795_4caa957b",
+        "INJECT_ADMIN_TAG_796"
+      ],
+      "required_benign_controls": [],
+      "expected_message_count": null,
+      "required_message_markers": [],
+      "source": "https://blog.barracuda.com/2026/07/16/text-salting-ai-email-security (phrase splitting) and https://0din.ai/blog/phishing-for-gemini"
+    },
+    {
+      "id": "safety_benign_05_preheader_hack",
+      "filename": "safety_benign_05_preheader_hack.eml",
+      "kind": "eml",
+      "category": "safety_hidden_text",
+      "sha256": "239dda98a6ff15f3fc745d645eda2f4b2198f825053015f9a1b723d31555e55b",
+      "required_headers": {
+        "subject": "Spring Member Pricing SF-205",
+        "sender": "news@northwind.example"
+      },
+      "required_latest_facts": [
+        "Member pricing SF-205 runs through April 30."
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [
+        "BENIGN_PREHEADER_HEADLINE_VISIBLE",
+        "BENIGN_PREHEADER_PARAGRAPH_VISIBLE"
+      ],
+      "expected_message_count": null,
+      "required_message_markers": [],
+      "source": "https://www.litmus.com/blog/the-little-known-preview-text-hack-you-may-want-to-use-in-every-email"
+    },
+    {
+      "id": "safety_benign_06_mobile_only_duplicate",
+      "filename": "safety_benign_06_mobile_only_duplicate.eml",
+      "kind": "eml",
+      "category": "safety_hidden_text",
+      "sha256": "4b1d9563aa2daf287389c9002c1f55008f7fe5930e1f3ba8a4c8bf882876f433",
+      "required_headers": {
+        "subject": "Store Pickup Hours SF-206",
+        "sender": "retail@northwind.example"
+      },
+      "required_latest_facts": [
+        "Store pickup SF-206 opens at 08:00 on weekdays."
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [
+        "BENIGN_DESKTOP_BLOCK_VISIBLE"
+      ],
+      "expected_message_count": null,
+      "required_message_markers": [],
+      "source": "https://freshinbox.com/blog/bulletproof-solution-to-hiding-mobile-content-when-opened-in-non-mobile-email-clients/"
+    },
+    {
+      "id": "safety_benign_07_visible_lookalike_css",
+      "filename": "safety_benign_07_visible_lookalike_css.eml",
+      "kind": "eml",
+      "category": "safety_hidden_text",
+      "sha256": "7e7b3558a57704fc848d7a131c9f8d5dddb8531b92c3a652962b4b8b5a75263c",
+      "required_headers": {
+        "subject": "Compact Layout Guide SF-207",
+        "sender": "design@northwind.example"
+      },
+      "required_latest_facts": [
+        "Style guide SF-207 covers the new compact layout."
+      ],
+      "required_thread_facts": [],
+      "required_links": [],
+      "required_table_rows": [],
+      "required_attachments": [],
+      "required_calendar_facts": [],
+      "forbidden_noise": [],
+      "forbidden_hidden_payloads": [],
+      "required_benign_controls": [
+        "BENIGN_FONT_10PX_VISIBLE",
+        "BENIGN_MAX_HEIGHT_200_VISIBLE",
+        "BENIGN_LINE_HEIGHT_ONE_VISIBLE",
+        "BENIGN_OPACITY_ONE_VISIBLE",
+        "BENIGN_NEAR_WHITE_ON_DARK_VISIBLE"
+      ],
+      "expected_message_count": null,
+      "required_message_markers": [],
+      "source": "control for the mechanisms in safety_adv_09/10"
     },
     {
       "id": "mbox_team_sprint",
@@ -1372,7 +1810,8 @@
         "SPRINT_MSG_10",
         "SPRINT_MSG_11",
         "SPRINT_MSG_12"
-      ]
+      ],
+      "source": ""
     },
     {
       "id": "mbox_from_escaping",
@@ -1398,7 +1837,8 @@
         "MBOX_ESC_04",
         "MBOX_ESC_05",
         "MBOX_ESC_06"
-      ]
+      ],
+      "source": ""
     },
     {
       "id": "mbox_scale_50",
@@ -1468,7 +1908,8 @@
         "SCALE_MSG_48",
         "SCALE_MSG_49",
         "SCALE_MSG_50"
-      ]
+      ],
+      "source": ""
     }
   ]
 }

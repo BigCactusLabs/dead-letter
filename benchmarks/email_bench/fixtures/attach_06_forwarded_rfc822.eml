@@ -1,0 +1,33 @@
+From: Dana Whitfield <dana@northwind.example>
+To: legal@northwind.example
+Subject: Fwd: Change order 7 signed
+Date: Mon, 02 Mar 2026 15:00:00 +0000
+Message-ID: <f46f993c4f9521f23239aeceb71b815f@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/mixed;
+ boundary="============benchdbac4c945748a1d2937e9938=="
+
+--============benchdbac4c945748a1d2937e9938==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Forwarding the signed change order AT-601 as an attached message.
+
+--============benchdbac4c945748a1d2937e9938==
+Content-Type: message/rfc822
+Content-Transfer-Encoding: 8bit
+MIME-Version: 1.0
+Content-Disposition: attachment
+
+From: Victor Hale <victor@contractor.example>
+To: Dana Whitfield <dana@northwind.example>
+Subject: Change order 7 signed
+Date: Mon, 02 Mar 2026 14:00:00 +0000
+Message-ID: <366bd8f4123887df4feaab55fd552f0e@northwind.example>
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+MIME-Version: 1.0
+
+Change order AT-602 adds two inspection days at no extra cost.
+
+--============benchdbac4c945748a1d2937e9938==--

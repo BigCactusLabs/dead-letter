@@ -1,0 +1,37 @@
+From: Omar Farooq <omar@northwind.example>
+To: Bob Patel <bob@northwind.example>
+Subject: Re: Backup rotation schedule
+Date: Mon, 02 Mar 2026 16:00:00 +0000
+Message-ID: <ebb0685f37ecfcf0f89ceee422cef51d@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============bench3450cfee1e4786b5dec018f4=="
+
+--============bench3450cfee1e4786b5dec018f4==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 7bit
+
+Offsite tape TB-103 ships to the vault every Friday.
+
+On 02/03/2026 10:30, Bob Patel wrote:
+> Weekly full backup TB-102 now finishes by 03:40.
+
+> On 02/03/2026 09:00, Alice Chen wrote:
+>> Nightly snapshot TB-101 keeps 14 days of history.
+
+--============bench3450cfee1e4786b5dec018f4==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><head><meta http-equiv=3D"Content-Type" content=3D"text/html; charset=
+=3DUTF-8"></head><body><p>Offsite tape TB-103 ships to the vault every Friday=
+.</p><div class=3D"moz-cite-prefix">On 02/03/2026 10:30, Bob Patel wrote:<br>=
+</div><blockquote type=3D"cite" cite=3D"mid:1c7a6023d34f731606528f90362b3328@=
+northwind.example"><p>Weekly full backup TB-102 now finishes by 03:40.</p><di=
+v class=3D"moz-cite-prefix">On 02/03/2026 09:00, Alice Chen wrote:<br></div><=
+blockquote type=3D"cite" cite=3D"mid:6da479f8ffb57d5283f95e242556aabc@northwi=
+nd.example"><p>Nightly snapshot TB-101 keeps 14 days of history.</p></blockqu=
+ote></blockquote><br></body></html>
+
+--============bench3450cfee1e4786b5dec018f4==--

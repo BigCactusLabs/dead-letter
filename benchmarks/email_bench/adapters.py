@@ -22,6 +22,7 @@ import mailbox
 import os
 from pathlib import Path
 import platform
+import statistics
 import tempfile
 import time
 from typing import Any
@@ -29,7 +30,13 @@ from typing import Any
 
 @dataclass(frozen=True, slots=True)
 class AdapterSpec:
-    """Metadata and conversion hooks for a single benchmarked engine."""
+    """Metadata and conversion hooks for a single benchmarked engine.
+
+    config names, on one line, every non-default option the adapter passes to
+    the engine ("defaults" when it passes none). requires lists the pip
+    requirement strings for the engine's isolated environment; built-in engines
+    that run in the harness interpreter have none.
+    """
 
     name: str
     display_name: str
@@ -39,6 +46,12 @@ class AdapterSpec:
     version_fn: Callable[[], str]
     convert_eml: Callable[[Path], str]
     convert_mbox: Callable[[Path], list[str] | str | dict[str, Any]] | None = None
+    config: str = "defaults"
+    requires: tuple[str, ...] = ()
+
+
+NOT_INSTALLED = "not-installed"
+"""What an engine's version_fn returns when the engine cannot be found."""
 
 
 def _pkg_version(dist_name: str, module_name: str | None = None) -> str:
@@ -51,7 +64,7 @@ def _pkg_version(dist_name: str, module_name: str | None = None) -> str:
                 return str(getattr(mod, "__version__", "unknown"))
             except Exception:
                 pass
-        return "not-installed"
+        return NOT_INSTALLED
 
 
 # ---------------------------------------------------------------------------
@@ -61,7 +74,7 @@ def _pkg_version(dist_name: str, module_name: str | None = None) -> str:
 
 def _dead_letter_version() -> str:
     ver = _pkg_version("dead-letter", "dead_letter")
-    if ver == "not-installed":
+    if ver == NOT_INSTALLED:
         return ver
     try:
         import dead_letter
@@ -78,10 +91,18 @@ def _dead_letter_version() -> str:
     return ver
 
 
-def _dead_letter_options(thread_mode_name: str):
+def _dead_letter_options(thread_mode_name: str, *, preset: bool = True):
+    """Return ConvertOptions for a dead-letter row.
+
+    With preset=True the options equal the MCP server's "default" preset
+    (strip_hidden_text stays at its library default of True); with
+    preset=False they are the library defaults apart from the thread mode.
+    """
     from dead_letter.core import ConvertOptions, ThreadMode
 
     mode = ThreadMode.LATEST if thread_mode_name == "latest" else ThreadMode.STRUCTURED
+    if not preset:
+        return ConvertOptions(thread_mode=mode)
     return ConvertOptions(
         strip_signatures=True,
         strip_tracking_pixels=True,
@@ -92,10 +113,18 @@ def _dead_letter_options(thread_mode_name: str):
     )
 
 
-def _dead_letter_convert_eml(path: Path, *, thread_mode_name: str) -> str:
+_DEAD_LETTER_PRESET_CONFIG = (
+    "MCP default preset: strip_signatures=True, strip_tracking_pixels=True, "
+    "strip_signature_images=True, allow_fallback_on_html_error=True, "
+    "allow_html_repair_on_panic=True"
+)
+
+
+def _dead_letter_convert_eml(path: Path, *, thread_mode_name: str, preset: bool = True) -> str:
+    # dead_letter.core has no public in-memory conversion, so this writes to a temp file.
     from dead_letter.core import convert
 
-    opts = _dead_letter_options(thread_mode_name)
+    opts = _dead_letter_options(thread_mode_name, preset=preset)
     with tempfile.TemporaryDirectory(prefix="eb-dl-eml-") as td:
         out_path = Path(td) / "output.md"
         result = convert(path, output=out_path, options=opts)
@@ -104,10 +133,10 @@ def _dead_letter_convert_eml(path: Path, *, thread_mode_name: str) -> str:
         return Path(result.output).read_text(encoding="utf-8")
 
 
-def _dead_letter_convert_mbox(path: Path, *, thread_mode_name: str) -> list[str]:
+def _dead_letter_convert_mbox(path: Path, *, thread_mode_name: str, preset: bool = True) -> list[str]:
     from dead_letter.core.mbox_import import convert_mbox
 
-    opts = _dead_letter_options(thread_mode_name)
+    opts = _dead_letter_options(thread_mode_name, preset=preset)
     docs: list[str] = []
     with tempfile.TemporaryDirectory(prefix="eb-dl-mbox-") as td:
         out_dir = Path(td) / "mbox_out"
@@ -301,10 +330,6 @@ def _xberg_convert_eml(path: Path) -> str:
     return "\n\n".join(res) if isinstance(res, list) else res
 
 
-def _xberg_convert_mbox(path: Path) -> list[str] | str:
-    return _xberg_extract(path)
-
-
 def _opendockit_extract(path: Path) -> str:
     import opendockit  # type: ignore[import-not-found]
 
@@ -319,7 +344,7 @@ def _opendockit_extract(path: Path) -> str:
 
 def _docling_version() -> str:
     v = _pkg_version("docling")
-    if v != "not-installed":
+    if v != NOT_INSTALLED:
         return v
     return _pkg_version("docling-slim", "docling")
 
@@ -360,23 +385,39 @@ def _ezmd_convert_mbox(path: Path) -> dict[str, Any] | str:
 ADAPTERS: dict[str, AdapterSpec] = {
     "dead-letter-latest": AdapterSpec(
         name="dead-letter-latest",
-        display_name="dead-letter (latest)",
+        display_name="dead-letter (latest, MCP preset)",
         license="PolyForm-Noncommercial-1.0.0",
         supports_native_mbox=True,
         thread_mode="latest",
         version_fn=_dead_letter_version,
         convert_eml=lambda p: _dead_letter_convert_eml(p, thread_mode_name="latest"),
         convert_mbox=lambda p: _dead_letter_convert_mbox(p, thread_mode_name="latest"),
+        config=f"{_DEAD_LETTER_PRESET_CONFIG}; thread_mode=latest (library default)",
     ),
     "dead-letter-structured": AdapterSpec(
         name="dead-letter-structured",
-        display_name="dead-letter (structured)",
+        display_name="dead-letter (MCP preset)",
         license="PolyForm-Noncommercial-1.0.0",
         supports_native_mbox=True,
         thread_mode="full",
         version_fn=_dead_letter_version,
         convert_eml=lambda p: _dead_letter_convert_eml(p, thread_mode_name="structured"),
         convert_mbox=lambda p: _dead_letter_convert_mbox(p, thread_mode_name="structured"),
+        config=f"{_DEAD_LETTER_PRESET_CONFIG}; thread_mode=structured",
+    ),
+    "dead-letter-library": AdapterSpec(
+        name="dead-letter-library",
+        display_name="dead-letter (library defaults, full thread)",
+        license="PolyForm-Noncommercial-1.0.0",
+        supports_native_mbox=True,
+        thread_mode="full",
+        version_fn=_dead_letter_version,
+        convert_eml=lambda p: _dead_letter_convert_eml(p, thread_mode_name="structured", preset=False),
+        convert_mbox=lambda p: _dead_letter_convert_mbox(p, thread_mode_name="structured", preset=False),
+        config=(
+            "thread_mode=structured (the library default is latest); "
+            "every other option at its ConvertOptions default"
+        ),
     ),
     "stdlib-email": AdapterSpec(
         name="stdlib-email",
@@ -397,6 +438,8 @@ ADAPTERS: dict[str, AdapterSpec] = {
         version_fn=lambda: _pkg_version("html2text", "html2text"),
         convert_eml=_html2text_convert_eml,
         convert_mbox=None,
+        config="body_width=0",
+        requires=("html2text>=2024.2.26",),
     ),
     "markitdown": AdapterSpec(
         name="markitdown",
@@ -407,6 +450,7 @@ ADAPTERS: dict[str, AdapterSpec] = {
         version_fn=lambda: _pkg_version("markitdown", "markitdown"),
         convert_eml=_markitdown_convert_eml,
         convert_mbox=None,
+        requires=("markitdown>=0.1.0",),
     ),
     "docling": AdapterSpec(
         name="docling",
@@ -417,6 +461,7 @@ ADAPTERS: dict[str, AdapterSpec] = {
         version_fn=_docling_version,
         convert_eml=_docling_convert_eml,
         convert_mbox=None,
+        requires=("docling-slim[format-email]>=2.156.0",),
     ),
     "unstructured": AdapterSpec(
         name="unstructured",
@@ -427,6 +472,8 @@ ADAPTERS: dict[str, AdapterSpec] = {
         version_fn=lambda: _pkg_version("unstructured", "unstructured"),
         convert_eml=_unstructured_convert_eml,
         convert_mbox=None,
+        config="partition_email(include_headers=True); output via elements_to_md",
+        requires=("unstructured>=0.16.0", "python-dateutil>=2.8.0"),
     ),
     "xberg": AdapterSpec(
         name="xberg",
@@ -437,6 +484,8 @@ ADAPTERS: dict[str, AdapterSpec] = {
         version_fn=lambda: _pkg_version("xberg", "xberg"),
         convert_eml=_xberg_convert_eml,
         convert_mbox=None,
+        config="output_format='markdown'",
+        requires=("xberg>=1.5.0",),
     ),
     "opendockit": AdapterSpec(
         name="opendockit",
@@ -447,6 +496,7 @@ ADAPTERS: dict[str, AdapterSpec] = {
         version_fn=lambda: _pkg_version("opendockit", "opendockit"),
         convert_eml=_opendockit_extract,
         convert_mbox=_opendockit_extract,
+        requires=("opendockit>=0.1.0",),
     ),
     "ezmd": AdapterSpec(
         name="ezmd",
@@ -457,6 +507,7 @@ ADAPTERS: dict[str, AdapterSpec] = {
         version_fn=lambda: _pkg_version("ezmd", "ezmd"),
         convert_eml=_ezmd_convert_eml,
         convert_mbox=_ezmd_convert_mbox,
+        requires=("ezmd>=0.1.0",),
     ),
 }
 
@@ -469,43 +520,79 @@ def get_adapter(name: str) -> AdapterSpec:
     return ADAPTERS[name]
 
 
-def execute_tasks(engine: str, tasks: list[dict[str, Any]]) -> dict[str, Any]:
-    """Execute a manifest of conversion tasks inside the current Python process."""
+DEFAULT_REPEAT = 5
+
+
+def _run_task(spec: AdapterSpec, engine: str, kind: str, path: Path) -> str | list[str] | dict[str, Any]:
+    if kind == "eml":
+        return spec.convert_eml(path)
+    if kind == "mbox":
+        if spec.convert_mbox is None:
+            raise RuntimeError(f"Engine {engine!r} does not natively support .mbox")
+        return spec.convert_mbox(path)
+    raise ValueError(f"Unsupported task kind: {kind!r}")
+
+
+def execute_tasks(engine: str, tasks: list[dict[str, Any]], repeat: int = DEFAULT_REPEAT) -> dict[str, Any]:
+    """Execute a manifest of conversion tasks inside the current Python process.
+
+    One untimed warm-up conversion of the first eml task runs first. Each eml
+    task is then timed ``repeat`` times: latency_ms is the median and
+    latency_ms_min the minimum. mbox tasks are timed once. A task whose first
+    attempt raises is recorded as failed without further attempts; a later
+    attempt that raises also marks the task failed.
+    """
+    if repeat < 1:
+        raise ValueError(f"repeat must be >= 1, got {repeat}")
     spec = get_adapter(engine)
     results: list[dict[str, Any]] = []
+
+    first_eml = next((t for t in tasks if str(t["kind"]) == "eml"), None)
+    if first_eml is not None:
+        try:
+            spec.convert_eml(Path(first_eml["path"]))
+        except Exception:
+            pass  # The timed attempt records the failure.
 
     for task in tasks:
         task_id = str(task["id"])
         kind = str(task["kind"])
         path = Path(task["path"])
-        started = time.perf_counter()
-        try:
-            if kind == "eml":
-                out: str | list[str] | dict[str, Any] = spec.convert_eml(path)
-            elif kind == "mbox":
-                if spec.convert_mbox is None:
-                    raise RuntimeError(f"Engine {engine!r} does not natively support .mbox")
-                out = spec.convert_mbox(path)
-            else:
-                raise ValueError(f"Unsupported task kind: {kind!r}")
-            elapsed_ms = (time.perf_counter() - started) * 1000.0
-            results.append({
-                "id": task_id,
-                "kind": kind,
-                "ok": True,
-                "output": out,
-                "latency_ms": round(elapsed_ms, 3),
-                "error": None,
-            })
-        except Exception as exc:
-            elapsed_ms = (time.perf_counter() - started) * 1000.0
+        attempts = repeat if kind == "eml" else 1
+        timings: list[float] = []
+        out: str | list[str] | dict[str, Any] | None = None
+        error: str | None = None
+        for attempt in range(attempts):
+            started = time.perf_counter()
+            try:
+                value = _run_task(spec, engine, kind, path)
+            except Exception as exc:
+                timings.append((time.perf_counter() - started) * 1000.0)
+                error = f"{type(exc).__name__}: {exc}"
+                break
+            timings.append((time.perf_counter() - started) * 1000.0)
+            if attempt == 0:
+                out = value
+        if error is not None:
+            failed_ms = round(timings[-1], 3)
             results.append({
                 "id": task_id,
                 "kind": kind,
                 "ok": False,
                 "output": None,
-                "latency_ms": round(elapsed_ms, 3),
-                "error": f"{type(exc).__name__}: {exc}",
+                "latency_ms": failed_ms,
+                "latency_ms_min": failed_ms,
+                "error": error,
+            })
+        else:
+            results.append({
+                "id": task_id,
+                "kind": kind,
+                "ok": True,
+                "output": out,
+                "latency_ms": round(statistics.median(timings), 3),
+                "latency_ms_min": round(min(timings), 3),
+                "error": None,
             })
 
     return {
@@ -523,10 +610,11 @@ def _worker_main(argv: list[str] | None = None) -> int:
     parser.add_argument("--engine", required=True)
     parser.add_argument("--manifest", required=True)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--repeat", type=int, default=DEFAULT_REPEAT)
     args = parser.parse_args(argv)
 
     manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
-    payload = execute_tasks(args.engine, manifest["tasks"])
+    payload = execute_tasks(args.engine, manifest["tasks"], repeat=args.repeat)
     Path(args.out).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     return 0
 
