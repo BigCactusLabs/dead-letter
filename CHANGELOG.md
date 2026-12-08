@@ -22,13 +22,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `convert_mbox(bundles=true)` write per-message bundles.
 - `benchmarks/email_bench/`: the `dead-letter` rows are labelled by
   configuration (`dead-letter (MCP preset)`, `dead-letter (latest, MCP preset)`)
-  and a `dead-letter (library defaults)` row is added, so the comparison with
-  other engines' defaults is explicit. Every adapter records the options it
+  and a `dead-letter (library defaults, full thread)` row is added, so the
+  comparison with other engines' defaults is explicit. Every adapter records the options it
   passes. Composites carry 95% bootstrap intervals, with a paired table of which
   rank gaps are distinguishable. Latency is the median of five timed runs after
   a warm-up. Raw outputs are committed with per-fixture `misses`, and a
   `rescore` command recomputes reports without installing any engine;
-  `setup-venvs` and `run --all` reproduce the full run. The corpus grows to 56
+  `setup-venvs` (with pinned constraints files) and `run --all` reproduce the
+  full run. The corpus grows to 56
   `.eml` + 3 `.mbox` in 9 categories, adding 13 fixtures drawn from published
   hidden-text and client-markup reports. The charts are redrawn as a score
   matrix with light and dark variants, and the README states that the suite is

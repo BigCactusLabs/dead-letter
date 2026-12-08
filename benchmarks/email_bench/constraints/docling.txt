@@ -1,0 +1,52 @@
+# pip constraints for the "docling" comparator environment.
+# Frozen from the environment that produced the committed results
+# (macOS arm64, Python 3.12, 2026-12-08). Used by:
+#   email-bench setup-venvs --constraints-dir benchmarks/email_bench/constraints
+annotated-doc==0.0.7
+annotated-types==0.8.0
+attrs==26.1.0
+beautifulsoup4==4.15.0
+certifi==2026.11.20
+charset-normalizer==3.5.3
+click==8.5.1
+defusedxml==0.7.1
+doclang==0.11.0
+docling-core==2.110.0
+docling-slim==2.157.0
+filetype==1.2.0
+idna==3.21
+jsonref==1.1.0
+jsonschema==4.26.0
+jsonschema-specifications==2025.9.1
+langcodes==3.5.1
+latex2mathml==3.81.1
+lxml==6.2.1
+mail-parser==4.14.0
+markdown-it-py==4.3.0
+mdurl==0.1.2
+numpy==2.5.5
+olefile==0.47
+pandas==3.1.2
+pillow==13.0.0
+pluggy==1.7.0
+pydantic==2.14.4
+pydantic-core==2.50.5
+pydantic-settings==2.16.4
+pygments==2.21.0
+python-dateutil==4.0.0
+python-dotenv==1.2.4
+python-oxmsg==0.0.2
+pyyaml==6.0.4
+referencing==0.37.0
+requests==2.34.2
+rich==15.0.0
+rpds-py==2026.9.1
+shellingham==1.5.4
+soupsieve==4.1.4
+tabulate==0.10.0
+tqdm==4.70.1
+typer==0.27.3
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+tzdata==2026.6
+urllib3==2.8.0

@@ -253,8 +253,8 @@ quality.
 
 [`email_bench/`](email_bench/README.md) is a standalone, **Apache-2.0**
 benchmark suite (zero runtime dependencies outside the Python standard library)
-comparing `dead-letter` (at library defaults, with its MCP preset, and in
-latest-message mode) with `ezmd`, `Docling`, `OpenDocKit`, `Xberg`,
+comparing `dead-letter` (without its opt-in stripping options, with its MCP
+preset, and in latest-message mode) with `ezmd`, `Docling`, `OpenDocKit`, `Xberg`,
 `Unstructured`, `MarkItDown`, `stdlib email`, and `stdlib + html2text` across
 56 synthetic planted-truth `.eml` fixtures and 3 `.mbox` archives. It measures MIME
 cleanliness, content recall, Markdown table/link/attachment/calendar structure,
