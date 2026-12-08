@@ -253,15 +253,17 @@ quality.
 
 [`email_bench/`](email_bench/README.md) is a standalone, **Apache-2.0**
 benchmark suite (zero runtime dependencies outside the Python standard library)
-comparing 10 email-to-Markdown engines — `dead-letter` (`structured` and
-`latest`), `ezmd`, `Docling`, `OpenDocKit`, `Xberg`, `Unstructured`,
-`MarkItDown`, `stdlib email`, and `stdlib + html2text` — across 43 synthetic
-planted-truth `.eml` fixtures and 3 `.mbox` archives. It measures MIME
+comparing `dead-letter` (at library defaults, with its MCP preset, and in
+latest-message mode) with `ezmd`, `Docling`, `OpenDocKit`, `Xberg`,
+`Unstructured`, `MarkItDown`, `stdlib email`, and `stdlib + html2text` across
+56 synthetic planted-truth `.eml` fixtures and 3 `.mbox` archives. It measures MIME
 cleanliness, content recall, Markdown table/link/attachment/calendar structure,
 thread fidelity, noise suppression, hidden-text prompt-injection safety (paired
 with benign-control retention), native vs splitter MBOX handling, and token
-efficiency, including honest reporting of where permissively licensed
-competitors are faster, smaller, or catch stylesheet-class hidden text.
+efficiency. Every composite carries a 95% bootstrap interval, each engine's raw
+output is committed so any score can be recomputed, and the scorecard lists the
+fixtures on which `dead-letter` loses credit. The suite is written by
+`dead-letter`'s authors; its README says what limits that bias and what does not.
 
 ## Opt-in AI assistant discovery probe
 
