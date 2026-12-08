@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
-from typing import Sequence
+from typing import Any, Sequence
 
+from .adapters import ADAPTERS, DEFAULT_REPEAT
 from .charts import render_charts_and_tables
 from .corpus import DEFAULT_FIXTURES_DIR, generate_corpus, load_ground_truth
-from .runner import DEFAULT_RESULTS_DIR, list_engines, run_engine
+from .runner import DEFAULT_RESULTS_DIR, list_engines, rescore_report, run_engine, serialize_report
 from .scorer import score_eml_fixture, score_mbox_fixture
 
 DEFAULT_CHARTS_DIR = Path(__file__).resolve().parent / "charts"
@@ -26,16 +30,14 @@ def _cmd_generate(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_run(args: argparse.Namespace) -> int:
-    fixtures_dir = Path(args.fixtures_dir)
-    out_path = Path(args.out) if args.out else DEFAULT_RESULTS_DIR / f"{args.engine}.json"
-    report = run_engine(
-        args.engine,
-        fixtures_dir=fixtures_dir,
-        out_path=out_path,
-        python_exe=args.python,
-        include_splitter=not args.no_splitter,
-    )
+def venv_python(venvs_dir: Path, engine: str) -> Path:
+    """Interpreter path of an engine's isolated environment under venvs_dir."""
+    if os.name == "nt":
+        return venvs_dir / engine / "Scripts" / "python.exe"
+    return venvs_dir / engine / "bin" / "python"
+
+
+def _print_summary(report: dict[str, Any], out_path: Path) -> None:
     agg = report["aggregates"]
     print(
         json.dumps(
@@ -49,6 +51,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
                     if "latest_5axis_score" in agg
                     else {}
                 ),
+                "headline_ci95": agg["headline_ci95"],
                 "safety_score": agg["safety_score"],
                 "median_tokens_o200k": agg["median_tokens_o200k"],
                 "failed_count": agg["failed_count"],
@@ -56,7 +59,143 @@ def _cmd_run(args: argparse.Namespace) -> int:
             indent=2,
         )
     )
+
+
+def _run_one(args: argparse.Namespace, engine: str, out_path: Path, python_exe: str | None) -> None:
+    outputs_dir = None
+    if not args.no_outputs:
+        outputs_dir = Path(args.outputs_dir) if args.outputs_dir else out_path.parent / "outputs"
+    report = run_engine(
+        engine,
+        fixtures_dir=Path(args.fixtures_dir),
+        out_path=out_path,
+        python_exe=python_exe,
+        include_splitter=not args.no_splitter,
+        repeat=args.repeat,
+        outputs_dir=outputs_dir,
+    )
+    _print_summary(report, out_path)
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    if args.repeat < 1:
+        print("--repeat must be at least 1", file=sys.stderr)
+        return 2
+    if not args.all:
+        out_path = Path(args.out) if args.out else DEFAULT_RESULTS_DIR / f"{args.engine}.json"
+        _run_one(args, args.engine, out_path, args.python)
+        return 0
+
+    if not args.venvs_dir:
+        print("--all requires --venvs-dir DIR", file=sys.stderr)
+        return 2
+    if args.out or args.python:
+        print("--all writes <results-dir>/<engine>.json and picks interpreters itself; drop --out/--python", file=sys.stderr)
+        return 2
+    venvs_dir = Path(args.venvs_dir)
+    results_dir = Path(args.results_dir)
+    plan: list[tuple[str, str | None]] = []
+    missing: list[tuple[str, Path]] = []
+    for engine in list_engines():
+        spec = ADAPTERS[engine]
+        if not spec.requires:
+            plan.append((engine, None))
+            continue
+        py = venv_python(venvs_dir, engine)
+        if py.exists():
+            plan.append((engine, str(py)))
+        else:
+            missing.append((engine, py))
+    if missing:
+        for engine, py in missing:
+            print(f"missing environment for {engine}: {py} not found", file=sys.stderr)
+        names = " ".join(f"--engine {engine}" for engine, _py in missing)
+        print(
+            f"Create them with: email-bench setup-venvs --venvs-dir {venvs_dir} {names}",
+            file=sys.stderr,
+        )
+        return 2
+    for engine, py in plan:
+        _run_one(args, engine, results_dir / f"{engine}.json", py)
     return 0
+
+
+def _cmd_setup_venvs(args: argparse.Namespace) -> int:
+    venvs_dir = Path(args.venvs_dir)
+    engines = args.engine or [name for name in list_engines() if ADAPTERS[name].requires]
+    for engine in engines:
+        if engine not in ADAPTERS:
+            print(f"Unknown engine {engine!r}", file=sys.stderr)
+            return 2
+        if not ADAPTERS[engine].requires:
+            print(f"{engine} runs in the harness interpreter and needs no environment", file=sys.stderr)
+            return 2
+    uv = shutil.which("uv")
+    for engine in engines:
+        env_dir = venvs_dir / engine
+        py = venv_python(venvs_dir, engine)
+        requires = list(ADAPTERS[engine].requires)
+        if uv:
+            commands: list[list[str]] = []
+            if not py.exists():
+                commands.append([uv, "venv", "--python", args.python, str(env_dir)])
+            commands.append([uv, "pip", "install", "--python", str(py), *requires])
+        else:
+            base = shutil.which(f"python{args.python}") or sys.executable
+            commands = []
+            if not py.exists():
+                commands.append([base, "-m", "venv", str(env_dir)])
+            commands.append([str(py), "-m", "pip", "install", *requires])
+        print(f"setting up {engine} in {env_dir}", file=sys.stderr)
+        for cmd in commands:
+            try:
+                subprocess.run(cmd, check=True)
+            except (OSError, subprocess.CalledProcessError) as exc:
+                print(f"{engine}: {' '.join(cmd)} failed: {exc}", file=sys.stderr)
+                return 1
+    return 0
+
+
+def _cmd_rescore(args: argparse.Namespace) -> int:
+    results_dir = Path(args.results_dir)
+    outputs_dir = Path(args.outputs_dir) if args.outputs_dir else results_dir / "outputs"
+    fixtures_dir = Path(args.fixtures_dir)
+    differs: list[str] = []
+    errors = 0
+    seen = 0
+    for report_path in sorted(results_dir.glob("*.json")):
+        try:
+            current = json.loads(report_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"{report_path.name}: unreadable: {exc}", file=sys.stderr)
+            errors += 1
+            continue
+        if not isinstance(current, dict) or "aggregates" not in current or "engine" not in current:
+            continue
+        seen += 1
+        engine = current["engine"]
+        try:
+            new_report = rescore_report(report_path, outputs_dir / f"{engine}.json", fixtures_dir)
+        except (OSError, ValueError, KeyError) as exc:
+            print(f"{report_path.name}: cannot rescore: {exc}", file=sys.stderr)
+            errors += 1
+            continue
+        new_text = serialize_report(new_report)
+        if new_text == report_path.read_text(encoding="utf-8"):
+            print(f"{engine}: unchanged")
+            continue
+        differs.append(engine)
+        if args.check:
+            print(f"{engine}: differs")
+        else:
+            report_path.write_text(new_text, encoding="utf-8")
+            print(f"{engine}: rewritten")
+    if seen == 0:
+        print(f"No reports found in {results_dir}", file=sys.stderr)
+        return 2
+    if errors:
+        return 2
+    return 1 if (args.check and differs) else 0
 
 
 def _cmd_score_file(args: argparse.Namespace) -> int:
@@ -99,12 +238,65 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.set_defaults(func=_cmd_generate)
 
     p_run = sub.add_parser("run", help="Run a benchmark engine across all fixtures.")
-    p_run.add_argument("--engine", required=True, choices=list_engines())
+    which = p_run.add_mutually_exclusive_group(required=True)
+    which.add_argument("--engine", choices=list_engines())
+    which.add_argument(
+        "--all",
+        action="store_true",
+        help="Run every registered engine; comparators use --venvs-dir DIR/<engine>.",
+    )
+    p_run.add_argument("--venvs-dir", default=None, help="Directory of per-engine environments (with --all).")
+    p_run.add_argument(
+        "--results-dir",
+        default=str(DEFAULT_RESULTS_DIR),
+        help="Report directory for --all (default: results/).",
+    )
     p_run.add_argument("--python", default=None, help="Optional isolated Python interpreter for the engine.")
     p_run.add_argument("--fixtures-dir", default=str(DEFAULT_FIXTURES_DIR))
     p_run.add_argument("--out", default=None, help="Output JSON path (default: results/<engine>.json).")
     p_run.add_argument("--no-splitter", action="store_true", help="Skip mailbox.mbox splitter scoring.")
+    p_run.add_argument(
+        "--repeat",
+        type=int,
+        default=DEFAULT_REPEAT,
+        help=f"Timed runs per .eml after one warm-up; latency is the median (default {DEFAULT_REPEAT}).",
+    )
+    p_run.add_argument(
+        "--outputs-dir",
+        default=None,
+        help="Where to save raw outputs for re-scoring (default: outputs/ beside the report).",
+    )
+    p_run.add_argument("--no-outputs", action="store_true", help="Do not save raw outputs.")
     p_run.set_defaults(func=_cmd_run)
+
+    p_setup = sub.add_parser(
+        "setup-venvs",
+        help="Create per-engine environments and install their requirements (network).",
+    )
+    p_setup.add_argument("--venvs-dir", required=True)
+    p_setup.add_argument(
+        "--engine",
+        action="append",
+        default=None,
+        help="Engine to set up (repeatable; default: every comparator).",
+    )
+    p_setup.add_argument("--python", default="3.12", help="Python version for new environments (default 3.12).")
+    p_setup.set_defaults(func=_cmd_setup_venvs)
+
+    p_rescore = sub.add_parser("rescore", help="Re-score reports from their saved outputs with the current scorer.")
+    p_rescore.add_argument("--results-dir", default=str(DEFAULT_RESULTS_DIR))
+    p_rescore.add_argument(
+        "--outputs-dir",
+        default=None,
+        help="Saved outputs directory (default: outputs/ inside --results-dir).",
+    )
+    p_rescore.add_argument("--fixtures-dir", default=str(DEFAULT_FIXTURES_DIR))
+    p_rescore.add_argument(
+        "--check",
+        action="store_true",
+        help="Write nothing; list engines whose report differs and exit 1 if any do.",
+    )
+    p_rescore.set_defaults(func=_cmd_rescore)
 
     p_score = sub.add_parser("score-file", help="Score one converted Markdown file against a fixture.")
     p_score.add_argument("--fixture", required=True, help="Fixture id from ground_truth.json.")

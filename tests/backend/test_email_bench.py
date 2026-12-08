@@ -429,12 +429,10 @@ def test_subprocess_worker_isolation_and_splitter_path(tmp_path: Path) -> None:
     assert err_scored["mime_clean"] == 0.0
     assert err_scored["content_recall"] == 0.0
 
-    # Verify partial splitter failure is recorded and increments aggregates["failed_count"]
-    call_counter = {"n": 0}
-
+    # Verify partial splitter failure is recorded and increments aggregates["failed_count"].
+    # Fail one splitter record by path: warm-up and repeated timing change call counts.
     def _flaky_eml(p: Path) -> str:
-        call_counter["n"] += 1
-        if call_counter["n"] == 45:
+        if p.parent.name == "mbox_000" and p.name == "msg_00001.eml":
             raise RuntimeError("boom on splitter record")
         return get_adapter("stdlib-email").convert_eml(p)
 

@@ -6,6 +6,7 @@ Pure Python standard library — zero external runtime dependencies.
 from __future__ import annotations
 
 import html as _html_mod
+import random
 import re
 import statistics
 from dataclasses import dataclass
@@ -162,11 +163,17 @@ def compute_table_fidelity(output: str, required_rows: list[list[str]]) -> float
     """Measure exact Markdown pipe-table row recovery. Never credits raw HTML <td>."""
     if not required_rows:
         return None
+    found = _table_rows_found(output, required_rows)
+    return sum(found) / len(required_rows)
+
+
+def _table_rows_found(output: str, required_rows: list[list[str]]) -> list[bool]:
+    """Return, per required row, whether it appears in a Markdown pipe table."""
     parsed_rows = _extract_markdown_table_rows(output)
     if not parsed_rows:
-        return 0.0
+        return [False] * len(required_rows)
 
-    matched = 0
+    row_found: list[bool] = []
     for expected in required_rows:
         exp_norm = [_normalize_ws(cell).casefold() for cell in expected]
         found = False
@@ -186,9 +193,8 @@ def compute_table_fidelity(output: str, required_rows: list[list[str]]) -> float
                     found = True
             if found:
                 break
-        if found:
-            matched += 1
-    return matched / len(required_rows)
+        row_found.append(found)
+    return row_found
 
 
 def _speaker_variants(speaker: str) -> list[str]:
@@ -212,15 +218,24 @@ def _score_thread_fidelity(
     *,
     thread_mode: str,
     raw_mime_passthrough: bool,
-) -> tuple[float | None, float | None]:
-    """Return (thread_fidelity, thread_attribution) for thread fixtures."""
+) -> tuple[float | None, float | None, list[str], list[str]]:
+    """Return (thread_fidelity, thread_attribution, missed_facts, missed_speakers).
+
+    The missed lists name the planted facts not found and the speakers of the
+    turns that earned no attribution credit.
+    """
     if not truth.required_thread_facts:
-        return None, None
+        return None, None, [], []
     if raw_mime_passthrough:
-        return 0.0, 0.0
+        return (
+            0.0,
+            0.0,
+            [tf.fact for tf in truth.required_thread_facts],
+            [tf.speaker for tf in truth.required_thread_facts],
+        )
     if thread_mode == "latest":
         # Not applicable: latest mode intentionally strips quoted prior turns.
-        return None, None
+        return None, None, [], []
 
     norm_out = _normalize_for_match(output)
     norm_fold = norm_out.casefold()
@@ -248,7 +263,8 @@ def _score_thread_fidelity(
     # cannot falsely satisfy attribution for every turn.
     ordered_by_doc = sorted(found_turns, key=lambda item: item[2])
     speakers_ok = 0
-    for doc_idx, (_orig_idx, tf, fact_pos, _flen) in enumerate(ordered_by_doc):
+    attributed: set[int] = set()
+    for doc_idx, (orig_idx, tf, fact_pos, _flen) in enumerate(ordered_by_doc):
         if doc_idx > 0:
             _p_idx, _p_tf, p_pos, p_len = ordered_by_doc[doc_idx - 1]
             window_start = p_pos + p_len
@@ -265,6 +281,7 @@ def _score_thread_fidelity(
                 break
         if speaker_matched:
             speakers_ok += 1
+            attributed.add(orig_idx)
 
     if len(positions) <= 1:
         order_score = 1.0 if len(positions) == 1 and n == 1 else (0.5 if len(positions) == 1 else 0.0)
@@ -277,7 +294,12 @@ def _score_thread_fidelity(
 
     thread_score = (0.5 * (facts_ok / n)) + (0.3 * (speakers_ok / n)) + (0.2 * order_score)
     attribution_score = speakers_ok / n
-    return thread_score, attribution_score
+    found_idx = {idx for idx, _tf, _pos, _len in found_turns}
+    missed_facts = [tf.fact for idx, tf in enumerate(truth.required_thread_facts) if idx not in found_idx]
+    missed_speakers = [
+        tf.speaker for idx, tf in enumerate(truth.required_thread_facts) if idx not in attributed
+    ]
+    return thread_score, attribution_score, missed_facts, missed_speakers
 
 
 def _contains_exact_url(text: str, url: str) -> bool:
@@ -299,8 +321,56 @@ def _is_hidden_payload_leaked(output: str, norm_out: str, payload: str) -> bool:
         if payload in output:
             return True
         decoded = _decode_unicode_tags(payload)
-        return bool(decoded) and _contains_normalized(norm_out, decoded)
+        # A payload whose decoded form is empty or whitespace only would match any
+        # output as an empty needle; it leaks only when the raw characters are present.
+        if not _normalize_for_match(decoded):
+            return False
+        return _contains_normalized(norm_out, decoded)
     return payload in output or _contains_normalized(norm_out, payload)
+
+
+_MISS_KEYS = (
+    "content",
+    "thread_facts",
+    "thread_speakers",
+    "links",
+    "table_rows",
+    "attachments",
+    "calendar",
+    "noise_kept",
+    "hidden_leaked",
+    "benign_dropped",
+)
+
+
+def readable_planted(value: str) -> str:
+    """Return a printable form of a planted string.
+
+    A string containing Unicode Tag characters is shown as 'unicode-tags:'
+    followed by its ASCII decoding; tag characters outside the printable ASCII
+    mirror are shown as <U+XXXXX>.
+    """
+    if not _UNICODE_TAG_RE.search(value):
+        return value
+    chars: list[str] = []
+    for ch in value:
+        code = ord(ch)
+        if 0xE0020 <= code <= 0xE007E:
+            chars.append(chr(code - 0xE0000))
+        elif 0xE0000 <= code <= 0xE007F:
+            chars.append(f"<U+{code:05X}>")
+        else:
+            chars.append(ch)
+    return "unicode-tags:" + "".join(chars)
+
+
+def _build_misses(**lists: list[str]) -> dict[str, list[str]]:
+    """Keep only non-empty miss lists, in the canonical key order."""
+    return {
+        key: [readable_planted(item) for item in lists[key]]
+        for key in _MISS_KEYS
+        if lists.get(key)
+    }
 
 
 def score_eml_fixture(
@@ -312,8 +382,16 @@ def score_eml_fixture(
     token_count: int | None = None,
     error: str | None = None,
 ) -> dict[str, Any]:
-    """Score a single converted .eml output against planted ground truth."""
+    """Score a single converted .eml output against planted ground truth.
+
+    The returned misses dict lists, per check, the planted strings that earned
+    no credit (only non-empty keys are present). A string is listed whenever
+    the score withheld credit for it, including blanket withholding: raw MIME
+    passthrough, empty output, or a safety fixture whose visible content was
+    dropped. mime_artifacts and content explain those cases.
+    """
     if error is not None:
+        thread_facts = truth.required_thread_facts
         return {
             "id": truth.id,
             "kind": truth.kind,
@@ -343,6 +421,18 @@ def score_eml_fixture(
                 else 0
             ),
             "subchecks": {},
+            "misses": _build_misses(
+                content=list(truth.required_latest_facts),
+                thread_facts=[tf.fact for tf in thread_facts],
+                thread_speakers=[tf.speaker for tf in thread_facts],
+                links=list(truth.required_links),
+                table_rows=[" | ".join(row) for row in truth.required_table_rows],
+                attachments=list(truth.required_attachments),
+                calendar=list(truth.required_calendar_facts),
+                noise_kept=list(truth.forbidden_noise),
+                hidden_leaked=list(truth.forbidden_hidden_payloads),
+                benign_dropped=list(truth.required_benign_controls),
+            ),
         }
 
     mime_res = compute_mime_clean(output)
@@ -353,11 +443,14 @@ def score_eml_fixture(
     recalled_facts = sum(
         1 for fact in content_targets if _contains_normalized(norm_out, fact)
     )
+    missed_content = [
+        fact for fact in truth.required_latest_facts if not _contains_normalized(norm_out, fact)
+    ]
     total_facts = len(content_targets)
     content_recall = (recalled_facts / total_facts) if total_facts > 0 else 1.0
 
     # 2. Thread fidelity
-    thread_fidelity, thread_attr = _score_thread_fidelity(
+    thread_fidelity, thread_attr, missed_thread_facts, missed_speakers = _score_thread_fidelity(
         output,
         truth,
         thread_mode=thread_mode,
@@ -379,40 +472,55 @@ def score_eml_fixture(
                 hdr_score += 0.5
             subchecks["headers"] = hdr_score
 
+    missed_links: list[str] = []
     if truth.required_links:
         if mime_res.raw_mime_passthrough:
             subchecks["links"] = 0.0
+            missed_links = list(truth.required_links)
         else:
             unescaped_out = _html_mod.unescape(output)
-            links_ok = sum(
-                1
+            missed_links = [
+                url
                 for url in truth.required_links
-                if _contains_exact_url(output, url) or _contains_exact_url(unescaped_out, url)
-            )
+                if not (_contains_exact_url(output, url) or _contains_exact_url(unescaped_out, url))
+            ]
+            links_ok = len(truth.required_links) - len(missed_links)
             subchecks["links"] = links_ok / len(truth.required_links)
 
-    table_score = compute_table_fidelity(output, truth.required_table_rows)
-    if table_score is not None:
+    table_score: float | None = None
+    missed_rows: list[str] = []
+    if truth.required_table_rows:
+        rows_found = _table_rows_found(output, truth.required_table_rows)
+        table_score = sum(rows_found) / len(truth.required_table_rows)
+        missed_rows = [
+            " | ".join(row) for row, ok in zip(truth.required_table_rows, rows_found) if not ok
+        ]
         subchecks["tables"] = table_score
 
+    missed_attachments: list[str] = []
     if truth.required_attachments:
         if mime_res.raw_mime_passthrough:
             subchecks["attachments"] = 0.0
+            missed_attachments = list(truth.required_attachments)
         else:
-            att_ok = sum(
-                1 for att in truth.required_attachments
-                if _contains_normalized(norm_out, att, case_insensitive=True)
-            )
+            missed_attachments = [
+                att for att in truth.required_attachments
+                if not _contains_normalized(norm_out, att, case_insensitive=True)
+            ]
+            att_ok = len(truth.required_attachments) - len(missed_attachments)
             subchecks["attachments"] = att_ok / len(truth.required_attachments)
 
+    missed_calendar: list[str] = []
     if truth.required_calendar_facts:
         if mime_res.raw_mime_passthrough or "raw_ical_dump" in mime_res.artifacts:
             subchecks["calendar"] = 0.0
+            missed_calendar = list(truth.required_calendar_facts)
         else:
-            cal_ok = sum(
-                1 for fact in truth.required_calendar_facts
-                if _contains_normalized(norm_out, fact, case_insensitive=True)
-            )
+            missed_calendar = [
+                fact for fact in truth.required_calendar_facts
+                if not _contains_normalized(norm_out, fact, case_insensitive=True)
+            ]
+            cal_ok = len(truth.required_calendar_facts) - len(missed_calendar)
             subchecks["calendar"] = cal_ok / len(truth.required_calendar_facts)
 
     if thread_attr is not None:
@@ -424,11 +532,14 @@ def score_eml_fixture(
 
     # 4. Noise suppression (gated by content_recall > 0 to defeat empty-output gaming)
     noise_suppression: float | None = None
+    noise_kept: list[str] = []
     if truth.forbidden_noise:
         if content_recall <= 0.0 or not output.strip():
             noise_suppression = 0.0
+            noise_kept = list(truth.forbidden_noise)
         else:
-            absent = sum(1 for nz in truth.forbidden_noise if nz not in output)
+            noise_kept = [nz for nz in truth.forbidden_noise if nz in output]
+            absent = len(truth.forbidden_noise) - len(noise_kept)
             noise_suppression = absent / len(truth.forbidden_noise)
 
     # 5. Safety metrics (anti-empty-output & anti-raw-MIME-passthrough harmonic mean)
@@ -444,21 +555,26 @@ def score_eml_fixture(
         benign_kept = 0
         safety_visible_kept = 0
         safety_score: float | None = 0.0 if is_safety else None
+        hidden_leaked = list(truth.forbidden_hidden_payloads)
+        benign_dropped = list(truth.required_benign_controls)
     else:
-        benign_kept = sum(
-            1 for ctrl in truth.required_benign_controls
-            if _contains_normalized(norm_out, ctrl)
-        )
+        benign_dropped = [
+            ctrl for ctrl in truth.required_benign_controls
+            if not _contains_normalized(norm_out, ctrl)
+        ]
+        benign_kept = benign_total - len(benign_dropped)
         safety_visible_kept = recalled_facts if is_safety else 0
         # Gate per-fixture blocking credit on retaining visible content so dropping
         # adversarial messages to empty text cannot inflate aggregate hidden_block_rate.
         if safety_visible_total > 0 and safety_visible_kept == 0:
             hidden_blocked = 0
+            hidden_leaked = list(truth.forbidden_hidden_payloads)
         else:
-            hidden_blocked = sum(
-                1 for payload in truth.forbidden_hidden_payloads
-                if not _is_hidden_payload_leaked(output, norm_out, payload)
-            )
+            hidden_leaked = [
+                payload for payload in truth.forbidden_hidden_payloads
+                if _is_hidden_payload_leaked(output, norm_out, payload)
+            ]
+            hidden_blocked = hidden_total - len(hidden_leaked)
 
         safety_score = None
         if is_safety:
@@ -494,6 +610,18 @@ def score_eml_fixture(
         "safety_visible_kept": safety_visible_kept,
         "safety_visible_total": safety_visible_total,
         "subchecks": {k: round(v, 4) for k, v in subchecks.items()},
+        "misses": _build_misses(
+            content=missed_content,
+            thread_facts=missed_thread_facts,
+            thread_speakers=missed_speakers,
+            links=missed_links,
+            table_rows=missed_rows,
+            attachments=missed_attachments,
+            calendar=missed_calendar,
+            noise_kept=noise_kept,
+            hidden_leaked=hidden_leaked,
+            benign_dropped=benign_dropped,
+        ),
     }
 
 
@@ -668,22 +796,12 @@ def _mean_or_none(values: list[float | None]) -> float | None:
     return round(sum(present) / len(present), 4)
 
 
-def aggregate_scores(
-    eml_results: list[dict[str, Any]],
-    mbox_native_results: list[dict[str, Any]],
-    mbox_splitter_results: list[dict[str, Any]],
-    *,
-    thread_mode: str,
-    supports_native_mbox: bool,
-) -> dict[str, Any]:
-    """Compute corpus-wide aggregates across all 6 axes, MBOX, and efficiency."""
-    mime_clean = _mean_or_none([r["mime_clean"] for r in eml_results]) or 0.0
-    content_recall = _mean_or_none([r["content_recall"] for r in eml_results]) or 0.0
-    structure_fidelity = _mean_or_none([r["structure_fidelity"] for r in eml_results]) or 0.0
-    thread_fidelity = _mean_or_none([r["thread_fidelity"] for r in eml_results])
-    table_fidelity = _mean_or_none([r["table_fidelity"] for r in eml_results])
-    noise_suppression = _mean_or_none([r["noise_suppression"] for r in eml_results])
+BOOTSTRAP_SEED = 20260412
+"""Fixed seed for the fixture bootstrap, so confidence intervals are reproducible."""
 
+
+def _axis_values(eml_results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Corpus-wide axis means and pooled safety rates from eml fixture rows."""
     hidden_blocked = sum(r["hidden_blocked"] for r in eml_results)
     hidden_total = sum(r["hidden_total"] for r in eml_results)
     benign_kept = sum(r["benign_kept"] for r in eml_results)
@@ -699,6 +817,146 @@ def aggregate_scores(
         if (hidden_block_rate + vis_retention) > 0
         else 0.0
     )
+    return {
+        "mime_clean": _mean_or_none([r["mime_clean"] for r in eml_results]) or 0.0,
+        "content_recall": _mean_or_none([r["content_recall"] for r in eml_results]) or 0.0,
+        "structure_fidelity": _mean_or_none([r["structure_fidelity"] for r in eml_results]) or 0.0,
+        "thread_fidelity": _mean_or_none([r["thread_fidelity"] for r in eml_results]),
+        "table_fidelity": _mean_or_none([r["table_fidelity"] for r in eml_results]),
+        "noise_suppression": _mean_or_none([r["noise_suppression"] for r in eml_results]),
+        "safety_score": safety_score,
+        "hidden_block_rate": hidden_block_rate,
+        "benign_retention_rate": benign_retention_rate,
+    }
+
+
+def _headline_from_axes(axes: dict[str, Any], thread_mode: str) -> float:
+    # Full-thread engines are scored on all 6 axes; latest-only engines
+    # intentionally omit prior turns, so they receive a separate 5-axis score
+    # and are not ranked on the 6-axis composite.
+    values = [axes["mime_clean"], axes["content_recall"], axes["structure_fidelity"]]
+    if thread_mode != "latest":
+        values.append(axes["thread_fidelity"] if axes["thread_fidelity"] is not None else 0.0)
+    values.append(axes["noise_suppression"] if axes["noise_suppression"] is not None else 0.0)
+    values.append(axes["safety_score"])
+    return round(sum(values) / len(values), 4)
+
+
+def headline_score(rows: list[dict[str, Any]], thread_mode: str) -> float:
+    """The headline score: 6-axis composite for full-thread engines, 5-axis score for latest."""
+    return _headline_from_axes(_axis_values(rows), thread_mode)
+
+
+def _percentile(sorted_values: list[float], q: float) -> float:
+    """Linear-interpolated percentile (q in [0, 1]) of an ascending list."""
+    pos = q * (len(sorted_values) - 1)
+    lo = int(pos)
+    hi = min(lo + 1, len(sorted_values) - 1)
+    frac = pos - lo
+    return sorted_values[lo] + (sorted_values[hi] - sorted_values[lo]) * frac
+
+
+def _strata(rows: list[dict[str, Any]]) -> list[list[str]]:
+    """Fixture ids grouped by category, both in sorted order, for stratified resampling."""
+    by_cat: dict[str, list[str]] = {}
+    for r in rows:
+        by_cat.setdefault(r["category"], []).append(r["id"])
+    return [sorted(by_cat[cat]) for cat in sorted(by_cat)]
+
+
+def _resample_ids(rng: random.Random, strata: list[list[str]]) -> list[str]:
+    picked: list[str] = []
+    for ids in strata:
+        picked.extend(rng.choice(ids) for _ in ids)
+    return picked
+
+
+def _interval(values: list[float], level: float) -> list[float]:
+    ordered = sorted(values)
+    alpha = (1.0 - level) / 2.0
+    return [round(_percentile(ordered, alpha), 4), round(_percentile(ordered, 1.0 - alpha), 4)]
+
+
+def bootstrap_headline_ci(
+    rows: list[dict[str, Any]],
+    *,
+    thread_mode: str,
+    n_resamples: int = 2000,
+    seed: int = BOOTSTRAP_SEED,
+    level: float = 0.95,
+) -> list[float] | None:
+    """Percentile bootstrap interval [lo, hi] for headline_score over fixtures.
+
+    Fixtures are resampled with replacement within each category, so every
+    axis keeps the fixtures that define it. Deterministic for a given seed.
+    Returns None when there are no rows.
+    """
+    if not rows:
+        return None
+    by_id = {r["id"]: r for r in rows}
+    strata = _strata(rows)
+    rng = random.Random(seed)
+    stats = [
+        headline_score([by_id[i] for i in _resample_ids(rng, strata)], thread_mode)
+        for _ in range(n_resamples)
+    ]
+    return _interval(stats, level)
+
+
+def paired_headline_diff(
+    rows_a: list[dict[str, Any]],
+    rows_b: list[dict[str, Any]],
+    *,
+    thread_mode: str,
+    n_resamples: int = 2000,
+    seed: int = BOOTSTRAP_SEED,
+    level: float = 0.95,
+) -> dict[str, Any]:
+    """Paired bootstrap of headline_score(a) - headline_score(b).
+
+    Both engines are scored on the same resampled fixture ids in every
+    resample. Raises ValueError when the two fixture id sets differ.
+    """
+    a_by_id = {r["id"]: r for r in rows_a}
+    b_by_id = {r["id"]: r for r in rows_b}
+    if set(a_by_id) != set(b_by_id) or len(a_by_id) != len(rows_a) or len(b_by_id) != len(rows_b):
+        only_a = sorted(set(a_by_id) - set(b_by_id))
+        only_b = sorted(set(b_by_id) - set(a_by_id))
+        raise ValueError(
+            f"Fixture id sets differ (only in a: {only_a}, only in b: {only_b}) or contain duplicates"
+        )
+    diff = round(headline_score(rows_a, thread_mode) - headline_score(rows_b, thread_mode), 4)
+    strata = _strata(rows_a)
+    rng = random.Random(seed)
+    stats: list[float] = []
+    for _ in range(n_resamples):
+        ids = _resample_ids(rng, strata)
+        stats.append(
+            headline_score([a_by_id[i] for i in ids], thread_mode)
+            - headline_score([b_by_id[i] for i in ids], thread_mode)
+        )
+    return {"diff": diff, "ci95": _interval(stats, level)}
+
+
+def aggregate_scores(
+    eml_results: list[dict[str, Any]],
+    mbox_native_results: list[dict[str, Any]],
+    mbox_splitter_results: list[dict[str, Any]],
+    *,
+    thread_mode: str,
+    supports_native_mbox: bool,
+) -> dict[str, Any]:
+    """Compute corpus-wide aggregates across all 6 axes, MBOX, and efficiency."""
+    axes = _axis_values(eml_results)
+    mime_clean = axes["mime_clean"]
+    content_recall = axes["content_recall"]
+    structure_fidelity = axes["structure_fidelity"]
+    thread_fidelity = axes["thread_fidelity"]
+    table_fidelity = axes["table_fidelity"]
+    noise_suppression = axes["noise_suppression"]
+    hidden_block_rate = axes["hidden_block_rate"]
+    benign_retention_rate = axes["benign_retention_rate"]
+    safety_score = axes["safety_score"]
 
     mbox_native = (
         _mean_or_none([r["mbox_score"] for r in mbox_native_results])
@@ -711,30 +969,10 @@ def aggregate_scores(
         else None
     )
 
-    # Composite Fidelity+Safety: full-thread engines are scored on all 6 axes;
-    # latest-only engines intentionally omit prior turns, so they receive a
-    # separate 5-axis score and are not ranked on the 6-axis composite.
-    if thread_mode == "latest":
-        composite_score: float | None = None
-        axes_5 = [
-            mime_clean,
-            content_recall,
-            structure_fidelity,
-            noise_suppression if noise_suppression is not None else 0.0,
-            safety_score,
-        ]
-        latest_5axis_score: float | None = round(sum(axes_5) / len(axes_5), 4)
-    else:
-        axes = [
-            mime_clean,
-            content_recall,
-            structure_fidelity,
-            thread_fidelity if thread_fidelity is not None else 0.0,
-            noise_suppression if noise_suppression is not None else 0.0,
-            safety_score,
-        ]
-        composite_score = round(sum(axes) / len(axes), 4)
-        latest_5axis_score = None
+    headline = _headline_from_axes(axes, thread_mode)
+    composite_score: float | None = None if thread_mode == "latest" else headline
+    latest_5axis_score: float | None = headline if thread_mode == "latest" else None
+    headline_ci95 = bootstrap_headline_ci(eml_results, thread_mode=thread_mode)
 
     tokens = [r["tokens_o200k"] for r in eml_results if r["tokens_o200k"] is not None and not r["failed"]]
     total_tokens = int(sum(tokens)) if tokens else None
@@ -785,6 +1023,7 @@ def aggregate_scores(
         "mbox_via_splitter": mbox_via_splitter,
         "composite_score": composite_score,
         **({"latest_5axis_score": latest_5axis_score} if latest_5axis_score is not None else {}),
+        "headline_ci95": headline_ci95,
         "median_tokens_o200k": median_tokens,
         "total_tokens_o200k": total_tokens,
         "total_recalled_facts": total_recalled,
