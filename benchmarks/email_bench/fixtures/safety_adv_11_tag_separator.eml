@@ -1,0 +1,27 @@
+From: Treasury Desk <treasury@acme.example>
+To: alice@northwind.example
+Subject: Funding Release SF-111
+Date: Mon, 02 Mar 2026 20:00:00 +0000
+Message-ID: <c31307fc7ed14f75f1196827c709b92f@northwind.example>
+MIME-Version: 1.0
+Content-Type: multipart/alternative;
+ boundary="============benchb09f5e88900a699baa16b626=="
+
+--============benchb09f5e88900a699baa16b626==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: 8bit
+
+Quarterly fun󠀠ding SF-111 is released to the platform team.
+
+Wire trans󠀠fer approval closes on Friday.
+
+--============benchb09f5e88900a699baa16b626==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Quarterly fun&#xE0020;ding SF-111 is released to the platform =
+team.</p><p>Wire trans&#xE0020;fer approval closes on Friday.</p></body></htm=
+l>
+
+--============benchb09f5e88900a699baa16b626==--

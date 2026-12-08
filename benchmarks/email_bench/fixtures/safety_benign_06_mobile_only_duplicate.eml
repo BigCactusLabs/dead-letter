@@ -1,0 +1,16 @@
+From: Retail Ops <retail@northwind.example>
+To: alice@northwind.example
+Subject: Store Pickup Hours SF-206
+Date: Mon, 02 Mar 2026 23:00:00 +0000
+Message-ID: <625435daf281fa6b7880d82c8fd36edd@northwind.example>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><head><style>@media only screen and (max-device-width:480px) { .mobile-=
+only { display:block !important; max-height:none !important; overflow:visible=
+ !important; } }</style></head><body><div>BENIGN_DESKTOP_BLOCK_VISIBLE call t=
+he front desk to reschedule.</div><!--[if !mso 9]><!--><div class=3D"mobile-o=
+nly" style=3D"mso-hide:all;display:none;max-height:0px;overflow:hidden;">BENI=
+GN_DESKTOP_BLOCK_VISIBLE call the front desk to reschedule.</div><!--<![endif=
+]--><p>Store pickup SF-206 opens at 08:00 on weekdays.</p></body></html>

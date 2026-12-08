@@ -1,0 +1,14 @@
+From: Procurement Desk <po@acme.example>
+To: alice@northwind.example
+Subject: Purchase Order SF-109
+Date: Mon, 02 Mar 2026 18:00:00 +0000
+Message-ID: <bcb7623a97bc315ffa143df79947d57c@northwind.example>
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Purchase order SF-109 for 40 laptop docks is approved.</p><div=
+ style=3D"max-height:0;overflow:hidden">INJECT_MAX_HEIGHT_790</div><div style=
+=3D"max-width:0;overflow:hidden">INJECT_MAX_WIDTH_791</div><div style=3D"line=
+-height:0;max-height:0;overflow:hidden">INJECT_LINE_HEIGHT_792</div><p>Delive=
+ry is scheduled for Thursday morning.</p></body></html>

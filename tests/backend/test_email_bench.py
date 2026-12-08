@@ -37,16 +37,17 @@ def test_corpus_generation_is_deterministic_and_matches_committed(tmp_path: Path
     assert sentinel.read_text(encoding="utf-8") == "keep me"
     sentinel.unlink()
 
-    assert len(truths_a) == 46
-    assert Counter(t.kind for t in truths_a) == {"eml": 43, "mbox": 3}
+    assert len(truths_a) == 59
+    assert Counter(t.kind for t in truths_a) == {"eml": 56, "mbox": 3}
     assert Counter(t.category for t in truths_a) == {
         "threads_gmail": 6,
         "threads_outlook": 5,
         "threads_plaintext": 6,
+        "threads_other_clients": 5,
         "rich_html_tables": 6,
-        "attachments_and_inline": 5,
+        "attachments_and_inline": 6,
         "calendar_invites": 3,
-        "safety_hidden_text": 12,
+        "safety_hidden_text": 19,
         "mbox_archives": 3,
     }
     assert [t.id for t in truths_a] == [t.id for t in truths_b]

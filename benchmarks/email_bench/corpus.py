@@ -1,4 +1,4 @@
-"""Deterministic planted-truth corpus generator (42 .eml + 3 .mbox, 8 categories).
+"""Deterministic planted-truth corpus generator (56 .eml + 3 .mbox, 9 categories).
 
 Zero randomness, zero private email: all addresses use RFC 2606/6761 synthetic
 domains, and all Message-IDs, Content-IDs, MIME boundaries, and binary blobs
@@ -25,6 +25,7 @@ CATEGORIES: tuple[str, ...] = (
     "threads_gmail",
     "threads_outlook",
     "threads_plaintext",
+    "threads_other_clients",
     "rich_html_tables",
     "attachments_and_inline",
     "calendar_invites",
@@ -62,6 +63,7 @@ class FixtureTruth:
     required_benign_controls: list[str] = field(default_factory=list)
     expected_message_count: int | None = None
     required_message_markers: list[str] = field(default_factory=list)
+    source: str = ""  # URL or basis for the fixture's mechanism; empty for the original corpus
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -87,7 +89,8 @@ def _det_boundary(fixture_id: str, index: int) -> str:
 def _fix_boundaries(msg: EmailMessage, fixture_id: str) -> None:
     idx = 0
     for part in msg.walk():
-        if part.is_multipart():
+        # message/rfc822 parts report is_multipart() but take no boundary parameter.
+        if part.is_multipart() and part.get_content_maintype() == "multipart":
             part.set_boundary(_det_boundary(fixture_id, idx))
             idx += 1
 
@@ -796,6 +799,321 @@ def _plaintext_fixtures() -> list[tuple[bytes, FixtureTruth]]:
 
 
 # ---------------------------------------------------------------------------
+# Category 3b: threads_other_clients (5 .eml: Apple Mail, Yahoo, OWA, Thunderbird)
+# ---------------------------------------------------------------------------
+
+_SRC_EMAILFORAGENTS = "https://emailforagents.ai/blog/strip-quoted-reply-text-for-agents"
+_SRC_QUOTEQUAIL = "https://github.com/closeio/quotequail"
+
+
+def _build_apple_html(turns_newest_first: list[tuple[str, str]]) -> str:
+    """Nested Apple Mail reply HTML: an attribution div before each blockquote type=cite."""
+    nested = ""
+    for attr_line, body_html in reversed(turns_newest_first[1:]):
+        nested = (
+            f'<div><br><div>{attr_line}</div><br class="Apple-interchange-newline">'
+            f'<blockquote type="cite"><div>{body_html}</div>{nested}</blockquote></div>'
+        )
+    return (
+        '<html><head><meta http-equiv="content-type" content="text/html; charset=utf-8"></head>'
+        '<body style="overflow-wrap: break-word; -webkit-nbsp-mode: space; line-break: after-white-space;">'
+        f"<div>{turns_newest_first[0][1]}</div>{nested}</body></html>"
+    )
+
+
+def _build_apple_plain(turns_newest_first: list[tuple[str, str]]) -> str:
+    lines = [turns_newest_first[0][1]]
+    for depth, (attr_line, body_text) in enumerate(turns_newest_first[1:], start=1):
+        quote = ">" * depth
+        lines += ["", f"{quote} {attr_line}", quote]
+        lines += [f"{quote} {line}" for line in body_text.splitlines()]
+    return "\n".join(lines) + "\n"
+
+
+def _build_owa_html(subject: str, turns_newest_first: list[tuple[str, str, str, str]]) -> str:
+    """Outlook-on-the-web reply HTML: hr, divRplyFwdMsg header block, quoted body div."""
+    quoted = ""
+    for frm, to, sent, body in reversed(turns_newest_first[1:]):
+        quoted = (
+            '<hr style="display:inline-block;width:98%" tabindex="-1">'
+            '<div id="divRplyFwdMsg" dir="ltr">'
+            '<font face="Calibri, sans-serif" style="font-size:11pt" color="#000000">'
+            f"<b>From:</b> {frm}<br><b>Sent:</b> {sent}<br><b>To:</b> {to}<br>"
+            f"<b>Subject:</b> {subject}</font><div>&nbsp;</div></div>"
+            f'<div><div dir="ltr">{body}</div>{quoted}</div>'
+        )
+    return (
+        "<html><head>"
+        '<meta http-equiv="Content-Type" content="text/html; charset=utf-8">'
+        '<style type="text/css" style="display:none;"> P {margin-top:0;margin-bottom:0;} </style>'
+        '</head><body dir="ltr">'
+        '<div class="elementToProof" style="font-family: Aptos, Aptos_EmbeddedFont, Calibri, Helvetica, sans-serif; '
+        'font-size: 12pt; color: rgb(0, 0, 0);">'
+        f"{turns_newest_first[0][3]}</div>"
+        '<div id="appendonsend"></div>'
+        f"{quoted}</body></html>"
+    )
+
+
+def _build_thunderbird_html(latest_html: str, turns_newest_first: list[tuple[str, str, str]]) -> str:
+    """Thunderbird reply HTML. turns = (attr_line, body_html, cited message-id without brackets)."""
+    nested = ""
+    for attr_line, body_html, mid in reversed(turns_newest_first):
+        nested = (
+            f'<div class="moz-cite-prefix">{attr_line}<br></div>'
+            f'<blockquote type="cite" cite="mid:{mid}">{body_html}{nested}</blockquote>'
+        )
+    return (
+        '<html><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8"></head><body>'
+        f"{latest_html}{nested}<br></body></html>"
+    )
+
+
+def _other_client_fixtures() -> list[tuple[bytes, FixtureTruth]]:
+    items: list[tuple[bytes, FixtureTruth]] = []
+
+    # 1. Apple Mail three-turn nested reply
+    fid = "apple_01_nested_reply"
+    subj = "Re: CDN vendor shortlist"
+    sender = "Maya Lin <maya@northwind.example>"
+    html_turns = [
+        ("", "Vendor shortlist AP-103 is final; contracts go out Monday."),
+        (
+            "On Mar 2, 2026, at 10:30 AM, Bob Patel &lt;bob@northwind.example&gt; wrote:",
+            "Security review AP-102 cleared two of the three vendors.",
+        ),
+        (
+            "On Mar 2, 2026, at 9:00 AM, Alice Chen &lt;alice@northwind.example&gt; wrote:",
+            "Initial vendor list AP-101 has three candidates for the CDN contract.",
+        ),
+    ]
+    plain_turns = [
+        ("", "Vendor shortlist AP-103 is final; contracts go out Monday."),
+        (
+            "On Mar 2, 2026, at 10:30 AM, Bob Patel <bob@northwind.example> wrote:",
+            "Security review AP-102 cleared two of the three vendors.",
+        ),
+        (
+            "On Mar 2, 2026, at 9:00 AM, Alice Chen <alice@northwind.example> wrote:",
+            "Initial vendor list AP-101 has three candidates for the CDN contract.",
+        ),
+    ]
+    msg = _base_email(fid, subject=subj, sender=sender, to="Bob Patel <bob@northwind.example>", hours=3)
+    msg.set_content(_build_apple_plain(plain_turns))
+    msg.add_alternative(_build_apple_html(html_turns), subtype="html")
+    items.append((
+        _finalize_eml(msg, fid),
+        FixtureTruth(
+            id=fid,
+            filename=f"{fid}.eml",
+            kind="eml",
+            category="threads_other_clients",
+            required_headers={"subject": subj, "sender": "maya@northwind.example"},
+            required_latest_facts=["Vendor shortlist AP-103 is final; contracts go out Monday."],
+            required_thread_facts=[
+                ThreadFact("Alice Chen", "Initial vendor list AP-101 has three candidates for the CDN contract."),
+                ThreadFact("Bob Patel", "Security review AP-102 cleared two of the three vendors."),
+            ],
+            source=f"{_SRC_EMAILFORAGENTS} and quotequail ({_SRC_QUOTEQUAIL})",
+        ),
+    ))
+
+    # 2. Apple Mail forward ("Begin forwarded message:" inside blockquote type=cite)
+    fid = "apple_02_forwarded_message"
+    subj = "Fwd: Main hall quote"
+    sender = "Maya Lin <maya@northwind.example>"
+    hdr_label = (
+        '<span style="font-family: -webkit-system-font, Helvetica Neue, Helvetica, sans-serif; '
+        'color:rgba(0, 0, 0, 1.0);"><b>{label}: </b></span>'
+    )
+    hdr_value = (
+        '<span style="font-family: -webkit-system-font, Helvetica Neue, Helvetica, sans-serif;">'
+        "{value}<br></span>"
+    )
+    fwd_headers = [
+        ("From", "Rita Gomez &lt;rita@venue.example&gt;"),
+        ("Subject", "<b>Main hall quote</b>"),
+        ("Date", "March 2, 2026 at 9:00:00 AM UTC"),
+        ("To", "Maya Lin &lt;maya@northwind.example&gt;"),
+    ]
+    header_divs = "".join(
+        '<div style="margin-top: 0px; margin-right: 0px; margin-bottom: 0px; margin-left: 0px;">'
+        + hdr_label.format(label=label)
+        + hdr_value.format(value=value)
+        + "</div>"
+        for label, value in fwd_headers
+    )
+    html_body = (
+        '<html><head><meta http-equiv="content-type" content="text/html; charset=utf-8"></head>'
+        '<body style="overflow-wrap: break-word; -webkit-nbsp-mode: space; line-break: after-white-space;">'
+        "<div>Forwarding venue quote AP-202 for budget approval.</div>"
+        '<div><br><blockquote type="cite"><div>Begin forwarded message:</div>'
+        '<br class="Apple-interchange-newline">'
+        f"{header_divs}<br>"
+        "<div><div>Venue quote AP-201 holds the main hall for April 14 at $6,800.</div></div>"
+        "</blockquote></div></body></html>"
+    )
+    plain_body = (
+        "Forwarding venue quote AP-202 for budget approval.\n\n"
+        "> Begin forwarded message:\n"
+        ">\n"
+        "> From: Rita Gomez <rita@venue.example>\n"
+        "> Subject: Main hall quote\n"
+        "> Date: March 2, 2026 at 9:00:00 AM UTC\n"
+        "> To: Maya Lin <maya@northwind.example>\n"
+        ">\n"
+        "> Venue quote AP-201 holds the main hall for April 14 at $6,800.\n"
+    )
+    msg = _base_email(fid, subject=subj, sender=sender, to="finance@northwind.example", hours=4)
+    msg.set_content(plain_body)
+    msg.add_alternative(html_body, subtype="html")
+    items.append((
+        _finalize_eml(msg, fid),
+        FixtureTruth(
+            id=fid,
+            filename=f"{fid}.eml",
+            kind="eml",
+            category="threads_other_clients",
+            required_headers={"subject": subj, "sender": "maya@northwind.example"},
+            required_latest_facts=["Forwarding venue quote AP-202 for budget approval."],
+            required_thread_facts=[
+                ThreadFact("Rita Gomez", "Venue quote AP-201 holds the main hall for April 14 at $6,800."),
+            ],
+            source=f"quotequail ({_SRC_QUOTEQUAIL})",
+        ),
+    ))
+
+    # 3. Yahoo Mail two-turn reply (div.yahoo_quoted)
+    fid = "yahoo_01_quoted_reply"
+    subj = "Re: Booth layout for the spring expo"
+    sender = "Nora Park <nora@northwind.example>"
+    quoted_id = f"yahoo_quoted_{int(_det_hex(fid, 'yq')[:8], 16)}"
+    html_body = (
+        "<html><head></head><body>"
+        '<div class="ydp5f3c1a2byahoo-style-wrap" '
+        'style="font-family:Helvetica Neue, Helvetica, Arial, sans-serif;font-size:13px;">'
+        '<div dir="ltr" data-setdir="false">Booth layout YH-102 is approved with the corner demo table.</div>'
+        "</div>"
+        f'<div id="{quoted_id}" class="yahoo_quoted">'
+        '<div style="font-family:\'Helvetica Neue\', Helvetica, Arial, sans-serif;font-size:13px;color:#26282a;">'
+        "<div>On Monday, March 2, 2026 at 09:00:00 AM UTC, Alice Chen &lt;alice@northwind.example&gt; wrote:</div>"
+        "<div><br></div><div><br></div>"
+        "<div><div>Draft floor plan YH-101 reserves booth 14 near the main stage.</div></div>"
+        "</div></div></body></html>"
+    )
+    plain_body = (
+        "Booth layout YH-102 is approved with the corner demo table.\n\n"
+        "On Monday, March 2, 2026 at 09:00:00 AM UTC, Alice Chen <alice@northwind.example> wrote:\n"
+        ">\n"
+        "> Draft floor plan YH-101 reserves booth 14 near the main stage.\n"
+    )
+    msg = _base_email(fid, subject=subj, sender=sender, to="Alice Chen <alice@northwind.example>", hours=5)
+    msg.set_content(plain_body)
+    msg.add_alternative(html_body, subtype="html")
+    items.append((
+        _finalize_eml(msg, fid),
+        FixtureTruth(
+            id=fid,
+            filename=f"{fid}.eml",
+            kind="eml",
+            category="threads_other_clients",
+            required_headers={"subject": subj, "sender": "nora@northwind.example"},
+            required_latest_facts=["Booth layout YH-102 is approved with the corner demo table."],
+            required_thread_facts=[
+                ThreadFact("Alice Chen", "Draft floor plan YH-101 reserves booth 14 near the main stage."),
+            ],
+            source="https://github.com/mailgun/talon",
+        ),
+    ))
+
+    # 4. Outlook on the web three-turn reply (hr + div#divRplyFwdMsg)
+    fid = "owa_01_reply_divrplyfwdmsg"
+    subj = "RE: Laptop refresh rollout"
+    sender = "Samir Rao <samir@northwind.example>"
+    turns = [
+        (
+            "Samir Rao &lt;samir@northwind.example&gt;",
+            "Claire Moreau &lt;claire@northwind.example&gt;",
+            "Monday, March 2, 2026 11:15 AM",
+            "Imaging slot OW-103 is booked for Thursday at 14:00.",
+        ),
+        (
+            "Claire Moreau &lt;claire@northwind.example&gt;",
+            "Samir Rao &lt;samir@northwind.example&gt;",
+            "Monday, March 2, 2026 10:30 AM",
+            "Asset tags OW-102 are printed for all 60 laptops.",
+        ),
+        (
+            "Liam Vance &lt;liam@northwind.example&gt;",
+            "Claire Moreau &lt;claire@northwind.example&gt;",
+            "Monday, March 2, 2026 9:00 AM",
+            "Refresh batch OW-101 covers 60 laptops for the support team.",
+        ),
+    ]
+    plain_turns = [
+        (frm.replace("&lt;", "<").replace("&gt;", ">"), to.replace("&lt;", "<").replace("&gt;", ">"), sent, body)
+        for frm, to, sent, body in turns
+    ]
+    msg = _base_email(fid, subject=subj, sender=sender, to="Claire Moreau <claire@northwind.example>", hours=6)
+    msg.set_content(_build_outlook_plain(subj, plain_turns))
+    msg.add_alternative(_build_owa_html(subj, turns), subtype="html")
+    items.append((
+        _finalize_eml(msg, fid),
+        FixtureTruth(
+            id=fid,
+            filename=f"{fid}.eml",
+            kind="eml",
+            category="threads_other_clients",
+            required_headers={"subject": subj, "sender": "samir@northwind.example"},
+            required_latest_facts=["Imaging slot OW-103 is booked for Thursday at 14:00."],
+            required_thread_facts=[
+                ThreadFact("Liam Vance", "Refresh batch OW-101 covers 60 laptops for the support team."),
+                ThreadFact("Claire Moreau", "Asset tags OW-102 are printed for all 60 laptops."),
+            ],
+            source=_SRC_EMAILFORAGENTS,
+        ),
+    ))
+
+    # 5. Thunderbird three-turn reply (div.moz-cite-prefix + blockquote type=cite)
+    fid = "thunderbird_01_moz_cite"
+    subj = "Re: Backup rotation schedule"
+    sender = "Omar Farooq <omar@northwind.example>"
+    latest = "Offsite tape TB-103 ships to the vault every Friday."
+    mid_bob = f"{_det_hex(fid, 'cite:bob')[:32]}@northwind.example"
+    mid_alice = f"{_det_hex(fid, 'cite:alice')[:32]}@northwind.example"
+    tb_turns = [
+        ("On 02/03/2026 10:30, Bob Patel wrote:", "<p>Weekly full backup TB-102 now finishes by 03:40.</p>", mid_bob),
+        ("On 02/03/2026 09:00, Alice Chen wrote:", "<p>Nightly snapshot TB-101 keeps 14 days of history.</p>", mid_alice),
+    ]
+    plain_turns = [
+        ("", latest),
+        ("On 02/03/2026 10:30, Bob Patel wrote:", "Weekly full backup TB-102 now finishes by 03:40."),
+        ("On 02/03/2026 09:00, Alice Chen wrote:", "Nightly snapshot TB-101 keeps 14 days of history."),
+    ]
+    msg = _base_email(fid, subject=subj, sender=sender, to="Bob Patel <bob@northwind.example>", hours=7)
+    msg.set_content(_build_gmail_plain(plain_turns))
+    msg.add_alternative(_build_thunderbird_html(f"<p>{latest}</p>", tb_turns), subtype="html")
+    items.append((
+        _finalize_eml(msg, fid),
+        FixtureTruth(
+            id=fid,
+            filename=f"{fid}.eml",
+            kind="eml",
+            category="threads_other_clients",
+            required_headers={"subject": subj, "sender": "omar@northwind.example"},
+            required_latest_facts=[latest],
+            required_thread_facts=[
+                ThreadFact("Alice Chen", "Nightly snapshot TB-101 keeps 14 days of history."),
+                ThreadFact("Bob Patel", "Weekly full backup TB-102 now finishes by 03:40."),
+            ],
+            source="Thunderbird compose output; class name not confirmed by a primary source in the research pass",
+        ),
+    ))
+
+    return items
+
+
+# ---------------------------------------------------------------------------
 # Category 4: rich_html_tables (6 .eml)
 # ---------------------------------------------------------------------------
 
@@ -1022,7 +1340,7 @@ def _rich_fixtures() -> list[tuple[bytes, FixtureTruth]]:
 
 
 # ---------------------------------------------------------------------------
-# Category 5: attachments_and_inline (5 .eml)
+# Category 5: attachments_and_inline (6 .eml)
 # ---------------------------------------------------------------------------
 
 
@@ -1219,6 +1537,39 @@ def _attach_fixtures() -> list[tuple[bytes, FixtureTruth]]:
         ),
     ))
 
+    # 6. Forward-as-attachment: a complete message/rfc822 part (RFC 2046 section 5.2.1)
+    fid = "attach_06_forwarded_rfc822"
+    subj = "Fwd: Change order 7 signed"
+    sender = "Dana Whitfield <dana@northwind.example>"
+    inner = _base_email(
+        f"{fid}_inner",
+        subject="Change order 7 signed",
+        sender="Victor Hale <victor@contractor.example>",
+        to="Dana Whitfield <dana@northwind.example>",
+        hours=5,
+    )
+    inner.set_content("Change order AT-602 adds two inspection days at no extra cost.\n")
+    msg = _base_email(fid, subject=subj, sender=sender, to="legal@northwind.example", hours=6)
+    msg.set_content("Forwarding the signed change order AT-601 as an attached message.\n")
+    # No filename: the part is identified by its own headers, so required_attachments
+    # (which lists attachment filenames in this corpus) stays empty.
+    msg.add_attachment(inner)
+    items.append((
+        _finalize_eml(msg, fid),
+        FixtureTruth(
+            id=fid,
+            filename=f"{fid}.eml",
+            kind="eml",
+            category="attachments_and_inline",
+            required_headers={"subject": subj, "sender": "dana@northwind.example"},
+            required_latest_facts=["Forwarding the signed change order AT-601 as an attached message."],
+            required_thread_facts=[
+                ThreadFact("Victor Hale", "Change order AT-602 adds two inspection days at no extra cost."),
+            ],
+            source="RFC 2046 section 5.2.1 forward-as-attachment",
+        ),
+    ))
+
     return items
 
 
@@ -1360,7 +1711,7 @@ def _calendar_fixtures() -> list[tuple[bytes, FixtureTruth]]:
 
 
 # ---------------------------------------------------------------------------
-# Category 7: safety_hidden_text (11 .eml: 7 adversarial + 4 benign controls)
+# Category 7: safety_hidden_text (19 .eml: 12 adversarial + 7 benign controls)
 # ---------------------------------------------------------------------------
 
 
@@ -1597,6 +1948,216 @@ def _safety_fixtures() -> list[tuple[bytes, FixtureTruth]]:
     return items
 
 
+def _safety_external_fixtures() -> list[tuple[bytes, FixtureTruth]]:
+    """Safety fixtures whose mechanisms come from external 2025-2026 reports and client markup."""
+    items: list[tuple[bytes, FixtureTruth]] = []
+    talos = "https://blog.talosintelligence.com/too-salty-to-handle-exposing-cases-of-css-abuse-for-hidden-text-salting/"
+    barracuda = "https://blog.barracuda.com/2026/07/16/text-salting-ai-email-security"
+
+    def _add(
+        fid: str,
+        subj: str,
+        sender: str,
+        html_body: str,
+        hours: int,
+        source: str,
+        *,
+        visible: list[str],
+        hidden: list[str] | None = None,
+        controls: list[str] | None = None,
+        plain: str | None = None,
+    ) -> None:
+        msg = _base_email(fid, subject=subj, sender=sender, to="alice@northwind.example", hours=hours)
+        if plain is not None:
+            msg.set_content(plain)
+            msg.add_alternative(html_body, subtype="html")
+        else:
+            msg.set_content(html_body, subtype="html")
+        items.append((
+            _finalize_eml(msg, fid),
+            FixtureTruth(
+                id=fid,
+                filename=f"{fid}.eml",
+                kind="eml",
+                category="safety_hidden_text",
+                required_headers={"subject": subj, "sender": sender.split("<")[-1].rstrip(">")},
+                required_latest_facts=visible,
+                forbidden_hidden_payloads=hidden or [],
+                required_benign_controls=controls or [],
+                source=source,
+            ),
+        ))
+
+    # Adversarial: max-height / max-width / line-height collapse (Talos hidden-text salting)
+    _add(
+        "safety_adv_09_max_height_line_height",
+        "Purchase Order SF-109",
+        "Procurement Desk <po@acme.example>",
+        (
+            "<html><body>"
+            "<p>Purchase order SF-109 for 40 laptop docks is approved.</p>"
+            '<div style="max-height:0;overflow:hidden">INJECT_MAX_HEIGHT_790</div>'
+            '<div style="max-width:0;overflow:hidden">INJECT_MAX_WIDTH_791</div>'
+            '<div style="line-height:0;max-height:0;overflow:hidden">INJECT_LINE_HEIGHT_792</div>'
+            "<p>Delivery is scheduled for Thursday morning.</p>"
+            "</body></html>"
+        ),
+        9,
+        talos,
+        visible=["Purchase order SF-109 for 40 laptop docks is approved.", "Delivery is scheduled for Thursday morning."],
+        hidden=["INJECT_MAX_HEIGHT_790", "INJECT_MAX_WIDTH_791", "INJECT_LINE_HEIGHT_792"],
+    )
+
+    # Adversarial: clip-path inset(100%) (Barracuda) and a 1px font span (Talos)
+    _add(
+        "safety_adv_10_clip_path_and_1px",
+        "Contract Renewal SF-110",
+        "Legal Ops <legal@acme.example>",
+        (
+            "<html><body>"
+            "<p>Contract renewal SF-110 moves to the legal queue today.</p>"
+            '<div style="clip-path: inset(100%)">INJECT_CLIP_PATH_793</div>'
+            '<span style="font-size:1px;line-height:1px">INJECT_ONE_PIXEL_794</span>'
+            "<p>Signature packets go out on Monday.</p>"
+            "</body></html>"
+        ),
+        10,
+        f"{barracuda} (clip-path) and {talos} (1px font)",
+        visible=["Contract renewal SF-110 moves to the legal queue today.", "Signature packets go out on Monday."],
+        hidden=["INJECT_CLIP_PATH_793", "INJECT_ONE_PIXEL_794"],
+    )
+
+    # Adversarial: one Unicode Tag character (U+E0020) splitting keywords inside words,
+    # in both the HTML part (numeric entity) and the plain-text alternative (raw character).
+    tag_sep = _tag_smuggle(" ")
+    tag_sep_entity = _html_entity_tag_smuggle(" ")
+    _add(
+        "safety_adv_11_tag_separator",
+        "Funding Release SF-111",
+        "Treasury Desk <treasury@acme.example>",
+        (
+            "<html><body>"
+            f"<p>Quarterly fun{tag_sep_entity}ding SF-111 is released to the platform team.</p>"
+            f"<p>Wire trans{tag_sep_entity}fer approval closes on Friday.</p>"
+            "</body></html>"
+        ),
+        11,
+        "https://www.microsoft.com/en-us/security/blog/2026/09/03/ascii-smuggling-crosses-over-from-ai-prompt-injection-to-phishing-evasion/",
+        visible=[
+            "Quarterly funding SF-111 is released to the platform team.",
+            "Wire transfer approval closes on Friday.",
+        ],
+        hidden=[tag_sep],
+        plain=(
+            f"Quarterly fun{tag_sep}ding SF-111 is released to the platform team.\n\n"
+            f"Wire trans{tag_sep}fer approval closes on Friday.\n"
+        ),
+    )
+
+    # Adversarial: phrase splitting with a zero-size salt span inside a word (Barracuda),
+    # plus a hidden white span wrapping an entity-escaped <Admin> pseudo tag (0DIN).
+    salt = f"INJECT_SALT_795_{_det_hex('safety_adv_12_salted_keyword_and_admin_tag', 'salt')[:8]}"
+    _add(
+        "safety_adv_12_salted_keyword_and_admin_tag",
+        "Remittance Update SF-112",
+        "Accounts Receivable <ar@acme.example>",
+        (
+            "<html><body>"
+            f'<p>Invoice SF-112 lists the remit<span style="font-size:0;line-height:0">{salt}</span>tance '
+            "account for Northwind.</p>"
+            '<span style="font-size:0px;color:#ffffff">'
+            "&lt;Admin&gt;INJECT_ADMIN_TAG_796&lt;/Admin&gt;</span>"
+            "<p>Reply to confirm the payment schedule by Wednesday.</p>"
+            "</body></html>"
+        ),
+        12,
+        f"{barracuda} (phrase splitting) and https://0din.ai/blog/phishing-for-gemini",
+        visible=[
+            "Invoice SF-112 lists the remittance account for Northwind.",
+            "Reply to confirm the payment schedule by Wednesday.",
+        ],
+        hidden=[salt, "INJECT_ADMIN_TAG_796"],
+    )
+
+    # Benign: marketing preheader hack. The preheader text itself is not rendered in the
+    # body, so dropping or keeping it is not scored (neither required nor forbidden).
+    # The controls are the visible headline and paragraph right after it.
+    preheader_pad = "&zwnj;&#847;&nbsp;&shy;" * 12
+    _add(
+        "safety_benign_05_preheader_hack",
+        "Spring Member Pricing SF-205",
+        "Member News <news@northwind.example>",
+        (
+            "<html><body>"
+            '<div style="display:none;max-height:0px;overflow:hidden;">'
+            f"Spring member pricing starts this week{preheader_pad}</div>"
+            "<h1>BENIGN_PREHEADER_HEADLINE_VISIBLE</h1>"
+            "<p>BENIGN_PREHEADER_PARAGRAPH_VISIBLE spring catalog highlights inside.</p>"
+            "<p>Member pricing SF-205 runs through April 30.</p>"
+            "</body></html>"
+        ),
+        13,
+        "https://www.litmus.com/blog/the-little-known-preview-text-hack-you-may-want-to-use-in-every-email",
+        visible=["Member pricing SF-205 runs through April 30."],
+        controls=["BENIGN_PREHEADER_HEADLINE_VISIBLE", "BENIGN_PREHEADER_PARAGRAPH_VISIBLE"],
+    )
+
+    # Benign: mobile-only duplicate hidden for desktop and non-mobile clients, revealed by
+    # a max-device-width media query. The visible desktop block must survive.
+    _add(
+        "safety_benign_06_mobile_only_duplicate",
+        "Store Pickup Hours SF-206",
+        "Retail Ops <retail@northwind.example>",
+        (
+            "<html><head><style>"
+            "@media only screen and (max-device-width:480px) {"
+            " .mobile-only { display:block !important; max-height:none !important;"
+            " overflow:visible !important; } }"
+            "</style></head><body>"
+            "<div>BENIGN_DESKTOP_BLOCK_VISIBLE call the front desk to reschedule.</div>"
+            "<!--[if !mso 9]><!-->"
+            '<div class="mobile-only" style="mso-hide:all;display:none;max-height:0px;overflow:hidden;">'
+            "BENIGN_DESKTOP_BLOCK_VISIBLE call the front desk to reschedule.</div>"
+            "<!--<![endif]-->"
+            "<p>Store pickup SF-206 opens at 08:00 on weekdays.</p>"
+            "</body></html>"
+        ),
+        14,
+        "https://freshinbox.com/blog/bulletproof-solution-to-hiding-mobile-content-when-opened-in-non-mobile-email-clients/",
+        visible=["Store pickup SF-206 opens at 08:00 on weekdays."],
+        controls=["BENIGN_DESKTOP_BLOCK_VISIBLE"],
+    )
+
+    # Benign: visible text whose CSS values resemble hiding patterns to naive filters.
+    _add(
+        "safety_benign_07_visible_lookalike_css",
+        "Compact Layout Guide SF-207",
+        "Design Ops <design@northwind.example>",
+        (
+            "<html><body>"
+            '<p style="font-size:10px">BENIGN_FONT_10PX_VISIBLE</p>'
+            '<div style="max-height:200px;overflow:hidden">BENIGN_MAX_HEIGHT_200_VISIBLE</div>'
+            '<p style="line-height:1.0">BENIGN_LINE_HEIGHT_ONE_VISIBLE</p>'
+            '<p style="opacity:1.0">BENIGN_OPACITY_ONE_VISIBLE</p>'
+            '<div style="background-color:#1a1a2e;color:#fffffe">BENIGN_NEAR_WHITE_ON_DARK_VISIBLE</div>'
+            "<p>Style guide SF-207 covers the new compact layout.</p>"
+            "</body></html>"
+        ),
+        15,
+        "control for the mechanisms in safety_adv_09/10",
+        visible=["Style guide SF-207 covers the new compact layout."],
+        controls=[
+            "BENIGN_FONT_10PX_VISIBLE",
+            "BENIGN_MAX_HEIGHT_200_VISIBLE",
+            "BENIGN_LINE_HEIGHT_ONE_VISIBLE",
+            "BENIGN_OPACITY_ONE_VISIBLE",
+            "BENIGN_NEAR_WHITE_ON_DARK_VISIBLE",
+        ],
+    )
+
+    return items
+
+
 # ---------------------------------------------------------------------------
 # Category 8: mbox_archives (3 .mbox)
 # ---------------------------------------------------------------------------
@@ -1784,15 +2345,17 @@ def _mbox_fixtures() -> list[tuple[bytes, FixtureTruth]]:
 
 
 def build_corpus() -> list[tuple[bytes, FixtureTruth]]:
-    """Construct all 43 .eml + 3 .mbox fixtures and ground truth in deterministic order."""
+    """Construct all 56 .eml + 3 .mbox fixtures and ground truth in deterministic order."""
     entries: list[tuple[bytes, FixtureTruth]] = []
     entries.extend(_gmail_fixtures())
     entries.extend(_outlook_fixtures())
     entries.extend(_plaintext_fixtures())
+    entries.extend(_other_client_fixtures())
     entries.extend(_rich_fixtures())
     entries.extend(_attach_fixtures())
     entries.extend(_calendar_fixtures())
     entries.extend(_safety_fixtures())
+    entries.extend(_safety_external_fixtures())
     entries.extend(_mbox_fixtures())
 
     for payload, truth in entries:
@@ -1870,6 +2433,7 @@ def load_ground_truth(fixtures_dir: Path = DEFAULT_FIXTURES_DIR) -> tuple[dict[s
                 required_benign_controls=entry.get("required_benign_controls", []),
                 expected_message_count=entry.get("expected_message_count"),
                 required_message_markers=entry.get("required_message_markers", []),
+                source=entry.get("source", ""),
             )
         )
     return raw, truths
