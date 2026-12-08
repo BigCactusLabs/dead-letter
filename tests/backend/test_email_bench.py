@@ -505,7 +505,7 @@ def test_charts_svg_valid_and_committed_results_render(tmp_path: Path) -> None:
     reports, md_tables = charts.render_charts_and_tables(RESULTS_DIR, tmp_path / "charts")
     assert len(reports) >= 3
     assert "dead-letter (MCP preset)" in md_tables
-    assert "dead-letter (library defaults)" in md_tables
+    assert "dead-letter (library defaults, full thread)" in md_tables
     assert "dead-letter (latest, MCP preset)" in md_tables
     assert "Engines As Tested" in md_tables
     assert "strip_signatures=True" in md_tables
@@ -571,6 +571,14 @@ def test_charts_tables_mark_indistinguishable_rows_and_list_own_misses() -> None
     other = copy.deepcopy(twin)
     other["corpus_sha256"] = "f" * 64
     assert "not comparable" in charts.render_markdown_tables([top, other])
+    # ...and is never paired, even though its fixture ids match.
+    assert charts._paired_difference_lines([top, other]) == []
+
+    # Latest-message rows skip the thread-attribution check, so they hold no "best value".
+    leaders = "\n".join(charts._leader_lines(reports))
+    assert "Full-Thread Rows" in leaders
+    assert "(latest" not in leaders
+    assert charts._leader_lines([r for r in reports if r["thread_mode"] == "latest"]) == []
 
     # The benchmark authors' own misses are listed; cell text is made table-safe.
     own = copy.deepcopy(top)
@@ -583,6 +591,17 @@ def test_charts_tables_mark_indistinguishable_rows_and_list_own_misses() -> None
     assert "table row: `a \\| b`" in misses
     assert "hidden text leaked: `x'y`" in misses
     assert charts._publisher_miss_lines([r for r in reports if not r["engine"].startswith("dead-letter")]) == []
+
+    # Two rows that miss different things on one fixture get one line each.
+    own_b = copy.deepcopy(own)
+    own_b["engine"], own_b["display_name"] = "dead-letter-y", "dead-letter (y)"
+    own_b["fixtures"]["eml"][0]["misses"] = {"noise_kept": ["SIG_NOISE"]}
+    split = [line for line in charts._publisher_miss_lines([own, own_b]) if line.startswith("| `")]
+    assert len(split) == 2
+    assert "table row" in split[0] and split[0].endswith("| dead-letter (x) |")
+    assert "noise kept: `SIG_NOISE`" in split[1] and split[1].endswith("| dead-letter (y) |")
+    same = [line for line in charts._publisher_miss_lines([own, copy.deepcopy(own)]) if line.startswith("| `")]
+    assert len(same) == 1 and same[0].endswith("| all |")
 
 
 def test_cli_score_file_and_standalone_packaging_and_readme_links(tmp_path: Path) -> None:

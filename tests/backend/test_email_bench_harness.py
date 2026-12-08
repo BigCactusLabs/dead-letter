@@ -378,7 +378,9 @@ def test_misses_name_the_planted_strings_a_bad_output_lost() -> None:
 
 
 def test_misses_agree_with_counts_on_real_runs(runs: dict[str, dict[str, Any]]) -> None:
-    gate_codes = {"raw_mime_passthrough", "no_visible_content", "no_content_recalled", "conversion_failed"}
+    gate_codes = {
+        "raw_mime_passthrough", "no_visible_content", "no_content_recalled", "conversion_failed", "raw_ical_dump",
+    }
     for report in runs.values():
         for row in report["fixtures"]["eml"]:
             misses = row["misses"]

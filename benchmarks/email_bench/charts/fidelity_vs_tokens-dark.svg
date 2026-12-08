@@ -37,8 +37,8 @@
 <line x1="334.7" y1="210.5" x2="345.7" y2="226.5" stroke="#30363d" stroke-width="1"/>
 <line x1="388.8" y1="126.0" x2="388.8" y2="138.5" stroke="#e76624" stroke-width="2" stroke-linecap="round"/>
 <line x1="388.8" y1="153.7" x2="388.8" y2="189.5" stroke="#e76624" stroke-width="2" stroke-linecap="round"/>
-<line x1="760.2" y1="152.0" x2="760.2" y2="196.0" stroke="#8b949e" stroke-width="2" stroke-linecap="round"/>
-<line x1="402.4" y1="159.1" x2="402.4" y2="209.5" stroke="#8b949e" stroke-width="2" stroke-linecap="round"/>
+<line x1="760.2" y1="152.0" x2="760.2" y2="195.9" stroke="#8b949e" stroke-width="2" stroke-linecap="round"/>
+<line x1="402.4" y1="159.1" x2="402.4" y2="209.3" stroke="#8b949e" stroke-width="2" stroke-linecap="round"/>
 <line x1="365.1" y1="159.2" x2="365.1" y2="212.4" stroke="#8b949e" stroke-width="2" stroke-linecap="round"/>
 <line x1="478.6" y1="176.9" x2="478.6" y2="232.3" stroke="#8b949e" stroke-width="2" stroke-linecap="round"/>
 <line x1="334.7" y1="183.9" x2="334.7" y2="241.0" stroke="#8b949e" stroke-width="2" stroke-linecap="round"/>
@@ -46,9 +46,9 @@
 <line x1="227.6" y1="240.6" x2="227.6" y2="286.9" stroke="#8b949e" stroke-width="2" stroke-linecap="round"/>
 <line x1="670.5" y1="398.9" x2="670.5" y2="421.9" stroke="#8b949e" stroke-width="2" stroke-linecap="round"/>
 <circle data-engine="dead-letter-structured" cx="388.8" cy="131.2" r="5" fill="#e76624" stroke="#0d1117" stroke-width="2"><title>dead-letter (MCP preset): composite 0.985, median 112 tokens (95% interval 0.963 to 1.000)</title></circle>
-<circle data-engine="dead-letter-library" cx="388.8" cy="170.3" r="5" fill="#e76624" stroke="#0d1117" stroke-width="2"><title>dead-letter (library defaults): composite 0.869, median 112 tokens (95% interval 0.812 to 0.918)</title></circle>
+<circle data-engine="dead-letter-library" cx="388.8" cy="170.3" r="5" fill="#e76624" stroke="#0d1117" stroke-width="2"><title>dead-letter (library defaults, full thread): composite 0.869, median 112 tokens (95% interval 0.812 to 0.918)</title></circle>
 <circle data-engine="ezmd" cx="760.2" cy="171.5" r="5" fill="#8b949e" stroke="#0d1117" stroke-width="2"><title>ezmd: composite 0.865, median 523 tokens (95% interval 0.793 to 0.923)</title></circle>
-<circle data-engine="docling" cx="402.4" cy="182.5" r="5" fill="#8b949e" stroke="#0d1117" stroke-width="2"><title>Docling: composite 0.833, median 118 tokens (95% interval 0.753 to 0.902)</title></circle>
+<circle data-engine="docling" cx="402.4" cy="182.5" r="5" fill="#8b949e" stroke="#0d1117" stroke-width="2"><title>Docling: composite 0.833, median 118 tokens (95% interval 0.754 to 0.902)</title></circle>
 <circle data-engine="opendockit" cx="365.1" cy="183.8" r="5" fill="#8b949e" stroke="#0d1117" stroke-width="2"><title>OpenDocKit: composite 0.829, median 101 tokens (95% interval 0.745 to 0.902)</title></circle>
 <circle data-engine="xberg" cx="478.6" cy="202.9" r="5" fill="#8b949e" stroke="#0d1117" stroke-width="2"><title>Xberg: composite 0.773, median 162 tokens (95% interval 0.685 to 0.849)</title></circle>
 <circle data-engine="stdlib-email" cx="334.7" cy="210.5" r="5" fill="#8b949e" stroke="#0d1117" stroke-width="2"><title>stdlib email: composite 0.750, median 89 tokens (95% interval 0.660 to 0.829)</title></circle>
@@ -56,7 +56,7 @@
 <circle data-engine="unstructured" cx="227.6" cy="264.9" r="5" fill="#8b949e" stroke="#0d1117" stroke-width="2"><title>Unstructured: composite 0.589, median 57 tokens (95% interval 0.524 to 0.661)</title></circle>
 <circle data-engine="markitdown" cx="670.5" cy="412.6" r="5" fill="#8b949e" stroke="#0d1117" stroke-width="2"><title>MarkItDown: composite 0.152, median 360 tokens (95% interval 0.124 to 0.193)</title></circle>
 <text x="400.8" y="135.2" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" text-anchor="start" fill="#e6edf3">dead-letter (MCP preset)</text>
-<text x="374.8" y="144.3" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" text-anchor="end" fill="#e6edf3">dead-letter (library defaults)</text>
+<text x="374.8" y="144.3" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" text-anchor="end" fill="#e6edf3">dead-letter (library defaults, full thread)</text>
 <text x="772.2" y="175.5" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" text-anchor="start" fill="#e6edf3">ezmd</text>
 <text x="414.4" y="186.5" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" text-anchor="start" fill="#e6edf3">Docling</text>
 <text x="351.1" y="171.8" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" text-anchor="end" fill="#e6edf3">OpenDocKit</text>

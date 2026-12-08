@@ -116,12 +116,20 @@ def _score_row(report: dict[str, Any]) -> str:
     )
 
 
-def _paired_cell(rows: list[dict[str, Any]], ref_rows: list[dict[str, Any]], thread_mode: str) -> str | None:
-    """'diff (lo to hi)' for rows minus ref_rows, with a dagger when the interval includes 0."""
+def _paired_cell(report: dict[str, Any], ref: dict[str, Any], thread_mode: str) -> str | None:
+    """'diff (lo to hi)' for report minus ref, with a dagger when the interval includes 0.
+
+    None when the two reports cannot be paired: different corpus hashes (the
+    fixture ids can match while a message or its expected facts changed) or
+    different fixture ids.
+    """
+    if report.get("corpus_sha256") != ref.get("corpus_sha256"):
+        return None
+    rows = report.get("fixtures", {}).get("eml") or []
+    ref_rows = ref.get("fixtures", {}).get("eml") or []
     try:
         result = paired_headline_diff(rows, ref_rows, thread_mode=thread_mode)
     except ValueError:
-        # Reports from different corpora cannot be paired.
         return None
     lo, hi = result["ci95"]
     mark = "" if (lo > 0 or hi < 0) else " †"
@@ -144,9 +152,8 @@ def _paired_difference_lines(full_reports: list[dict[str, Any]]) -> list[str]:
     ]
     wrote = False
     for index, other in enumerate(full_reports[1:], start=1):
-        rows = other.get("fixtures", {}).get("eml") or []
-        vs_top = _paired_cell(rows, top.get("fixtures", {}).get("eml") or [], thread_mode)
-        vs_above = _paired_cell(rows, full_reports[index - 1].get("fixtures", {}).get("eml") or [], thread_mode)
+        vs_top = _paired_cell(other, top, thread_mode)
+        vs_above = _paired_cell(other, full_reports[index - 1], thread_mode)
         if vs_top is None and vs_above is None:
             continue
         lines.append(
@@ -182,10 +189,17 @@ _LEADER_MEASURES: tuple[tuple[str, str, bool, str], ...] = (
 
 
 def _leader_lines(reports: list[dict[str, Any]]) -> list[str]:
-    """Which engines hold the best value on each measure, ties included."""
+    """Which full-thread engines hold the best value on each measure, ties included.
+
+    Latest-message rows are left out: they skip the thread-attribution check
+    and emit fewer tokens by design, so their values are not comparable.
+    """
+    reports = [r for r in reports if r.get("thread_mode") != "latest"]
+    if not reports:
+        return []
     lines = [
         "",
-        "### Best Value On Each Measure",
+        "### Best Value On Each Measure (Full-Thread Rows)",
         "",
         "| Measure | Best | Engines |",
         "| --- | ---: | --- |",
@@ -219,6 +233,8 @@ _MISS_LABELS: dict[str, str] = {
     "noise_kept": "noise kept",
     "hidden_leaked": "hidden text leaked",
     "benign_dropped": "benign control dropped",
+    "headers": "header value",
+    "gates": "credit withheld by gate",
 }
 
 
@@ -231,17 +247,17 @@ def _miss_cell(item: str, limit: int = 70) -> str:
 def _publisher_miss_lines(reports: list[dict[str, Any]]) -> list[str]:
     """Fixtures on which the benchmark authors' own engine lost credit, from each report's misses."""
     publisher = [r for r in reports if _is_publisher(r)]
-    by_fixture: dict[str, dict[str, Any]] = {}
+    # One entry per fixture and distinct set of misses, so a miss is only ever
+    # listed beside the rows that made it.
+    by_fixture: dict[str, dict[str, dict[str, Any]]] = {}
     for report in publisher:
         for row in report.get("fixtures", {}).get("eml") or []:
             misses = row.get("misses") or {}
             if not misses:
                 continue
-            entry = by_fixture.setdefault(str(row["id"]), {"rows": [], "kinds": {}})
+            signature = json.dumps(misses, sort_keys=True, ensure_ascii=False)
+            entry = by_fixture.setdefault(str(row["id"]), {}).setdefault(signature, {"rows": [], "kinds": misses})
             entry["rows"].append(str(report["display_name"]))
-            for kind, items in misses.items():
-                bucket = entry["kinds"].setdefault(kind, [])
-                bucket.extend(item for item in items if item not in bucket)
     if not by_fixture:
         return []
     lines = [
@@ -251,13 +267,14 @@ def _publisher_miss_lines(reports: list[dict[str, Any]]) -> list[str]:
         "| Fixture | What was missed | Rows affected |",
         "| --- | --- | --- |",
     ]
-    for fixture_id, entry in by_fixture.items():
-        what = "; ".join(
-            f"{_MISS_LABELS.get(kind, kind)}: " + ", ".join(f"`{_miss_cell(item)}`" for item in items)
-            for kind, items in entry["kinds"].items()
-        )
-        rows = "all" if len(entry["rows"]) == len(publisher) else ", ".join(entry["rows"])
-        lines.append(f"| `{fixture_id}` | {what} | {rows} |")
+    for fixture_id, entries in by_fixture.items():
+        for entry in entries.values():
+            what = "; ".join(
+                f"{_MISS_LABELS.get(kind, kind)}: " + ", ".join(f"`{_miss_cell(item)}`" for item in items)
+                for kind, items in entry["kinds"].items()
+            )
+            rows = "all" if len(entry["rows"]) == len(publisher) else ", ".join(entry["rows"])
+            lines.append(f"| `{fixture_id}` | {what} | {rows} |")
     return lines
 
 
