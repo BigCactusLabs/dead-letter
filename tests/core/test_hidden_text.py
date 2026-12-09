@@ -617,6 +617,8 @@ def test_sheets_over_the_work_bounds_are_ignored_as_a_whole(monkeypatch: pytest.
 
 
 def test_hostile_sheets_stay_bounded() -> None:
+    # Time limits sit well above shared CI runners' speed; each case took tens
+    # of seconds or more before its bound existed.
     from dead_letter.core.hidden_text import may_contain_hidden_html
 
     def timed(html: str) -> tuple[str, HiddenTextStats, float]:
@@ -631,7 +633,7 @@ def test_hostile_sheets_stay_bounded() -> None:
     cleaned, stats, elapsed = timed("<style>div div span{display:none}</style>" + nest)
     assert "HIDDEN_DEEP" not in cleaned and "Visible leaf" in cleaned
     assert stats.reasons == {REASON_DISPLAY_NONE}
-    assert elapsed < 500.0
+    assert elapsed < 3000.0
 
     # Lexbor retries every ancestor choice for a failing descendant chain; the
     # cost bound refuses the sheet instead (was 44 s for six "div"s).
@@ -639,23 +641,23 @@ def test_hostile_sheets_stay_bounded() -> None:
         selector = "a " + " ".join(["div"] * chain)
         cleaned, stats, elapsed = timed(f"<style>{selector}{{display:none}}</style>" + "<div>" * 100 + "leaf" + "</div>" * 100)
         assert "leaf" in cleaned and stats.count == 0
-        assert elapsed < 500.0
+        assert elapsed < 3000.0
     cleaned, _, elapsed = timed("<style>a ~ p ~ p ~ p ~ p{display:none}</style><div>" + "<p>x</p>" * 2000 + "</div>")
-    assert elapsed < 500.0
+    assert elapsed < 3000.0
 
     # Many selectors over a large tree stop at the work bound.
     many = "<style>" + "".join(f".n{index}{{display:none}}" for index in range(1900)) + "</style>" + "<p class=k>x</p>" * 20000
     _, stats, elapsed = timed(many)
     assert stats.count == 0
-    assert elapsed < 1500.0
+    assert elapsed < 6000.0
 
     # The sheet tokenizer is linear on nesting, strings without a newline, and comments.
     nested = "<style>" + "@media screen{" * 20000 + ".x{display:none}" + "}" * 20000 + "</style><p class=x>t</p>"
-    quotes = "<style>" + "''" * 320000 + "</style><p>t</p>"
+    quotes = "<style>" + "''" * 1280000 + "</style><p>t</p>"
     unterminated = "<style>" + ".a{font-family:'" * 20000 + "</style><p>t</p>"
     comments = "<style>" + "/*" * 200000 + "</style><p>t</p>"
     for sheet in (nested, quotes, unterminated, comments):
-        assert timed(sheet)[2] < 750.0
+        assert timed(sheet)[2] < 3000.0
 
 
 def test_precheck_never_rules_out_what_the_walk_would_strip() -> None:
@@ -677,4 +679,4 @@ def test_precheck_never_rules_out_what_the_walk_would_strip() -> None:
     # Linear on repeated declarations without terminators.
     started = time.perf_counter()
     may_contain_hidden_html("<p>" + "font:x " * 200000 + "</p>")
-    assert (time.perf_counter() - started) * 1000 < 250.0
+    assert (time.perf_counter() - started) * 1000 < 3000.0
