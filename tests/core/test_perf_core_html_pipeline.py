@@ -185,9 +185,11 @@ class TestCore030714PassReduction:
             res = convert(fixture, options=ConvertOptions(dry_run=True))
 
         assert res.success is True
-        # Previously: nh3.clean=6, parse_html=4.
+        # Previously: nh3.clean=6, parse_html=4. The third parse is the
+        # hidden-text walk: this sheet's white button text could match the
+        # inline white background, so the pre-check cannot rule hiding out.
         assert counts["clean"] <= 2
-        assert counts["parse"] <= 2
+        assert counts["parse"] <= 3
 
     def test_newsletter_with_image_filtering_keeps_reduced_counts(
         self, monkeypatch: pytest.MonkeyPatch

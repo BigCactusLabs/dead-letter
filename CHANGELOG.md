@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `strip_hidden_text` removes text hidden by an unconditional `<style>` sheet
+  rule, not only by inline styles and attributes (#341). Selectors are matched
+  as written (type, class, id, attribute, combinators) and cascade by
+  specificity and source order; inline declarations win unless the sheet rule
+  is `!important`. Rules inside a conditional at-rule (`@media` with a feature
+  query, `@supports`) neither hide nor reveal text, while `@media screen` and
+  `@media all` count as unconditional. Sheets past the documented work bounds
+  are not resolved at all. See
+  [the core contract](docs/reference/contracts-core.md).
+- `strip_hidden_text` removes text set at an unreadably small font size: 2px
+  or less in absolute units, or 0.1em / 10% or less of the parent size (#342).
+  The existing override rule applies, so a readable descendant of a tiny
+  wrapper is kept, and text at 3px and above is never removed for its size.
+  Diagnostics report the new reason label `css_font_size_tiny`.
 - From the next Claude plugin release, the plugin's MCP launcher drops
   `--isolated` and runs `uv run --frozen` with `UV_PROJECT_ENVIRONMENT` set to
   `${CLAUDE_PLUGIN_DATA}/venv-<plugin version>`. uv builds the environment

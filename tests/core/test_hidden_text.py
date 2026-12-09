@@ -15,6 +15,7 @@ from dead_letter.core.hidden_text import (
     REASON_CLIP_HIDDEN,
     REASON_COLOR_TRANSPARENT,
     REASON_DISPLAY_NONE,
+    REASON_FONT_SIZE_TINY,
     REASON_FONT_SIZE_ZERO,
     REASON_HIDDEN_ATTR,
     REASON_MATCHING_BG_COLOR,
@@ -69,6 +70,15 @@ def _tag_smuggle(ascii_payload: str) -> str:
         ('<div style="font-size:0">SECRET_PAYLOAD</div>', REASON_FONT_SIZE_ZERO),
         ('<div style="font-size:0px">SECRET_PAYLOAD</div>', REASON_FONT_SIZE_ZERO),
         ('<div style="font-size:0.0pt">SECRET_PAYLOAD</div>', REASON_FONT_SIZE_ZERO),
+        ('<span style="font-size:1px;line-height:1px">SECRET_PAYLOAD</span>', REASON_FONT_SIZE_TINY),
+        ('<span style="font-size:2px">SECRET_PAYLOAD</span>', REASON_FONT_SIZE_TINY),
+        ('<span style="font-size:.5px">SECRET_PAYLOAD</span>', REASON_FONT_SIZE_TINY),
+        ('<span style="font-size:1pt">SECRET_PAYLOAD</span>', REASON_FONT_SIZE_TINY),
+        ('<span style="font-size:0.1rem">SECRET_PAYLOAD</span>', REASON_FONT_SIZE_TINY),
+        ('<span style="font-size:0.05em">SECRET_PAYLOAD</span>', REASON_FONT_SIZE_TINY),
+        ('<span style="font-size:5%">SECRET_PAYLOAD</span>', REASON_FONT_SIZE_TINY),
+        ('<span style="font:1px/1px Arial">SECRET_PAYLOAD</span>', REASON_FONT_SIZE_TINY),
+        ('<span style="font:bold 1pt Arial">SECRET_PAYLOAD</span>', REASON_FONT_SIZE_TINY),
         ('<div style="max-height:0;overflow:hidden">SECRET_PAYLOAD</div>', REASON_ZERO_SIZE_CLIP),
         ('<div style="height:0px;width:0px;overflow:clip">SECRET_PAYLOAD</div>', REASON_ZERO_SIZE_CLIP),
         ('<div style="position:absolute;clip:rect(0, 0, 0, 0)">SECRET_PAYLOAD</div>', REASON_CLIP_HIDDEN),
@@ -393,3 +403,271 @@ def test_f11_cid_only_duplicated_inside_hidden_subtree_is_excluded(tmp_path: Pat
     assert "realphoto.png" in res.attachments
     assert "siglogo.png" not in res.attachments
 
+
+def _strip(html: str) -> tuple[str, HiddenTextStats]:
+    stats = HiddenTextStats()
+    return strip_hidden_html(html, stats), stats
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        "font-size:8px",  # legal small print
+        "font-size:6pt",
+        "font-size:3px",
+        "font-size:2.5px",
+        "font-size:0.5em",
+        "font-size:50%",
+        "font-size:11%",
+        "font-size:0.5rem",
+        "font-size:12",
+        "font:12px/1 Arial",
+        "font:bold 9px/1.2 Arial",
+        "font-size:small",
+    ],
+)
+def test_small_but_readable_font_sizes_are_kept(style: str) -> None:
+    html = f'<html><body><p>Visible greeting.</p><p style="{style}">KEEP_SMALL_PRINT</p></body></html>'
+    cleaned, stats = _strip(html)
+    assert "KEEP_SMALL_PRINT" in cleaned
+    assert stats.count == 0
+
+
+def test_tiny_font_follows_the_zero_font_override_rules() -> None:
+    html = (
+        "<html><body>"
+        # A readable descendant of a tiny wrapper is kept, like the font-size:0 wrapper.
+        '<div style="font-size:1px">DROP_TINY_TEXT<p style="font-size:14px">KEEP_READABLE_CHILD</p></div>'
+        # A relative size is resolved against the tiny parent: 1.5px stays hidden,
+        # 14px is readable.
+        '<div style="font-size:1px"><span style="font-size:150%">DROP_RELATIVE_CHILD</span></div>'
+        '<div style="font-size:2px"><p style="font-size:700%">KEEP_RELATIVE_READABLE</p></div>'
+        '<div style="font-size:0"><p style="font-size:700%">DROP_RELATIVE_OF_ZERO</p></div>'
+        # A 1px spacer cell holds only whitespace: nothing to count or strip.
+        '<table><tr><td style="font-size:1px;line-height:1px">&nbsp;</td></tr></table>'
+        # A later declaration wins; !important beats a later normal declaration.
+        '<p style="font-size:1px;font-size:12px">KEEP_LATER_SIZE</p>'
+        '<p style="font-size:1px !important;font-size:12px">DROP_IMPORTANT_TINY</p>'
+        "</body></html>"
+    )
+    cleaned, stats = _strip(html)
+    assert "DROP_TINY_TEXT" not in cleaned
+    assert "DROP_RELATIVE_CHILD" not in cleaned
+    assert "DROP_IMPORTANT_TINY" not in cleaned
+    assert "DROP_RELATIVE_OF_ZERO" not in cleaned
+    assert "KEEP_READABLE_CHILD" in cleaned
+    assert "KEEP_RELATIVE_READABLE" in cleaned
+    assert "KEEP_LATER_SIZE" in cleaned
+    assert stats.count == 4
+    assert stats.reasons == {REASON_FONT_SIZE_TINY, REASON_FONT_SIZE_ZERO}
+
+
+@pytest.mark.parametrize(
+    ("sheet", "fragment", "expected_reason"),
+    [
+        (".promo-hidden { display: none; }", '<div class="promo-hidden">SECRET_PAYLOAD</div>', REASON_DISPLAY_NONE),
+        ("#salt{visibility:hidden}", '<div id="salt">SECRET_PAYLOAD</div>', REASON_VISIBILITY_HIDDEN),
+        # Element selector on an element with no attributes (Talos "bdo" salting).
+        ("bdo{font-size:0}", "<p>Pass<bdo>SECRET_PAYLOAD</bdo>word</p>", REASON_FONT_SIZE_ZERO),
+        ("span.x{font-size:1px}", '<span class="x">SECRET_PAYLOAD</span>', REASON_FONT_SIZE_TINY),
+        ("div.wrap > p span{opacity:0}", '<div class="wrap"><p><span>SECRET_PAYLOAD</span></p></div>', REASON_OPACITY_ZERO),
+        ('p[data-k="v"]{mso-hide:all}', '<p data-k="v">SECRET_PAYLOAD</p>', REASON_MSO_HIDE),
+        (".a,.b{display:none}", '<p class="b">SECRET_PAYLOAD</p>', REASON_DISPLAY_NONE),
+        (".x{max-height:0;overflow:hidden}", '<div class="x">SECRET_PAYLOAD</div>', REASON_ZERO_SIZE_CLIP),
+        # Sheet and inline declarations combine into one hiding construct.
+        (".x{overflow:hidden}", '<div class="x" style="max-height:0">SECRET_PAYLOAD</div>', REASON_ZERO_SIZE_CLIP),
+        (".x{color:#ffffff}", '<div style="background:#ffffff"><span class="x">SECRET_PAYLOAD</span></div>', REASON_MATCHING_BG_COLOR),
+        (".x{color:transparent}", '<span class="x">SECRET_PAYLOAD</span>', REASON_COLOR_TRANSPARENT),
+        # Obfuscated the same ways inline styles are.
+        (".x{display/*c*/:/*c*/none}", '<p class="x">SECRET_PAYLOAD</p>', REASON_DISPLAY_NONE),
+        (".x{\\64 isplay:none}", '<p class="x">SECRET_PAYLOAD</p>', REASON_DISPLAY_NONE),
+        ("<!-- .x{display:none} -->", '<p class="x">SECRET_PAYLOAD</p>', REASON_DISPLAY_NONE),
+        # A media query that names only a media type applies in every mail client.
+        ("@media screen{.x{display:none}}", '<p class="x">SECRET_PAYLOAD</p>', REASON_DISPLAY_NONE),
+        ("@media only screen, all {.x{display:none}}", '<p class="x">SECRET_PAYLOAD</p>', REASON_DISPLAY_NONE),
+        ("@media screen, print {.x{display:none}}", '<p class="x">SECRET_PAYLOAD</p>', REASON_DISPLAY_NONE),
+        # A comment opener inside a string is not a comment.
+        ('.a{background:url("x/*")} .x{display:none} .b{content:"*/"}', '<p class="x">SECRET_PAYLOAD</p>', REASON_DISPLAY_NONE),
+        # A brace inside a comment does not close the rule.
+        (".x{color:red; /* } */ display:none}", '<p class="x">SECRET_PAYLOAD</p>', REASON_DISPLAY_NONE),
+        # :where() adds no specificity, so the later plain class rule wins.
+        (":where(#y) .x{display:block} .x{display:none}", '<div id="y"><p class="x">SECRET_PAYLOAD</p></div>', REASON_DISPLAY_NONE),
+        (".wrap:has(b) i{display:none}", '<p class="wrap"><b>bold</b><i>SECRET_PAYLOAD</i></p>', REASON_DISPLAY_NONE),
+        # A sheet !important beats a normal inline declaration.
+        (".x{display:none !important}", '<p class="x" style="display:block">SECRET_PAYLOAD</p>', REASON_DISPLAY_NONE),
+        # The more specific rule wins whatever the source order.
+        ("p.x{display:none} .x{display:block}", '<p class="x">SECRET_PAYLOAD</p>', REASON_DISPLAY_NONE),
+        # A bad string ends at the newline, so the next rule still applies.
+        ('.a{font-family:"x\n} .x{display:none}', '<p class="x">SECRET_PAYLOAD</p>', REASON_DISPLAY_NONE),
+    ],
+)
+def test_style_sheet_rules_hide_text(tmp_path: Path, sheet: str, fragment: str, expected_reason: str) -> None:
+    html = f"<html><head><style>{sheet}</style></head><body><p>Visible greeting.</p>{fragment}<p>Visible close.</p></body></html>"
+    eml = _write_eml(tmp_path, "sheet.eml", html=html)
+
+    result, diagnostics = convert_to_bundle_with_diagnostics(
+        eml, bundle_root=tmp_path / "b_default", source_handling="copy", options=ConvertOptions()
+    )
+    assert result.success is True and result.markdown is not None
+    markdown = result.markdown.read_text(encoding="utf-8")
+    assert "Visible greeting." in markdown and "Visible close." in markdown
+    assert "SECRET_PAYLOAD" not in markdown
+    assert diagnostics is not None
+    assert diagnostics["stripped_hidden_text"]["reasons"] == [expected_reason]
+    assert "SECRET_PAYLOAD" not in json.dumps(diagnostics)
+
+    result_raw, _ = convert_to_bundle_with_diagnostics(
+        eml, bundle_root=tmp_path / "b_raw", source_handling="copy",
+        options=ConvertOptions(strip_hidden_text=False),
+    )
+    assert result_raw.success is True and result_raw.markdown is not None
+    assert "SECRET_PAYLOAD" in result_raw.markdown.read_text(encoding="utf-8")
+
+
+def test_style_sheet_in_body_and_multiple_sheets_resolve() -> None:
+    html = (
+        "<html><head><style>.a{display:none}</style></head><body>"
+        '<p class="a">DROP_HEAD_SHEET</p><style>.b{display:none}</style><p class="b">DROP_BODY_SHEET</p>'
+        "<p>KEEP_PLAIN</p></body></html>"
+    )
+    cleaned, stats = _strip(html)
+    assert "DROP_HEAD_SHEET" not in cleaned and "DROP_BODY_SHEET" not in cleaned
+    assert "KEEP_PLAIN" in cleaned
+    assert stats.count == 2
+
+
+@pytest.mark.parametrize(
+    ("sheet", "fragment"),
+    [
+        # Conditional rules do not apply in every client: they neither hide nor reveal.
+        ("@media only screen and (max-width:480px){.x{display:none}}", '<p class="x">KEEP_TEXT</p>'),
+        ("@media (prefers-color-scheme:dark){.x{color:#fff;background:#fff}}", '<p class="x">KEEP_TEXT</p>'),
+        ("@media print{.x{display:none}}", '<p class="x">KEEP_TEXT</p>'),
+        ("@supports (display:grid){.x{display:none}}", '<p class="x">KEEP_TEXT</p>'),
+        ("@media screen{@media (max-width:5px){.x{display:none}}}", '<p class="x">KEEP_TEXT</p>'),
+        # Cascade: later rule of equal specificity, higher specificity, and inline all win.
+        (".x{display:none} .x{display:block}", '<p class="x">KEEP_TEXT</p>'),
+        ("#y{display:block} .x{display:none}", '<p class="x" id="y">KEEP_TEXT</p>'),
+        (".x{display:none}", '<p class="x" style="display:block">KEEP_TEXT</p>'),
+        (".x{font-size:0} .x span{font-size:14px}", '<p class="x"><span>KEEP_TEXT</span></p>'),
+        (".x{visibility:hidden}", '<div class="x"><span style="visibility:visible">KEEP_TEXT</span></div>'),
+        # Pseudo-element and dynamic pseudo-class rules do not style the element's own text.
+        (".x::before{display:none} .x:after{display:none}", '<p class="x">KEEP_TEXT</p>'),
+        (".x:hover{display:none}", '<p class="x">KEEP_TEXT</p>'),
+        # Non-matching selectors and rules for other elements.
+        (".other{display:none} p.y{display:none}", '<p class="x">KEEP_TEXT</p>'),
+        # White text from a class on a dark background declared by another class.
+        (".dark{background:#1a1a2e} .light{color:#ffffff} body{background:#ffffff}",
+         '<div class="dark"><span class="light">KEEP_TEXT</span></div>'),
+        # White class text where no background is declared anywhere: never assumed.
+        (".light{color:#ffffff}", '<span class="light">KEEP_TEXT</span>'),
+        # A sheet for another medium.
+        ("</style><style media=\"print\">.x{display:none}", '<p class="x">KEEP_TEXT</p>'),
+        # Selectors the engine cannot parse apply to nothing, and void their whole rule.
+        (".x !! {display:none} ,,{display:none}", '<p class="x">KEEP_TEXT</p>'),
+        (".x, .y !!{display:none}", '<p class="x">KEEP_TEXT</p>'),
+        # A sheet that nests rules is not modelled: nothing from it is applied.
+        (".x{visibility:hidden; & span{visibility:visible}}", '<p class="x"><span>KEEP_TEXT</span></p>'),
+    ],
+)
+def test_style_sheet_benign_controls_are_kept(sheet: str, fragment: str) -> None:
+    html = f"<html><head><style>{sheet}</style></head><body><p>Visible greeting.</p>{fragment}</body></html>"
+    cleaned, stats = _strip(html)
+    assert "KEEP_TEXT" in cleaned
+    assert "Visible greeting." in cleaned
+    assert stats.count == 0
+
+
+def test_mobile_only_block_hidden_by_default_is_stripped_like_its_inline_form() -> None:
+    # Hidden by an unconditional rule, revealed only inside a width query: a
+    # desktop reader never sees it, which matches the inline display:none rule.
+    html = (
+        "<html><head><style>.mobile-only{display:none}"
+        "@media only screen and (max-width:480px){.mobile-only{display:block !important}}</style></head>"
+        '<body><p>KEEP_DESKTOP</p><div class="mobile-only">DROP_MOBILE_DUPLICATE</div></body></html>'
+    )
+    cleaned, stats = _strip(html)
+    assert "KEEP_DESKTOP" in cleaned
+    assert "DROP_MOBILE_DUPLICATE" not in cleaned
+    assert stats.reasons == {REASON_DISPLAY_NONE}
+
+
+def test_sheets_over_the_work_bounds_are_ignored_as_a_whole(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dead_letter.core import hidden_text
+
+    html = (
+        "<html><head><style>.x{display:none} .y{display:none}</style></head>"
+        '<body><p class="x">TEXT_X</p><p class="y">TEXT_Y</p></body></html>'
+    )
+    cleaned, _ = _strip(html)
+    assert "TEXT_X" not in cleaned and "TEXT_Y" not in cleaned
+    for bound in ("_MAX_SHEET_SELECTORS", "_MAX_SHEET_WORK", "_MAX_SHEET_MATCHES"):
+        monkeypatch.setattr(hidden_text, bound, 1)
+        cleaned, stats = _strip(html)
+        assert "TEXT_X" in cleaned and "TEXT_Y" in cleaned, bound
+        assert stats.count == 0
+        monkeypatch.undo()
+
+
+def test_hostile_sheets_stay_bounded() -> None:
+    from dead_letter.core.hidden_text import may_contain_hidden_html
+
+    def timed(html: str) -> tuple[str, HiddenTextStats, float]:
+        started = time.perf_counter()
+        may_contain_hidden_html(html)
+        cleaned, stats = _strip(html)
+        return cleaned, stats, (time.perf_counter() - started) * 1000
+
+    # Within the bounds a deep tree is resolved, descendant selectors included.
+    depth = 300
+    nest = "<div>" * depth + "<span>HIDDEN_DEEP</span>Visible leaf" + "</div>" * depth
+    cleaned, stats, elapsed = timed("<style>div div span{display:none}</style>" + nest)
+    assert "HIDDEN_DEEP" not in cleaned and "Visible leaf" in cleaned
+    assert stats.reasons == {REASON_DISPLAY_NONE}
+    assert elapsed < 500.0
+
+    # Lexbor retries every ancestor choice for a failing descendant chain; the
+    # cost bound refuses the sheet instead (was 44 s for six "div"s).
+    for chain in (6, 60):
+        selector = "a " + " ".join(["div"] * chain)
+        cleaned, stats, elapsed = timed(f"<style>{selector}{{display:none}}</style>" + "<div>" * 100 + "leaf" + "</div>" * 100)
+        assert "leaf" in cleaned and stats.count == 0
+        assert elapsed < 500.0
+    cleaned, _, elapsed = timed("<style>a ~ p ~ p ~ p ~ p{display:none}</style><div>" + "<p>x</p>" * 2000 + "</div>")
+    assert elapsed < 500.0
+
+    # Many selectors over a large tree stop at the work bound.
+    many = "<style>" + "".join(f".n{index}{{display:none}}" for index in range(1900)) + "</style>" + "<p class=k>x</p>" * 20000
+    _, stats, elapsed = timed(many)
+    assert stats.count == 0
+    assert elapsed < 1500.0
+
+    # The sheet tokenizer is linear on nesting, strings without a newline, and comments.
+    nested = "<style>" + "@media screen{" * 20000 + ".x{display:none}" + "}" * 20000 + "</style><p class=x>t</p>"
+    quotes = "<style>" + "''" * 320000 + "</style><p>t</p>"
+    unterminated = "<style>" + ".a{font-family:'" * 20000 + "</style><p>t</p>"
+    comments = "<style>" + "/*" * 200000 + "</style><p>t</p>"
+    for sheet in (nested, quotes, unterminated, comments):
+        assert timed(sheet)[2] < 750.0
+
+
+def test_precheck_never_rules_out_what_the_walk_would_strip() -> None:
+    from dead_letter.core.hidden_text import may_contain_hidden_html
+
+    cases = [
+        # Character references are decoded inside a foreign-content <style>.
+        '<svg><style>.a{display&#58;none}</style></svg><p class="a">PAYLOAD</p>',
+        # A long gap before the size no longer escapes the font scan.
+        '<p style="font: italic' + " " * 500 + '1px a">PAYLOAD</p>',
+        '<p style="font-size:' + " " * 500 + '0">PAYLOAD</p>',
+        "<style>.a{font-size:" + " " * 500 + "1px}</style><p class=a>PAYLOAD</p>",
+    ]
+    for html in cases:
+        assert may_contain_hidden_html(html) is True, html[:60]
+        cleaned, stats = _strip(html)
+        assert "PAYLOAD" not in cleaned, html[:60]
+        assert stats.count == 1
+    # Linear on repeated declarations without terminators.
+    started = time.perf_counter()
+    may_contain_hidden_html("<p>" + "font:x " * 200000 + "</p>")
+    assert (time.perf_counter() - started) * 1000 < 250.0
