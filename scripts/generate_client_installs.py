@@ -64,7 +64,7 @@ def install_links(launcher: dict) -> dict[str, str]:
     cursor = base64.b64encode(compact({"type": "stdio", **launcher}).encode("utf-8")).decode("ascii")
     return {
         "vscode": "https://vscode.dev/redirect?" + urlencode({"url": vscode}),
-        "cursor": "https://cursor.com/en/install-mcp?" + urlencode({"name": "dead-letter", "config": cursor}),
+        "cursor": "https://cursor.com/install-mcp?" + urlencode({"name": "dead-letter", "config": cursor}),
     }
 
 

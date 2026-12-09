@@ -113,7 +113,7 @@ def test_cursor_payload_is_base64_json_not_encoded_json_or_wrapper(server):
     launcher = generator.public_launcher(server)
     link = urlsplit(generator.install_links(launcher)["cursor"])
     assert link.scheme == "https" and link.netloc == "cursor.com"
-    assert link.path == "/en/install-mcp"
+    assert link.path == "/install-mcp"
     query = parse_qs(link.query)
     assert query["name"] == ["dead-letter"]
     payload = base64.b64decode(query["config"][0], validate=True).decode("utf-8")
