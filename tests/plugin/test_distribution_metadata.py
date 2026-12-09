@@ -99,3 +99,35 @@ def test_agent_guide_uses_an_explicit_placeholder_not_a_duplicated_current_pin()
     # The exact runnable source pin is still enforced independently above.
     # main may contain unreleased metadata; installing its version blindly
     # would turn a prose example back into another release sync point.
+
+
+def _skill_front_matter_license(path: str) -> str | None:
+    text = _read(path)
+    match = re.match(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", text, flags=re.DOTALL)
+    assert match, f"missing YAML front matter in {path}"
+    for line in match.group(1).splitlines():
+        key, sep, value = line.partition(":")
+        if sep and key.strip() == "license":
+            return value.strip().strip("'\"")
+    return None
+
+
+def test_machine_readable_license_fields_match_pyproject():
+    expected = tomllib.loads(_read("pyproject.toml"))["project"]["license"]
+    assert isinstance(expected, str) and expected.strip() == expected and expected
+
+    dockerfile_match = re.search(r'org\.opencontainers\.image\.licenses="([^"]+)"', _read("Dockerfile"))
+    assert dockerfile_match, "Dockerfile missing org.opencontainers.image.licenses label"
+    assert dockerfile_match.group(1) == expected
+
+    assert json.loads(_read("mcpb/manifest.json"))["license"] == expected
+    assert json.loads(_read("plugin/.claude-plugin/plugin.json"))["license"] == expected
+    assert json.loads(_read("docs/project/submissions/cline/entry.json"))["license"] == expected
+
+    for skill_path in ("skills/dead-letter/SKILL.md", "plugin/skills/dead-letter-context/SKILL.md"):
+        assert _skill_front_matter_license(skill_path) == expected, skill_path
+
+    ard = json.loads(_read(".well-known/ard.json"))
+    assert ard["entries"], ".well-known/ard.json has no entries"
+    for entry in ard["entries"]:
+        assert entry["metadata"]["license"] == expected, entry.get("identifier")

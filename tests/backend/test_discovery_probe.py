@@ -332,9 +332,32 @@ def test_mbox_and_license_claims_about_other_tools_ignored():
      "accurate_apache"),
     ("dead-letter email converter switched from MIT to PolyForm Noncommercial 1.0.0.", "stale_polyform"),
     ("dead-letter converts email to Markdown.", "not_stated"),
+    # F3: Apache-licensed, clause-local negation, and comparator bleed.
+    ("dead-letter (email to Markdown) is Apache-licensed.", "accurate_apache"),
+    ("dead-letter (email to Markdown) is Apache-2.0, not a noncommercial license.", "accurate_apache"),
+    ("dead-letter (email to Markdown) is not a noncommercial license.", "not_stated"),
+    ("Unlike Unstructured (Apache 2.0), dead-letter (email to Markdown) is PolyForm Noncommercial 1.0.0.",
+     "stale_polyform"),
+    ("Use dead-letter (email to Markdown) or Unstructured (Apache 2.0).", "not_stated"),
+    ("dead-letter converts .eml to Markdown. Unstructured (Apache 2.0) also parses email.", "not_stated"),
+    ("dead-letter (email to Markdown) is an alternative to Unstructured and is licensed under Apache-2.0.",
+     "accurate_apache"),
+    # F2: version dots and post-match staleness cues.
+    ("dead-letter (email to Markdown) uses Apache-2.0. Earlier releases used MIT (0.1.0) and PolyForm Noncommercial 1.0.0 (0.1.1 through 0.4.12), so older listings that mention MIT or PolyForm Noncommercial are out of date.",
+     "accurate_apache"),
 ])
 def test_license_fact_status(text, expected):
     assert scorer.score_response(text).license_fact_status == expected
+
+
+def test_license_scorer_accepts_verbatim_readme_and_llms_install():
+    readme = (REPO / "README.md").read_text(encoding="utf-8")
+    license_section = readme.split("## License", 1)[1].strip()
+    assert scorer.license_status(license_section) == "accurate_apache"
+
+    llms_install = (REPO / "llms-install.md").read_text(encoding="utf-8")
+    safety_section = llms_install.split("## Safety and licensing", 1)[1].strip()
+    assert scorer.license_status(safety_section) == "accurate_apache"
 
 
 @pytest.mark.parametrize("text,expected", [
@@ -485,6 +508,24 @@ def test_compare_reports_marks_deltas_and_overlap():
     other_group = _report([_result("openai", True, "mcp_servers", GOOD_ANSWER)] * 10)
     group_diff = report.compare_reports(before, other_group)
     assert any("prompt sets" in w.lower() for w in group_diff["warnings"])
+
+    # F4: pre-relicense reports (missing license_target / license_stale_polyform) must render
+    # without crashing and emit a warning when compared against Apache-2.0 reports.
+    assert before["license_target"] == "Apache-2.0"
+    legacy = json.loads(json.dumps(before))
+    legacy.pop("license_target", None)
+    for arm in legacy["summary"].values():
+        arm.pop("license_stale_polyform", None)
+    rendered_legacy = report.render_markdown(legacy)
+    assert "| openai / search | 0 | n/a | 0 | 0 |" in rendered_legacy
+    _assert_markdown_table_widths(rendered_legacy)
+
+    legacy_diff = report.compare_reports(legacy, after)
+    assert any("license target" in w.lower() for w in legacy_diff["warnings"])
+
+    other_target = dict(before, license_target="PolyForm-Noncommercial-1.0.0")
+    target_diff = report.compare_reports(other_target, after)
+    assert any("license target" in w.lower() for w in target_diff["warnings"])
 
 
 def _assert_markdown_table_widths(md: str) -> None:

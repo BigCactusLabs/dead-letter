@@ -26,6 +26,7 @@ from typing import Any, Iterable, Mapping
 from . import SCHEMA
 
 Z95 = 1.959963984540054
+LICENSE_TARGET = "Apache-2.0"
 RATE_METRICS = (
     "organic_mention_rate",
     "mention_rate",
@@ -114,6 +115,7 @@ def build_report(*, timestamp_utc: str, system_prompt: str, system_prompt_sha256
                  prompt_ids: list[str] | None = None) -> dict[str, Any]:
     report: dict[str, Any] = {
         "schema": SCHEMA,
+        "license_target": LICENSE_TARGET,
         "timestamp_utc": timestamp_utc,
         "system_prompt": system_prompt,
         "system_prompt_sha256": system_prompt_sha256,
@@ -200,7 +202,7 @@ def render_markdown(report: Mapping[str, Any]) -> str:
     for key, arm in report["summary"].items():
         arm_label = _md_arm(key)
         top = ", ".join(f"{name} ({count})" for name, count in arm["top_competitors"][:5]) or "none"
-        lines.append(f"| {arm_label} | {arm['mbox_stale_eml_only']} | {arm['license_stale_polyform']} | "
+        lines.append(f"| {arm_label} | {arm['mbox_stale_eml_only']} | {arm.get('license_stale_polyform', 'n/a')} | "
                      f"{arm['license_stale_mit']} | {arm['license_conflict_reported']} | {_md_escape(top)} |")
     return "\n".join(lines) + "\n"
 
@@ -234,6 +236,13 @@ def compare_reports(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict
     pins = lambda r: sorted((e.get("engine"), e.get("model"), e.get("effort")) for e in r["engines"])  # noqa: E731
     if pins(before) != pins(after):
         warnings.append("Engine model or effort pins differ between runs.")
+    b_target = before.get("license_target")
+    a_target = after.get("license_target")
+    if b_target != a_target or not b_target or not a_target:
+        warnings.append(
+            f"License targets differ or are unrecorded ({b_target or 'missing'} vs {a_target or 'missing'}); "
+            "license accuracy rates are not directly comparable."
+        )
     rows = []
     for arm in sorted(set(before["summary"]) | set(after["summary"])):
         b_arm, a_arm = before["summary"].get(arm), after["summary"].get(arm)

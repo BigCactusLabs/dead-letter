@@ -295,7 +295,12 @@ source metadata alone is not proof that a downstream catalog refreshed.
 
 ## License and audience fit
 
-Retain [PolyForm Noncommercial 1.0.0](../../LICENSE). Its terms permit
+> **Superseded 2026-12-08:** The project switched from PolyForm Noncommercial
+> 1.0.0 to [Apache License 2.0](../../LICENSE) on `main` (effective from the
+> next release after `0.4.12` / `plugin-v0.4.15`). The historical guidance below
+> is kept for context only.
+
+Retain PolyForm Noncommercial 1.0.0 (previously in `LICENSE`). Its terms permit
 noncommercial purposes and expressly cover the organizations enumerated in
 the license, including educational and government institutions. Personal email
 archives, eligible research, and preservation workflows are coherent initial

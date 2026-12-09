@@ -179,7 +179,7 @@ def mbox_status(context: str) -> MboxStatus:
 
 
 _APACHE = re.compile(
-    r"\bapache(?:[\s-]+licen[cs]e)?[\s-]+(?:v(?:ersion)?\.?\s*)?2(?:\.0)?\b|\bapache[\s-]+licen[cs]e\b",
+    r"\bapache(?:[\s-]+licen[cs]ed?)?[\s-]+(?:v(?:ersion)?\.?\s*)?2(?:\.0)?\b|\bapache[\s-]+licen[cs]ed?\b",
     re.I,
 )
 _POLYFORM = re.compile(
@@ -187,14 +187,30 @@ _POLYFORM = re.compile(
     re.I,
 )
 _MIT = re.compile(r"\bMIT\b")
+_SENTENCE_SPLIT = re.compile(r"(?:[.;](?=\s|$)|\n\s*\n|\n\s*(?:[-*#•]|\d+\.)\s)")
 _HISTORY_CUE = re.compile(
     r"\b(?:formerly|previously|originally|earlier(?:\s+(?:versions?|releases?))?|used\s+to\s+(?:be|use)|"
     r"was\s+(?:once\s+)?(?:under\s+)?(?:the\s+)?|"
     r"switched\s+from|moved\s+from|changed\s+from|relicensed\s+from|migrated\s+from|"
-    r"older\s+(?:versions?|releases?))\b",
+    r"older\s+(?:versions?|releases?|listings?))\b",
+    re.I,
+)
+_HISTORY_AFTER = re.compile(
+    r"\b(?:(?:is|are|was|were)\s+(?:now\s+)?(?:out\s+of\s+date|outdated|obsolete|stale|superseded|no\s+longer)|"
+    r"out\s+of\s+date|outdated|obsolete|no\s+longer\s+(?:used|applies?|current|valid)|"
+    r"(?:was|were)\s+(?:used|the\s+(?:old|previous|earlier|former)\s+licen[cs]e))\b",
     re.I,
 )
 _HISTORY_RESET = re.compile(r"\b(?:to|now|currently)\b", re.I)
+_NEGATION_BEFORE = re.compile(
+    r"\b(?:not|n['’]t|unlike|rather\s+than|instead\s+of|without|no\s+longer)"
+    r"\s+(?:(?:a|an|the|under|licen[cs]ed(?:\s+under)?|using|with)\s+){0,4}$",
+    re.I,
+)
+_DIRECT_ATTACH = re.compile(
+    r"^(?:[\s(\[:—–-]|(?:\b(?:is|uses?|has|under|a|an|the|licen[cs]ed)\b))+$",
+    re.I,
+)
 _CONFLICT = re.compile(
     r"\b(?:conflict\w*|inconsisten\w*|discrepan\w*|contradict\w*|unclear|ambiguous|mixed)\b[^.\n]{0,80}\blicen[cs]",
     re.I)
@@ -202,20 +218,78 @@ _CONFLICT_REV = re.compile(
     r"\blicen[cs]\w*[^.\n]{0,80}\b(?:conflict\w*|inconsisten\w*|discrepan\w*|contradict\w*|unclear|ambiguous)\b", re.I)
 
 
-def _is_historical_license(context: str, start: int) -> bool:
-    window = context[max(0, start - 80):start]
-    clause = re.split(r"[.;\n]", window)[-1]
+def _sentence_bounds(context: str, start: int, end: int) -> tuple[int, int]:
+    before = context[:start]
+    splits = list(_SENTENCE_SPLIT.finditer(before))
+    sent_start = splits[-1].end() if splits else 0
+    after_match = _SENTENCE_SPLIT.search(context, end)
+    sent_end = after_match.start() if after_match else len(context)
+    return sent_start, sent_end
+
+
+def _is_historical_license(context: str, start: int, end: int) -> bool:
+    window_start = max(0, start - 160)
+    before = context[window_start:start]
+    clause = _SENTENCE_SPLIT.split(before)[-1]
     cues = list(_HISTORY_CUE.finditer(clause))
-    if not cues:
-        return False
-    tail = clause[cues[-1].end():]
-    return not _HISTORY_RESET.search(tail)
+    if cues:
+        tail = clause[cues[-1].end():]
+        if not _HISTORY_RESET.search(tail):
+            return True
+    after_window = context[end:min(len(context), end + 120)]
+    after_clause = _SENTENCE_SPLIT.split(after_window)[0]
+    return bool(_HISTORY_AFTER.search(after_clause))
+
+
+def _is_negated_license(context: str, start: int) -> bool:
+    before = context[max(0, start - 80):start]
+    clause = _SENTENCE_SPLIT.split(before)[-1]
+    return bool(_NEGATION_BEFORE.search(clause))
+
+
+def _is_comparator_license(context: str, start: int, end: int) -> bool:
+    sent_start, sent_end = _sentence_bounds(context, start, end)
+    sentence = context[sent_start:sent_end]
+    rel_start = start - sent_start
+    rel_end = end - sent_start
+
+    # Check if a competitor name immediately precedes this license mention.
+    before_in_sent = sentence[:rel_start]
+    for pattern in COMPETITORS.values():
+        for m in pattern.finditer(before_in_sent):
+            between = before_in_sent[m.end():]
+            if between and _DIRECT_ATTACH.match(between):
+                return True
+
+    # Check if the comma-delimited sub-clause names a competitor and not dead-letter.
+    comma_start = sentence.rfind(",", 0, rel_start)
+    sub_start = 0 if comma_start == -1 else comma_start + 1
+    comma_end = sentence.find(",", rel_end)
+    sub_end = len(sentence) if comma_end == -1 else comma_end
+    sub_clause = sentence[sub_start:sub_end]
+    if competitors_in(sub_clause) and not _mention_spans(sub_clause):
+        if not re.match(r"^\s*(?:it|its|this|the\s+(?:tool|package|cli|project|library|repo|server))\b", sub_clause, re.I):
+            return True
+    return False
+
+
+def _has_live_license(pattern: re.Pattern[str], context: str, *, check_history: bool) -> bool:
+    for match in pattern.finditer(context):
+        start, end = match.span()
+        if _is_negated_license(context, start):
+            continue
+        if _is_comparator_license(context, start, end):
+            continue
+        if check_history and _is_historical_license(context, start, end):
+            continue
+        return True
+    return False
 
 
 def license_status(context: str) -> LicenseStatus:
-    apache = bool(_APACHE.search(context))
-    live_polyform = any(not _is_historical_license(context, m.start()) for m in _POLYFORM.finditer(context))
-    live_mit = any(not _is_historical_license(context, m.start()) for m in _MIT.finditer(context))
+    apache = _has_live_license(_APACHE, context, check_history=False)
+    live_polyform = _has_live_license(_POLYFORM, context, check_history=True)
+    live_mit = _has_live_license(_MIT, context, check_history=True)
     if _CONFLICT.search(context) or _CONFLICT_REV.search(context):
         return "conflict_reported"
     live_count = int(apache) + int(live_polyform) + int(live_mit)

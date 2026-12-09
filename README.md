@@ -465,4 +465,4 @@ CI also validates plugin/skill schemas, frontend syntax, maintained Markdown lin
 
 ## License
 
-[Apache License 2.0](https://github.com/BigCactusLabs/dead-letter/blob/main/LICENSE) — permissive open source, free for personal and commercial use. Earlier releases used MIT (`0.1.0`) and PolyForm Noncommercial 1.0.0 (`0.1.1` through `0.4.12`), so older listings that mention MIT or PolyForm Noncommercial are out of date.
+[Apache License 2.0](https://github.com/BigCactusLabs/dead-letter/blob/main/LICENSE) on `main` (and from the next release) — permissive open source, free for personal and commercial use. Earlier releases used MIT (`0.1.0`) and PolyForm Noncommercial 1.0.0 (`0.1.1` through `0.4.12`, plugin `0.4.15`), so older listings that mention MIT or PolyForm Noncommercial are out of date.
