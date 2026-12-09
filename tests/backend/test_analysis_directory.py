@@ -24,6 +24,36 @@ from tests.backend.test_analysis_eml import email_file
 from tests.backend.test_typesafe_provider import KEY, body_for, httpx, success
 
 
+def _suspended_at(task):
+    """Each frame a suspended task is awaiting through, outermost first."""
+    lines, awaited = [], task.get_coro()
+    while awaited is not None:
+        frame = next((getattr(awaited, name, None) for name in ("cr_frame", "gi_frame", "ag_frame")
+                      if getattr(awaited, name, None) is not None), None)
+        if frame is not None:
+            lines.append(f"  {frame.f_code.co_filename}:{frame.f_lineno} in {frame.f_code.co_name}")
+        awaited = next((getattr(awaited, name, None) for name in ("cr_await", "gi_yieldfrom", "ag_await")
+                        if getattr(awaited, name, None) is not None), None)
+    return "\n".join(lines) or "  (no suspended frame)"
+
+
+async def finishes(run, seconds=30):
+    """Await a run that must end without help; a hang fails with where every task waits.
+
+    The limit only guards against a hang. It is far above the normal runtime so a
+    stalled shared runner does not fail the test, and a real hang names its await.
+    """
+    task = asyncio.ensure_future(run)
+    done, _ = await asyncio.wait({task}, timeout=seconds)
+    if done:
+        return task.result()
+    waiting = "\n".join(f"{other.get_name()}:\n{_suspended_at(other)}"
+                        for other in asyncio.all_tasks() if other is not asyncio.current_task())
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    pytest.fail(f"run still pending after {seconds}s; tasks were suspended at:\n{waiting}")
+
+
 @pytest.fixture
 def wire(monkeypatch):
     monkeypatch.setenv("TYPESAFE_API_KEY", KEY)
@@ -386,10 +416,10 @@ def test_auth_cancels_inflight_and_closes_clients(tmp_path, wire):
             return success(request)
 
         wire["handler"] = handler
-        return await asyncio.wait_for(analyze_directory(
+        return await finishes(analyze_directory(
             source, output, provider="typesafe", allow_remote=True, jobs=3,
             on_disclosure=lambda value: None,
-        ), 5)
+        ))
 
     result = asyncio.run(scenario())
     assert result["status"] == "stopped" and result["stop_reason"] == "authentication_failed"
@@ -505,7 +535,7 @@ def test_non_auth_stop_allows_inflight_success(tmp_path, wire, status, reason):
         assert not task.done()
         assert started == 4
         release.set()
-        return await asyncio.wait_for(task, 5)
+        return await finishes(task)
 
     result = asyncio.run(scenario())
     assert result["stop_reason"] == reason
@@ -1177,10 +1207,10 @@ def test_concurrent_rate_limit_burst_counts_once_toward_throttle(tmp_path, wire)
             return httpx.Response(429, headers={"retry-after-ms": "50"}, json={"error": "private"})
 
         wire["handler"] = handler
-        return await asyncio.wait_for(analyze_directory(
+        return await finishes(analyze_directory(
             source, output, provider="typesafe", allow_remote=True, jobs=3,
             config=TypeSafeConfig(max_retries=0), on_disclosure=lambda value: None,
-        ), 10)
+        ))
 
     result = asyncio.run(scenario())
     # Three 429s that all predate one cooldown are one throttle event, not three.
