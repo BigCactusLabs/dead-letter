@@ -346,10 +346,10 @@ def test_baseline_engines_end_to_end_and_honest_tradeoffs(tmp_path: Path) -> Non
     assert s_agg["failed_count"] == 0
     assert s_agg["mime_clean"] == 1.0
     assert s_agg["content_recall"] == 1.0
-    # attach_06_forwarded_rfc822: dead-letter does not render the text of a forwarded
-    # message/rfc822 attachment, so Structure and Thread sit just below 1.0.
-    assert 0.99 <= s_agg["structure_fidelity"] <= 1.0
-    assert 0.95 <= s_agg["thread_fidelity"] <= 1.0
+    # attach_06_forwarded_rfc822: the forwarded message/rfc822 attachment is
+    # rendered as its own section, so its fact and speaker are credited.
+    assert s_agg["structure_fidelity"] == 1.0
+    assert s_agg["thread_fidelity"] == 1.0
     assert s_agg["table_fidelity"] == 1.0
     assert s_agg["safety_score"] == 1.0
     assert s_agg["hidden_block_rate"] == 1.0

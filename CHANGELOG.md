@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A message forwarded as an attachment (`message/rfc822`, including
+  `multipart/digest`) now appears in the Markdown as its own
+  `## Attached message from …` section after the outer body, converted with
+  the same safety passes as the outer message (#340). It is still recorded and
+  written as an `.eml` attachment and still never replaces the outer body. Up
+  to 16 attached messages and 3 levels of nesting are rendered. See
+  [the core contract](docs/reference/contracts-core.md).
+
 - `strip_hidden_text` removes text hidden by an unconditional `<style>` sheet
   rule, not only by inline styles and attributes (#341). Selectors are matched
   as written (type, class, id, attribute, combinators) and cascade by
