@@ -241,6 +241,57 @@ def plugin(client: Client, version: str) -> dict:
                   plugin_version=asset_version, runtime_pin=pin, commit=sha, marketplace_commit=marketplace_sha)
 
 
+def _verify_homebrew_bottle(client: Client, current: str, revision: int, bottle: dict) -> dict:
+    pkg_version = f"{current}_{revision}" if revision > 0 else current
+    rebuild = bottle["rebuild"]
+    tag = f"dead-letter-{pkg_version}" if rebuild == 0 else f"dead-letter-{pkg_version}-rebuild.{rebuild}"
+    expected_root = f"https://github.com/{TAP}/releases/download/{tag}"
+    if bottle.get("root_url") != expected_root:
+        raise Conflict("tap bottle root_url does not match the expected versioned GitHub release")
+    try:
+        release = client.json(f"{API}{TAP}/releases/tags/{tag}")
+    except Missing:
+        raise Conflict("tap bottle references a missing GitHub release") from None
+    if any(type(release.get(key)) is not bool for key in ("draft", "prerelease")):
+        raise Unavailable("tap bottle release publication state is not explicitly reported")
+    if release.get("tag_name") != tag or release.get("draft") or release.get("prerelease"):
+        raise Conflict("tap bottle GitHub release is draft, prerelease, or tag-mismatched")
+    assets = release.get("assets")
+    if not isinstance(assets, list) or any(not isinstance(a, dict) for a in assets):
+        raise Unavailable("invalid tap bottle release asset inventory")
+    by_name = {}
+    for asset in assets:
+        name = asset.get("name")
+        if not isinstance(name, str) or name in by_name:
+            raise Conflict("duplicate or invalid tap bottle release asset name")
+        by_name[name] = asset
+    verified_tags = {}
+    for platform_tag, entry in bottle["tags"].items():
+        suffix = f".bottle.{rebuild}.tar.gz" if rebuild > 0 else ".bottle.tar.gz"
+        asset_name = f"dead-letter-{pkg_version}.{platform_tag}{suffix}"
+        asset = by_name.get(asset_name)
+        if asset is None:
+            raise Conflict(f"tap bottle asset {asset_name} is missing from GitHub release {tag}")
+        expected_url = f"{expected_root}/{asset_name}"
+        download_url = asset.get("browser_download_url")
+        state = asset.get("state")
+        size = asset.get("size")
+        if not isinstance(download_url, str) or not isinstance(state, str) or type(size) is not int:
+            raise Unavailable("tap bottle asset metadata is incomplete or malformed")
+        if download_url != expected_url or state != "uploaded":
+            raise Conflict("unexpected tap bottle asset URL or upload state")
+        try:
+            body, _ = client.get(expected_url, accept="application/octet-stream")
+        except Missing:
+            raise Conflict(f"tap bottle asset {asset_name} returned HTTP 404") from None
+        if size != len(body):
+            raise Conflict("tap bottle asset size differs from downloaded bytes")
+        if hashlib.sha256(body).hexdigest() != entry["sha256"]:
+            raise Conflict("tap bottle asset SHA-256 differs from formula")
+        verified_tags[platform_tag] = entry["sha256"]
+    return {"status": "verified", "release_tag": tag, "rebuild": rebuild, "tags": verified_tags}
+
+
 def homebrew(client: Client, version: str, recorded: dict | None) -> dict:
     sha = client.ref(TAP, "heads/main")
     data = formula(client.file(TAP, "Formula/dead-letter.rb", sha))
@@ -249,20 +300,37 @@ def homebrew(client: Client, version: str, recorded: dict | None) -> dict:
         files = pypi_files(client.json(f"https://pypi.org/pypi/dead-letter/{current}/json"), current)
     except Missing:
         raise Conflict("tap formula references a nonexistent PyPI version") from None
-    matches = [f for f in files if f.get("packagetype") == "sdist"]
+    matches = [f for f in files if f.get("packagetype") == data["packagetype"]]
     if len(matches) != 1 or matches[0].get("yanked") or matches[0]["url"] != data["url"] or matches[0]["digests"]["sha256"] != data["sha256"]:
-        raise Conflict("tap sdist URL/SHA-256 does not match its published package")
+        raise Conflict("tap package URL/SHA-256 does not match its published PyPI distribution")
+    if current == version and recorded and recorded.get(matches[0]["filename"]) != data["sha256"]:
+        raise Conflict("tap distribution differs from original build checksum")
+    bottle_evidence = (
+        _verify_homebrew_bottle(client, current, data["revision"], data["bottle"])
+        if data["bottle"] is not None
+        else {"status": "unbottled"}
+    )
     if current != version:
         return result("deferred", "Tap has a different valid package version; adoption is manual.",
                       "Run release.py homebrew-prepare after recovering the target build checksums; review the tap PR manually.",
-                      formula_version=current, tap_commit=sha)
+                      formula_version=current, packagetype=data["packagetype"], bottle=bottle_evidence, tap_commit=sha)
     if not recorded:
         return result("unable-to-verify", "Tap matches PyPI but original build checksums are unavailable.",
-                      "Supply --checksums to verify the formula against original build evidence.", formula_version=current, tap_commit=sha)
-    if recorded.get(matches[0]["filename"]) != data["sha256"]:
-        raise Conflict("tap sdist differs from original build checksum")
-    return result("verified", "Core-only tap formula matches the target PyPI sdist and recorded build.",
-                  formula_version=current, tap_commit=sha, scope="formula metadata only; brew install/test not rerun")
+                      "Supply --checksums to verify the formula against original build evidence.",
+                      formula_version=current, packagetype=data["packagetype"], bottle=bottle_evidence, tap_commit=sha)
+    bottled = bottle_evidence["status"] == "verified"
+    detail = (
+        "Core-only tap formula matches PyPI and recorded build evidence, and published bottle bytes match the formula."
+        if bottled
+        else "Core-only tap formula matches the target PyPI distribution and recorded build (unbottled)."
+    )
+    scope = (
+        "formula metadata and bottle bytes; brew install/test not rerun"
+        if bottled
+        else "formula metadata only; brew install/test not rerun"
+    )
+    return result("verified", detail, formula_version=current, packagetype=data["packagetype"],
+                  bottle=bottle_evidence, tap_commit=sha, scope=scope)
 
 
 def guarded(function, *args) -> dict:

@@ -304,8 +304,10 @@ version tag when this happens. Recovery is the same as any other job: rerun
 
 Homebrew remains a manual channel after PyPI succeeds; the preparation policy
 includes the CLI and core MCP server. In a checkout of `BigCactusLabs/homebrew-tap` (installed as `BigCactusLabs/tap`),
-update `Formula/dead-letter.rb` to the exact released sdist URL and SHA-256
-from PyPI. Review its dependency resources; do not accidentally add the
+update `Formula/dead-letter.rb` to the exact released pure-Python wheel URL and
+SHA-256 from PyPI (`dead_letter-X.Y.Z-py3-none-any.whl`, matching the original
+build checksums; `release.py status` continues to recognize historical `.tar.gz`
+sdist formulas). Review its dependency resources; do not accidentally add the
 optional UI/watch extras or unrelated development packages. MCP and its core
 dependency subtree must remain included, and `dead-letter-mcp` must be retained
 (the formula's `test do` block asserts that entrypoint exists and reads
@@ -321,7 +323,8 @@ checklist.
 
 ### Prepare a Homebrew update
 
-The tap remains **manual and Apple-silicon-specific**. Preparation is
+The tap remains **manual and Apple-silicon-specific** (`depends_on arch: :arm64`
+and `depends_on macos: :sequoia`). Preparation is
 not publication. Existing Python, architecture, installer, and test logic must
 survive resource regeneration. A valid new release and original build checksums
 are prerequisites; this helper does not backfill evidence for historical builds.
@@ -335,15 +338,16 @@ python scripts/release.py homebrew-prepare \
   --version "$VERSION" --checksums "$EVIDENCE"
 ```
 
-The plan uses PyPI's exact released sdist URL/hash only after cross-checking the
+The plan uses PyPI's exact released wheel URL/hash only after cross-checking the
 complete published wheel/sdist pair against the original build. It prints argv
 arrays for `brew bump-formula-pr --write-only --no-audit --python-package-name=dead-letter`
 and the `brew update-python-resources --package-name=dead-letter` fallback.
 It never passes `--commit`, extras, or an ignore-errors option to Homebrew.
 `--no-audit` is needed because Homebrew 7 audits the intermediate formula, whose
-sdist resources and explicit `version` line fail audit before the helper swaps
+sdist resources can fail audit before the helper swaps
 in wheels (observed with Homebrew 7.0.7 on September 30, 2026). The final
-formula still goes through `brew style` and the native install checklist.
+formula goes through `brew style`, `brew audit --strict`, and the native install
+checklist.
 When the formula has a `pyyaml` resource, the helper adds `depends_on "libyaml"`
 because Homebrew's `ResourceRequiresDependencies` style cop requires it, even
 though the PyYAML wheel bundles libyaml.
@@ -351,7 +355,7 @@ though the PyYAML wheel bundles libyaml.
 Homebrew's Python resource resolver excludes PyPI uploads from the last
 24 hours (`--uploaded-prior-to=P1D`). The plan remains available during this
 delay and includes `homebrew_earliest_prepare_utc`, calculated from the
-target sdist's PyPI upload timestamp and shown in UTC. Missing or invalid upload
+target wheel's PyPI upload timestamp and shown in UTC. Missing or invalid upload
 timestamps stop the helper because it cannot establish that time.
 
 #### 2. Generate the formula diff on a native Apple-silicon Mac
@@ -389,11 +393,16 @@ still a UI extra.
 Homebrew commonly emits source archives. The existing tap deliberately uses
 wheels, including native binaries: blindly replacing them with sdists would
 change its build/toolchain requirements. The helper therefore uses the declared
-Homebrew Python's isolated `pip download --only-binary=:all: --no-deps` to select
-compatible wheels for **Homebrew's resolved exact versions**. Downloads are checked
-against PyPI URLs and hashes; no dependency sdist build hooks are run by that pip
-step. Missing compatible wheels stop preparation rather than adding Rust/build
-requirements or silently retaining stale resources.
+Homebrew Python's isolated `pip download --only-binary=:all: --no-deps --platform macosx_15_0_arm64 --python-version <py> --implementation cp`
+to select compatible wheels targeting the tap's declared macOS floor (default
+`sequoia`, macOS 15) for **Homebrew's resolved exact versions**, and validates
+every downloaded wheel's platform tag against that floor so preparing on a newer
+macOS release never silently breaks Sequoia users or `macos-15` bottle builds.
+Downloads are checked against PyPI URLs and hashes; no dependency sdist build
+hooks are run by that pip step. Any prior-version `bottle do ... end` block is
+stripped during preparation so stale bottle checksums cannot carry forward into
+the new version. Missing compatible wheels stop preparation rather than adding
+Rust/build requirements or silently retaining stale resources.
 
 A successful run changes only `Formula/dead-letter.rb` and creates three external
 review files: `formula.patch`, `preparation.json`, and `pr-body.md`. The packet
@@ -437,18 +446,37 @@ as deferred until its main-branch formula adopts the requested package.
 ```bash
 # In the tap checkout, after editing and reviewing the formula:
 brew fetch --build-from-source dead-letter
-brew style Formula/dead-letter.rb
+brew style BigCactusLabs/tap/dead-letter
+brew audit --strict BigCactusLabs/tap/dead-letter
 brew install --build-from-source BigCactusLabs/tap/dead-letter
 brew test BigCactusLabs/tap/dead-letter
+brew linkage --test BigCactusLabs/tap/dead-letter
 dead-letter doctor
 ```
 
 Use `brew reinstall --build-from-source` instead of `install` on a test machine
 where the formula is already installed. Verify `dead-letter-mcp` responds to MCP
 `initialize` and `tools/list`, and `dead-letter-ui` is absent. Convert a
-synthetic fixture, then
-commit/push the reviewed formula. Record the tap commit and version in the
-release checklist. A successful Python release does not update the tap.
+synthetic fixture, then commit/push the reviewed formula. Record the tap commit
+and version in the release checklist. A successful Python release does not
+update the tap.
+
+### Optional arm64 bottle publication (two-PR manual flow)
+
+Once the source formula PR is merged to `BigCactusLabs/homebrew-tap` `main`, an
+`arm64_sequoia` bottle can be built on a clean `macos-15` runner (Homebrew
+automatically pours an `arm64_sequoia` bottle on macOS 15, 26, and 27),
+uploaded to a public GitHub Release on `BigCactusLabs/homebrew-tap`
+(`dead-letter-X.Y.Z`, or `dead-letter-X.Y.Z_N` for formula revision `N`, or
+`dead-letter-X.Y.Z[-rebuild.R]` with `rebuild R` for a same-version bottle fix —
+never overwriting published assets). Upload the `brew bottle` output file
+(`local_filename`, double-hyphen `dead-letter--...`) under the JSON's
+single-hyphen `filename` (`dead-letter-...`), verify anonymous download and
+SHA-256, and add the `bottle do ... end` block via a second reviewed PR.
+`release.py status` statically parses any `bottle do ... end` block and verifies
+its GitHub Release tag, asset URL/size, and SHA-256 bytes against the formula,
+reporting missing or mismatched bottles as `conflicting`. (Immutability of the
+tap release is enforced at publication time, not by `status`.)
 
 ## Plugin Release
 
@@ -639,7 +667,7 @@ archived manifest is a conflict.
 | GHCR | Anonymous pull-token/index GET; manifest bytes versus digest header; recorded index digest; amd64 and arm64 platform entries |
 | MCP Registry | Exact version endpoint, active record, complete package records versus the checksummed archived manifest; never `latest` |
 | Plugin marketplace | Snapshot of marketplace `main`, plugin manifest, exact runtime pin, peeled plugin tag, and compatibility `release` branch; runtime package exists on PyPI |
-| Homebrew | Snapshot of tap `main`, literal CLI/MCP formula metadata, sdist URL/hash versus PyPI and original build evidence |
+| Homebrew | Snapshot of tap `main`, literal CLI/MCP formula metadata, wheel/sdist URL/hash versus PyPI and original build evidence, plus GitHub Release bottle asset SHA-256 verification when bottled |
 
 Status is a metadata and checksum reconciliation, **not** a fresh installation,
 GUI test, image-layer pull, or replay of release CI. Sidecars establish internal
@@ -664,10 +692,10 @@ access, so `missing` on a GitHub-hosted channel can also mean lost access.
 | `conflicting` | Evidence contradicts the expected identity, hash, pin, or pointer relationship |
 | `unable-to-verify` | Network/authentication failure, malformed evidence, unsupported layout, or required original evidence unavailable |
 
-Exit **0** means all six channels verified; **1** means something needs attention,
-including intentional deferrals. Invalid argument syntax exits 2; invalid local
-evidence is rejected before network access and uses the release helper's error
-exit 1. Do not discard the exit code when capturing JSON.
+Exit **0** means every channel is `verified` or `deferred`; **1** means at least
+one channel is `missing`, `conflicting`, or `unable-to-verify`. Invalid argument
+syntax exits 2; invalid local evidence is rejected before network access and uses
+the release helper's error exit 1. Do not discard the exit code when capturing JSON.
 
 Independent plugin asset numbering is not a conflict. A different *existing*
 exact runtime pin is deferred; a nonexistent or entirely yanked runtime is a

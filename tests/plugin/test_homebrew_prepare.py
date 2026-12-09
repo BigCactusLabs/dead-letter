@@ -22,13 +22,14 @@ WHEEL_HASH = hashlib.sha256(BODY).hexdigest()
 WHEEL = "six-1.17.0-py3-none-any.whl"
 BASE_URL = "https://files.pythonhosted.org/packages/fixture/"
 NOW = datetime(2026, 9, 21, 16, 0, tzinfo=timezone.utc)
-SDIST = {"url": BASE_URL + f"dead_letter-{VERSION}.tar.gz", "digests": {"sha256": "b" * 64},
-         "upload_time_iso_8601": (NOW - timedelta(days=2)).isoformat()}
+DIST = {"url": BASE_URL + f"dead_letter-{VERSION}-py3-none-any.whl", "digests": {"sha256": "b" * 64},
+        "upload_time_iso_8601": (NOW - timedelta(days=2)).isoformat()}
 TEXT = f'''class DeadLetter < Formula
   include Language::Python::Virtualenv
   url "{BASE_URL}dead_letter-0.4.5.tar.gz"
   sha256 "{'a' * 64}"
   depends_on arch: :arm64
+  depends_on macos: :sequoia
   depends_on "python@3.14"
   resource "six" do
     url "{BASE_URL}{WHEEL}"
@@ -82,7 +83,7 @@ class HomebrewTests(unittest.TestCase):
                      ("remote", "add", "origin", h.REMOTE),
                      ("add", "."), ("commit", "-m", "synthetic baseline")):
             subprocess.run(["git", *args], cwd=self.tap, check=True, capture_output=True)
-        self.recipe = h.plan(VERSION, SDIST)
+        self.recipe = h.plan(VERSION, DIST)
         self.client = PublicMetadata()
         self.calls = []
         self.real_run = h.run
@@ -91,6 +92,8 @@ class HomebrewTests(unittest.TestCase):
         self.extra_file = False
         self.change_install = False
         self.fail_bump_after_write = False
+        self.downloaded_wheel = WHEEL
+        self.keep_stale_bottle = False
 
     def fake_run(self, command, *, cwd, public=True):
         self.calls.append((command, public))
@@ -99,7 +102,19 @@ class HomebrewTests(unittest.TestCase):
         if command[:2] == ["brew", "--prefix"]:
             return str(self.root / "python-prefix")
         if command[:2] == ["brew", "bump-formula-pr"]:
-            text = TEXT.replace("dead_letter-0.4.5.tar.gz", f"dead_letter-{VERSION}.tar.gz").replace('  sha256 "' + "a" * 64, '  sha256 "' + "b" * 64)
+            text = self.path.read_text(encoding="utf-8")
+            text = text.replace(
+                f'  url "{BASE_URL}dead_letter-0.4.5.tar.gz"\n',
+                f'  url "{BASE_URL}dead_letter-{VERSION}-py3-none-any.whl"\n  version "{VERSION}"\n',
+            ).replace('  sha256 "' + "a" * 64, '  sha256 "' + "b" * 64)
+            if not self.keep_stale_bottle:
+                text = text.replace(
+                    '  bottle do\n'
+                    '    root_url "https://github.com/BigCactusLabs/homebrew-tap/releases/download/dead-letter-0.4.5"\n'
+                    f'    sha256 arm64_sequoia: "{"e" * 64}"\n'
+                    '  end\n\n',
+                    "",
+                )
             if not self.fallback:
                 text = text.replace(WHEEL, "six-1.17.0.tar.gz")
             if self.change_install:
@@ -119,8 +134,12 @@ class HomebrewTests(unittest.TestCase):
             self.assertIn("--no-deps", command)
             self.assertIn("--only-binary=:all:", command)
             self.assertIn("--isolated", command)
+            self.assertIn("--platform", command)
+            self.assertEqual(command[command.index("--platform") + 1], "macosx_15_0_arm64")
+            self.assertEqual(command[command.index("--python-version") + 1], "3.14")
+            self.assertEqual(command[command.index("--implementation") + 1], "cp")
             self.assertIn("six==1.17.0", command)
-            (Path(command[command.index("--dest") + 1]) / WHEEL).write_bytes(BODY)
+            (Path(command[command.index("--dest") + 1]) / self.downloaded_wheel).write_bytes(BODY)
             return ""
         if command[:2] == ["brew", "style"]:
             if self.fail_style:
@@ -146,7 +165,7 @@ class HomebrewTests(unittest.TestCase):
 
     def test_default_plan_has_no_execution_and_no_publish(self):
         with patch.object(h, "run", side_effect=AssertionError("must not run")):
-            recipe = h.plan(VERSION, SDIST)
+            recipe = h.plan(VERSION, DIST)
         self.assertIn("--write-only", recipe["commands"]["bump"])
         self.assertIn("--python-package-name=dead-letter", recipe["commands"]["bump"])
         self.assertIn("--package-name=dead-letter", recipe["commands"]["fallback"])
@@ -155,11 +174,12 @@ class HomebrewTests(unittest.TestCase):
         # checked afterward by brew style and the native install checklist.
         self.assertIn("--no-audit", recipe["commands"]["bump"])
         self.assertNotIn("--python-extra-packages", json.dumps(recipe))
-        self.assertEqual(recipe["sdist_upload_time_utc"], "2026-09-19T16:00:00Z")
+        self.assertTrue(recipe["wheel_url"].endswith(f"dead_letter-{VERSION}-py3-none-any.whl"))
+        self.assertEqual(recipe["wheel_upload_time_utc"], "2026-09-19T16:00:00Z")
         self.assertEqual(recipe["homebrew_earliest_prepare_utc"], "2026-09-20T16:00:00Z")
 
     def test_fresh_plan_works_but_prepare_refuses_before_subprocess_or_write(self):
-        fresh = deepcopy(SDIST)
+        fresh = deepcopy(DIST)
         fresh["upload_time_iso_8601"] = (NOW - timedelta(hours=23, minutes=59)).isoformat()
         recipe = h.plan(VERSION, fresh)
         self.assertEqual(recipe["homebrew_earliest_prepare_utc"], "2026-09-21T16:01:00Z")
@@ -172,41 +192,41 @@ class HomebrewTests(unittest.TestCase):
     def test_exact_boundary_and_older_uploads_can_prepare(self):
         for age in (timedelta(hours=24), timedelta(days=3)):
             with self.subTest(age=age):
-                recipe = h.plan(VERSION, {**SDIST, "upload_time_iso_8601": (NOW - age).isoformat()})
+                recipe = h.plan(VERSION, {**DIST, "upload_time_iso_8601": (NOW - age).isoformat()})
                 with patch.object(h, "_utc_now", return_value=NOW), patch.object(h, "tap_state", return_value="branch"), \
                         patch.object(h.platform, "system", return_value="Linux"), patch.object(h, "run", side_effect=AssertionError("must not run")):
                     with self.assertRaisesRegex(Unavailable, "native Apple-silicon"):
                         h.prepare_tap(self.tap, self.output, recipe, client=self.client)
 
     def test_offset_upload_time_is_normalized_to_utc(self):
-        recipe = h.plan(VERSION, {**SDIST, "upload_time_iso_8601": "2026-09-20T13:00:00-04:00"})
-        self.assertEqual(recipe["sdist_upload_time_utc"], "2026-09-20T17:00:00Z")
+        recipe = h.plan(VERSION, {**DIST, "upload_time_iso_8601": "2026-09-20T13:00:00-04:00"})
+        self.assertEqual(recipe["wheel_upload_time_utc"], "2026-09-20T17:00:00Z")
         self.assertEqual(recipe["homebrew_earliest_prepare_utc"], "2026-09-21T17:00:00Z")
 
     def test_bad_upload_times_fail_as_unavailable(self):
         for label, value, message in (("missing", None, "missing"), ("malformed", "not-a-time", "malformed"),
                                       ("naive", "2026-09-20T12:00:00", "timezone")):
             with self.subTest(label=label), self.assertRaisesRegex(Unavailable, message):
-                sdist = deepcopy(SDIST)
+                dist = deepcopy(DIST)
                 if value is None:
-                    sdist.pop("upload_time_iso_8601")
+                    dist.pop("upload_time_iso_8601")
                 else:
-                    sdist["upload_time_iso_8601"] = value
-                h.plan(VERSION, sdist)
+                    dist["upload_time_iso_8601"] = value
+                h.plan(VERSION, dist)
 
     def test_extreme_upload_times_fail_before_subprocess_or_write(self):
         for value in ("9999-12-31T00:00:00Z", "0001-01-01T00:00:00+01:00"):
             with self.subTest(value=value), patch.object(h, "run", side_effect=AssertionError("must not run")):
                 with self.assertRaisesRegex(Unavailable, "out of range"):
-                    h.plan(VERSION, {**SDIST, "upload_time_iso_8601": value})
-                recipe = {**self.recipe, "sdist_upload_time_utc": value}
+                    h.plan(VERSION, {**DIST, "upload_time_iso_8601": value})
+                recipe = {**self.recipe, "wheel_upload_time_utc": value}
                 with self.assertRaisesRegex(Unavailable, "out of range"):
                     h.prepare_tap(self.tap, self.output, recipe, client=self.client)
                 self.assertEqual(self.path.read_text(), TEXT)
                 self.assertFalse(self.output.exists())
 
     def test_prepare_rejects_missing_or_inconsistent_recipe_time_before_subprocess(self):
-        for key in ("sdist_upload_time_utc", "homebrew_earliest_prepare_utc"):
+        for key in ("wheel_upload_time_utc", "homebrew_earliest_prepare_utc"):
             with self.subTest(key=key):
                 recipe = deepcopy(self.recipe)
                 recipe.pop(key)
@@ -263,6 +283,7 @@ class HomebrewTests(unittest.TestCase):
         packet = self.prepare()
         data = formula(self.path.read_text())
         self.assertEqual(data["version"], VERSION)
+        self.assertNotIn(f'  version "{VERSION}"\n', self.path.read_text())
         self.assertTrue(data["resources"][0]["url"].endswith(".whl"))
         self.assertTrue(h.same_contract(TEXT, self.path.read_text()))
         self.assertNotIn('rm bin/"dead-letter-mcp"', self.path.read_text())
@@ -330,7 +351,10 @@ class HomebrewTests(unittest.TestCase):
         resource = '  resource "pyyaml" do\n    url "https://files.pythonhosted.org/p/pyyaml-6.0.3-cp314-cp314-macosx_11_0_arm64.whl"\n    sha256 "' + "c" * 64 + '"\n  end\n'
         text = TEXT.replace('  depends_on "python@3.14"\n', '  depends_on "python@3.14"\n\n' + resource, 1)
         updated = h.require_libyaml(text)
-        self.assertIn('  depends_on "libyaml"\n  depends_on "python@3.14"\n', updated)
+        self.assertIn(
+            '  depends_on arch: :arm64\n  depends_on "libyaml"\n  depends_on macos: :sequoia\n  depends_on "python@3.14"\n',
+            updated,
+        )
         self.assertEqual(h.require_libyaml(updated), updated)
         self.assertEqual(h.require_libyaml(TEXT), TEXT)
         # open-pr also accepts the required MCP entrypoint migration.
@@ -341,7 +365,7 @@ class HomebrewTests(unittest.TestCase):
         # Dropping the removal while the test block still refutes the entrypoint is not the migration.
         self.assertFalse(h.same_contract(TEXT, TEXT.replace('    rm bin/"dead-letter-mcp"\n', '')))
         self.assertFalse(h.same_contract(text, h.migrate_formula(updated.replace('"libyaml"', '"openssl@3"'))))
-        self.assertFalse(h.same_contract(TEXT, h.migrate_formula(TEXT.replace('  depends_on "python', '  depends_on "libyaml"\n  depends_on "python'))))
+        self.assertFalse(h.same_contract(TEXT, h.migrate_formula(TEXT.replace('  depends_on macos:', '  depends_on "libyaml"\n  depends_on macos:'))))
 
     def test_extra_file_is_not_deleted_or_silently_committed(self):
         self.extra_file = True
@@ -395,10 +419,103 @@ class HomebrewTests(unittest.TestCase):
 
     def test_resource_versions_are_exact_for_sdist_and_wheels(self):
         for filename, expected in (("python_dateutil-2.9.0.post0.tar.gz", "2.9.0.post0"),
-                                   ("python_dateutil-2.9.0.post0-py2.py3-none-any.whl", "2.9.0.post0")):
-            self.assertEqual(h.resource_version({"name": "python-dateutil", "url": BASE_URL + filename}), expected)
+                                   ("python_dateutil-2.9.0.post0-py2.py3-none-any.whl", "2.9.0.post0"),
+                                   ("six-1.17.0-1-py3-none-any.whl", "1.17.0")):
+            self.assertEqual(h.resource_version({"name": filename.split("-")[0].replace("_", "-"), "url": BASE_URL + filename}), expected)
         with self.assertRaises(Unavailable):
             h.resource_version({"name": "six", "url": BASE_URL + "arbitrary.tar.gz"})
+
+    def test_wheel_compatibility_enforces_cpython_abi_and_macos_floor(self):
+        for good in (
+            "six-1.17.0-py3-none-any.whl",
+            "tzdata-2026.6-py2.py3-none-any.whl",
+            "cffi-2.1.1-cp314-cp314-macosx_11_0_arm64.whl",
+            "html_to_markdown-3.24.0-cp311-abi3-macosx_15_0_arm64.whl",
+            "nh3-0.3.8-cp39-abi3-macosx_10_12_universal2.macosx_10_12_x86_64.macosx_11_0_arm64.whl",
+            "pkg-1.0.0-1-cp314-cp314-macosx_14_0_universal2.whl",
+        ):
+            with self.subTest(good=good):
+                self.assertTrue(h.wheel_compatible(good, "3.14", 15))
+        for bad in (
+            "legacy-1.0.0-py2-none-any.whl",
+            "pkg-1.0.0-cp313-cp313-macosx_11_0_arm64.whl",
+            "pkg-1.0.0-cp315-cp315-macosx_11_0_arm64.whl",
+            "pkg-1.0.0-cp315-abi3-macosx_11_0_arm64.whl",
+            "pkg-1.0.0-cp314-cp314-macosx_15_5_arm64.whl",
+            "pkg-1.0.0-cp314-cp314-macosx_16_0_arm64.whl",
+            "pkg-1.0.0-cp314-cp314-macosx_26_0_arm64.whl",
+            "pkg-1.0.0-cp314-cp314-macosx_15_0_x86_64.whl",
+            "pkg-1.0.0-cp314-cp314-manylinux_2_17_aarch64.whl",
+            "not-a-wheel.tar.gz",
+            "broken-name.whl",
+        ):
+            with self.subTest(bad=bad):
+                self.assertFalse(h.wheel_compatible(bad, "3.14", 15))
+
+    def test_prepare_rejects_wheel_exceeding_macos_floor(self):
+        bad_wheel = "six-1.17.0-cp314-cp314-macosx_26_0_arm64.whl"
+        self.downloaded_wheel = bad_wheel
+        self.client.document["urls"] = [
+            {"filename": bad_wheel, "url": BASE_URL + bad_wheel, "digests": {"sha256": WHEEL_HASH}, "yanked": False}
+        ]
+        with self.assertRaisesRegex(Conflict, "incompatible with CPython 3.14 on macOS 15 arm64"):
+            self.prepare()
+        self.assertEqual(self.path.read_text(), TEXT)
+        self.assertFalse(self.output.exists())
+
+    def test_prepare_strips_prior_version_bottle_block_without_double_blank_lines(self):
+        bottle_block = (
+            '\n  bottle do\n'
+            '    root_url "https://github.com/BigCactusLabs/homebrew-tap/releases/download/dead-letter-0.4.5"\n'
+            f'    sha256 arm64_sequoia: "{"e" * 64}"\n'
+            '  end\n\n'
+        )
+        bottled = TEXT.replace('  depends_on arch: :arm64\n', bottle_block + '  depends_on arch: :arm64\n', 1)
+        for keep_stale in (True, False):
+            with self.subTest(keep_stale=keep_stale):
+                self.setUp()
+                self.keep_stale_bottle = keep_stale
+                self.path.write_text(bottled, encoding="utf-8")
+                subprocess.run(["git", "commit", "-am", "add bottle"], cwd=self.tap, check=True, capture_output=True)
+                packet = self.prepare()
+                final_text = self.path.read_text(encoding="utf-8")
+                self.assertNotIn("bottle do", final_text)
+                self.assertNotIn("\n\n\n", final_text)
+                self.assertIsNone(formula(final_text)["bottle"])
+                self.assertTrue(h.same_contract(bottled, final_text))
+                self.assertEqual(packet["macos_floor"], "sequoia")
+                self.assertEqual(packet["target_platform"], "macosx_15_0_arm64")
+
+    def test_prepare_refuses_legacy_buildpath_installer_and_commented_macos_floor(self):
+        legacy = TEXT.replace('    rm bin/"dead-letter-mcp"\n', '    venv.pip_install_and_link buildpath\n    rm bin/"dead-letter-mcp"\n')
+        self.path.write_text(legacy, encoding="utf-8")
+        subprocess.run(["git", "commit", "-am", "legacy buildpath"], cwd=self.tap, check=True, capture_output=True)
+        with self.assertRaisesRegex(Unavailable, "staged .whl"):
+            self.prepare()
+        for bad_macos in ("depends_on macos: :unknown_os", "depends_on macos: :ventura # trailing comment"):
+            with self.subTest(bad_macos=bad_macos):
+                self.setUp()
+                self.path.write_text(TEXT.replace("depends_on macos: :sequoia", bad_macos), encoding="utf-8")
+                subprocess.run(["git", "commit", "-am", "bad macos"], cwd=self.tap, check=True, capture_output=True)
+                with self.assertRaisesRegex(Unavailable, "macOS floor"):
+                    self.prepare()
+                self.assertFalse(any(c[0] == "brew" and c[1] == "bump-formula-pr" for c, _ in self.calls))
+
+    def test_open_pr_ignores_edited_target_platform_in_packet(self):
+        packet = self.prepare()
+        packet_path = self.output / "preparation.json"
+        edited = json.loads(packet_path.read_text(encoding="utf-8"))
+        edited["target_platform"] = "macosx_99_0_arm64"
+        packet_path.write_text(json.dumps(edited, indent=2) + "\n", encoding="utf-8")
+        captured_body = []
+        def capture_run(command, *, cwd, public=True):
+            if command[:3] == ["gh", "pr", "create"]:
+                captured_body.append(Path(command[command.index("--body-file") + 1]).read_text(encoding="utf-8"))
+            return self.fake_run(command, cwd=cwd, public=public)
+        with patch.object(h, "run", side_effect=capture_run):
+            h.open_pr(self.tap, self.output, self.recipe, packet["diff_sha256"])
+        self.assertIn("macosx_15_0_arm64", captured_body[0])
+        self.assertNotIn("macosx_99_0_arm64", captured_body[0])
 
 
 if __name__ == "__main__":

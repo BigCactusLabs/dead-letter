@@ -20,14 +20,19 @@ import tempfile
 import unicodedata
 from urllib.parse import quote, urlsplit
 
-from release_evidence import (RESOURCE, TAP, Client, Conflict, Unavailable, formula,
-                              normalized, pypi_files, released_sdist, stable)
+from release_evidence import (BOTTLE_BLOCK, RESOURCE, TAP, Client, Conflict, Unavailable, formula,
+                              normalized, pypi_files, released_wheel, stable)
 
 FORMULA = "Formula/dead-letter.rb"
 BREW_NAME = "BigCactusLabs/tap/dead-letter"
 REMOTE = f"https://github.com/{TAP}.git"
 HOMEBREW_UPLOAD_DELAY = timedelta(hours=24)
 BREW_ERROR_DETAIL_LIMIT = 240
+DEFAULT_MACOS_FLOOR = "sequoia"
+MACOS_FLOORS = {
+    "sequoia": (15, "macosx_15_0_arm64"),
+    "tahoe": (26, "macosx_26_0_arm64"),
+}
 
 
 def _utc_text(value: datetime) -> str:
@@ -36,24 +41,24 @@ def _utc_text(value: datetime) -> str:
 
 def _upload_times(value: object) -> tuple[datetime, datetime]:
     if not isinstance(value, str) or not value.strip():
-        raise Unavailable("PyPI sdist upload_time_iso_8601 is missing; Homebrew eligibility cannot be determined")
+        raise Unavailable("PyPI distribution upload_time_iso_8601 is missing; Homebrew eligibility cannot be determined")
     try:
         parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
     except ValueError:
-        raise Unavailable("PyPI sdist upload_time_iso_8601 is malformed; Homebrew eligibility cannot be determined") from None
+        raise Unavailable("PyPI distribution upload_time_iso_8601 is malformed; Homebrew eligibility cannot be determined") from None
     if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise Unavailable("PyPI sdist upload_time_iso_8601 must include a timezone; Homebrew eligibility cannot be determined")
+        raise Unavailable("PyPI distribution upload_time_iso_8601 must include a timezone; Homebrew eligibility cannot be determined")
     try:
         uploaded = parsed.astimezone(timezone.utc)
         return uploaded, uploaded + HOMEBREW_UPLOAD_DELAY
     except OverflowError:
-        raise Unavailable("PyPI sdist upload_time_iso_8601 is out of range; Homebrew eligibility cannot be determined") from None
+        raise Unavailable("PyPI distribution upload_time_iso_8601 is out of range; Homebrew eligibility cannot be determined") from None
 
 
 def _brew_retry_time(recipe: dict) -> datetime:
-    _, retry = _upload_times(recipe.get("sdist_upload_time_utc"))
+    _, retry = _upload_times(recipe.get("wheel_upload_time_utc"))
     if recipe.get("homebrew_earliest_prepare_utc") != _utc_text(retry):
-        raise Unavailable("Homebrew eligibility time does not match the verified sdist upload time")
+        raise Unavailable("Homebrew eligibility time does not match the verified wheel upload time")
     return retry
 
 
@@ -102,19 +107,19 @@ def run(command: list[str], *, cwd: Path, public: bool = True) -> str:
     return completed.stdout
 
 
-def plan(version: str, sdist: dict) -> dict:
+def plan(version: str, wheel: dict) -> dict:
     branch = f"prepare/dead-letter-{stable(version)}"
-    uploaded, earliest = _upload_times(sdist.get("upload_time_iso_8601"))
-    return {"schema_version": 1, "version": version, "branch": branch, "formula": BREW_NAME,
-            "sdist_url": sdist["url"], "sdist_sha256": sdist["digests"]["sha256"],
-            "sdist_upload_time_utc": _utc_text(uploaded),
+    uploaded, earliest = _upload_times(wheel.get("upload_time_iso_8601"))
+    return {"schema_version": 2, "version": version, "branch": branch, "formula": BREW_NAME,
+            "wheel_url": wheel["url"], "wheel_sha256": wheel["digests"]["sha256"],
+            "wheel_upload_time_utc": _utc_text(uploaded),
             "homebrew_earliest_prepare_utc": _utc_text(earliest),
             "commands": {
                 "branch": ["git", "switch", "-c", branch],
                 "bump": ["brew", "bump-formula-pr", "--write-only", "--no-browse", "--no-audit", "--python-package-name=dead-letter",
-                         f"--version={version}", f"--url={sdist['url']}", f"--sha256={sdist['digests']['sha256']}", BREW_NAME],
+                         f"--version={version}", f"--url={wheel['url']}", f"--sha256={wheel['digests']['sha256']}", BREW_NAME],
                 "fallback": ["brew", "update-python-resources", "--package-name=dead-letter", f"--version={version}", BREW_NAME],
-            }, "note": "Plan only. --write regenerates resources, selects matching Apple-silicon wheels, and produces a review packet. No merge or publication."}
+            }, "note": "Plan only. --write regenerates resources, selects Sequoia-compatible Apple-silicon wheels, strips stale bottles, and produces a review packet. No merge or publication."}
 
 
 def tap_state(tap: Path, version: str, *, clean: bool) -> str:
@@ -142,17 +147,81 @@ def tap_state(tap: Path, version: str, *, clean: bool) -> str:
 def resource_version(item: dict) -> str:
     basename = Path(urlsplit(item["url"]).path).name
     prefix = "[-_.]+".join(re.escape(part) for part in item["name"].split("-"))
-    match = re.fullmatch(prefix + r"-([0-9][A-Za-z0-9.!+]*)(?:\.tar\.gz|\.zip|\.tar\.bz2|-[A-Za-z0-9_.]+-[A-Za-z0-9_.]+-[A-Za-z0-9_.]+\.whl)", basename, re.I)
+    match = re.fullmatch(
+        prefix + r"-([0-9][A-Za-z0-9.!+]*)(?:\.tar\.gz|\.zip|\.tar\.bz2|(?:-[0-9][A-Za-z0-9_.]*)?-[A-Za-z0-9_.]+-[A-Za-z0-9_.]+-[A-Za-z0-9_.]+\.whl)",
+        basename, re.I,
+    )
     if not match:
         raise Unavailable("resource URL does not identify an exact Python distribution version")
     return match[1]
 
 
+def strip_bottle(text: str) -> str:
+    """Remove any prior-version bottle block without leaving double blank lines."""
+    return re.sub(r'^  bottle do\n.*?^  end\n\n?', "", text, flags=re.M | re.S)
+
+
+def strip_redundant_version(text: str, version: str) -> str:
+    """Drop an explicit version stanza when Homebrew already scans it from the URL."""
+    return re.sub(rf'^  version "{re.escape(version)}"\n', "", text, count=1, flags=re.M)
+
+
 def skeleton(text: str) -> str:
-    """Only root release fields and simple resource blocks may change."""
+    """Only root release fields, optional bottle blocks, and simple resource blocks may change."""
+    text = BOTTLE_BLOCK.sub("", text)
     text = RESOURCE.sub("", text)
     text = re.sub(r'^  (?:url|sha256|version) "[^"\n]+"\n|^  revision \d+\n', "", text, flags=re.M)
     return "\n".join(line.rstrip() for line in text.splitlines() if line.strip())
+
+
+def wheel_compatible(filename: str, python_version: str = "3.14", max_macos_major: int = 15) -> bool:
+    """Confirm a PEP 427 wheel filename matches target CPython and <= (max_macos_major, 0) arm64/universal2."""
+    if not filename.endswith(".whl"):
+        return False
+    parts = filename[:-4].split("-")
+    if len(parts) not in (5, 6):
+        return False
+    target_major, target_minor = (int(x) for x in python_version.split("."))
+    py_tags = parts[-3].split(".")
+    abi_tags = parts[-2].split(".")
+    platform_tags = parts[-1].split(".")
+
+    def _py_abi_ok(py_tag: str, abi_tag: str) -> bool:
+        if abi_tag == "none":
+            if py_tag == f"py{target_major}":
+                return True
+            py_match = re.fullmatch(r"(?:py|cp)(\d)(\d+)", py_tag)
+            return bool(py_match and int(py_match[1]) == target_major and int(py_match[2]) <= target_minor)
+        if abi_tag == "abi3":
+            cp_match = re.fullmatch(r"cp(\d)(\d+)", py_tag)
+            return bool(cp_match and int(cp_match[1]) == target_major and int(cp_match[2]) <= target_minor)
+        target_cp = f"cp{target_major}{target_minor}"
+        return py_tag == target_cp and abi_tag == target_cp
+
+    if not any(_py_abi_ok(py_tag, abi_tag) for py_tag in py_tags for abi_tag in abi_tags):
+        return False
+    for tag in platform_tags:
+        if tag == "any":
+            return True
+        match = re.fullmatch(r"macosx_(\d+)_(\d+)_(?:arm64|universal2)", tag)
+        if match and (int(match[1]), int(match[2])) <= (max_macos_major, 0):
+            return True
+    return False
+
+
+def macos_floor(text: str) -> tuple[str, int, str]:
+    raw_lines = re.findall(r"^\s*depends_on\s+macos\b.*$", text, re.M)
+    if not raw_lines:
+        name = DEFAULT_MACOS_FLOOR
+    elif len(raw_lines) == 1:
+        match = re.fullmatch(r"  depends_on macos: :([a-z0-9_]+)", raw_lines[0])
+        if not match or match[1] not in MACOS_FLOORS:
+            raise Unavailable("unrecognized tap macOS floor contract")
+        name = match[1]
+    else:
+        raise Unavailable("unrecognized tap macOS floor contract")
+    major, target_platform = MACOS_FLOORS[name]
+    return name, major, target_platform
 
 
 def require_libyaml(text: str) -> str:
@@ -164,6 +233,8 @@ def require_libyaml(text: str) -> str:
     """
     if '  depends_on "libyaml"\n' in text or not any(normalized(name) == "pyyaml" for name, _ in RESOURCE.findall(text)):
         return text
+    if re.search(r'^  depends_on macos: :', text, re.M):
+        return re.sub(r'^(  depends_on macos: :)', '  depends_on "libyaml"\n\\1', text, count=1, flags=re.M)
     return re.sub(r'^(  depends_on "python@)', '  depends_on "libyaml"\n\\1', text, count=1, flags=re.M)
 
 
@@ -187,11 +258,13 @@ def same_contract(before: str, after: str) -> bool:
     return skeleton(migrate_formula(require_libyaml(before))) == skeleton(after)
 
 
-def wheel_resources(client: Client, items: list[dict], wheels: Path) -> dict[str, dict]:
+def wheel_resources(client: Client, items: list[dict], wheels: Path, *, python_version: str = "3.14", max_macos_major: int = 15) -> dict[str, dict]:
     selected = {}
     for path in wheels.iterdir():
         if path.is_symlink() or not path.is_file() or path.suffix != ".whl":
             raise Conflict("pip produced a non-wheel resource")
+        if not wheel_compatible(path.name, python_version, max_macos_major):
+            raise Conflict(f"downloaded wheel is incompatible with CPython {python_version} on macOS {max_macos_major} arm64")
         name = normalized(path.name.split("-", 1)[0])
         matches = [i for i in items if i["name"] == name]
         if len(matches) != 1 or name in selected:
@@ -231,10 +304,13 @@ def prepare_tap(tap: Path, output: Path, recipe: dict, *, client: Client) -> dic
         raise ValueError("target must be newer than the tap; no same-version rewrite or rollback")
     if not all(i["url"].endswith(".whl") for i in old["resources"]):
         raise Unavailable("review a new preparation policy for non-wheel tap layouts")
+    if "venv.pip_install_and_link buildpath" in before:
+        raise Unavailable("tap formula installer must install the staged .whl file before preparing a wheel release")
     python_matches = re.findall(r'^  depends_on "python@(\d+\.\d+)"$', before, re.M)
     if len(python_matches) != 1 or "depends_on arch: :arm64" not in before:
         raise Unavailable("unrecognized tap Python/architecture contract")
     python_version = python_matches[0]
+    floor_name, floor_major, target_platform = macos_floor(before)
     prefix = Path(run(["brew", "--prefix", "python@" + python_version], cwd=tap).strip())
     python = str(prefix / "bin" / ("python" + python_version))
     identity = json.loads(run([python, "-I", "-c", "import json,platform,sys; print(json.dumps([list(sys.version_info[:2]),platform.machine()]))"], cwd=tap))
@@ -256,20 +332,22 @@ def prepare_tap(tap: Path, output: Path, recipe: dict, *, client: Client) -> dic
             finally:
                 owned = path.read_text(encoding="utf-8")
             generated = owned
-        generated = migrate_formula(generated)
+        generated = migrate_formula(strip_bottle(generated))
         data = formula(generated)
-        if (data["version"] != version or data["url"] != recipe["sdist_url"]
-                or data["sha256"] != recipe["sdist_sha256"] or skeleton(generated) != skeleton(migrate_formula(before))):
+        if (data["version"] != version or data["url"] != recipe["wheel_url"]
+                or data["sha256"] != recipe["wheel_sha256"] or skeleton(generated) != skeleton(migrate_formula(before))):
             raise Conflict("Homebrew changed fields outside the approved version/resources layout")
+        generated = strip_redundant_version(generated, version)
         # Homebrew resolves the dependency graph, not us. pip selects compatible
-        # wheels for those exact versions under the tap's native interpreter;
+        # wheels for those exact versions targeting the declared macOS floor;
         # --only-binary/--no-deps prohibits running sdist build hooks here.
         with tempfile.TemporaryDirectory(prefix="dead-letter-brew-wheels-") as temporary:
             wheels = Path(temporary)
             pins = [f"{item['name']}=={resource_version(item)}" for item in data["resources"]]
             run([python, "-I", "-m", "pip", "--isolated", "download", "--no-cache-dir", "--no-deps", "--only-binary=:all:",
+                 "--platform", target_platform, "--python-version", python_version, "--implementation", "cp",
                  "--index-url=https://pypi.org/simple", "--dest", str(wheels), *pins], cwd=tap)
-            selected = wheel_resources(client, data["resources"], wheels)
+            selected = wheel_resources(client, data["resources"], wheels, python_version=python_version, max_macos_major=floor_major)
         def block(match):
             item = selected[normalized(match[1])]
             return f'  resource "{match[1]}" do\n    url "{item["url"]}"\n    sha256 "{item["sha256"]}"\n  end\n'
@@ -286,9 +364,11 @@ def prepare_tap(tap: Path, output: Path, recipe: dict, *, client: Client) -> dic
         patch = "".join(difflib.unified_diff(before.splitlines(keepends=True), final.splitlines(keepends=True),
                                             fromfile="a/" + FORMULA, tofile="b/" + FORMULA))
         patch_hash = hashlib.sha256(patch.encode()).hexdigest()
-        packet = {**recipe, "base_commit": base, "diff_sha256": patch_hash,
-                  "formula_sha256": hashlib.sha256(final.encode()).hexdigest(), "status": "prepared-not-tested",
-                  "validation_required": ["brew install --build-from-source", "brew test", "native Apple-silicon synthetic conversion"]}
+        packet = {**recipe, "base_commit": base, "macos_floor": floor_name, "target_platform": target_platform,
+                  "diff_sha256": patch_hash, "formula_sha256": hashlib.sha256(final.encode()).hexdigest(),
+                  "status": "prepared-not-tested",
+                  "validation_required": ["brew audit --strict", "brew install --build-from-source", "brew test",
+                                          "native Apple-silicon synthetic conversion"]}
         output.mkdir(parents=True, exist_ok=False)
         (output / "formula.patch").write_text(patch, encoding="utf-8", newline="\n")
         (output / "preparation.json").write_text(json.dumps(packet, indent=2) + "\n", encoding="utf-8")
@@ -306,20 +386,23 @@ def prepare_tap(tap: Path, output: Path, recipe: dict, *, client: Client) -> dic
 def pr_body(packet: dict) -> str:
     return f'''## Reviewed dead-letter {packet["version"]} preparation
 
-Released sdist: {packet["sdist_url"]}
-SHA-256: `{packet["sdist_sha256"]}` (cross-checked against original Python build evidence).
+Released wheel: {packet["wheel_url"]}
+SHA-256: `{packet["wheel_sha256"]}` (cross-checked against original Python build evidence).
 Reviewed diff SHA-256: `{packet["diff_sha256"]}`.
 
-Homebrew regenerated the core resource graph. Compatible wheels were selected
-with the tap's native Python and checked against PyPI. MCP is included in the
+Homebrew regenerated the core resource graph. Compatible wheels targeting
+`{packet.get("target_platform", "macosx_15_0_arm64")}` were selected with the
+tap's native Python and checked against PyPI. Any prior-version bottle block was
+stripped so stale bottle hashes cannot carry forward. MCP is included in the
 core dependencies; no UI or benchmark extras were requested. The MCP entrypoint
 is retained. Existing architecture, Python, and test logic remain.
 
 ## Maintainer acceptance (not performed by preparation)
 
 - [ ] Review the formula diff and all regenerated resource versions/checksums.
+- [ ] `brew audit --strict BigCactusLabs/tap/dead-letter`.
 - [ ] `brew install --build-from-source BigCactusLabs/tap/dead-letter` (or reinstall).
-- [ ] `brew test BigCactusLabs/tap/dead-letter`.
+- [ ] `brew test BigCactusLabs/tap/dead-letter` and `brew linkage --test BigCactusLabs/tap/dead-letter`.
 - [ ] Convert a synthetic `.eml` on native Apple silicon; check Markdown and source preservation.
 - [ ] Verify `dead-letter-mcp` is installed and responds to MCP `initialize` and `tools/list`.
 - [ ] Verify `dead-letter-ui` was not installed by this formula.
@@ -338,7 +421,7 @@ def open_pr(tap: Path, output: Path, recipe: dict, reviewed: str) -> dict:
     actual = hashlib.sha256(patch).hexdigest()
     if reviewed != actual or packet.get("diff_sha256") != actual:
         raise ValueError("--reviewed-diff-sha256 must match the exact preparation packet")
-    if any(packet.get(k) != recipe[k] for k in ("version", "sdist_url", "sdist_sha256", "branch")):
+    if any(packet.get(k) != recipe[k] for k in ("version", "wheel_url", "wheel_sha256", "branch")):
         raise Conflict("review packet no longer matches the verified PyPI release")
     if run(["git", "rev-parse", "HEAD"], cwd=tap).strip() != packet["base_commit"]:
         raise Conflict("tap HEAD changed since preparation; review again")
@@ -350,18 +433,26 @@ def open_pr(tap: Path, output: Path, recipe: dict, reviewed: str) -> dict:
     if run(["git", "diff", "--summary", "--", FORMULA], cwd=tap).strip():
         raise Conflict("formula mode change after review requires a new preparation")
     current = (tap / FORMULA).read_bytes()
-    parsed = formula(current.decode("utf-8"))
-    if (parsed["version"] != recipe["version"] or parsed["url"] != recipe["sdist_url"]
-            or parsed["sha256"] != recipe["sdist_sha256"] or not all(r["url"].endswith(".whl") for r in parsed["resources"])):
+    current_text = current.decode("utf-8")
+    parsed = formula(current_text)
+    python_matches = re.findall(r'^  depends_on "python@(\d+\.\d+)"$', current_text, re.M)
+    if len(python_matches) != 1:
+        raise Unavailable("unrecognized tap Python/architecture contract")
+    python_version = python_matches[0]
+    floor_name, floor_major, target_platform = macos_floor(current_text)
+    if (parsed["version"] != recipe["version"] or parsed["url"] != recipe["wheel_url"]
+            or parsed["sha256"] != recipe["wheel_sha256"] or parsed["bottle"] is not None
+            or not all(wheel_compatible(Path(urlsplit(r["url"]).path).name, python_version, floor_major)
+                       for r in parsed["resources"])):
         raise Conflict("reviewed formula does not match the approved CLI/MCP release")
     if hashlib.sha256(current).hexdigest() != packet["formula_sha256"]:
         raise Conflict("formula changed after review")
     # Reconstruct the diff against the recorded base, not merely a caller-
     # editable hash field, before staging any bytes.
     before = run(["git", "show", "HEAD:" + FORMULA], cwd=tap)
-    if not same_contract(before, current.decode("utf-8")):
+    if not same_contract(before, current_text):
         raise Conflict("reviewed formula changes the tap installation contract")
-    expected = "".join(difflib.unified_diff(before.splitlines(keepends=True), current.decode().splitlines(keepends=True),
+    expected = "".join(difflib.unified_diff(before.splitlines(keepends=True), current_text.splitlines(keepends=True),
                                           fromfile="a/" + FORMULA, tofile="b/" + FORMULA)).encode()
     if expected != patch:
         raise Conflict("reviewed patch does not describe the current formula diff")
@@ -369,11 +460,12 @@ def open_pr(tap: Path, output: Path, recipe: dict, reviewed: str) -> dict:
     run(["git", "commit", "-m", f"chore: prepare dead-letter {recipe['version']}"], cwd=tap)
     run(["git", "-c", "credential.helper=", "-c", "credential.https://github.com.helper=!gh auth git-credential",
          "push", "origin", f"HEAD:refs/heads/{branch}"], cwd=tap, public=False)
-    # Do not trust an edited Markdown packet as a command or an auto-merge
-    # directive. Regenerate the fixed unchecked acceptance checklist.
+    # Do not trust an edited Markdown packet or unhashed packet fields as a command
+    # or platform claim. Derive target_platform from the checked formula itself.
+    verified_packet = {**packet, "macos_floor": floor_name, "target_platform": target_platform}
     with tempfile.TemporaryDirectory(prefix="dead-letter-brew-pr-") as temporary:
         body = Path(temporary) / "body.md"
-        body.write_text(pr_body(packet), encoding="utf-8")
+        body.write_text(pr_body(verified_packet), encoding="utf-8")
         url = run(["gh", "pr", "create", "--draft", "--repo", TAP, "--base", "main", "--head", branch,
                    "--title", f"chore: prepare dead-letter {recipe['version']}", "--body-file", str(body)], cwd=tap, public=False).strip()
     return {"status": "draft-pr-opened", "url": url, "diff_sha256": actual, "merge": "manual"}
@@ -382,7 +474,7 @@ def open_pr(tap: Path, output: Path, recipe: dict, reviewed: str) -> dict:
 def execute(args) -> int:
     from release_evidence import read_checksums
     client = Client()
-    recipe = plan(args.version, released_sdist(client, args.version, read_checksums(args.checksums, args.version)))
+    recipe = plan(args.version, released_wheel(client, args.version, read_checksums(args.checksums, args.version)))
     if args.write or args.open_pr:
         if args.tap is None or args.output_dir is None:
             raise ValueError("--write/--open-pr requires --tap and --output-dir")
