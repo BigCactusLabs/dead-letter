@@ -114,14 +114,14 @@ _SHEET_TOKEN_RE = re.compile(r"[{};\"']|/\*")
 _SHEET_BLOCK_END_RE = re.compile(r"[{}\"']|/\*")
 _STRING_END_RES = {'"': re.compile(r'["\n]'), "'": re.compile(r"['\n]")}
 _MEDIA_TYPE_ONLY_RE = re.compile(r"^(?:only\s+)?(?:all|screen)$", re.IGNORECASE)
-_WHERE_RE = re.compile(r":where\([^()]*\)", re.IGNORECASE)
+_FUNCTIONAL_PSEUDO_RE = re.compile(r":([\w-]+)\(")
 _COMBINATOR_SPACE_RE = re.compile(r"\s*([>+~,()])\s*")
 _WHITESPACE_RE = re.compile(r"\s+")
 _PSEUDO_ELEMENT_RE = re.compile(r"::|:(?:before|after|first-line|first-letter)\b", re.IGNORECASE)
 _ATTR_SELECTOR_RE = re.compile(r"\[[^\]]*\]")
 _ID_SELECTOR_RE = re.compile(r"#[\w-]+")
 _CLASS_SELECTOR_RE = re.compile(r"\.[\w-]+")
-_PSEUDO_CLASS_RE = re.compile(r":(?!(?:is|not|where|has)\()[\w-]+", re.IGNORECASE)
+_PSEUDO_CLASS_RE = re.compile(r":[\w-]+")
 _TYPE_SELECTOR_RE = re.compile(r"(?:^|[\s>+~(,])[a-z][\w-]*", re.IGNORECASE)
 # Properties the hiding checks read; other sheet declarations are dropped.
 _SHEET_PROPS = frozenset({
@@ -880,13 +880,48 @@ def _split_selectors(prelude: str) -> list[str]:
 
 
 def _specificity(selector: str) -> tuple[int, int, int]:
-    """Approximate (ids, classes, types) specificity; enough to order a cascade."""
-    selector = _WHERE_RE.sub(" ", selector)
-    selector, attributes = _ATTR_SELECTOR_RE.subn(" ", selector)
+    """(ids, classes, types) specificity of one complex selector.
+
+    ``:is()``, ``:not()`` and ``:has()`` count as their most specific
+    argument, ``:where()`` as nothing, any other functional pseudo-class as
+    one class.
+    """
+    # An attribute selector counts as a class; replacing it also removes any
+    # brackets, commas and parentheses in its value from the scan below.
+    return _selector_specificity(_ATTR_SELECTOR_RE.sub(".a", selector))
+
+
+def _selector_specificity(text: str) -> tuple[int, int, int]:
+    ids = classes = types = 0
+    plain: list[str] = []
+    position = 0
+    while True:
+        function = _FUNCTIONAL_PSEUDO_RE.search(text, position)
+        if function is None:
+            plain.append(text[position:])
+            break
+        plain.append(text[position : function.start()])
+        depth = 1
+        end = function.end()
+        while end < len(text) and depth:
+            if text[end] == "(":
+                depth += 1
+            elif text[end] == ")":
+                depth -= 1
+            end += 1
+        name = function.group(1).lower()
+        if name in ("is", "not", "has", "matches", "-webkit-any", "-moz-any"):
+            inner = text[function.end() : end - 1 if depth == 0 else end]
+            best = max(_selector_specificity(part) for part in _split_selectors(inner))
+            ids, classes, types = ids + best[0], classes + best[1], types + best[2]
+        elif name != "where":
+            classes += 1
+        position = end
+    rest = " ".join(plain)
     return (
-        len(_ID_SELECTOR_RE.findall(selector)),
-        len(_CLASS_SELECTOR_RE.findall(selector)) + len(_PSEUDO_CLASS_RE.findall(selector)) + attributes,
-        len(_TYPE_SELECTOR_RE.findall(selector)),
+        ids + len(_ID_SELECTOR_RE.findall(rest)),
+        classes + len(_CLASS_SELECTOR_RE.findall(rest)) + len(_PSEUDO_CLASS_RE.findall(rest)),
+        types + len(_TYPE_SELECTOR_RE.findall(rest)),
     )
 
 
@@ -954,8 +989,10 @@ def _sheet_styles(tree: Any) -> dict[int, str]:
             if not declarations:
                 continue
             selectors = [selector.strip() for selector in _split_selectors(prelude)]
-            if any(not selector or len(selector) > _MAX_SELECTOR_LENGTH for selector in selectors):
-                continue  # an invalid or oversized selector voids the rule
+            if any(len(selector) > _MAX_SELECTOR_LENGTH for selector in selectors):
+                return {}  # skipping one rule could drop the override that reveals text
+            if not all(selectors):
+                continue  # an empty selector voids the rule
             selectors = [s for s in selectors if _PSEUDO_ELEMENT_RE.search(s) is None]
             if not selectors:
                 continue

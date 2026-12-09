@@ -492,6 +492,8 @@ def test_tiny_font_follows_the_zero_font_override_rules() -> None:
         (".x{color:red; /* } */ display:none}", '<p class="x">SECRET_PAYLOAD</p>', REASON_DISPLAY_NONE),
         # :where() adds no specificity, so the later plain class rule wins.
         (":where(#y) .x{display:block} .x{display:none}", '<div id="y"><p class="x">SECRET_PAYLOAD</p></div>', REASON_DISPLAY_NONE),
+        # :is() counts as its most specific argument, here an id.
+        (".x:is(.a,#i){display:none} .x.a.c{display:block}", '<p id="i" class="x a c">SECRET_PAYLOAD</p>', REASON_DISPLAY_NONE),
         (".wrap:has(b) i{display:none}", '<p class="wrap"><b>bold</b><i>SECRET_PAYLOAD</i></p>', REASON_DISPLAY_NONE),
         # A sheet !important beats a normal inline declaration.
         (".x{display:none !important}", '<p class="x" style="display:block">SECRET_PAYLOAD</p>', REASON_DISPLAY_NONE),
@@ -566,6 +568,11 @@ def test_style_sheet_in_body_and_multiple_sheets_resolve() -> None:
         # Selectors the engine cannot parse apply to nothing, and void their whole rule.
         (".x !! {display:none} ,,{display:none}", '<p class="x">KEEP_TEXT</p>'),
         (".x, .y !!{display:none}", '<p class="x">KEEP_TEXT</p>'),
+        # :is() does not sum its arguments: both rules are (0,2,0), so the later one wins.
+        (".x:is(.a,.b){display:none} .x.c{display:block}", '<p class="x a c">KEEP_TEXT</p>'),
+        (".x:not(.q,.r):nth-child(n+1){display:none} .x.c.d{display:block}", '<p class="x c d">KEEP_TEXT</p>'),
+        # A revealing rule with an oversized selector: sheets are ignored as a whole.
+        (".x{display:none} .x" + '[data-kind="notice"]' * 20 + "{display:block}", '<p class="x" data-kind="notice">KEEP_TEXT</p>'),
         # A sheet that nests rules is not modelled: nothing from it is applied.
         (".x{visibility:hidden; & span{visibility:visible}}", '<p class="x"><span>KEEP_TEXT</span></p>'),
     ],
