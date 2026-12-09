@@ -486,8 +486,11 @@ pin. Both cases require a new plugin asset version and reviewed main commit.
 
 Adopt a package in a PR after it is on PyPI. `prepare-plugin` prints a patch
 for the plugin version and the exact `plugin/pyproject.toml` dependency
-(`dead-letter==X.Y.Z`). The `.mcp.json` launcher runs the shipped lock through
-`uv run --frozen --isolated --project ${CLAUDE_PLUGIN_ROOT}`. Then regenerate
+(`dead-letter==X.Y.Z`), and moves the `.mcp.json` environment key
+(`UV_PROJECT_ENVIRONMENT=${CLAUDE_PLUGIN_DATA}/venv-<plugin version>`) to the
+new plugin version. The launcher runs the shipped lock through
+`uv run --frozen --project ${CLAUDE_PLUGIN_ROOT}` in that persistent
+environment, so each plugin version gets its own directory. Then regenerate
 the lock with `--upgrade` to select a fresh transitive set, which needs network
 access, and smoke-test that set:
 
@@ -501,7 +504,8 @@ python scripts/release.py check
 ```
 
 `check` fails until `plugin/uv.lock` locks the same PyPI version as the
-project and the launcher uses the exact frozen, isolated form. For a plugin-only
+project, the launcher uses the exact frozen form, and the environment key
+matches the plugin version. For a plugin-only
 release, run `prepare-plugin` with the current pin, then relock with `--upgrade`
 and smoke-test the selected dependencies as above.
 
@@ -584,7 +588,7 @@ submissions.
 | --- | --- | --- |
 | `pyproject.toml` / `vX.Y.Z` | Python package release | All package, MCPB, and ARD sync points match |
 | `plugin/.claude-plugin/plugin.json` / `plugin-vA.B.C` | Plugin assets and instructions | Independent, increasing sequence |
-| `plugin/.mcp.json` | Frozen, isolated launcher for the shipped lock | Exact command/args checked; no package pin in the launcher |
+| `plugin/.mcp.json` | Frozen launcher for the shipped lock, with a per-plugin-version environment under `${CLAUDE_PLUGIN_DATA}` | Exact command/args/env checked; `venv-<plugin version>` matches `plugin.json`; no package pin in the launcher |
 | `plugin/pyproject.toml`, `plugin/uv.lock` | Exact published package pin and locked runtime | Same exact pin; may deliberately lag; relock with `uv lock --upgrade --directory plugin` |
 | Marketplace `version`, `source.ref`, `source.sha` | What plugin clients resolve | Same plugin release and peeled commit |
 | Community catalog source SHA | Third-party accepted snapshot | Separate review and update policy |

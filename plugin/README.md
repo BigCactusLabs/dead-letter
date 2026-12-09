@@ -66,6 +66,7 @@ You can try every command without an account or real mail. The repository's [syn
 
 - **In Cowork:** none. `uv` is already in the sandbox image.
 - **In Claude Code (local):** `uv` on `PATH`. Follow uv's [installation guide](https://docs.astral.sh/uv/getting-started/installation/) (Homebrew, WinGet, pipx, or the standalone installer).
+- **Plugin releases after 0.4.15:** Claude Code 2.1.78 or later, the first version that provides the plugin data directory (`${CLAUDE_PLUGIN_DATA}`) the launcher keeps its Python environment in.
 
 ## How it works
 
@@ -73,7 +74,7 @@ The plugin launches the `dead-letter-mcp` MCP server (Python, distributed on PyP
 
 The plugin is pinned to a specific dead-letter PyPI release in `pyproject.toml`, with every dependency locked in `uv.lock`, so a future package or dependency release cannot silently change installs.
 
-The server depends on compiled Python packages (HTML sanitizing and parsing) built per platform. The launcher runs `uv run --frozen --isolated --project ${CLAUDE_PLUGIN_ROOT} dead-letter-mcp` against the shipped `uv.lock`, with dependency hash checks and Python 3.12 selected by `.python-version`. Nothing is written to the plugin directory. Each plugin release moves the pin only after that package version is published and tested.
+The server depends on compiled Python packages (HTML sanitizing and parsing) built per platform. The launcher runs `uv run --frozen --project ${CLAUDE_PLUGIN_ROOT} dead-letter-mcp` against the shipped `uv.lock`, with dependency hash checks and Python 3.12 selected by `.python-version`. It sets `UV_PROJECT_ENVIRONMENT` to `${CLAUDE_PLUGIN_DATA}/venv-<plugin version>`, so uv builds the environment once in Claude's plugin data directory and later sessions reuse it. A plugin update gets a new directory instead of changing the files of a server still running in another session. Nothing is written to the plugin directory. This applies from the next plugin release; plugin 0.4.14 and 0.4.15 run `uv run --frozen --isolated`, which builds a temporary environment in uv's cache for every session. Each plugin release moves the pin only after that package version is published and tested.
 
 ## Where it works
 
@@ -87,7 +88,7 @@ Without the MCP tools, the commands can explain the workflow but cannot convert 
 
 ## What it runs and sends
 
-- On first launch, `uv` downloads the locked `dead-letter` package and dependencies from PyPI, checks their hashes, and caches them. Each launch uses an isolated temporary environment built from that cache; a clean exit removes the environment.
+- On first launch, `uv` downloads the locked `dead-letter` package and dependencies from PyPI, checks their hashes, and caches them. From the next plugin release, it installs them into `venv-<plugin version>` under the plugin data directory (`~/.claude/plugins/data/<plugin id>/`), and later sessions start from that environment. Environments from earlier plugin versions stay there until you uninstall the plugin. In Cowork the data directory has been reported to be per conversation ([anthropics/claude-code#51398](https://github.com/anthropics/claude-code/issues/51398)), so the environment may be rebuilt for each conversation there, as every session does today. Plugin 0.4.14 and 0.4.15 instead build a temporary environment from uv's cache for each session and remove it on a clean exit.
 - The `dead-letter-mcp` server then runs locally over stdio. It makes no network requests.
 - Text a tool returns to Claude enters the conversation and is sent to the model provider with it; see [Privacy](#privacy).
 - The tools read only the `.eml`, `.mbox`, or folder paths you give them. They write only to the output paths you give them, under new collision-safe names, and never modify, move, or delete your source files.
@@ -96,14 +97,14 @@ Without the MCP tools, the commands can explain the workflow but cannot convert 
 
 ## Privacy
 
-The dead-letter server converts email on your machine and sends nothing itself. It collects no usage data, and conversions without an output path use temporary files that are deleted after each call. Error details go to the server's stderr log, which your Claude app may keep with its other MCP logs, and uv keeps a local package cache.
+The dead-letter server converts email on your machine and sends nothing itself. It collects no usage data, and conversions without an output path use temporary files that are deleted after each call. Error details go to the server's stderr log, which your Claude app may keep with its other MCP logs, and uv keeps a local package cache. From the next plugin release, the plugin's Python environment is also kept in Claude's plugin data directory.
 
 This does not make the whole workflow offline. Tool results, such as the Markdown `/dead-letter:convert` returns or the summary `/dead-letter:summarize` writes, become part of the conversation, and Claude sends the conversation to Anthropic's model service as with any other chat content. Files you only write to disk, without asking Claude to read them, stay local. Choose which messages to convert accordingly, especially for sensitive mail.
 
 ## Troubleshooting
 
 - **The commands load but no tools run (Claude Code).** Run `/mcp` and check that the `dead-letter` server is connected. If it isn't, check that `uv` is on `PATH` (see [Requirements](#requirements)), then update the plugin as described in [Update](#update) and start a new session.
-- **The first command is slow.** The first launch downloads the pinned package and its dependencies from PyPI. Later launches reuse uv's cache.
+- **The first command is slow.** The first launch downloads the pinned package and its dependencies from PyPI. Later launches reuse uv's cache and, from the next plugin release, the environment already built for that plugin version.
 - **The server fails to start with `ImportError: Modest backend is deprecated since selectolax 1.0`.** Plugin versions pinned to dead-letter 0.4.5 or earlier pick up an incompatible selectolax release. Update the plugin; 0.4.6 and later pin a fixed package.
 - **`File not found: <path>` in Cowork.** A Cowork session cannot read arbitrary paths on your Mac. Drag the file into the chat, or grant the session access to its folder, then retry.
 - **No tools in claude.ai chat.** Expected: chat does not start local MCP servers. Use Claude Code or Cowork (see [Where it works](#where-it-works)).

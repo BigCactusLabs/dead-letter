@@ -9,6 +9,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A message forwarded as an attachment (`message/rfc822`, including
+  `multipart/digest`) now appears in the Markdown as its own
+  `## Attached message from …` section after the outer body, converted with
+  the same safety passes as the outer message (#340). It is still recorded and
+  written as an `.eml` attachment and still never replaces the outer body. Up
+  to 16 attached messages and 3 levels of nesting are rendered. See
+  [the core contract](docs/reference/contracts-core.md).
+
+- `strip_hidden_text` removes text hidden by an unconditional `<style>` sheet
+  rule, not only by inline styles and attributes (#341). Selectors are matched
+  as written (type, class, id, attribute, combinators) and cascade by
+  specificity and source order; inline declarations win unless the sheet rule
+  is `!important`. Rules inside a conditional at-rule (`@media` with a feature
+  query, `@supports`) neither hide nor reveal text, while `@media screen` and
+  `@media all` count as unconditional. Sheets past the documented work bounds
+  are not resolved at all. See
+  [the core contract](docs/reference/contracts-core.md).
+- `strip_hidden_text` removes text set at an unreadably small font size: 2px
+  or less in absolute units, or 0.1em / 10% or less of the parent size (#342).
+  The existing override rule applies, so a readable descendant of a tiny
+  wrapper is kept, and text at 3px and above is never removed for its size.
+  Diagnostics report the new reason label `css_font_size_tiny`.
+- From the next Claude plugin release, the plugin's MCP launcher drops
+  `--isolated` and runs `uv run --frozen` with `UV_PROJECT_ENVIRONMENT` set to
+  `${CLAUDE_PLUGIN_DATA}/venv-<plugin version>`. uv builds the environment
+  once in Claude's plugin data directory and later sessions reuse it, instead
+  of building a temporary environment under uv's cache on every session (#345).
+  The plugin root is still never written. It needs Claude Code 2.1.78 or later.
+  Environments from earlier plugin versions stay in the data directory until
+  the plugin is uninstalled. In Cowork the data directory has been reported to
+  be per conversation (anthropics/claude-code#51398), so the environment may be
+  rebuilt per conversation there. `release.py check` fails when the
+  environment key differs from the plugin version, and `prepare-plugin`
+  updates it; `release.py status` still accepts the released `--isolated`
+  launcher. The launcher smoke checks the keyed environment and that a second
+  launch reuses it.
 - License changed from PolyForm Noncommercial 1.0.0 to Apache-2.0 across the
   package, container image, MCPB bundle, Claude plugin, portable skill, and
   discovery metadata, unifying the repository with `benchmarks/email_bench/`.

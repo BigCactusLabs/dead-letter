@@ -28,14 +28,27 @@ def test_manifest_icon_points_at_a_png_inside_the_plugin():
     assert icon.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
 
 
-def test_mcp_json_runs_shipped_lock_in_isolation():
+def test_mcp_json_runs_shipped_lock_in_versioned_data_environment():
     mcp_path = PLUGIN_ROOT / ".mcp.json"
     assert mcp_path.is_file(), f"missing {mcp_path}"
     data = json.loads(mcp_path.read_text(encoding="utf-8"))
+    version = json.loads((PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
     assert data["mcpServers"]["dead-letter"] == {
         "command": "uv",
-        "args": ["run", "--frozen", "--isolated", "--project", "${CLAUDE_PLUGIN_ROOT}", "dead-letter-mcp"],
+        "args": ["run", "--frozen", "--project", "${CLAUDE_PLUGIN_ROOT}", "dead-letter-mcp"],
+        "env": {"UV_PROJECT_ENVIRONMENT": f"${{CLAUDE_PLUGIN_DATA}}/venv-{version}"},
     }
+
+
+def test_project_environment_is_keyed_to_plugin_version_and_never_inside_plugin_root():
+    """A persistent venv in the plugin root would break read-only installs and be shared across updates."""
+    server = json.loads((PLUGIN_ROOT / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]["dead-letter"]
+    version = json.loads((PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
+    environment = server["env"]["UV_PROJECT_ENVIRONMENT"]
+    assert "${CLAUDE_PLUGIN_ROOT}" not in environment
+    assert environment.startswith("${CLAUDE_PLUGIN_DATA}/")
+    assert environment.rsplit("/", 1)[1] == f"venv-{version}"
+    assert "--isolated" not in server["args"]
 
 
 def test_plugin_project_requires_python_at_least_312():

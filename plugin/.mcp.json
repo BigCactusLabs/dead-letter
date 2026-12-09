@@ -5,11 +5,13 @@
       "args": [
         "run",
         "--frozen",
-        "--isolated",
         "--project",
         "${CLAUDE_PLUGIN_ROOT}",
         "dead-letter-mcp"
-      ]
+      ],
+      "env": {
+        "UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_DATA}/venv-0.4.15"
+      }
     }
   }
 }

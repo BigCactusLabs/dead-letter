@@ -6,8 +6,11 @@ model reading the converted Markdown, which makes them a prompt-injection
 channel. This filter runs before ``sanitize_html`` because sanitization drops
 the ``style`` and ``hidden`` attributes the detection depends on.
 
-Only inline ``style`` declarations and HTML attributes are inspected;
-``<style>`` sheets and class rules are out of scope.
+Inline ``style`` declarations, HTML attributes, and unconditional rules in
+``<style>`` sheets are inspected. Sheet rules inside a conditional at-rule
+(``@media`` with a feature query, ``@supports``, ...) never hide or reveal
+text here, because they do not apply in every client. Sheets over the work
+bounds below are not resolved at all rather than resolved in part.
 
 Security invariant: this module reports a count and reason labels only. It
 never records, logs, or returns the text it removed.
@@ -19,7 +22,9 @@ import colorsys
 import math
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
+
+from selectolax.lexbor import SelectolaxError
 
 from dead_letter.core import _html_parser
 
@@ -29,6 +34,7 @@ REASON_MSO_HIDE = "css_mso_hide"
 REASON_OPACITY_ZERO = "css_opacity_zero"
 REASON_VISIBILITY_HIDDEN = "css_visibility_hidden"
 REASON_FONT_SIZE_ZERO = "css_font_size_zero"
+REASON_FONT_SIZE_TINY = "css_font_size_tiny"
 REASON_ZERO_SIZE_CLIP = "css_zero_size_clip"
 REASON_CLIP_HIDDEN = "css_clip_hidden"
 REASON_OFFSCREEN_INDENT = "css_offscreen_indent"
@@ -38,6 +44,35 @@ REASON_UNICODE_TAG = "unicode_tag_smuggling"
 
 _MAX_COLOR_DISTANCE_SQUARED = 25  # Euclidean RGB distance <= 5
 _MAX_PRECHECK_COLOR_PAIRS = 4096
+
+# Text at or below this size is unreadable in a mail client. Legitimate small
+# print starts around 8px; spammers hide salt at 1px.
+_MAX_TINY_FONT_PX = 2.0
+# A size relative to the parent at or below this factor (0.1em, 10%) is tiny
+# for any parent size a mail client renders.
+_MAX_TINY_FONT_FACTOR = 0.1
+_ABSOLUTE_FONT_UNIT_PX = {
+    "": 1.0,  # quirks-mode mail treats a unitless length as px
+    "px": 1.0,
+    "pt": 96 / 72,
+    "pc": 16.0,
+    "in": 96.0,
+    "cm": 96 / 2.54,
+    "mm": 96 / 25.4,
+    "q": 96 / 101.6,
+    "rem": 16.0,  # the root size is the client default in mail
+}
+_RELATIVE_FONT_UNIT_FACTOR = {"em": 1.0, "%": 0.01}
+
+# Sheet resolution bounds. Past any of them the sheets are ignored as a whole,
+# so a truncated cascade can never strip text a complete one would keep.
+_MAX_SHEET_SELECTORS = 2000
+_MAX_SELECTOR_LENGTH = 256
+# Estimated matching cost, in rough nanoseconds: per selector, elements times
+# (a flat per-element check plus the ancestor/sibling choices Lexbor may retry).
+_MAX_SHEET_WORK = 200_000_000
+_SHEET_ELEMENT_COST = 16
+_MAX_SHEET_MATCHES = 100_000
 
 _UNICODE_TAG_RE = re.compile("[\U000e0000-\U000e007f]+")
 
@@ -51,7 +86,6 @@ _MAY_CONTAIN_HIDDEN_RE = re.compile(
     r"|visibility\s*:\s*collapse"
     r"|mso-hide"
     r"|opacity\s*:"
-    r"|font(?:-size)?\s*:\s*[^;\"'<>]{0,80}?(?<![\w.#])[+-]?(?:0|\.0)"
     r"|\bclip(?:-path)?\b"
     r"|text-indent\s*:\s*-"
     r"|transparent\b"
@@ -67,7 +101,35 @@ _COLOR_DECL_RE = re.compile(
 
 _STYLE_OPEN_RE = re.compile(r"<style\b[^>]{0,200}>", re.IGNORECASE)
 _STYLE_CLOSE_RE = re.compile(r"</style\s*>", re.IGNORECASE)
-_STYLE_BLOCK_UNSAFE_RE = re.compile(r"[<>\"']")
+# ``&``: a sheet inside <svg>/<math> has its character references decoded by
+# the parser, so its raw text is not what the walk will see.
+_STYLE_BLOCK_UNSAFE_RE = re.compile(r"[<>\"'&]")
+# A font or font-size declaration, then (in its value) a size that could be
+# zero or unreadably small. Scanned declaration by declaration so the value
+# length is unbounded without quadratic rescans.
+_FONT_DECL_RE = re.compile(r"font(?:-size)?\s*:", re.IGNORECASE)
+_FONT_VALUE_RE = re.compile(r"[^;\"'<>]*+")
+_FONT_SMALL_RE = re.compile(r"(?<![\w.#/])[+-]?(?:0|[12](?!\d)|\.\d|(?:[3-9]|10)(?:\.\d*)?%)")
+_SHEET_TOKEN_RE = re.compile(r"[{};\"']|/\*")
+_SHEET_BLOCK_END_RE = re.compile(r"[{}\"']|/\*")
+_STRING_END_RES = {'"': re.compile(r'["\n]'), "'": re.compile(r"['\n]")}
+_MEDIA_TYPE_ONLY_RE = re.compile(r"^(?:only\s+)?(?:all|screen)$", re.IGNORECASE)
+_FUNCTIONAL_PSEUDO_RE = re.compile(r":([\w-]+)\(")
+_COMBINATOR_SPACE_RE = re.compile(r"\s*([>+~,()])\s*")
+_WHITESPACE_RE = re.compile(r"\s+")
+_PSEUDO_ELEMENT_RE = re.compile(r"::|:(?:before|after|first-line|first-letter)\b", re.IGNORECASE)
+_ATTR_SELECTOR_RE = re.compile(r"\[[^\]]*\]")
+_ID_SELECTOR_RE = re.compile(r"#[\w-]+")
+_CLASS_SELECTOR_RE = re.compile(r"\.[\w-]+")
+_PSEUDO_CLASS_RE = re.compile(r":[\w-]+")
+_TYPE_SELECTOR_RE = re.compile(r"(?:^|[\s>+~(,])[a-z][\w-]*", re.IGNORECASE)
+# Properties the hiding checks read; other sheet declarations are dropped.
+_SHEET_PROPS = frozenset({
+    "display", "mso-hide", "opacity", "visibility", "font", "font-size", "color",
+    "background", "background-color", "background-image", "clip", "clip-path",
+    "position", "text-indent", "white-space", "overflow", "overflow-x",
+    "overflow-y", "max-height", "height", "width", "max-width",
+})
 
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/|/\*.*\Z", re.DOTALL)
 _CSS_ESCAPE_RE = re.compile(r"\\([0-9a-fA-F]{1,6})[ \t\n\r\f]?|\\(.)", re.DOTALL)
@@ -170,7 +232,9 @@ class HiddenTextStats:
 class _Style:
     subtree_reason: str | None = None
     visibility: bool | None = None  # True hidden, False visible, None inherit
-    font_size: bool | None = None  # True zero, False positive, None inherit
+    # ("px", size) at or below the tiny limit, ("rel", factor of the parent
+    # size), False readable, None inherit.
+    font_size: tuple[str, float] | Literal[False] | None = None
     fg: Any = _NOCHANGE
     bg: Any = _NOCHANGE
 
@@ -198,16 +262,33 @@ def may_contain_hidden_html(html: str) -> bool:
         return True
     if _MAY_CONTAIN_HIDDEN_RE.search(scan_text) is not None:
         return True
+    if _font_may_hide(scan_text):
+        return True
     return _colors_may_hide(scan_text)
 
 
+def _font_may_hide(text: str) -> bool:
+    """Pre-check: could any font or font-size declaration set a zero or tiny size?"""
+    position = 0
+    while True:
+        declaration = _FONT_DECL_RE.search(text, position)
+        if declaration is None:
+            return False
+        value = _FONT_VALUE_RE.match(text, declaration.end())
+        assert value is not None  # the pattern matches the empty string
+        if _FONT_SMALL_RE.search(text, declaration.end(), value.end()) is not None:
+            return True
+        position = max(value.end(), declaration.end())
+
+
 def _without_style_sheets(html: str) -> str | None:
-    """Drop ``<style>`` sheet bodies from the pre-check text in strictly O(N).
+    """Reduce ``<style>`` sheets to their unconditional declarations in O(N).
 
     Returns ``None`` on any ambiguous or malformed ``<style>`` boundary so the
     caller routes conservatively to the linear DOM walk without quadratic copies.
     """
     pieces: list[str] = []
+    sheets: list[str] = []
     position = 0
     for opening in _STYLE_OPEN_RE.finditer(html):
         if opening.start() < position:
@@ -223,10 +304,20 @@ def _without_style_sheets(html: str) -> str | None:
         if _STYLE_BLOCK_UNSAFE_RE.search(inner) is not None:
             return None
         pieces.append(html[position:opening.start()])
+        sheets.append(inner)
         position = close.end()
     if not pieces:
         return html
     pieces.append(html[position:])
+    # Unconditional sheet declarations stay in the scan: they can hide text.
+    for sheet in sheets:
+        rules = _sheet_rules(sheet)
+        if rules is None:
+            return None
+        for _prelude, block in rules:
+            declarations = _relevant_declarations(block)
+            if declarations:
+                pieces.append(declarations + ";")
     return " ".join(pieces)
 
 
@@ -428,8 +519,8 @@ def _number_unit(token: str) -> tuple[float, str] | None:
     return number, match.group(2)
 
 
-def _font_size_state(value: str) -> bool | None:
-    """True: zero. False: explicitly positive. None: inherits/relative."""
+def _font_size_state(value: str) -> tuple[str, float] | Literal[False] | None:
+    """``("px", n)``: zero or tiny. ``("rel", f)``: f times the parent. False: readable. None: inherits."""
     if value in _INHERIT_KEYWORDS or value in ("larger", "smaller") or not value:
         return None
     parsed = _number_unit(value)
@@ -437,13 +528,21 @@ def _font_size_state(value: str) -> bool | None:
         return False  # keyword sizes, calc(), var(), initial: assume visible
     number, unit = parsed
     if number == 0:
-        return True
-    if number < 0 or unit in _RELATIVE_FONT_UNITS:
-        return None  # invalid, or relative to the inherited size
+        return ("px", 0.0)
+    if number < 0:
+        return None  # invalid: the declaration is dropped
+    relative = _RELATIVE_FONT_UNIT_FACTOR.get(unit)
+    if relative is not None:
+        return ("rel", number * relative)  # resolved against the parent in the walk
+    if unit in _RELATIVE_FONT_UNITS:
+        return None
+    pixels = _ABSOLUTE_FONT_UNIT_PX.get(unit)
+    if pixels is not None and number * pixels <= _MAX_TINY_FONT_PX:
+        return ("px", number * pixels)
     return False
 
 
-def _font_shorthand_state(value: str) -> bool | None:
+def _font_shorthand_state(value: str) -> tuple[str, float] | Literal[False] | None:
     for token in value.split():
         size_token = token.split("/", 1)[0] if "/" in token else token
         parsed = _number_unit(size_token)
@@ -584,7 +683,7 @@ def _parse_style(style: str) -> _Style:
     # Resolve font-size, background-color, and background-image separately in
     # declaration + !important order so shorthands reset sub-properties properly
     # and a winning inherit/unset clears an earlier zero font-size.
-    font_size: bool | None = None
+    font_size: tuple[str, float] | Literal[False] | None = None
     font_size_imp = False
     bg_color: Any = _NOCHANGE
     bg_color_imp = False
@@ -649,11 +748,11 @@ def _parse_style(style: str) -> _Style:
     return _Style(visibility=visibility, font_size=font_size, fg=fg, bg=bg)
 
 
-def _text_hidden_reason(vis_hidden: bool, fs_zero: bool, fg: Any, bg: Any) -> str | None:
+def _text_hidden_reason(vis_hidden: bool, fs_px: float | None, fg: Any, bg: Any) -> str | None:
     if vis_hidden:
         return REASON_VISIBILITY_HIDDEN
-    if fs_zero:
-        return REASON_FONT_SIZE_ZERO
+    if fs_px is not None:  # a size at or below the tiny limit
+        return REASON_FONT_SIZE_ZERO if fs_px == 0 else REASON_FONT_SIZE_TINY
     if fg is not None:
         if fg[3] <= 0.0:
             return REASON_COLOR_TRANSPARENT
@@ -661,6 +760,283 @@ def _text_hidden_reason(vis_hidden: bool, fs_zero: bool, fg: Any, bg: Any) -> st
         if bg is not None and _colors_match(fg, bg):
             return REASON_MATCHING_BG_COLOR
     return None
+
+
+def _string_end(css: str, index: int) -> int:
+    """Index after the CSS string opened at ``index``; a newline ends a bad string."""
+    closing = _STRING_END_RES[css[index]].search(css, index + 1)
+    return len(css) if closing is None else closing.end()
+
+
+def _comment_end(css: str, index: int) -> int:
+    closing = css.find("*/", index + 2)
+    return len(css) if closing < 0 else closing + 2
+
+
+def _unconditional_at_rule(prelude: str) -> bool:
+    """True for ``@media`` whose query list names a bare ``all`` / ``screen`` type."""
+    name, _, queries = prelude.partition(" ")
+    if name.lower() != "@media":
+        return False
+    return any(_MEDIA_TYPE_ONLY_RE.match(query.strip()) is not None for query in queries.split(","))
+
+
+def _sheet_rules(css: str) -> list[tuple[str, str]] | None:
+    """Unconditional style rules of one sheet as ``(selector list, declarations)``.
+
+    One linear pass that skips strings and comments. A rule counts as
+    unconditional at the top level or inside ``@media`` blocks that apply to
+    every screen; every other at-rule block is skipped, including the rules
+    nested in it. Returns None for a sheet that nests rules inside style
+    rules, which this parser does not model.
+    """
+    css = css.replace("<!--", " ").replace("-->", " ")
+    rules: list[tuple[str, str]] = []
+    active = [True]
+    length = len(css)
+    start = 0
+    position = 0
+    while position < length:
+        token = _SHEET_TOKEN_RE.search(css, position)
+        if token is None:
+            break
+        index = token.start()
+        char = css[index]
+        if char == '"' or char == "'":
+            position = _string_end(css, index)
+            continue
+        if char == "/":
+            position = _comment_end(css, index)
+            continue
+        position = index + 1
+        if char == ";":
+            start = position
+        elif char == "}":
+            if len(active) > 1:
+                active.pop()
+            start = position
+        else:
+            prelude = css[start:index]
+            if "/*" in prelude:
+                prelude = _CSS_COMMENT_RE.sub(" ", prelude)
+            prelude = " ".join(prelude.split())
+            if prelude.startswith("@"):
+                active.append(active[-1] and _unconditional_at_rule(prelude))
+                start = position
+                continue
+            end = position
+            while True:
+                closing = _SHEET_BLOCK_END_RE.search(css, end)
+                if closing is None:
+                    end = length
+                    break
+                closer = css[closing.start()]
+                if closer == "}":
+                    end = closing.start()
+                    break
+                if closer == "{":
+                    return None
+                if closer == "/":
+                    end = _comment_end(css, closing.start())
+                else:
+                    end = _string_end(css, closing.start())
+            if active[-1] and prelude:
+                rules.append((prelude, css[position:end]))
+            start = position = min(end + 1, length)
+    return rules
+
+
+def _relevant_declarations(block: str) -> str:
+    """Keep only the declarations the hiding checks read, CSS escapes resolved."""
+    if "/*" in block:
+        block = _CSS_COMMENT_RE.sub(" ", block)
+    if "\\" in block:
+        block = _CSS_ESCAPE_RE.sub(_css_unescape, block)
+    kept = [
+        part.strip()
+        for part in _split_declarations(block)
+        if part.partition(":")[0].strip().lower() in _SHEET_PROPS
+    ]
+    return ";".join(kept)
+
+
+def _split_selectors(prelude: str) -> list[str]:
+    if "(" not in prelude and "[" not in prelude:
+        return prelude.split(",")
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for index, char in enumerate(prelude):
+        if char in "([":
+            depth += 1
+        elif char in ")]":
+            if depth:
+                depth -= 1
+        elif char == "," and depth == 0:
+            parts.append(prelude[start:index])
+            start = index + 1
+    parts.append(prelude[start:])
+    return parts
+
+
+def _specificity(selector: str) -> tuple[int, int, int]:
+    """(ids, classes, types) specificity of one complex selector.
+
+    ``:is()``, ``:not()`` and ``:has()`` count as their most specific
+    argument, ``:where()`` as nothing, any other functional pseudo-class as
+    one class.
+    """
+    # An attribute selector counts as a class; replacing it also removes any
+    # brackets, commas and parentheses in its value from the scan below.
+    return _selector_specificity(_ATTR_SELECTOR_RE.sub(".a", selector))
+
+
+def _selector_specificity(text: str) -> tuple[int, int, int]:
+    ids = classes = types = 0
+    plain: list[str] = []
+    position = 0
+    while True:
+        function = _FUNCTIONAL_PSEUDO_RE.search(text, position)
+        if function is None:
+            plain.append(text[position:])
+            break
+        plain.append(text[position : function.start()])
+        depth = 1
+        end = function.end()
+        while end < len(text) and depth:
+            if text[end] == "(":
+                depth += 1
+            elif text[end] == ")":
+                depth -= 1
+            end += 1
+        name = function.group(1).lower()
+        if name in ("is", "not", "has", "matches", "-webkit-any", "-moz-any"):
+            inner = text[function.end() : end - 1 if depth == 0 else end]
+            best = max(_selector_specificity(part) for part in _split_selectors(inner))
+            ids, classes, types = ids + best[0], classes + best[1], types + best[2]
+        elif name != "where":
+            classes += 1
+        position = end
+    rest = " ".join(plain)
+    return (
+        ids + len(_ID_SELECTOR_RE.findall(rest)),
+        classes + len(_CLASS_SELECTOR_RE.findall(rest)) + len(_PSEUDO_CLASS_RE.findall(rest)),
+        types + len(_TYPE_SELECTOR_RE.findall(rest)),
+    )
+
+
+def _backtracking_combinators(selector: str) -> tuple[int, int]:
+    """Counts of descendant and general-sibling combinators, never under-counted.
+
+    Lexbor retries every ancestor (or earlier sibling) for each of them, so a
+    selector's worst-case matching cost grows with the number of ways to pick
+    that many ancestors from the tree depth.
+    """
+    text = _COMBINATOR_SPACE_RE.sub(r"\1", _ATTR_SELECTOR_RE.sub("", selector).strip())
+    # :has() scans each candidate's subtree, which sums to one ancestor walk per element.
+    return len(_WHITESPACE_RE.findall(text)) + text.lower().count(":has("), text.count("~")
+
+
+def _tree_span(tree: Any) -> tuple[int, int]:
+    """Maximum element depth and maximum child count, in one iterative walk."""
+    root = tree.root
+    if root is None:
+        return 0, 0
+    max_depth = 1
+    max_children = 0
+    stack: list[tuple[Any, int]] = [(root, 1)]
+    while stack:
+        node, depth = stack.pop()
+        if depth > max_depth:
+            max_depth = depth
+        children = 0
+        child = node.child
+        while child is not None:
+            tag = child.tag
+            if tag and tag[0] != "-" and tag[0] != "!":
+                children += 1
+                stack.append((child, depth + 1))
+            child = child.next
+        if children > max_children:
+            max_children = children
+    return max_depth, max_children
+
+
+def _sheet_styles(tree: Any) -> dict[int, str]:
+    """Map element ``mem_id`` to its sheet declarations in cascade order.
+
+    Selector matching is Lexbor's, so combinators, attribute selectors and
+    static pseudo-classes resolve as written; dynamic pseudo-classes match
+    nothing and pseudo-element selectors are skipped (they style generated
+    boxes, not the element's text). A rule with a selector Lexbor cannot parse
+    is dropped whole, as a browser drops it. Returns ``{}`` when a sheet nests
+    rules or any work bound is exceeded.
+    """
+    rules: list[tuple[list[str], str]] = []
+    selector_count = 0
+    for sheet in tree.css("style"):
+        media = sheet.attributes.get("media")
+        if media and not _unconditional_at_rule("@media " + " ".join(media.split())):
+            continue
+        css = sheet.text(deep=True, separator="")
+        if not css:
+            continue
+        parsed = _sheet_rules(css)
+        if parsed is None:
+            return {}
+        for prelude, block in parsed:
+            declarations = _relevant_declarations(block)
+            if not declarations:
+                continue
+            selectors = [selector.strip() for selector in _split_selectors(prelude)]
+            if any(len(selector) > _MAX_SELECTOR_LENGTH for selector in selectors):
+                return {}  # skipping one rule could drop the override that reveals text
+            if not all(selectors):
+                continue  # an empty selector voids the rule
+            selectors = [s for s in selectors if _PSEUDO_ELEMENT_RE.search(s) is None]
+            if not selectors:
+                continue
+            selector_count += len(selectors)
+            if selector_count > _MAX_SHEET_SELECTORS:
+                return {}
+            rules.append((selectors, declarations))
+    if not rules:
+        return {}
+
+    elements = len(tree.css("*"))
+    span: tuple[int, int] | None = None
+    work = 0
+    for selectors, _declarations in rules:
+        for selector in selectors:
+            retries = 0
+            descendants, siblings = _backtracking_combinators(selector)
+            if descendants or siblings:
+                if span is None:
+                    span = _tree_span(tree)
+                retries = max(1, math.comb(span[0], descendants)) * max(1, math.comb(span[1], siblings))
+            work += elements * (_SHEET_ELEMENT_COST + retries)
+            if work > _MAX_SHEET_WORK:
+                return {}
+
+    matched: dict[int, list[tuple[tuple[int, int, int, int], str]]] = {}
+    matches = 0
+    for order, (selectors, declarations) in enumerate(rules):
+        found: list[tuple[tuple[int, int, int, int], Any]] = []
+        try:
+            for selector in selectors:
+                key = (*_specificity(selector), order)
+                found.extend((key, node) for node in tree.css(selector))
+        except SelectolaxError:
+            continue  # one unparseable selector voids the whole rule
+        matches += len(found)
+        if matches > _MAX_SHEET_MATCHES:
+            return {}
+        for key, node in found:
+            matched.setdefault(node.mem_id, []).append((key, declarations))
+    return {
+        mem_id: ";".join(declarations for _key, declarations in sorted(items))
+        for mem_id, items in matched.items()
+    }
 
 
 def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
@@ -673,23 +1049,30 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
     if root is None:
         return False
 
+    sheet_styles = _sheet_styles(tree)
     style_cache: dict[str, _Style] = {}
     text_remove: list[Any] = []
     subtree_remove: list[Any] = []
     prune: list[Any] = []
 
-    # Stack entries: (element, vis_hidden, fs_zero, fg, bg) inherited from the parent.
-    stack: list[tuple[Any, bool, bool, Any, Any]] = [(root, False, False, None, None)]
+    # Stack entries: (element, vis_hidden, fs_px, fg, bg) inherited from the
+    # parent. fs_px is the font size when it is at or below the tiny limit,
+    # else None.
+    stack: list[tuple[Any, bool, float | None, Any, Any]] = [(root, False, None, None, None)]
     while stack:
-        node, vis_hidden, fs_zero, fg, bg = stack.pop()
+        node, vis_hidden, fs_px, fg, bg = stack.pop()
         tag = node.tag
         if tag in _SKIP_TAGS:
             continue
         attrs = node.attributes
+        sheet_text = sheet_styles.get(node.mem_id) if sheet_styles else None
 
         subtree_reason: str | None = None
-        if attrs:
+        if attrs or sheet_text:
             style_text = attrs.get("style")
+            if sheet_text:
+                # Sheet declarations first: inline wins unless the sheet says !important.
+                style_text = f"{sheet_text};{style_text}" if style_text else sheet_text
             if style_text:
                 style = style_cache.get(style_text)
                 if style is None:
@@ -705,8 +1088,19 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
             if subtree_reason is None:
                 if style.visibility is not None:
                     vis_hidden = style.visibility
-                if style.font_size is not None:
-                    fs_zero = style.font_size
+                size = style.font_size
+                if size is False:
+                    fs_px = None
+                elif size is not None:
+                    kind, number = size
+                    if kind == "rel":
+                        if fs_px is not None:
+                            number *= fs_px
+                        elif number <= _MAX_TINY_FONT_FACTOR:
+                            number *= 16.0  # tiny against any parent a client renders
+                        else:
+                            number = math.inf
+                    fs_px = number if number <= _MAX_TINY_FONT_PX else None
                 new_fg = style.fg
                 if new_fg is _NOCHANGE:
                     attr_fg = attrs.get("color") if tag == "font" else (
@@ -749,7 +1143,7 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
                 subtree_remove.append(target)
             continue
 
-        reason = _text_hidden_reason(vis_hidden, fs_zero, fg, bg)
+        reason = _text_hidden_reason(vis_hidden, fs_px, fg, bg)
         if reason is not None:
             if tag in _REPLACED_TAGS:
                 if reason == REASON_VISIBILITY_HIDDEN:
@@ -767,7 +1161,7 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
                         stats.record(reason)
                         text_remove.append(child)
             elif child_tag and child_tag[0] != "-" and child_tag[0] != "!":
-                stack.append((child, vis_hidden, fs_zero, fg, bg))
+                stack.append((child, vis_hidden, fs_px, fg, bg))
             child = child.next
 
     if not text_remove and not subtree_remove:

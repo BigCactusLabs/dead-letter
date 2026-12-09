@@ -155,6 +155,9 @@ class ParsedEmail:
     body_candidates: list[BodyCandidate] = field(default_factory=list)
     selected_body_kind: str | None = None
     defects: list[PartDefect] = field(default_factory=list)
+    # Parsed ``message/rfc822`` parts in MIME order, for rendering as delimited
+    # sections. Bounded in count and nesting depth; each is also an attachment.
+    embedded_messages: list[ParsedEmail] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         self.source = self.source.resolve()
@@ -166,6 +169,7 @@ class ParsedEmail:
         self.calendar_parts = list(self.calendar_parts)
         self.body_candidates = list(self.body_candidates)
         self.defects = list(self.defects)
+        self.embedded_messages = list(self.embedded_messages)
 
 
 @dataclass(slots=True)

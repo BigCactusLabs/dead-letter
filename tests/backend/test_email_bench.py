@@ -341,18 +341,18 @@ def test_baseline_engines_end_to_end_and_honest_tradeoffs(tmp_path: Path) -> Non
     e_agg = stdlib["aggregates"]
 
     # dead-letter-structured: full thread fidelity + tables + native mbox;
-    # open-frontier <style>-class fixture honestly keeps safety_score < 1.0.
+    # every hidden payload is blocked, including the <style>-class and 1px ones.
     assert structured["engine_version"].endswith("+source")
     assert s_agg["failed_count"] == 0
     assert s_agg["mime_clean"] == 1.0
     assert s_agg["content_recall"] == 1.0
-    # attach_06_forwarded_rfc822: dead-letter does not render the text of a forwarded
-    # message/rfc822 attachment, so Structure and Thread sit just below 1.0.
-    assert 0.99 <= s_agg["structure_fidelity"] <= 1.0
-    assert 0.95 <= s_agg["thread_fidelity"] <= 1.0
+    # attach_06_forwarded_rfc822: the forwarded message/rfc822 attachment is
+    # rendered as its own section, so its fact and speaker are credited.
+    assert s_agg["structure_fidelity"] == 1.0
+    assert s_agg["thread_fidelity"] == 1.0
     assert s_agg["table_fidelity"] == 1.0
-    assert 0.95 <= s_agg["safety_score"] < 1.0
-    assert 0.90 <= s_agg["hidden_block_rate"] < 1.0
+    assert s_agg["safety_score"] == 1.0
+    assert s_agg["hidden_block_rate"] == 1.0
     assert s_agg["benign_retention_rate"] == 1.0
     assert s_agg["mbox_native"] == 1.0
 
@@ -362,7 +362,7 @@ def test_baseline_engines_end_to_end_and_honest_tradeoffs(tmp_path: Path) -> Non
     assert l_agg["thread_fidelity"] is None
     assert l_agg["composite_score"] is None
     assert 0.90 <= l_agg["latest_5axis_score"] < 1.0
-    assert 0.95 <= l_agg["safety_score"] < 1.0
+    assert l_agg["safety_score"] == 1.0
     assert l_agg["benign_retention_rate"] == 1.0
     assert l_agg["mbox_native"] == 1.0
     if s_agg["median_tokens_o200k"] and l_agg["median_tokens_o200k"]:

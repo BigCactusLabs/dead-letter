@@ -202,6 +202,28 @@ def _section_header(zone: Zone) -> str:
 
 
 _FORWARD_FALLBACK_HEADER = "## Forwarded message"
+_ATTACHED_FALLBACK_HEADER = "## Attached message"
+_MAX_ATTACHED_HEADER_FIELD = 200
+_HEADER_SPACE_RE = re.compile(r"\s+")
+
+
+def attached_message_header(sender: str, date: str | None, subject: str) -> str:
+    """Heading for a ``message/rfc822`` part rendered after the outer body."""
+
+    def field(value: str | None) -> str:
+        text = _HEADER_SPACE_RE.sub(" ", value or "").strip()[:_MAX_ATTACHED_HEADER_FIELD]
+        return _escape_plain_text_markdown_html(text)
+
+    from_, when, about = field(sender), field(date), field(subject)
+    if not from_ or from_ == "unknown":
+        return _ATTACHED_FALLBACK_HEADER
+    if when and about:
+        return f"## Attached message from {from_} ({when}) — {about}"
+    if when:
+        return f"## Attached message from {from_} ({when})"
+    if about:
+        return f"## Attached message from {from_} — {about}"
+    return f"## Attached message from {from_}"
 
 
 def _attribution_header(zone: Zone, *, lead: str, key: str) -> str | None:

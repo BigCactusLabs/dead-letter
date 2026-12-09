@@ -34,7 +34,7 @@ from dead_letter.core.mime import (
     parse_eml,
     parse_eml_bytes,
 )
-from dead_letter.core.render import render_markdown, serialize_markdown
+from dead_letter.core.render import attached_message_header, render_markdown, serialize_markdown
 from dead_letter.core.sanitize import sanitize_html
 from dead_letter.core.slugs import slugify_subject
 from dead_letter.core.text_conversation import parse_email_replies
@@ -953,6 +953,13 @@ def _build_pipeline_snapshot(
             warnings=summary_warnings,
         )
 
+    # Attached messages render after everything derived from the outer body, so
+    # their text never takes part in the outer message's attachment retention
+    # or reference checks.
+    attached_sections = _attached_message_sections(source, options, parsed, hidden_text_stats)
+    if attached_sections:
+        rendered.body = "\n\n".join([rendered.body, *attached_sections]).strip()
+
     result = ConvertResult(
         source=source,
         output=None,
@@ -984,6 +991,53 @@ def _build_pipeline_snapshot(
         }
 
     return result, parsed, rendered, diagnostics, threaded
+
+
+def _attached_message_sections(
+    source: Path,
+    options: ConvertOptions,
+    parsed: ParsedEmail,
+    hidden_text_stats: HiddenTextStats | None,
+) -> list[str]:
+    """One delimited section per attached message, nested ones following their parent.
+
+    Each attached message goes through the same pipeline as an outer message
+    (image filtering, hidden-text stripping, sanitization, threading). One that
+    fails to convert is skipped and stays an attachment only.
+    """
+    sections: list[str] = []
+    for embedded in parsed.embedded_messages:
+        try:
+            _result, inner, rendered, diagnostics, _threaded = _build_pipeline_snapshot(
+                source,
+                replace(options, include_raw_html=False, include_all_headers=False),
+                include_attachment_payloads=False,
+                parsed=embedded,
+            )
+        except (RuntimeError, ValueError):
+            continue
+        if hidden_text_stats is not None and diagnostics is not None:
+            stripped = diagnostics.get("stripped_hidden_text")
+            if stripped:
+                hidden_text_stats.count += int(stripped["count"])
+                hidden_text_stats.reasons.update(stripped["reasons"])
+        if hidden_text_stats is not None:
+            sender = strip_unicode_tags(_attached_message_sender(embedded))
+            subject = strip_unicode_tags(inner.subject)
+        else:
+            sender, subject = _attached_message_sender(embedded), inner.subject
+        header = attached_message_header(sender, inner.date, subject)
+        body = rendered.body.strip()
+        sections.append(f"{header}\n\n{body}" if body else header)
+    return sections
+
+
+def _attached_message_sender(parsed: ParsedEmail) -> str:
+    """The attached message's From header as written, else its resolved sender."""
+    for name, value in parsed.headers.items():
+        if name.lower() == "from" and str(value).strip():
+            return str(value)
+    return parsed.sender
 
 
 def _parse_options(options: ConvertOptions, include_attachment_payloads: bool) -> dict[str, bool]:

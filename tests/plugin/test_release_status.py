@@ -27,6 +27,7 @@ PYPI = f"https://pypi.org/pypi/dead-letter/{VERSION}/json"
 GITHUB = f"{e.API}{e.REPO}/releases/tags/v{VERSION}"
 TOKEN = "https://ghcr.io/token?service=ghcr.io&scope=repository%3Abigcactuslabs%2Fdead-letter%3Apull"
 OCI = f"https://ghcr.io/v2/bigcactuslabs/dead-letter/manifests/{VERSION}"
+LAUNCHER = {**s.PLUGIN_LAUNCHER, "env": s.plugin_environment("9.0.0")}
 
 
 def file_entry(name, kind="sdist", sha="b" * 64, age=1):
@@ -226,32 +227,46 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(self.report()["channels"]["plugin-marketplace"]["status"], "verified")
 
     def test_locked_project_launcher_reads_the_published_project_pin(self):
-        self.client.add_file(e.REPO, "plugin/.mcp.json", json.dumps({"mcpServers": {"dead-letter": s.PLUGIN_LAUNCHER}}))
+        self.client.add_file(e.REPO, "plugin/.mcp.json", json.dumps({"mcpServers": {"dead-letter": LAUNCHER}}))
         self.client.add_file(e.REPO, "plugin/pyproject.toml", f'[project]\ndependencies = ["dead-letter=={VERSION}"]\n')
         row = self.report()["channels"]["plugin-marketplace"]
         self.assertEqual(row["status"], "verified")
         self.assertEqual(row["evidence"]["runtime_pin"], VERSION)
 
     def test_locked_project_launcher_rejects_floating_pin(self):
-        self.client.add_file(e.REPO, "plugin/.mcp.json", json.dumps({"mcpServers": {"dead-letter": s.PLUGIN_LAUNCHER}}))
+        self.client.add_file(e.REPO, "plugin/.mcp.json", json.dumps({"mcpServers": {"dead-letter": LAUNCHER}}))
         self.client.add_file(e.REPO, "plugin/pyproject.toml", '[project]\ndependencies = ["dead-letter>=1.0.0"]\n')
         self.assertEqual(self.report()["channels"]["plugin-marketplace"]["status"], "conflicting")
 
     def test_locked_project_fetch_failure_is_unable_to_verify(self):
-        self.client.add_file(e.REPO, "plugin/.mcp.json", json.dumps({"mcpServers": {"dead-letter": s.PLUGIN_LAUNCHER}}))
+        self.client.add_file(e.REPO, "plugin/.mcp.json", json.dumps({"mcpServers": {"dead-letter": LAUNCHER}}))
         self.client.responses[f"{e.API}{e.REPO}/contents/plugin/pyproject.toml?ref={SHA}"] = e.Unavailable("HTTP 503")
         row = self.report()["channels"]["plugin-marketplace"]
         self.assertEqual(row["status"], "unable-to-verify")
         self.assertEqual(row["evidence"]["error_type"], "Unavailable")
         self.assertEqual(row["evidence"]["error"], "HTTP 503")
 
-    def test_locked_project_launcher_requires_isolation(self):
-        launcher = deepcopy(s.PLUGIN_LAUNCHER)
-        launcher["args"].remove("--isolated")
+    def test_released_isolated_launcher_is_still_recognized(self):
+        launcher = {"command": "uv", "args": s.ISOLATED_PLUGIN_ARGS}
         self.client.add_file(e.REPO, "plugin/.mcp.json", json.dumps({"mcpServers": {"dead-letter": launcher}}))
-        row = self.report()["channels"]["plugin-marketplace"]
-        self.assertEqual(row["status"], "conflicting")
-        self.assertEqual(row["detail"], "plugin launcher does not run the shipped lock in isolation")
+        self.client.add_file(e.REPO, "plugin/pyproject.toml", f'[project]\ndependencies = ["dead-letter=={VERSION}"]\n')
+        self.assertEqual(self.report()["channels"]["plugin-marketplace"]["status"], "verified")
+
+    def test_locked_project_launcher_requires_supported_environment(self):
+        unfrozen = deepcopy(LAUNCHER)
+        unfrozen["args"].remove("--frozen")
+        for launcher in (
+            unfrozen,
+            {**s.PLUGIN_LAUNCHER},
+            {**s.PLUGIN_LAUNCHER, "env": s.plugin_environment("8.0.0")},
+            {**s.PLUGIN_LAUNCHER, "env": {"UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_ROOT}/.venv"}},
+            {"command": "uv", "args": s.ISOLATED_PLUGIN_ARGS, "env": s.plugin_environment("9.0.0")},
+        ):
+            with self.subTest(launcher=launcher):
+                self.client.add_file(e.REPO, "plugin/.mcp.json", json.dumps({"mcpServers": {"dead-letter": launcher}}))
+                row = self.report()["channels"]["plugin-marketplace"]
+                self.assertEqual(row["status"], "conflicting")
+                self.assertEqual(row["detail"], "plugin launcher does not run the shipped lock in a supported environment")
 
     def test_different_existing_plugin_pin_and_tap_are_deferred(self):
         self.client, _, _ = fixture(pin="1.2.2", tap_version="1.2.1")

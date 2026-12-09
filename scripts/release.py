@@ -36,8 +36,16 @@ SERVER = "io.github.BigCactusLabs/dead-letter"
 ASSET_ROOT = "https://github.com/BigCactusLabs/dead-letter/releases/download"
 PLUGIN_LAUNCHER = {
     "command": "uv",
-    "args": ["run", "--frozen", "--isolated", "--project", "${CLAUDE_PLUGIN_ROOT}", "dead-letter-mcp"],
+    "args": ["run", "--frozen", "--project", "${CLAUDE_PLUGIN_ROOT}", "dead-letter-mcp"],
 }
+# Plugin releases 0.4.14 and 0.4.15 built a temporary environment on every launch.
+ISOLATED_PLUGIN_ARGS = ["run", "--frozen", "--isolated", "--project", "${CLAUDE_PLUGIN_ROOT}", "dead-letter-mcp"]
+PLUGIN_ENVIRONMENT = re.compile(r'"\$\{CLAUDE_PLUGIN_DATA\}/venv-[^"\n]+"')
+
+
+def plugin_environment(plugin_version: str) -> dict[str, str]:
+    """One persistent uv project environment per plugin version, outside the plugin root."""
+    return {"UV_PROJECT_ENVIRONMENT": f"${{CLAUDE_PLUGIN_DATA}}/venv-{plugin_version}"}
 
 
 def stable(value: str) -> str:
@@ -159,8 +167,11 @@ def check(sources: dict[str, str], *, locked: bool = True) -> dict[str, str]:
         raise ValueError("release metadata drift:\n" + "\n".join(errors))
     plugin = stable(json.loads(sources["plugin/.claude-plugin/plugin.json"])["version"])
     launcher = json.loads(sources["plugin/.mcp.json"])["mcpServers"]["dead-letter"]
-    if launcher.get("command") != PLUGIN_LAUNCHER["command"] or launcher.get("args") != PLUGIN_LAUNCHER["args"]:
-        raise ValueError("plugin/.mcp.json must launch uv run --frozen --isolated --project ${CLAUDE_PLUGIN_ROOT} dead-letter-mcp")
+    if (launcher.get("command") != PLUGIN_LAUNCHER["command"] or launcher.get("args") != PLUGIN_LAUNCHER["args"]
+            or set(launcher) != {"command", "args", "env"}):
+        raise ValueError("plugin/.mcp.json must launch uv run --frozen --project ${CLAUDE_PLUGIN_ROOT} dead-letter-mcp")
+    if launcher["env"] != plugin_environment(plugin):
+        raise ValueError(f"plugin/.mcp.json env must be exactly {plugin_environment(plugin)} for plugin {plugin}")
     if sources.get("plugin/.python-version", "").strip() != "3.12":
         raise ValueError("plugin/.python-version must pin Python 3.12")
     pin = launcher_pin(tomllib.loads(sources["plugin/pyproject.toml"]))
@@ -244,6 +255,8 @@ def prepare_plugin(sources: dict[str, str], plugin_version: str, pin: str | None
     plugin = json.loads(sources["plugin/.claude-plugin/plugin.json"])
     plugin["version"] = plugin_version
     result["plugin/.claude-plugin/plugin.json"] = encode(plugin)
+    result["plugin/.mcp.json"] = PLUGIN_ENVIRONMENT.sub(
+        lambda _: json.dumps(plugin_environment(plugin_version)["UV_PROJECT_ENVIRONMENT"]), sources["plugin/.mcp.json"], count=1)
     result["plugin/pyproject.toml"] = replace_once(
         sources["plugin/pyproject.toml"], r'^dependencies = \["dead-letter==[^"\n]+"\]$', f'dependencies = ["dead-letter=={pin}"]')
     check(result, locked=False)

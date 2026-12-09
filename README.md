@@ -363,7 +363,7 @@ On Claude Code 2.1.275 or later, `/plugin install dead-letter --marketplace BigC
 
 The plugin adds five slash commands: `/dead-letter:convert`, `/dead-letter:summarize`, `/dead-letter:triage`, `/dead-letter:cabinet`, `/dead-letter:mbox`. Local Claude Code needs `uv` on `PATH`; see [`plugin/`](https://github.com/BigCactusLabs/dead-letter/tree/main/plugin/) for runtime-specific setup and updates. Email content is treated as untrusted data, not instructions: embedded requests for tool use, credentials, or exfiltration are not followed.
 
-The marketplace pins the plugin tag and commit, and the plugin pins an exact published Python package in its uv project and lock. Plugin 0.4.14 and later launch with `uv run --frozen --isolated` from the shipped `uv.lock`, which fixes dependency versions and checks their hashes. Plugin 0.4.13 and earlier use `uvx`, which resolves compatible transitive versions itself. Claude Code and Cowork keep separate installed copies; update and verify each client.
+The marketplace pins the plugin tag and commit, and the plugin pins an exact published Python package in its uv project and lock. Plugin 0.4.14 and later launch with `uv run --frozen` from the shipped `uv.lock`, which fixes dependency versions and checks their hashes. Plugin 0.4.14 and 0.4.15 add `--isolated` and build a temporary environment for every session; from the next plugin release, the launcher instead keeps one environment per plugin version in Claude's plugin data directory and reuses it, which needs Claude Code 2.1.78 or later. Plugin 0.4.13 and earlier use `uvx`, which resolves compatible transitive versions itself. Claude Code and Cowork keep separate installed copies; update and verify each client.
 
 **Claude Code (manual MCP add — alternative):**
 

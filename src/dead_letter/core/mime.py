@@ -33,6 +33,11 @@ from dead_letter.core.slugs import slugify_subject
 from dead_letter.core.types import ParsedEmail, PartDefect
 
 _MAX_EMBEDDED_MESSAGE_SLUG_LENGTH = 100
+# Attached messages parsed for rendering: at most this many per message, and
+# this many levels of an attached message inside an attached message. Each
+# level reparses the bytes below it, so the depth bounds the total parse work.
+MAX_EMBEDDED_MESSAGES = 16
+MAX_EMBEDDED_MESSAGE_DEPTH = 3
 _O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _SYMLINK_NOFOLLOW_ERRNOS = frozenset(
@@ -524,6 +529,7 @@ def parse_eml_bytes(
     include_attachment_payloads: bool = True,
     include_inline_data_uris: bool = True,
     include_calendar_parts: bool = True,
+    _embedded_depth: int = 0,
 ) -> ParsedEmail:
     """Parse already-read bytes using the same MIME path as ``parse_eml``.
 
@@ -613,6 +619,24 @@ def parse_eml_bytes(
             raw_attachments, embedded_attachments
         )
 
+    embedded_parsed: list[ParsedEmail] = []
+    if _embedded_depth < MAX_EMBEDDED_MESSAGE_DEPTH:
+        for attachment in embedded_attachments[:MAX_EMBEDDED_MESSAGES]:
+            try:
+                embedded_parsed.append(
+                    parse_eml_bytes(
+                        base64.b64decode(attachment["payload"]),
+                        source=source,
+                        include_attachment_payloads=False,
+                        include_inline_data_uris=include_inline_data_uris,
+                        include_calendar_parts=False,
+                        _embedded_depth=_embedded_depth + 1,
+                    )
+                )
+            except Exception:
+                # Still recorded as an attachment; only its rendered section is lost.
+                continue
+
     return ParsedEmail(
         source=source,
         subject=subject,
@@ -635,4 +659,5 @@ def parse_eml_bytes(
         body_candidates=mime_model.body_candidates,
         selected_body_kind=selected_body_kind,
         defects=defects,
+        embedded_messages=embedded_parsed,
     )

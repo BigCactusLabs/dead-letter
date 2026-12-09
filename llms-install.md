@@ -180,7 +180,9 @@ The dedicated plugin adds commands and Claude-specific safety guidance:
 ```
 
 Follow the [plugin's setup/update instructions](plugin/README.md), including
-its sandbox conventions. Code and Cowork retain separate installed copies.
+its sandbox conventions. From the next plugin release, the plugin's MCP launcher
+keeps its Python environment in Claude's plugin data directory
+(`${CLAUDE_PLUGIN_DATA}`) and needs Claude Code 2.1.78 or later. Code and Cowork retain separate installed copies.
 Do not describe the Claude-specific skill as a portable skill for other hosts.
 The separate [portable skill](docs/reference/agent-discovery.md) can teach an
 agent how to use CLI/MCP without installing the plugin.

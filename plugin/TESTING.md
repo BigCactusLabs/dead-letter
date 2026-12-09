@@ -11,10 +11,16 @@ Run this checklist before each plugin release. Most can run in Cowork; some requ
 
 Run `python3 scripts/smoke_plugin_launcher.py` from the repository root with
 `uv` on `PATH` and network access. It launches the exact `.mcp.json` command
-from a read-only temporary plugin copy with an empty uv cache, checks MCP
-`initialize`, Python 3.12, the pinned server version, and all five tools, then checks clean
-exit, an unchanged plugin copy, and no leftover temporary environment. Its JSON
-result is a stdio runtime check, not a fresh Claude Code or Cowork install test.
+from a read-only temporary plugin copy with an empty uv cache, expanding
+`${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` (a separate writable
+temporary directory) in the command, arguments, and `env`. It checks MCP
+`initialize`, the pinned server version, and all five tools, then checks clean
+exit, a Python 3.12 environment at `venv-<plugin version>` under the data
+directory, an unchanged plugin copy, and no leftover temporary environment in
+the uv cache. It then launches again and checks that the second launch reuses
+the same environment (unchanged `pyvenv.cfg`); the JSON result reports both
+launch times. It is a stdio runtime check, not a fresh Claude Code or Cowork
+install test.
 
 ## Cowork session checks
 
