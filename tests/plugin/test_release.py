@@ -28,7 +28,7 @@ def sources() -> dict[str, str]:
         "mcpb/pyproject.toml": '[project]\nname = "dead-letter-mcpb"\nversion = "0.3.1"\ndependencies = ["dead-letter[mcp]==0.3.1"]\n\n[tool.uv]\npackage = false\n',
         ".well-known/ard.json": release.encode({"entries": [{"version": version, "type": "mcp"}, {"version": version, "type": "skill"}]}),
         "plugin/.claude-plugin/plugin.json": release.encode({"name": "dead-letter", "version": version}),
-        "plugin/.mcp.json": release.encode({"mcpServers": {"dead-letter": {"command": "uv", "args": ["run", "--frozen", "--isolated", "--project", "${CLAUDE_PLUGIN_ROOT}", "dead-letter-mcp"]}}}),
+        "plugin/.mcp.json": release.encode({"mcpServers": {"dead-letter": {"command": "uv", "args": ["run", "--frozen", "--project", "${CLAUDE_PLUGIN_ROOT}", "dead-letter-mcp"], "env": {"UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_DATA}/venv-0.3.1"}}}}),
         "plugin/.python-version": "3.12\n",
         "plugin/pyproject.toml": '[project]\nname = "dead-letter-plugin"\nversion = "0.0.0"\ndependencies = ["dead-letter==0.3.1"]\n\n[tool.uv]\npackage = false\n',
         "plugin/uv.lock": 'version = 1\n\n[[package]]\nname = "dead-letter"\nversion = "0.3.1"\nsource = { registry = "https://pypi.org/simple" }\n\n[[package]]\nname = "dead-letter-plugin"\nversion = "0.0.0"\nsource = { virtual = "." }\n',
@@ -58,7 +58,8 @@ class ReleaseMetadataTests(unittest.TestCase):
 
     def test_plugin_versions_are_independent(self):
         data = sources()
-        data["plugin/.claude-plugin/plugin.json"] = data["plugin/.claude-plugin/plugin.json"].replace("0.3.1", "0.4.0")
+        for name in ("plugin/.claude-plugin/plugin.json", "plugin/.mcp.json"):
+            data[name] = data[name].replace("0.3.1", "0.4.0")
         data = with_pin(data, "0.3.0")
         self.assertEqual(release.check(data)["plugin_pin"], "0.3.0")
         release.check_tag(release.check(data), "plugin-v0.4.0", plugin=True)
@@ -88,18 +89,45 @@ class ReleaseMetadataTests(unittest.TestCase):
                     release.check(data)
 
     def test_plugin_launcher_must_use_exact_locked_form(self):
+        env = {"UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_DATA}/venv-0.3.1"}
         for launcher in (
             {"command": "uvx", "args": ["--from", "dead-letter==0.3.1", "dead-letter-mcp"]},
-            {"command": "uvx", "args": ["run", "--frozen", "--isolated", "--project", "${CLAUDE_PLUGIN_ROOT}", "dead-letter-mcp"]},
+            {"command": "uvx", "args": ["run", "--frozen", "--project", "${CLAUDE_PLUGIN_ROOT}", "dead-letter-mcp"], "env": env},
+            {"command": "uv", "args": ["run", "--frozen", "--isolated", "--project", "${CLAUDE_PLUGIN_ROOT}", "dead-letter-mcp"]},
+            {"command": "uv", "args": ["run", "--frozen", "--isolated", "--project", "${CLAUDE_PLUGIN_ROOT}", "dead-letter-mcp"], "env": env},
             {"command": "uv", "args": ["run", "--frozen", "--project", "${CLAUDE_PLUGIN_ROOT}", "dead-letter-mcp"]},
-            {"command": "uv", "args": ["run", "--isolated", "--project", "${CLAUDE_PLUGIN_ROOT}", "dead-letter-mcp"]},
-            {"command": "uv", "args": ["run", "--frozen", "--isolated", "--project", ".", "dead-letter-mcp"]},
+            {"command": "uv", "args": ["run", "--project", "${CLAUDE_PLUGIN_ROOT}", "dead-letter-mcp"], "env": env},
+            {"command": "uv", "args": ["run", "--frozen", "--project", ".", "dead-letter-mcp"], "env": env},
+            {"command": "uv", "args": ["run", "--frozen", "--project", "${CLAUDE_PLUGIN_ROOT}", "dead-letter-mcp"], "env": env, "cwd": "/tmp"},
         ):
             with self.subTest(launcher=launcher):
                 data = sources()
                 data["plugin/.mcp.json"] = release.encode({"mcpServers": {"dead-letter": launcher}})
                 with self.assertRaisesRegex(ValueError, "plugin/.mcp.json must launch"):
                     release.check(data)
+
+    def test_plugin_environment_is_keyed_to_the_plugin_version_outside_the_plugin_root(self):
+        launcher = json.loads(sources()["plugin/.mcp.json"])["mcpServers"]["dead-letter"]
+        self.assertEqual(launcher["env"], {"UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_DATA}/venv-0.3.1"})
+        for env in (
+            {"UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_DATA}/venv-0.3.0"},
+            {"UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_DATA}/venv"},
+            {"UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_ROOT}/venv-0.3.1"},
+            {"UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_ROOT}/.venv"},
+            {"UV_PROJECT_ENVIRONMENT": ".venv"},
+            {"UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_DATA}/venv-0.3.1", "UV_PYTHON": "3.14"},
+            {},
+            None,
+        ):
+            with self.subTest(env=env):
+                data = sources()
+                data["plugin/.mcp.json"] = release.encode({"mcpServers": {"dead-letter": dict(launcher, env=env)}})
+                with self.assertRaisesRegex(ValueError, "plugin/.mcp.json env must be exactly"):
+                    release.check(data)
+        data = sources()
+        data["plugin/.claude-plugin/plugin.json"] = data["plugin/.claude-plugin/plugin.json"].replace("0.3.1", "0.4.0")
+        with self.assertRaisesRegex(ValueError, "venv-0.4.0"):
+            release.check(data)
 
     def test_plugin_interpreter_pin_is_required_and_exact(self):
         for value in (None, "", "3.14\n", ">=3.12\n", "3.12.13\n"):
@@ -181,7 +209,9 @@ class ReleaseMetadataTests(unittest.TestCase):
         self.assertEqual(release.check(after, locked=False), {"package": "0.4.0", "plugin": "0.3.2", "plugin_pin": "0.4.0"})
         self.assertIn('dependencies = ["dead-letter==0.4.0"]', after["plugin/pyproject.toml"])
         self.assertEqual(after["plugin/uv.lock"], before["plugin/uv.lock"])
-        self.assertEqual(after["plugin/.mcp.json"], before["plugin/.mcp.json"])
+        self.assertEqual(after["plugin/.mcp.json"], before["plugin/.mcp.json"].replace("venv-0.3.1", "venv-0.3.2"))
+        self.assertEqual(json.loads(after["plugin/.mcp.json"])["mcpServers"]["dead-letter"]["env"],
+                         {"UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_DATA}/venv-0.3.2"})
         with self.assertRaises(ValueError):
             release.check(after)
         relocked = dict(after, **{"plugin/uv.lock": after["plugin/uv.lock"].replace('version = "0.3.1"', 'version = "0.4.0"')})

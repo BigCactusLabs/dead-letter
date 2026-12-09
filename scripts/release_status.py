@@ -10,7 +10,7 @@ from urllib.parse import quote
 
 from release_evidence import (API, IMAGE, MARKETPLACE, REPO, SERVER, TAP, Client, Conflict,
                               Missing, Unavailable, digest, formula, object_json, pypi_files, stable)
-from release import PLUGIN_LAUNCHER, launcher_pin
+from release import ISOLATED_PLUGIN_ARGS, PLUGIN_LAUNCHER, launcher_pin, plugin_environment
 
 STATES = ("verified", "missing", "deferred", "conflicting", "unable-to-verify")
 REGISTRY = "https://registry.modelcontextprotocol.io/v0.1/servers/" + quote(SERVER, safe="") + "/versions/"
@@ -213,8 +213,10 @@ def plugin(client: Client, version: str) -> dict:
     runtime = launcher["mcpServers"]["dead-letter"]
     try:
         if runtime.get("command") == "uv":
-            if runtime.get("args") != PLUGIN_LAUNCHER["args"]:
-                raise Conflict("plugin launcher does not run the shipped lock in isolation")
+            current = runtime == {**PLUGIN_LAUNCHER, "env": plugin_environment(asset_version)}
+            isolated = runtime == {"command": "uv", "args": ISOLATED_PLUGIN_ARGS}
+            if not (current or isolated):
+                raise Conflict("plugin launcher does not run the shipped lock in a supported environment")
             project = tomllib.loads(client.file(REPO, "plugin/pyproject.toml", sha))
             pin = launcher_pin(project)
         else:

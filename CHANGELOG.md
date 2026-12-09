@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- From the next Claude plugin release, the plugin's MCP launcher drops
+  `--isolated` and runs `uv run --frozen` with `UV_PROJECT_ENVIRONMENT` set to
+  `${CLAUDE_PLUGIN_DATA}/venv-<plugin version>`. uv builds the environment
+  once in Claude's plugin data directory and later sessions reuse it, instead
+  of building a temporary environment under uv's cache on every session (#345).
+  The plugin root is still never written. It needs Claude Code 2.1.78 or later.
+  Environments from earlier plugin versions stay in the data directory until
+  the plugin is uninstalled. In Cowork the data directory has been reported to
+  be per conversation (anthropics/claude-code#51398), so the environment may be
+  rebuilt per conversation there. `release.py check` fails when the
+  environment key differs from the plugin version, and `prepare-plugin`
+  updates it; `release.py status` still accepts the released `--isolated`
+  launcher. The launcher smoke checks the keyed environment and that a second
+  launch reuses it.
 - License changed from PolyForm Noncommercial 1.0.0 to Apache-2.0 across the
   package, container image, MCPB bundle, Claude plugin, portable skill, and
   discovery metadata, unifying the repository with `benchmarks/email_bench/`.
