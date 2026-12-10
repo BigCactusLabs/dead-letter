@@ -43,8 +43,10 @@ class SmokeFailure(Exception):
 class StdioClient:
     """Minimal newline-delimited JSON-RPC client over a subprocess's stdio."""
 
-    def __init__(self, process: subprocess.Popen[str]) -> None:
+    def __init__(self, process: subprocess.Popen[str], strict_stdout: bool = False) -> None:
         self._process = process
+        # Strict mode treats any non-JSON-RPC stdout line as a protocol violation.
+        self._strict_stdout = strict_stdout
         self._next_id = 0
         # readline() has no portable timeout, so a reader thread feeds a queue instead.
         self._lines: queue.Queue[str | None] = queue.Queue()
@@ -97,10 +99,15 @@ class StdioClient:
             if not line:
                 continue
             try:
-                return json.loads(line)
+                message = json.loads(line)
             except json.JSONDecodeError:
+                if self._strict_stdout:
+                    raise RuntimeError(f"non-JSON line on server stdout: {line[:200]!r}") from None
                 # Servers may log to stdout; ignore anything that is not JSON-RPC.
                 continue
+            if self._strict_stdout and not isinstance(message, dict):
+                raise RuntimeError(f"non-object JSON on server stdout: {line[:200]!r}")
+            return message
 
 
 def manifest_tools(bundle_dir: Path) -> set[str]:
