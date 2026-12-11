@@ -16,7 +16,7 @@ from typing import Any, Callable
 
 from .adapters import ADAPTERS, DEFAULT_REPEAT, NOT_INSTALLED, execute_tasks, get_adapter
 from .corpus import DEFAULT_FIXTURES_DIR, FixtureTruth, load_ground_truth
-from .scorer import aggregate_scores, score_eml_fixture, score_mbox_fixture
+from .scorer import SCORER_VERSION, aggregate_scores, score_eml_fixture, score_mbox_fixture
 
 ADAPTERS_PATH = Path(__file__).resolve().with_name("adapters.py")
 DEFAULT_RESULTS_DIR = Path(__file__).resolve().parent / "results"
@@ -396,6 +396,7 @@ def run_engine(
 
     report: dict[str, Any] = {
         "schema_version": 2,
+        "scorer_version": SCORER_VERSION,
         "engine": spec.name,
         "display_name": spec.display_name,
         "license": spec.license,
@@ -520,7 +521,15 @@ def rescore_report(report_path: Path, outputs_path: Path, fixtures_dir: Path = D
         if "latency_ms_min" in stored_eml[row["id"]]:
             row["latency_ms_min"] = stored_eml[row["id"]]["latency_ms_min"]
 
-    new_report = {k: v for k, v in report.items() if k not in ("aggregates", "fixtures")}
+    # Metadata is kept in place; the scorer version is (re)stamped right after schema_version.
+    new_report: dict[str, Any] = {}
+    for key, value in report.items():
+        if key in ("aggregates", "fixtures", "scorer_version"):
+            continue
+        new_report[key] = value
+        if key == "schema_version":
+            new_report["scorer_version"] = SCORER_VERSION
+    new_report.setdefault("scorer_version", SCORER_VERSION)
     if encoder is not None:
         new_report["tokenizer"] = encoding_name
     new_report["aggregates"] = aggregates

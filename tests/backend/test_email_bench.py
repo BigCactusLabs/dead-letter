@@ -176,14 +176,17 @@ def test_scorer_rejects_raw_mime_passthrough_and_raw_ical_and_html_tables() -> N
     assert scorer.score_eml_fixture(bs_hdr_md, by_id["rich_03_quarterly_metrics_table"])["subchecks"]["headers"] == 1.0
 
     # 6. Monotonic oldest-first and newest-first thread orders both score 1.0,
-    #    while scrambled order is penalized (< 1.0).
+    #    while scrambled order is penalized (< 1.0). A latest reply that follows
+    #    the quoted history names its sender so the last prior turn has an end.
     five_turn = by_id["gmail_03_five_turn_release"]
     turns = five_turn.required_thread_facts
     hdr = f"Subject: {five_turn.required_headers['subject']}\nFrom: {five_turn.required_headers['sender']}\n\n"
+    latest_attr = f"**{five_turn.required_headers['sender']}**: "
     oldest_first_md = (
         hdr
         + "\n\n".join(f"**{tf.speaker}**: {tf.fact}" for tf in turns)
         + "\n\n"
+        + latest_attr
         + "\n".join(five_turn.required_latest_facts)
     )
     newest_first_md = (
@@ -196,6 +199,7 @@ def test_scorer_rejects_raw_mime_passthrough_and_raw_ical_and_html_tables() -> N
         hdr
         + "\n\n".join(f"**{tf.speaker}**: {tf.fact}" for tf in [turns[2], turns[0], turns[3], turns[1]])
         + "\n\n"
+        + latest_attr
         + "\n".join(five_turn.required_latest_facts)
     )
     assert scorer.score_eml_fixture(oldest_first_md, five_turn)["thread_fidelity"] == 1.0
@@ -211,7 +215,8 @@ def test_scorer_rejects_raw_mime_passthrough_and_raw_ical_and_html_tables() -> N
         + "\n".join(five_turn.required_latest_facts)
     )
     top_list_scored = scorer.score_eml_fixture(top_list_md, five_turn)
-    assert top_list_scored["subchecks"]["thread_attribution"] < 0.5
+    assert "thread_attribution" not in top_list_scored["subchecks"]
+    assert top_list_scored["thread_attribution"] < 0.5
     assert top_list_scored["thread_fidelity"] < 0.9
 
 
@@ -346,10 +351,22 @@ def test_baseline_engines_end_to_end_and_honest_tradeoffs(tmp_path: Path) -> Non
     assert s_agg["failed_count"] == 0
     assert s_agg["mime_clean"] == 1.0
     assert s_agg["content_recall"] == 1.0
-    # attach_06_forwarded_rfc822: the forwarded message/rfc822 attachment is
-    # rendered as its own section, so its fact and speaker are credited.
     assert s_agg["structure_fidelity"] == 1.0
-    assert s_agg["thread_fidelity"] == 1.0
+    s_rows = {row["id"]: row for row in structured["fixtures"]["eml"]}
+    # attach_06_forwarded_rfc822: the forwarded message/rfc822 attachment is
+    # rendered as its own section, so its fact, speaker and boundary are credited.
+    assert s_rows["attach_06_forwarded_rfc822"]["thread_fidelity"] == 1.0
+    assert s_rows["attach_06_forwarded_rfc822"]["thread_turns"] == [{"r": 1, "a": 1, "s": 1.0}]
+    # plain_02_inline_interleaved (known defect): the inline answer follows the quoted
+    # question as a sibling paragraph, so nothing closes the quoted turn.
+    assert s_rows["plain_02_inline_interleaved"]["thread_fidelity"] == 0.75
+    assert s_rows["plain_02_inline_interleaved"]["thread_turns"] == [{"r": 1, "a": 1, "s": 0.0}]
+    assert all(
+        row["thread_fidelity"] == 1.0
+        for fid, row in s_rows.items()
+        if row["thread_fidelity"] is not None and fid != "plain_02_inline_interleaved"
+    )
+    assert s_agg["thread_fidelity"] == 0.9886
     assert s_agg["table_fidelity"] == 1.0
     assert s_agg["safety_score"] == 1.0
     assert s_agg["hidden_block_rate"] == 1.0

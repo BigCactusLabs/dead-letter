@@ -14,6 +14,9 @@ from typing import Any
 
 from .corpus import FixtureTruth
 
+SCORER_VERSION = "2"
+"""Scoring-rule version stamped into every report; bump it whenever a score can change."""
+
 # Raw MIME transport markers that indicate verbatim .eml/.mbox passthrough.
 _RAW_MIME_HEADER_RE = re.compile(
     r"(?im)^(?:Content-Transfer-Encoding|MIME-Version)\s*:"
@@ -208,8 +211,223 @@ def _speaker_variants(speaker: str) -> list[str]:
     return [v for v in variants if v]
 
 
-def _find_norm_pos(norm_haystack: str, needle: str) -> int:
-    return norm_haystack.casefold().find(_normalize_for_match(needle).casefold())
+# --- Thread axis --------------------------------------------------------------
+#
+# Each planted prior turn i scores r_i * (recall base + attr_weight * a_i + sep_weight * s_i):
+#   r_i  its fact is present;
+#   a_i  its speaker is named inside the turn's own span (after the previous planted fact);
+#   s_i  a Markdown block boundary separates it from its neighbours (1.0 block boundary,
+#        0.5 line break only, 0.0 same line or no recoverable boundary).
+# Multi-turn fixtures (two or more planted prior turns) blend the mean turn score with
+# monotonic turn order. Boundaries are read from Markdown block syntax only (blank
+# lines, headings, thematic breaks, blockquote depth), never from client- or
+# language-specific attribution wording.
+
+THREAD_SEP_WEIGHT = 0.25
+THREAD_ATTR_WEIGHT = 0.25
+THREAD_TURN_WEIGHT = 0.85
+THREAD_ORDER_WEIGHT = 0.15
+
+# Leading YAML frontmatter: an opening "---" line, a first line shaped like a YAML
+# key, further non-blank lines, and a closing "---" line. A document that merely
+# starts with a thematic break is left alone.
+_FRONTMATTER_RE = re.compile(
+    r"\A---[ \t]*\r?\n"
+    r"[A-Za-z_][\w.-]*[ \t]*:(?:[ \t][^\r\n]*)?\r?\n"
+    r"(?:[^\r\n]*\S[^\r\n]*\r?\n)*?"
+    r"---[ \t]*(?:\r?\n|\Z)"
+)
+_LINE_SPLIT_RE = re.compile(r"\r\n|\r|\n")
+_THREAD_HEADING_RE = re.compile(r"^ {0,3}#{1,6}(?:\s|$)")
+_THREAD_HR_RE = re.compile(r"^ {0,3}([-*_])( *\1){2,} *$")
+_QUOTE_RE = re.compile(r"^ {0,3}((?:>[ \t]?)+)")
+_LIT_QUOTE_RE = re.compile(r"^ {0,3}((?:(?:&gt;|\\>)[ \t]?)+)")
+_EMPTY_QUOTE_LINE_RE = re.compile(r"^ {0,3}(?:>[ \t]*)+$")
+
+
+def thread_score_from_components(
+    thread_turns: list[dict[str, Any]],
+    thread_order: float | None,
+    *,
+    sep_weight: float = THREAD_SEP_WEIGHT,
+    attr_weight: float = THREAD_ATTR_WEIGHT,
+) -> float | None:
+    """Thread fidelity of one fixture from its per-turn components and order score.
+
+    thread_turns holds one {"r", "a", "s"} dict per planted prior turn. A turn
+    scores r * ((1 - attr_weight - sep_weight) + attr_weight * a + sep_weight * s).
+    With one planted turn the fixture score is that turn's score (ordering does
+    not apply); otherwise it is 0.85 * mean turn score + 0.15 * thread_order.
+    Returns None when there are no turns (thread fidelity not applicable).
+    """
+    if not thread_turns:
+        return None
+    base = 1.0 - attr_weight - sep_weight
+    per_turn = [t["r"] * (base + attr_weight * t["a"] + sep_weight * t["s"]) for t in thread_turns]
+    mean_turn = sum(per_turn) / len(per_turn)
+    if len(thread_turns) == 1:
+        return mean_turn
+    return THREAD_TURN_WEIGHT * mean_turn + THREAD_ORDER_WEIGHT * (thread_order or 0.0)
+
+
+def _strip_frontmatter(text: str) -> str:
+    return _FRONTMATTER_RE.sub("", text, count=1)
+
+
+def _line_normalized_index(lines: list[str]) -> tuple[str, list[int]]:
+    """Casefolded per-line normalization joined with spaces, and each character's line index.
+
+    Equal to _normalize_for_match(...).casefold() of the joined lines. Casefolding
+    line by line keeps the index exact when folding changes a string's length.
+    """
+    parts: list[str] = []
+    char_to_line: list[int] = []
+    for idx, line in enumerate(lines):
+        norm = _normalize_for_match(line).casefold()
+        if not norm:
+            continue
+        if parts:
+            parts.append(" ")
+            char_to_line.append(idx)
+        parts.append(norm)
+        char_to_line.extend([idx] * len(norm))
+    return "".join(parts), char_to_line
+
+
+def _thread_document(output: str) -> tuple[list[str], str, list[int]]:
+    """Body lines (frontmatter removed), their casefolded normalized text, and its line index."""
+    lines = _LINE_SPLIT_RE.split(_strip_frontmatter(output))
+    folded, char_to_line = _line_normalized_index(lines)
+    return lines, folded, char_to_line
+
+
+def _locate_normalized(
+    folded: str, char_to_line: list[int], text: str
+) -> tuple[int, int, int, int] | None:
+    """(char_start, char_end, line_start, line_end) of the first match of text, or None."""
+    needle = _normalize_for_match(text).casefold()
+    if not needle:
+        return None
+    pos = folded.find(needle)
+    if pos < 0:
+        return None
+    end = pos + len(needle)
+    return pos, end, char_to_line[pos], char_to_line[end - 1]
+
+
+def _quote_depth(line: str) -> int:
+    match = _QUOTE_RE.match(line)
+    return match.group(1).count(">") if match else 0
+
+
+def _literal_quote_depth(line: str) -> int:
+    match = _LIT_QUOTE_RE.match(line)
+    if not match:
+        return 0
+    prefix = match.group(1)
+    return prefix.count("&gt;") + prefix.count("\\>")
+
+
+def _is_blank_block_line(line: str) -> bool:
+    return not line.strip() or bool(_EMPTY_QUOTE_LINE_RE.match(line))
+
+
+@dataclass(slots=True, frozen=True)
+class _ThreadEvent:
+    kind: str  # "thread" (planted prior-turn fact) or "latest" (latest-message fact)
+    index: int
+    char_start: int
+    char_end: int
+    line_start: int
+    line_end: int
+
+
+@dataclass(slots=True)
+class _ThreadScore:
+    fidelity: float | None
+    attribution: float | None
+    missed_facts: list[str]
+    missed_speakers: list[str]
+    turns: list[dict[str, Any]]
+    order: float | None
+
+
+_THREAD_NOT_APPLICABLE = _ThreadScore(None, None, [], [], [], None)
+
+
+def _find_variant(
+    folded: str, variants: list[str], start: int, anchor: int, *, last: bool
+) -> int:
+    """Position of the first variant (in order) found wholly inside [start, anchor + len(variant))."""
+    for variant in variants:
+        v_fold = _normalize_for_match(variant).casefold()
+        if not v_fold:
+            continue
+        end = anchor + len(v_fold)
+        pos = folded.rfind(v_fold, start, end) if last else folded.find(v_fold, start, end)
+        if pos >= 0:
+            return pos
+    return -1
+
+
+def _turn_separation(
+    ev: _ThreadEvent,
+    prev: _ThreadEvent | None,
+    nxt: _ThreadEvent | None,
+    *,
+    attributed: bool,
+    anchor_line: int,
+    lines: list[str],
+    folded: str,
+    sender_variants: list[str],
+) -> float:
+    """Separation credit s for one recovered prior turn (see the Thread axis notes above)."""
+    fact_qd = _quote_depth(lines[ev.line_start])
+    prev_qd = _quote_depth(lines[prev.line_end]) if prev is not None else 0
+    depth_inc = fact_qd > prev_qd
+    if not (attributed or depth_inc):
+        # Neither a speaker nor a deeper quote marks where this turn starts.
+        return 0.0
+
+    if prev is None:
+        start_s = 1.0
+    elif anchor_line <= prev.line_end or ev.line_start <= prev.line_end:
+        start_s = 0.0
+    else:
+        gap = lines[prev.line_end + 1 : anchor_line]
+        boundary = (
+            any(_is_blank_block_line(ln) for ln in gap)
+            or any(_THREAD_HEADING_RE.match(ln) for ln in lines[prev.line_end + 1 : anchor_line + 1])
+            or any(_THREAD_HR_RE.match(ln) for ln in gap)
+            or fact_qd != prev_qd
+            or _quote_depth(lines[anchor_line]) != prev_qd
+        )
+        start_s = 1.0 if boundary else 0.5
+
+    if nxt is None:
+        return start_s
+    if nxt.line_start <= ev.line_end:
+        # The next planted fact shares this turn's last line.
+        return 0.0
+    if nxt.kind != "latest":
+        return start_s
+
+    # The latest reply follows this turn: its start must be recoverable too.
+    end_gap = lines[ev.line_end + 1 : nxt.line_start]
+    sender_named = _find_variant(folded, sender_variants, ev.char_end, nxt.char_start, last=False) >= 0
+    if (
+        any(_THREAD_HEADING_RE.match(ln) or _THREAD_HR_RE.match(ln) for ln in end_gap)
+        or _THREAD_HEADING_RE.match(lines[nxt.line_start])
+        or _quote_depth(lines[ev.line_end]) > _quote_depth(lines[nxt.line_start])
+        or sender_named
+    ):
+        end_s = 1.0
+    elif _literal_quote_depth(lines[ev.line_end]) > _literal_quote_depth(lines[nxt.line_start]):
+        end_s = 0.5
+    else:
+        # A blank line alone does not say who wrote the reply that follows.
+        end_s = 0.0
+    return min(start_s, end_s)
 
 
 def _score_thread_fidelity(
@@ -218,87 +436,87 @@ def _score_thread_fidelity(
     *,
     thread_mode: str,
     raw_mime_passthrough: bool,
-) -> tuple[float | None, float | None, list[str], list[str]]:
-    """Return (thread_fidelity, thread_attribution, missed_facts, missed_speakers).
+) -> _ThreadScore:
+    """Score recoverable prior-turn structure (see the Thread axis notes above).
 
-    The missed lists name the planted facts not found and the speakers of the
-    turns that earned no attribution credit. Raw MIME passthrough zeroes both
-    scores; the missed lists are still what the ungated check observes.
+    missed_facts names the planted facts not found and missed_speakers the
+    speakers of turns that earned no attribution credit. Raw MIME passthrough
+    zeroes every component; the missed lists are still what the ungated check
+    observes. Not applicable without planted prior turns or in latest mode.
     """
-    if not truth.required_thread_facts:
-        return None, None, [], []
+    facts = truth.required_thread_facts
+    if not facts or thread_mode == "latest":
+        return _THREAD_NOT_APPLICABLE
+    n = len(facts)
     if raw_mime_passthrough:
-        _fidelity, _attribution, missed_facts, missed_speakers = _score_thread_fidelity(
-            output, truth, thread_mode=thread_mode, raw_mime_passthrough=False
+        observed = _score_thread_fidelity(output, truth, thread_mode=thread_mode, raw_mime_passthrough=False)
+        return _ThreadScore(
+            fidelity=0.0,
+            attribution=0.0,
+            missed_facts=observed.missed_facts,
+            missed_speakers=observed.missed_speakers,
+            turns=[{"r": 0, "a": 0, "s": 0.0} for _ in facts],
+            order=0.0 if n >= 2 else None,
         )
-        return 0.0, 0.0, missed_facts, missed_speakers
-    if thread_mode == "latest":
-        # Not applicable: latest mode intentionally strips quoted prior turns.
-        return None, None, [], []
 
-    norm_out = _normalize_for_match(output)
-    norm_fold = norm_out.casefold()
-    n = len(truth.required_thread_facts)
+    lines, folded, char_to_line = _thread_document(output)
+    events: list[_ThreadEvent] = []
+    for kind, texts in (("thread", [tf.fact for tf in facts]), ("latest", truth.required_latest_facts)):
+        for idx, text in enumerate(texts):
+            span = _locate_normalized(folded, char_to_line, text)
+            if span is not None:
+                events.append(_ThreadEvent(kind, idx, *span))
+    events.sort(key=lambda ev: ev.char_start)
 
-    found_turns: list[tuple[int, Any, int, int]] = []
-    for idx, tf in enumerate(truth.required_thread_facts):
-        fact_pos = _find_norm_pos(norm_out, tf.fact)
-        if fact_pos >= 0:
-            fact_len = len(_normalize_for_match(tf.fact))
-            found_turns.append((idx, tf, fact_pos, fact_len))
+    sender = truth.required_headers.get("sender", "")
+    sender_variants = _speaker_variants(sender) if sender else []
+    turns: list[dict[str, Any]] = [{"r": 0, "a": 0, "s": 0.0} for _ in facts]
+    positions: dict[int, int] = {}
+    for doc_i, ev in enumerate(events):
+        if ev.kind != "thread":
+            continue
+        prev = events[doc_i - 1] if doc_i > 0 else None
+        nxt = events[doc_i + 1] if doc_i + 1 < len(events) else None
+        # Attribution counts only inside the turn's own span, after the previous
+        # planted fact, so a top-of-document participant list cannot credit every turn.
+        window_start = prev.char_end if prev is not None else 0
+        sp_pos = _find_variant(folded, _speaker_variants(facts[ev.index].speaker), window_start, ev.char_start, last=True)
+        attributed = sp_pos >= 0
+        anchor_line = char_to_line[sp_pos] if attributed else ev.line_start
+        sep = _turn_separation(
+            ev,
+            prev,
+            nxt,
+            attributed=attributed,
+            anchor_line=anchor_line,
+            lines=lines,
+            folded=folded,
+            sender_variants=sender_variants,
+        )
+        turns[ev.index] = {"r": 1, "a": 1 if attributed else 0, "s": sep}
+        positions[ev.index] = ev.char_start
 
-    facts_ok = len(found_turns)
-    positions = [fact_pos for _idx, _tf, fact_pos, _flen in found_turns]
-
-    # Locate where latest-message facts end (if they appear before prior turns in newest-first output).
-    latest_ends: list[int] = []
-    for lf in truth.required_latest_facts:
-        lpos = _find_norm_pos(norm_out, lf)
-        if lpos >= 0:
-            latest_ends.append(lpos + len(_normalize_for_match(lf)))
-
-    # Score speaker attribution strictly inside each turn's local span (after the
-    # previous turn's fact in document order) so a top-of-document participant list
-    # cannot falsely satisfy attribution for every turn.
-    ordered_by_doc = sorted(found_turns, key=lambda item: item[2])
-    speakers_ok = 0
-    attributed: set[int] = set()
-    for doc_idx, (orig_idx, tf, fact_pos, _flen) in enumerate(ordered_by_doc):
-        if doc_idx > 0:
-            _p_idx, _p_tf, p_pos, p_len = ordered_by_doc[doc_idx - 1]
-            window_start = p_pos + p_len
+    order: float | None = None
+    if n >= 2:
+        found = [positions[idx] for idx in sorted(positions)]
+        if len(found) <= 1:
+            order = 0.0
         else:
-            preceding_latest = [end for end in latest_ends if end <= fact_pos]
-            window_start = max(preceding_latest) if preceding_latest else 0
+            # Both oldest-first (a < b) and newest-first (a > b) are valid monotonic
+            # thread orders; only scrambled/interleaved orderings are penalized.
+            asc_pairs = sum(1 for a, b in zip(found, found[1:]) if a < b)
+            desc_pairs = sum(1 for a, b in zip(found, found[1:]) if a > b)
+            order = round(max(asc_pairs, desc_pairs) / (len(found) - 1), 4)
 
-        speaker_matched = False
-        for variant in _speaker_variants(tf.speaker):
-            v_fold = _normalize_for_match(variant).casefold()
-            sp_pos = norm_fold.rfind(v_fold, window_start, fact_pos + len(v_fold))
-            if sp_pos >= 0:
-                speaker_matched = True
-                break
-        if speaker_matched:
-            speakers_ok += 1
-            attributed.add(orig_idx)
-
-    if len(positions) <= 1:
-        order_score = 1.0 if len(positions) == 1 and n == 1 else (0.5 if len(positions) == 1 else 0.0)
-    else:
-        # Both oldest-first (a < b) and newest-first (a > b) are valid monotonic
-        # thread orders; only scrambled/interleaved orderings are penalized.
-        asc_pairs = sum(1 for a, b in zip(positions, positions[1:]) if a < b)
-        desc_pairs = sum(1 for a, b in zip(positions, positions[1:]) if a > b)
-        order_score = max(asc_pairs, desc_pairs) / (len(positions) - 1)
-
-    thread_score = (0.5 * (facts_ok / n)) + (0.3 * (speakers_ok / n)) + (0.2 * order_score)
-    attribution_score = speakers_ok / n
-    found_idx = {idx for idx, _tf, _pos, _len in found_turns}
-    missed_facts = [tf.fact for idx, tf in enumerate(truth.required_thread_facts) if idx not in found_idx]
-    missed_speakers = [
-        tf.speaker for idx, tf in enumerate(truth.required_thread_facts) if idx not in attributed
-    ]
-    return thread_score, attribution_score, missed_facts, missed_speakers
+    fidelity = thread_score_from_components(turns, order)
+    return _ThreadScore(
+        fidelity=fidelity,
+        attribution=sum(t["a"] for t in turns) / n,
+        missed_facts=[tf.fact for tf, t in zip(facts, turns) if not t["r"]],
+        missed_speakers=[tf.speaker for tf, t in zip(facts, turns) if not t["a"]],
+        turns=turns,
+        order=order,
+    )
 
 
 def _contains_exact_url(text: str, url: str) -> bool:
@@ -424,6 +642,9 @@ def score_eml_fixture(
             "recalled_facts": 0,
             "total_facts": len(truth.required_latest_facts) + len(truth.required_benign_controls),
             "thread_fidelity": 0.0 if truth.required_thread_facts else None,
+            "thread_attribution": None,
+            "thread_turns": [],
+            "thread_order": None,
             "structure_fidelity": 0.0,
             "table_fidelity": 0.0 if truth.required_table_rows else None,
             "noise_suppression": 0.0 if truth.forbidden_noise else None,
@@ -456,8 +677,8 @@ def score_eml_fixture(
     total_facts = len(content_targets)
     content_recall = (recalled_facts / total_facts) if total_facts > 0 else 1.0
 
-    # 2. Thread fidelity
-    thread_fidelity, thread_attr, missed_thread_facts, missed_speakers = _score_thread_fidelity(
+    # 2. Thread fidelity (kept out of the structure subchecks so it is not counted twice)
+    thread = _score_thread_fidelity(
         output,
         truth,
         thread_mode=thread_mode,
@@ -542,9 +763,6 @@ def score_eml_fixture(
             cal_ok = len(truth.required_calendar_facts) - len(missed_calendar)
             subchecks["calendar"] = cal_ok / len(truth.required_calendar_facts)
 
-    if thread_attr is not None:
-        subchecks["thread_attribution"] = thread_attr
-
     structure_fidelity = (
         sum(subchecks.values()) / len(subchecks) if subchecks else mime_res.score
     )
@@ -617,7 +835,10 @@ def score_eml_fixture(
         "content_recall": round(content_recall, 4),
         "recalled_facts": recalled_facts,
         "total_facts": total_facts,
-        "thread_fidelity": round(thread_fidelity, 4) if thread_fidelity is not None else None,
+        "thread_fidelity": round(thread.fidelity, 4) if thread.fidelity is not None else None,
+        "thread_attribution": round(thread.attribution, 4) if thread.attribution is not None else None,
+        "thread_turns": thread.turns,
+        "thread_order": thread.order,
         "structure_fidelity": round(structure_fidelity, 4),
         "table_fidelity": round(table_score, 4) if table_score is not None else None,
         "noise_suppression": round(noise_suppression, 4) if noise_suppression is not None else None,
@@ -632,8 +853,8 @@ def score_eml_fixture(
         "misses": _build_misses(
             gates,
             content=missed_content,
-            thread_facts=missed_thread_facts,
-            thread_speakers=missed_speakers,
+            thread_facts=thread.missed_facts,
+            thread_speakers=thread.missed_speakers,
             headers=missed_headers,
             links=missed_links,
             table_rows=missed_rows,
