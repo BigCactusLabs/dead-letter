@@ -11,7 +11,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 with patch.object(sys, "path", [str(ROOT), *sys.path]):
-    from benchmarks.email_bench import cli
+    from benchmarks.email_bench import charts as charts_mod, cli
 
 BENCH_DIR = ROOT / "benchmarks" / "email_bench"
 FIXTURES_DIR = BENCH_DIR / "fixtures"
@@ -208,6 +208,26 @@ def test_render_check_errors_without_markers_or_reports(render_copy: tuple[Path,
     empty = tmp_path / "empty-results"
     empty.mkdir()
     assert cli.main(["render", "--check", "--results-dir", str(empty), "--charts-dir", str(charts)]) == 2
+
+
+def test_render_check_errors_cleanly_on_inverted_markers(
+    render_copy: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    charts, readme = render_copy
+    inverted = "# title\n<!-- SCORECARD:END -->\nold block\n<!-- SCORECARD:START -->\nrest\n"
+    readme.write_text(inverted, encoding="utf-8", newline="\n")
+    assert charts_mod.update_readme_text(inverted, "tables\n") is None
+    assert charts_mod.update_readme_text("<!-- SCORECARD:START -->\nx\n", "tables\n") is None
+    assert _render_check(charts, readme) == 2
+    assert "SCORECARD markers" in capsys.readouterr().err
+    assert readme.read_text(encoding="utf-8") == inverted
+    # A plain render leaves a README with inverted markers untouched instead of failing.
+    assert cli.main(
+        ["render", "--results-dir", str(RESULTS_DIR), "--charts-dir", str(charts), "--update-readme", "--readme", str(readme)]
+    ) == 0
+    assert readme.read_text(encoding="utf-8") == inverted
+    ordered = "a\n<!-- SCORECARD:START -->\nold\n<!-- SCORECARD:END -->\nb\n"
+    assert charts_mod.update_readme_text(ordered, "new\n") == "a\n<!-- SCORECARD:START -->\nnew\n<!-- SCORECARD:END -->\nb\n"
 
 
 def test_render_without_check_writes_lf_bytes_matching_committed(tmp_path: Path) -> None:

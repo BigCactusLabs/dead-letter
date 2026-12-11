@@ -72,7 +72,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `.eml` + 3 `.mbox` in 9 categories, adding 13 fixtures drawn from published
   hidden-text and client-markup reports. The charts are redrawn as a score
   matrix with light and dark variants, and the README states that the suite is
-  written by `dead-letter`'s authors.
+  written by `dead-letter`'s authors. Scorer version `2` (stamped in every
+  report) scores Thread from format-neutral turn boundaries and records
+  `thread_attribution` per fixture instead of counting it in Structure; a
+  deterministic `sensitivity` command and README rank-stability tables show
+  which ranks depend on the equal axis weights; and `generate --check`,
+  `render --check` and the `email-bench-windows` CI job verify byte-exact
+  checkouts on Windows.
 
 ### Fixed
 

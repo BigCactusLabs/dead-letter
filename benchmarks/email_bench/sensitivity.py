@@ -21,10 +21,14 @@ Arithmetic and tie rules (all stated again in the rendered output):
 * Ranks are standard competition ranks (1, 2, 2, 4):
   ``rank(i) = 1 + count(score_j > score_i)``. Top 3 is ``rank(i) <= 3``, so a
   tie across the cutoff can put more than three rows in it.
-* No random numbers are drawn here. The one statistical input, the paired 95%
-  interval used to split swaps into resolved and unresolved gaps, is
+* Weight enumeration draws no random numbers. The paired 95% intervals used to
+  classify swaps into resolved and unresolved gaps come from
   ``scorer.paired_headline_diff`` (fixed-seed fixture bootstrap), the same
-  interval the scorecard's paired-difference table prints.
+  interval the scorecard's paired-difference table prints. A pair is only
+  bootstrapped when both reports carry a per-fixture row for every scored
+  fixture; otherwise its swaps are reported as not pairable.
+* Only reports scored by the same ``scorer_version`` (absent means ``"1"``) on
+  the same corpus are compared.
 * Float operations are limited to ``+ - * / sqrt`` (and ``round`` for display).
 """
 
@@ -127,13 +131,42 @@ def family_of(engine: str) -> str:
     return engine
 
 
+def scorer_version_of(report: dict[str, Any]) -> str:
+    """The scorer version a report was scored with; a report without one predates the stamp (``"1"``)."""
+    return str(report.get("scorer_version") or "1")
+
+
+def eml_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
+    """A report's per-fixture ``.eml`` rows, validated as covering every scored fixture.
+
+    Raises ValueError when the rows are missing or empty, when an id is missing,
+    empty or repeated, or when ``aggregates.eml_count`` is present and differs
+    from the number of rows (a truncated fixture list).
+    """
+    engine = report.get("engine")
+    fixtures = report.get("fixtures")
+    rows = fixtures.get("eml") if isinstance(fixtures, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise ValueError(f"{engine}: report has no per-fixture eml rows")
+    ids = [row.get("id") if isinstance(row, dict) else None for row in rows]
+    if not all(isinstance(i, str) and i for i in ids) or len(set(ids)) != len(ids):
+        raise ValueError(f"{engine}: per-fixture eml rows need distinct, non-empty ids")
+    expected = (report.get("aggregates") or {}).get("eml_count")
+    if expected is not None and (isinstance(expected, bool) or expected != len(rows)):
+        raise ValueError(
+            f"{engine}: {len(rows)} per-fixture eml rows do not cover aggregates.eml_count = {expected!r}"
+        )
+    return rows
+
+
 def full_thread_reports(reports: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """Full-thread reports, validated as comparable and ordered by equal-weight score.
 
     Latest-message rows are skipped. Raises ValueError when fewer than two
     full-thread reports remain, when their ``corpus_sha256`` values are missing
-    or differ (incompatible runs are never compared), or when an engine id
-    repeats. The order is equal-weight integer score descending, then engine id.
+    or differ, or their ``scorer_version`` values differ (incompatible runs are
+    never compared), or when an engine id repeats. The order is equal-weight
+    integer score descending, then engine id.
     """
     full = [r for r in reports if r.get("thread_mode") != "latest"]
     if len(full) < 2:
@@ -142,6 +175,11 @@ def full_thread_reports(reports: Sequence[dict[str, Any]]) -> list[dict[str, Any
     if len(shas) != 1 or not shas[0]:
         shown = ", ".join(s[:12] or "<missing>" for s in shas)
         raise ValueError(f"full-thread reports do not share one corpus_sha256 ({shown}); refusing to compare them")
+    versions = sorted({scorer_version_of(r) for r in full})
+    if len(versions) != 1:
+        raise ValueError(
+            f"full-thread reports do not share one scorer_version ({', '.join(versions)}); refusing to compare them"
+        )
     engines = [str(r.get("engine", "")) for r in full]
     if len(set(engines)) != len(engines) or not all(engines):
         raise ValueError("full-thread reports must have distinct, non-empty engine ids")
@@ -415,17 +453,21 @@ class _PairedIntervals:
         self._cache: dict[tuple[int, int], list[float] | None] = {}
 
     def ci95(self, hi: int, lo: int) -> list[float] | None:
-        """Interval of composite(hi) - composite(lo), or None when the two cannot be paired."""
+        """Interval of composite(hi) - composite(lo), or None when the two cannot be paired.
+
+        They cannot be paired when either report's per-fixture rows are missing
+        or incomplete (see eml_rows) or the two fixture id sets differ.
+        """
         key = (hi, lo)
         if key not in self._cache:
             try:
                 result = paired_headline_diff(
-                    self._reports[hi].get("fixtures", {}).get("eml") or [],
-                    self._reports[lo].get("fixtures", {}).get("eml") or [],
+                    eml_rows(self._reports[hi]),
+                    eml_rows(self._reports[lo]),
                     thread_mode=self._thread_mode,
                 )
                 self._cache[key] = [float(result["ci95"][0]), float(result["ci95"][1])]
-            except (ValueError, RuntimeError, KeyError):
+            except (ValueError, RuntimeError, KeyError, TypeError):
                 self._cache[key] = None
         return self._cache[key]
 
@@ -515,10 +557,12 @@ def thread_axis_at(report: dict[str, Any], sep_weight: float, *, attr_weight: fl
     mean of applicable fixtures is rounded to 4 decimals, and fixtures without
     a Thread score are not applicable. A failed conversion that still carries
     a Thread score (``failed`` true, ``thread_fidelity`` not None, no turns)
-    scores 0.0. Raises ValueError when a scored fixture lacks ``thread_turns``.
+    scores 0.0. Raises ValueError when the per-fixture rows are missing or do
+    not cover every scored fixture (see eml_rows), or when a scored fixture
+    lacks ``thread_turns``.
     """
     values: list[float] = []
-    for row in report.get("fixtures", {}).get("eml") or []:
+    for row in eml_rows(report):
         if row.get("thread_fidelity") is None:
             continue
         if row.get("failed"):

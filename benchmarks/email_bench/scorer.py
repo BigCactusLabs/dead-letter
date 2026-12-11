@@ -5,12 +5,13 @@ Pure Python standard library — zero external runtime dependencies.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import html as _html_mod
 import random
 import re
 import statistics
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Sequence
 
 from .corpus import FixtureTruth
 
@@ -228,19 +229,19 @@ THREAD_ATTR_WEIGHT = 0.25
 THREAD_TURN_WEIGHT = 0.85
 THREAD_ORDER_WEIGHT = 0.15
 
-# Leading YAML frontmatter: an opening "---" line, a first line shaped like a YAML
-# key, further non-blank lines, and a closing "---" line. A document that merely
-# starts with a thematic break is left alone.
-_FRONTMATTER_RE = re.compile(
-    r"\A---[ \t]*\r?\n"
-    r"[A-Za-z_][\w.-]*[ \t]*:(?:[ \t][^\r\n]*)?\r?\n"
-    r"(?:[^\r\n]*\S[^\r\n]*\r?\n)*?"
-    r"---[ \t]*(?:\r?\n|\Z)"
-)
+# Leading YAML frontmatter (see _strip_frontmatter): an opening "---" line whose first
+# non-blank successor is shaped like a YAML key, up to a closing "---" or "..." line.
+_FRONTMATTER_OPEN_RE = re.compile(r"---[ \t]*")
+_FRONTMATTER_KEY_RE = re.compile(r"[A-Za-z_][\w.-]*[ \t]*:(?:[ \t].*)?")
+_FRONTMATTER_CLOSE_RE = re.compile(r"(?:---|\.\.\.)[ \t]*")
 _LINE_SPLIT_RE = re.compile(r"\r\n|\r|\n")
 _THREAD_HEADING_RE = re.compile(r"^ {0,3}#{1,6}(?:\s|$)")
-_THREAD_HR_RE = re.compile(r"^ {0,3}([-*_])( *\1){2,} *$")
+_THREAD_HR_RE = re.compile(r"^ {0,3}([-*_])([ \t]*\1){2,}[ \t]*$")
 _QUOTE_RE = re.compile(r"^ {0,3}((?:>[ \t]?)+)")
+# CommonMark code fences: an opening run of 3+ backticks (no backtick in the info
+# string) or 3+ tildes, closed by a run of the same character at least as long.
+_FENCE_OPEN_RE = re.compile(r" {0,3}(?:(`{3,})[^`]*|(~{3,}).*)")
+_FENCE_CLOSE_RE = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*")
 _LIT_QUOTE_RE = re.compile(r"^ {0,3}((?:(?:&gt;|\\>)[ \t]?)+)")
 _EMPTY_QUOTE_LINE_RE = re.compile(r"^ {0,3}(?:>[ \t]*)+$")
 
@@ -270,20 +271,103 @@ def thread_score_from_components(
     return THREAD_TURN_WEIGHT * mean_turn + THREAD_ORDER_WEIGHT * (thread_order or 0.0)
 
 
+def _lines_with_ends(text: str) -> Iterator[tuple[str, int]]:
+    """Each line of text (without its terminator) and the offset just past that terminator."""
+    pos = 0
+    for match in _LINE_SPLIT_RE.finditer(text):
+        yield text[pos : match.start()], match.end()
+        pos = match.end()
+    yield text[pos:], len(text)
+
+
 def _strip_frontmatter(text: str) -> str:
-    return _FRONTMATTER_RE.sub("", text, count=1)
+    """Remove a leading YAML frontmatter block in one linear pass over the lines.
+
+    Line 0 must be "---" (trailing spaces or tabs allowed) and the first
+    non-blank line after it must look like a YAML mapping key ("key:" or
+    "key: value"). Blank, comment and continuation lines may follow, up to a
+    closing "---" or "..." line; everything after that line is returned.
+    Otherwise (an opening thematic break, no key, or no closing line before the
+    end) the text is returned unchanged.
+    """
+    lines = _lines_with_ends(text)
+    first, _end = next(lines)
+    if not _FRONTMATTER_OPEN_RE.fullmatch(first):
+        return text
+    seen_key = False
+    for line, end in lines:
+        if not seen_key:
+            if not line.strip():
+                continue
+            if not _FRONTMATTER_KEY_RE.fullmatch(line):
+                return text
+            seen_key = True
+        elif _FRONTMATTER_CLOSE_RE.fullmatch(line):
+            return text[end:]
+    return text
+
+
+def _strip_quote_levels(line: str, levels: int) -> str:
+    """Line without its first ``levels`` Markdown blockquote markers (all of them when fewer)."""
+    if levels <= 0:
+        return line
+    match = re.match(r" {0,3}(?:>[ \t]?){1,%d}" % levels, line)
+    return line[match.end() :] if match else line
+
+
+def _fenced_lines(lines: list[str]) -> list[bool]:
+    """Per line, whether it belongs to a fenced code block (fence lines included).
+
+    Fences follow CommonMark: ``` or ~~~ (three or more), indented at most three
+    spaces, optionally inside a blockquote; the closing fence uses the same
+    character, at least as many times, with nothing after it but spaces or tabs.
+    A fence opened inside a blockquote ends with that blockquote; an unclosed
+    fence runs to the end of the document.
+    """
+    flags: list[bool] = []
+    fence: tuple[str, int, int] | None = None  # (character, run length, quote depth)
+    for line in lines:
+        depth = _quote_depth(line)
+        if fence is not None:
+            char, length, fence_depth = fence
+            if depth < fence_depth:
+                fence = None  # the enclosing blockquote ended
+            else:
+                flags.append(True)
+                close = _FENCE_CLOSE_RE.fullmatch(_strip_quote_levels(line, fence_depth))
+                if close and close.group(1)[0] == char and len(close.group(1)) >= length:
+                    fence = None
+                continue
+        opening = _FENCE_OPEN_RE.fullmatch(_strip_quote_levels(line, depth))
+        if opening:
+            run = opening.group(1) or opening.group(2)
+            fence = (run[0], len(run), depth)
+        flags.append(bool(opening))
+    return flags
+
+
+def _is_heading_line(line: str, in_fence: bool) -> bool:
+    """An ATX heading, also inside a blockquote, that is not part of a fenced code block."""
+    return not in_fence and bool(_THREAD_HEADING_RE.match(_QUOTE_RE.sub("", line, count=1)))
+
+
+def _is_hr_line(line: str, in_fence: bool) -> bool:
+    """A thematic break, also inside a blockquote, that is not part of a fenced code block."""
+    return not in_fence and bool(_THREAD_HR_RE.match(_QUOTE_RE.sub("", line, count=1)))
 
 
 def _line_normalized_index(lines: list[str]) -> tuple[str, list[int]]:
     """Casefolded per-line normalization joined with spaces, and each character's line index.
 
-    Equal to _normalize_for_match(...).casefold() of the joined lines. Casefolding
-    line by line keeps the index exact when folding changes a string's length.
+    Each line's leading Markdown blockquote markers are dropped first, so a
+    sentence soft-wrapped across two quoted lines reads as one sentence. Equal to
+    _normalize_for_match(...).casefold() of those joined lines. Casefolding line
+    by line keeps the index exact when folding changes a string's length.
     """
     parts: list[str] = []
     char_to_line: list[int] = []
     for idx, line in enumerate(lines):
-        norm = _normalize_for_match(line).casefold()
+        norm = _normalize_for_match(_QUOTE_RE.sub("", line, count=1)).casefold()
         if not norm:
             continue
         if parts:
@@ -302,15 +386,27 @@ def _thread_document(output: str) -> tuple[list[str], str, list[int]]:
 
 
 def _locate_normalized(
-    folded: str, char_to_line: list[int], text: str
+    folded: str,
+    char_to_line: list[int],
+    text: str,
+    claimed: Sequence[tuple[int, int]] = (),
 ) -> tuple[int, int, int, int] | None:
-    """(char_start, char_end, line_start, line_end) of the first match of text, or None."""
+    """(char_start, char_end, line_start, line_end) of a match of text, or None.
+
+    The match is the first occurrence that overlaps no ``[start, end)`` span in
+    claimed, or the first occurrence when every occurrence overlaps one.
+    """
     needle = _normalize_for_match(text).casefold()
     if not needle:
         return None
-    pos = folded.find(needle)
-    if pos < 0:
+    first = folded.find(needle)
+    if first < 0:
         return None
+    pos = first
+    while pos >= 0 and any(pos < c_end and c_start < pos + len(needle) for c_start, c_end in claimed):
+        pos = folded.find(needle, pos + 1)
+    if pos < 0:
+        pos = first
     end = pos + len(needle)
     return pos, end, char_to_line[pos], char_to_line[end - 1]
 
@@ -358,13 +454,16 @@ _THREAD_NOT_APPLICABLE = _ThreadScore(None, None, [], [], [], None)
 def _find_variant(
     folded: str, variants: list[str], start: int, anchor: int, *, last: bool
 ) -> int:
-    """Position of the first variant (in order) found wholly inside [start, anchor + len(variant))."""
+    """Position of the first variant (in order) found wholly inside [start, anchor).
+
+    The whole variant must end before anchor (the start of the fact it names), so
+    a name at the start of a fact's own text is not attribution.
+    """
     for variant in variants:
         v_fold = _normalize_for_match(variant).casefold()
         if not v_fold:
             continue
-        end = anchor + len(v_fold)
-        pos = folded.rfind(v_fold, start, end) if last else folded.find(v_fold, start, end)
+        pos = folded.rfind(v_fold, start, anchor) if last else folded.find(v_fold, start, anchor)
         if pos >= 0:
             return pos
     return -1
@@ -378,10 +477,15 @@ def _turn_separation(
     attributed: bool,
     anchor_line: int,
     lines: list[str],
+    in_fence: list[bool],
     folded: str,
     sender_variants: list[str],
 ) -> float:
-    """Separation credit s for one recovered prior turn (see the Thread axis notes above)."""
+    """Separation credit s for one recovered prior turn (see the Thread axis notes above).
+
+    Headings and thematic breaks count at the start and at the end of the turn
+    alike, inside a blockquote too, but never inside a fenced code block.
+    """
     fact_qd = _quote_depth(lines[ev.line_start])
     prev_qd = _quote_depth(lines[prev.line_end]) if prev is not None else 0
     depth_inc = fact_qd > prev_qd
@@ -394,11 +498,11 @@ def _turn_separation(
     elif anchor_line <= prev.line_end or ev.line_start <= prev.line_end:
         start_s = 0.0
     else:
-        gap = lines[prev.line_end + 1 : anchor_line]
+        gap = range(prev.line_end + 1, anchor_line)
         boundary = (
-            any(_is_blank_block_line(ln) for ln in gap)
-            or any(_THREAD_HEADING_RE.match(ln) for ln in lines[prev.line_end + 1 : anchor_line + 1])
-            or any(_THREAD_HR_RE.match(ln) for ln in gap)
+            any(_is_blank_block_line(lines[i]) for i in gap)
+            or any(_is_heading_line(lines[i], in_fence[i]) for i in range(prev.line_end + 1, anchor_line + 1))
+            or any(_is_hr_line(lines[i], in_fence[i]) for i in gap)
             or fact_qd != prev_qd
             or _quote_depth(lines[anchor_line]) != prev_qd
         )
@@ -413,11 +517,11 @@ def _turn_separation(
         return start_s
 
     # The latest reply follows this turn: its start must be recoverable too.
-    end_gap = lines[ev.line_end + 1 : nxt.line_start]
+    end_gap = range(ev.line_end + 1, nxt.line_start)
     sender_named = _find_variant(folded, sender_variants, ev.char_end, nxt.char_start, last=False) >= 0
     if (
-        any(_THREAD_HEADING_RE.match(ln) or _THREAD_HR_RE.match(ln) for ln in end_gap)
-        or _THREAD_HEADING_RE.match(lines[nxt.line_start])
+        any(_is_heading_line(lines[i], in_fence[i]) or _is_hr_line(lines[i], in_fence[i]) for i in end_gap)
+        or _is_heading_line(lines[nxt.line_start], in_fence[nxt.line_start])
         or _quote_depth(lines[ev.line_end]) > _quote_depth(lines[nxt.line_start])
         or sender_named
     ):
@@ -460,13 +564,23 @@ def _score_thread_fidelity(
         )
 
     lines, folded, char_to_line = _thread_document(output)
+    in_fence = _fenced_lines(lines)
+    targets = [("thread", idx, tf.fact) for idx, tf in enumerate(facts)] + [
+        ("latest", idx, text) for idx, text in enumerate(truth.required_latest_facts)
+    ]
+    # Longest facts are placed first, and each later fact prefers an occurrence that
+    # overlaps none already placed, so a fact contained in another is found in its own turn.
+    by_length = sorted(range(len(targets)), key=lambda k: (-len(_normalize_for_match(targets[k][2]).casefold()), k))
     events: list[_ThreadEvent] = []
-    for kind, texts in (("thread", [tf.fact for tf in facts]), ("latest", truth.required_latest_facts)):
-        for idx, text in enumerate(texts):
-            span = _locate_normalized(folded, char_to_line, text)
-            if span is not None:
-                events.append(_ThreadEvent(kind, idx, *span))
-    events.sort(key=lambda ev: ev.char_start)
+    claimed: list[tuple[int, int]] = []
+    for k in by_length:
+        kind, idx, text = targets[k]
+        span = _locate_normalized(folded, char_to_line, text, claimed)
+        if span is not None:
+            events.append(_ThreadEvent(kind, idx, *span))
+            claimed.append((span[0], span[1]))
+    # Document order; facts starting at one position keep thread-then-latest, index order.
+    events.sort(key=lambda ev: (ev.char_start, ev.kind != "thread", ev.index))
 
     sender = truth.required_headers.get("sender", "")
     sender_variants = _speaker_variants(sender) if sender else []
@@ -490,6 +604,7 @@ def _score_thread_fidelity(
             attributed=attributed,
             anchor_line=anchor_line,
             lines=lines,
+            in_fence=in_fence,
             folded=folded,
             sender_variants=sender_variants,
         )
@@ -641,7 +756,8 @@ def score_eml_fixture(
             "content_recall": 0.0,
             "recalled_facts": 0,
             "total_facts": len(truth.required_latest_facts) + len(truth.required_benign_controls),
-            "thread_fidelity": 0.0 if truth.required_thread_facts else None,
+            # Latest mode never scores Thread, so a failed latest conversion stays not applicable.
+            "thread_fidelity": 0.0 if (truth.required_thread_facts and thread_mode != "latest") else None,
             "thread_attribution": None,
             "thread_turns": [],
             "thread_order": None,

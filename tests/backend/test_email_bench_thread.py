@@ -17,7 +17,7 @@ from unittest.mock import patch
 import pytest
 
 with patch.object(sys, "path", [str(Path(__file__).resolve().parents[2]), *sys.path]):
-    from benchmarks.email_bench import corpus, runner, scorer
+    from benchmarks.email_bench import charts, corpus, runner, scorer
 
 BENCH_DIR = Path(__file__).resolve().parents[2] / "benchmarks" / "email_bench"
 FIXTURES_DIR = BENCH_DIR / "fixtures"
@@ -107,13 +107,14 @@ def test_line_index_matches_global_normalization_on_committed_outputs(engine: st
         if truth.kind != "eml":
             continue
         out = _output_text(outputs[f"eml::{fid}"])
-        body = scorer._strip_frontmatter(out)
         lines, folded, char_to_line = scorer._thread_document(out)
-        # Per-line normalization joined with spaces equals global normalization of the same body.
-        assert folded == scorer._normalize_for_match(body).casefold(), (engine, fid)
+        # Per-line normalization joined with spaces equals global normalization of the same
+        # body once each line's leading blockquote markers are dropped.
+        unquoted = [_unquote(ln) for ln in lines]
+        global_fold = scorer._normalize_for_match("\n".join(unquoted)).casefold()
+        assert folded == global_fold, (engine, fid)
         assert len(char_to_line) == len(folded)
         assert char_to_line == sorted(char_to_line)
-        global_fold = scorer._normalize_for_match(out).casefold()
         for text in [tf.fact for tf in truth.required_thread_facts] + list(truth.required_latest_facts):
             needle = scorer._normalize_for_match(text).casefold()
             span = scorer._locate_normalized(folded, char_to_line, text)
@@ -125,12 +126,18 @@ def test_line_index_matches_global_normalization_on_committed_outputs(engine: st
             assert folded[char_start:char_end] == needle
             assert folded.find(needle) == char_start
             covered = " ".join(
-                n for n in (scorer._normalize_for_match(ln).casefold() for ln in lines[line_start : line_end + 1]) if n
+                n
+                for n in (scorer._normalize_for_match(ln).casefold() for ln in unquoted[line_start : line_end + 1])
+                if n
             )
             assert needle in covered, (engine, fid, text)
-            assert scorer._normalize_for_match(lines[line_start]).strip()
-            assert scorer._normalize_for_match(lines[line_end]).strip()
+            assert scorer._normalize_for_match(unquoted[line_start]).strip()
+            assert scorer._normalize_for_match(unquoted[line_end]).strip()
     assert located > 0
+
+
+def _unquote(line: str) -> str:
+    return scorer._QUOTE_RE.sub("", line, count=1)
 
 
 # --- committed rows carry consistent components --------------------------------
@@ -242,9 +249,11 @@ def test_collapsed_quote_line_loses_separation_only_for_collapsed_turns() -> Non
 # --- format-neutral boundaries ---------------------------------------------------
 
 
-@pytest.mark.parametrize("line", ["---", "***", "___", "* * *", " - - -", "_ _ _ _", "   ***"])
+@pytest.mark.parametrize("line", ["---", "***", "___", "* * *", " - - -", "_ _ _ _", "   ***", "*\t*\t*", "-\t- -\t"])
 def test_thematic_breaks_are_recognized(line: str) -> None:
     assert scorer._THREAD_HR_RE.match(line)
+    assert scorer._is_hr_line(line, False) and scorer._is_hr_line("> " + line, False)
+    assert not scorer._is_hr_line(line, True)
 
 
 @pytest.mark.parametrize("line", ["--", "**bold**", "- item", "-- ", "    ---", "*-*"])
@@ -433,6 +442,19 @@ def test_not_applicable_rows_have_empty_components() -> None:
 
     failed = scorer.score_eml_fixture("", five_turn, error="RuntimeError: boom")
     assert failed["thread_fidelity"] == 0.0
+    # Latest mode never scores Thread, so a failed latest conversion is not applicable either.
+    failed_latest = scorer.score_eml_fixture("", five_turn, thread_mode="latest", error="RuntimeError: boom")
+    assert failed_latest["failed"] is True
+    assert (failed_latest["thread_fidelity"], failed_latest["thread_turns"], failed_latest["thread_order"]) == (
+        None,
+        [],
+        None,
+    )
+    assert scorer.score_eml_fixture("", five_turn, thread_mode="full", error="boom")["thread_fidelity"] == 0.0
+    latest_rows = [failed_latest, scorer.score_eml_fixture(docs["newest_first"], five_turn, thread_mode="latest")]
+    assert scorer.aggregate_scores(latest_rows, [], [], thread_mode="latest", supports_native_mbox=False)[
+        "thread_fidelity"
+    ] is None
     assert (failed["thread_attribution"], failed["thread_turns"], failed["thread_order"]) == (None, [], None)
     failed_na = scorer.score_eml_fixture("", not_thread, error="RuntimeError: boom")
     assert (failed_na["thread_fidelity"], failed_na["thread_turns"], failed_na["thread_order"]) == (None, [], None)
@@ -477,3 +499,249 @@ def test_thread_score_from_components() -> None:
     assert scorer.thread_score_from_components(half, None, sep_weight=0.0, attr_weight=0.0) == 1.0
     assert scorer.thread_score_from_components(half, None, sep_weight=0.5, attr_weight=0.0) == 0.75
     assert scorer.thread_score_from_components(half, None, sep_weight=0.2, attr_weight=0.4) == pytest.approx(0.9)
+
+
+# --- frontmatter: linear scan, blank lines, unclosed blocks ---------------------------------
+
+
+def test_frontmatter_with_blank_and_comment_lines_is_stripped() -> None:
+    assert scorer._strip_frontmatter("---\nsubject: x\n\nto: Alice Chen\n---\nbody\n") == "body\n"
+    assert scorer._strip_frontmatter("---\n\nsubject: x\n# comment\n  continued: y\n...\nbody") == "body"
+    assert scorer._strip_frontmatter("---  \nsubject: x\t\n---\t\n\nbody") == "\nbody"
+    assert scorer._strip_frontmatter("---\nsubject:\n---") == ""
+
+    truth = _truths()["gmail_01_two_turn_sync"]
+    (tf,) = truth.required_thread_facts
+    # The planted speaker and fact appear only inside frontmatter that contains a blank line.
+    planted = f"---\nsubject: x\n\nto: {tf.speaker}\nnote: {tf.fact}\n---\n\n{truth.required_latest_facts[0]}\n"
+    scored = scorer.score_eml_fixture(planted, truth)
+    assert scored["thread_turns"] == [{"r": 0, "a": 0, "s": 0.0}]
+    assert scored["thread_fidelity"] == 0.0
+    assert scored["misses"]["thread_facts"] == [tf.fact]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "---\n\nAlice Chen wrote:\n\nProposed text\n\n---\n",  # opening thematic break
+        "---\n# Title\nkey: value\n---\n",  # first non-blank line is not a YAML key
+        "---\n---\nkey: value\n---\n",  # closed before any key
+        "---\nkey: value\nno closing line\n",  # never closed
+        "--- \n",
+        "",
+        "body only\n",
+    ],
+)
+def test_text_that_is_not_frontmatter_is_preserved(text: str) -> None:
+    assert scorer._strip_frontmatter(text) == text
+
+
+def test_unclosed_frontmatter_scan_is_linear() -> None:
+    # The former regex backtracked exponentially in the number of unclosed lines with two
+    # non-blank characters (2 ** 64 paths here) and quadratically in one long line, so
+    # either input would not finish; a linear scan returns at once.
+    many_lines = "---\nsubject: x\n" + "ab\n" * 64
+    long_line = "---\nsubject: x\n" + "a " * 200_000 + "\n"
+    assert scorer._strip_frontmatter(many_lines) == many_lines
+    assert scorer._strip_frontmatter(long_line) == long_line
+    truth = _truths()["gmail_01_two_turn_sync"]
+    assert scorer.score_eml_fixture(many_lines, truth)["thread_turns"] == [{"r": 0, "a": 0, "s": 0.0}]
+
+
+# --- quoted soft wraps ----------------------------------------------------------------------
+
+
+def test_fact_soft_wrapped_across_quoted_lines_is_recovered() -> None:
+    truth = _truths()["gmail_03_five_turn_release"]
+    maya = truth.required_thread_facts[0]
+    assert maya.fact == "Release candidate GM-301 tagged at commit 8f19c2a."
+    md = (
+        _hdr(truth)
+        + truth.required_latest_facts[0]
+        + f"\n\n> On Mon, {maya.speaker} wrote:\n> Release candidate GM-301\n> tagged at commit 8f19c2a.\n"
+    )
+    scored = scorer.score_eml_fixture(md, truth)
+    assert scored["thread_turns"][0] == {"r": 1, "a": 1, "s": 1.0}
+    assert maya.fact not in scored["misses"].get("thread_facts", [])
+    lines, folded, char_to_line = scorer._thread_document(md)
+    start, end, line_start, line_end = scorer._locate_normalized(folded, char_to_line, maya.fact)
+    assert (lines[line_start], lines[line_end]) == ("> Release candidate GM-301", "> tagged at commit 8f19c2a.")
+    assert ">" not in folded
+
+
+# --- headings and thematic breaks in blockquotes and code fences ------------------------------
+
+
+def _apple_quoted(between_bob_and_alice: str, alice_head: str = "> ") -> tuple[corpus.FixtureTruth, str]:
+    """Bob's then Alice's turn inside one blockquote, so quote depth cannot separate them."""
+    truth = _truths()["apple_01_nested_reply"]
+    alice, bob = truth.required_thread_facts
+    md = (
+        _hdr(truth)
+        + f"{truth.required_latest_facts[0]}\n"
+        + f"> {bob.speaker} wrote:\n> {bob.fact}\n"
+        + between_bob_and_alice
+        + f"{alice_head}{alice.speaker} wrote:\n> {alice.fact}\n"
+    )
+    return truth, md
+
+
+def test_heading_inside_blockquote_separates_turns() -> None:
+    truth, md = _apple_quoted("", alice_head="> ## ")
+    scored = scorer.score_eml_fixture(md, truth)
+    assert scored["thread_turns"] == [{"r": 1, "a": 1, "s": 1.0}] * 2
+    truth, plain = _apple_quoted("")
+    assert scorer.score_eml_fixture(plain, truth)["thread_turns"][0] == {"r": 1, "a": 1, "s": 0.5}
+
+
+@pytest.mark.parametrize("hr", ["> * * *\n", "> ---\n", ">\t-\t-\t-\n"])
+def test_thematic_break_inside_blockquote_separates_turns(hr: str) -> None:
+    truth, md = _apple_quoted(hr)
+    assert scorer.score_eml_fixture(md, truth)["thread_turns"] == [{"r": 1, "a": 1, "s": 1.0}] * 2
+    truth, plain = _apple_quoted("> Thanks.\n")
+    assert scorer.score_eml_fixture(plain, truth)["thread_turns"][0] == {"r": 1, "a": 1, "s": 0.5}
+
+
+def test_tab_separated_thematic_break_separates_turns() -> None:
+    truth = _truths()["gmail_01_two_turn_sync"]
+    (tf,) = truth.required_thread_facts
+    md = f"{truth.required_latest_facts[0]}\n*\t*\t*\n{tf.speaker} wrote:\n{tf.fact}\n"
+    scored = scorer.score_eml_fixture(md, truth)
+    assert scored["thread_turns"] == [{"r": 1, "a": 1, "s": 1.0}]
+    assert scored["thread_fidelity"] == 1.0
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~~"])
+def test_heading_inside_fenced_code_is_not_a_turn_boundary(fence: str) -> None:
+    truth = _truths()["gmail_01_two_turn_sync"]
+    (tf,) = truth.required_thread_facts
+    latest = truth.required_latest_facts[0]
+    # Turn start: a literal "## Speaker" line inside a code block only line-breaks the turn.
+    fenced = f"{latest}\n{fence}text\n## {tf.speaker} wrote:\n{tf.fact}\n{fence}\n"
+    assert scorer.score_eml_fixture(fenced, truth)["thread_turns"] == [{"r": 1, "a": 1, "s": 0.5}]
+    unfenced = f"{latest}\n## {tf.speaker} wrote:\n{tf.fact}\n"
+    assert scorer.score_eml_fixture(unfenced, truth)["thread_turns"] == [{"r": 1, "a": 1, "s": 1.0}]
+
+    # Turn end: the same helper decides whether a heading marks where the latest reply starts.
+    end_fenced = f"**{tf.speaker}**: {tf.fact}\n\n{fence}\n## Reply\n{fence}\n{latest}\n"
+    assert scorer.score_eml_fixture(end_fenced, truth)["thread_turns"] == [{"r": 1, "a": 1, "s": 0.0}]
+    end_unfenced = f"**{tf.speaker}**: {tf.fact}\n\n## Reply\n{latest}\n"
+    assert scorer.score_eml_fixture(end_unfenced, truth)["thread_turns"] == [{"r": 1, "a": 1, "s": 1.0}]
+    end_quoted = f"> **{tf.speaker}**: {tf.fact}\n> ## Reply\n> {latest}\n"
+    assert scorer.score_eml_fixture(end_quoted, truth)["thread_turns"] == [{"r": 1, "a": 1, "s": 1.0}]
+
+
+def test_fenced_lines_follow_commonmark_fences() -> None:
+    lines = [
+        "intro",
+        "```python",
+        "## not a heading",
+        "~~~",  # a different character does not close
+        "````",  # a longer run of the same character does
+        "## heading",
+        "> ~~~",
+        "> ## quoted code",
+        "> ~~~",
+        "> ```",
+        "> code",
+        "after the blockquote ends",
+        "~~~ unclosed",
+        "> ~~~",  # inside a top-level fence a quoted fence line is content
+        "## still code",
+    ]
+    assert scorer._fenced_lines(lines) == [
+        False, True, True, True, True, False, True, True, True, True, True, False, True, True, True,
+    ]
+    assert scorer._fenced_lines(["``` a`b", "## x"]) == [False, False]  # backtick in the info string
+    assert scorer._is_heading_line("> ## Speaker", False)
+    assert scorer._is_heading_line(">> # Speaker", False)
+    assert not scorer._is_heading_line("> ## Speaker", True)
+    assert not scorer._is_heading_line("    ## indented code", False)
+
+
+# --- attribution must precede the fact -------------------------------------------------------
+
+
+def test_speaker_name_inside_the_fact_is_not_attribution() -> None:
+    truth = corpus.FixtureTruth(
+        id="synthetic_name_in_fact",
+        filename="synthetic.eml",
+        kind="eml",
+        category="threads_plaintext",
+        required_headers={"subject": "Review", "sender": "Bob Stone <bob@example.com>"},
+        required_latest_facts=["Bob Stone will ship build GM-900 on Friday."],
+        required_thread_facts=[
+            corpus.ThreadFact(speaker="Alice Chen", fact="Alice Chen was invited to review GM-899.")
+        ],
+    )
+    latest, (tf,) = truth.required_latest_facts[0], truth.required_thread_facts
+    # Newest first: no speaker precedes the prior turn; its fact merely starts with the name.
+    scored = scorer.score_eml_fixture(f"{latest}\n\n{tf.fact}\n", truth)
+    assert scored["thread_turns"] == [{"r": 1, "a": 0, "s": 0.0}]
+    assert scored["misses"]["thread_speakers"] == ["Alice Chen"]
+    # Oldest first: the latest fact starting with the sender's name does not mark where the reply starts.
+    scored = scorer.score_eml_fixture(f"**{tf.speaker}**: {tf.fact}\n\n{latest}\n", truth)
+    assert scored["thread_turns"] == [{"r": 1, "a": 1, "s": 0.0}]
+    named = scorer.score_eml_fixture(f"**{tf.speaker}**: {tf.fact}\n\n**Bob Stone**: {latest}\n", truth)
+    assert named["thread_turns"] == [{"r": 1, "a": 1, "s": 1.0}]
+
+
+# --- overlapping facts -------------------------------------------------------------------------
+
+
+def _nested_fact_truth(*, short_first: bool) -> corpus.FixtureTruth:
+    facts = [corpus.ThreadFact("Alice", "Approve plan A"), corpus.ThreadFact("Bob", "plan A")]
+    return corpus.FixtureTruth(
+        id="synthetic_nested_facts",
+        filename="synthetic.eml",
+        kind="eml",
+        category="threads_plaintext",
+        required_thread_facts=list(reversed(facts)) if short_first else facts,
+    )
+
+
+@pytest.mark.parametrize("short_first", [False, True])
+def test_fact_contained_in_another_is_found_in_its_own_turn(short_first: bool) -> None:
+    truth = _nested_fact_truth(short_first=short_first)
+    md = "**Alice**: Approve plan A\n\n**Bob**: plan A\n"
+    scored = scorer.score_eml_fixture(md, truth)
+    assert scored["thread_turns"] == [{"r": 1, "a": 1, "s": 1.0}] * 2
+    assert scored["thread_fidelity"] == 1.0
+
+    lines, folded, char_to_line = scorer._thread_document(md)
+    approve = scorer._locate_normalized(folded, char_to_line, "Approve plan A")
+    plan = scorer._locate_normalized(folded, char_to_line, "plan A", [approve[:2]])
+    assert plan[0] >= approve[1] and plan[2] == 2
+    # Without claimed spans the first occurrence is used; when every occurrence overlaps, too.
+    assert scorer._locate_normalized(folded, char_to_line, "plan A")[0] < approve[1]
+    only_once = scorer._thread_document("Approve plan A\n")
+    first = scorer._locate_normalized(only_once[1], only_once[2], "plan A", [(0, 14)])
+    assert first[:2] == (8, 14)
+
+
+# --- Thread losses in the scorecard --------------------------------------------------------------
+
+
+def test_publisher_thread_separation_losses_are_listed() -> None:
+    reports = [_report(engine) for engine in ENGINES]
+    lines = charts._publisher_miss_lines(reports)
+    plain_02 = [ln for ln in lines if ln.startswith("| `plain_02_inline_interleaved` |")]
+    preset = [ln for ln in plain_02 if ln.endswith("| dead-letter (MCP preset) |")]
+    assert preset == [
+        "| `plain_02_inline_interleaved` | thread separation: 1 turn lost boundary credit (thread 0.75) "
+        "| dead-letter (MCP preset) |"
+    ]
+    library = [ln for ln in plain_02 if ln.endswith("| dead-letter (library defaults, full thread) |")]
+    assert len(library) == 1 and "noise kept: `SIG_NOISE_PT202`" in library[0]
+    assert "thread separation: 1 turn lost boundary credit (thread 0.75)" in library[0]
+    # The preset's other lost-credit fixtures are still listed beside it.
+    preset_fixtures = {ln.split(" | ")[0] for ln in lines if "dead-letter (MCP preset)" in ln or ln.endswith("| all |")}
+    assert {"| `attach_06_forwarded_rfc822`", "| `safety_adv_08_stylesheet_class_hidden`"} <= preset_fixtures
+
+    row = {"thread_fidelity": 0.6, "thread_turns": [{"r": 1, "a": 1, "s": 0.5}] * 2, "thread_order": 0.0}
+    assert charts._thread_loss_parts(row) == [
+        "thread separation: 2 turns lost boundary credit",
+        "thread order: credit 0.00 (thread 0.60)",
+    ]
+    assert charts._thread_loss_parts({"thread_fidelity": 1.0, "thread_turns": [], "thread_order": None}) == []
+    assert charts._thread_loss_parts({"thread_fidelity": None, "thread_turns": [], "thread_order": None}) == []

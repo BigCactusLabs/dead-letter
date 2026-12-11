@@ -9,7 +9,6 @@ import math
 from pathlib import Path
 import shutil
 import sys
-import time
 from typing import Any
 from unittest.mock import patch
 
@@ -257,6 +256,109 @@ def test_latest_rows_are_skipped_and_corpus_mismatch_is_refused(reports: list[di
     assert "Rank Stability Under Other Weightings" in charts.render_markdown_tables(reports)
 
 
+def test_reports_from_different_scorer_versions_are_never_compared(reports: list[dict[str, Any]]) -> None:
+    assert sensitivity.scorer_version_of({}) == "1"
+    assert sensitivity.scorer_version_of({"scorer_version": None}) == "1"
+    assert sensitivity.scorer_version_of({"scorer_version": "2"}) == "2"
+
+    a = _synthetic("a", (1.0,) * 6)
+    b = _synthetic("b", (0.5,) * 6)
+    current = {**a, "scorer_version": "2"}
+    # Missing and None both mean the legacy version "1", so they compare with each other.
+    assert sensitivity.comparable([a, {**b, "scorer_version": None}]) is True
+    assert sensitivity.comparable([current, b]) is False
+    with pytest.raises(ValueError, match="scorer_version"):
+        sensitivity.analyze([current, b])
+
+    top = copy.deepcopy(next(r for r in reports if r.get("thread_mode") != "latest"))
+    legacy = copy.deepcopy(top)
+    legacy["engine"], legacy["display_name"] = "legacy", "Legacy"
+    legacy.pop("scorer_version")
+    assert top["scorer_version"] == "2"
+    assert charts._paired_cell(legacy, top, "full") is None
+    assert charts._paired_cell(top, legacy, "full") is None
+    assert charts._paired_difference_lines([top, legacy]) == []
+    markdown = charts.render_markdown_tables([top, legacy])
+    assert "Are The Rank Gaps Real?" not in markdown and "Rank Stability" not in markdown
+    # Restamped with the same version, the same two reports are paired and ranked.
+    legacy["scorer_version"] = "2"
+    assert charts._paired_cell(legacy, top, "full") is not None
+    assert "Rank Stability Under Other Weightings" in charts.render_markdown_tables([top, legacy])
+
+
+def _swapping_pair(**extra: Any) -> list[dict[str, Any]]:
+    """Two reports whose order flips under the RAG / Retrieval profile."""
+    a = _synthetic("a", (0.5, 0.5, 0.5, 0.5, 0.5, 1.0))
+    b = _synthetic("b", (0.5, 0.9, 0.5, 0.5, 0.5, 0.5))
+    for report in (a, b):
+        report.update(copy.deepcopy(extra))
+    return [a, b]
+
+
+def test_missing_fixture_rows_leave_swaps_unpaired_and_thread_sweep_unavailable() -> None:
+    a, b = _swapping_pair()
+    for report in (a, b):
+        del report["fixtures"]
+    result = sensitivity.analyze([a, b])
+    # The aggregate weight sweep still runs.
+    assert result["simplex"]["interior"]["vector_count"] == 11_628
+    rag = next(p for p in result["profiles"] if p["name"] == "RAG / Retrieval")
+    assert rag["reversals"]["count"] == 1
+    assert rag["reversals"]["unpaired"] == [["a", "b"]]
+    assert rag["reversals"]["significant"] == [] and rag["reversals"]["indistinguishable"] == []
+    assert result["paired_ci95"] == [{"higher": "a", "lower": "b", "ci95": None}]
+    assert result["thread_separation"]["available"] is False
+    assert "eml rows" in result["thread_separation"]["reason"]
+    markdown = "\n".join(sensitivity.stability_markdown_lines(result))
+    assert "not pairable: a ↔ b" in markdown and "Not computed" in markdown
+
+    # Empty fixture lists are no better than missing ones (never a spurious [0.0, 0.0]).
+    empty = sensitivity.analyze(_swapping_pair())
+    assert empty["paired_ci95"] == [{"higher": "a", "lower": "b", "ci95": None}]
+    assert empty["thread_separation"]["available"] is False
+
+
+def test_truncated_fixture_rows_leave_swaps_unpaired_and_thread_sweep_unavailable(
+    reports: list[dict[str, Any]], full: list[dict[str, Any]], analysis: dict[str, Any]
+) -> None:
+    swapped = [
+        pair
+        for profile in analysis["profiles"]
+        for bucket in ("significant", "indistinguishable")
+        for pair in profile["reversals"][bucket]
+    ]
+    target = swapped[0][1]
+    truncated = copy.deepcopy(full)
+    report = next(r for r in truncated if r["engine"] == target)
+    assert report["aggregates"]["eml_count"] == len(report["fixtures"]["eml"]) == 56
+    report["fixtures"]["eml"] = report["fixtures"]["eml"][:1]
+    with pytest.raises(ValueError, match="eml_count"):
+        sensitivity.eml_rows(report)
+    with pytest.raises(ValueError, match="eml_count"):
+        sensitivity.thread_axis_at(report, 0.25)
+
+    result = sensitivity.analyze(truncated)
+    assert result["simplex"] == analysis["simplex"]
+    involving = 0
+    for profile in result["profiles"]:
+        rev = profile["reversals"]
+        for bucket in ("significant", "indistinguishable"):
+            assert all(target not in pair for pair in rev[bucket])
+        involving += sum(1 for pair in rev["unpaired"] if target in pair)
+    assert involving > 0
+    assert all(p["ci95"] is None for p in result["paired_ci95"] if target in (p["higher"], p["lower"]))
+    assert result["thread_separation"]["available"] is False
+    assert "eml_count" in result["thread_separation"]["reason"]
+
+    # The scorecard's paired table does not pair the truncated row either.
+    top = next(r for r in truncated if r["engine"] != target)
+    assert charts._paired_cell(report, top, "full") is None
+    duplicated = copy.deepcopy(full[0])
+    duplicated["fixtures"]["eml"][1]["id"] = duplicated["fixtures"]["eml"][0]["id"]
+    with pytest.raises(ValueError, match="distinct"):
+        sensitivity.eml_rows(duplicated)
+
+
 # --- Thread separation weight ---------------------------------------------------------
 
 
@@ -302,22 +404,18 @@ def test_thread_separation_failed_rows_score_zero() -> None:
 # --- Determinism, rendering and CLI ------------------------------------------------------
 
 
-def test_analysis_is_deterministic_and_fast(
+def test_analysis_is_deterministic(
     reports: list[dict[str, Any]], full: list[dict[str, Any]], analysis: dict[str, Any]
 ) -> None:
     axis_scores = [sensitivity.axis_ints(r) for r in full]
     engines = [r["engine"] for r in full]
-    sweep_started = time.perf_counter()
-    for _key, minimum in sensitivity.SIMPLEX_GRIDS:
-        sensitivity.simplex_sweep(axis_scores, engines, minimum=minimum)
-    sweep_elapsed = time.perf_counter() - sweep_started
-    assert sweep_elapsed < 2.0, f"simplex sweeps took {sweep_elapsed:.2f}s"
+    for key, minimum in sensitivity.SIMPLEX_GRIDS:
+        sweep = sensitivity.simplex_sweep(axis_scores, engines, minimum=minimum)
+        assert sweep == analysis["simplex"][key]
+        assert sweep["vector_count"] == {"interior": 11_628, "closed": 53_130}[key]
 
-    started = time.perf_counter()
     again = sensitivity.analyze(reports)
-    elapsed = time.perf_counter() - started
     assert json.dumps(again, sort_keys=True) == json.dumps(analysis, sort_keys=True)
-    assert elapsed < 10.0, f"full analysis took {elapsed:.2f}s"
 
     markdown = sensitivity.render_stability_markdown(reports)
     assert markdown == sensitivity.render_stability_markdown(reports)

@@ -613,11 +613,13 @@ def test_charts_tables_mark_indistinguishable_rows_and_list_own_misses() -> None
     own_b = copy.deepcopy(own)
     own_b["engine"], own_b["display_name"] = "dead-letter-y", "dead-letter (y)"
     own_b["fixtures"]["eml"][0]["misses"] = {"noise_kept": ["SIG_NOISE"]}
-    split = [line for line in charts._publisher_miss_lines([own, own_b]) if line.startswith("| `")]
+    # Only the planted fixture's lines (other fixtures can also list Thread credit lost).
+    first = f"| `{own['fixtures']['eml'][0]['id']}` |"
+    split = [line for line in charts._publisher_miss_lines([own, own_b]) if line.startswith(first)]
     assert len(split) == 2
     assert "table row" in split[0] and split[0].endswith("| dead-letter (x) |")
     assert "noise kept: `SIG_NOISE`" in split[1] and split[1].endswith("| dead-letter (y) |")
-    same = [line for line in charts._publisher_miss_lines([own, copy.deepcopy(own)]) if line.startswith("| `")]
+    same = [line for line in charts._publisher_miss_lines([own, copy.deepcopy(own)]) if line.startswith(first)]
     assert len(same) == 1 and same[0].endswith("| all |")
 
 
