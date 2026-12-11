@@ -529,7 +529,7 @@ requires-dist = [
     { name = "dead-letter", extras = ["cli"], marker = "extra == 'ui'" },
     { name = "dead-letter", extras = ["ui", "mcp", "benchmark"], marker = "extra == 'dev'" },
     { name = "fastapi", marker = "extra == 'ui'", specifier = ">=0.136.0" },
-    { name = "html-to-markdown", specifier = ">=3.1.0,<4.0" },
+    { name = "html-to-markdown", specifier = ">=3.1.0,<5.0" },
     { name = "httpx", marker = "extra == 'ui'", specifier = ">=0.28.0" },
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.100" },
     { name = "icalendar", specifier = ">=7.3.1" },
@@ -581,15 +581,14 @@ wheels = [
 
 [[package]]
 name = "html-to-markdown"
-version = "3.24.0"
+version = "4.0.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/a2/8d/12916aeed0c0b3e7dcf17dad4fbe4150adcdff78c297d863964ab690341a/html_to_markdown-3.24.0.tar.gz", hash = "sha256:c556a64d1efb830d21707bb58907137100ee5006fa210b29dd0c8fd736b1d268", size = 6226850, upload-time = "2026-11-30T11:34:32.23Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/37/ce/86a9ec1d5f2194bded2340bbb7df8bb536dc1c6873cb40cf143201d57dc5/html_to_markdown-4.0.0.tar.gz", hash = "sha256:dba292b44b916f8cf63554503faa8d1ed3d8b41236b76a6f064be79b762ed495", size = 6241537, upload-time = "2026-12-08T16:26:39.209Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/69/da/a5fea25dc970db29fed0dc24d080a62fd8339d814d6f357da9ab75de222b/html_to_markdown-3.24.0-cp311-abi3-macosx_15_0_arm64.whl", hash = "sha256:8ca1ff165345d137de4a472d5415b3a20102f09de7feec95c3686e7413f74002", size = 8194289, upload-time = "2026-11-30T11:34:20.876Z" },
-    { url = "https://files.pythonhosted.org/packages/72/aa/774697c612594e57b83c178f618acae4aa3296825d36c7a61d0bb0ca664e/html_to_markdown-3.24.0-cp311-abi3-macosx_15_0_x86_64.whl", hash = "sha256:fb7fd7007130efe5819a19e214ec93a5013d90ddb02cbfc32403e093a8aa8f79", size = 8671403, upload-time = "2026-11-30T11:34:22.934Z" },
-    { url = "https://files.pythonhosted.org/packages/56/dc/0bc473d4fcec68af0ad660790069f57255fd50f50c0df4cc2612a724adfe/html_to_markdown-3.24.0-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:d61f56d1104234319be0b0829b0143d853db2ff8bceaa1cad2f3889bc5442618", size = 8437302, upload-time = "2026-11-30T11:34:25.014Z" },
-    { url = "https://files.pythonhosted.org/packages/d5/97/4df7705e32961212106cbbb040269d2252075c903e6876a51803f5f096a5/html_to_markdown-3.24.0-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:e18332febed7110fbec92031a14ca75d91bfd22be2214b055fb7b38392aa2faf", size = 8934868, upload-time = "2026-11-30T11:34:27.236Z" },
-    { url = "https://files.pythonhosted.org/packages/26/8e/c4d653ac0305663f6085635095238775f14d89c74e4212e04fc479eda97c/html_to_markdown-3.24.0-cp311-abi3-win_amd64.whl", hash = "sha256:6de6ce2a4198fe171b69aff46d8143702d7e8074ec13a75f5885f44e9c8dddd0", size = 8991300, upload-time = "2026-11-30T11:34:29.963Z" },
+    { url = "https://files.pythonhosted.org/packages/68/df/3c8c57cb32847516104c2b0ab788bdc9f8bf6f80ea7890d1f342fa004d9c/html_to_markdown-4.0.0-cp311-abi3-macosx_15_0_arm64.whl", hash = "sha256:4fb261df7dc5f278ed667e1b8ddfb774b15c2b973278e4c37a4597eabf2c6219", size = 8252922, upload-time = "2026-12-08T16:26:31.717Z" },
+    { url = "https://files.pythonhosted.org/packages/c5/15/cbfb4d722011fa98d9e528d2f0d6764e5caaee558020d28496c23da96da0/html_to_markdown-4.0.0-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:4bdea995107e6a3930f908485d7350fe5e5676392187449dc8a40e1928ae0e0d", size = 8498344, upload-time = "2026-12-08T16:26:33.534Z" },
+    { url = "https://files.pythonhosted.org/packages/70/8e/17d613a33b25e61ae13bcccb733e4101eb77d7a6b5fec7f134aac55aef80/html_to_markdown-4.0.0-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:d73c4deb8e1fcb3361483cb8122f9ef46965db342ea8ea4e4d057c2b1204293d", size = 8999586, upload-time = "2026-12-08T16:26:35.28Z" },
+    { url = "https://files.pythonhosted.org/packages/cc/79/39e91f20bab2c5970ff6707893c5e6acc3d62f53b334f1d16e86469047a2/html_to_markdown-4.0.0-cp311-abi3-win_amd64.whl", hash = "sha256:53069142b29c03869e213fc3ea718d4c62f51191ac8f2f1360fb26d93e5d1a14", size = 9054667, upload-time = "2026-12-08T16:26:37.505Z" },
 ]
 
 [[package]]
