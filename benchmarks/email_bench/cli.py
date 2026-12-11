@@ -9,10 +9,17 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 from typing import Any, Sequence
 
 from .adapters import ADAPTERS, DEFAULT_REPEAT
-from .charts import render_charts_and_tables
+from .charts import (
+    expected_chart_files,
+    load_results,
+    render_charts_and_tables,
+    render_markdown_tables,
+    update_readme_text,
+)
 from .corpus import DEFAULT_FIXTURES_DIR, generate_corpus, load_ground_truth
 from .adapters import NOT_INSTALLED
 from .runner import (
@@ -29,8 +36,47 @@ DEFAULT_CHARTS_DIR = Path(__file__).resolve().parent / "charts"
 DEFAULT_README_PATH = Path(__file__).resolve().parent / "README.md"
 
 
+def _relative_files(root: Path) -> dict[str, Path]:
+    """Every regular file under ``root``, keyed by its POSIX relative path."""
+    return {path.relative_to(root).as_posix(): path for path in sorted(root.rglob("*")) if path.is_file()}
+
+
+def _check_generate(out_dir: Path) -> int:
+    """Regenerate into a temporary directory and compare file set and raw bytes against ``out_dir``."""
+    if not out_dir.is_dir():
+        print(f"{out_dir}: fixtures directory does not exist", file=sys.stderr)
+        return 2
+    try:
+        with tempfile.TemporaryDirectory(prefix="email-bench-generate-") as td:
+            expected_root = Path(td)
+            generate_corpus(expected_root)
+            expected = {rel: path.read_bytes() for rel, path in _relative_files(expected_root).items()}
+        actual = _relative_files(out_dir)
+        problems = 0
+        for rel in sorted(set(expected) | set(actual)):
+            if rel not in actual:
+                print(f"{rel}: missing")
+                problems += 1
+            elif rel not in expected:
+                print(f"{rel}: extra")
+                problems += 1
+            elif actual[rel].read_bytes() != expected[rel]:
+                print(f"{rel}: differs")
+                problems += 1
+    except OSError as exc:
+        print(f"generate --check failed: {exc}", file=sys.stderr)
+        return 2
+    if problems:
+        print(f"{problems} of {len(set(expected) | set(actual))} fixture files differ from a fresh generate in {out_dir}")
+        return 1
+    print(f"{len(expected)} fixture files in {out_dir} are byte-identical to a fresh generate")
+    return 0
+
+
 def _cmd_generate(args: argparse.Namespace) -> int:
     out_dir = Path(args.out_dir)
+    if args.check:
+        return _check_generate(out_dir)
     truths = generate_corpus(out_dir)
     eml_n = sum(1 for t in truths if t.kind == "eml")
     mbox_n = sum(1 for t in truths if t.kind == "mbox")
@@ -228,14 +274,15 @@ def _cmd_rescore(args: argparse.Namespace) -> int:
             errors += 1
             continue
         new_text = serialize_report(new_report)
-        if new_text == report_path.read_text(encoding="utf-8"):
+        # Raw bytes, not universal newlines, so CRLF corruption counts as drift.
+        if new_text == report_path.read_bytes().decode("utf-8"):
             print(f"{name}: unchanged")
             continue
         differs.append(name)
         if args.check:
             print(f"{name}: differs")
         else:
-            report_path.write_text(new_text, encoding="utf-8")
+            report_path.write_text(new_text, encoding="utf-8", newline="\n")
             print(f"{name}: rewritten")
     if seen == 0:
         print(f"No reports found in {results_dir}", file=sys.stderr)
@@ -262,8 +309,55 @@ def _cmd_score_file(args: argparse.Namespace) -> int:
     return 0
 
 
+def _check_render(results_dir: Path, charts_dir: Path, readme: Path | None) -> int:
+    """Compare in-memory charts (and README block) against disk as UTF-8 LF bytes; write nothing."""
+    try:
+        reports = load_results(results_dir)
+    except (OSError, ValueError) as exc:
+        print(f"{results_dir}: unreadable reports: {exc}", file=sys.stderr)
+        return 2
+    if not reports:
+        print(f"No reports found in {results_dir}", file=sys.stderr)
+        return 2
+    expected: dict[Path, str] = {charts_dir / name: text for name, text in expected_chart_files(reports).items()}
+    if readme is not None:
+        try:
+            content = readme.read_text(encoding="utf-8")
+        except OSError as exc:
+            print(f"{readme}: unreadable: {exc}", file=sys.stderr)
+            return 2
+        updated = update_readme_text(content, render_markdown_tables(reports))
+        if updated is None:
+            print(f"{readme}: missing SCORECARD markers", file=sys.stderr)
+            return 2
+        expected[readme] = updated
+    problems = 0
+    for path, text in expected.items():
+        try:
+            actual = path.read_bytes()
+        except FileNotFoundError:
+            print(f"{path}: missing")
+            problems += 1
+            continue
+        except OSError as exc:
+            print(f"{path}: unreadable: {exc}", file=sys.stderr)
+            return 2
+        if actual == text.encode("utf-8"):
+            print(f"{path.name}: unchanged")
+        else:
+            print(f"{path.name}: differs")
+            problems += 1
+    if charts_dir.is_dir():
+        for stale in sorted(set(charts_dir.glob("*.svg")) - set(expected)):
+            print(f"{stale.name}: extra (not produced by render)")
+            problems += 1
+    return 1 if problems else 0
+
+
 def _cmd_render(args: argparse.Namespace) -> int:
     readme = Path(args.readme) if args.update_readme else None
+    if args.check:
+        return _check_render(Path(args.results_dir), Path(args.charts_dir), readme)
     _reports, markdown_tables = render_charts_and_tables(
         Path(args.results_dir),
         Path(args.charts_dir),
@@ -282,6 +376,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_gen = sub.add_parser("generate", help="Generate deterministic corpus fixtures and ground_truth.json.")
     p_gen.add_argument("--out-dir", default=str(DEFAULT_FIXTURES_DIR))
+    p_gen.add_argument(
+        "--check",
+        action="store_true",
+        help="Write nothing to --out-dir; exit 1 if any file is missing, extra, or not byte-identical.",
+    )
     p_gen.set_defaults(func=_cmd_generate)
 
     p_run = sub.add_parser("run", help="Run a benchmark engine across all fixtures.")
@@ -362,6 +461,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_render.add_argument("--charts-dir", default=str(DEFAULT_CHARTS_DIR))
     p_render.add_argument("--update-readme", action="store_true", help="Update SCORECARD block in README.md.")
     p_render.add_argument("--readme", default=str(DEFAULT_README_PATH))
+    p_render.add_argument(
+        "--check",
+        action="store_true",
+        help="Write nothing; exit 1 if any chart (or, with --update-readme, the README) differs as UTF-8 LF bytes.",
+    )
     p_render.set_defaults(func=_cmd_render)
 
     return parser

@@ -146,10 +146,63 @@ jobs:
       - name: Build and verify isolated distribution installs
         run: python scripts/verify.py packaging
 
+  # Byte-exact benchmark artifacts must survive a Windows checkout (core.autocrlf)
+  # and regenerate identically there. Pure stdlib: no uv, no network installs.
+  email-bench-windows:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Verify benchmark checkout attributes
+        shell: python
+        run: |
+          import subprocess, sys
+          autocrlf = subprocess.run(["git", "config", "--show-origin", "--get-all", "core.autocrlf"], capture_output=True, text=True)
+          print("core.autocrlf:", autocrlf.stdout.strip() or "(unset)")
+          out = subprocess.run(["git", "ls-files", "--eol", "-z", "--", "benchmarks/email_bench"], capture_output=True, text=True, check=True).stdout
+          byte_exact = ("benchmarks/email_bench/fixtures/", "benchmarks/email_bench/results/", "benchmarks/email_bench/charts/")
+          bad, checked, readme = [], 0, None
+          for entry in filter(None, out.split("\0")):
+              info, path = entry.split("\t", 1)
+              attr = info.split("attr/", 1)[1].strip()
+              if path == "benchmarks/email_bench/README.md":
+                  readme = attr
+                  if "eol=lf" not in attr:
+                      bad.append(f"{path}: {info.strip()} (want attr/text eol=lf)")
+              elif path.startswith(byte_exact):
+                  checked += 1
+                  if attr != "-text":
+                      bad.append(f"{path}: {info.strip()} (want attr/-text)")
+          if readme is None:
+              bad.append("benchmarks/email_bench/README.md: not tracked")
+          if checked == 0:
+              bad.append("no tracked byte-exact benchmark artifacts found")
+          print(f"checked {checked} byte-exact artifacts; README attr: {readme}")
+          if bad:
+              print("\n".join(bad))
+              sys.exit(1)
+      - name: Fixtures regenerate byte-identically
+        run: python -m benchmarks.email_bench generate --check
+      - name: Reports rescore byte-identically
+        run: python -m benchmarks.email_bench rescore --check
+      - name: Charts and README render byte-identically
+        run: python -m benchmarks.email_bench render --check --update-readme
+
   # Preserve the old required status name without hiding independent failures.
   test:
     if: always()
-    needs: [core, backend, plugin, frontend, packaging]
+    needs: [core, backend, plugin, frontend, packaging, email-bench-windows]
     runs-on: ubuntu-latest
     permissions: {}
     steps:
@@ -160,8 +213,9 @@ jobs:
           PLUGIN: ${{ needs.plugin.result }}
           FRONTEND: ${{ needs.frontend.result }}
           PACKAGING: ${{ needs.packaging.result }}
+          EMAIL_BENCH_WINDOWS: ${{ needs.email-bench-windows.result }}
         run: |
-          for result in "$CORE" "$BACKEND" "$PLUGIN" "$FRONTEND" "$PACKAGING"; do
+          for result in "$CORE" "$BACKEND" "$PLUGIN" "$FRONTEND" "$PACKAGING" "$EMAIL_BENCH_WINDOWS"; do
             test "$result" = success || exit 1
           done
 

@@ -110,7 +110,7 @@ def _run_worker(
         out_path = tmp / "worker_out.json"
         stdout_path = tmp / "worker.stdout"
         stderr_path = tmp / "worker.stderr"
-        manifest_path.write_text(json.dumps({"tasks": tasks}, ensure_ascii=False), encoding="utf-8")
+        manifest_path.write_text(json.dumps({"tasks": tasks}, ensure_ascii=False), encoding="utf-8", newline="\n")
 
         child_env = {
             k: v
@@ -435,7 +435,7 @@ def run_engine(
 
     if out_path is not None:
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(serialize_report(report), encoding="utf-8")
+        out_path.write_text(serialize_report(report), encoding="utf-8", newline="\n")
 
     return report
 

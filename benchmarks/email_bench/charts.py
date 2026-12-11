@@ -872,6 +872,29 @@ def generate_fidelity_vs_tokens_svg(reports: list[dict[str, Any]], *, theme: str
     return "\n".join(parts)
 
 
+README_START_MARKER = "<!-- SCORECARD:START -->"
+README_END_MARKER = "<!-- SCORECARD:END -->"
+
+
+def expected_chart_files(reports: list[dict[str, Any]]) -> dict[str, str]:
+    """Return the expected SVG file name -> content for light and dark themes, in memory."""
+    files: dict[str, str] = {}
+    # README embeds pick the "-dark" file for dark themes through a <picture> element.
+    for theme, suffix in (("light", ""), ("dark", "-dark")):
+        files[f"scorecard{suffix}.svg"] = generate_scorecard_svg(reports, theme=theme)
+        files[f"fidelity_vs_tokens{suffix}.svg"] = generate_fidelity_vs_tokens_svg(reports, theme=theme)
+    return files
+
+
+def update_readme_text(content: str, markdown_tables: str) -> str | None:
+    """Return README content with the SCORECARD block replaced, or None when markers are missing."""
+    if README_START_MARKER not in content or README_END_MARKER not in content:
+        return None
+    before, rest = content.split(README_START_MARKER, 1)
+    _old, after = rest.split(README_END_MARKER, 1)
+    return f"{before}{README_START_MARKER}\n{markdown_tables}{README_END_MARKER}{after}"
+
+
 def render_charts_and_tables(
     results_dir: Path,
     charts_dir: Path,
@@ -881,24 +904,14 @@ def render_charts_and_tables(
     """Write the SVG charts (light and dark); return the loaded reports and the Markdown block."""
     reports = load_results(results_dir)
     charts_dir.mkdir(parents=True, exist_ok=True)
-    # README embeds pick the "-dark" file for dark themes through a <picture> element.
-    for theme, suffix in (("light", ""), ("dark", "-dark")):
-        (charts_dir / f"scorecard{suffix}.svg").write_text(
-            generate_scorecard_svg(reports, theme=theme), encoding="utf-8"
-        )
-        (charts_dir / f"fidelity_vs_tokens{suffix}.svg").write_text(
-            generate_fidelity_vs_tokens_svg(reports, theme=theme), encoding="utf-8"
-        )
+    for name, content in expected_chart_files(reports).items():
+        (charts_dir / name).write_text(content, encoding="utf-8", newline="\n")
     markdown_tables = render_markdown_tables(reports)
 
     if readme_path is not None and readme_path.exists():
-        start_marker = "<!-- SCORECARD:START -->"
-        end_marker = "<!-- SCORECARD:END -->"
         content = readme_path.read_text(encoding="utf-8")
-        if start_marker in content and end_marker in content:
-            before, rest = content.split(start_marker, 1)
-            _old, after = rest.split(end_marker, 1)
-            updated = f"{before}{start_marker}\n{markdown_tables}{end_marker}{after}"
-            readme_path.write_text(updated, encoding="utf-8")
+        updated = update_readme_text(content, markdown_tables)
+        if updated is not None:
+            readme_path.write_text(updated, encoding="utf-8", newline="\n")
 
     return reports, markdown_tables
