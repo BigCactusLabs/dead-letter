@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import tomllib
 import zipfile
 from pathlib import Path
@@ -40,29 +41,63 @@ class SmokeFailure(Exception):
     """Raised when the bundle does not behave as expected."""
 
 
+# A JSON-RPC 2.0 message is a request, notification, or response.
+JSONRPC_MESSAGE_KEYS = ("id", "method", "result", "error")
+
+
+def _parse_strict_jsonrpc(line: str) -> dict:
+    """Parse one server stdout line that must be a JSON-RPC 2.0 message object."""
+    try:
+        message = json.loads(line)
+    except json.JSONDecodeError:
+        raise RuntimeError(f"non-JSON line on server stdout: {line[:200]!r}") from None
+    if not isinstance(message, dict):
+        raise RuntimeError(f"non-object JSON on server stdout: {line[:200]!r}")
+    if message.get("jsonrpc") != "2.0" or not any(key in message for key in JSONRPC_MESSAGE_KEYS):
+        raise RuntimeError(f"JSON object on server stdout is not JSON-RPC 2.0: {line[:200]!r}")
+    return message
+
+
+class _StreamError:
+    """Queued by the reader thread when reading server stdout raised."""
+
+    def __init__(self, exc: BaseException) -> None:
+        self.exc = exc
+
+
 class StdioClient:
     """Minimal newline-delimited JSON-RPC client over a subprocess's stdio."""
 
     def __init__(self, process: subprocess.Popen[str], strict_stdout: bool = False) -> None:
         self._process = process
-        # Strict mode treats any non-JSON-RPC stdout line as a protocol violation.
+        # Strict mode treats any stdout line that is not JSON-RPC 2.0 as a protocol violation.
         self._strict_stdout = strict_stdout
         self._next_id = 0
+        self._eof = False
+        self._stream_error: _StreamError | None = None
         # readline() has no portable timeout, so a reader thread feeds a queue instead.
-        self._lines: queue.Queue[str | None] = queue.Queue()
+        self._lines: queue.Queue[str | _StreamError | None] = queue.Queue()
         self._reader = threading.Thread(target=self._pump, daemon=True)
         self._reader.start()
 
     def _pump(self) -> None:
         assert self._process.stdout is not None
-        for line in self._process.stdout:
-            self._lines.put(line)
-        self._lines.put(None)
+        try:
+            for line in self._process.stdout:
+                self._lines.put(line)
+        except Exception as exc:
+            # Invalid UTF-8 or a broken pipe must reach the caller, not end as a timeout.
+            self._lines.put(_StreamError(exc))
+        finally:
+            self._lines.put(None)
 
     def notify(self, method: str, params: dict | None = None) -> None:
         self._send({"jsonrpc": "2.0", "method": method, "params": params or {}})
 
-    def request(self, method: str, params: dict | None = None) -> dict:
+    def request(self, method: str, params: dict | None = None, *,
+                timeout: float = READ_TIMEOUT_SECONDS) -> dict:
+        # One deadline for the whole request: interleaved notifications cannot extend it.
+        deadline = time.monotonic() + timeout
         self._next_id += 1
         request_id = self._next_id
         self._send(
@@ -74,39 +109,66 @@ class StdioClient:
             }
         )
         while True:
-            message = self._read()
+            message = self._read(deadline, timeout)
             if message.get("id") == request_id:
                 if "error" in message:
                     raise SmokeFailure(f"{method} returned error: {message['error']}")
                 return message.get("result", {})
+
+    def drain_strict(self, timeout: float = 10.0) -> None:
+        """Consume server stdout through EOF; every remaining line must be JSON-RPC 2.0."""
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                raw = self._next_line(deadline)
+            except queue.Empty:
+                raise RuntimeError(f"server stdout did not reach EOF within {timeout:g}s") from None
+            if raw is None:
+                return
+            line = raw.strip()
+            if line:
+                _parse_strict_jsonrpc(line)
 
     def _send(self, message: dict) -> None:
         assert self._process.stdin is not None
         self._process.stdin.write(json.dumps(message) + "\n")
         self._process.stdin.flush()
 
-    def _read(self) -> dict:
+    def _next_line(self, deadline: float) -> str | None:
+        """The next stdout line, or None at EOF; queue.Empty once the deadline has passed."""
+        if self._stream_error is not None:
+            raise RuntimeError(f"failed reading server stdout: {self._stream_error.exc}")
+        if self._eof:
+            return None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise queue.Empty
+        item = self._lines.get(timeout=remaining)
+        if isinstance(item, _StreamError):
+            self._stream_error = item
+            raise RuntimeError(f"failed reading server stdout: {item.exc}") from item.exc
+        if item is None:
+            self._eof = True
+        return item
+
+    def _read(self, deadline: float, timeout: float) -> dict:
         while True:
             try:
-                raw = self._lines.get(timeout=READ_TIMEOUT_SECONDS)
+                raw = self._next_line(deadline)
             except queue.Empty:
-                raise SmokeFailure(
-                    f"no reply from server within {READ_TIMEOUT_SECONDS:.0f}s"
-                ) from None
+                raise SmokeFailure(f"no reply from server within {timeout:g}s") from None
             if raw is None:
                 raise SmokeFailure("server closed stdout before replying")
             line = raw.strip()
             if not line:
                 continue
+            if self._strict_stdout:
+                return _parse_strict_jsonrpc(line)
             try:
                 message = json.loads(line)
             except json.JSONDecodeError:
-                if self._strict_stdout:
-                    raise RuntimeError(f"non-JSON line on server stdout: {line[:200]!r}") from None
                 # Servers may log to stdout; ignore anything that is not JSON-RPC.
                 continue
-            if self._strict_stdout and not isinstance(message, dict):
-                raise RuntimeError(f"non-object JSON on server stdout: {line[:200]!r}")
             return message
 
 
