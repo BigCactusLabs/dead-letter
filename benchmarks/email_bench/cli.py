@@ -31,6 +31,7 @@ from .runner import (
     serialize_report,
 )
 from .scorer import score_eml_fixture, score_mbox_fixture
+from .sensitivity import analyze, stability_markdown_lines
 
 DEFAULT_CHARTS_DIR = Path(__file__).resolve().parent / "charts"
 DEFAULT_README_PATH = Path(__file__).resolve().parent / "README.md"
@@ -367,6 +368,29 @@ def _cmd_render(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_sensitivity(args: argparse.Namespace) -> int:
+    """Print the rank-stability analysis of the full-thread reports; write nothing."""
+    results_dir = Path(args.results_dir)
+    try:
+        reports = load_results(results_dir)
+    except (OSError, ValueError) as exc:
+        print(f"{results_dir}: unreadable reports: {exc}", file=sys.stderr)
+        return 2
+    if not reports:
+        print(f"No reports found in {results_dir}", file=sys.stderr)
+        return 2
+    try:
+        analysis = analyze(reports)
+    except (ValueError, KeyError, TypeError) as exc:
+        print(f"{results_dir}: cannot analyze rank stability: {exc}", file=sys.stderr)
+        return 2
+    if args.format == "json":
+        print(json.dumps(analysis, indent=2))
+    else:
+        print("\n".join(stability_markdown_lines(analysis)))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="email-bench",
@@ -467,6 +491,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write nothing; exit 1 if any chart (or, with --update-readme, the README) differs as UTF-8 LF bytes.",
     )
     p_render.set_defaults(func=_cmd_render)
+
+    p_sens = sub.add_parser(
+        "sensitivity",
+        help="Print how the full-thread ranking changes under other axis weightings (writes nothing).",
+    )
+    p_sens.add_argument("--results-dir", default=str(DEFAULT_RESULTS_DIR))
+    p_sens.add_argument(
+        "--format",
+        choices=("markdown", "json"),
+        default="markdown",
+        help="markdown (default) prints the README section; json prints every count, rank and interval.",
+    )
+    p_sens.set_defaults(func=_cmd_sensitivity)
 
     return parser
 

@@ -58,6 +58,64 @@ _Latest-message mode omits quoted prior turns on purpose, so Thread is not score
 
 _† The interval includes 0: on this corpus the two rows are not distinguishable. Both engines are scored on the same resampled fixtures in every resample._
 
+### Rank Stability Under Other Weightings
+
+_The composite above weights the six axes equally. These tables re-rank the full-thread rows under other weightings, from the committed axis scores, so they show which positions depend on that choice. Axis scores are compared as exact integers in ten-thousandths (an axis with no score counts as 0, as in the composite). Ranks use competition ranking (1, 2, 2, 4): tied rows share the better rank, and Top 3 means rank 3 or better, so a tie at the cutoff can hold more than three rows._
+
+**Every weighting in 5% steps.** Interior: all 11,628 weightings that give every axis at least 5%. Closed: all 53,130 weightings, including those that set an axis to 0%.
+
+| Engine | Rank at equal weights | Pareto-undominated | Interior rank range | Interior #1 / Top 3 | Interior Top 3, families counted once | Closed rank range | Closed #1 / Top 3 |
+| --- | ---: | :---: | ---: | ---: | ---: | ---: | ---: |
+| dead-letter (MCP preset) | 1 | yes | 1 | 100% / 100% | 100% ‡ | 1–6 | 97.3% / 99.5% |
+| dead-letter (library defaults, full thread) | 2 | no | 2–7 | 0% / 67.9% | 100% ‡ | 1–7 | 17.6% / 62.7% |
+| ezmd | 3 | yes | 2–7 | 0% / 78.8% | 83.0% | 1–8 | 0.7% / 67.3% |
+| Docling | 4 | yes | 2–6 | 0% / 33.3% | 46.2% | 1–9 | <0.1% / 37.1% |
+| OpenDocKit | 5 | yes | 2–6 | 0% / 20.0% | 70.4% | 1–6 | 1.9% / 26.3% |
+| Xberg | 6 | yes | 4–6 | 0% / 0% | 0.5% | 1–6 | 0.1% / 7.9% |
+| stdlib email | 7 | no | 5–8 | 0% / 0% | 0% | 1–8 | <0.1% / <0.1% |
+| stdlib + html2text | 8 | no | 7–8 | 0% / 0% | 0% | 1–9 | <0.1% / <0.1% |
+| Unstructured | 9 | no | 9 | 0% / 0% | 0% | 5–9 | 0% / 0% |
+| MarkItDown | 10 | no | 10 | 0% / 0% | 0% | 10 | 0% / 0% |
+
+_Pareto-undominated: no other row scores at least as high on every axis and higher on one. A dominated row cannot rank #1 at any interior weighting. #1 and Top 3 count tied positions for every row in the tie. ‡ dead-letter (MCP preset) and dead-letter (library defaults, full thread) are presets of one engine. Counting the family once (its better preset at each weighting), dead-letter is #1 at 100% and in the Top 3 at 100% of interior weightings; the other rows' Top 3 shares rise in that column because the family holds one place, not two. Weightings with a tie across the rank-3 cutoff: interior 6, closed 401._
+
+**Workload profiles and leave-one-axis-out.** Weights are listed as MIME Clean / Content / Structure / Thread / Noise Suppr. / Safety, in percent. Each profile is compared with the equal-weight ranking over all 45 pairs of rows.
+
+| Profile | Weights (%) | #1 | Kendall τ-b | Top-3 churn | Strict reversals | Swaps of resolved gaps | Swaps of unresolved gaps (†) |
+| --- | --- | --- | ---: | ---: | ---: | --- | --- |
+| Equal (baseline) | equal (1/6 each) | dead-letter (MCP preset) | reference | reference | reference | — | — |
+| Safety-first | 10/15/10/10/15/40 | dead-letter (MCP preset) | 0.956 | 0.00 | 1 of 45 | — | Docling ↔ OpenDocKit |
+| RAG / Retrieval | 10/30/20/20/15/5 | dead-letter (MCP preset) | 0.822 | 0.33 | 4 of 45 | — | dead-letter (library defaults, full thread) ↔ ezmd, Docling, OpenDocKit; ezmd ↔ Docling |
+| Thread / Archival | 15/20/15/35/10/5 | dead-letter (MCP preset) | 0.733 | 0.33 | 6 of 45 | — | dead-letter (library defaults, full thread) ↔ ezmd, Docling, OpenDocKit; ezmd ↔ OpenDocKit; Docling ↔ OpenDocKit; stdlib email ↔ stdlib + html2text |
+| Clean corpus (no safety) | 20/20/20/20/20/0 | dead-letter (MCP preset) | 0.689 | 0.67 | 7 of 45 | dead-letter (library defaults, full thread) ↔ Xberg; ezmd ↔ Xberg | dead-letter (library defaults, full thread) ↔ ezmd, Docling, OpenDocKit; ezmd ↔ Docling, OpenDocKit |
+| Without MIME Clean | 0/20/20/20/20/20 | dead-letter (MCP preset) | 0.956 | 0.00 | 1 of 45 | — | dead-letter (library defaults, full thread) ↔ ezmd |
+| Without Content | 20/0/20/20/20/20 | dead-letter (MCP preset) | 1.000 | 0.00 | 0 of 45 | — | — |
+| Without Structure | 20/20/0/20/20/20 | dead-letter (MCP preset) | 1.000 | 0.00 | 0 of 45 | — | — |
+| Without Thread | 20/20/20/0/20/20 | dead-letter (MCP preset) | 1.000 | 0.00 | 0 of 45 | — | — |
+| Without Noise Suppr. | 20/20/20/20/0/20 | dead-letter (MCP preset), dead-letter (library defaults, full thread) | 0.899 | 0.00 | 2 of 45 | — | Docling ↔ OpenDocKit; stdlib email ↔ stdlib + html2text |
+| Without Safety, same as Clean corpus (no safety) | 20/20/20/20/20/0 | dead-letter (MCP preset) | 0.689 | 0.67 | 7 of 45 | dead-letter (library defaults, full thread) ↔ Xberg; ezmd ↔ Xberg | dead-letter (library defaults, full thread) ↔ ezmd, Docling, OpenDocKit; ezmd ↔ Docling, OpenDocKit |
+
+_Kendall τ-b is tie-adjusted (1 = same order, -1 = reversed). Top-3 churn is 1 minus the share of the equal-weight Top 3 still in the profile's Top 3 (sets compared by size of the larger). A strict reversal is a pair ordered one way at equal weights and the other way under the profile; a pair that only enters or leaves a tie is not counted. Swaps are listed as higher row at equal weights ↔ the rows that overtake it. A swap of a resolved gap overturns a pair whose equal-weight paired 95% interval (the fixture bootstrap of the paired-difference table) excludes 0. † The interval includes 0: the pair was already indistinguishable at equal weights._
+
+**Thread separation weight.** Each Thread turn scores r × ((1 − 0.25 − S) + 0.25 × a + S × s); the scored default is S = 0.25. Recomputing Thread from the per-turn components in each report at other values of S, with the other five axes unchanged, gives these Thread scores and equal-weight ranks.
+
+| Engine | S = 0.00 | S = 0.10 | S = 0.25 (scored) | S = 0.35 |
+| --- | ---: | ---: | ---: | ---: |
+| dead-letter (MCP preset) | 0.955 (#1) | 0.950 (#1) | 0.943 (#1) | 0.939 (#1) |
+| dead-letter (library defaults, full thread) | 0.955 (#2) | 0.950 (#2) | 0.943 (#2) | 0.939 (#2) |
+| ezmd | 1.000 (#3) | 0.995 (#3) | 0.986 (#3) | 0.981 (#3) |
+| Docling | 0.989 (#4) | 0.981 (#4) | 0.969 (#4) | 0.961 (#4) |
+| OpenDocKit | 1.000 (#5) | 1.000 (#5) | 1.000 (#5) | 1.000 (#5) |
+| Xberg | 0.989 (#6) | 0.976 (#6) | 0.956 (#6) | 0.943 (#6) |
+| stdlib email | 0.955 (#7) | 0.922 (#7) | 0.872 (#7) | 0.839 (#7) |
+| stdlib + html2text | 0.955 (#8) | 0.955 (#8) | 0.955 (#8) | 0.955 (#8) |
+| Unstructured | 0.989 (#9) | 0.936 (#9) | 0.857 (#9) | 0.804 (#9) |
+| MarkItDown | 0.000 (#10) | 0.000 (#10) | 0.000 (#10) | 0.000 (#10) |
+| Kendall τ-b vs S = 0.25 | 1.000 | 1.000 | — | 1.000 |
+| Rank swaps vs S = 0.25 | none | none | — | none |
+
+_Cells show the corpus-mean Thread score and, in parentheses, the row's equal-weight composite rank. † as above._
+
 ### Engines As Tested
 
 | Engine | Version | License | Options the adapter passes | Run date (UTC) | Python |
@@ -129,7 +187,7 @@ _Generated from `results/*.json`: 56 `.eml` + 3 `.mbox`, corpus `sha256:a2cb68ef
 - **Three dead-letter rows.** dead-letter's signature, tracking-pixel and signature-image stripping are opt-in. *dead-letter (library defaults, full thread)* runs `ConvertOptions` as the Python library ships it with one change: `thread_mode` is set to `structured`, because the library default (`latest`) drops quoted turns and cannot be scored on the Thread axis. It is the closest comparison with the other engines, all of which run at their defaults. *dead-letter (MCP preset)* also turns the three stripping options on, as dead-letter's MCP server and plugin do. The Noise Suppression axis measures exactly what those options remove, so the gap between the two rows is the effect of the preset. *dead-letter (latest, MCP preset)* keeps the default `latest` mode and is reported in its own table. The options every adapter passes are in the *Engines As Tested* table.
 - **Intervals.** Each composite carries a 95% percentile-bootstrap interval: fixtures are resampled with replacement within their category, 2,000 times, with a fixed seed. The corpus has 56 messages, so the intervals are wide.
 - **Rank gaps.** The *Are The Rank Gaps Real?* table scores two engines on the same resampled fixtures and reports the interval of their difference. A row marked † is not distinguishable from the row it is compared with on this corpus; do not read its rank as a result.
-- **Composite.** It is the unweighted mean of the six axes. A different weighting would reorder the middle of the table, so the per-axis columns carry more information than the composite.
+- **Composite.** It is the unweighted mean of the six axes, and the per-axis columns carry more information than any single composite. *Rank Stability Under Other Weightings* shows which ranks depend on that choice: it re-ranks the full-thread rows under every weighting in 5% steps (*interior* gives every axis at least 5%; *closed* also allows 0%), under named workload profiles and with each axis left out, and under other Thread separation weights. A swap marked † is between two rows the paired bootstrap already could not tell apart at equal weights. dead-letter's two full-thread rows are presets of one engine, so the table also counts them once. The composite and its ranking are not changed by this analysis.
 - **Latency.** Each engine converts the first message once untimed as a warm-up, then converts every message five times in-process on one machine; a message's latency is the median of its five runs, and the table reports the median over messages. The warm-up is one message, so an engine that initializes a code path the first time it meets a new kind of message pays for that inside the timed runs. dead-letter's public API converts file to file, so its timings include writing and reading a temporary file. Differences of a fraction of a millisecond are not meaningful.
 
 ## Fairness And Known Limits
@@ -150,7 +208,7 @@ What remains a limit:
 - **Licensing is not scored.** The engines are MIT, Apache-2.0, PSF or GPL licensed. The *Engines As Tested* table lists each license.
 - **One platform.** The committed run is from one macOS arm64 machine.
 
-Planned work on these limits (rank stability under other weightings, the Thread axis, a downstream question-answering track, and independently authored data) is tracked in [#343](https://github.com/BigCactusLabs/dead-letter/issues/343). The fixtures on which dead-letter loses credit are tracked in [#340](https://github.com/BigCactusLabs/dead-letter/issues/340) (forwarded `message/rfc822` text, which dead-letter records as an attachment by design), [#341](https://github.com/BigCactusLabs/dead-letter/issues/341) (`<style>` class rules) and [#342](https://github.com/BigCactusLabs/dead-letter/issues/342) (`1px` font).
+Rank stability under other weightings (the *Rank Stability* tables and the `sensitivity` command), the redesigned Thread axis (scorer version `2`), and the Windows byte-exact checkout check are implemented here. The remaining planned work on these limits, a downstream question-answering track and independently authored data, is tracked in [#343](https://github.com/BigCactusLabs/dead-letter/issues/343). The fixtures on which dead-letter loses credit are tracked in [#340](https://github.com/BigCactusLabs/dead-letter/issues/340) (forwarded `message/rfc822` text, which dead-letter records as an attachment by design), [#341](https://github.com/BigCactusLabs/dead-letter/issues/341) (`<style>` class rules) and [#342](https://github.com/BigCactusLabs/dead-letter/issues/342) (`1px` font).
 
 Corrections are welcome, especially an adapter that should pass different options to an engine: open a pull request against [`adapters.py`](adapters.py).
 
@@ -213,6 +271,7 @@ All scoring logic lives in [`scorer.py`](scorer.py) (pure stdlib, zero external 
    Empty output or aggressive DOM wiping receives `0.00` (never `1.00`). Both `Hidden Blocked %` and `Benign Kept %` are reported separately.
 7. **`MBOX Native` vs `MBOX Splitter`**: `MBOX Native` scores the tool's native `.mbox` entry point (`0.6 * clean_marker_recall + 0.4 * count_accuracy` when `mime_clean > 0.5`; labeled `unsupported` when native `.mbox` is absent). `MBOX Splitter` optionally evaluates `.eml`-only tools fed via a shared stdlib `mailbox.mbox` splitter without conflating the two.
 8. **Composite & Token Efficiency**: For full-thread engines, `Composite` averages all 6 primary `.eml` axes (`MIME Clean`, `Content`, `Structure`, `Thread`, `Noise Suppr.`, `Safety`). Latest-only engines receive a separate `5-Axis Score` (excluding `Thread`) and are excluded from the 6-axis ranking and scatter plot. Token counts use `tiktoken` `o200k_base` with `disallowed_special=()`.
+   [`sensitivity.py`](sensitivity.py) re-ranks full-thread engines under other weightings without changing the composite. Axis scores are compared as exact integers in ten-thousandths (a missing axis counts as `0`, as in the composite) with integer weights in 5% steps, so no float rounding can split or merge a tie on any platform. Ranks are competition ranks (`1, 2, 2, 4`); Kendall τ-b is tie-adjusted; a strict reversal excludes pairs that only enter or leave a tie. It draws no random numbers; the paired intervals it cites come from `paired_headline_diff`.
 9. **Uncertainty**: `bootstrap_headline_ci` gives the 95% interval of the composite (percentile bootstrap over fixtures, stratified by category, 2,000 resamples, fixed seed; a resample that contains no fixture for one of the axes is redrawn). `paired_headline_diff` gives the interval of the difference between two engines on the same resampled fixtures.
 10. **Misses**: every scored fixture lists the planted strings that earned no credit, by check (`content`, `thread_facts`, `thread_speakers`, `headers`, `links`, `table_rows`, `attachments`, `calendar`, `noise_kept`, `hidden_leaked`, `benign_dropped`). A string is listed only when the scorer found it in the output (leaks, noise) or found it missing (required strings). When a gate withholds credit instead, for example for raw MIME passthrough or an empty output, `gates` names the reason.
 
@@ -252,6 +311,10 @@ python -m benchmarks.email_bench rescore --check
 
 # Rewrite the reports after a scorer change (no engine needs to be installed)
 python -m benchmarks.email_bench rescore
+
+# Re-rank the committed full-thread reports under other axis weightings (prints; writes nothing)
+python -m benchmarks.email_bench sensitivity
+python -m benchmarks.email_bench sensitivity --format json
 
 # Score a single Markdown file against one fixture
 python -m benchmarks.email_bench score-file --fixture rich_03_quarterly_metrics_table --input out.md

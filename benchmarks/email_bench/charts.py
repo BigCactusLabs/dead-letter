@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .scorer import paired_headline_diff
+from .sensitivity import comparable as _stability_comparable, render_stability_markdown
 
 AXES: tuple[tuple[str, str, str], ...] = (
     ("mime_clean", "MIME Clean", "#0284c7"),
@@ -339,6 +340,10 @@ def render_markdown_tables(reports: list[dict[str, Any]]) -> str:
         ])
 
     lines.extend(_paired_difference_lines(full_reports))
+    # Rank stability needs two or more full-thread rows from one corpus; otherwise it is left out.
+    if _stability_comparable(full_reports):
+        lines.append("")
+        lines.extend(render_stability_markdown(full_reports).rstrip("\n").split("\n"))
 
     lines.extend([
         "",
