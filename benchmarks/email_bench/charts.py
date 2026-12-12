@@ -265,7 +265,7 @@ def _thread_loss_parts(row: dict[str, Any]) -> list[str]:
     whose boundary earned less than full credit and an order score below 1.
     """
     fidelity = row.get("thread_fidelity")
-    if isinstance(fidelity, bool) or not isinstance(fidelity, (int, float)) or fidelity >= 1.0:
+    if isinstance(fidelity, bool) or not isinstance(fidelity, (int, float)) or not (0.0 <= fidelity < 1.0):
         return []
     parts: list[str] = []
     turns = row.get("thread_turns")
@@ -275,15 +275,16 @@ def _thread_loss_parts(row: dict[str, Any]) -> list[str]:
         1
         for turn in turns
         if isinstance(turn, dict)
+        and not isinstance(turn.get("r"), bool)
         and turn.get("r") == 1
         and not isinstance(turn.get("s"), bool)
         and isinstance(turn.get("s"), (int, float))
-        and turn["s"] < 1.0
+        and turn.get("s") in (0, 0.5)
     )
     if lost:
         parts.append(f"thread separation: {lost} turn{'' if lost == 1 else 's'} lost boundary credit")
     order = row.get("thread_order")
-    if not isinstance(order, bool) and isinstance(order, (int, float)) and order < 1.0:
+    if not isinstance(order, bool) and isinstance(order, (int, float)) and 0.0 <= order < 1.0:
         parts.append(f"thread order: credit {_fmt_unit(order)}")
     if parts:
         parts[-1] += f" (thread {_fmt_unit(fidelity)})"

@@ -113,7 +113,11 @@ def axis_int(value: Any) -> int:
     """Exact integer ten-thousandths of a stored axis score; ``None`` (and non-numbers) count as 0."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return 0
-    if not math.isfinite(value):
+    try:
+        finite = math.isfinite(value)
+    except OverflowError:
+        finite = False
+    if not finite:
         raise ValueError(f"non-finite axis score {value!r}")
     return int(round(value * SCALE))
 
@@ -588,16 +592,22 @@ def thread_axis_at(report: dict[str, Any], sep_weight: float, *, attr_weight: fl
                 raise ValueError(
                     f"{report.get('engine')}: fixture {row.get('id')} has a malformed thread_turns entry"
                 )
-            for field in ("r", "a", "s"):
+            for field, allowed in (("r", (0, 1)), ("a", (0, 1)), ("s", (0, 0.5, 1))):
                 val = turn.get(field)
-                if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                if isinstance(val, bool) or not isinstance(val, (int, float)) or val not in allowed:
                     raise ValueError(
                         f"{report.get('engine')}: fixture {row.get('id')} has missing or invalid "
                         f"thread_turns.{field} ({val!r})"
                     )
         order = row.get("thread_order")
-        if order is not None and (
-            isinstance(order, bool) or not isinstance(order, (int, float)) or not math.isfinite(order)
+        if len(turns) >= 2:
+            if isinstance(order, bool) or not isinstance(order, (int, float)) or not (0.0 <= order <= 1.0):
+                raise ValueError(
+                    f"{report.get('engine')}: fixture {row.get('id')} has missing or invalid "
+                    f"thread_order ({order!r}) for a {len(turns)}-turn fixture"
+                )
+        elif order is not None and (
+            isinstance(order, bool) or not isinstance(order, (int, float)) or not (0.0 <= order <= 1.0)
         ):
             raise ValueError(
                 f"{report.get('engine')}: fixture {row.get('id')} has invalid thread_order ({order!r})"

@@ -235,7 +235,7 @@ THREAD_ORDER_WEIGHT = 0.15
 # "---" or "...".
 _FRONTMATTER_OPEN_RE = re.compile(r"---[ \t]*")
 _FRONTMATTER_KEY_RE = re.compile(
-    r"(?:[A-Za-z_][\w.-]*|\"[^\"\r\n]+\"|'[^'\r\n]+')[ \t]*:(?:[ \t]+(.*)|[ \t]*$)"
+    r"(?:[A-Za-z_][\w.-]*+(?:[ \t]++[\w.-]++)*+|\"[^\"\r\n]++\"|'[^'\r\n]++')[ \t]*+:(?:[ \t]++(.*)|[ \t]*+$)"
 )
 _FRONTMATTER_SEQ_RE = re.compile(r"-(?:[ \t].*)?")
 _FRONTMATTER_COMMENT_RE = re.compile(r"[ \t]*#.*")
@@ -597,9 +597,8 @@ def _turn_separation(
     ):
         end_s = 1.0
     elif (
-        fence_depths[ev.line_end] is None
-        and fence_depths[nxt.line_start] is None
-        and _literal_quote_depth(lines[ev.line_end]) > _literal_quote_depth(lines[nxt.line_start])
+        (_literal_quote_depth(lines[ev.line_end]) if fence_depths[ev.line_end] is None else 0)
+        > (_literal_quote_depth(lines[nxt.line_start]) if fence_depths[nxt.line_start] is None else 0)
     ):
         end_s = 0.5
     else:

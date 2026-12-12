@@ -109,8 +109,9 @@ def test_line_index_matches_global_normalization_on_committed_outputs(engine: st
         out = _output_text(outputs[f"eml::{fid}"])
         lines, folded, char_to_line = scorer._thread_document(out)
         # Per-line normalization joined with spaces equals global normalization of the same
-        # body once each line's leading blockquote markers are dropped.
-        unquoted = [_unquote(ln) for ln in lines]
+        # body once non-fenced (and enclosing-fence) blockquote markers are dropped.
+        fence_depths = scorer._fence_depths(lines)
+        unquoted = [_unquote(ln, fd) for ln, fd in zip(lines, fence_depths)]
         global_fold = scorer._normalize_for_match("\n".join(unquoted)).casefold()
         assert folded == global_fold, (engine, fid)
         assert len(char_to_line) == len(folded)
@@ -136,8 +137,17 @@ def test_line_index_matches_global_normalization_on_committed_outputs(engine: st
     assert located > 0
 
 
-def _unquote(line: str) -> str:
-    return scorer._parse_quote_prefix(line)[1]
+def _unquote(line: str, fence_depth: int | None = None) -> str:
+    return scorer._parse_quote_prefix(line, fence_depth)[1]
+
+
+def test_line_index_preserves_literal_quote_marker_inside_fenced_code() -> None:
+    lines, folded, _char_to_line = scorer._thread_document("~~~\n> sample\n~~~")
+    fence_depths = scorer._fence_depths(lines)
+    unquoted = [_unquote(ln, fd) for ln, fd in zip(lines, fence_depths)]
+    assert unquoted == ["~~~", "> sample", "~~~"]
+    assert folded == scorer._normalize_for_match("\n".join(unquoted)).casefold()
+    assert "> sample" in folded
 
 
 # --- committed rows carry consistent components --------------------------------
@@ -534,6 +544,15 @@ def test_frontmatter_with_blank_and_comment_lines_is_stripped() -> None:
     assert scored_commented["thread_turns"] == [{"r": 0, "a": 0, "s": 0.0}]
     assert scored_commented["thread_fidelity"] == 0.0
 
+    # Valid multi-word YAML keys ("Original sender:") stay stripped as frontmatter, earning zero credit.
+    multiword_key = (
+        f"---\nsubject: x\nOriginal sender: {tf.speaker}\nfact: {tf.fact}\n---\n"
+        f"{truth.required_latest_facts[0]}\n"
+    )
+    scored_multiword = scorer.score_eml_fixture(multiword_key, truth)
+    assert scored_multiword["thread_turns"] == [{"r": 0, "a": 0, "s": 0.0}]
+    assert scored_multiword["thread_fidelity"] == 0.0
+
     # An HR-wrapped email turn ("From: Alice Chen\n\n<body prose>") is invalid YAML,
     # so it must stay visible rather than being stripped as frontmatter.
     hr_wrapped = f"---\nFrom: {tf.speaker}\n\n{tf.fact}\n---\n\n{truth.required_latest_facts[0]}\n"
@@ -679,6 +698,13 @@ def test_heading_inside_fenced_code_is_not_a_turn_boundary(fence: str) -> None:
     # A real blank line before the fence still counts as a block boundary.
     blank_before_fence = f"{latest}\n\n{fence}text\n{tf.speaker} wrote:\n{tf.fact}\n{fence}\n"
     assert scorer.score_eml_fixture(blank_before_fence, truth)["thread_turns"] == [{"r": 1, "a": 1, "s": 1.0}]
+    # End-of-turn literal quote prefix outside a fence still earns 0.5 when the following reply is fenced,
+    # whereas a literal quote prefix inside a fence earns 0.0.
+    lit_before_fenced_latest = f"{tf.speaker} wrote:\n&gt; {tf.fact}\n{fence}\n{latest}\n{fence}\n"
+    assert scorer.score_eml_fixture(lit_before_fenced_latest, truth)["thread_turns"] == [{"r": 1, "a": 1, "s": 0.5}]
+    lit_inside_fence = f"{fence}\n{tf.speaker} wrote:\n&gt; {tf.fact}\n{fence}\n{latest}\n"
+    assert scorer.score_eml_fixture(lit_inside_fence, truth)["thread_turns"] == [{"r": 1, "a": 1, "s": 0.0}]
+
     # A fence opened inside an enclosing blockquote preserves that enclosing blockquote depth,
     # while inner literal ">" and blank ">" lines inside the fence do not add new boundaries.
     quoted_fence = f"{latest}\n> {fence}text\n> {tf.fact}\n> {fence}\n"

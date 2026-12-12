@@ -406,7 +406,8 @@ def test_paired_cell_rejects_missing_corpus_hash_and_partial_reports_degrade_cle
     assert isinstance(charts._publisher_miss_lines(null_fixtures), list)
     assert "Core 6-Axis Scorecard" in charts.render_markdown_tables(null_fixtures)
 
-    # F21c: malformed turn dict (missing "s") returns an unavailable Thread sweep and preserves aggregate results.
+    # F21c: malformed turn dicts, out-of-domain values (including huge ints), and missing multi-turn
+    # thread_order return an unavailable Thread sweep and preserve aggregate results.
     missing_sep = [copy.deepcopy(full[0]), copy.deepcopy(full[1])]
     row_with_turns = next(r for r in missing_sep[0]["fixtures"]["eml"] if r.get("thread_turns"))
     row_with_turns["thread_turns"][0].pop("s")
@@ -417,6 +418,37 @@ def test_paired_cell_rejects_missing_corpus_hash_and_partial_reports_degrade_cle
     assert partial_analysis["thread_separation"]["available"] is False
     assert "thread_turns.s" in partial_analysis["thread_separation"]["reason"]
     assert "Not computed" in "\n".join(sensitivity.stability_markdown_lines(partial_analysis))
+
+    # Multi-turn fixture missing/null thread_order or out-of-domain r/a/s/order (including 10**400).
+    for field, bad_val, pattern in (
+        ("r", 2, r"thread_turns\.r"),
+        ("a", True, r"thread_turns\.a"),
+        ("s", 2, r"thread_turns\.s"),
+        ("s", 10**400, r"thread_turns\.s"),
+        ("order", None, r"thread_order"),
+        ("order", 2, r"thread_order"),
+        ("order", 10**400, r"thread_order"),
+    ):
+        probe = [copy.deepcopy(full[0]), copy.deepcopy(full[1])]
+        multi = next(r for r in probe[0]["fixtures"]["eml"] if len(r.get("thread_turns") or []) >= 2)
+        if field == "order":
+            multi["thread_order"] = bad_val
+        else:
+            multi["thread_turns"][0][field] = bad_val
+        with pytest.raises(ValueError, match=pattern):
+            sensitivity.thread_axis_at(probe[0], 0.25)
+        out = sensitivity.analyze(probe)
+        assert out["simplex"]["interior"]["vector_count"] == 11_628
+        assert out["thread_separation"]["available"] is False
+        assert field.replace("order", "thread_order") in out["thread_separation"]["reason"]
+
+    # Out-of-domain loss values (e.g. negative thread_order or bogus s) are omitted cleanly by charts.
+    assert charts._thread_loss_parts(
+        {"thread_fidelity": 0.6, "thread_turns": [{"r": 1, "a": 1, "s": -1}], "thread_order": -2}
+    ) == []
+    assert charts._thread_loss_parts(
+        {"thread_fidelity": -0.5, "thread_turns": [{"r": 1, "a": 1, "s": 0.5}], "thread_order": 0.5}
+    ) == []
 
 
 # --- Thread separation weight ---------------------------------------------------------
