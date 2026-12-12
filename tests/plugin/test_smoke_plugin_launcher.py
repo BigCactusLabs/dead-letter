@@ -711,9 +711,7 @@ def test_parse_process_tree_counts_group_and_tree_members_but_not_zombies():
 
 
 @POSIX_ONLY
-def test_wait_tree_gone_latches_group_disowned_across_polls_and_nonzero_exit_skips_killpg(
-    monkeypatch, fake_launcher, tmp_path
-):
+def test_wait_tree_gone_latches_group_disowned_across_polls(monkeypatch):
     # Two-poll probe: poll 1 sees replacement leader 100 and its child 650 (plus our survivor 600);
     # poll 2 sees replacement leader 100 gone while unrelated child 650 remains in pgid 100 and 600 exited.
     # _wait_tree_gone must keep include_root_group latched False on poll 2 and never admit 650.
@@ -738,13 +736,40 @@ def test_wait_tree_gone_latches_group_disowned_across_polls_and_nonzero_exit_ski
     assert smoke._wait_tree_gone(100, timeout_s=5, tracked=tracked, root_reaped=True) == {}
     assert tracked == {}
 
-    # Nonzero launcher exit after wait() reaps the launcher must never call os.killpg on the old PGID.
+
+@POSIX_ONLY
+def test_nonzero_launcher_exit_skips_killpg_and_cleans_up_shutdown_helper(monkeypatch, tmp_path):
+    # Nonzero launcher exit after wait() reaps the launcher must never call os.killpg on the old PGID,
+    # while still capturing and cleaning up a helper spawned during shutdown (even when pre-EOF snapshot was empty).
     killpg_calls = []
     monkeypatch.setattr(smoke.os, "killpg", lambda pgid, sig: killpg_calls.append((pgid, sig)))
-    monkeypatch.setattr(smoke, "_list_tree", lambda root_pid, tracked=None, **kw: {})
+    helper_record = tmp_path / "helper.pid"
+    real_list_tree = smoke._list_tree
+    pre_eof_skipped = False
+
+    def list_after_empty_pre_eof(root_pid, tracked=None, **kwargs):
+        nonlocal pre_eof_skipped
+        if not pre_eof_skipped:
+            pre_eof_skipped = True
+            return {}
+        if not _ps_blocked():
+            return real_list_tree(root_pid, tracked, **kwargs)
+        # Seatbelt fallback without ps: mirror real group discovery while root is pinned.
+        if not helper_record.exists():
+            return {}
+        hpid = int(helper_record.read_text().strip())
+        if not _pid_is_live(hpid):
+            return {}
+        ident = f"helper-{hpid}"
+        tracked_map = tracked or {}
+        if kwargs.get("include_root_group", True) or tracked_map.get(hpid) == ident:
+            return {hpid: ident}
+        return {}
+
+    monkeypatch.setattr(smoke, "_list_tree", list_after_empty_pre_eof)
     script = tmp_path / "nonzero_launcher.py"
     script.write_text(textwrap.dedent(f"""
-        import json, sys
+        import json, subprocess, sys
         for line in sys.stdin:
             msg = json.loads(line)
             if "id" not in msg:
@@ -754,11 +779,19 @@ def test_wait_tree_gone_latches_group_disowned_across_polls_and_nonzero_exit_ski
             else:
                 res = {{"tools": [{{"name": n}} for n in {sorted(smoke.PUBLISHED_TOOLS)!r}]}}
             print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": res}}), flush=True)
+        helper = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        )
+        with open({str(helper_record)!r}, "w") as f:
+            f.write(str(helper.pid))
         sys.exit(7)
     """))
     with pytest.raises(smoke.SmokeFailure, match="launcher exited with status 7"):
         smoke.launch([sys.executable, str(script)], dict(os.environ), tmp_path, PIN, timeout_s=5)
     assert killpg_calls == []
+    helper_pid = int(helper_record.read_text().strip())
+    assert _all_gone({helper_pid})
 
 
 @POSIX_ONLY

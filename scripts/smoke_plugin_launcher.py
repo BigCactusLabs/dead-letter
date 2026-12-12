@@ -345,6 +345,33 @@ def _cleanup(process: subprocess.Popen, clean_exit: bool, tracked: Mapping[int, 
                 process.wait(timeout=10)
 
 
+def _wait_exit_pinned(process: subprocess.Popen, timeout_s: float) -> bool:
+    """Wait for ``process`` to exit without reaping it on POSIX so its PID/PGID stay kernel-pinned.
+
+    Returns True once the process has exited (still unreaped when ``os.waitid``
+    and ``os.WNOWAIT`` are available), or False when ``timeout_s`` elapses first.
+    """
+    if process.returncode is not None:
+        return True
+    if os.name == "nt" or not (hasattr(os, "waitid") and hasattr(os, "WNOWAIT")):
+        try:
+            process.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            return False
+        return True
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            info = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
+        except ChildProcessError:
+            return True
+        if info is not None:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.02)
+
+
 def terminate_tree(process: subprocess.Popen, timeout_s: float = 10.0,
                    tracked: dict[int, str] | None = None) -> None:
     """SIGTERM the launcher parent and require it and everything under it to exit.
@@ -354,8 +381,14 @@ def terminate_tree(process: subprocess.Popen, timeout_s: float = 10.0,
     """
     deadline = time.monotonic() + timeout_s
     process.terminate()
+    if not _wait_exit_pinned(process, timeout_s):
+        raise SmokeFailure(f"launcher did not exit within {timeout_s:g}s after SIGTERM")
+    # Capture any shutdown-spawned descendants while the exited launcher still pins its PID/PGID.
+    if tracked is not None:
+        pinned = _list_tree(process.pid, tracked) or {}
+        tracked.update(pinned)
     try:
-        process.wait(timeout=timeout_s)
+        process.wait(timeout=max(0.1, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
         raise SmokeFailure(f"launcher did not exit within {timeout_s:g}s after SIGTERM") from None
     _check_no_orphans(process.pid, max(0.0, deadline - time.monotonic()), "after SIGTERM to the launcher",
@@ -402,8 +435,14 @@ def launch(command: list[str], environment: dict[str, str], cwd: Path, pin: str,
             terminate_tree(process, timeout_s, tracked=tracked)
         else:
             _close_stdin(process)
+            wait_deadline = time.monotonic() + timeout_s
+            if not _wait_exit_pinned(process, timeout_s):
+                raise SmokeFailure(f"launcher did not exit within {timeout_s:g}s after stdin closed")
+            # Capture shutdown-spawned descendants while the exited launcher still pins its PID/PGID.
+            pinned = _list_tree(process.pid, tracked) or {}
+            tracked.update(pinned)
             try:
-                code = process.wait(timeout=timeout_s)
+                code = process.wait(timeout=max(0.1, wait_deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
                 raise SmokeFailure(f"launcher did not exit within {timeout_s:g}s after stdin closed") from None
             if code:
