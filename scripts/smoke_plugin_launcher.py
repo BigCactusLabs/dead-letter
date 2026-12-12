@@ -455,7 +455,12 @@ def launch(command: list[str], environment: dict[str, str], cwd: Path, pin: str,
                 if not pinned:
                     # Guarded post-reap scan for POSIX platforms without waitid/WNOWAIT:
                     # captures shutdown helpers while refusing a reused launcher PID.
-                    tracked.update(_list_tree(process.pid, tracked, root_reaped=True) or {})
+                    try:
+                        tracked.update(_list_tree(process.pid, tracked, root_reaped=True) or {})
+                    except SmokeFailure as scan_error:
+                        raise SmokeFailure(
+                            f"launcher exited with status {code}; post-reap scan also failed: {scan_error}"
+                        ) from scan_error
                 raise SmokeFailure(f"launcher exited with status {code}")
             _check_no_orphans(process.pid, timeout_s, "after stdin closed", tracked=tracked, root_reaped=True)
         # Process teardown succeeded (parent reaped, no tracked descendants alive):

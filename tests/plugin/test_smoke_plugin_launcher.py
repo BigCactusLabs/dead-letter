@@ -797,6 +797,31 @@ def test_nonzero_launcher_exit_skips_killpg_and_cleans_up_shutdown_helper(monkey
     helper_pid = int(helper_record.read_text().strip())
     assert _all_gone({helper_pid})
 
+    # If the fallback post-reap scan fails, launch() preserves both the nonzero exit status and scan error.
+    if not use_waitid:
+        calls = 0
+
+        def fail_post_reap(root_pid, tracked=None, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                return {}
+            raise smoke.SmokeFailure("cannot list processes with ps: timed out")
+
+        monkeypatch.setattr(smoke, "_list_tree", fail_post_reap)
+        with pytest.raises(smoke.SmokeFailure) as exc:
+            smoke.launch([sys.executable, str(script)], dict(os.environ), tmp_path, PIN, timeout_s=5)
+        assert "launcher exited with status 7" in str(exc.value)
+        assert "cannot list processes with ps: timed out" in str(exc.value)
+        # Clean up the helper spawned by the second run of script.
+        second_helper = int(helper_record.read_text().strip())
+        if second_helper != helper_pid:
+            try:
+                os.kill(second_helper, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            assert _all_gone({second_helper})
+
 
 @POSIX_ONLY
 def test_terminate_tree_skips_unpinned_snapshot_when_launcher_already_exited_before_terminate(monkeypatch, tmp_path):
