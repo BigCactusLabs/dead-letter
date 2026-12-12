@@ -9,6 +9,12 @@ from pathlib import Path
 from typing import Any
 
 from .scorer import paired_headline_diff
+from .sensitivity import (
+    comparable as _stability_comparable,
+    eml_rows,
+    render_stability_markdown,
+    scorer_version_of,
+)
 
 AXES: tuple[tuple[str, str, str], ...] = (
     ("mime_clean", "MIME Clean", "#0284c7"),
@@ -120,16 +126,24 @@ def _paired_cell(report: dict[str, Any], ref: dict[str, Any], thread_mode: str) 
     """'diff (lo to hi)' for report minus ref, with a dagger when the interval includes 0.
 
     None when the two reports cannot be paired: different corpus hashes (the
-    fixture ids can match while a message or its expected facts changed) or
-    different fixture ids.
+    fixture ids can match while a message or its expected facts changed),
+    different scorer versions (absent means "1"), per-fixture rows that are
+    missing or do not cover every scored fixture, or different fixture ids.
     """
-    if report.get("corpus_sha256") != ref.get("corpus_sha256"):
+    sha = report.get("corpus_sha256")
+    ref_sha = ref.get("corpus_sha256")
+    if (
+        not isinstance(sha, str)
+        or not isinstance(ref_sha, str)
+        or not sha.strip()
+        or sha.strip() != ref_sha.strip()
+    ):
         return None
-    rows = report.get("fixtures", {}).get("eml") or []
-    ref_rows = ref.get("fixtures", {}).get("eml") or []
+    if scorer_version_of(report) != scorer_version_of(ref):
+        return None
     try:
-        result = paired_headline_diff(rows, ref_rows, thread_mode=thread_mode)
-    except ValueError:
+        result = paired_headline_diff(eml_rows(report), eml_rows(ref), thread_mode=thread_mode)
+    except (ValueError, RuntimeError, KeyError, TypeError):
         return None
     lo, hi = result["ci95"]
     mark = "" if (lo > 0 or hi < 0) else " †"
@@ -244,20 +258,72 @@ def _miss_cell(item: str, limit: int = 70) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def _thread_loss_parts(row: dict[str, Any]) -> list[str]:
+    """Thread credit a fixture row lost to turn separation or order, which its misses do not list.
+
+    Missed facts and speakers are already in misses; this names recovered turns
+    whose boundary earned less than full credit and an order score below 1.
+    """
+    fidelity = row.get("thread_fidelity")
+    if isinstance(fidelity, bool) or not isinstance(fidelity, (int, float)) or not (0.0 <= fidelity < 1.0):
+        return []
+    parts: list[str] = []
+    turns = row.get("thread_turns")
+    if not isinstance(turns, list):
+        turns = []
+    lost = sum(
+        1
+        for turn in turns
+        if isinstance(turn, dict)
+        and not isinstance(turn.get("r"), bool)
+        and turn.get("r") == 1
+        and not isinstance(turn.get("s"), bool)
+        and isinstance(turn.get("s"), (int, float))
+        and turn.get("s") in (0, 0.5)
+    )
+    if lost:
+        parts.append(f"thread separation: {lost} turn{'' if lost == 1 else 's'} lost boundary credit")
+    order = row.get("thread_order")
+    if not isinstance(order, bool) and isinstance(order, (int, float)) and 0.0 <= order < 1.0:
+        parts.append(f"thread order: credit {_fmt_unit(order)}")
+    if parts:
+        parts[-1] += f" (thread {_fmt_unit(fidelity)})"
+    return parts
+
+
 def _publisher_miss_lines(reports: list[dict[str, Any]]) -> list[str]:
-    """Fixtures on which the benchmark authors' own engine lost credit, from each report's misses."""
+    """Fixtures on which the benchmark authors' own engine lost credit.
+
+    Built from each row's misses plus the Thread separation and order credit it
+    lost (see _thread_loss_parts).
+    """
     publisher = [r for r in reports if _is_publisher(r)]
     # One entry per fixture and distinct set of misses, so a miss is only ever
     # listed beside the rows that made it.
     by_fixture: dict[str, dict[str, dict[str, Any]]] = {}
     for report in publisher:
-        for row in report.get("fixtures", {}).get("eml") or []:
-            misses = row.get("misses") or {}
-            if not misses:
+        fixtures = report.get("fixtures")
+        eml_list = fixtures.get("eml") if isinstance(fixtures, dict) else None
+        if not isinstance(eml_list, list):
+            continue
+        display_name = str(report.get("display_name") or report.get("engine") or "")
+        for row in eml_list:
+            if not isinstance(row, dict) or not row.get("id"):
                 continue
-            signature = json.dumps(misses, sort_keys=True, ensure_ascii=False)
-            entry = by_fixture.setdefault(str(row["id"]), {}).setdefault(signature, {"rows": [], "kinds": misses})
-            entry["rows"].append(str(report["display_name"]))
+            raw_misses = row.get("misses")
+            misses = (
+                {k: v for k, v in raw_misses.items() if isinstance(v, list) and v}
+                if isinstance(raw_misses, dict)
+                else {}
+            )
+            thread_parts = _thread_loss_parts(row)
+            if not misses and not thread_parts:
+                continue
+            signature = json.dumps([misses, thread_parts], sort_keys=True, ensure_ascii=False)
+            entry = by_fixture.setdefault(str(row["id"]), {}).setdefault(
+                signature, {"rows": [], "kinds": misses, "thread": thread_parts}
+            )
+            entry["rows"].append(display_name)
     if not by_fixture:
         return []
     lines = [
@@ -270,8 +336,11 @@ def _publisher_miss_lines(reports: list[dict[str, Any]]) -> list[str]:
     for fixture_id, entries in by_fixture.items():
         for entry in entries.values():
             what = "; ".join(
-                f"{_MISS_LABELS.get(kind, kind)}: " + ", ".join(f"`{_miss_cell(item)}`" for item in items)
-                for kind, items in entry["kinds"].items()
+                [
+                    f"{_MISS_LABELS.get(kind, kind)}: " + ", ".join(f"`{_miss_cell(item)}`" for item in items)
+                    for kind, items in entry["kinds"].items()
+                ]
+                + entry["thread"]
             )
             rows = "all" if len(entry["rows"]) == len(publisher) else ", ".join(entry["rows"])
             lines.append(f"| `{fixture_id}` | {what} | {rows} |")
@@ -339,6 +408,10 @@ def render_markdown_tables(reports: list[dict[str, Any]]) -> str:
         ])
 
     lines.extend(_paired_difference_lines(full_reports))
+    # Rank stability needs two or more full-thread rows from one corpus; otherwise it is left out.
+    if _stability_comparable(full_reports):
+        lines.append("")
+        lines.extend(render_stability_markdown(full_reports).rstrip("\n").split("\n"))
 
     lines.extend([
         "",
@@ -872,6 +945,35 @@ def generate_fidelity_vs_tokens_svg(reports: list[dict[str, Any]], *, theme: str
     return "\n".join(parts)
 
 
+README_START_MARKER = "<!-- SCORECARD:START -->"
+README_END_MARKER = "<!-- SCORECARD:END -->"
+
+
+def expected_chart_files(reports: list[dict[str, Any]]) -> dict[str, str]:
+    """Return the expected SVG file name -> content for light and dark themes, in memory."""
+    files: dict[str, str] = {}
+    # README embeds pick the "-dark" file for dark themes through a <picture> element.
+    for theme, suffix in (("light", ""), ("dark", "-dark")):
+        files[f"scorecard{suffix}.svg"] = generate_scorecard_svg(reports, theme=theme)
+        files[f"fidelity_vs_tokens{suffix}.svg"] = generate_fidelity_vs_tokens_svg(reports, theme=theme)
+    return files
+
+
+def update_readme_text(content: str, markdown_tables: str) -> str | None:
+    """Return README content with the SCORECARD block replaced.
+
+    None when either marker is missing or the first END marker comes before the
+    first START marker.
+    """
+    start_idx = content.find(README_START_MARKER)
+    end_idx = content.find(README_END_MARKER)
+    if start_idx < 0 or end_idx < 0 or end_idx < start_idx:
+        return None
+    before = content[:start_idx]
+    after = content[end_idx + len(README_END_MARKER) :]
+    return f"{before}{README_START_MARKER}\n{markdown_tables}{README_END_MARKER}{after}"
+
+
 def render_charts_and_tables(
     results_dir: Path,
     charts_dir: Path,
@@ -881,24 +983,14 @@ def render_charts_and_tables(
     """Write the SVG charts (light and dark); return the loaded reports and the Markdown block."""
     reports = load_results(results_dir)
     charts_dir.mkdir(parents=True, exist_ok=True)
-    # README embeds pick the "-dark" file for dark themes through a <picture> element.
-    for theme, suffix in (("light", ""), ("dark", "-dark")):
-        (charts_dir / f"scorecard{suffix}.svg").write_text(
-            generate_scorecard_svg(reports, theme=theme), encoding="utf-8"
-        )
-        (charts_dir / f"fidelity_vs_tokens{suffix}.svg").write_text(
-            generate_fidelity_vs_tokens_svg(reports, theme=theme), encoding="utf-8"
-        )
+    for name, content in expected_chart_files(reports).items():
+        (charts_dir / name).write_text(content, encoding="utf-8", newline="\n")
     markdown_tables = render_markdown_tables(reports)
 
     if readme_path is not None and readme_path.exists():
-        start_marker = "<!-- SCORECARD:START -->"
-        end_marker = "<!-- SCORECARD:END -->"
         content = readme_path.read_text(encoding="utf-8")
-        if start_marker in content and end_marker in content:
-            before, rest = content.split(start_marker, 1)
-            _old, after = rest.split(end_marker, 1)
-            updated = f"{before}{start_marker}\n{markdown_tables}{end_marker}{after}"
-            readme_path.write_text(updated, encoding="utf-8")
+        updated = update_readme_text(content, markdown_tables)
+        if updated is not None:
+            readme_path.write_text(updated, encoding="utf-8", newline="\n")
 
     return reports, markdown_tables

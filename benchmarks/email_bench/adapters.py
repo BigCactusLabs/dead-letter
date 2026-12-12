@@ -615,7 +615,7 @@ def _worker_main(argv: list[str] | None = None) -> int:
 
     manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
     payload = execute_tasks(args.engine, manifest["tasks"], repeat=args.repeat)
-    Path(args.out).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    Path(args.out).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8", newline="\n")
     return 0
 
 

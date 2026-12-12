@@ -34,3 +34,40 @@ def test_ci_pins_claude_code_plugin_validator():
     text = CI_PATH.read_text(encoding="utf-8") + "\n" + "\n".join(" ".join(command) for command in commands.values())
     unpinned_global_install = re.compile(r"npm\s+(?:install|i)\s+-g\s+@anthropic-ai/claude-code(?:\s|$)")
     assert not unpinned_global_install.search(text)
+
+
+CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
+SETUP_PYTHON = "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0"
+
+
+def test_email_bench_windows_job_checks_byte_exact_artifacts_offline():
+    jobs = yaml.safe_load(CI_PATH.read_text(encoding="utf-8"))["jobs"]
+    job = jobs["email-bench-windows"]
+    assert job["runs-on"] == "windows-latest"
+    assert job["timeout-minutes"] == 10
+    assert job["permissions"] == {"contents": "read"}
+    assert job["env"] == {"PYTHONUTF8": "1"}
+    assert "needs" not in job
+    steps = job["steps"]
+    uses = [step["uses"] for step in steps if "uses" in step]
+    assert uses == [CHECKOUT, SETUP_PYTHON], "pure-stdlib job: same pinned checkout/setup-python as other jobs, nothing else"
+    assert steps[0]["with"] == {"persist-credentials": False}
+    assert steps[1]["with"] == {"python-version": "3.12"}
+    scripts = [step.get("run", "") for step in steps]
+    joined = "\n".join(scripts)
+    assert "uv " not in joined and "pip install" not in joined
+    attrs = next(step for step in steps if step.get("shell") == "python")
+    assert "core.autocrlf" in attrs["run"] and "ls-files" in attrs["run"] and "eol=lf" in attrs["run"]
+    assert [s for s in scripts if s.startswith("python -m benchmarks.email_bench")] == [
+        "python -m benchmarks.email_bench generate --check",
+        "python -m benchmarks.email_bench rescore --check",
+        "python -m benchmarks.email_bench render --check --update-readme",
+    ]
+
+
+def test_email_bench_windows_job_is_a_required_gate():
+    gate = yaml.safe_load(CI_PATH.read_text(encoding="utf-8"))["jobs"]["test"]
+    assert "email-bench-windows" in gate["needs"]
+    step = gate["steps"][0]
+    assert step["env"]["EMAIL_BENCH_WINDOWS"] == "${{ needs.email-bench-windows.result }}"
+    assert '"$EMAIL_BENCH_WINDOWS"' in step["run"]

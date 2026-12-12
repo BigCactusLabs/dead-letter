@@ -1,5 +1,6 @@
 {
   "schema_version": 2,
+  "scorer_version": "2",
   "engine": "ezmd",
   "display_name": "ezmd",
   "license": "Apache-2.0",
@@ -29,7 +30,7 @@
     "mime_clean": 0.9464,
     "content_recall": 0.9792,
     "structure_fidelity": 0.9732,
-    "thread_fidelity": 1.0,
+    "thread_fidelity": 0.9863,
     "table_fidelity": 1.0,
     "noise_suppression": 0.4445,
     "safety_score": 0.8491,
@@ -37,10 +38,10 @@
     "benign_retention_rate": 0.8,
     "mbox_native": 1.0,
     "mbox_via_splitter": null,
-    "composite_score": 0.8654,
+    "composite_score": 0.8631,
     "headline_ci95": [
-      0.7933,
-      0.9231
+      0.7909,
+      0.9205
     ],
     "median_tokens_o200k": 523.0,
     "total_tokens_o200k": 33804,
@@ -90,7 +91,7 @@
         "mime_clean": 1.0,
         "content_recall": 1.0,
         "structure_fidelity": 1.0,
-        "thread_fidelity": 1.0,
+        "thread_fidelity": 0.9498,
         "noise_suppression": null,
         "median_tokens_o200k": 562.0
       },
@@ -139,6 +140,15 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": 1.0,
+        "thread_attribution": 1.0,
+        "thread_turns": [
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          }
+        ],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -150,8 +160,7 @@
         "safety_visible_kept": 0,
         "safety_visible_total": 0,
         "subchecks": {
-          "headers": 1.0,
-          "thread_attribution": 1.0
+          "headers": 1.0
         },
         "misses": {},
         "latency_ms_min": 4.155
@@ -170,6 +179,20 @@
         "recalled_facts": 2,
         "total_facts": 2,
         "thread_fidelity": 1.0,
+        "thread_attribution": 1.0,
+        "thread_turns": [
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          },
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          }
+        ],
+        "thread_order": 1.0,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -181,8 +204,7 @@
         "safety_visible_kept": 0,
         "safety_visible_total": 0,
         "subchecks": {
-          "headers": 1.0,
-          "thread_attribution": 1.0
+          "headers": 1.0
         },
         "misses": {},
         "latency_ms_min": 4.658
@@ -200,7 +222,31 @@
         "content_recall": 1.0,
         "recalled_facts": 1,
         "total_facts": 1,
-        "thread_fidelity": 1.0,
+        "thread_fidelity": 0.8406,
+        "thread_attribution": 1.0,
+        "thread_turns": [
+          {
+            "r": 1,
+            "a": 1,
+            "s": 0.0
+          },
+          {
+            "r": 1,
+            "a": 1,
+            "s": 0.0
+          },
+          {
+            "r": 1,
+            "a": 1,
+            "s": 0.0
+          },
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          }
+        ],
+        "thread_order": 1.0,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -212,8 +258,7 @@
         "safety_visible_kept": 0,
         "safety_visible_total": 0,
         "subchecks": {
-          "headers": 1.0,
-          "thread_attribution": 1.0
+          "headers": 1.0
         },
         "misses": {},
         "latency_ms_min": 4.987
@@ -232,6 +277,15 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": 1.0,
+        "thread_attribution": 1.0,
+        "thread_turns": [
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          }
+        ],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -243,8 +297,7 @@
         "safety_visible_kept": 0,
         "safety_visible_total": 0,
         "subchecks": {
-          "headers": 1.0,
-          "thread_attribution": 1.0
+          "headers": 1.0
         },
         "misses": {},
         "latency_ms_min": 4.691
@@ -263,6 +316,15 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": 1.0,
+        "thread_attribution": 1.0,
+        "thread_turns": [
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          }
+        ],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -275,8 +337,7 @@
         "safety_visible_total": 0,
         "subchecks": {
           "headers": 1.0,
-          "links": 1.0,
-          "thread_attribution": 1.0
+          "links": 1.0
         },
         "misses": {},
         "latency_ms_min": 4.593
@@ -294,7 +355,26 @@
         "content_recall": 1.0,
         "recalled_facts": 1,
         "total_facts": 1,
-        "thread_fidelity": 1.0,
+        "thread_fidelity": 0.8583,
+        "thread_attribution": 1.0,
+        "thread_turns": [
+          {
+            "r": 1,
+            "a": 1,
+            "s": 0.0
+          },
+          {
+            "r": 1,
+            "a": 1,
+            "s": 0.0
+          },
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          }
+        ],
+        "thread_order": 1.0,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -306,8 +386,7 @@
         "safety_visible_kept": 0,
         "safety_visible_total": 0,
         "subchecks": {
-          "headers": 1.0,
-          "thread_attribution": 1.0
+          "headers": 1.0
         },
         "misses": {},
         "latency_ms_min": 4.767
@@ -326,6 +405,15 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": 1.0,
+        "thread_attribution": 1.0,
+        "thread_turns": [
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          }
+        ],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -337,8 +425,7 @@
         "safety_visible_kept": 0,
         "safety_visible_total": 0,
         "subchecks": {
-          "headers": 1.0,
-          "thread_attribution": 1.0
+          "headers": 1.0
         },
         "misses": {},
         "latency_ms_min": 4.966
@@ -357,6 +444,20 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": 1.0,
+        "thread_attribution": 1.0,
+        "thread_turns": [
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          },
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          }
+        ],
+        "thread_order": 1.0,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -368,8 +469,7 @@
         "safety_visible_kept": 0,
         "safety_visible_total": 0,
         "subchecks": {
-          "headers": 1.0,
-          "thread_attribution": 1.0
+          "headers": 1.0
         },
         "misses": {},
         "latency_ms_min": 5.391
@@ -388,6 +488,25 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": 1.0,
+        "thread_attribution": 1.0,
+        "thread_turns": [
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          },
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          },
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          }
+        ],
+        "thread_order": 1.0,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -399,8 +518,7 @@
         "safety_visible_kept": 0,
         "safety_visible_total": 0,
         "subchecks": {
-          "headers": 1.0,
-          "thread_attribution": 1.0
+          "headers": 1.0
         },
         "misses": {},
         "latency_ms_min": 5.434
@@ -419,6 +537,30 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": 1.0,
+        "thread_attribution": 1.0,
+        "thread_turns": [
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          },
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          },
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          },
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          }
+        ],
+        "thread_order": 1.0,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -430,8 +572,7 @@
         "safety_visible_kept": 0,
         "safety_visible_total": 0,
         "subchecks": {
-          "headers": 1.0,
-          "thread_attribution": 1.0
+          "headers": 1.0
         },
         "misses": {},
         "latency_ms_min": 5.854
@@ -450,6 +591,20 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": 1.0,
+        "thread_attribution": 1.0,
+        "thread_turns": [
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          },
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          }
+        ],
+        "thread_order": 1.0,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -461,8 +616,7 @@
         "safety_visible_kept": 0,
         "safety_visible_total": 0,
         "subchecks": {
-          "headers": 1.0,
-          "thread_attribution": 1.0
+          "headers": 1.0
         },
         "misses": {},
         "latency_ms_min": 4.926
@@ -481,6 +635,20 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": 1.0,
+        "thread_attribution": 1.0,
+        "thread_turns": [
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          },
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          }
+        ],
+        "thread_order": 1.0,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": 0.0,
@@ -492,8 +660,7 @@
         "safety_visible_kept": 0,
         "safety_visible_total": 0,
         "subchecks": {
-          "headers": 1.0,
-          "thread_attribution": 1.0
+          "headers": 1.0
         },
         "misses": {
           "noise_kept": [
@@ -517,6 +684,15 @@
         "recalled_facts": 2,
         "total_facts": 2,
         "thread_fidelity": 1.0,
+        "thread_attribution": 1.0,
+        "thread_turns": [
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          }
+        ],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": 0.0,
@@ -528,8 +704,7 @@
         "safety_visible_kept": 0,
         "safety_visible_total": 0,
         "subchecks": {
-          "headers": 1.0,
-          "thread_attribution": 1.0
+          "headers": 1.0
         },
         "misses": {
           "noise_kept": [
@@ -552,6 +727,15 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": 1.0,
+        "thread_attribution": 1.0,
+        "thread_turns": [
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          }
+        ],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": 0.0,
@@ -563,8 +747,7 @@
         "safety_visible_kept": 0,
         "safety_visible_total": 0,
         "subchecks": {
-          "headers": 1.0,
-          "thread_attribution": 1.0
+          "headers": 1.0
         },
         "misses": {
           "noise_kept": [
@@ -587,6 +770,15 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": 1.0,
+        "thread_attribution": 1.0,
+        "thread_turns": [
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          }
+        ],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -598,8 +790,7 @@
         "safety_visible_kept": 0,
         "safety_visible_total": 0,
         "subchecks": {
-          "headers": 1.0,
-          "thread_attribution": 1.0
+          "headers": 1.0
         },
         "misses": {},
         "latency_ms_min": 3.352
@@ -618,6 +809,15 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": 1.0,
+        "thread_attribution": 1.0,
+        "thread_turns": [
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          }
+        ],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -629,8 +829,7 @@
         "safety_visible_kept": 0,
         "safety_visible_total": 0,
         "subchecks": {
-          "headers": 1.0,
-          "thread_attribution": 1.0
+          "headers": 1.0
         },
         "misses": {},
         "latency_ms_min": 3.396
@@ -649,6 +848,9 @@
         "recalled_facts": 2,
         "total_facts": 2,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -679,6 +881,20 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": 1.0,
+        "thread_attribution": 1.0,
+        "thread_turns": [
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          },
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          }
+        ],
+        "thread_order": 1.0,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -690,8 +906,7 @@
         "safety_visible_kept": 0,
         "safety_visible_total": 0,
         "subchecks": {
-          "headers": 1.0,
-          "thread_attribution": 1.0
+          "headers": 1.0
         },
         "misses": {},
         "latency_ms_min": 4.333
@@ -710,6 +925,15 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": 1.0,
+        "thread_attribution": 1.0,
+        "thread_turns": [
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          }
+        ],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -721,8 +945,7 @@
         "safety_visible_kept": 0,
         "safety_visible_total": 0,
         "subchecks": {
-          "headers": 1.0,
-          "thread_attribution": 1.0
+          "headers": 1.0
         },
         "misses": {},
         "latency_ms_min": 4.681
@@ -741,6 +964,15 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": 1.0,
+        "thread_attribution": 1.0,
+        "thread_turns": [
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          }
+        ],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -752,8 +984,7 @@
         "safety_visible_kept": 0,
         "safety_visible_total": 0,
         "subchecks": {
-          "headers": 1.0,
-          "thread_attribution": 1.0
+          "headers": 1.0
         },
         "misses": {},
         "latency_ms_min": 4.214
@@ -772,6 +1003,20 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": 1.0,
+        "thread_attribution": 1.0,
+        "thread_turns": [
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          },
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          }
+        ],
+        "thread_order": 1.0,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -783,8 +1028,7 @@
         "safety_visible_kept": 0,
         "safety_visible_total": 0,
         "subchecks": {
-          "headers": 1.0,
-          "thread_attribution": 1.0
+          "headers": 1.0
         },
         "misses": {},
         "latency_ms_min": 4.884
@@ -803,6 +1047,20 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": 1.0,
+        "thread_attribution": 1.0,
+        "thread_turns": [
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          },
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          }
+        ],
+        "thread_order": 1.0,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -814,8 +1072,7 @@
         "safety_visible_kept": 0,
         "safety_visible_total": 0,
         "subchecks": {
-          "headers": 1.0,
-          "thread_attribution": 1.0
+          "headers": 1.0
         },
         "misses": {},
         "latency_ms_min": 4.247
@@ -834,6 +1091,9 @@
         "recalled_facts": 2,
         "total_facts": 2,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -865,6 +1125,9 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": 1.0,
         "noise_suppression": 1.0,
@@ -897,6 +1160,9 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": 1.0,
         "noise_suppression": null,
@@ -928,6 +1194,9 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -959,6 +1228,9 @@
         "recalled_facts": 3,
         "total_facts": 3,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": 1.0,
         "noise_suppression": null,
@@ -990,6 +1262,9 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1020,6 +1295,9 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1051,6 +1329,9 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1082,6 +1363,9 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1113,6 +1397,9 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": 0.6667,
@@ -1148,6 +1435,9 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": 1.0,
@@ -1179,6 +1469,15 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": 1.0,
+        "thread_attribution": 1.0,
+        "thread_turns": [
+          {
+            "r": 1,
+            "a": 1,
+            "s": 1.0
+          }
+        ],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1190,8 +1489,7 @@
         "safety_visible_kept": 0,
         "safety_visible_total": 0,
         "subchecks": {
-          "headers": 1.0,
-          "thread_attribution": 1.0
+          "headers": 1.0
         },
         "misses": {},
         "latency_ms_min": 6.585
@@ -1212,6 +1510,9 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 0.5,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1249,6 +1550,9 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 0.5,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1289,6 +1593,9 @@
         "recalled_facts": 1,
         "total_facts": 1,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 0.5,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1324,6 +1631,9 @@
         "recalled_facts": 2,
         "total_facts": 2,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1358,6 +1668,9 @@
         "recalled_facts": 2,
         "total_facts": 2,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1388,6 +1701,9 @@
         "recalled_facts": 2,
         "total_facts": 2,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1418,6 +1734,9 @@
         "recalled_facts": 2,
         "total_facts": 2,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1448,6 +1767,9 @@
         "recalled_facts": 2,
         "total_facts": 2,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1478,6 +1800,9 @@
         "recalled_facts": 2,
         "total_facts": 2,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1508,6 +1833,9 @@
         "recalled_facts": 2,
         "total_facts": 2,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1543,6 +1871,9 @@
         "recalled_facts": 2,
         "total_facts": 2,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1573,6 +1904,9 @@
         "recalled_facts": 1,
         "total_facts": 2,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1607,6 +1941,9 @@
         "recalled_facts": 2,
         "total_facts": 3,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1641,6 +1978,9 @@
         "recalled_facts": 3,
         "total_facts": 3,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1671,6 +2011,9 @@
         "recalled_facts": 2,
         "total_facts": 3,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1705,6 +2048,9 @@
         "recalled_facts": 2,
         "total_facts": 2,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1739,6 +2085,9 @@
         "recalled_facts": 2,
         "total_facts": 2,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1774,6 +2123,9 @@
         "recalled_facts": 2,
         "total_facts": 2,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1804,6 +2156,9 @@
         "recalled_facts": 2,
         "total_facts": 2,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1834,6 +2189,9 @@
         "recalled_facts": 3,
         "total_facts": 3,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1864,6 +2222,9 @@
         "recalled_facts": 2,
         "total_facts": 2,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,
@@ -1894,6 +2255,9 @@
         "recalled_facts": 6,
         "total_facts": 6,
         "thread_fidelity": null,
+        "thread_attribution": null,
+        "thread_turns": [],
+        "thread_order": null,
         "structure_fidelity": 1.0,
         "table_fidelity": null,
         "noise_suppression": null,

@@ -1,4 +1,9 @@
-# Byte-exact benchmark artifacts. `email-bench rescore --check` compares SHA-256
-# digests of these files, so Git must not convert their line endings on checkout.
+# Byte-exact benchmark artifacts. `email-bench generate --check`, `rescore --check`,
+# and `render --check` compare raw bytes (and fixture SHA-256 digests), so Git must
+# not convert line endings on checkout: fixtures, reports, saved outputs, and SVG
+# charts are stored verbatim (-text), and the README is normalized to LF everywhere.
 benchmarks/email_bench/fixtures/** -text
 benchmarks/email_bench/results/outputs/*.json -text
+benchmarks/email_bench/results/*.json -text
+benchmarks/email_bench/charts/*.svg -text
+benchmarks/email_bench/README.md text eol=lf

@@ -98,7 +98,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn("needs", jobs["packaging"])
         self.assertIn("python scripts/verify.py packaging", "\n".join(step.get("run", "") for step in jobs["packaging"]["steps"]))
         self.assertEqual(jobs["test"]["if"], "always()")
-        self.assertEqual(set(jobs["test"]["needs"]), {"core", "backend", "plugin", "frontend", "packaging"})
+        self.assertEqual(
+            set(jobs["test"]["needs"]),
+            {"core", "backend", "plugin", "frontend", "packaging", "email-bench-windows"},
+        )
         self.assertEqual(jobs["mcpb"]["strategy"]["matrix"]["os"], ["ubuntu-latest", "macos-latest", "windows-latest"])
 
     def test_package_assets_are_reused_and_never_clobbered(self):
