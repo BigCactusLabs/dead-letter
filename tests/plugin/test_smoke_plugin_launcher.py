@@ -303,7 +303,14 @@ def _pid_is_live(pid: int) -> bool:
     return True
 
 
-def _recorded_tree(pid_dir: Path, root_pid: int, tracked: Mapping[int, str] | None = None) -> dict[int, str] | None:
+def _recorded_tree(
+    pid_dir: Path,
+    root_pid: int,
+    tracked: Mapping[int, str] | None = None,
+    *,
+    include_root_group: bool = True,
+    root_reaped: bool = False,
+) -> dict[int, str] | None:
     """Live non-zombie members of root_pid's tree or process group among recorded pids as ``{pid: identity}``."""
     if os.name == "nt":
         return None
@@ -311,14 +318,14 @@ def _recorded_tree(pid_dir: Path, root_pid: int, tracked: Mapping[int, str] | No
     while not _recorded_pids(pid_dir, root_pid):
         assert time.monotonic() < deadline, f"fake launcher {root_pid} recorded no child"
         time.sleep(0.01)
-    root_live = _pid_is_live(root_pid)
+    root_live = not root_reaped and _pid_is_live(root_pid)
     tracked_map = tracked or {}
     live: dict[int, str] = {}
     for pid in _recorded_pids(pid_dir, root_pid):
         if not _pid_is_live(pid):
             continue
         try:
-            in_group = os.getpgid(pid) == root_pid
+            in_group = include_root_group and os.getpgid(pid) == root_pid
         except (ProcessLookupError, PermissionError):
             continue
         ident = f"recorded-{pid}"
@@ -344,8 +351,11 @@ def process_tree(monkeypatch, pid_dir):
     Some sandboxes (macOS Seatbelt) refuse to exec the setuid `ps`; the real
     `ps` path is covered by test_list_tree_sees_a_real_grandchild.
     """
-    monkeypatch.setattr(smoke, "_list_tree",
-                        lambda root_pid, tracked=None: _recorded_tree(pid_dir, root_pid, tracked))
+    monkeypatch.setattr(
+        smoke,
+        "_list_tree",
+        lambda root_pid, tracked=None, **kwargs: _recorded_tree(pid_dir, root_pid, tracked, **kwargs),
+    )
 
 
 def _script_client(tmp_path, body: str, strict: bool):
@@ -423,6 +433,21 @@ def test_default_stdout_still_skips_stray_lines(tmp_path):
         assert client.request("ping") == {"ok": True}
     finally:
         _stop(process)
+
+    # Permissive MCPB mode still tolerates CR-separated progress banners before an LF-terminated reply.
+    process2, client2 = _script_client(tmp_path, """
+        import json, sys
+        request = json.loads(sys.stdin.readline())
+        sys.stdout.buffer.write(
+            b"starting\\r"
+            + json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {"ok": True}}).encode() + b"\\n"
+        )
+        sys.stdout.buffer.flush()
+    """, strict=False)
+    try:
+        assert client2.request("ping", timeout=5) == {"ok": True}
+    finally:
+        _stop(process2)
 
 
 def test_strict_stdout_accepts_notifications_before_the_reply(tmp_path):
@@ -626,6 +651,16 @@ def test_parse_process_tree_counts_group_and_tree_members_but_not_zombies():
     reused = "    1     0     1 Ss   Sat Dec 12 17:00:00 2026\n  600     1   600 S    Sat Dec 12 17:00:59 2026\n"
     assert smoke._parse_process_tree(100, reused, tracked={600: t600}) == {}
 
+    # Launcher PID reuse: after launcher 100 is reaped, a replacement leader at PID 100 (and its child 650)
+    # must NOT be selected when include_root_group=False (used by _kill_tracked) or when root_reaped=True.
+    reused_launcher = (
+        "    1     0     1 Ss   Sat Dec 12 17:00:00 2026\n"
+        "  100     1   100 Ss   Sat Dec 12 17:01:00 2026\n"
+        "  650   100   100 S    Sat Dec 12 17:01:01 2026\n"
+    )
+    assert smoke._parse_process_tree(100, reused_launcher, tracked={600: t600}, include_root_group=False) == {}
+    assert smoke._parse_process_tree(100, reused_launcher, tracked={600: t600}, root_reaped=True) == {}
+
 
 @POSIX_ONLY
 def test_zombie_test_helpers_ignore_unreaped_zombies(monkeypatch, pid_dir):
@@ -696,7 +731,7 @@ def test_wait_tree_gone_polls_the_live_tree(monkeypatch):
     seen_tracked = []
     snapshots = iter([{5: "t5", 6: "t6"}, {5: "t5"}, {}])
 
-    def fake_list(root_pid, tracked=None):
+    def fake_list(root_pid, tracked=None, **kwargs):
         seen_tracked.append(dict(tracked or {}))
         return next(snapshots)
 
@@ -705,7 +740,7 @@ def test_wait_tree_gone_polls_the_live_tree(monkeypatch):
     assert smoke._wait_tree_gone(1, 5, tracked=tracked) == {}
     assert tracked == {}
     assert seen_tracked == [{5: "t5", 6: "t6", 7: "t7"}, {5: "t5", 6: "t6"}, {5: "t5"}]
-    monkeypatch.setattr(smoke, "_list_tree", lambda root_pid, tracked=None: {5: "t5"})
+    monkeypatch.setattr(smoke, "_list_tree", lambda root_pid, tracked=None, **kwargs: {5: "t5"})
     started = time.monotonic()
     assert smoke._wait_tree_gone(1, 0.3) == {5: "t5"}
     assert time.monotonic() - started < 3
@@ -718,13 +753,27 @@ def test_kill_tracked_signals_newly_discovered_children_and_reports_unstoppable_
     monkeypatch.setattr(smoke.os, "kill", lambda pid, sig: sent.append((pid, sig)))
     # Poll 1: parent 600 alive. Poll 2: 600 exited after spawning child 650. Poll 3: 650 exited.
     snapshots = iter([{600: "t600"}, {650: "t650"}, {}])
-    monkeypatch.setattr(smoke, "_list_tree", lambda root_pid, tracked=None: next(snapshots))
+    seen_flags = []
+
+    def fake_list(root_pid, tracked=None, **kwargs):
+        seen_flags.append(kwargs.get("include_root_group"))
+        return next(snapshots)
+
+    monkeypatch.setattr(smoke, "_list_tree", fake_list)
     smoke._kill_tracked({600: "t600"}, root_pid=100)
     assert sent == [(600, signal.SIGTERM), (650, signal.SIGTERM)]
+    assert seen_flags == [False, False, False]
+
+    # Two successive live descendants with the same PID and different start identities both receive SIGTERM.
+    sent.clear()
+    same_pid_snapshots = iter([{600: "t1"}, {600: "t2"}, {}])
+    monkeypatch.setattr(smoke, "_list_tree", lambda root_pid, tracked=None, **kwargs: next(same_pid_snapshots))
+    smoke._kill_tracked({600: "t1"}, root_pid=100)
+    assert sent == [(600, signal.SIGTERM), (600, signal.SIGTERM)]
 
     # If a survivor persists after SIGTERM + SIGKILL grace, cleanup raises SmokeFailure.
     sent.clear()
-    monkeypatch.setattr(smoke, "_list_tree", lambda root_pid, tracked=None: {700: "t700"})
+    monkeypatch.setattr(smoke, "_list_tree", lambda root_pid, tracked=None, **kwargs: {700: "t700"})
     with pytest.raises(smoke.SmokeFailure, match="cleanup could not stop surviving processes \\[700\\]"):
         smoke._kill_tracked({700: "t700"}, root_pid=100)
     assert sent == [(700, signal.SIGTERM), (700, signal.SIGKILL)]
@@ -754,7 +803,7 @@ def test_cleanup_inspection_error_still_closes_stdin_reaps_and_preserves_primary
         finally:
             fail_cleanup = True
 
-    def flaky_list(root_pid, tracked=None):
+    def flaky_list(root_pid, tracked=None, **kwargs):
         if fail_cleanup:
             raise smoke.SmokeFailure("cannot list processes with ps: boom")
         return {999999: "fake-start"}
@@ -769,6 +818,21 @@ def test_cleanup_inspection_error_still_closes_stdin_reaps_and_preserves_primary
     assert len(spawned) == 1
     assert spawned[0].stdin.closed
     assert spawned[0].poll() is not None
+
+    # A non-SmokeFailure exception from _cleanup (such as TimeoutExpired on the final wait) also preserves
+    # the primary failure message.
+    monkeypatch.setattr(smoke, "_list_tree", lambda root_pid, tracked=None, **kwargs: {})
+    real_cleanup = smoke._cleanup
+
+    def cleanup_timeout(process, clean_exit, tracked=None):
+        real_cleanup(process, clean_exit, tracked=tracked)
+        raise subprocess.TimeoutExpired(["launcher"], 10)
+
+    monkeypatch.setattr(smoke, "_cleanup", cleanup_timeout)
+    with pytest.raises(smoke.SmokeFailure) as exc2:
+        smoke.launch(fake_launcher("0.0.1"), dict(os.environ), tmp_path, PIN, timeout_s=5)
+    assert "does not match plugin pin" in str(exc2.value)
+    assert "cleanup also failed:" in str(exc2.value)
 
 
 @POSIX_ONLY

@@ -8,6 +8,7 @@ Usage: uv run python scripts/smoke_mcpb.py dist/dead-letter-mcp-<version>.mcpb
 """
 
 import argparse
+from collections import deque
 import json
 import queue
 import subprocess
@@ -123,6 +124,7 @@ class StdioClient:
         self._next_id = 0
         self._eof = False
         self._stream_error: _StreamError | None = None
+        self._pending_segments: deque[str] = deque()
         # Preserve wire LF delimiters so a lone CR is never translated into a valid frame boundary.
         if hasattr(process.stdout, "reconfigure"):
             process.stdout.reconfigure(newline="\n")
@@ -169,6 +171,8 @@ class StdioClient:
     def drain_strict(self, timeout: float = 10.0) -> None:
         """Consume server stdout through EOF; every remaining frame must be newline-terminated JSON-RPC 2.0."""
         deadline = time.monotonic() + timeout
+        while self._pending_segments:
+            _parse_strict_jsonrpc_frame(self._pending_segments.popleft())
         while True:
             try:
                 raw = self._next_line(deadline)
@@ -202,6 +206,15 @@ class StdioClient:
 
     def _read(self, deadline: float, timeout: float) -> dict:
         while True:
+            if not self._strict_stdout and self._pending_segments:
+                line = self._pending_segments.popleft().strip()
+                if not line:
+                    continue
+                try:
+                    return json.loads(line)
+                except json.JSONDecodeError:
+                    # Servers may log to stdout; ignore anything that is not JSON-RPC.
+                    continue
             try:
                 raw = self._next_line(deadline)
             except queue.Empty:
@@ -210,15 +223,8 @@ class StdioClient:
                 raise SmokeFailure("server closed stdout before replying")
             if self._strict_stdout:
                 return _parse_strict_jsonrpc_frame(raw)
-            line = raw.strip()
-            if not line:
-                continue
-            try:
-                message = json.loads(line)
-            except json.JSONDecodeError:
-                # Servers may log to stdout; ignore anything that is not JSON-RPC.
-                continue
-            return message
+            # In permissive mode, progress banners may end in lone CR before a JSON-RPC reply.
+            self._pending_segments.extend(raw.split("\r"))
 
 
 def manifest_tools(bundle_dir: Path) -> set[str]:

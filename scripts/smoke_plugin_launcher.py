@@ -103,17 +103,27 @@ KILL_GRACE_SECONDS = 2.0
 
 
 def _parse_process_tree(
-    root_pid: int, ps_output: str, tracked: Mapping[int, str] | None = None
+    root_pid: int,
+    ps_output: str,
+    tracked: Mapping[int, str] | None = None,
+    *,
+    include_root_group: bool = True,
+    root_reaped: bool = False,
 ) -> dict[int, str]:
     """Live processes under root_pid in `ps -eo pid=,ppid=,pgid=,stat=,lstart=` output.
 
     Returns ``{pid: lstart}`` mapping each live descendant to its start
-    timestamp identity. A process counts if it is in root_pid's process group
-    (which survives reparenting to init once the launcher exits), matches an
-    already-observed out-of-group descendant in ``tracked`` by both PID and
-    start identity (preventing PID-reuse false matches), or is a transitive
-    child of root_pid or any of those members. Zombies have already exited and
-    do not count; neither does root_pid.
+    timestamp identity. When ``include_root_group`` is true (and ``root_pid``
+    has not been reused after being reaped), a process counts if it is in
+    root_pid's process group (which survives reparenting to init once the
+    launcher exits), matches an already-observed descendant in ``tracked`` by
+    both PID and start identity (preventing PID-reuse false matches), or is a
+    transitive child of root_pid or any of those members. When
+    ``include_root_group`` is false (e.g., after the launcher and its group
+    have been cleaned up) or ``root_reaped`` is true while ``root_pid``
+    reappears in ``ps``, only verified ``tracked`` identities and their
+    transitive children count. Zombies have already exited and do not count;
+    neither does root_pid.
     """
     children: dict[int, set[int]] = {}
     rows: dict[int, tuple[int, str, str]] = {}
@@ -131,11 +141,9 @@ def _parse_process_tree(
         rows[pid] = (pgid, fields[3], ident)
         children.setdefault(ppid, set()).add(pid)
     tracked_map = tracked or {}
-    members = (
-        {pid for pid, (pgid, _, _) in rows.items() if pgid == root_pid}
-        | {pid for pid, ident in tracked_map.items() if pid in rows and rows[pid][2] == ident}
-        | {root_pid}
-    )
+    members = {pid for pid, ident in tracked_map.items() if pid in rows and rows[pid][2] == ident}
+    if include_root_group and not (root_reaped and root_pid in rows):
+        members |= {pid for pid, (pgid, _, _) in rows.items() if pgid == root_pid} | {root_pid}
     pending = list(members)
     while pending:
         for child in children.get(pending.pop(), ()):
@@ -146,7 +154,13 @@ def _parse_process_tree(
     return {pid: rows[pid][2] for pid in members if not rows[pid][1].startswith("Z")}
 
 
-def _list_tree(root_pid: int, tracked: Mapping[int, str] | None = None) -> dict[int, str] | None:
+def _list_tree(
+    root_pid: int,
+    tracked: Mapping[int, str] | None = None,
+    *,
+    include_root_group: bool = True,
+    root_reaped: bool = False,
+) -> dict[int, str] | None:
     """Live processes under the launcher root_pid as ``{pid: identity}``; None on Windows."""
     if os.name == "nt":
         return None
@@ -157,10 +171,18 @@ def _list_tree(root_pid: int, tracked: Mapping[int, str] | None = None) -> dict[
         raise SmokeFailure(f"cannot list processes with ps: {error}") from None
     if result.returncode:
         raise SmokeFailure(f"ps exited with status {result.returncode}: {result.stderr.strip()[:200]}")
-    return _parse_process_tree(root_pid, result.stdout, tracked)
+    return _parse_process_tree(
+        root_pid, result.stdout, tracked, include_root_group=include_root_group, root_reaped=root_reaped
+    )
 
 
-def _wait_tree_gone(root_pid: int, timeout_s: float = 10.0, tracked: dict[int, str] | None = None) -> dict[int, str]:
+def _wait_tree_gone(
+    root_pid: int,
+    timeout_s: float = 10.0,
+    tracked: dict[int, str] | None = None,
+    *,
+    root_reaped: bool = False,
+) -> dict[int, str]:
     """Poll the live tree under root_pid until it is empty; return what is still alive at the deadline.
 
     Observed ``{pid: identity}`` entries in ``tracked`` are updated to the live
@@ -170,7 +192,10 @@ def _wait_tree_gone(root_pid: int, timeout_s: float = 10.0, tracked: dict[int, s
     deadline = time.monotonic() + timeout_s
     active = dict(tracked) if tracked else {}
     while True:
-        survivors = (_list_tree(root_pid, active) if active else _list_tree(root_pid)) or {}
+        if active or root_reaped:
+            survivors = _list_tree(root_pid, active or None, root_reaped=root_reaped) or {}
+        else:
+            survivors = _list_tree(root_pid) or {}
         active = dict(survivors)
         if tracked is not None:
             tracked.clear()
@@ -181,8 +206,8 @@ def _wait_tree_gone(root_pid: int, timeout_s: float = 10.0, tracked: dict[int, s
 
 
 def _check_no_orphans(root_pid: int, timeout_s: float, context: str, budget_s: float | None = None,
-                      tracked: dict[int, str] | None = None) -> None:
-    survivors = _wait_tree_gone(root_pid, timeout_s, tracked=tracked)
+                      tracked: dict[int, str] | None = None, *, root_reaped: bool = False) -> None:
+    survivors = _wait_tree_gone(root_pid, timeout_s, tracked=tracked, root_reaped=root_reaped)
     if survivors:
         raise SmokeFailure(f"{context}: processes {sorted(survivors)} under the launcher still alive "
                            f"after {timeout_s if budget_s is None else budget_s:g}s")
@@ -241,24 +266,24 @@ def _kill_tracked(tracked: Mapping[int, str], root_pid: int) -> None:
     if not targets:
         return
     for sig in (signal.SIGTERM, signal.SIGKILL):
-        signaled: set[int] = set()
+        signaled: set[tuple[int, str]] = set()
         deadline = time.monotonic() + KILL_GRACE_SECONDS
         while True:
-            live = _list_tree(root_pid, targets) or {}
+            live = _list_tree(root_pid, targets, include_root_group=False) or {}
             targets = {pid: ident for pid, ident in live.items() if pid not in (root_pid, os.getpid())}
             if not targets:
                 return
-            for pid in sorted(targets):
-                if pid not in signaled:
+            for pid, ident in sorted(targets.items()):
+                if (pid, ident) not in signaled:
                     try:
                         os.kill(pid, sig)
                     except (ProcessLookupError, PermissionError):
                         pass
-                    signaled.add(pid)
+                    signaled.add((pid, ident))
             if time.monotonic() >= deadline:
                 break
             time.sleep(0.05)
-    live = _list_tree(root_pid, targets) or {}
+    live = _list_tree(root_pid, targets, include_root_group=False) or {}
     survivors = {pid: ident for pid, ident in live.items() if pid not in (root_pid, os.getpid())}
     if survivors:
         raise SmokeFailure(f"cleanup could not stop surviving processes {sorted(survivors)} under the launcher")
@@ -299,7 +324,7 @@ def terminate_tree(process: subprocess.Popen, timeout_s: float = 10.0,
     except subprocess.TimeoutExpired:
         raise SmokeFailure(f"launcher did not exit within {timeout_s:g}s after SIGTERM") from None
     _check_no_orphans(process.pid, max(0.0, deadline - time.monotonic()), "after SIGTERM to the launcher",
-                      budget_s=timeout_s, tracked=tracked)
+                      budget_s=timeout_s, tracked=tracked, root_reaped=True)
 
 
 def launch(command: list[str], environment: dict[str, str], cwd: Path, pin: str, *,
@@ -348,7 +373,7 @@ def launch(command: list[str], environment: dict[str, str], cwd: Path, pin: str,
                 raise SmokeFailure(f"launcher did not exit within {timeout_s:g}s after stdin closed") from None
             if code:
                 raise SmokeFailure(f"launcher exited with status {code}")
-            _check_no_orphans(process.pid, timeout_s, "after stdin closed", tracked=tracked)
+            _check_no_orphans(process.pid, timeout_s, "after stdin closed", tracked=tracked, root_reaped=True)
         # Process teardown succeeded (parent reaped, no tracked descendants alive):
         # never signal the old PGID during cleanup even if trailing stdout fails below.
         clean_exit = True
@@ -362,7 +387,7 @@ def launch(command: list[str], environment: dict[str, str], cwd: Path, pin: str,
     finally:
         try:
             _cleanup(process, clean_exit, tracked=tracked)
-        except SmokeFailure as cleanup_error:
+        except Exception as cleanup_error:
             if primary_error is None:
                 raise
             raise SmokeFailure(f"{primary_error}; cleanup also failed: {cleanup_error}") from primary_error
