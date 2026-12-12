@@ -86,8 +86,9 @@ def test_missing_axis_counts_as_zero_like_the_composite() -> None:
     assert sensitivity.axis_int(True) == 0
     assert sensitivity.axis_int(0.9432) == 9432
     assert sensitivity.axis_int(1) == 10_000
-    with pytest.raises(ValueError):
-        sensitivity.axis_int(float("nan"))
+    for bad in (float("nan"), float("inf"), float("-inf"), 1e308, 10**400, -0.1, 1.5):
+        with pytest.raises(ValueError):
+            sensitivity.axis_int(bad)
     report = _synthetic("x", (1.0, 0.9, 0.8, None, None, 0.5))
     assert sensitivity.axis_ints(report) == (10_000, 9_000, 8_000, 0, 0, 5_000)
     assert round(sum(sensitivity.axis_ints(report)) / 60_000, 4) == scorer._headline_from_axes(report["aggregates"], "full")
@@ -599,3 +600,13 @@ def test_cli_sensitivity_errors_exit_2(tmp_path: Path, capsys: pytest.CaptureFix
     shutil.copyfile(RESULTS_DIR / "dead-letter-latest.json", lone / "dead-letter-latest.json")
     assert cli.main(["sensitivity", "--results-dir", str(lone)]) == 2
     assert "at least 2" in capsys.readouterr().err
+
+    overflow = tmp_path / "overflow"
+    overflow.mkdir()
+    for name in ("dead-letter-structured.json", "ezmd.json"):
+        shutil.copyfile(RESULTS_DIR / name, overflow / name)
+    data = json.loads((overflow / "dead-letter-structured.json").read_text(encoding="utf-8"))
+    data["aggregates"]["thread_fidelity"] = 1e308
+    (overflow / "dead-letter-structured.json").write_text(json.dumps(data), encoding="utf-8")
+    assert cli.main(["sensitivity", "--results-dir", str(overflow)]) == 2
+    assert "out of [0, 1] range" in capsys.readouterr().err

@@ -113,12 +113,8 @@ def axis_int(value: Any) -> int:
     """Exact integer ten-thousandths of a stored axis score; ``None`` (and non-numbers) count as 0."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return 0
-    try:
-        finite = math.isfinite(value)
-    except OverflowError:
-        finite = False
-    if not finite:
-        raise ValueError(f"non-finite axis score {value!r}")
+    if not (0.0 <= value <= 1.0):
+        raise ValueError(f"axis score out of [0, 1] range: {value!r}")
     return int(round(value * SCALE))
 
 
