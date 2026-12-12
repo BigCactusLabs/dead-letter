@@ -140,8 +140,8 @@ def eml_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
     """A report's per-fixture ``.eml`` rows, validated as covering every scored fixture.
 
     Raises ValueError when the rows are missing or empty, when an id is missing,
-    empty or repeated, or when ``aggregates.eml_count`` is present and differs
-    from the number of rows (a truncated fixture list).
+    empty or repeated, or when ``aggregates.eml_count`` is missing, non-positive,
+    not an integer, or differs from the number of rows (coverage cannot be established).
     """
     engine = report.get("engine")
     fixtures = report.get("fixtures")
@@ -151,8 +151,11 @@ def eml_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
     ids = [row.get("id") if isinstance(row, dict) else None for row in rows]
     if not all(isinstance(i, str) and i for i in ids) or len(set(ids)) != len(ids):
         raise ValueError(f"{engine}: per-fixture eml rows need distinct, non-empty ids")
-    expected = (report.get("aggregates") or {}).get("eml_count")
-    if expected is not None and (isinstance(expected, bool) or expected != len(rows)):
+    aggregates = report.get("aggregates")
+    expected = aggregates.get("eml_count") if isinstance(aggregates, dict) else None
+    if isinstance(expected, bool) or not isinstance(expected, int) or expected <= 0:
+        raise ValueError(f"{engine}: aggregates.eml_count is missing or invalid ({expected!r})")
+    if expected != len(rows):
         raise ValueError(
             f"{engine}: {len(rows)} per-fixture eml rows do not cover aggregates.eml_count = {expected!r}"
         )
@@ -171,7 +174,13 @@ def full_thread_reports(reports: Sequence[dict[str, Any]]) -> list[dict[str, Any
     full = [r for r in reports if r.get("thread_mode") != "latest"]
     if len(full) < 2:
         raise ValueError(f"rank stability needs at least 2 full-thread reports, found {len(full)}")
-    shas = sorted({str(r.get("corpus_sha256") or "") for r in full})
+    shas = sorted(
+        {
+            raw.strip() if isinstance(raw, str) else ""
+            for r in full
+            for raw in (r.get("corpus_sha256"),)
+        }
+    )
     if len(shas) != 1 or not shas[0]:
         shown = ", ".join(s[:12] or "<missing>" for s in shas)
         raise ValueError(f"full-thread reports do not share one corpus_sha256 ({shown}); refusing to compare them")
@@ -569,13 +578,32 @@ def thread_axis_at(report: dict[str, Any], sep_weight: float, *, attr_weight: fl
             values.append(0.0)
             continue
         turns = row.get("thread_turns")
-        if not turns:
+        if not isinstance(turns, list) or not turns:
             raise ValueError(
                 f"{report.get('engine')}: fixture {row.get('id')} has a Thread score but no thread_turns "
                 "components to recompute it from"
             )
+        for turn in turns:
+            if not isinstance(turn, dict):
+                raise ValueError(
+                    f"{report.get('engine')}: fixture {row.get('id')} has a malformed thread_turns entry"
+                )
+            for field in ("r", "a", "s"):
+                val = turn.get(field)
+                if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                    raise ValueError(
+                        f"{report.get('engine')}: fixture {row.get('id')} has missing or invalid "
+                        f"thread_turns.{field} ({val!r})"
+                    )
+        order = row.get("thread_order")
+        if order is not None and (
+            isinstance(order, bool) or not isinstance(order, (int, float)) or not math.isfinite(order)
+        ):
+            raise ValueError(
+                f"{report.get('engine')}: fixture {row.get('id')} has invalid thread_order ({order!r})"
+            )
         score = thread_score_from_components(
-            turns, row.get("thread_order"), sep_weight=sep_weight, attr_weight=attr_weight
+            turns, order, sep_weight=sep_weight, attr_weight=attr_weight
         )
         values.append(round(score if score is not None else 0.0, 4))
     if not values:

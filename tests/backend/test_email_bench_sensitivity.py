@@ -358,6 +358,66 @@ def test_truncated_fixture_rows_leave_swaps_unpaired_and_thread_sweep_unavailabl
     with pytest.raises(ValueError, match="distinct"):
         sensitivity.eml_rows(duplicated)
 
+    # Removing aggregates.eml_count leaves coverage unknown, so even matching 1-fixture slices are refused.
+    no_count = [copy.deepcopy(full[0]), copy.deepcopy(full[1])]
+    for r in no_count:
+        r["fixtures"]["eml"] = r["fixtures"]["eml"][:1]
+        r["aggregates"].pop("eml_count", None)
+    for bad_count in (None, 0, -1, True, "1"):
+        probe = copy.deepcopy(no_count[0])
+        if bad_count is not None:
+            probe["aggregates"]["eml_count"] = bad_count
+        with pytest.raises(ValueError, match="eml_count"):
+            sensitivity.eml_rows(probe)
+    assert charts._paired_cell(no_count[0], no_count[1], "full") is None
+    no_count_analysis = sensitivity.analyze(no_count)
+    assert no_count_analysis["simplex"]["interior"]["vector_count"] == 11_628
+    assert no_count_analysis["thread_separation"]["available"] is False
+    assert "eml_count" in no_count_analysis["thread_separation"]["reason"]
+    assert all(p["ci95"] is None for p in no_count_analysis["paired_ci95"])
+
+
+def test_paired_cell_rejects_missing_corpus_hash_and_partial_reports_degrade_cleanly(
+    full: list[dict[str, Any]],
+) -> None:
+    # F20: both reports missing (or blank) corpus_sha256 must never pair.
+    for bad_sha in (None, "", "   "):
+        pair = [copy.deepcopy(full[0]), copy.deepcopy(full[1])]
+        for r in pair:
+            if bad_sha is None:
+                r.pop("corpus_sha256", None)
+            else:
+                r["corpus_sha256"] = bad_sha
+        assert charts._paired_cell(pair[0], pair[1], "full") is None
+        assert charts._paired_difference_lines(pair) == []
+        assert sensitivity.comparable(pair) is False
+
+    # F21a: missing hidden_total in one fixture omits the paired cell rather than crashing scorecard rendering.
+    missing_hidden = [copy.deepcopy(full[0]), copy.deepcopy(full[1])]
+    missing_hidden[0]["fixtures"]["eml"][0].pop("hidden_total", None)
+    assert charts._paired_cell(missing_hidden[0], missing_hidden[1], "full") is None
+    rendered_missing_hidden = charts.render_markdown_tables(missing_hidden)
+    assert "Core 6-Axis Scorecard" in rendered_missing_hidden
+    assert "Are The Rank Gaps Real?" not in rendered_missing_hidden
+
+    # F21b: publisher report with fixtures=None degrades gracefully in the loss table.
+    null_fixtures = [copy.deepcopy(full[0]), copy.deepcopy(full[1])]
+    null_fixtures[0]["fixtures"] = None
+    assert isinstance(charts._publisher_miss_lines(null_fixtures), list)
+    assert "Core 6-Axis Scorecard" in charts.render_markdown_tables(null_fixtures)
+
+    # F21c: malformed turn dict (missing "s") returns an unavailable Thread sweep and preserves aggregate results.
+    missing_sep = [copy.deepcopy(full[0]), copy.deepcopy(full[1])]
+    row_with_turns = next(r for r in missing_sep[0]["fixtures"]["eml"] if r.get("thread_turns"))
+    row_with_turns["thread_turns"][0].pop("s")
+    with pytest.raises(ValueError, match=r"thread_turns\.s"):
+        sensitivity.thread_axis_at(missing_sep[0], 0.25)
+    partial_analysis = sensitivity.analyze(missing_sep)
+    assert partial_analysis["simplex"]["interior"]["vector_count"] == 11_628
+    assert partial_analysis["thread_separation"]["available"] is False
+    assert "thread_turns.s" in partial_analysis["thread_separation"]["reason"]
+    assert "Not computed" in "\n".join(sensitivity.stability_markdown_lines(partial_analysis))
+
 
 # --- Thread separation weight ---------------------------------------------------------
 
@@ -380,6 +440,7 @@ def test_thread_separation_default_reproduces_committed_scores(full: list[dict[s
 def test_thread_separation_failed_rows_score_zero() -> None:
     turn = {"r": 1, "a": 1, "s": 0.5}
     report = _synthetic("x", (1.0, 1.0, 1.0, None, 1.0, 1.0))
+    report["aggregates"]["eml_count"] = 3
     report["fixtures"]["eml"] = [
         {"id": "ok", "failed": False, "thread_fidelity": 0.875, "thread_turns": [turn], "thread_order": None},
         {"id": "failed", "failed": True, "thread_fidelity": 0.0, "thread_turns": [], "thread_order": None},

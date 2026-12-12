@@ -229,21 +229,28 @@ THREAD_ATTR_WEIGHT = 0.25
 THREAD_TURN_WEIGHT = 0.85
 THREAD_ORDER_WEIGHT = 0.15
 
-# Leading YAML frontmatter (see _strip_frontmatter): an opening "---" line whose first
-# non-blank successor is shaped like a YAML key, up to a closing "---" or "..." line.
+# Leading YAML frontmatter (see _strip_frontmatter): an opening "---" line whose
+# interior is a valid top-level YAML mapping (keys, indented continuations,
+# indentless sequence items under empty keys, blank/comment lines), closed by
+# "---" or "...".
 _FRONTMATTER_OPEN_RE = re.compile(r"---[ \t]*")
-_FRONTMATTER_KEY_RE = re.compile(r"[A-Za-z_][\w.-]*[ \t]*:(?:[ \t].*)?")
-_FRONTMATTER_CLOSE_RE = re.compile(r"(?:---|\.\.\.)[ \t]*")
+_FRONTMATTER_KEY_RE = re.compile(
+    r"(?:[A-Za-z_][\w.-]*|\"[^\"\r\n]+\"|'[^'\r\n]+')[ \t]*:(?:[ \t]+(.*)|[ \t]*$)"
+)
+_FRONTMATTER_SEQ_RE = re.compile(r"-(?:[ \t].*)?")
+_FRONTMATTER_COMMENT_RE = re.compile(r"[ \t]*#.*")
+_FRONTMATTER_CLOSE_DASH_RE = re.compile(r"---[ \t]*")
+_FRONTMATTER_CLOSE_DOT_RE = re.compile(r"\.\.\.[ \t]*")
 _LINE_SPLIT_RE = re.compile(r"\r\n|\r|\n")
 _THREAD_HEADING_RE = re.compile(r"^ {0,3}#{1,6}(?:\s|$)")
 _THREAD_HR_RE = re.compile(r"^ {0,3}([-*_])([ \t]*\1){2,}[ \t]*$")
-_QUOTE_RE = re.compile(r"^ {0,3}((?:>[ \t]?)+)")
+# One CommonMark blockquote marker: 0-3 spaces of indent, ">", optional space or tab.
+_QUOTE_LEVEL_RE = re.compile(r" {0,3}>[ \t]?")
 # CommonMark code fences: an opening run of 3+ backticks (no backtick in the info
 # string) or 3+ tildes, closed by a run of the same character at least as long.
 _FENCE_OPEN_RE = re.compile(r" {0,3}(?:(`{3,})[^`]*|(~{3,}).*)")
 _FENCE_CLOSE_RE = re.compile(r" {0,3}(`{3,}|~{3,})[ \t]*")
 _LIT_QUOTE_RE = re.compile(r"^ {0,3}((?:(?:&gt;|\\>)[ \t]?)+)")
-_EMPTY_QUOTE_LINE_RE = re.compile(r"^ {0,3}(?:>[ \t]*)+$")
 
 
 def thread_score_from_components(
@@ -283,40 +290,77 @@ def _lines_with_ends(text: str) -> Iterator[tuple[str, int]]:
 def _strip_frontmatter(text: str) -> str:
     """Remove a leading YAML frontmatter block in one linear pass over the lines.
 
-    Line 0 must be "---" (trailing spaces or tabs allowed) and the first
-    non-blank line after it must look like a YAML mapping key ("key:" or
-    "key: value"). Blank, comment and continuation lines may follow, up to a
-    closing "---" or "..." line; everything after that line is returned.
-    Otherwise (an opening thematic break, no key, or no closing line before the
-    end) the text is returned unchanged.
+    Line 0 must be "---" (trailing spaces or tabs allowed). Blank lines and YAML
+    comments may precede the first top-level mapping key; a heading-like leading
+    comment ("# Title") only counts as frontmatter when closed with the YAML-only
+    "..." marker, so a Markdown opening thematic break before a heading is kept.
+    After the first key, every interior line must be blank, a comment, indented
+    continuation/nested YAML, another top-level mapping key, or an indentless
+    sequence item ("- ...") following an empty-valued key or prior sequence item.
+    Any unindented body prose rejects the block and returns ``text`` unchanged.
     """
     lines = _lines_with_ends(text)
     first, _end = next(lines)
     if not _FRONTMATTER_OPEN_RE.fullmatch(first):
         return text
     seen_key = False
+    saw_heading_comment = False
+    allow_seq = False
     for line, end in lines:
+        if seen_key:
+            if _FRONTMATTER_CLOSE_DOT_RE.fullmatch(line):
+                return text[end:]
+            if _FRONTMATTER_CLOSE_DASH_RE.fullmatch(line):
+                return text if saw_heading_comment else text[end:]
+        if not line.strip():
+            continue
         if not seen_key:
-            if not line.strip():
+            if _FRONTMATTER_COMMENT_RE.fullmatch(line):
+                if _THREAD_HEADING_RE.match(line):
+                    saw_heading_comment = True
                 continue
-            if not _FRONTMATTER_KEY_RE.fullmatch(line):
+            key_match = _FRONTMATTER_KEY_RE.fullmatch(line)
+            if not key_match:
                 return text
             seen_key = True
-        elif _FRONTMATTER_CLOSE_RE.fullmatch(line):
-            return text[end:]
+            val = (key_match.group(1) or "").strip()
+            allow_seq = not val or val.startswith("#")
+            continue
+        if line[0] in (" ", "\t") or _FRONTMATTER_COMMENT_RE.fullmatch(line):
+            continue
+        key_match = _FRONTMATTER_KEY_RE.fullmatch(line)
+        if key_match:
+            val = (key_match.group(1) or "").strip()
+            allow_seq = not val or val.startswith("#")
+            continue
+        if allow_seq and _FRONTMATTER_SEQ_RE.fullmatch(line):
+            continue
+        return text
     return text
+
+
+def _parse_quote_prefix(line: str, max_levels: int | None = None) -> tuple[int, str]:
+    """Consume up to ``max_levels`` CommonMark blockquote markers; return ``(depth, remainder)``."""
+    pos = 0
+    depth = 0
+    while max_levels is None or depth < max_levels:
+        match = _QUOTE_LEVEL_RE.match(line, pos)
+        if not match:
+            break
+        pos = match.end()
+        depth += 1
+    return depth, line[pos:]
 
 
 def _strip_quote_levels(line: str, levels: int) -> str:
     """Line without its first ``levels`` Markdown blockquote markers (all of them when fewer)."""
     if levels <= 0:
         return line
-    match = re.match(r" {0,3}(?:>[ \t]?){1,%d}" % levels, line)
-    return line[match.end() :] if match else line
+    return _parse_quote_prefix(line, levels)[1]
 
 
-def _fenced_lines(lines: list[str]) -> list[bool]:
-    """Per line, whether it belongs to a fenced code block (fence lines included).
+def _fence_depths(lines: list[str]) -> list[int | None]:
+    """Per line, enclosing blockquote depth if inside a fenced code block, else None.
 
     Fences follow CommonMark: ``` or ~~~ (three or more), indented at most three
     spaces, optionally inside a blockquote; the closing fence uses the same
@@ -324,50 +368,62 @@ def _fenced_lines(lines: list[str]) -> list[bool]:
     A fence opened inside a blockquote ends with that blockquote; an unclosed
     fence runs to the end of the document.
     """
-    flags: list[bool] = []
+    depths: list[int | None] = []
     fence: tuple[str, int, int] | None = None  # (character, run length, quote depth)
     for line in lines:
-        depth = _quote_depth(line)
+        depth, stripped = _parse_quote_prefix(line)
         if fence is not None:
             char, length, fence_depth = fence
             if depth < fence_depth:
                 fence = None  # the enclosing blockquote ended
             else:
-                flags.append(True)
+                depths.append(fence_depth)
                 close = _FENCE_CLOSE_RE.fullmatch(_strip_quote_levels(line, fence_depth))
                 if close and close.group(1)[0] == char and len(close.group(1)) >= length:
                     fence = None
                 continue
-        opening = _FENCE_OPEN_RE.fullmatch(_strip_quote_levels(line, depth))
+        opening = _FENCE_OPEN_RE.fullmatch(stripped)
         if opening:
             run = opening.group(1) or opening.group(2)
             fence = (run[0], len(run), depth)
-        flags.append(bool(opening))
-    return flags
+            depths.append(depth)
+        else:
+            depths.append(None)
+    return depths
+
+
+def _fenced_lines(lines: list[str]) -> list[bool]:
+    """Per line, whether it belongs to a fenced code block (fence lines included)."""
+    return [d is not None for d in _fence_depths(lines)]
 
 
 def _is_heading_line(line: str, in_fence: bool) -> bool:
     """An ATX heading, also inside a blockquote, that is not part of a fenced code block."""
-    return not in_fence and bool(_THREAD_HEADING_RE.match(_QUOTE_RE.sub("", line, count=1)))
+    return not in_fence and bool(_THREAD_HEADING_RE.match(_parse_quote_prefix(line)[1]))
 
 
 def _is_hr_line(line: str, in_fence: bool) -> bool:
     """A thematic break, also inside a blockquote, that is not part of a fenced code block."""
-    return not in_fence and bool(_THREAD_HR_RE.match(_QUOTE_RE.sub("", line, count=1)))
+    return not in_fence and bool(_THREAD_HR_RE.match(_parse_quote_prefix(line)[1]))
 
 
-def _line_normalized_index(lines: list[str]) -> tuple[str, list[int]]:
+def _line_normalized_index(
+    lines: list[str], fence_depths: list[int | None] | None = None
+) -> tuple[str, list[int]]:
     """Casefolded per-line normalization joined with spaces, and each character's line index.
 
-    Each line's leading Markdown blockquote markers are dropped first, so a
-    sentence soft-wrapped across two quoted lines reads as one sentence. Equal to
-    _normalize_for_match(...).casefold() of those joined lines. Casefolding line
-    by line keeps the index exact when folding changes a string's length.
+    Each line's leading Markdown blockquote markers are dropped first (outside a
+    fence, all of them; inside a fence, only the enclosing blockquote's markers),
+    so a sentence soft-wrapped across two quoted lines reads as one sentence.
+    Casefolding line by line keeps the index exact when folding changes a string's
+    length.
     """
     parts: list[str] = []
     char_to_line: list[int] = []
     for idx, line in enumerate(lines):
-        norm = _normalize_for_match(_QUOTE_RE.sub("", line, count=1)).casefold()
+        fd = fence_depths[idx] if fence_depths is not None else None
+        _depth, body = _parse_quote_prefix(line, fd)
+        norm = _normalize_for_match(body).casefold()
         if not norm:
             continue
         if parts:
@@ -381,7 +437,7 @@ def _line_normalized_index(lines: list[str]) -> tuple[str, list[int]]:
 def _thread_document(output: str) -> tuple[list[str], str, list[int]]:
     """Body lines (frontmatter removed), their casefolded normalized text, and its line index."""
     lines = _LINE_SPLIT_RE.split(_strip_frontmatter(output))
-    folded, char_to_line = _line_normalized_index(lines)
+    folded, char_to_line = _line_normalized_index(lines, _fence_depths(lines))
     return lines, folded, char_to_line
 
 
@@ -412,8 +468,12 @@ def _locate_normalized(
 
 
 def _quote_depth(line: str) -> int:
-    match = _QUOTE_RE.match(line)
-    return match.group(1).count(">") if match else 0
+    return _parse_quote_prefix(line)[0]
+
+
+def _effective_quote_depth(line: str, fence_depth: int | None) -> int:
+    """Blockquote depth of ``line``; inside a code fence, literal '>' does not nest deeper."""
+    return fence_depth if fence_depth is not None else _quote_depth(line)
 
 
 def _literal_quote_depth(line: str) -> int:
@@ -424,8 +484,8 @@ def _literal_quote_depth(line: str) -> int:
     return prefix.count("&gt;") + prefix.count("\\>")
 
 
-def _is_blank_block_line(line: str) -> bool:
-    return not line.strip() or bool(_EMPTY_QUOTE_LINE_RE.match(line))
+def _is_blank_block_line(line: str, in_fence: bool = False) -> bool:
+    return not in_fence and not _parse_quote_prefix(line)[1].strip()
 
 
 @dataclass(slots=True, frozen=True)
@@ -477,17 +537,18 @@ def _turn_separation(
     attributed: bool,
     anchor_line: int,
     lines: list[str],
-    in_fence: list[bool],
+    fence_depths: list[int | None],
     folded: str,
     sender_variants: list[str],
 ) -> float:
     """Separation credit s for one recovered prior turn (see the Thread axis notes above).
 
-    Headings and thematic breaks count at the start and at the end of the turn
-    alike, inside a blockquote too, but never inside a fenced code block.
+    Headings, thematic breaks, blank lines, and quote-depth changes count outside
+    fenced code blocks (inside a blockquote too); inside a fenced code block only
+    the enclosing blockquote depth applies.
     """
-    fact_qd = _quote_depth(lines[ev.line_start])
-    prev_qd = _quote_depth(lines[prev.line_end]) if prev is not None else 0
+    fact_qd = _effective_quote_depth(lines[ev.line_start], fence_depths[ev.line_start])
+    prev_qd = _effective_quote_depth(lines[prev.line_end], fence_depths[prev.line_end]) if prev is not None else 0
     depth_inc = fact_qd > prev_qd
     if not (attributed or depth_inc):
         # Neither a speaker nor a deeper quote marks where this turn starts.
@@ -500,11 +561,14 @@ def _turn_separation(
     else:
         gap = range(prev.line_end + 1, anchor_line)
         boundary = (
-            any(_is_blank_block_line(lines[i]) for i in gap)
-            or any(_is_heading_line(lines[i], in_fence[i]) for i in range(prev.line_end + 1, anchor_line + 1))
-            or any(_is_hr_line(lines[i], in_fence[i]) for i in gap)
+            any(_is_blank_block_line(lines[i], fence_depths[i] is not None) for i in gap)
+            or any(
+                _is_heading_line(lines[i], fence_depths[i] is not None)
+                for i in range(prev.line_end + 1, anchor_line + 1)
+            )
+            or any(_is_hr_line(lines[i], fence_depths[i] is not None) for i in gap)
             or fact_qd != prev_qd
-            or _quote_depth(lines[anchor_line]) != prev_qd
+            or _effective_quote_depth(lines[anchor_line], fence_depths[anchor_line]) != prev_qd
         )
         start_s = 1.0 if boundary else 0.5
 
@@ -519,14 +583,24 @@ def _turn_separation(
     # The latest reply follows this turn: its start must be recoverable too.
     end_gap = range(ev.line_end + 1, nxt.line_start)
     sender_named = _find_variant(folded, sender_variants, ev.char_end, nxt.char_start, last=False) >= 0
+    end_qd = _effective_quote_depth(lines[ev.line_end], fence_depths[ev.line_end])
+    nxt_qd = _effective_quote_depth(lines[nxt.line_start], fence_depths[nxt.line_start])
     if (
-        any(_is_heading_line(lines[i], in_fence[i]) or _is_hr_line(lines[i], in_fence[i]) for i in end_gap)
-        or _is_heading_line(lines[nxt.line_start], in_fence[nxt.line_start])
-        or _quote_depth(lines[ev.line_end]) > _quote_depth(lines[nxt.line_start])
+        any(
+            _is_heading_line(lines[i], fence_depths[i] is not None)
+            or _is_hr_line(lines[i], fence_depths[i] is not None)
+            for i in end_gap
+        )
+        or _is_heading_line(lines[nxt.line_start], fence_depths[nxt.line_start] is not None)
+        or end_qd > nxt_qd
         or sender_named
     ):
         end_s = 1.0
-    elif _literal_quote_depth(lines[ev.line_end]) > _literal_quote_depth(lines[nxt.line_start]):
+    elif (
+        fence_depths[ev.line_end] is None
+        and fence_depths[nxt.line_start] is None
+        and _literal_quote_depth(lines[ev.line_end]) > _literal_quote_depth(lines[nxt.line_start])
+    ):
         end_s = 0.5
     else:
         # A blank line alone does not say who wrote the reply that follows.
@@ -564,7 +638,7 @@ def _score_thread_fidelity(
         )
 
     lines, folded, char_to_line = _thread_document(output)
-    in_fence = _fenced_lines(lines)
+    fence_depths = _fence_depths(lines)
     targets = [("thread", idx, tf.fact) for idx, tf in enumerate(facts)] + [
         ("latest", idx, text) for idx, text in enumerate(truth.required_latest_facts)
     ]
@@ -604,7 +678,7 @@ def _score_thread_fidelity(
             attributed=attributed,
             anchor_line=anchor_line,
             lines=lines,
-            in_fence=in_fence,
+            fence_depths=fence_depths,
             folded=folded,
             sender_variants=sender_variants,
         )

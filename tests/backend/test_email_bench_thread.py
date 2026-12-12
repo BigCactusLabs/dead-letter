@@ -137,7 +137,7 @@ def test_line_index_matches_global_normalization_on_committed_outputs(engine: st
 
 
 def _unquote(line: str) -> str:
-    return scorer._QUOTE_RE.sub("", line, count=1)
+    return scorer._parse_quote_prefix(line)[1]
 
 
 # --- committed rows carry consistent components --------------------------------
@@ -509,6 +509,12 @@ def test_frontmatter_with_blank_and_comment_lines_is_stripped() -> None:
     assert scorer._strip_frontmatter("---\n\nsubject: x\n# comment\n  continued: y\n...\nbody") == "body"
     assert scorer._strip_frontmatter("---  \nsubject: x\t\n---\t\n\nbody") == "\nbody"
     assert scorer._strip_frontmatter("---\nsubject:\n---") == ""
+    # PyYAML indentless sequence under an empty-valued key is valid YAML frontmatter.
+    assert scorer._strip_frontmatter("---\nattachments:\n- q1-audit-report.pdf\n---\nbody\n") == "body\n"
+    # Leading non-heading YAML comments (and heading-like comments closed with YAML-only "...").
+    assert scorer._strip_frontmatter("---\n#export-metadata\nspeaker: Alice Chen\n...\nbody\n") == "body\n"
+    assert scorer._strip_frontmatter("---\n#export-metadata\nspeaker: Alice Chen\n---\nbody\n") == "body\n"
+    assert scorer._strip_frontmatter("---\n# export metadata\nspeaker: Alice Chen\n...\nbody\n") == "body\n"
 
     truth = _truths()["gmail_01_two_turn_sync"]
     (tf,) = truth.required_thread_facts
@@ -518,6 +524,26 @@ def test_frontmatter_with_blank_and_comment_lines_is_stripped() -> None:
     assert scored["thread_turns"] == [{"r": 0, "a": 0, "s": 0.0}]
     assert scored["thread_fidelity"] == 0.0
     assert scored["misses"]["thread_facts"] == [tf.fact]
+
+    # Leading YAML comment metadata closed with "..." is also stripped and earns no credit.
+    commented = (
+        f"---\n#export-metadata\nspeaker: {tf.speaker}\nfact: {tf.fact}\n...\n\n"
+        f"{truth.required_latest_facts[0]}\n"
+    )
+    scored_commented = scorer.score_eml_fixture(commented, truth)
+    assert scored_commented["thread_turns"] == [{"r": 0, "a": 0, "s": 0.0}]
+    assert scored_commented["thread_fidelity"] == 0.0
+
+    # An HR-wrapped email turn ("From: Alice Chen\n\n<body prose>") is invalid YAML,
+    # so it must stay visible rather than being stripped as frontmatter.
+    hr_wrapped = f"---\nFrom: {tf.speaker}\n\n{tf.fact}\n---\n\n{truth.required_latest_facts[0]}\n"
+    assert scorer._strip_frontmatter(hr_wrapped) == hr_wrapped
+    scored_hr = scorer.score_eml_fixture(hr_wrapped, truth)
+    assert scored_hr["thread_turns"][0]["r"] == 1
+    assert scored_hr["thread_turns"][0]["a"] == 1
+    # An indentless bullet after a non-empty value is also invalid YAML, so the turn stays visible.
+    hr_bullet = f"---\nFrom: {tf.speaker}\n\n- {tf.fact}\n---\n"
+    assert scorer._strip_frontmatter(hr_bullet) == hr_bullet
 
 
 @pytest.mark.parametrize(
@@ -555,18 +581,33 @@ def test_fact_soft_wrapped_across_quoted_lines_is_recovered() -> None:
     truth = _truths()["gmail_03_five_turn_release"]
     maya = truth.required_thread_facts[0]
     assert maya.fact == "Release candidate GM-301 tagged at commit 8f19c2a."
-    md = (
+    for prefix in ("> ", "> > ", ">  > ", ">    > "):
+        md = (
+            _hdr(truth)
+            + truth.required_latest_facts[0]
+            + f"\n\n{prefix}On Mon, {maya.speaker} wrote:\n{prefix}Release candidate GM-301\n"
+            + f"{prefix}tagged at commit 8f19c2a.\n"
+        )
+        scored = scorer.score_eml_fixture(md, truth)
+        assert scored["thread_turns"][0] == {"r": 1, "a": 1, "s": 1.0}, prefix
+        assert maya.fact not in scored["misses"].get("thread_facts", []), prefix
+    lines, folded, char_to_line = scorer._thread_document(
         _hdr(truth)
         + truth.required_latest_facts[0]
-        + f"\n\n> On Mon, {maya.speaker} wrote:\n> Release candidate GM-301\n> tagged at commit 8f19c2a.\n"
+        + f"\n\n>  > On Mon, {maya.speaker} wrote:\n>  > Release candidate GM-301\n>  > tagged at commit 8f19c2a.\n"
     )
-    scored = scorer.score_eml_fixture(md, truth)
-    assert scored["thread_turns"][0] == {"r": 1, "a": 1, "s": 1.0}
-    assert maya.fact not in scored["misses"].get("thread_facts", [])
-    lines, folded, char_to_line = scorer._thread_document(md)
     start, end, line_start, line_end = scorer._locate_normalized(folded, char_to_line, maya.fact)
-    assert (lines[line_start], lines[line_end]) == ("> Release candidate GM-301", "> tagged at commit 8f19c2a.")
+    assert (lines[line_start], lines[line_end]) == (">  > Release candidate GM-301", ">  > tagged at commit 8f19c2a.")
     assert ">" not in folded
+    # Consistent quote prefix parsing: <= 3 spaces before nested ">" is depth 2, 4+ is indented code inside depth 1.
+    assert scorer._parse_quote_prefix(">  > text") == (2, "text")
+    assert scorer._parse_quote_prefix(">    > text") == (2, "text")
+    assert scorer._parse_quote_prefix(">     > text") == (1, "    > text")
+    assert scorer._quote_depth(">  > text") == 2
+    assert scorer._quote_depth(">     > text") == 1
+    assert scorer._fenced_lines([">  > ```", ">  > ## not heading", ">  > ```", ">  > ## heading"]) == [
+        True, True, True, False
+    ]
 
 
 # --- headings and thematic breaks in blockquotes and code fences ------------------------------
@@ -629,6 +670,33 @@ def test_heading_inside_fenced_code_is_not_a_turn_boundary(fence: str) -> None:
     assert scorer.score_eml_fixture(end_unfenced, truth)["thread_turns"] == [{"r": 1, "a": 1, "s": 1.0}]
     end_quoted = f"> **{tf.speaker}**: {tf.fact}\n> ## Reply\n> {latest}\n"
     assert scorer.score_eml_fixture(end_quoted, truth)["thread_turns"] == [{"r": 1, "a": 1, "s": 1.0}]
+
+    # Inside a top-level fence, blank lines and literal ">" do not create turn boundaries.
+    fenced_blank = f"{latest}\n{fence}text\n\n{tf.speaker} wrote:\n{tf.fact}\n{fence}\n"
+    assert scorer.score_eml_fixture(fenced_blank, truth)["thread_turns"] == [{"r": 1, "a": 1, "s": 0.5}]
+    fenced_quote = f"{latest}\n{fence}text\n> {tf.fact}\n{fence}\n"
+    assert scorer.score_eml_fixture(fenced_quote, truth)["thread_turns"] == [{"r": 1, "a": 0, "s": 0.0}]
+    # A real blank line before the fence still counts as a block boundary.
+    blank_before_fence = f"{latest}\n\n{fence}text\n{tf.speaker} wrote:\n{tf.fact}\n{fence}\n"
+    assert scorer.score_eml_fixture(blank_before_fence, truth)["thread_turns"] == [{"r": 1, "a": 1, "s": 1.0}]
+    # A fence opened inside an enclosing blockquote preserves that enclosing blockquote depth,
+    # while inner literal ">" and blank ">" lines inside the fence do not add new boundaries.
+    quoted_fence = f"{latest}\n> {fence}text\n> {tf.fact}\n> {fence}\n"
+    assert scorer.score_eml_fixture(quoted_fence, truth)["thread_turns"] == [{"r": 1, "a": 0, "s": 1.0}]
+    apple = _truths()["apple_01_nested_reply"]
+    alice, bob = apple.required_thread_facts
+    two_turns_in_quoted_fence = (
+        f"{apple.required_latest_facts[0]}\n"
+        f"> {fence}text\n"
+        f"> {bob.speaker} wrote:\n> {bob.fact}\n"
+        f">\n"
+        f"> > {alice.fact}\n"
+        f"> {fence}\n"
+    )
+    scored_q = scorer.score_eml_fixture(two_turns_in_quoted_fence, apple)
+    # Bob enters the enclosing depth-1 blockquote (s=1.0), while Alice has neither speaker nor real depth change.
+    assert scored_q["thread_turns"][1] == {"r": 1, "a": 1, "s": 1.0}
+    assert scored_q["thread_turns"][0] == {"r": 1, "a": 0, "s": 0.0}
 
 
 def test_fenced_lines_follow_commonmark_fences() -> None:

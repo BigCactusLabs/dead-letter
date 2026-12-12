@@ -130,13 +130,20 @@ def _paired_cell(report: dict[str, Any], ref: dict[str, Any], thread_mode: str) 
     different scorer versions (absent means "1"), per-fixture rows that are
     missing or do not cover every scored fixture, or different fixture ids.
     """
-    if report.get("corpus_sha256") != ref.get("corpus_sha256"):
+    sha = report.get("corpus_sha256")
+    ref_sha = ref.get("corpus_sha256")
+    if (
+        not isinstance(sha, str)
+        or not isinstance(ref_sha, str)
+        or not sha.strip()
+        or sha.strip() != ref_sha.strip()
+    ):
         return None
     if scorer_version_of(report) != scorer_version_of(ref):
         return None
     try:
         result = paired_headline_diff(eml_rows(report), eml_rows(ref), thread_mode=thread_mode)
-    except (ValueError, RuntimeError):
+    except (ValueError, RuntimeError, KeyError, TypeError):
         return None
     lo, hi = result["ci95"]
     mark = "" if (lo > 0 or hi < 0) else " †"
@@ -258,18 +265,25 @@ def _thread_loss_parts(row: dict[str, Any]) -> list[str]:
     whose boundary earned less than full credit and an order score below 1.
     """
     fidelity = row.get("thread_fidelity")
-    if not isinstance(fidelity, (int, float)) or fidelity >= 1.0:
+    if isinstance(fidelity, bool) or not isinstance(fidelity, (int, float)) or fidelity >= 1.0:
         return []
     parts: list[str] = []
+    turns = row.get("thread_turns")
+    if not isinstance(turns, list):
+        turns = []
     lost = sum(
         1
-        for turn in row.get("thread_turns") or []
-        if turn.get("r") == 1 and isinstance(turn.get("s"), (int, float)) and turn["s"] < 1.0
+        for turn in turns
+        if isinstance(turn, dict)
+        and turn.get("r") == 1
+        and not isinstance(turn.get("s"), bool)
+        and isinstance(turn.get("s"), (int, float))
+        and turn["s"] < 1.0
     )
     if lost:
         parts.append(f"thread separation: {lost} turn{'' if lost == 1 else 's'} lost boundary credit")
     order = row.get("thread_order")
-    if isinstance(order, (int, float)) and order < 1.0:
+    if not isinstance(order, bool) and isinstance(order, (int, float)) and order < 1.0:
         parts.append(f"thread order: credit {_fmt_unit(order)}")
     if parts:
         parts[-1] += f" (thread {_fmt_unit(fidelity)})"
@@ -287,8 +301,20 @@ def _publisher_miss_lines(reports: list[dict[str, Any]]) -> list[str]:
     # listed beside the rows that made it.
     by_fixture: dict[str, dict[str, dict[str, Any]]] = {}
     for report in publisher:
-        for row in report.get("fixtures", {}).get("eml") or []:
-            misses = row.get("misses") or {}
+        fixtures = report.get("fixtures")
+        eml_list = fixtures.get("eml") if isinstance(fixtures, dict) else None
+        if not isinstance(eml_list, list):
+            continue
+        display_name = str(report.get("display_name") or report.get("engine") or "")
+        for row in eml_list:
+            if not isinstance(row, dict) or not row.get("id"):
+                continue
+            raw_misses = row.get("misses")
+            misses = (
+                {k: v for k, v in raw_misses.items() if isinstance(v, list) and v}
+                if isinstance(raw_misses, dict)
+                else {}
+            )
             thread_parts = _thread_loss_parts(row)
             if not misses and not thread_parts:
                 continue
@@ -296,7 +322,7 @@ def _publisher_miss_lines(reports: list[dict[str, Any]]) -> list[str]:
             entry = by_fixture.setdefault(str(row["id"]), {}).setdefault(
                 signature, {"rows": [], "kinds": misses, "thread": thread_parts}
             )
-            entry["rows"].append(str(report["display_name"]))
+            entry["rows"].append(display_name)
     if not by_fixture:
         return []
     lines = [
