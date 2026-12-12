@@ -46,6 +46,10 @@ def _is_jsonrpc_id(value: object) -> bool:
     return isinstance(value, str) or (isinstance(value, int) and not isinstance(value, bool))
 
 
+def _reject_json_constant(constant: str) -> None:
+    raise ValueError(f"non-standard JSON constant {constant!r}")
+
+
 def _is_valid_jsonrpc_message(message: dict) -> bool:
     """Validate JSON-RPC 2.0 request, notification, success response, or error response shapes."""
     if message.get("jsonrpc") != "2.0":
@@ -59,7 +63,7 @@ def _is_valid_jsonrpc_message(message: dict) -> bool:
         method = message["method"]
         if not isinstance(method, str) or not method:
             return False
-        if "params" in message and message["params"] is not None and not isinstance(message["params"], dict):
+        if "params" in message and not isinstance(message["params"], dict):
             return False
         return "id" not in message or _is_jsonrpc_id(message["id"])
     if has_result:
@@ -82,8 +86,8 @@ def _is_valid_jsonrpc_message(message: dict) -> bool:
 def _parse_strict_jsonrpc(line: str) -> dict:
     """Parse one server stdout line that must be a valid JSON-RPC 2.0 message object."""
     try:
-        message = json.loads(line)
-    except json.JSONDecodeError:
+        message = json.loads(line, parse_constant=_reject_json_constant)
+    except (json.JSONDecodeError, ValueError):
         raise RuntimeError(f"non-JSON line on server stdout: {line[:200]!r}") from None
     if not isinstance(message, dict):
         raise RuntimeError(f"non-object JSON on server stdout: {line[:200]!r}")
@@ -119,6 +123,9 @@ class StdioClient:
         self._next_id = 0
         self._eof = False
         self._stream_error: _StreamError | None = None
+        # Preserve wire LF delimiters so a lone CR is never translated into a valid frame boundary.
+        if hasattr(process.stdout, "reconfigure"):
+            process.stdout.reconfigure(newline="\n")
         # readline() has no portable timeout, so a reader thread feeds a queue instead.
         self._lines: queue.Queue[str | _StreamError | None] = queue.Queue()
         self._reader = threading.Thread(target=self._pump, daemon=True)
