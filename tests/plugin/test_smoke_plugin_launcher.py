@@ -310,6 +310,7 @@ def _recorded_tree(
     *,
     include_root_group: bool = True,
     root_reaped: bool = False,
+    root_reused: list[bool] | None = None,
 ) -> dict[int, str] | None:
     """Live non-zombie members of root_pid's tree or process group among recorded pids as ``{pid: identity}``."""
     if os.name == "nt":
@@ -434,7 +435,8 @@ def test_default_stdout_still_skips_stray_lines(tmp_path):
     finally:
         _stop(process)
 
-    # Permissive MCPB mode still tolerates CR-separated progress banners before an LF-terminated reply.
+    # Permissive MCPB mode still tolerates CR-separated progress banners before an LF-terminated reply,
+    # CRLF replies followed by drain_strict(), and valid LF JSON with embedded CR whitespace.
     process2, client2 = _script_client(tmp_path, """
         import json, sys
         request = json.loads(sys.stdin.readline())
@@ -448,6 +450,52 @@ def test_default_stdout_still_skips_stray_lines(tmp_path):
         assert client2.request("ping", timeout=5) == {"ok": True}
     finally:
         _stop(process2)
+
+    process3, client3 = _script_client(tmp_path, """
+        import json, sys
+        request = json.loads(sys.stdin.readline())
+        sys.stdout.buffer.write(
+            json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {"ok": True}}).encode() + b"\\r\\n"
+        )
+        sys.stdout.buffer.flush()
+    """, strict=False)
+    try:
+        assert client3.request("ping", timeout=5) == {"ok": True}
+        client3.drain_strict(timeout=5)
+    finally:
+        _stop(process3)
+
+    process4, client4 = _script_client(tmp_path, """
+        import json, sys
+        request = json.loads(sys.stdin.readline())
+        payload = ('{"jsonrpc": "2.0",\\r "id": ' + str(request["id"]) + ', "result": {"ok": true}}\\n').encode()
+        sys.stdout.buffer.write(payload)
+        sys.stdout.buffer.flush()
+    """, strict=False)
+    try:
+        assert client4.request("ping", timeout=5) == {"ok": True}
+        client4.drain_strict(timeout=5)
+    finally:
+        _stop(process4)
+
+
+def test_permissive_queued_segments_enforce_request_deadline(monkeypatch, tmp_path):
+    process, client = _script_client(tmp_path, """
+        import json, sys
+        request = json.loads(sys.stdin.readline())
+        sys.stdout.buffer.write(
+            b"starting\\r"
+            + json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {"ok": True}}).encode() + b"\\n"
+        )
+        sys.stdout.buffer.flush()
+    """, strict=False)
+    try:
+        ticks = iter([0.0, 0.1, 0.2, 2.0, 2.0])
+        monkeypatch.setattr(smoke.StdioClient.__init__.__globals__["time"], "monotonic", lambda: next(ticks, 2.0))
+        with pytest.raises(smoke.SmokeFailure, match="no reply from server within 1s"):
+            client.request("ping", timeout=1)
+    finally:
+        _stop(process)
 
 
 def test_strict_stdout_accepts_notifications_before_the_reply(tmp_path):
@@ -660,6 +708,57 @@ def test_parse_process_tree_counts_group_and_tree_members_but_not_zombies():
     )
     assert smoke._parse_process_tree(100, reused_launcher, tracked={600: t600}, include_root_group=False) == {}
     assert smoke._parse_process_tree(100, reused_launcher, tracked={600: t600}, root_reaped=True) == {}
+
+
+@POSIX_ONLY
+def test_wait_tree_gone_latches_group_disowned_across_polls_and_nonzero_exit_skips_killpg(
+    monkeypatch, fake_launcher, tmp_path
+):
+    # Two-poll probe: poll 1 sees replacement leader 100 and its child 650 (plus our survivor 600);
+    # poll 2 sees replacement leader 100 gone while unrelated child 650 remains in pgid 100 and 600 exited.
+    # _wait_tree_gone must keep include_root_group latched False on poll 2 and never admit 650.
+    t600 = "Sat Dec 12 17:00:07 2026"
+    poll1 = (
+        "    1     0     1 Ss   Sat Dec 12 17:00:00 2026\n"
+        "  100     1   100 Ss   Sat Dec 12 17:01:00 2026\n"
+        "  650   100   100 S    Sat Dec 12 17:01:01 2026\n"
+        f"  600     1   600 SN   {t600}\n"
+    )
+    poll2 = (
+        "    1     0     1 Ss   Sat Dec 12 17:00:00 2026\n"
+        "  650     1   100 S    Sat Dec 12 17:01:01 2026\n"
+    )
+    outputs = iter([poll1, poll2])
+    monkeypatch.setattr(
+        smoke.subprocess,
+        "run",
+        lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, next(outputs), ""),
+    )
+    tracked = {600: t600}
+    assert smoke._wait_tree_gone(100, timeout_s=5, tracked=tracked, root_reaped=True) == {}
+    assert tracked == {}
+
+    # Nonzero launcher exit after wait() reaps the launcher must never call os.killpg on the old PGID.
+    killpg_calls = []
+    monkeypatch.setattr(smoke.os, "killpg", lambda pgid, sig: killpg_calls.append((pgid, sig)))
+    monkeypatch.setattr(smoke, "_list_tree", lambda root_pid, tracked=None, **kw: {})
+    script = tmp_path / "nonzero_launcher.py"
+    script.write_text(textwrap.dedent(f"""
+        import json, sys
+        for line in sys.stdin:
+            msg = json.loads(line)
+            if "id" not in msg:
+                continue
+            if msg["method"] == "initialize":
+                res = {{"serverInfo": {{"name": "fake", "version": {PIN!r}}}}}
+            else:
+                res = {{"tools": [{{"name": n}} for n in {sorted(smoke.PUBLISHED_TOOLS)!r}]}}
+            print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": res}}), flush=True)
+        sys.exit(7)
+    """))
+    with pytest.raises(smoke.SmokeFailure, match="launcher exited with status 7"):
+        smoke.launch([sys.executable, str(script)], dict(os.environ), tmp_path, PIN, timeout_s=5)
+    assert killpg_calls == []
 
 
 @POSIX_ONLY
@@ -1020,18 +1119,18 @@ def test_sigterm_teardown_fails_when_parent_abandons_an_eof_responsive_server(pr
 def test_terminate_tree_keeps_stdin_open_and_cleanup_kills_the_orphan(process_tree, fake_launcher, pid_dir,
                                                                       tmp_path):
     process = smoke._spawn(fake_launcher(PIN, policy="abandon"), tmp_path, dict(os.environ))
-    server: set[int] = set()
+    server: dict[int, str] = {}
     try:
         smoke.StdioClient(process, strict_stdout=True).request("initialize")
         server = smoke._list_tree(process.pid)
         assert len(server) == 1
         with pytest.raises(smoke.SmokeFailure, match="still alive"):
-            smoke.terminate_tree(process, timeout_s=1)
+            smoke.terminate_tree(process, timeout_s=1, tracked=server)
         assert process.returncode is not None and not process.stdin.closed
-        # Still alive only because stdin is still open; cleanup must kill it by group.
+        # Still alive only because stdin is still open; cleanup must stop it via verified tracked identity.
         assert smoke._list_tree(process.pid) == server
     finally:
-        smoke._cleanup(process, clean_exit=False)
+        smoke._cleanup(process, clean_exit=False, tracked=server)
     assert process.stdin.closed
     assert _all_gone(server)
 

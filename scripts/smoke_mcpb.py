@@ -207,6 +207,8 @@ class StdioClient:
     def _read(self, deadline: float, timeout: float) -> dict:
         while True:
             if not self._strict_stdout and self._pending_segments:
+                if time.monotonic() >= deadline:
+                    raise SmokeFailure(f"no reply from server within {timeout:g}s")
                 line = self._pending_segments.popleft().strip()
                 if not line:
                     continue
@@ -223,8 +225,17 @@ class StdioClient:
                 raise SmokeFailure("server closed stdout before replying")
             if self._strict_stdout:
                 return _parse_strict_jsonrpc_frame(raw)
-            # In permissive mode, progress banners may end in lone CR before a JSON-RPC reply.
-            self._pending_segments.extend(raw.split("\r"))
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                return json.loads(line)
+            except json.JSONDecodeError:
+                # In permissive mode, fall back to splitting on lone CR for progress banners
+                # written ahead of an LF-terminated JSON-RPC reply.
+                if "\r" in raw:
+                    self._pending_segments.extend(raw.split("\r"))
+                continue
 
 
 def manifest_tools(bundle_dir: Path) -> set[str]:

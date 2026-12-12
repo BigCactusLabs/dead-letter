@@ -109,6 +109,7 @@ def _parse_process_tree(
     *,
     include_root_group: bool = True,
     root_reaped: bool = False,
+    root_reused: list[bool] | None = None,
 ) -> dict[int, str]:
     """Live processes under root_pid in `ps -eo pid=,ppid=,pgid=,stat=,lstart=` output.
 
@@ -119,11 +120,11 @@ def _parse_process_tree(
     launcher exits), matches an already-observed descendant in ``tracked`` by
     both PID and start identity (preventing PID-reuse false matches), or is a
     transitive child of root_pid or any of those members. When
-    ``include_root_group`` is false (e.g., after the launcher and its group
-    have been cleaned up) or ``root_reaped`` is true while ``root_pid``
+    ``include_root_group`` is false or ``root_reaped`` is true while ``root_pid``
     reappears in ``ps``, only verified ``tracked`` identities and their
-    transitive children count. Zombies have already exited and do not count;
-    neither does root_pid.
+    transitive children count (and ``root_reused`` is flagged so callers latch
+    ``include_root_group=False`` across subsequent polls). Zombies have already
+    exited and do not count; neither does root_pid.
     """
     children: dict[int, set[int]] = {}
     rows: dict[int, tuple[int, str, str]] = {}
@@ -140,9 +141,12 @@ def _parse_process_tree(
             continue
         rows[pid] = (pgid, fields[3], ident)
         children.setdefault(ppid, set()).add(pid)
+    reused = root_reaped and root_pid in rows
+    if reused and root_reused is not None:
+        root_reused.append(True)
     tracked_map = tracked or {}
     members = {pid for pid, ident in tracked_map.items() if pid in rows and rows[pid][2] == ident}
-    if include_root_group and not (root_reaped and root_pid in rows):
+    if include_root_group and not reused:
         members |= {pid for pid, (pgid, _, _) in rows.items() if pgid == root_pid} | {root_pid}
     pending = list(members)
     while pending:
@@ -160,6 +164,7 @@ def _list_tree(
     *,
     include_root_group: bool = True,
     root_reaped: bool = False,
+    root_reused: list[bool] | None = None,
 ) -> dict[int, str] | None:
     """Live processes under the launcher root_pid as ``{pid: identity}``; None on Windows."""
     if os.name == "nt":
@@ -172,7 +177,12 @@ def _list_tree(
     if result.returncode:
         raise SmokeFailure(f"ps exited with status {result.returncode}: {result.stderr.strip()[:200]}")
     return _parse_process_tree(
-        root_pid, result.stdout, tracked, include_root_group=include_root_group, root_reaped=root_reaped
+        root_pid,
+        result.stdout,
+        tracked,
+        include_root_group=include_root_group,
+        root_reaped=root_reaped,
+        root_reused=root_reused,
     )
 
 
@@ -187,15 +197,30 @@ def _wait_tree_gone(
 
     Observed ``{pid: identity}`` entries in ``tracked`` are updated to the live
     survivors on each poll so out-of-group descendants stay verified across
-    reparenting without retaining exited PIDs.
+    reparenting without retaining exited PIDs. If ``root_pid`` is ever observed
+    reused after being reaped, group-ID matching is permanently disabled for
+    all remaining polls.
     """
     deadline = time.monotonic() + timeout_s
     active = dict(tracked) if tracked else {}
+    include_root_group = True
     while True:
-        if active or root_reaped:
-            survivors = _list_tree(root_pid, active or None, root_reaped=root_reaped) or {}
+        reused: list[bool] = []
+        if active or root_reaped or not include_root_group:
+            survivors = (
+                _list_tree(
+                    root_pid,
+                    active or None,
+                    include_root_group=include_root_group,
+                    root_reaped=root_reaped,
+                    root_reused=reused,
+                )
+                or {}
+            )
         else:
             survivors = _list_tree(root_pid) or {}
+        if reused:
+            include_root_group = False
         active = dict(survivors)
         if tracked is not None:
             tracked.clear()
@@ -231,31 +256,38 @@ def _close_stdin(process: subprocess.Popen) -> None:
 
 
 def _kill_group(process: subprocess.Popen) -> None:
-    """After a failure, SIGTERM then SIGKILL the launcher's whole process group (the launcher on Windows)."""
+    """After a failure, SIGTERM then SIGKILL the launcher's process group while the leader is unreaped.
+
+    Once ``process`` has been reaped (``process.returncode is not None``), its
+    PID and PGID are no longer pinned by the kernel and may belong to an
+    unrelated process, so this function sends no signal; callers clean up any
+    verified post-reap survivors via ``_kill_tracked``.
+    """
+    if process.returncode is not None:
+        return
     if os.name == "nt":
         if process.poll() is None:
             process.kill()
         return
-    for sig in (signal.SIGTERM, signal.SIGKILL):
+    # Keep the leader unreaped between SIGTERM and SIGKILL so the kernel pins
+    # process.pid / PGID against reuse throughout cleanup; _cleanup reaps it in finally.
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except (ProcessLookupError, OSError):
+        return
+    deadline = time.monotonic() + KILL_GRACE_SECONDS
+    while time.monotonic() < deadline:
         try:
-            os.killpg(process.pid, sig)
+            os.killpg(process.pid, 0)
         except ProcessLookupError:
             return
         except OSError:
             break
-        deadline = time.monotonic() + KILL_GRACE_SECONDS
-        while time.monotonic() < deadline:
-            # Reap the leader so an exited launcher does not hold the group open as a zombie.
-            process.poll()
-            try:
-                os.killpg(process.pid, 0)
-            except ProcessLookupError:
-                return
-            except OSError:
-                break
-            time.sleep(0.05)
-    if process.poll() is None:
-        process.kill()
+        time.sleep(0.05)
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, OSError):
+        return
 
 
 def _kill_tracked(tracked: Mapping[int, str], root_pid: int) -> None:
@@ -290,14 +322,17 @@ def _kill_tracked(tracked: Mapping[int, str], root_pid: int) -> None:
 
 
 def _cleanup(process: subprocess.Popen, clean_exit: bool, tracked: Mapping[int, str] | None = None) -> None:
-    """Close stdin and reap the launcher; after a failure, first kill its process group and tracked survivors.
+    """Close stdin and reap the launcher; after a failure, first kill its unreaped group and tracked survivors.
 
     A clean exit sends no signal: the launcher is reaped and nothing under it is
     left, so its pid and group id may already belong to unrelated processes.
+    Once the launcher is already reaped, ``_kill_group`` is skipped so a reused
+    PGID is never signaled; only verified ``tracked`` identities are signaled.
     """
     try:
         if not clean_exit:
-            _kill_group(process)
+            if process.returncode is None:
+                _kill_group(process)
             if tracked:
                 _kill_tracked(tracked, process.pid)
     finally:
