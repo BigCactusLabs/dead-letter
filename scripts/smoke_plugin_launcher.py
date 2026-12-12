@@ -452,6 +452,10 @@ def launch(command: list[str], environment: dict[str, str], cwd: Path, pin: str,
             except subprocess.TimeoutExpired:
                 raise SmokeFailure(f"launcher did not exit within {timeout_s:g}s after stdin closed") from None
             if code:
+                if not pinned:
+                    # Guarded post-reap scan for POSIX platforms without waitid/WNOWAIT:
+                    # captures shutdown helpers while refusing a reused launcher PID.
+                    tracked.update(_list_tree(process.pid, tracked, root_reaped=True) or {})
                 raise SmokeFailure(f"launcher exited with status {code}")
             _check_no_orphans(process.pid, timeout_s, "after stdin closed", tracked=tracked, root_reaped=True)
         # Process teardown succeeded (parent reaped, no tracked descendants alive):

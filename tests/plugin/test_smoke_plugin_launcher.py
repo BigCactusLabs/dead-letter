@@ -738,9 +738,13 @@ def test_wait_tree_gone_latches_group_disowned_across_polls(monkeypatch):
 
 
 @POSIX_ONLY
-def test_nonzero_launcher_exit_skips_killpg_and_cleans_up_shutdown_helper(monkeypatch, tmp_path):
+@pytest.mark.parametrize("use_waitid", [True, False])
+def test_nonzero_launcher_exit_skips_killpg_and_cleans_up_shutdown_helper(monkeypatch, tmp_path, use_waitid):
     # Nonzero launcher exit after wait() reaps the launcher must never call os.killpg on the old PGID,
-    # while still capturing and cleaning up a helper spawned during shutdown (even when pre-EOF snapshot was empty).
+    # while still capturing and cleaning up a helper spawned during shutdown (both with WNOWAIT and
+    # on the wait()-fallback path without waitid, even when the pre-EOF snapshot was empty).
+    if not use_waitid:
+        monkeypatch.delattr(smoke.os, "waitid", raising=False)
     killpg_calls = []
     monkeypatch.setattr(smoke.os, "killpg", lambda pgid, sig: killpg_calls.append((pgid, sig)))
     helper_record = tmp_path / "helper.pid"
