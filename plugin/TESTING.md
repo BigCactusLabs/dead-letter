@@ -13,14 +13,26 @@ Run `python3 scripts/smoke_plugin_launcher.py` from the repository root with
 `uv` on `PATH` and network access. It launches the exact `.mcp.json` command
 from a read-only temporary plugin copy with an empty uv cache, expanding
 `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` (a separate writable
-temporary directory) in the command, arguments, and `env`. It checks MCP
-`initialize`, the pinned server version, and all five tools, then checks clean
-exit, a Python 3.12 environment at `venv-<plugin version>` under the data
-directory, an unchanged plugin copy, and no leftover temporary environment in
-the uv cache. It then launches again and checks that the second launch reuses
-the same environment (unchanged `pyvenv.cfg`); the JSON result reports both
-launch times. It is a stdio runtime check, not a fresh Claude Code or Cowork
-install test.
+temporary directory) in the command, arguments, and `env`. Every line the
+launcher writes to stdout, until the stream ends after shutdown, must be a
+JSON-RPC 2.0 message; a stray log line or other JSON fails the run. It
+checks MCP `initialize`, the pinned server version, and all five tools, then
+checks clean exit with no process left running under the launcher, a Python
+3.12 environment at `venv-<plugin version>` under the data directory, an
+unchanged plugin copy, and no leftover temporary environment in the uv cache.
+It then launches again and checks that the second launch reuses the same
+environment (unchanged `pyvenv.cfg`). A third launch sends SIGTERM to the `uv`
+parent, keeping stdin open, and checks that the `dead-letter-mcp` process under
+it exits too, with no orphan. Windows has no POSIX SIGTERM, so there the JSON
+result reports `sigterm_teardown` as `skipped`. Finally two sessions start at
+the same moment against a fresh empty cache and data directory, racing to build
+the same environment; both must reach `tools/list` with the pinned version and
+exit cleanly, leaving the plugin copy unchanged and no temporary environment.
+Each launch runs in its own process group; process-tree checks use `ps`, ignore
+zombies, and run on macOS and Linux. A failed launch kills its process group.
+The JSON result reports the `uv` version, launch times, descendant process
+counts, and the SIGTERM and concurrent results. It is a stdio runtime check,
+not a fresh Claude Code or Cowork install test.
 
 ## Cowork session checks
 
