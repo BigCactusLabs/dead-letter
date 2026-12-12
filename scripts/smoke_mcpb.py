@@ -41,21 +41,65 @@ class SmokeFailure(Exception):
     """Raised when the bundle does not behave as expected."""
 
 
-# A JSON-RPC 2.0 message is a request, notification, or response.
-JSONRPC_MESSAGE_KEYS = ("id", "method", "result", "error")
+def _is_jsonrpc_id(value: object) -> bool:
+    """JSON-RPC 2.0 / MCP request or success-response id: string or integer (not bool)."""
+    return isinstance(value, str) or (isinstance(value, int) and not isinstance(value, bool))
+
+
+def _is_valid_jsonrpc_message(message: dict) -> bool:
+    """Validate JSON-RPC 2.0 request, notification, success response, or error response shapes."""
+    if message.get("jsonrpc") != "2.0":
+        return False
+    has_method = "method" in message
+    has_result = "result" in message
+    has_error = "error" in message
+    if sum((has_method, has_result, has_error)) != 1:
+        return False
+    if has_method:
+        method = message["method"]
+        if not isinstance(method, str) or not method:
+            return False
+        if "params" in message and message["params"] is not None and not isinstance(message["params"], dict):
+            return False
+        return "id" not in message or _is_jsonrpc_id(message["id"])
+    if has_result:
+        return "id" in message and _is_jsonrpc_id(message["id"]) and isinstance(message["result"], dict)
+    if "id" not in message:
+        return False
+    if message["id"] is not None and not _is_jsonrpc_id(message["id"]):
+        return False
+    error = message["error"]
+    if not isinstance(error, dict):
+        return False
+    code = error.get("code")
+    return (
+        isinstance(code, int)
+        and not isinstance(code, bool)
+        and isinstance(error.get("message"), str)
+    )
 
 
 def _parse_strict_jsonrpc(line: str) -> dict:
-    """Parse one server stdout line that must be a JSON-RPC 2.0 message object."""
+    """Parse one server stdout line that must be a valid JSON-RPC 2.0 message object."""
     try:
         message = json.loads(line)
     except json.JSONDecodeError:
         raise RuntimeError(f"non-JSON line on server stdout: {line[:200]!r}") from None
     if not isinstance(message, dict):
         raise RuntimeError(f"non-object JSON on server stdout: {line[:200]!r}")
-    if message.get("jsonrpc") != "2.0" or not any(key in message for key in JSONRPC_MESSAGE_KEYS):
+    if not _is_valid_jsonrpc_message(message):
         raise RuntimeError(f"JSON object on server stdout is not JSON-RPC 2.0: {line[:200]!r}")
     return message
+
+
+def _parse_strict_jsonrpc_frame(raw: str) -> dict:
+    """Parse one newline-terminated, non-blank stdout line as a JSON-RPC 2.0 message."""
+    if not raw.endswith("\n"):
+        raise RuntimeError(f"unterminated line on server stdout: {raw[:200]!r}")
+    line = raw[:-1]
+    if not line.strip():
+        raise RuntimeError(f"blank line on server stdout: {raw[:200]!r}")
+    return _parse_strict_jsonrpc(line)
 
 
 class _StreamError:
@@ -110,13 +154,13 @@ class StdioClient:
         )
         while True:
             message = self._read(deadline, timeout)
-            if message.get("id") == request_id:
+            if message.get("id") == request_id and "method" not in message:
                 if "error" in message:
                     raise SmokeFailure(f"{method} returned error: {message['error']}")
                 return message.get("result", {})
 
     def drain_strict(self, timeout: float = 10.0) -> None:
-        """Consume server stdout through EOF; every remaining line must be JSON-RPC 2.0."""
+        """Consume server stdout through EOF; every remaining frame must be newline-terminated JSON-RPC 2.0."""
         deadline = time.monotonic() + timeout
         while True:
             try:
@@ -125,9 +169,7 @@ class StdioClient:
                 raise RuntimeError(f"server stdout did not reach EOF within {timeout:g}s") from None
             if raw is None:
                 return
-            line = raw.strip()
-            if line:
-                _parse_strict_jsonrpc(line)
+            _parse_strict_jsonrpc_frame(raw)
 
     def _send(self, message: dict) -> None:
         assert self._process.stdin is not None
@@ -159,11 +201,11 @@ class StdioClient:
                 raise SmokeFailure(f"no reply from server within {timeout:g}s") from None
             if raw is None:
                 raise SmokeFailure("server closed stdout before replying")
+            if self._strict_stdout:
+                return _parse_strict_jsonrpc_frame(raw)
             line = raw.strip()
             if not line:
                 continue
-            if self._strict_stdout:
-                return _parse_strict_jsonrpc(line)
             try:
                 message = json.loads(line)
             except json.JSONDecodeError:

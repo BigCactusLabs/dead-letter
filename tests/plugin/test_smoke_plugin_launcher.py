@@ -1,10 +1,12 @@
 """Offline launcher expansion contracts; the CI smoke tests the actual runtime."""
 from __future__ import annotations
 
+from collections.abc import Collection
+import functools
 import importlib.util
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import signal
 import subprocess
 import sys
@@ -65,6 +67,19 @@ def test_project_environment_must_be_the_version_keyed_data_path(tmp_path):
                 {"UV_PROJECT_ENVIRONMENT": f"{tmp_path}/plugin/.venv"}):
         with pytest.raises(smoke.SmokeFailure, match="UV_PROJECT_ENVIRONMENT"):
             smoke.project_environment(env, data, "1.2.3")
+
+
+def test_shipped_manifest_project_environment_accepts_windows_path_semantics():
+    plugin_dir = ROOT / "plugin"
+    plugin_version = json.loads((plugin_dir / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
+    win_data = PureWindowsPath(r"C:\plugin-data")
+    _command, env = smoke.launcher_command(plugin_dir, win_data)
+    assert env["UV_PROJECT_ENVIRONMENT"] == rf"C:\plugin-data/venv-{plugin_version}"
+    assert smoke.project_environment(env, win_data, plugin_version) == win_data / f"venv-{plugin_version}"
+    with pytest.raises(smoke.SmokeFailure, match="UV_PROJECT_ENVIRONMENT"):
+        smoke.project_environment(
+            {"UV_PROJECT_ENVIRONMENT": r"C:\plugin-data/venv-0.0.0"}, win_data, plugin_version
+        )
 
 
 @pytest.mark.parametrize("version", ["3.12.13", "3.12", "3.14.5", "3.120", "3.1", ""])
@@ -149,8 +164,20 @@ FAKE_LAUNCHER = textwrap.dedent("""
         parser.add_argument("--after-tools", help="stdout line written right after the tools/list reply")
         parser.add_argument("--at-eof", help="stdout line written once stdin closes")
         parser.add_argument("--spawn-on-eof", action="store_true")
+        parser.add_argument("--detach-group", action="store_true")
+        parser.add_argument("--close-stdout-after-tools", action="store_true")
+        parser.add_argument("--detached-helper", action="store_true")
         parser.add_argument("--record")
         args = parser.parse_args(argv)
+        if args.detach_group and hasattr(os, "setpgid"):
+            os.setpgid(0, 0)
+        if args.detached_helper:
+            helper = subprocess.Popen(
+                [sys.executable, "-c", "import time; time.sleep(60)"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                start_new_session=os.name != "nt",
+            )
+            record(args.record, helper.pid)
         if args.ignore_term:
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
         for line in sys.stdin:
@@ -175,8 +202,13 @@ FAKE_LAUNCHER = textwrap.dedent("""
             else:
                 result = {"tools": [{"name": name} for name in TOOLS]}
             print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
-            if message["method"] == "tools/list" and args.after_tools:
-                print(args.after_tools, flush=True)
+            if message["method"] == "tools/list":
+                if args.after_tools:
+                    print(args.after_tools, flush=True)
+                if args.close_stdout_after_tools:
+                    sys.stdout.flush()
+                    sys.stdout.close()
+                    os.close(1)
         if args.at_eof:
             print(args.at_eof, flush=True)
         if args.spawn_on_eof:
@@ -222,35 +254,74 @@ def _recorded_pids(pid_dir: Path, root_pid: int | None = None) -> set[int]:
     return pids
 
 
-def _recorded_tree(pid_dir: Path, root_pid: int) -> set[int] | None:
-    """Live members of root_pid's process group among the pids its fake launcher recorded."""
+_OS_KILL = os.kill
+
+
+@functools.lru_cache(maxsize=1)
+def _ps_blocked() -> bool:
+    try:
+        subprocess.run(["ps", "-p", str(os.getpid())], capture_output=True, timeout=10)
+    except PermissionError:
+        return True
+    return False
+
+
+def _pid_is_live(pid: int) -> bool:
+    """True when pid exists and is not an exited zombie (Linux containers may not reap orphans)."""
+    if Path("/proc").is_dir():
+        try:
+            text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            return False
+        except OSError:
+            pass
+        else:
+            after_comm = text.rsplit(")", 1)
+            if len(after_comm) == 2:
+                fields = after_comm[1].split()
+                return bool(fields) and fields[0] not in {"Z", "X", "x"}
+    try:
+        _OS_KILL(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    if not _ps_blocked():
+        result = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
+        state = result.stdout.strip()
+        if result.returncode != 0 or not state:
+            return False
+        return not state.startswith("Z")
+    return True
+
+
+def _recorded_tree(pid_dir: Path, root_pid: int, tracked_pids: Collection[int] = ()) -> set[int] | None:
+    """Live non-zombie members of root_pid's tree or process group among recorded pids."""
     if os.name == "nt":
         return None
     deadline = time.monotonic() + 5
     while not _recorded_pids(pid_dir, root_pid):
         assert time.monotonic() < deadline, f"fake launcher {root_pid} recorded no child"
         time.sleep(0.01)
+    root_live = _pid_is_live(root_pid)
     live = set()
     for pid in _recorded_pids(pid_dir, root_pid):
+        if not _pid_is_live(pid):
+            continue
         try:
-            if os.getpgid(pid) == root_pid:
-                live.add(pid)
+            in_group = os.getpgid(pid) == root_pid
         except (ProcessLookupError, PermissionError):
-            pass
+            continue
+        if in_group or pid in tracked_pids or root_live:
+            live.add(pid)
     return live
 
 
 def _all_gone(pids: set[int], timeout_s: float = 5.0) -> bool:
-    """True once none of pids exists; reparented orphans are reaped by init shortly after they die."""
+    """True once none of pids is a live non-zombie process."""
     deadline = time.monotonic() + timeout_s
     while True:
-        alive = set()
-        for pid in pids:
-            try:
-                os.kill(pid, 0)
-                alive.add(pid)
-            except ProcessLookupError:
-                pass
+        alive = {pid for pid in pids if _pid_is_live(pid)}
         if not alive or time.monotonic() >= deadline:
             return not alive
         time.sleep(0.05)
@@ -263,15 +334,8 @@ def process_tree(monkeypatch, pid_dir):
     Some sandboxes (macOS Seatbelt) refuse to exec the setuid `ps`; the real
     `ps` path is covered by test_list_tree_sees_a_real_grandchild.
     """
-    monkeypatch.setattr(smoke, "_list_tree", lambda root_pid: _recorded_tree(pid_dir, root_pid))
-
-
-def _ps_blocked() -> bool:
-    try:
-        subprocess.run(["ps", "-p", str(os.getpid())], capture_output=True, timeout=10)
-    except PermissionError:
-        return True
-    return False
+    monkeypatch.setattr(smoke, "_list_tree",
+                        lambda root_pid, tracked_pids=(): _recorded_tree(pid_dir, root_pid, tracked_pids))
 
 
 def _script_client(tmp_path, body: str, strict: bool):
@@ -309,9 +373,21 @@ def _stop(process: subprocess.Popen) -> None:
     (["Resolved 12 packages in 3ms"], "non-JSON line"),
     (["[1, 2]"], "non-object JSON"),
     (["x" * 500], "non-JSON line"),
+    ([""], "blank line"),
+    (["   "], "blank line"),
     (['{"level": "info", "msg": "ready"}'], "not JSON-RPC 2.0"),
     (['{"jsonrpc": "1.0", "id": 1, "result": {}}'], "not JSON-RPC 2.0"),
     (['{"jsonrpc": "2.0"}'], "not JSON-RPC 2.0"),
+    (['{"jsonrpc": "2.0", "id": 42}'], "not JSON-RPC 2.0"),
+    (['{"jsonrpc": "2.0", "result": {}}'], "not JSON-RPC 2.0"),
+    (['{"jsonrpc": "2.0", "id": null, "result": {}}'], "not JSON-RPC 2.0"),
+    (['{"jsonrpc": "2.0", "id": true, "result": {}}'], "not JSON-RPC 2.0"),
+    (['{"jsonrpc": "2.0", "id": 1, "result": 123}'], "not JSON-RPC 2.0"),
+    (['{"jsonrpc": "2.0", "id": 1, "result": {}, "error": {"code": -1, "message": "x"}}'], "not JSON-RPC 2.0"),
+    (['{"jsonrpc": "2.0", "id": 1, "method": "ping", "result": {}}'], "not JSON-RPC 2.0"),
+    (['{"jsonrpc": "2.0", "method": ""}'], "not JSON-RPC 2.0"),
+    (['{"jsonrpc": "2.0", "method": "notifications/message", "params": []}'], "not JSON-RPC 2.0"),
+    (['{"jsonrpc": "2.0", "id": 1, "error": {"code": "bad", "message": "x"}}'], "not JSON-RPC 2.0"),
     (['{"level": "' + "y" * 500 + '"}'], "not JSON-RPC 2.0"),
 ])
 def test_strict_stdout_rejects_stray_lines_before_the_reply(tmp_path, lines, message):
@@ -384,8 +460,11 @@ def test_unreadable_stdout_fails_at_once_instead_of_timing_out(tmp_path, strict)
 
 
 def test_drain_accepts_json_rpc_through_eof(tmp_path):
-    process, client = _raw_client(tmp_path, [], strict=True,
-                                  after=["", '{"jsonrpc": "2.0", "method": "notifications/message", "params": {}}'])
+    process, client = _raw_client(tmp_path, [], strict=True, after=[
+        '{"jsonrpc": "2.0", "method": "notifications/message", "params": {}}',
+        '{"jsonrpc": "2.0", "id": "srv-1", "method": "ping"}',
+        '{"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "parse error"}}',
+    ])
     try:
         assert client.request("ping") == {"ok": True}
         client.drain_strict(timeout=5)
@@ -396,7 +475,10 @@ def test_drain_accepts_json_rpc_through_eof(tmp_path):
 
 @pytest.mark.parametrize("line, message", [
     ("trailing junk", "non-JSON line"),
+    ("", "blank line"),
+    ("   ", "blank line"),
     ('{"level": "info"}', "not JSON-RPC 2.0"),
+    ('{"jsonrpc": "2.0", "id": 42}', "not JSON-RPC 2.0"),
 ])
 def test_drain_rejects_trailing_stdout(tmp_path, line, message):
     process, client = _raw_client(tmp_path, [], strict=False, after=[line])
@@ -406,6 +488,36 @@ def test_drain_rejects_trailing_stdout(tmp_path, line, message):
             client.drain_strict(timeout=5)
     finally:
         _stop(process)
+
+
+def test_strict_stdout_rejects_unterminated_frames_during_request_and_drain(tmp_path):
+    # Unterminated reply (no trailing newline before EOF) fails strict request().
+    process, client = _script_client(tmp_path, """
+        import json, sys
+        request = json.loads(sys.stdin.readline())
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {"ok": True}}))
+        sys.stdout.flush()
+    """, strict=True)
+    try:
+        with pytest.raises(RuntimeError, match="unterminated line"):
+            client.request("ping", timeout=5)
+    finally:
+        _stop(process)
+
+    # Valid reply followed by an unterminated trailing notification fails drain_strict().
+    process2, client2 = _script_client(tmp_path, """
+        import json, sys
+        request = json.loads(sys.stdin.readline())
+        print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": {"ok": True}}), flush=True)
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/message", "params": {}}))
+        sys.stdout.flush()
+    """, strict=True)
+    try:
+        assert client2.request("ping", timeout=5) == {"ok": True}
+        with pytest.raises(RuntimeError, match="unterminated line"):
+            client2.drain_strict(timeout=5)
+    finally:
+        _stop(process2)
 
 
 def test_drain_fails_when_stdout_never_reaches_eof(tmp_path):
@@ -446,6 +558,30 @@ def test_parse_process_tree_counts_group_and_tree_members_but_not_zombies():
     assert smoke._parse_process_tree(400, PS_OUTPUT) == {500}
     assert smoke._parse_process_tree(650, PS_OUTPUT) == set()
     assert smoke._parse_process_tree(999, PS_OUTPUT) == set()
+
+    # Once parent 100 exits, an out-of-group descendant reparented to init (ppid 1, pgid 600)
+    # is still found when retained in tracked_pids, along with its children, unless it is a zombie.
+    reparented = "    1     0     1 Ss\n  600     1   600 SN\n  650   600   600 S\n  800     1   800 Z\n"
+    assert smoke._parse_process_tree(100, reparented) == set()
+    assert smoke._parse_process_tree(100, reparented, tracked_pids={600, 800, 999}) == {600, 650}
+
+
+@POSIX_ONLY
+def test_zombie_test_helpers_ignore_unreaped_zombies(pid_dir):
+    if not Path("/proc").is_dir() and _ps_blocked():
+        pytest.skip("neither /proc nor ps is available in this sandbox")
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    try:
+        # Wait briefly for the child to exit without reaping it so it becomes a real zombie.
+        deadline = time.monotonic() + 5
+        while _pid_is_live(child.pid) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert not _pid_is_live(child.pid)
+        assert _all_gone({child.pid}, timeout_s=0.2)
+        (pid_dir / str(os.getpid())).write_text(f"{child.pid}\n")
+        assert _recorded_tree(pid_dir, os.getpid()) == set()
+    finally:
+        child.wait(timeout=5)
 
 
 @pytest.mark.parametrize("state, counted", [("Z", False), ("Z+", False), ("Zs", False),
@@ -489,10 +625,19 @@ def test_process_tree_checks_are_skipped_only_on_windows(monkeypatch):
 
 
 def test_wait_tree_gone_polls_the_live_tree(monkeypatch):
+    seen_tracked = []
     snapshots = iter([{5, 6}, {5}, set()])
-    monkeypatch.setattr(smoke, "_list_tree", lambda root_pid: next(snapshots))
-    assert smoke._wait_tree_gone(1, 5) == set()
-    monkeypatch.setattr(smoke, "_list_tree", lambda root_pid: {5})
+
+    def fake_list(root_pid, tracked=()):
+        seen_tracked.append(set(tracked))
+        return next(snapshots)
+
+    monkeypatch.setattr(smoke, "_list_tree", fake_list)
+    tracked = {5, 6, 7}
+    assert smoke._wait_tree_gone(1, 5, tracked_pids=tracked) == set()
+    assert tracked == set()
+    assert seen_tracked == [{5, 6, 7}, {5, 6}, {5}]
+    monkeypatch.setattr(smoke, "_list_tree", lambda root_pid, tracked=(): {5})
     started = time.monotonic()
     assert smoke._wait_tree_gone(1, 0.3) == {5}
     assert time.monotonic() - started < 3
@@ -522,6 +667,20 @@ def test_list_tree_sees_a_real_grandchild(fake_launcher, pid_dir, tmp_path):
     finally:
         smoke._cleanup(process, clean_exit=False)
     assert smoke._wait_tree_gone(process.pid, 5) == set()
+
+
+@POSIX_ONLY
+def test_real_ps_catches_out_of_group_survivor_across_reparenting(fake_launcher, pid_dir, tmp_path):
+    if _ps_blocked():
+        pytest.skip("this sandbox refuses to exec ps; CI runs this check")
+    with pytest.raises(smoke.SmokeFailure, match="after SIGTERM to the launcher: processes .* still alive"):
+        smoke.launch(
+            fake_launcher(PIN, "--detach-group", "--close-stdout-after-tools", "--linger", policy="abandon"),
+            dict(os.environ), tmp_path, PIN, timeout_s=1, sigterm=True,
+        )
+    pids = _recorded_pids(pid_dir)
+    assert len(pids) == 1
+    assert _all_gone(pids)
 
 
 @POSIX_ONLY
@@ -594,14 +753,55 @@ def test_normal_close_catches_and_kills_a_process_spawned_during_shutdown(proces
 @pytest.mark.parametrize("server_args, sigterm, message", [
     (("--at-eof", "trailing junk"), False, "non-JSON line"),
     (("--at-eof", '{"level": "info"}'), False, "not JSON-RPC 2.0"),
+    (("--at-eof", '{"jsonrpc": "2.0", "id": 42}'), False, "not JSON-RPC 2.0"),
     (("--after-tools", "trailing junk"), False, "non-JSON line"),
     (("--after-tools", '{"level": "info"}'), True, "not JSON-RPC 2.0"),
+    (("--after-tools", '{"jsonrpc": "2.0", "id": 42}'), True, "not JSON-RPC 2.0"),
 ])
-def test_launch_rejects_stdout_written_after_tools_list(process_tree, fake_launcher, tmp_path, server_args,
-                                                        sigterm, message):
+def test_launch_rejects_stdout_written_after_tools_list(monkeypatch, process_tree, fake_launcher, tmp_path,
+                                                        server_args, sigterm, message):
+    # F03: once process teardown succeeded (parent reaped, tree empty), failing on trailing stdout
+    # must preserve the drain failure and send zero cleanup signals to the old PGID.
+    sent = []
+    kill, killpg = os.kill, os.killpg
+    monkeypatch.setattr(smoke.os, "kill", lambda pid, sig: (sent.append(("kill", sig)), kill(pid, sig))[1])
+    monkeypatch.setattr(smoke.os, "killpg", lambda pid, sig: (sent.append(("killpg", sig)), killpg(pid, sig))[1])
     with pytest.raises(RuntimeError, match=message):
         smoke.launch(fake_launcher(PIN, *server_args), dict(os.environ), tmp_path, PIN, timeout_s=5,
                      sigterm=sigterm)
+    assert sent == ([("kill", signal.SIGTERM)] if sigterm else [])
+
+
+@POSIX_ONLY
+def test_launch_catches_and_cleans_up_out_of_group_survivor_across_reparenting(
+    process_tree, fake_launcher, pid_dir, tmp_path
+):
+    # F02 (SIGTERM path): server changes process group, closes stdout right after tools/list,
+    # and survives parent exit after being reparented.
+    with pytest.raises(smoke.SmokeFailure, match="after SIGTERM to the launcher: processes .* still alive"):
+        smoke.launch(
+            fake_launcher(PIN, "--detach-group", "--close-stdout-after-tools", "--linger", policy="abandon"),
+            dict(os.environ), tmp_path, PIN, timeout_s=1, sigterm=True,
+        )
+    pids = _recorded_pids(pid_dir)
+    assert len(pids) == 1
+    assert _all_gone(pids)
+
+
+@POSIX_ONLY
+def test_normal_close_catches_and_cleans_up_detached_helper_after_parent_exits(
+    process_tree, fake_launcher, pid_dir, tmp_path
+):
+    # F02 (normal-close path): observed grandchild starts in its own session/group with stdout closed;
+    # server and parent exit 0 on stdin EOF, leaving the detached helper reparented and alive.
+    with pytest.raises(smoke.SmokeFailure, match="after stdin closed: processes .* still alive"):
+        smoke.launch(
+            fake_launcher(PIN, "--detached-helper"),
+            dict(os.environ), tmp_path, PIN, timeout_s=1, sigterm=False,
+        )
+    pids = _recorded_pids(pid_dir)
+    assert len(pids) == 2
+    assert _all_gone(pids)
 
 
 @POSIX_ONLY
@@ -705,8 +905,7 @@ def test_check_skips_sigterm_teardown_only_on_windows(monkeypatch, tmp_path, win
     monkeypatch.setattr(smoke, "launch", fake_launch)
     monkeypatch.setattr(smoke, "concurrent_launches", fake_concurrent)
     monkeypatch.setattr(smoke, "uv_version", lambda executable: "uv 0.0.0")
-    if windows:
-        monkeypatch.setattr(smoke.os, "name", "nt")
+    monkeypatch.setattr(smoke.os, "name", "nt" if windows else "posix")
     result = smoke.check(plugin, tmp_path / "cache", data, tmp_path / "concurrent-cache", concurrent_data)
     monkeypatch.undo()
     if windows:

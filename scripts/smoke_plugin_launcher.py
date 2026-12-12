@@ -17,11 +17,12 @@ Usage: uv run python scripts/smoke_plugin_launcher.py [--plugin-dir plugin/]
 from __future__ import annotations
 
 import argparse
+from collections.abc import Collection
 from concurrent.futures import ThreadPoolExecutor, wait
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePath
 import re
 import shutil
 import signal
@@ -38,7 +39,7 @@ from smoke_mcpb import PUBLISHED_TOOLS, SmokeFailure, StdioClient
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def launcher_command(plugin_dir: Path, data_dir: Path) -> tuple[list[str], dict[str, str]]:
+def launcher_command(plugin_dir: Path, data_dir: PurePath) -> tuple[list[str], dict[str, str]]:
     """Expand Claude's plugin tokens in command, args, and env without shell parsing or splitting."""
     server = json.loads((plugin_dir / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"]["dead-letter"]
     command = [server["command"], *server["args"]]
@@ -54,11 +55,12 @@ def launcher_command(plugin_dir: Path, data_dir: Path) -> tuple[list[str], dict[
     return [expand(value) for value in command], {key: expand(value) for key, value in env.items()}
 
 
-def project_environment(env: dict[str, str], data_dir: Path, plugin_version: str) -> Path:
+def project_environment(env: dict[str, str], data_dir: PurePath, plugin_version: str) -> PurePath:
     """The launcher must select the plugin-version-keyed environment under the data directory."""
     expected = data_dir / f"venv-{plugin_version}"
-    if env.get("UV_PROJECT_ENVIRONMENT") != str(expected):
-        raise SmokeFailure(f"UV_PROJECT_ENVIRONMENT {env.get('UV_PROJECT_ENVIRONMENT')!r} is not {str(expected)!r}")
+    configured = env.get("UV_PROJECT_ENVIRONMENT")
+    if not configured or type(data_dir)(configured) != expected:
+        raise SmokeFailure(f"UV_PROJECT_ENVIRONMENT {configured!r} is not {str(expected)!r}")
     return expected
 
 
@@ -100,13 +102,14 @@ def identity(path: Path) -> tuple[int, int, int]:
 KILL_GRACE_SECONDS = 2.0
 
 
-def _parse_process_tree(root_pid: int, ps_output: str) -> set[int]:
+def _parse_process_tree(root_pid: int, ps_output: str, tracked_pids: Collection[int] = ()) -> set[int]:
     """Live processes under root_pid in `ps -eo pid=,ppid=,pgid=,stat=` output.
 
-    A process counts if it is in root_pid's process group, which survives
-    reparenting to init once the launcher exits, or is a transitive child of
-    root_pid or of a group member. Zombies have already exited and do not
-    count; neither does root_pid.
+    A process counts if it is in root_pid's process group (which survives
+    reparenting to init once the launcher exits), is an already-observed
+    out-of-group descendant in tracked_pids that is still present, or is a
+    transitive child of root_pid or any of those members. Zombies have already
+    exited and do not count; neither does root_pid.
     """
     children: dict[int, set[int]] = {}
     rows: dict[int, tuple[int, str]] = {}
@@ -120,7 +123,11 @@ def _parse_process_tree(root_pid: int, ps_output: str) -> set[int]:
             continue
         rows[pid] = (pgid, fields[3])
         children.setdefault(ppid, set()).add(pid)
-    members = {pid for pid, (pgid, _) in rows.items() if pgid == root_pid} | {root_pid}
+    members = (
+        {pid for pid, (pgid, _) in rows.items() if pgid == root_pid}
+        | {pid for pid in tracked_pids if pid in rows}
+        | {root_pid}
+    )
     pending = list(members)
     while pending:
         for child in children.get(pending.pop(), ()):
@@ -131,7 +138,7 @@ def _parse_process_tree(root_pid: int, ps_output: str) -> set[int]:
     return {pid for pid in members if not rows[pid][1].startswith("Z")}
 
 
-def _list_tree(root_pid: int) -> set[int] | None:
+def _list_tree(root_pid: int, tracked_pids: Collection[int] = ()) -> set[int] | None:
     """Live processes under the launcher root_pid; None where `ps` is unavailable (Windows)."""
     if os.name == "nt":
         return None
@@ -142,21 +149,32 @@ def _list_tree(root_pid: int) -> set[int] | None:
         raise SmokeFailure(f"cannot list processes with ps: {error}") from None
     if result.returncode:
         raise SmokeFailure(f"ps exited with status {result.returncode}: {result.stderr.strip()[:200]}")
-    return _parse_process_tree(root_pid, result.stdout)
+    return _parse_process_tree(root_pid, result.stdout, tracked_pids)
 
 
-def _wait_tree_gone(root_pid: int, timeout_s: float = 10.0) -> set[int]:
-    """Poll the live tree under root_pid until it is empty; return what is still alive at the deadline."""
+def _wait_tree_gone(root_pid: int, timeout_s: float = 10.0, tracked_pids: set[int] | None = None) -> set[int]:
+    """Poll the live tree under root_pid until it is empty; return what is still alive at the deadline.
+
+    Observed PIDs in tracked_pids are pruned to the live survivors on each poll
+    so out-of-group descendants stay tracked across reparenting without retaining
+    PIDs that have already exited.
+    """
     deadline = time.monotonic() + timeout_s
+    active = set(tracked_pids) if tracked_pids else set()
     while True:
-        survivors = _list_tree(root_pid) or set()
+        survivors = (_list_tree(root_pid, active) if active else _list_tree(root_pid)) or set()
+        active = set(survivors)
+        if tracked_pids is not None:
+            tracked_pids.clear()
+            tracked_pids.update(survivors)
         if not survivors or time.monotonic() >= deadline:
             return survivors
         time.sleep(0.05)
 
 
-def _check_no_orphans(root_pid: int, timeout_s: float, context: str, budget_s: float | None = None) -> None:
-    survivors = _wait_tree_gone(root_pid, timeout_s)
+def _check_no_orphans(root_pid: int, timeout_s: float, context: str, budget_s: float | None = None,
+                      tracked_pids: set[int] | None = None) -> None:
+    survivors = _wait_tree_gone(root_pid, timeout_s, tracked_pids=tracked_pids)
     if survivors:
         raise SmokeFailure(f"{context}: processes {sorted(survivors)} under the launcher still alive "
                            f"after {timeout_s if budget_s is None else budget_s:g}s")
@@ -207,14 +225,40 @@ def _kill_group(process: subprocess.Popen) -> None:
         process.kill()
 
 
-def _cleanup(process: subprocess.Popen, clean_exit: bool) -> None:
-    """Close stdin and reap the launcher; after a failure, first kill its process group.
+def _kill_tracked(pids: Collection[int], root_pid: int) -> None:
+    """After a failure, SIGTERM then SIGKILL any surviving tracked out-of-group descendants."""
+    if os.name == "nt":
+        return
+    targets = {pid for pid in pids if pid not in (root_pid, os.getpid())}
+    if not targets:
+        return
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        targets &= (_list_tree(root_pid, targets) or set())
+        if not targets:
+            return
+        for pid in sorted(targets):
+            try:
+                os.kill(pid, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
+        deadline = time.monotonic() + KILL_GRACE_SECONDS
+        while time.monotonic() < deadline:
+            targets &= (_list_tree(root_pid, targets) or set())
+            if not targets:
+                return
+            time.sleep(0.05)
+
+
+def _cleanup(process: subprocess.Popen, clean_exit: bool, tracked_pids: Collection[int] = ()) -> None:
+    """Close stdin and reap the launcher; after a failure, first kill its process group and tracked survivors.
 
     A clean exit sends no signal: the launcher is reaped and nothing under it is
     left, so its pid and group id may already belong to unrelated processes.
     """
     if not clean_exit:
         _kill_group(process)
+        if tracked_pids:
+            _kill_tracked(tracked_pids, process.pid)
     _close_stdin(process)
     if process.poll() is None:
         try:
@@ -224,7 +268,8 @@ def _cleanup(process: subprocess.Popen, clean_exit: bool) -> None:
             process.wait(timeout=10)
 
 
-def terminate_tree(process: subprocess.Popen, timeout_s: float = 10.0) -> None:
+def terminate_tree(process: subprocess.Popen, timeout_s: float = 10.0,
+                   tracked_pids: set[int] | None = None) -> None:
     """SIGTERM the launcher parent and require it and everything under it to exit.
 
     Stdin stays open, so a server the parent abandons cannot pass by exiting on
@@ -237,7 +282,7 @@ def terminate_tree(process: subprocess.Popen, timeout_s: float = 10.0) -> None:
     except subprocess.TimeoutExpired:
         raise SmokeFailure(f"launcher did not exit within {timeout_s:g}s after SIGTERM") from None
     _check_no_orphans(process.pid, max(0.0, deadline - time.monotonic()), "after SIGTERM to the launcher",
-                      budget_s=timeout_s)
+                      budget_s=timeout_s, tracked_pids=tracked_pids)
 
 
 def launch(command: list[str], environment: dict[str, str], cwd: Path, pin: str, *,
@@ -245,15 +290,17 @@ def launch(command: list[str], environment: dict[str, str], cwd: Path, pin: str,
            barrier: threading.Barrier | None = None) -> dict:
     """Run one stdio session and tear it down by closing stdin, or by SIGTERM to the parent.
 
-    Every stdout line through EOF must be JSON-RPC 2.0. Returns seconds from
-    spawn to tools/list, the server version and tools, and how many processes
-    were live under the launcher (None where process trees cannot be listed).
+    Every stdout line through EOF must be newline-terminated JSON-RPC 2.0.
+    Returns seconds from spawn to tools/list, the server version and tools, and
+    how many processes were live under the launcher (None where process trees
+    cannot be listed).
     """
     if barrier is not None:
         barrier.wait(timeout=60)
     started = time.monotonic()
     process = _spawn(command, cwd, environment)
     clean_exit = False
+    tracked: set[int] = set()
     try:
         client = StdioClient(process, strict_stdout=True)
         initialized = client.request("initialize", {
@@ -269,10 +316,12 @@ def launch(command: list[str], environment: dict[str, str], cwd: Path, pin: str,
         if tools != PUBLISHED_TOOLS:
             raise SmokeFailure(f"tools/list returned {sorted(tools)}, expected {sorted(PUBLISHED_TOOLS)}")
         descendants = _list_tree(process.pid)
+        if descendants:
+            tracked.update(descendants)
         if sigterm:
             if descendants is not None and not descendants:
                 raise SmokeFailure("observed no process under the launcher; cannot check SIGTERM teardown")
-            terminate_tree(process, timeout_s)
+            terminate_tree(process, timeout_s, tracked_pids=tracked)
         else:
             _close_stdin(process)
             try:
@@ -281,14 +330,16 @@ def launch(command: list[str], environment: dict[str, str], cwd: Path, pin: str,
                 raise SmokeFailure(f"launcher did not exit within {timeout_s:g}s after stdin closed") from None
             if code:
                 raise SmokeFailure(f"launcher exited with status {code}")
-            _check_no_orphans(process.pid, timeout_s, "after stdin closed")
+            _check_no_orphans(process.pid, timeout_s, "after stdin closed", tracked_pids=tracked)
+        # Process teardown succeeded (parent reaped, no tracked descendants alive):
+        # never signal the old PGID during cleanup even if trailing stdout fails below.
+        clean_exit = True
         # Shutdown output counts too: everything up to EOF must be JSON-RPC 2.0.
         client.drain_strict(timeout=timeout_s)
-        clean_exit = True
         return {"seconds": elapsed, "version": version, "tools": tools,
                 "descendants": None if descendants is None else len(descendants)}
     finally:
-        _cleanup(process, clean_exit)
+        _cleanup(process, clean_exit, tracked_pids=tracked)
 
 
 def concurrent_launches(command: list[str], environment: dict[str, str], cwd: Path, pin: str, *,
