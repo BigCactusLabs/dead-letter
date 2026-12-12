@@ -795,6 +795,39 @@ def test_nonzero_launcher_exit_skips_killpg_and_cleans_up_shutdown_helper(monkey
 
 
 @POSIX_ONLY
+def test_terminate_tree_skips_unpinned_snapshot_when_launcher_already_exited_before_terminate(monkeypatch, tmp_path):
+    # If the launcher exits before process.terminate() polls/reaps it, _wait_exit_pinned must report
+    # pinned=False so terminate_tree does NOT run a root-PID/PGID snapshot against a possibly reused PID.
+    process = smoke._spawn([sys.executable, "-c", "pass"], tmp_path, dict(os.environ))
+    try:
+        # Let the child exit into a zombie so process.terminate()'s internal poll() reaps it immediately.
+        deadline = time.monotonic() + 5
+        while _pid_is_live(process.pid) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        list_calls = []
+
+        def record_list(root_pid, tracked=None, **kwargs):
+            list_calls.append(dict(kwargs))
+            # Simulate a replacement process reusing process.pid (must be rejected when root_reaped=True).
+            reused = (
+                "    1     0     1 Ss   Sat Dec 12 17:00:00 2026\n"
+                f"  {root_pid}     1   {root_pid} Ss   Sat Dec 12 17:05:00 2026\n"
+                f"  650   {root_pid}   {root_pid} S    Sat Dec 12 17:05:01 2026\n"
+            )
+            return smoke._parse_process_tree(root_pid, reused, tracked, **kwargs)
+
+        monkeypatch.setattr(smoke, "_list_tree", record_list)
+        tracked: dict[int, str] = {}
+        smoke.terminate_tree(process, timeout_s=5, tracked=tracked)
+        assert process.returncode == 0
+        # Every scan ran with root_reaped=True; no unpinned pre-reap snapshot admitted PID 650.
+        assert list_calls and all(call.get("root_reaped") is True for call in list_calls)
+        assert tracked == {}
+    finally:
+        smoke._cleanup(process, clean_exit=True)
+
+
+@POSIX_ONLY
 def test_zombie_test_helpers_ignore_unreaped_zombies(monkeypatch, pid_dir):
     if not Path("/proc").is_dir() and _ps_blocked():
         pytest.skip("neither /proc nor ps is available in this sandbox")

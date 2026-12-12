@@ -345,30 +345,33 @@ def _cleanup(process: subprocess.Popen, clean_exit: bool, tracked: Mapping[int, 
                 process.wait(timeout=10)
 
 
-def _wait_exit_pinned(process: subprocess.Popen, timeout_s: float) -> bool:
-    """Wait for ``process`` to exit without reaping it on POSIX so its PID/PGID stay kernel-pinned.
+def _wait_exit_pinned(process: subprocess.Popen, timeout_s: float) -> tuple[bool, bool]:
+    """Wait for ``process`` to exit; return ``(exited, pinned)``.
 
-    Returns True once the process has exited (still unreaped when ``os.waitid``
-    and ``os.WNOWAIT`` are available), or False when ``timeout_s`` elapses first.
+    ``pinned`` is True only when POSIX ``os.waitid(..., WEXITED | WNOWAIT)``
+    confirmed the exit without reaping, guaranteeing the kernel still pins
+    ``process.pid`` and its PGID against reuse. An already-reaped process
+    (e.g., reaped by ``process.terminate()`` polling) or fallback ``wait()``
+    returns ``(True, False)`` so callers never admit new members by root PID/PGID.
     """
     if process.returncode is not None:
-        return True
+        return True, False
     if os.name == "nt" or not (hasattr(os, "waitid") and hasattr(os, "WNOWAIT")):
         try:
             process.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
-            return False
-        return True
+            return False, False
+        return True, False
     deadline = time.monotonic() + timeout_s
     while True:
         try:
             info = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG)
         except ChildProcessError:
-            return True
+            return True, False
         if info is not None:
-            return True
+            return True, True
         if time.monotonic() >= deadline:
-            return False
+            return False, False
         time.sleep(0.02)
 
 
@@ -381,12 +384,13 @@ def terminate_tree(process: subprocess.Popen, timeout_s: float = 10.0,
     """
     deadline = time.monotonic() + timeout_s
     process.terminate()
-    if not _wait_exit_pinned(process, timeout_s):
+    exited, pinned = _wait_exit_pinned(process, timeout_s)
+    if not exited:
         raise SmokeFailure(f"launcher did not exit within {timeout_s:g}s after SIGTERM")
-    # Capture any shutdown-spawned descendants while the exited launcher still pins its PID/PGID.
-    if tracked is not None:
-        pinned = _list_tree(process.pid, tracked) or {}
-        tracked.update(pinned)
+    # Capture shutdown-spawned descendants only when WNOWAIT confirmed the launcher PID is still pinned.
+    if pinned and tracked is not None:
+        captured = _list_tree(process.pid, tracked) or {}
+        tracked.update(captured)
     try:
         process.wait(timeout=max(0.1, deadline - time.monotonic()))
     except subprocess.TimeoutExpired:
@@ -436,11 +440,13 @@ def launch(command: list[str], environment: dict[str, str], cwd: Path, pin: str,
         else:
             _close_stdin(process)
             wait_deadline = time.monotonic() + timeout_s
-            if not _wait_exit_pinned(process, timeout_s):
+            exited, pinned = _wait_exit_pinned(process, timeout_s)
+            if not exited:
                 raise SmokeFailure(f"launcher did not exit within {timeout_s:g}s after stdin closed")
-            # Capture shutdown-spawned descendants while the exited launcher still pins its PID/PGID.
-            pinned = _list_tree(process.pid, tracked) or {}
-            tracked.update(pinned)
+            # Capture shutdown-spawned descendants only when WNOWAIT confirmed the launcher PID is still pinned.
+            if pinned:
+                captured = _list_tree(process.pid, tracked) or {}
+                tracked.update(captured)
             try:
                 code = process.wait(timeout=max(0.1, wait_deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
