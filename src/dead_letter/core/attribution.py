@@ -201,6 +201,17 @@ def annotate_quoted_zones(
         if zone.kind is not ZoneKind.QUOTED:
             out.append(zone)
             continue
+        if zone.metadata.get("inline_quote"):
+            # Answered inline: the text stays in place under the attribution
+            # line kept in the body, so only the author metadata is added.
+            match = parse_attribution_line(f"{zone.metadata.get('inline_attribution', '')}\n")
+            new_meta = dict(zone.metadata)
+            if match is not None and match.metadata.from_:
+                new_meta["attribution_from"] = match.metadata.from_
+            if match is not None and match.metadata.date:
+                new_meta["attribution_date"] = match.metadata.date
+            out.append(replace(zone, metadata=new_meta))
+            continue
         normalized = _strip_leading_quote_markers(zone.content)
         match = parse_attribution_line(normalized)
         if match is None:

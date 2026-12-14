@@ -404,6 +404,121 @@ def _segment_forwarded_message(
     return ConversationResult(zones=zones, client_hint="generic")
 
 
+# A line that starts a signature or footer rather than a reply paragraph.
+_TRAILER_START_RE = re.compile(r"^(?:--[ \t]*|[_\-=*~]{3,}[ \t]*)$")
+_ONE_QUOTE_LEVEL_RE = re.compile(r"^>[ \t]?")
+
+
+def _interleaved_runs(
+    source: str, replies: list[EmailReply]
+) -> tuple[str, str, list[tuple[bool, str]]] | None:
+    """Split an inline-answered reply into quoted and authored runs.
+
+    Returns ``(before, attribution, runs)`` when the text under the first
+    "On ... wrote:" line is ``>``-quoted and the sender wrote unquoted
+    paragraphs between or below the quoted ones. Each run is ``(quoted,
+    text)`` in source order; quoted text has one ``>`` level removed.
+
+    Returns ``None``, leaving the reply parser's split in place, when the
+    history is not ``>``-quoted (Outlook blocks, a second unquoted
+    attribution) or when the only unquoted text under the quote is a
+    signature or footer.
+    """
+    # The attribution opens the second reply, or the first when the message
+    # starts with it (a reply written entirely below the quote).
+    first = next((index for index, reply in enumerate(replies[:2]) if reply.headers), None)
+    if first is None:
+        return None
+    attribution = str(replies[first].headers).strip()
+    if (
+        not attribution
+        or attribution.startswith(">")
+        or _OUTLOOK_HEADER_RE.match(attribution)
+        or any(
+            not str(reply.headers or "").lstrip().startswith(">")
+            for reply in replies[first + 1:]
+        )
+    ):
+        return None
+    start = source.find(attribution)
+    if start < 0 or (start and source[start - 1] != "\n"):
+        return None
+    lines = source[start + len(attribution):].split("\n")
+
+    def quoted(index: int) -> bool:
+        return 0 <= index < len(lines) and lines[index].startswith(">")
+
+    runs: list[tuple[bool, list[str]]] = []
+    for index, line in enumerate(lines):
+        if not line.strip():
+            if runs:
+                runs[-1][1].append("")
+            continue
+        is_quoted = quoted(index)
+        if not is_quoted and quoted(index - 1) and quoted(index + 1):
+            # No blank line on either side: a mailer wrapped a long quoted
+            # line and left the remainder bare, or a quoted marker lost its
+            # prefix. An answer is set off by a blank line or ends the text.
+            is_quoted = True
+            line = f"> {line}"
+        if not runs:
+            if not is_quoted:
+                return None
+            runs.append((True, []))
+        elif runs[-1][0] != is_quoted:
+            runs.append((is_quoted, []))
+        runs[-1][1].append(_ONE_QUOTE_LEVEL_RE.sub("", line) if is_quoted else line)
+
+    if not any(
+        not is_quoted and not _TRAILER_START_RE.match(run[0]) for is_quoted, run in runs
+    ):
+        return None
+    before = source[:start].strip()
+    return before, attribution, [(is_quoted, "\n".join(run).strip()) for is_quoted, run in runs]
+
+
+def _interleaved_zones(
+    source: str, replies: list[EmailReply], budget: _WhitespaceBudget
+) -> list[ConversationZone] | None:
+    """Zones for a reply answered inline, or ``None`` when it is not one.
+
+    Authored paragraphs become BODY zones. A quoted run that the sender
+    answered becomes a QUOTED zone marked ``inline_quote``, which the renderer
+    keeps in place as a blockquote in every thread mode. Quoted text below the
+    last authored paragraph is ordinary history and goes through the reply
+    parser as before.
+    """
+    found = _interleaved_runs(source, replies)
+    if found is None:
+        return None
+    before, attribution, runs = found
+    last_authored = max(index for index, (is_quoted, _text) in enumerate(runs) if not is_quoted)
+
+    def zone(kind: ZoneKind, content: str, **metadata: str) -> ConversationZone:
+        return ConversationZone(
+            kind=kind, content=content, source_kind="plain", confidence=0.8, metadata=metadata,
+        )
+
+    zones = [zone(ZoneKind.BODY, f"{before}\n\n{attribution}".strip())]
+    for is_quoted, text in runs[:last_authored + 1]:
+        if not text:
+            continue
+        if is_quoted:
+            zones.append(
+                zone(ZoneKind.QUOTED, text, inline_quote="true", inline_attribution=attribution)
+            )
+        else:
+            zones.append(zone(ZoneKind.BODY, text))
+    trailing = "\n\n".join(text for _quoted, text in runs[last_authored + 1:] if text)
+    if trailing:
+        history = "\n".join([attribution, *(f"> {line}" if line else ">" for line in trailing.split("\n"))])
+        for reply in _parse_text_replies(history, budget) or [EmailReply(content=history)]:
+            content = str(reply.content or "").strip()
+            if content:
+                zones.append(zone(ZoneKind.QUOTED, content))
+    return zones
+
+
 def segment_text_conversation(
     text: str, *, split_forwards: bool = False, quoted_forwards: bool = False
 ) -> ConversationResult:
@@ -447,9 +562,11 @@ def segment_text_conversation(
         history.extend(_parse_text_replies(quoted, budget) or [EmailReply(content=quoted)])
     source = authored
 
-    zones: list[ConversationZone] = []
+    zones: list[ConversationZone] = _interleaved_zones(source, replies, budget) or []
 
-    if replies:
+    if zones:
+        pass
+    elif replies:
         body = str(replies[0].content or "").strip()
         if body:
             zones.append(

@@ -77,9 +77,12 @@ def render_markdown(
 
     head_lines = []
     for zone in threaded.zones:
-        if zone.kind is ZoneKind.QUOTED or not zone.content.strip():
+        if not zone.content.strip():
             continue
-        head_lines.append(_render_zone_content(zone, zone.content))
+        if _is_inline_quote(zone):
+            head_lines.append(_render_inline_quote(zone))
+        elif zone.kind is not ZoneKind.QUOTED:
+            head_lines.append(_render_zone_content(zone, zone.content))
     used_quoted_fallback = False
     if not head_lines:
         used_quoted_fallback = True
@@ -113,7 +116,7 @@ def render_markdown(
 
 
 def _build_thread_sections(threaded: ThreadedContent, opts: ConvertOptions) -> list[str]:
-    quoted = [z for z in threaded.zones if z.kind is ZoneKind.QUOTED]
+    quoted = [z for z in threaded.zones if z.kind is ZoneKind.QUOTED and not _is_inline_quote(z)]
     if not quoted:
         return []
     sections: list[str] = []
@@ -178,6 +181,33 @@ def _render_zone_content(zone: Zone, content: str) -> str:
     if getattr(zone, "source_kind", "plain") == "plain":
         return _escape_plain_text_markdown_html(body)
     return body
+
+
+_QUOTE_MARKERS_RE = re.compile(r"^(?:>[ \t]?)+")
+
+
+def _is_inline_quote(zone: Zone) -> bool:
+    return zone.kind is ZoneKind.QUOTED and bool(zone.metadata.get("inline_quote"))
+
+
+def _render_inline_quote(zone: Zone) -> str:
+    """Blockquote for quoted text the sender answered inline.
+
+    Only the quote markers are Markdown. Plain-text content is escaped like
+    any other plain text, and its nested ``>`` levels become nested markers.
+    """
+    plain = getattr(zone, "source_kind", "plain") == "plain"
+    lines: list[str] = []
+    for line in zone.content.strip().split("\n"):
+        prefix = ">"
+        if plain:
+            nested = _QUOTE_MARKERS_RE.match(line)
+            if nested is not None:
+                prefix += " >" * nested.group(0).count(">")
+                line = line[nested.end():]
+            line = _escape_plain_text_markdown_html(line)
+        lines.append(f"{prefix} {line}".rstrip())
+    return "\n".join(lines)
 
 
 def _escape_plain_text_markdown_html(value: str) -> str:
