@@ -64,8 +64,10 @@ def test_equal_weight_integers_reproduce_every_committed_composite_and_order(
         base = sum(ints)
         assert sensitivity.weighted_scores([ints], sensitivity.EQUAL_WEIGHTS) == [base]
         assert sensitivity.display_score(base, sensitivity.EQUAL_WEIGHTS) == report["aggregates"]["composite_score"]
-        # The composite's float mean and the integer sum agree.
-        assert round(base / 60_000, 4) == scorer._headline_from_axes(report["aggregates"], "full")
+        # The composite's float mean and the exact rational integer mean agree.
+        assert sensitivity.display_score(base, sensitivity.EQUAL_WEIGHTS) == scorer._headline_from_axes(
+            report["aggregates"], "full"
+        )
 
     # Same order as the scorecard (load_results), and the same competition ranks.
     assert [e["engine"] for e in analysis["engines"]] == [r["engine"] for r in full]
@@ -92,6 +94,8 @@ def test_missing_axis_counts_as_zero_like_the_composite() -> None:
     report = _synthetic("x", (1.0, 0.9, 0.8, None, None, 0.5))
     assert sensitivity.axis_ints(report) == (10_000, 9_000, 8_000, 0, 0, 5_000)
     assert round(sum(sensitivity.axis_ints(report)) / 60_000, 4) == scorer._headline_from_axes(report["aggregates"], "full")
+    # Exact midpoint 52941 / 60000 = 0.88235 rounds half-to-even to 0.8824 (avoiding binary float drift to 0.8823).
+    assert sensitivity.display_score(52_941, sensitivity.EQUAL_WEIGHTS) == 0.8824
 
 
 # --- Weight grids --------------------------------------------------------------

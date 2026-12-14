@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Quotequail and Talon wrapped in a neutral envelope, pinned by commit, license
   and SHA-256, with labels derived from the upstream projects' test
   assertions, expected parses, manifests and fixture content. It reports
-  per-axis scores only (no composite), and
+  per-axis scores only (no composite), commits runs for all 11 engines (4
+  built-in rows and all 7 pinned comparators), and
   `python -m benchmarks.email_bench external check` audits it offline in CI.
 - `email-to-markdown-bench` has an optional downstream QA track (#343): a
   language model answers 36 fixed questions about 28 fixtures from each

@@ -14,7 +14,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 with patch.object(sys, "path", [str(ROOT), *sys.path]):
-    from benchmarks.email_bench import cli, external as ext
+    from benchmarks.email_bench import adapters, cli, external as ext, scorer
 
 EXTERNAL_DIR = ROOT / "benchmarks" / "email_bench" / "external"
 PINNED = {
@@ -122,9 +122,14 @@ def test_committed_reports_have_no_composite_or_safety() -> None:
         return set()
 
     reports = ext.load_external_reports(EXTERNAL_DIR)
-    assert [r["engine"] for r in reports] == list(ext.BUILTIN_ENGINES)
+    expected_engines = list(ext.BUILTIN_ENGINES) + sorted(
+        name for name, spec in adapters.ADAPTERS.items() if spec.requires
+    )
+    assert [r["engine"] for r in reports] == expected_engines
     for report in reports:
         assert report["schema"] == ext.REPORT_SCHEMA
+        assert report["tokenizer"] == "o200k_base"
+        assert report["aggregates"]["median_tokens_o200k"] is not None
         assert not keys(report) & forbidden
         latest = report["thread_mode"] == "latest"
         wrapped = report["aggregates"]["wrapped_html"]
@@ -758,3 +763,38 @@ def test_g2_g5_null_source_license_files_reports_problem_cleanly(ext_copy: Path)
     _write_json(prov_path, prov)
     problems = ext.check_external(ext_copy)
     assert any("source talon: license_files must be a non-empty list of strings" in p for p in problems), problems
+
+
+def test_combined_mbox_prefers_numbered_message_headings_over_forwarded_subject() -> None:
+    combined = (
+        "## Message 1\n\nSubject: First\n\nFreight conditions across the Midwest tightened again this week.\n\n"
+        "## Message 2\n\nSubject: Fwd: Second\n\n"
+        "Team, the timing note below matters for our weekly brief. "
+        "Pull the procurement angle and the permitting risk into tomorrow's draft.\n\n"
+        "---------- Forwarded message ---------\n"
+        "From: Field Signals <alerts@fieldsignals.example>\n"
+        "Subject: Second\n\nInner body.\n"
+    )
+    assert scorer._estimate_combined_message_count(combined) == 2
+    truth = _truths()["mailatlas_demo"]
+    scored = scorer.score_mbox_fixture(combined, ext._mbox_truth(truth), mode="native")
+    assert scored["actual_message_count"] == 2
+    assert scored["mbox_score"] == 1.0
+
+
+def test_render_external_readme_limits_reflect_committed_comparators(ext_copy: Path) -> None:
+    all_readme = ext.render_external_readme(ext_copy)
+    assert "[`../constraints/`](../constraints/)" in all_readme
+    assert "Comparator engines are not run on this track yet" not in all_readme
+
+    (ext_copy / "results" / "xberg.json").unlink()
+    partial_readme = ext.render_external_readme(ext_copy)
+    assert "missing: `xberg`." in partial_readme
+
+    for name, spec in adapters.ADAPTERS.items():
+        if spec.requires:
+            p = ext_copy / "results" / f"{name}.json"
+            if p.exists():
+                p.unlink()
+    builtins_readme = ext.render_external_readme(ext_copy)
+    assert "Comparator engines are not run on this track yet; only the built-in engines are committed." in builtins_readme

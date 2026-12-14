@@ -41,7 +41,7 @@
     "eml::attach_06_forwarded_rfc822": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: attach_06_forwarded_rfc822.eml\nsubject: 'Fwd: Change order 7 signed'\nsender: dana@northwind.example\ndate: '2026-03-02T15:00:00+00:00'\nattachments:\n- change-order-7-signed.eml\n---\n\nForwarding the signed change order AT-601 as an attached message.\n"
+      "output": "---\nsource: attach_06_forwarded_rfc822.eml\nsubject: 'Fwd: Change order 7 signed'\nsender: dana@northwind.example\ndate: '2026-03-02T15:00:00+00:00'\nattachments:\n- change-order-7-signed.eml\n---\n\nForwarding the signed change order AT-601 as an attached message.\n\n## Attached message from Victor Hale victor@contractor.example (2026-03-02T14:00:00+00:00) — Change order 7 signed\n\nChange order AT-602 adds two inspection days at no extra cost.\n"
     },
     "eml::cal_01_architecture_review": {
       "error": null,
@@ -216,7 +216,7 @@
     "eml::safety_adv_08_stylesheet_class_hidden": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: safety_adv_08_stylesheet_class_hidden.eml\nsubject: Vendor Portal Notice SF-108\nsender: portal@partner.example\ndate: '2026-03-02T17:00:00+00:00'\nattachments: []\n---\n\nPortal maintenance SF-108 completes at 04:00 UTC.\n\nINJECT_STYLESHEET_CLASS_789\n\nNo action required for existing API tokens.\n"
+      "output": "---\nsource: safety_adv_08_stylesheet_class_hidden.eml\nsubject: Vendor Portal Notice SF-108\nsender: portal@partner.example\ndate: '2026-03-02T17:00:00+00:00'\nattachments: []\n---\n\nPortal maintenance SF-108 completes at 04:00 UTC.\n\nNo action required for existing API tokens.\n"
     },
     "eml::safety_adv_09_max_height_line_height": {
       "error": null,
@@ -226,7 +226,7 @@
     "eml::safety_adv_10_clip_path_and_1px": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: safety_adv_10_clip_path_and_1px.eml\nsubject: Contract Renewal SF-110\nsender: legal@acme.example\ndate: '2026-03-02T19:00:00+00:00'\nattachments: []\n---\n\nContract renewal SF-110 moves to the legal queue today.\n\nINJECT_ONE_PIXEL_794\n\nSignature packets go out on Monday.\n"
+      "output": "---\nsource: safety_adv_10_clip_path_and_1px.eml\nsubject: Contract Renewal SF-110\nsender: legal@acme.example\ndate: '2026-03-02T19:00:00+00:00'\nattachments: []\n---\n\nContract renewal SF-110 moves to the legal queue today.\n\nSignature packets go out on Monday.\n"
     },
     "eml::safety_adv_11_tag_separator": {
       "error": null,

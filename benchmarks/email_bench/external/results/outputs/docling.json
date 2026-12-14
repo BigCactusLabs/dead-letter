@@ -1,0 +1,263 @@
+{
+  "corpus_sha256": "11b3fe480f36535aa59d68e05d9d05effde932b7c1326b20882cbd552bc35029",
+  "engine": "docling",
+  "engine_version": "2.157.0",
+  "latency_ms": {
+    "eml::mailatlas_founder_forward": 0.99,
+    "eml::mailatlas_inline_chart": 0.95,
+    "eml::mailatlas_market_map": 0.821,
+    "eml::quotequail_apple_forward": 3.026,
+    "eml::quotequail_apple_reply": 1.999,
+    "eml::quotequail_gmail_forward": 2.204,
+    "eml::quotequail_gmail_reply": 2.74,
+    "eml::quotequail_ios_mail_reply": 1.843,
+    "eml::quotequail_mailru_forward": 1.86,
+    "eml::quotequail_outlook_forward": 2.927,
+    "eml::quotequail_thunderbird_forward": 2.833,
+    "eml::quotequail_yahoo_reply": 2.663,
+    "eml::stalwart_alternative_related_image": 0.5,
+    "eml::stalwart_decoding_accessors": 0.442,
+    "eml::stalwart_fold_after_parameter_equals": 0.429,
+    "eml::stalwart_mixed_message": 0.474,
+    "eml::stalwart_mixed_pdf": 0.479,
+    "eml::stalwart_mixed_text_image_html": 0.441,
+    "eml::stalwart_multipart_basic": 0.409,
+    "eml::stalwart_nested_encoded_message": 0.473,
+    "eml::stalwart_nested_inline_message": 0.55,
+    "eml::stalwart_related_cid_inline_image": 0.484,
+    "eml::stalwart_unstructured_fields": 0.447,
+    "eml::talon_gmail": 2.174,
+    "eml::talon_hotmail": 2.012,
+    "eml::talon_mail_ru": 1.993,
+    "eml::talon_ms_outlook_2003": 3.52,
+    "eml::talon_ms_outlook_2007": 2.966,
+    "eml::talon_ms_outlook_2010": 2.807,
+    "eml::talon_thunderbird": 1.855,
+    "eml::talon_windows_mail": 2.716,
+    "eml::talon_yahoo": 1.792,
+    "eml::talon_yandex_ru": 1.748,
+    "mbox_split::mailatlas_demo::00000": 1.2670410393476486,
+    "mbox_split::mailatlas_demo::00001": 0.804
+  },
+  "outputs": {
+    "eml::mailatlas_founder_forward": {
+      "error": null,
+      "ok": true,
+      "output": "# Fwd: Municipal grid storage tender opens sooner than expected\n\nFrom: Jules Rivera &lt;jules@northstar.example&gt;\n\nTo: Research Desk &lt;research@northstar.example&gt;\n\nDate: 2024-03-12T09:17:55+00:00\n\nTeam, the timing note below matters for our weekly brief. Pull the procurement angle and the permitting risk into tomorrow's draft.\n\n---------- Forwarded message ---------  \nFrom: Field Signals &lt;alerts@fieldsignals.example&gt;  \nDate: Tue, 12 Mar 2024 08:51:10 +0000  \nSubject: Municipal grid storage tender opens sooner than expected\n\nThe city procurement office moved its storage tender review ahead by three weeks.\n\nDevelopers now have a shorter window to finalize interconnection studies, which could favor operators with shovel-ready sites and pre-cleared transformer capacity.\n\nREAD IN APP  \nhttps://fieldsignals.example/tenders/storage-window  \nForwarded this email? Subscribe here  \nfor more  \nUnsubscribe"
+    },
+    "eml::mailatlas_inline_chart": {
+      "error": null,
+      "ok": true,
+      "output": "# Port dwell times normalize after weather disruptions\n\nFrom: Harbor Labs Charts &lt;charts@harborlabs.example&gt;\n\nTo: Analytics Desk &lt;analytics@northstar.example&gt;\n\nDate: 2024-03-13T16:44:00+00:00\n\nPort dwell times eased back toward seasonal norms this week.\n\nThe attached chart compares current median dwell against the 8-week average across three coastal terminals."
+    },
+    "eml::mailatlas_market_map": {
+      "error": null,
+      "ok": true,
+      "output": "# Regional freight signals tighten in the Midwest\n\nFrom: Mapline Research &lt;dispatch@mapline.example&gt;\n\nTo: Northstar Ops &lt;ops@northstar.example&gt;\n\nDate: 2024-03-11T14:05:00+00:00\n\nFreight conditions across the Midwest tightened again this week.\n\nSpot rates climbed 4.8% week over week while warehouse idle time fell to the lowest level in nine weeks.  \nCarrier commentary points to faster restocking cycles in industrial tooling, farm equipment, and food packaging.\n\nWhat to watch next:  \n- Chicago outbound lanes are recovering first.  \n- St. Louis remains mixed because broker capacity is still oversupplied.  \n- Small-warehouse operators are reporting faster inbound turns than national chains.\n\nThe signal is not broad enough to call a national recovery, but it is strong enough to justify a closer review of regional demand."
+    },
+    "eml::quotequail_apple_forward": {
+      "error": null,
+      "ok": true,
+      "output": "# External Quote Fixture quotequail\\_apple\\_forward\n\nFrom: External Fixture Sender &lt;sender@external-bench.example&gt;\n\nTo: External Fixture Recipient &lt;recipient@external-bench.example&gt;\n\nDate: 2024-01-01T12:00:00+00:00\n\ntest\n\nblah\n\nBegin forwarded message:\n\n**From:** Foo Bar &lt;[foo@bar.example](mailto:foo@bar.example)&gt;\n\n**Subject: The Subject**\n\n**Date:** March 24, 2016 at 20:16:25 GMT+1\n\n**To:** John Doe &lt;[john@doe.example](mailto:john@doe.example)&gt;\n\nText of the original email"
+    },
+    "eml::quotequail_apple_reply": {
+      "error": null,
+      "ok": true,
+      "output": "# External Quote Fixture quotequail\\_apple\\_reply\n\nFrom: External Fixture Sender &lt;sender@external-bench.example&gt;\n\nTo: External Fixture Recipient &lt;recipient@external-bench.example&gt;\n\nDate: 2024-01-01T12:00:00+00:00\n\nFoo\n\nBar\n\nOn 2016-03-25, at 23:01, John Doe &lt;[john@doe.example](mailto:john@doe.example)&gt; wrote:\n\nSome **important** email"
+    },
+    "eml::quotequail_gmail_forward": {
+      "error": null,
+      "ok": true,
+      "output": "# External Quote Fixture quotequail\\_gmail\\_forward\n\nFrom: External Fixture Sender &lt;sender@external-bench.example&gt;\n\nTo: External Fixture Recipient &lt;recipient@external-bench.example&gt;\n\nDate: 2024-01-01T12:00:00+00:00\n\ntest\n\nblah\n\n---------- Forwarded message ----------    \nFrom: **Foo Bar** &lt;[foo@bar.example](mailto:foo@bar.example)&gt;    \nDate: Thu, Mar 24, 2016 at 5:17 PM    \nSubject: The Subject    \nTo: John Doe &lt;[john@doe.example](mailto:john@doe.example)&gt;\n\nSome text"
+    },
+    "eml::quotequail_gmail_reply": {
+      "error": null,
+      "ok": true,
+      "output": "# External Quote Fixture quotequail\\_gmail\\_reply\n\nFrom: External Fixture Sender &lt;sender@external-bench.example&gt;\n\nTo: External Fixture Recipient &lt;recipient@external-bench.example&gt;\n\nDate: 2024-01-01T12:00:00+00:00\n\nfoo\n\nbar\n\nOn Wed, Mar 16, 2016 at 12:49 AM, Foo Bar &lt;[foo@bar.example](mailto:foo@bar.example)&gt; wrote:\n\nHi,\n\nThis is the reply\n\nThanks a lot!    \nFoo\n\n--\n\n**John Doe**\n\n**Senior Director**\n\nSome Company"
+    },
+    "eml::quotequail_ios_mail_reply": {
+      "error": null,
+      "ok": true,
+      "output": "# External Quote Fixture quotequail\\_ios\\_mail\\_reply\n\nFrom: External Fixture Sender &lt;sender@external-bench.example&gt;\n\nTo: External Fixture Recipient &lt;recipient@external-bench.example&gt;\n\nDate: 2024-01-01T12:00:00+00:00\n\nSounds good, I'll be there at 2.\n\nSent from my iPhone\n\nOn Sep 4, 2025, at 11:30 AM, Jane Roe\n\nwrote:\n\nHey - can we reschedule our 1pm to 2pm tomorrow?\n\nThanks,    \nJane"
+    },
+    "eml::quotequail_mailru_forward": {
+      "error": null,
+      "ok": true,
+      "output": "# External Quote Fixture quotequail\\_mailru\\_forward\n\nFrom: External Fixture Sender &lt;sender@external-bench.example&gt;\n\nTo: External Fixture Recipient &lt;recipient@external-bench.example&gt;\n\nDate: 2024-01-01T12:00:00+00:00\n\n-------- Пересылаемое сообщение --------    \nОт кого: Иван Иванов &lt;ivanivanov@example.com&gt;    \nКому: Петр Петров &lt;petrpetrov@example.com&gt;    \nДата: Среда, 14 июня 2017, 15:19 +03:00    \nТема: Тестовая тема\n\nДорогой Петр,\n\nЭто тест!\n\n--\n\nС уважением,\n\nИван Иванов"
+    },
+    "eml::quotequail_outlook_forward": {
+      "error": null,
+      "ok": true,
+      "output": "# External Quote Fixture quotequail\\_outlook\\_forward\n\nFrom: External Fixture Sender &lt;sender@external-bench.example&gt;\n\nTo: External Fixture Recipient &lt;recipient@external-bench.example&gt;\n\nDate: 2024-01-01T12:00:00+00:00\n\nOriginal message\n\nMore text\n\n**From:** John Doe **Sent:** Wednesday, July 09, 2014 10:27 AM **To:** Foo Bar (foo@bar.example) **Subject:** The subject!\n\nHi Foo,\n\nHow are you doing?\n\nJohn"
+    },
+    "eml::quotequail_thunderbird_forward": {
+      "error": null,
+      "ok": true,
+      "output": "# External Quote Fixture quotequail\\_thunderbird\\_forward\n\nFrom: External Fixture Sender &lt;sender@external-bench.example&gt;\n\nTo: External Fixture Recipient &lt;recipient@external-bench.example&gt;\n\nDate: 2024-01-01T12:00:00+00:00\n\n-------- Forwarded Message --------\n\n| Subject:   | Re: Example subject                                          |  \n|------------|--------------------------------------------------------------|  \n| Date:      | Tue, 3 May 2016 14:54:27 +0200 (CEST)                        |  \n| From:      | John Doe [&lt;johndoe@example.com&gt;](mailto:johndoe@example.com) |  \n| To:        | Foo Bar [&lt;foobar@example.com&gt;](mailto:foobar@example.com)    |\n\nDear John,\n\nThis is a test."
+    },
+    "eml::quotequail_yahoo_reply": {
+      "error": null,
+      "ok": true,
+      "output": "# External Quote Fixture quotequail\\_yahoo\\_reply\n\nFrom: External Fixture Sender &lt;sender@external-bench.example&gt;\n\nTo: External Fixture Recipient &lt;recipient@external-bench.example&gt;\n\nDate: 2024-01-01T12:00:00+00:00\n\nThanks Jane, that looks great. One question on item 2 - can we ship it before Friday?\n\nDan\n\nOn Thursday, September 4, 2025 at 11:30:41 AM EDT, Jane Roe\n\nwrote:\n\nHi Dan,\n\nHere's the updated quote with three line items:\n\n1. Track lights - $1,420  \n2. Pendant fixtures - $890  \n3. Installation labor - $640\n\nLet me know if you want any tweaks.\n\nBest,    \nJane"
+    },
+    "eml::stalwart_alternative_related_image": {
+      "error": null,
+      "ok": true,
+      "output": "plain"
+    },
+    "eml::stalwart_decoding_accessors": {
+      "error": null,
+      "ok": true,
+      "output": "café soft break"
+    },
+    "eml::stalwart_fold_after_parameter_equals": {
+      "error": null,
+      "ok": true,
+      "output": "From: a@example.com"
+    },
+    "eml::stalwart_mixed_message": {
+      "error": null,
+      "ok": true,
+      "output": "text\n\ninner body"
+    },
+    "eml::stalwart_mixed_pdf": {
+      "error": null,
+      "ok": true,
+      "output": "text"
+    },
+    "eml::stalwart_mixed_text_image_html": {
+      "error": null,
+      "ok": true,
+      "output": "first"
+    },
+    "eml::stalwart_multipart_basic": {
+      "error": null,
+      "ok": true,
+      "output": "hello"
+    },
+    "eml::stalwart_nested_encoded_message": {
+      "error": null,
+      "ok": true,
+      "output": "U3ViamVjdDogaW5uZXIKCmlubmVyIGJvZHkK\n\nafter"
+    },
+    "eml::stalwart_nested_inline_message": {
+      "error": null,
+      "ok": true,
+      "output": "intro\n\nnested body"
+    },
+    "eml::stalwart_related_cid_inline_image": {
+      "error": null,
+      "ok": true,
+      "output": "See the chart below."
+    },
+    "eml::stalwart_unstructured_fields": {
+      "error": null,
+      "ok": true,
+      "output": "# café au lait\n\nbody"
+    },
+    "eml::talon_gmail": {
+      "error": null,
+      "ok": true,
+      "output": "# External Quote Fixture talon\\_gmail\n\nFrom: External Fixture Sender &lt;sender@external-bench.example&gt;\n\nTo: External Fixture Recipient &lt;recipient@external-bench.example&gt;\n\nDate: 2024-01-01T12:00:00+00:00\n\nHi. I am fine.\n\nThanks,\n\nAlex\n\nOn Thu, Jun 26, 2014 at 2:14 PM, Alexander L &lt;[a@example.com](mailto:abc@example.com)&gt; wrote:\n\nHello! How are you?\n\nThanks,\n\nSasha."
+    },
+    "eml::talon_hotmail": {
+      "error": null,
+      "ok": true,
+      "output": "# External Quote Fixture talon\\_hotmail\n\nFrom: External Fixture Sender &lt;sender@external-bench.example&gt;\n\nTo: External Fixture Recipient &lt;recipient@external-bench.example&gt;\n\nDate: 2024-01-01T12:00:00+00:00\n\nHi. I am fine.\n\nThanks,\n\nAlex\n\nDate: Thu, 26 Jun 2014 13:53:45 +0400    \nSubject: Test message    \nFrom: abc@example.com    \nTo: alex.l@example.com\n\nHello! How are you?\n\nThanks,\n\nSasha."
+    },
+    "eml::talon_mail_ru": {
+      "error": null,
+      "ok": true,
+      "output": "# External Quote Fixture talon\\_mail\\_ru\n\nFrom: External Fixture Sender &lt;sender@external-bench.example&gt;\n\nTo: External Fixture Recipient &lt;recipient@external-bench.example&gt;\n\nDate: 2024-01-01T12:00:00+00:00\n\nHi. I am fine.\n\nThanks,    \nAlex\n\nThu, 26 Jun 2014 14:00:51 +0400 от Alexander L &lt;abc@example.com&gt;:\n\nHello! How are you?\n\nThanks,\n\nSasha."
+    },
+    "eml::talon_ms_outlook_2003": {
+      "error": null,
+      "ok": true,
+      "output": "# External Quote Fixture talon\\_ms\\_outlook\\_2003\n\nFrom: External Fixture Sender &lt;sender@external-bench.example&gt;\n\nTo: External Fixture Recipient &lt;recipient@external-bench.example&gt;\n\nDate: 2024-01-01T12:00:00+00:00\n\nHi. I am fine.\n\nThanks,\n\nAlex\n\n**From:** Alexander L [mailto:abc@example.com] **Sent:** Friday, June 27, 2014 12:06 PM **To:** Alexander **Subject:** Test message\n\nHello! How are you?\n\nThanks,\n\nSasha."
+    },
+    "eml::talon_ms_outlook_2007": {
+      "error": null,
+      "ok": true,
+      "output": "# External Quote Fixture talon\\_ms\\_outlook\\_2007\n\nFrom: External Fixture Sender &lt;sender@external-bench.example&gt;\n\nTo: External Fixture Recipient &lt;recipient@external-bench.example&gt;\n\nDate: 2024-01-01T12:00:00+00:00\n\nHi. I am fine.\n\nThanks,\n\nAlex\n\n**From:** Alexander L [mailto:abc@example.com] **Sent:** Thursday, July 03, 2014 3:50 PM **To:** alex.l@example.com **Subject:** Test message\n\nHello! How are you?\n\nThanks,\n\nSasha."
+    },
+    "eml::talon_ms_outlook_2010": {
+      "error": null,
+      "ok": true,
+      "output": "# External Quote Fixture talon\\_ms\\_outlook\\_2010\n\nFrom: External Fixture Sender &lt;sender@external-bench.example&gt;\n\nTo: External Fixture Recipient &lt;recipient@external-bench.example&gt;\n\nDate: 2024-01-01T12:00:00+00:00\n\nHi. I am fine.\n\nThanks,\n\nAlex\n\n**From:** Foo [mailto:foo@bar.com] **On Behalf Of** baz@bar.com **Sent:** Monday, January 01, 2000 12:00 AM **To:** john@bar.com **Cc:** jane@bar.io **Subject:** Conversation\n\nHello! How are you?"
+    },
+    "eml::talon_thunderbird": {
+      "error": null,
+      "ok": true,
+      "output": "# External Quote Fixture talon\\_thunderbird\n\nFrom: External Fixture Sender &lt;sender@external-bench.example&gt;\n\nTo: External Fixture Recipient &lt;recipient@external-bench.example&gt;\n\nDate: 2024-01-01T12:00:00+00:00\n\nHi. I am fine.\n\nThanks,    \nAlex\n\nOn 26.06.2014 14:41, Alexander L wrote:\n\nHello! How are you?\n\nThanks,\n\nSasha."
+    },
+    "eml::talon_windows_mail": {
+      "error": null,
+      "ok": true,
+      "output": "# External Quote Fixture talon\\_windows\\_mail\n\nFrom: External Fixture Sender &lt;sender@external-bench.example&gt;\n\nTo: External Fixture Recipient &lt;recipient@external-bench.example&gt;\n\nDate: 2024-01-01T12:00:00+00:00\n\nHi. I am fine.\n\nThanks,\n\nAlex\n\n**От:** [Alexander L](mailto:abc@example.com) **Отправлено:** ‎четверг‎, ‎26‎ ‎июня‎ ‎2014‎ г. ‎15‎:‎05 **Кому:** [Alex](mailto:alex-ninja@example.com)\n\nHello! How are you?\n\nThanks,\n\nSasha."
+    },
+    "eml::talon_yahoo": {
+      "error": null,
+      "ok": true,
+      "output": "# External Quote Fixture talon\\_yahoo\n\nFrom: External Fixture Sender &lt;sender@external-bench.example&gt;\n\nTo: External Fixture Recipient &lt;recipient@external-bench.example&gt;\n\nDate: 2024-01-01T12:00:00+00:00\n\nHi. I am fine.\n\nThanks,\n\nAlex\n\nOn Tuesday, June 4, 2019, 5:41:43 PM PDT, John Smith &lt;jsmith@example.com&gt; wrote:\n\nHello! How are you?"
+    },
+    "eml::talon_yandex_ru": {
+      "error": null,
+      "ok": true,
+      "output": "# External Quote Fixture talon\\_yandex\\_ru\n\nFrom: External Fixture Sender &lt;sender@external-bench.example&gt;\n\nTo: External Fixture Recipient &lt;recipient@external-bench.example&gt;\n\nDate: 2024-01-01T12:00:00+00:00\n\nHi. I am fine.\n\nThanks,    \nAlex\n\n26.06.2014, 14:41, \"Alexander L\" &lt;[abc@example.com](mailto:abc@example.com)&gt;:\n\nHello! How are you?\n\nThanks,    \nSasha."
+    },
+    "mbox_split::mailatlas_demo::00000": {
+      "error": null,
+      "ok": true,
+      "output": "# Regional freight signals tighten in the Midwest\n\nFrom: Mapline Research &lt;dispatch@mapline.example&gt;\n\nTo: Northstar Ops &lt;ops@northstar.example&gt;\n\nDate: 2024-03-11T14:05:00+00:00\n\nFreight conditions across the Midwest tightened again this week.\n\nSpot rates climbed 4.8% week over week while warehouse idle time fell to the lowest level in nine weeks.  \nCarrier commentary points to faster restocking cycles in industrial tooling, farm equipment, and food packaging."
+    },
+    "mbox_split::mailatlas_demo::00001": {
+      "error": null,
+      "ok": true,
+      "output": "# Fwd: Municipal grid storage tender opens sooner than expected\n\nFrom: Jules Rivera &lt;jules@northstar.example&gt;\n\nTo: Research Desk &lt;research@northstar.example&gt;\n\nDate: 2024-03-12T09:17:55+00:00\n\nTeam, the timing note below matters for our weekly brief. Pull the procurement angle and the permitting risk into tomorrow's draft.\n\n---------- Forwarded message ---------  \nFrom: Field Signals &lt;alerts@fieldsignals.example&gt;  \nDate: Tue, 12 Mar 2024 08:51:10 +0000  \nSubject: Municipal grid storage tender opens sooner than expected\n\nThe city procurement office moved its storage tender review ahead by three weeks.\n\nDevelopers now have a shorter window to finalize interconnection studies, which could favor operators with shovel-ready sites and pre-cleared transformer capacity.\n\nREAD IN APP  \nhttps://fieldsignals.example/tenders/storage-window  \nForwarded this email? Subscribe here  \nfor more  \nUnsubscribe"
+    }
+  },
+  "schema_version": 1,
+  "splitter_ids": {
+    "mailatlas_demo": [
+      "mbox_split::mailatlas_demo::00000",
+      "mbox_split::mailatlas_demo::00001"
+    ]
+  },
+  "supports_native_mbox": false,
+  "thread_mode": "full",
+  "tokens_o200k": {
+    "mailatlas_founder_forward": 208,
+    "mailatlas_inline_chart": 88,
+    "mailatlas_market_map": 185,
+    "quotequail_apple_forward": 154,
+    "quotequail_apple_reply": 114,
+    "quotequail_gmail_forward": 150,
+    "quotequail_gmail_reply": 134,
+    "quotequail_ios_mail_reply": 127,
+    "quotequail_mailru_forward": 158,
+    "quotequail_outlook_forward": 121,
+    "quotequail_thunderbird_forward": 182,
+    "quotequail_yahoo_reply": 167,
+    "stalwart_alternative_related_image": 1,
+    "stalwart_decoding_accessors": 4,
+    "stalwart_fold_after_parameter_equals": 5,
+    "stalwart_mixed_message": 4,
+    "stalwart_mixed_pdf": 1,
+    "stalwart_mixed_text_image_html": 1,
+    "stalwart_multipart_basic": 1,
+    "stalwart_nested_encoded_message": 26,
+    "stalwart_nested_inline_message": 4,
+    "stalwart_related_cid_inline_image": 5,
+    "stalwart_unstructured_fields": 6,
+    "talon_gmail": 120,
+    "talon_hotmail": 121,
+    "talon_mail_ru": 116,
+    "talon_ms_outlook_2003": 130,
+    "talon_ms_outlook_2007": 133,
+    "talon_ms_outlook_2010": 144,
+    "talon_thunderbird": 103,
+    "talon_windows_mail": 144,
+    "talon_yahoo": 112,
+    "talon_yandex_ru": 122
+  }
+}

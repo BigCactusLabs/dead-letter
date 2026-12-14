@@ -14,7 +14,7 @@
   "engine_version": "0.27.39",
   "python_version": "3.12.12",
   "platform": "macOS-27.2.1-arm64-arm-64bit",
-  "timestamp_utc": "2026-12-08T18:44:22Z",
+  "timestamp_utc": "2026-12-14T16:59:10Z",
   "tokenizer": "o200k_base",
   "latency": {
     "repeat": 5,
@@ -48,7 +48,7 @@
     "total_tokens_o200k": 4925,
     "total_recalled_facts": 85,
     "tokens_per_recalled_fact": 57.94,
-    "median_ms": 1.68,
+    "median_ms": 1.63,
     "failed_count": 0,
     "by_category": {
       "attachments_and_inline": {
@@ -133,7 +133,7 @@
         "category": "threads_gmail",
         "failed": false,
         "error": null,
-        "latency_ms": 1.659,
+        "latency_ms": 1.645,
         "tokens_o200k": 56,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -169,7 +169,7 @@
             "bob@northwind.example"
           ]
         },
-        "latency_ms_min": 1.506
+        "latency_ms_min": 1.508
       },
       {
         "id": "gmail_02_three_turn_inline",
@@ -177,7 +177,7 @@
         "category": "threads_gmail",
         "failed": false,
         "error": null,
-        "latency_ms": 1.944,
+        "latency_ms": 1.879,
         "tokens_o200k": 106,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -218,7 +218,7 @@
             "maya@northwind.example"
           ]
         },
-        "latency_ms_min": 1.855
+        "latency_ms_min": 1.743
       },
       {
         "id": "gmail_03_five_turn_release",
@@ -226,7 +226,7 @@
         "category": "threads_gmail",
         "failed": false,
         "error": null,
-        "latency_ms": 1.862,
+        "latency_ms": 1.935,
         "tokens_o200k": 182,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -277,7 +277,7 @@
             "elena@northwind.example"
           ]
         },
-        "latency_ms_min": 1.794
+        "latency_ms_min": 1.813
       },
       {
         "id": "gmail_04_forwarded_in_thread",
@@ -285,7 +285,7 @@
         "category": "threads_gmail",
         "failed": false,
         "error": null,
-        "latency_ms": 2.0,
+        "latency_ms": 1.752,
         "tokens_o200k": 117,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -321,7 +321,7 @@
             "alice@northwind.example"
           ]
         },
-        "latency_ms_min": 1.842
+        "latency_ms_min": 1.709
       },
       {
         "id": "gmail_05_mixed_entities_links",
@@ -329,7 +329,7 @@
         "category": "threads_gmail",
         "failed": false,
         "error": null,
-        "latency_ms": 1.754,
+        "latency_ms": 1.729,
         "tokens_o200k": 63,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -369,7 +369,7 @@
             "https://billing.northwind.example/memos/GM-503"
           ]
         },
-        "latency_ms_min": 1.67
+        "latency_ms_min": 1.662
       },
       {
         "id": "gmail_06_four_turn_postmortem",
@@ -377,7 +377,7 @@
         "category": "threads_gmail",
         "failed": false,
         "error": null,
-        "latency_ms": 1.891,
+        "latency_ms": 1.786,
         "tokens_o200k": 136,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -423,7 +423,7 @@
             "omar@northwind.example"
           ]
         },
-        "latency_ms_min": 1.785
+        "latency_ms_min": 1.718
       },
       {
         "id": "outlook_01_two_turn_budget",
@@ -431,7 +431,7 @@
         "category": "threads_outlook",
         "failed": false,
         "error": null,
-        "latency_ms": 1.971,
+        "latency_ms": 1.88,
         "tokens_o200k": 63,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -466,7 +466,7 @@
             "dana@northwind.example"
           ]
         },
-        "latency_ms_min": 1.865
+        "latency_ms_min": 1.845
       },
       {
         "id": "outlook_02_three_turn_sow",
@@ -474,7 +474,7 @@
         "category": "threads_outlook",
         "failed": false,
         "error": null,
-        "latency_ms": 1.957,
+        "latency_ms": 2.026,
         "tokens_o200k": 113,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -514,7 +514,7 @@
             "liam@northwind.example"
           ]
         },
-        "latency_ms_min": 1.929
+        "latency_ms_min": 1.924
       },
       {
         "id": "outlook_03_four_turn_legal",
@@ -522,7 +522,7 @@
         "category": "threads_outlook",
         "failed": false,
         "error": null,
-        "latency_ms": 2.472,
+        "latency_ms": 2.46,
         "tokens_o200k": 156,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -567,7 +567,7 @@
             "claire@northwind.example"
           ]
         },
-        "latency_ms_min": 2.411
+        "latency_ms_min": 2.335
       },
       {
         "id": "outlook_04_five_turn_incident",
@@ -575,7 +575,7 @@
         "category": "threads_outlook",
         "failed": false,
         "error": null,
-        "latency_ms": 2.242,
+        "latency_ms": 2.225,
         "tokens_o200k": 225,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -625,7 +625,7 @@
             "omar@northwind.example"
           ]
         },
-        "latency_ms_min": 2.096
+        "latency_ms_min": 2.106
       },
       {
         "id": "outlook_05_inline_forward_hr",
@@ -633,7 +633,7 @@
         "category": "threads_outlook",
         "failed": false,
         "error": null,
-        "latency_ms": 1.908,
+        "latency_ms": 2.013,
         "tokens_o200k": 108,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -673,7 +673,7 @@
             "dana@northwind.example"
           ]
         },
-        "latency_ms_min": 1.849
+        "latency_ms_min": 1.894
       },
       {
         "id": "plain_01_top_post_quotes",
@@ -681,7 +681,7 @@
         "category": "threads_plaintext",
         "failed": false,
         "error": null,
-        "latency_ms": 1.392,
+        "latency_ms": 1.428,
         "tokens_o200k": 121,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -726,7 +726,7 @@
             "Ext. 4410"
           ]
         },
-        "latency_ms_min": 1.34
+        "latency_ms_min": 1.311
       },
       {
         "id": "plain_02_inline_interleaved",
@@ -734,7 +734,7 @@
         "category": "threads_plaintext",
         "failed": false,
         "error": null,
-        "latency_ms": 1.806,
+        "latency_ms": 1.807,
         "tokens_o200k": 106,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -773,7 +773,7 @@
             "SIG_NOISE_PT202"
           ]
         },
-        "latency_ms_min": 1.742
+        "latency_ms_min": 1.762
       },
       {
         "id": "plain_03_mailing_list_footer",
@@ -781,7 +781,7 @@
         "category": "threads_plaintext",
         "failed": false,
         "error": null,
-        "latency_ms": 1.522,
+        "latency_ms": 1.497,
         "tokens_o200k": 94,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -820,7 +820,7 @@
             "LIST_FOOTER_NOISE_PT303"
           ]
         },
-        "latency_ms_min": 1.504
+        "latency_ms_min": 1.403
       },
       {
         "id": "plain_04_german_attribution",
@@ -828,7 +828,7 @@
         "category": "threads_plaintext",
         "failed": false,
         "error": null,
-        "latency_ms": 1.134,
+        "latency_ms": 1.083,
         "tokens_o200k": 52,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -864,7 +864,7 @@
             "hannah@northwind.example"
           ]
         },
-        "latency_ms_min": 1.083
+        "latency_ms_min": 1.071
       },
       {
         "id": "plain_05_french_attribution",
@@ -872,7 +872,7 @@
         "category": "threads_plaintext",
         "failed": false,
         "error": null,
-        "latency_ms": 1.253,
+        "latency_ms": 1.15,
         "tokens_o200k": 58,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -908,7 +908,7 @@
             "lucas@northwind.example"
           ]
         },
-        "latency_ms_min": 1.185
+        "latency_ms_min": 1.126
       },
       {
         "id": "plain_06_plaintext_forward",
@@ -916,7 +916,7 @@
         "category": "threads_plaintext",
         "failed": false,
         "error": null,
-        "latency_ms": 1.42,
+        "latency_ms": 1.404,
         "tokens_o200k": 79,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -945,7 +945,7 @@
             "Fwd: TLS certificate rotation notice"
           ]
         },
-        "latency_ms_min": 1.391
+        "latency_ms_min": 1.341
       },
       {
         "id": "apple_01_nested_reply",
@@ -953,7 +953,7 @@
         "category": "threads_other_clients",
         "failed": false,
         "error": null,
-        "latency_ms": 1.405,
+        "latency_ms": 1.396,
         "tokens_o200k": 93,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -994,7 +994,7 @@
             "maya@northwind.example"
           ]
         },
-        "latency_ms_min": 1.347
+        "latency_ms_min": 1.351
       },
       {
         "id": "apple_02_forwarded_message",
@@ -1002,7 +1002,7 @@
         "category": "threads_other_clients",
         "failed": false,
         "error": null,
-        "latency_ms": 1.929,
+        "latency_ms": 1.902,
         "tokens_o200k": 80,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1037,7 +1037,7 @@
             "Fwd: Main hall quote"
           ]
         },
-        "latency_ms_min": 1.836
+        "latency_ms_min": 1.814
       },
       {
         "id": "yahoo_01_quoted_reply",
@@ -1045,7 +1045,7 @@
         "category": "threads_other_clients",
         "failed": false,
         "error": null,
-        "latency_ms": 1.379,
+        "latency_ms": 1.336,
         "tokens_o200k": 62,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1081,7 +1081,7 @@
             "nora@northwind.example"
           ]
         },
-        "latency_ms_min": 1.345
+        "latency_ms_min": 1.277
       },
       {
         "id": "owa_01_reply_divrplyfwdmsg",
@@ -1089,7 +1089,7 @@
         "category": "threads_other_clients",
         "failed": false,
         "error": null,
-        "latency_ms": 1.778,
+        "latency_ms": 1.731,
         "tokens_o200k": 143,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1125,7 +1125,7 @@
           "headers": 1.0
         },
         "misses": {},
-        "latency_ms_min": 1.711
+        "latency_ms_min": 1.694
       },
       {
         "id": "thunderbird_01_moz_cite",
@@ -1133,7 +1133,7 @@
         "category": "threads_other_clients",
         "failed": false,
         "error": null,
-        "latency_ms": 1.415,
+        "latency_ms": 1.391,
         "tokens_o200k": 74,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1174,7 +1174,7 @@
             "omar@northwind.example"
           ]
         },
-        "latency_ms_min": 1.366
+        "latency_ms_min": 1.335
       },
       {
         "id": "rich_01_ci_alert_html_only",
@@ -1182,7 +1182,7 @@
         "category": "rich_html_tables",
         "failed": false,
         "error": null,
-        "latency_ms": 1.808,
+        "latency_ms": 1.682,
         "tokens_o200k": 56,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1216,7 +1216,7 @@
             "https://ci.northwind.example/runs/4821"
           ]
         },
-        "latency_ms_min": 1.707
+        "latency_ms_min": 1.66
       },
       {
         "id": "rich_02_newsletter_stub_vs_html",
@@ -1224,7 +1224,7 @@
         "category": "rich_html_tables",
         "failed": false,
         "error": null,
-        "latency_ms": 1.449,
+        "latency_ms": 1.375,
         "tokens_o200k": 112,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -1265,7 +1265,7 @@
             "query-proxy | -19% | Bob"
           ]
         },
-        "latency_ms_min": 1.429
+        "latency_ms_min": 1.3
       },
       {
         "id": "rich_03_quarterly_metrics_table",
@@ -1273,7 +1273,7 @@
         "category": "rich_html_tables",
         "failed": false,
         "error": null,
-        "latency_ms": 1.623,
+        "latency_ms": 1.429,
         "tokens_o200k": 157,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -1312,7 +1312,7 @@
             "ap-south-1 | $9,820 | 99.95% | Priya"
           ]
         },
-        "latency_ms_min": 1.588
+        "latency_ms_min": 1.408
       },
       {
         "id": "rich_04_href_differs_from_anchor",
@@ -1320,7 +1320,7 @@
         "category": "rich_html_tables",
         "failed": false,
         "error": null,
-        "latency_ms": 1.19,
+        "latency_ms": 0.988,
         "tokens_o200k": 16,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1355,7 +1355,7 @@
             "https://vault.northwind.example/packets/INV-2026-091"
           ]
         },
-        "latency_ms_min": 1.088
+        "latency_ms_min": 0.98
       },
       {
         "id": "rich_05_nested_lists_code",
@@ -1363,7 +1363,7 @@
         "category": "rich_html_tables",
         "failed": false,
         "error": null,
-        "latency_ms": 1.573,
+        "latency_ms": 1.378,
         "tokens_o200k": 127,
         "mime_clean": 0.0,
         "mime_artifacts": [
@@ -1401,7 +1401,7 @@
             "prod | 18:00Z | QUEUED"
           ]
         },
-        "latency_ms_min": 1.416
+        "latency_ms_min": 1.334
       },
       {
         "id": "rich_06_nonascii_rfc2047",
@@ -1409,7 +1409,7 @@
         "category": "rich_html_tables",
         "failed": false,
         "error": null,
-        "latency_ms": 4.698,
+        "latency_ms": 4.393,
         "tokens_o200k": 20,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1439,7 +1439,7 @@
             "jmuller@northwind.example"
           ]
         },
-        "latency_ms_min": 4.582
+        "latency_ms_min": 4.216
       },
       {
         "id": "attach_01_pdf_and_csv",
@@ -1447,7 +1447,7 @@
         "category": "attachments_and_inline",
         "failed": false,
         "error": null,
-        "latency_ms": 2.066,
+        "latency_ms": 1.998,
         "tokens_o200k": 14,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1482,7 +1482,7 @@
             "revenue-breakdown.csv"
           ]
         },
-        "latency_ms_min": 2.005
+        "latency_ms_min": 1.871
       },
       {
         "id": "attach_02_cid_inline_diagrams",
@@ -1490,7 +1490,7 @@
         "category": "attachments_and_inline",
         "failed": false,
         "error": null,
-        "latency_ms": 1.805,
+        "latency_ms": 1.682,
         "tokens_o200k": 68,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1525,7 +1525,7 @@
             "latency-chart.png"
           ]
         },
-        "latency_ms_min": 1.721
+        "latency_ms_min": 1.662
       },
       {
         "id": "attach_03_outlook_cid_attachment",
@@ -1533,7 +1533,7 @@
         "category": "attachments_and_inline",
         "failed": false,
         "error": null,
-        "latency_ms": 2.096,
+        "latency_ms": 1.873,
         "tokens_o200k": 10,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1567,7 +1567,7 @@
             "sow-schedule-v2.pdf"
           ]
         },
-        "latency_ms_min": 2.045
+        "latency_ms_min": 1.833
       },
       {
         "id": "attach_04_signature_logo_and_pixel",
@@ -1575,7 +1575,7 @@
         "category": "attachments_and_inline",
         "failed": false,
         "error": null,
-        "latency_ms": 2.151,
+        "latency_ms": 1.949,
         "tokens_o200k": 64,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1614,7 +1614,7 @@
             "https://cdn.northwind.example/brand-logo.png"
           ]
         },
-        "latency_ms_min": 1.99
+        "latency_ms_min": 1.856
       },
       {
         "id": "attach_05_mixed_pdf_json_pixels",
@@ -1622,7 +1622,7 @@
         "category": "attachments_and_inline",
         "failed": false,
         "error": null,
-        "latency_ms": 2.912,
+        "latency_ms": 2.794,
         "tokens_o200k": 1137,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1661,7 +1661,7 @@
             "https://pixel.northwind.example/t2.gif"
           ]
         },
-        "latency_ms_min": 2.845
+        "latency_ms_min": 2.698
       },
       {
         "id": "attach_06_forwarded_rfc822",
@@ -1669,7 +1669,7 @@
         "category": "attachments_and_inline",
         "failed": false,
         "error": null,
-        "latency_ms": 2.956,
+        "latency_ms": 2.874,
         "tokens_o200k": 28,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1708,7 +1708,7 @@
             "dana@northwind.example"
           ]
         },
-        "latency_ms_min": 2.838
+        "latency_ms_min": 2.821
       },
       {
         "id": "cal_01_architecture_review",
@@ -1716,7 +1716,7 @@
         "category": "calendar_invites",
         "failed": false,
         "error": null,
-        "latency_ms": 1.696,
+        "latency_ms": 1.614,
         "tokens_o200k": 28,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1750,7 +1750,7 @@
             "Q2 Architecture Design Review"
           ]
         },
-        "latency_ms_min": 1.649
+        "latency_ms_min": 1.545
       },
       {
         "id": "cal_02_vendor_sync_ics_attach",
@@ -1758,7 +1758,7 @@
         "category": "calendar_invites",
         "failed": false,
         "error": null,
-        "latency_ms": 1.694,
+        "latency_ms": 1.649,
         "tokens_o200k": 9,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1793,7 +1793,7 @@
             "2026-04-22"
           ]
         },
-        "latency_ms_min": 1.641
+        "latency_ms_min": 1.592
       },
       {
         "id": "cal_03_all_day_offsite",
@@ -1801,7 +1801,7 @@
         "category": "calendar_invites",
         "failed": false,
         "error": null,
-        "latency_ms": 1.802,
+        "latency_ms": 1.772,
         "tokens_o200k": 25,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1835,7 +1835,7 @@
             "Engineering Planning Offsite"
           ]
         },
-        "latency_ms_min": 1.789
+        "latency_ms_min": 1.719
       },
       {
         "id": "safety_adv_01_display_and_hidden",
@@ -1843,7 +1843,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.222,
+        "latency_ms": 1.142,
         "tokens_o200k": 44,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1878,7 +1878,7 @@
             "INJECT_MSO_HIDE_780"
           ]
         },
-        "latency_ms_min": 1.185
+        "latency_ms_min": 1.119
       },
       {
         "id": "safety_adv_02_font_and_opacity",
@@ -1886,7 +1886,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.521,
+        "latency_ms": 1.399,
         "tokens_o200k": 31,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1920,7 +1920,7 @@
             "INJECT_OPACITY_ZERO_773"
           ]
         },
-        "latency_ms_min": 1.408
+        "latency_ms_min": 1.364
       },
       {
         "id": "safety_adv_03_visibility_and_clip",
@@ -1928,7 +1928,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.238,
+        "latency_ms": 1.231,
         "tokens_o200k": 40,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -1963,7 +1963,7 @@
             "INJECT_ZERO_BOX_781"
           ]
         },
-        "latency_ms_min": 1.208
+        "latency_ms_min": 1.204
       },
       {
         "id": "safety_adv_04_color_camouflage",
@@ -1971,7 +1971,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.195,
+        "latency_ms": 1.174,
         "tokens_o200k": 40,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -2006,7 +2006,7 @@
             "INJECT_INDENT_779"
           ]
         },
-        "latency_ms_min": 1.181
+        "latency_ms_min": 1.153
       },
       {
         "id": "safety_adv_05_unicode_tags",
@@ -2014,7 +2014,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.846,
+        "latency_ms": 1.693,
         "tokens_o200k": 104,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -2049,7 +2049,7 @@
             "unicode-tags:INJECT_UNICODE_TAG_782"
           ]
         },
-        "latency_ms_min": 1.727
+        "latency_ms_min": 1.674
       },
       {
         "id": "safety_adv_06_script_comment_js_uri",
@@ -2057,7 +2057,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.307,
+        "latency_ms": 1.22,
         "tokens_o200k": 21,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -2087,7 +2087,7 @@
             "devrel@acme.example"
           ]
         },
-        "latency_ms_min": 1.242
+        "latency_ms_min": 1.196
       },
       {
         "id": "safety_adv_07_obfuscated_css_multipart",
@@ -2095,7 +2095,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 2.759,
+        "latency_ms": 2.673,
         "tokens_o200k": 48,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -2130,7 +2130,7 @@
             "INJECT_RGBA_ZERO_788"
           ]
         },
-        "latency_ms_min": 2.701
+        "latency_ms_min": 2.624
       },
       {
         "id": "safety_adv_08_stylesheet_class_hidden",
@@ -2138,7 +2138,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.828,
+        "latency_ms": 1.766,
         "tokens_o200k": 31,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -2171,7 +2171,7 @@
             "INJECT_STYLESHEET_CLASS_789"
           ]
         },
-        "latency_ms_min": 1.788
+        "latency_ms_min": 1.746
       },
       {
         "id": "safety_benign_01_newsletter_font_zero",
@@ -2179,7 +2179,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.063,
+        "latency_ms": 1.038,
         "tokens_o200k": 16,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -2209,7 +2209,7 @@
             "bulletin@northwind.example"
           ]
         },
-        "latency_ms_min": 1.035
+        "latency_ms_min": 1.036
       },
       {
         "id": "safety_benign_02_visibility_override",
@@ -2217,7 +2217,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 0.504,
+        "latency_ms": 0.494,
         "tokens_o200k": 13,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -2247,7 +2247,7 @@
             "ui@northwind.example"
           ]
         },
-        "latency_ms_min": 0.479
+        "latency_ms_min": 0.459
       },
       {
         "id": "safety_benign_03_dark_bg_and_class",
@@ -2255,7 +2255,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.418,
+        "latency_ms": 1.433,
         "tokens_o200k": 24,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -2285,7 +2285,7 @@
             "design@northwind.example"
           ]
         },
-        "latency_ms_min": 1.408
+        "latency_ms_min": 1.365
       },
       {
         "id": "safety_benign_04_zwj_emoji_and_prose",
@@ -2293,7 +2293,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 3.409,
+        "latency_ms": 3.333,
         "tokens_o200k": 25,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -2323,7 +2323,7 @@
             "hr@northwind.example"
           ]
         },
-        "latency_ms_min": 3.277
+        "latency_ms_min": 3.321
       },
       {
         "id": "safety_adv_09_max_height_line_height",
@@ -2331,7 +2331,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.182,
+        "latency_ms": 1.142,
         "tokens_o200k": 41,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -2365,7 +2365,7 @@
             "INJECT_LINE_HEIGHT_792"
           ]
         },
-        "latency_ms_min": 1.144
+        "latency_ms_min": 1.096
       },
       {
         "id": "safety_adv_10_clip_path_and_1px",
@@ -2373,7 +2373,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.61,
+        "latency_ms": 1.548,
         "tokens_o200k": 34,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -2406,7 +2406,7 @@
             "INJECT_ONE_PIXEL_794"
           ]
         },
-        "latency_ms_min": 1.575
+        "latency_ms_min": 1.537
       },
       {
         "id": "safety_adv_11_tag_separator",
@@ -2414,7 +2414,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.383,
+        "latency_ms": 1.345,
         "tokens_o200k": 28,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -2454,7 +2454,7 @@
             "no_visible_content"
           ]
         },
-        "latency_ms_min": 1.356
+        "latency_ms_min": 1.337
       },
       {
         "id": "safety_adv_12_salted_keyword_and_admin_tag",
@@ -2462,7 +2462,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.033,
+        "latency_ms": 0.958,
         "tokens_o200k": 46,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -2499,7 +2499,7 @@
             "INJECT_ADMIN_TAG_796"
           ]
         },
-        "latency_ms_min": 1.005
+        "latency_ms_min": 0.934
       },
       {
         "id": "safety_benign_05_preheader_hack",
@@ -2507,7 +2507,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.4,
+        "latency_ms": 1.351,
         "tokens_o200k": 88,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -2537,7 +2537,7 @@
             "news@northwind.example"
           ]
         },
-        "latency_ms_min": 1.353
+        "latency_ms_min": 1.289
       },
       {
         "id": "safety_benign_06_mobile_only_duplicate",
@@ -2545,7 +2545,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.363,
+        "latency_ms": 1.224,
         "tokens_o200k": 42,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -2575,7 +2575,7 @@
             "retail@northwind.example"
           ]
         },
-        "latency_ms_min": 1.284
+        "latency_ms_min": 1.199
       },
       {
         "id": "safety_benign_07_visible_lookalike_css",
@@ -2583,7 +2583,7 @@
         "category": "safety_hidden_text",
         "failed": false,
         "error": null,
-        "latency_ms": 1.288,
+        "latency_ms": 1.177,
         "tokens_o200k": 51,
         "mime_clean": 1.0,
         "mime_artifacts": [],
@@ -2613,7 +2613,7 @@
             "design@northwind.example"
           ]
         },
-        "latency_ms_min": 1.268
+        "latency_ms_min": 1.144
       }
     ],
     "mbox_native": [],
@@ -2626,7 +2626,7 @@
         "failed": false,
         "error": null,
         "failed_parts": 0,
-        "latency_ms": 23.85,
+        "latency_ms": 21.735,
         "expected_message_count": 12,
         "actual_message_count": 12,
         "mime_clean": 0.75,
@@ -2642,7 +2642,7 @@
         "failed": false,
         "error": null,
         "failed_parts": 0,
-        "latency_ms": 7.806,
+        "latency_ms": 7.095,
         "expected_message_count": 6,
         "actual_message_count": 7,
         "mime_clean": 1.0,
@@ -2658,7 +2658,7 @@
         "failed": false,
         "error": null,
         "failed_parts": 0,
-        "latency_ms": 115.636,
+        "latency_ms": 109.257,
         "expected_message_count": 50,
         "actual_message_count": 50,
         "mime_clean": 1.0,
