@@ -17,6 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   assertions, expected parses, manifests and fixture content. It reports
   per-axis scores only (no composite), and
   `python -m benchmarks.email_bench external check` audits it offline in CI.
+- `email-to-markdown-bench` has an optional downstream QA track (#343): a
+  language model answers 36 fixed questions about 28 fixtures from each
+  engine's committed rendering, graded locally with typed rules. It is
+  reported separately in `benchmarks/email_bench/qa/README.md` and does not
+  feed the 6-axis composite. `email-bench qa plan`, `qa check`, `qa regrade`
+  and `qa render` are offline and pure standard library; only
+  `qa run --live` calls a provider API, after checking the API key and a
+  `--max-cost-usd` budget. CI's Windows benchmark job runs `qa check`.
 
 ### Changed
 

@@ -1,7 +1,9 @@
 # Byte-exact benchmark artifacts. `email-bench generate --check`, `rescore --check`,
-# and `render --check` compare raw bytes (and fixture SHA-256 digests), so Git must
-# not convert line endings on checkout: fixtures, reports, saved outputs, and SVG
-# charts are stored verbatim (-text), and the README is normalized to LF everywhere.
+# `render --check`, `external check`, and `qa check` compare raw bytes (and fixture
+# SHA-256 digests), so Git must not convert line endings on checkout: fixtures,
+# reports, saved outputs, SVG charts, the external corpus (external/), and everything
+# under the optional QA track (qa/) are stored verbatim (-text), and the README is
+# normalized to LF everywhere.
 benchmarks/email_bench/fixtures/** -text
 benchmarks/email_bench/results/outputs/*.json -text
 benchmarks/email_bench/results/*.json -text
@@ -9,4 +11,5 @@ benchmarks/email_bench/charts/*.svg -text
 # External corpus: upstream bytes are vendored verbatim and `external check` compares
 # SHA-256 digests and raw bytes of every file under external/, so none is converted.
 benchmarks/email_bench/external/** -text
+benchmarks/email_bench/qa/** -text
 benchmarks/email_bench/README.md text eol=lf

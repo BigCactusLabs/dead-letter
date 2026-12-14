@@ -58,11 +58,13 @@ def test_email_bench_windows_job_checks_byte_exact_artifacts_offline():
     assert "uv " not in joined and "pip install" not in joined
     attrs = next(step for step in steps if step.get("shell") == "python")
     assert "core.autocrlf" in attrs["run"] and "ls-files" in attrs["run"] and "eol=lf" in attrs["run"]
+    assert '"benchmarks/email_bench/qa/"' in attrs["run"], "QA track artifacts must be checked as byte-exact"
     assert [s for s in scripts if s.startswith("python -m benchmarks.email_bench")] == [
         "python -m benchmarks.email_bench generate --check",
         "python -m benchmarks.email_bench rescore --check",
         "python -m benchmarks.email_bench render --check --update-readme",
         "python -m benchmarks.email_bench external check",
+        "python -m benchmarks.email_bench qa check",
     ]
     assert "benchmarks/email_bench/external/" in attrs["run"]
 

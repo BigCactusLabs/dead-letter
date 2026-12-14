@@ -21,6 +21,7 @@ from .charts import (
     update_readme_text,
 )
 from .corpus import DEFAULT_FIXTURES_DIR, generate_corpus, load_ground_truth
+from .qa import add_qa_parser
 from .adapters import NOT_INSTALLED
 from .runner import (
     DEFAULT_RESULTS_DIR,
@@ -676,6 +677,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_ext_render.add_argument("--external-dir", default=default_external)
     p_ext_render.add_argument("--check", action="store_true", help="Write nothing; exit 1 if README.md differs.")
     p_ext_render.set_defaults(func=_cmd_external_render)
+
+    add_qa_parser(sub)
 
     return parser
 
