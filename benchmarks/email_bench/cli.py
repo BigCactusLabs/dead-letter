@@ -391,10 +391,28 @@ def _cmd_sensitivity(args: argparse.Namespace) -> int:
     return 0
 
 
+def _missing_external_dir(external_dir: Path) -> bool:
+    """Print actionable guidance and return True when the external corpus directory is absent.
+
+    The external track is not packaged in the wheel (like results/ and charts/),
+    so an installed ``email-bench`` outside a checkout has no default directory.
+    """
+    if external_dir.is_dir():
+        return False
+    print(
+        f"{external_dir} not found; the external corpus track lives in a repository checkout "
+        "(or pass --external-dir DIR)",
+        file=sys.stderr,
+    )
+    return True
+
+
 def _cmd_external_check(args: argparse.Namespace) -> int:
     from .external import check_external
 
     external_dir = Path(args.external_dir)
+    if _missing_external_dir(external_dir):
+        return 2
     problems = check_external(external_dir)
     for problem in problems:
         print(problem)
@@ -410,6 +428,8 @@ def _cmd_external_run(args: argparse.Namespace) -> int:
 
     if args.repeat < 1:
         print("--repeat must be at least 1", file=sys.stderr)
+        return 2
+    if _missing_external_dir(Path(args.external_dir)):
         return 2
     plan: list[tuple[str, str | None]] = []
     if args.engine:
@@ -461,6 +481,8 @@ def _cmd_external_rescore(args: argparse.Namespace) -> int:
     from .external import rescore_external_report
 
     external_dir = Path(args.external_dir)
+    if _missing_external_dir(external_dir):
+        return 2
     results_dir = external_dir / "results"
     reports = sorted(results_dir.glob("*.json"))
     if not reports:
@@ -490,8 +512,14 @@ def _cmd_external_render(args: argparse.Namespace) -> int:
     from .external import render_external_readme
 
     external_dir = Path(args.external_dir)
+    if _missing_external_dir(external_dir):
+        return 2
     readme = external_dir / "README.md"
-    text = render_external_readme(external_dir)
+    try:
+        text = render_external_readme(external_dir)
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"cannot render {readme}: {exc}", file=sys.stderr)
+        return 2
     if args.check:
         if readme.is_file() and readme.read_bytes() == text.encode("utf-8"):
             print(f"{readme.name}: unchanged")

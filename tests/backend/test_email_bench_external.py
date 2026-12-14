@@ -342,3 +342,319 @@ def test_aggregates_report_denominators_and_none() -> None:
     assert agg["wrapped_html"]["quote_isolation"] is None
     assert agg["native_mbox"] == {"fixture_count": 0, "mbox_native": None, "mbox_splitter": None}
     assert agg["median_tokens_o200k"] is None and agg["latency"] == {"median_ms": None}
+
+
+# --- Review repairs (F1-F16): one regression per finding -----------------------
+
+EML_FIXTURES = sorted(p.name for p in (EXTERNAL_DIR / "fixtures").glob("*.eml"))
+
+
+def _write_json(path: Path, data: Any) -> None:
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+
+
+def _rebind_outputs(ext_dir: Path, engine: str, mutate: Any) -> tuple[Path, Path]:
+    """Mutate a saved-outputs payload and re-bind its SHA-256 into the report, as a forger would."""
+    from benchmarks.email_bench.runner import serialize_outputs
+
+    report_path = ext_dir / "results" / f"{engine}.json"
+    outputs_path = ext_dir / "results" / "outputs" / f"{engine}.json"
+    saved = json.loads(outputs_path.read_text(encoding="utf-8"))
+    mutate(saved)
+    data = serialize_outputs(saved)
+    outputs_path.write_bytes(data)
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    report["outputs_sha256"] = ext._sha256(data)
+    _write_json(report_path, report)
+    return report_path, outputs_path
+
+
+def test_f1_turn_separation_requires_whole_word_reply_and_quote_anchors() -> None:
+    truth = _truths()["quotequail_apple_reply"]
+    lone = ext.score_wrapped_html("> Some important emails\n", truth, thread_mode="full")
+    assert lone["reply_recall"] == 0.0 and lone["quoted_recall"] == 0.0
+    assert lone["turn_separation"] == 0.0
+    quote_only = ext.score_wrapped_html("> Some important email\n", truth, thread_mode="full")
+    assert quote_only["reply_recall"] == 0.0 and quote_only["turn_separation"] == 0.0
+    separated = "Foo\n\nBar\n\n## Earlier message\n\nOn 2016-03-25, John Doe wrote:\n\n> Some `important` email\n"
+    row = ext.score_wrapped_html(separated, truth, thread_mode="full")
+    assert row["quoted_recall"] == 1.0 and row["turn_separation"] == 1.0
+    assert ext.strip_inline_emphasis("a `b` c\n---\nd **e**") == "a b c\n---\nd e"
+
+
+@pytest.mark.parametrize("filename", EML_FIXTURES)
+def test_f2_verbatim_raw_eml_scores_zero_everywhere(filename: str) -> None:
+    raw = (EXTERNAL_DIR / "fixtures" / filename).read_bytes()
+    truth = next(t for t in _truths().values() if t["filename"] == filename)
+    text = raw.decode("utf-8", errors="replace")
+    if truth["track"] == "native_eml":
+        rows = [ext.score_native_eml(text, truth, raw_fixture=raw)]
+        axes = ext.NATIVE_AXES
+    else:
+        rows = [ext.score_wrapped_html(text, truth, thread_mode=m, raw_fixture=raw) for m in ("full", "latest")]
+        axes = ext.WRAPPED_AXES
+    for row in rows:
+        assert row["mime_clean"] == 0.0
+        assert ext.GATE_RAW_MIME in row["misses"]["gates"]
+        assert all(row[axis] in (None, 0.0) for axis in axes), row
+
+
+def test_f2_rfc2047_headers_and_score_all_raw_fixture_gate() -> None:
+    t = _truths()
+    raw = (EXTERNAL_DIR / "fixtures" / "stalwart_unstructured_fields.eml").read_text(encoding="utf-8")
+    row = ext.score_native_eml(raw, t["stalwart_unstructured_fields"])
+    assert row["mime_clean"] == 0.0 and row["header_recall"] == 0.0 and row["body_recall"] == 0.0
+    # _score_all reads each fixture's bytes itself: verbatim passthrough is caught for every .eml.
+    truths = list(t.values())
+    outputs = {
+        f"eml::{x['id']}": {
+            "ok": True,
+            "output": (EXTERNAL_DIR / "fixtures" / x["filename"]).read_bytes().decode("utf-8", errors="replace"),
+            "error": None,
+        }
+        for x in truths
+        if x["track"] != "native_mbox"
+    }
+    fixtures, _ = ext._score_all(
+        EXTERNAL_DIR,
+        truths,
+        outputs,
+        thread_mode="full",
+        supports_native_mbox=False,
+        splitter_ids={},
+        latency=lambda _tid: 0.0,
+        tokens=lambda _fid, _res: None,
+    )
+    for track, axes in (("native_eml", ext.NATIVE_AXES), ("wrapped_html", ext.WRAPPED_AXES)):
+        for r in fixtures[track]:
+            assert all(r[axis] in (None, 0.0) for axis in axes), r
+
+
+@pytest.mark.parametrize("header_block", ["Field | Value\n--- | ---\nFrom | Alex\n", "1. **From:** Alex\n"])
+def test_f3_pipeless_tables_and_ordered_list_headers_are_stripped(header_block: str) -> None:
+    truth = _truths()["talon_gmail"]
+    assert ext.strip_rendered_headers(header_block, truth["subject"]).strip() == ""
+    row = ext.score_wrapped_html(header_block, truth, thread_mode="latest")
+    assert row["reply_recall"] == 0.0
+    assert row["quote_isolation"] == 0.0
+
+
+def test_f4_quote_isolation_needs_a_distinctive_reply_line() -> None:
+    truth = _truths()["talon_gmail"]
+    row = ext.score_wrapped_html("> Thanks,", truth, thread_mode="latest")
+    assert row["quote_isolation"] == 0.0
+    assert ext.GATE_NO_REPLY in row["misses"]["gates"]
+    assert ext.distinctive_reply_texts(truth) == ["Hi. I am fine.", "Alex"]
+
+
+def test_f5_literal_intraword_underscores_are_preserved() -> None:
+    truth = _truths()["stalwart_fold_after_parameter_equals"]
+    assert ext.score_native_eml("lo_go.png", truth)["attachment_recall"] == 0.0
+    assert ext._match_norm("lo_go.png and **bold** and _em_ and `code`") == "lo_go.png and bold and em and code"
+    assert ext.score_native_eml("`logo.png`", truth)["attachment_recall"] == 1.0
+
+
+def test_f6_header_and_speaker_addresses_match_on_boundaries() -> None:
+    t = _truths()
+    fold = t["stalwart_fold_after_parameter_equals"]
+    assert ext.score_native_eml("a@example.com.invalid", fold)["header_recall"] == 0.0
+    assert ext.score_native_eml("xa@example.com", fold)["header_recall"] == 0.0
+    assert ext.score_native_eml("Sender: <A@Example.com>.", fold)["header_recall"] == 1.0
+    norm = ext._match_norm("On Monday, a@example.com.invalid wrote:")
+    assert not ext._speaker_found(norm, "Alexander L <a@example.com>")
+    assert ext._speaker_found(ext._match_norm("a@example.com wrote:"), "Alexander L <a@example.com>")
+
+
+def test_f7_provenance_paths_cannot_escape_external_dir(
+    ext_copy: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    outside = ext_copy.parent / "outside"
+    outside.mkdir()
+    (outside / "secret.eml").write_bytes(b"riak-users\n")
+    (outside / "secret.html").write_bytes(b"<p>riak-users</p>")
+    (outside / "secret.txt").write_bytes(b"license")
+    prov_path = ext_copy / "PROVENANCE.json"
+    prov = json.loads(prov_path.read_text(encoding="utf-8"))
+    native = next(e for e in prov["fixtures"] if e["track"] == "native_eml")
+    wrapped = next(e for e in prov["fixtures"] if e["track"] == "wrapped_html")
+    native["fixture"] = "fixtures/../../outside/secret.eml"
+    wrapped["upstream_copy"] = "upstream/../../outside/secret.html"
+    wrapped["license_files"] = ["LICENSES/../../outside/secret.txt"]
+    _write_json(prov_path, prov)
+
+    root = ext_copy.resolve()
+    reads: list[Path] = []
+    real_read_bytes = Path.read_bytes
+
+    def guarded_read_bytes(self: Path) -> bytes:
+        reads.append(self.resolve())
+        return real_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", guarded_read_bytes)
+    problems = ext.check_external(ext_copy)
+    monkeypatch.undo()
+    assert reads and all(r.is_relative_to(root) for r in reads), [r for r in reads if not r.is_relative_to(root)]
+    assert any(f"{native['id']}: fixture 'fixtures/../../outside/secret.eml' is not a path inside fixtures/" in p for p in problems)
+    assert any(f"{wrapped['id']}: upstream copy 'upstream/../../outside/secret.html' is not a path inside" in p for p in problems)
+    assert any(f"{wrapped['id']}: license file 'LICENSES/../../outside/secret.txt' is not a path inside" in p for p in problems)
+    assert not any("outside" in p and "disallowed" in p for p in problems)
+    for rel, sub in (("fixtures/a/../../x", "fixtures"), ("/etc/passwd", "fixtures"), ("fixtures\\x", "fixtures"), ("", "fixtures")):
+        assert ext._contained_path(ext_copy, rel, sub) is None
+    assert ext._contained_path(ext_copy, "fixtures/talon_gmail.eml", "fixtures") is not None
+
+
+def test_f8_forbidden_keys_are_rejected_by_rescore_and_check(ext_copy: Path) -> None:
+    report_path = ext_copy / "results" / "stdlib-email.json"
+    outputs_path = ext_copy / "results" / "outputs" / "stdlib-email.json"
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    report["composite_score"] = 1.0
+    report["aggregates"]["native_eml"]["safety_score"] = 1.0
+    _write_json(report_path, report)
+    with pytest.raises(ValueError, match="forbidden key"):
+        ext.rescore_external_report(report_path, outputs_path, ext_copy)
+    problems = ext.check_external(ext_copy)
+    assert "results/stdlib-email.json: forbidden key(s) ['composite_score', 'safety_score']" in problems
+
+
+def test_f9_saved_token_counts_are_validated(ext_copy: Path) -> None:
+    def tamper(saved: dict[str, Any]) -> None:
+        saved["tokens_o200k"]["talon_gmail"] = -7
+
+    report_path, outputs_path = _rebind_outputs(ext_copy, "stdlib-email", tamper)
+    with pytest.raises(ValueError, match="-7"):
+        ext.rescore_external_report(report_path, outputs_path, ext_copy)
+
+    def tamper_bool(saved: dict[str, Any]) -> None:
+        saved["tokens_o200k"]["talon_gmail"] = True
+
+    report_path, outputs_path = _rebind_outputs(ext_copy, "stdlib-email", tamper_bool)
+    with pytest.raises(ValueError, match="non-negative integer"):
+        ext.rescore_external_report(report_path, outputs_path, ext_copy)
+
+
+def test_f9_tokens_and_modes_come_from_hashed_outputs(ext_copy: Path) -> None:
+    saved = json.loads((ext_copy / "results" / "outputs" / "stdlib-email.json").read_text(encoding="utf-8"))
+    for key in ("thread_mode", "supports_native_mbox", "tokens_o200k", "splitter_ids"):
+        assert key in saved
+    report_path = ext_copy / "results" / "stdlib-email.json"
+    outputs_path = ext_copy / "results" / "outputs" / "stdlib-email.json"
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    report["supports_native_mbox"] = not report["supports_native_mbox"]
+    _write_json(report_path, report)
+    with pytest.raises(ValueError, match="supports_native_mbox"):
+        ext.rescore_external_report(report_path, outputs_path, ext_copy)
+    report["supports_native_mbox"] = not report["supports_native_mbox"]
+    report["thread_mode"] = "latest" if report["thread_mode"] == "full" else "full"
+    _write_json(report_path, report)
+    with pytest.raises(ValueError, match="thread_mode"):
+        ext.rescore_external_report(report_path, outputs_path, ext_copy)
+    # A token count edited in the report (not the hashed outputs) does not survive rescore.
+    report["thread_mode"] = saved["thread_mode"]
+    report["fixtures"]["wrapped_html"][0]["tokens_o200k"] = 123456
+    _write_json(report_path, report)
+    fresh = ext.rescore_external_report(report_path, outputs_path, ext_copy)
+    row = fresh["fixtures"]["wrapped_html"][0]
+    assert row["tokens_o200k"] == saved["tokens_o200k"][row["id"]]
+
+
+def test_f10_zero_part_splitter_attempt_survives_rescore_as_zero(ext_copy: Path) -> None:
+    def no_native_mbox(saved: dict[str, Any]) -> None:
+        saved["supports_native_mbox"] = False
+        saved["splitter_ids"] = {"mailatlas_demo": []}
+        saved["outputs"] = {k: v for k, v in saved["outputs"].items() if not k.startswith("mbox_native::")}
+
+    report_path, outputs_path = _rebind_outputs(ext_copy, "stdlib-email", no_native_mbox)
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    report["supports_native_mbox"] = False
+    _write_json(report_path, report)
+    fresh = ext.rescore_external_report(report_path, outputs_path, ext_copy)
+    assert fresh["fixtures"]["mbox_native"] == []
+    [row] = fresh["fixtures"]["mbox_via_splitter"]
+    assert row["id"] == "mailatlas_demo" and row["mbox_score"] == 0.0
+    assert fresh["aggregates"]["native_mbox"]["mbox_splitter"] == 0.0
+
+
+@pytest.mark.parametrize("where", ["origin_evidence", "notice"])
+def test_f11_notice_and_provenance_strings_are_scanned(ext_copy: Path, where: str) -> None:
+    if where == "notice":
+        notice = ext_copy / "NOTICE"
+        notice.write_text(notice.read_text(encoding="utf-8") + "see riak-users\n", encoding="utf-8", newline="\n")
+        expected = "NOTICE: contains disallowed string 'riak-users'"
+    else:
+        prov_path = ext_copy / "PROVENANCE.json"
+        prov = json.loads(prov_path.read_text(encoding="utf-8"))
+        prov["fixtures"][2]["origin_evidence"] += " (riak-users)"
+        _write_json(prov_path, prov)
+        expected = "PROVENANCE.json: fixtures[2].origin_evidence contains disallowed string 'riak-users'"
+    assert expected in ext.check_external(ext_copy)
+
+
+def test_f11_excluded_candidate_reasons_may_name_rejected_strings() -> None:
+    prov = ext.load_provenance(EXTERNAL_DIR)
+    assert any("riak-users" in x["reason"] for x in prov["excluded_candidates"])
+    assert not any("disallowed" in p for p in ext.check_external(EXTERNAL_DIR))
+
+
+@pytest.mark.parametrize("field", ["license_files", "repository"])
+def test_f12_fixture_repository_and_license_files_match_source(ext_copy: Path, field: str) -> None:
+    prov_path = ext_copy / "PROVENANCE.json"
+    prov = json.loads(prov_path.read_text(encoding="utf-8"))
+    entry = next(e for e in prov["fixtures"] if e["source"] == "stalwart")
+    entry[field] = prov["sources"]["talon"][field]
+    _write_json(prov_path, prov)
+    problems = ext.check_external(ext_copy)
+    assert any(p.startswith(f"{entry['id']}: {field} ") and "differ" in p for p in problems), problems
+
+
+def test_f13_missing_ground_truth_is_reported_not_raised(ext_copy: Path) -> None:
+    gt = ext_copy / "fixtures" / "ground_truth.json"
+    data = json.loads(gt.read_text(encoding="utf-8"))
+    data["fixtures"] = [t for t in data["fixtures"] if t["id"] != "talon_gmail"]
+    _write_json(gt, data)
+    with pytest.raises(ValueError, match="missing ground truth for fixture 'talon_gmail'"):
+        ext.render_external_readme(ext_copy)
+    problems = ext.check_external(ext_copy)
+    assert "README.md: cannot render: missing ground truth for fixture 'talon_gmail'" in problems
+
+
+@pytest.mark.parametrize("command", [["check"], ["rescore", "--check"], ["render", "--check"], ["run", "--builtins"]])
+def test_f14_missing_external_dir_exits_cleanly(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], command: list[str]
+) -> None:
+    missing = tmp_path / "no-such-external"
+    assert cli.main(["external", *command, "--external-dir", str(missing)]) == 2
+    err = capsys.readouterr().err
+    assert f"{missing} not found; the external corpus track lives in a repository checkout" in err
+    assert "--external-dir DIR" in err and "Traceback" not in err
+
+
+def test_f15_provenance_table_cells_are_escaped(ext_copy: Path) -> None:
+    import re
+
+    prov_path = ext_copy / "PROVENANCE.json"
+    prov = json.loads(prov_path.read_text(encoding="utf-8"))
+    prov["fixtures"][0]["upstream_path"] = "first|second"
+    _write_json(prov_path, prov)
+    fid = prov["fixtures"][0]["id"]
+    gt = ext_copy / "fixtures" / "ground_truth.json"
+    data = json.loads(gt.read_text(encoding="utf-8"))
+    next(t for t in data["fixtures"] if t["id"] == fid)["label_source"] = "Example [label](sample.md) <b>x</b>"
+    _write_json(gt, data)
+    text = ext.render_external_readme(ext_copy)
+    [row] = [line for line in text.split("\n") if line.startswith(f"| `{fid}` |")]
+    assert len(re.findall(r"(?<!\\)\|", row)) == 6, row
+    assert "`first\\|second`" in row
+    assert "[label](sample.md)" not in text and "\\[label\\](sample.md)" in row
+    assert "<b>" not in row and "\\<b\\>x\\</b\\>" in row
+    assert ext._code("a|b\nc") == "`a\\|b c`"
+    assert ext._md_cell("x\ny|z") == "x y\\|z"
+
+
+def test_f16_label_provenance_wording_is_accurate() -> None:
+    readme = (EXTERNAL_DIR / "README.md").read_text(encoding="utf-8")
+    bench_readme = (ROOT / "benchmarks" / "email_bench" / "README.md").read_text(encoding="utf-8")
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "fixture content" in readme and "own test assertions" not in readme
+    assert "labels taken from those projects' own tests" not in bench_readme
+    assert "manifests and fixture content" in bench_readme
+    assert "labels taken from the upstream projects' own tests" not in changelog
