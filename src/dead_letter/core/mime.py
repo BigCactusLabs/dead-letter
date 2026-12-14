@@ -5,7 +5,9 @@ from __future__ import annotations
 import base64
 import binascii
 import errno
+import html
 import os
+import re
 import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -20,6 +22,7 @@ from typing import Any, BinaryIO
 import mailparser
 from mailparser.exceptions import MailParserRecursionError
 
+from dead_letter.core._html_parser import parse_html
 from dead_letter.core.attachments import (
     collect_attachment_parts,
     collect_attachment_names,
@@ -406,36 +409,101 @@ def _walk_top_level_entity(
     plain_parts: list[Message],
     html_parts: list[Message],
     embedded_messages: list[Message],
-) -> None:
+) -> list[Message]:
+    """Collect body parts; return the ones a reader is shown, in order.
+
+    The flat ``plain_parts``/``html_parts`` lists hold every body part. The
+    returned display sequence follows RFC 2046: the children of
+    ``multipart/alternative`` are representations of one content, so only one
+    branch is kept (the last holding HTML, else the last with any body part);
+    the children of every other multipart are consecutive content.
+    """
     content_type = part.get_content_type()
     if content_type == "message/rfc822":
         embedded_messages.append(part)
-        return
+        return []
 
     if part.is_multipart():
         nested = embedded or content_type == "multipart/digest"
-        for child in part.get_payload():
-            if isinstance(child, Message):
-                _walk_top_level_entity(
-                    child,
-                    embedded=nested,
-                    plain_parts=plain_parts,
-                    html_parts=html_parts,
-                    embedded_messages=embedded_messages,
-                )
-        return
+        branches = [
+            _walk_top_level_entity(
+                child,
+                embedded=nested,
+                plain_parts=plain_parts,
+                html_parts=html_parts,
+                embedded_messages=embedded_messages,
+            )
+            for child in part.get_payload()
+            if isinstance(child, Message)
+        ]
+        if content_type != "multipart/alternative":
+            return [shown for branch in branches for shown in branch]
+        chosen: list[Message] = []
+        for branch in reversed(branches):
+            if any(shown.get_content_subtype() == "html" for shown in branch):
+                return branch
+            if branch and not chosen:
+                chosen = branch
+        return chosen
 
     if embedded:
-        return
+        return []
 
     maintype, _, subtype = content_type.partition("/")
     if not _is_body_text_part(part, maintype=maintype, subtype=subtype):
-        return
+        return []
 
     if subtype == "html":
         html_parts.append(part)
     else:
         plain_parts.append(part)
+    return [part]
+
+
+_PLAIN_PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t]*\n\s*")
+
+
+def _plain_text_as_html(text: str) -> str:
+    """Escaped paragraphs for a text/plain part shown next to HTML parts."""
+    paragraphs = _PLAIN_PARAGRAPH_BREAK_RE.split(text.replace("\r\n", "\n").replace("\r", "\n").strip())
+    return "\n".join(
+        "<p>" + "<br>\n".join(html.escape(line, quote=False) for line in paragraph.split("\n")) + "</p>"
+        for paragraph in paragraphs
+        if paragraph
+    )
+
+
+def _comparable_text(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _compose_sequential_body(sequence: list[Message]) -> str | None:
+    """One HTML body for consecutive body parts that include HTML.
+
+    Returns ``None`` when a single part (or only text/plain) is shown, which
+    the ordinary selection already handles. A text/plain part repeating the
+    text of an HTML part is a mislabelled alternative and is left out.
+    """
+    if len(sequence) < 2 or not any(part.get_content_subtype() == "html" for part in sequence):
+        return None
+    segments = [(part.get_content_subtype(), _decode_text_part(part)) for part in sequence]
+    segments = [(subtype, text) for subtype, text in segments if text.strip()]
+    if any(subtype != "html" for subtype, _ in segments):
+        html_texts = set()
+        for subtype, text in segments:
+            if subtype == "html":
+                body = parse_html(text).body
+                html_texts.add(_comparable_text(body.text(separator=" ") if body is not None else ""))
+        segments = [
+            (subtype, text)
+            for subtype, text in segments
+            if subtype == "html" or _comparable_text(text) not in html_texts
+        ]
+    if len(segments) < 2 or not any(subtype == "html" for subtype, _ in segments):
+        return None
+    return "\n".join(
+        text if subtype == "html" else _plain_text_as_html(text) for subtype, text in segments
+    )
 
 
 def _collect_top_level_entity(
@@ -443,8 +511,11 @@ def _collect_top_level_entity(
     *,
     message: Message | None = None,
     decode_if_no_embedded: bool = True,
-) -> tuple[bool, list[str], list[str], list[dict[str, Any]]]:
-    """Collect body text scoped to the outer message plus its embedded messages."""
+) -> tuple[bool, list[str], list[str], list[dict[str, Any]], list[Message]]:
+    """Collect body text scoped to the outer message plus its embedded messages.
+
+    The last item is the display sequence from ``_walk_top_level_entity``.
+    """
     if message is None:
         if raw is None:
             raise TypeError("expected raw bytes or parsed Message")
@@ -453,7 +524,7 @@ def _collect_top_level_entity(
     plain_parts: list[Message] = []
     html_parts: list[Message] = []
     embedded_messages: list[Message] = []
-    _walk_top_level_entity(
+    sequence = _walk_top_level_entity(
         message,
         embedded=False,
         plain_parts=plain_parts,
@@ -462,7 +533,7 @@ def _collect_top_level_entity(
     )
 
     if not embedded_messages and not decode_if_no_embedded:
-        return False, [], [], []
+        return False, [], [], [], sequence
 
     plain_bodies = [_decode_text_part(part) for part in plain_parts]
     html_bodies = [_decode_text_part(part) for part in html_parts]
@@ -471,7 +542,7 @@ def _collect_top_level_entity(
         for attachment in (_embedded_message_attachment(part) for part in embedded_messages)
         if attachment is not None
     ]
-    return bool(embedded_messages), plain_bodies, html_bodies, embedded_attachments
+    return bool(embedded_messages), plain_bodies, html_bodies, embedded_attachments, sequence
 
 
 def _merge_embedded_message_attachments(
@@ -567,6 +638,7 @@ def parse_eml_bytes(
         top_level_plain,
         top_level_html,
         embedded_attachments,
+        body_sequence,
     ) = _collect_top_level_entity(
         message=stdlib_message,
         decode_if_no_embedded=False,
@@ -582,6 +654,11 @@ def parse_eml_bytes(
         # mailparser.body falls back to raw HTML when text/plain is absent; keep
         # text_body empty for HTML-only mail so stripped HTML is never resurrected.
         text_body = "\n".join(parsed.text_plain or []) or ("" if html_bodies else (parsed.body or ""))
+    # Consecutive body parts (multipart/mixed siblings) are all content; a
+    # single shown part keeps the selection below.
+    sequential_html = _compose_sequential_body(body_sequence)
+    if sequential_html is not None:
+        html_bodies = [sequential_html]
     defects = _extract_part_defects(parsed)
     mime_model = build_mime_model(text_body=text_body, html_bodies=html_bodies, defects=defects)
     selected_candidate = select_body_candidate(mime_model) if mime_model.body_candidates else None
