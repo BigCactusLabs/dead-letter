@@ -6,6 +6,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import traceback
 import unicodedata
 from pathlib import Path
 
@@ -37,11 +39,28 @@ def _suspended_at(task):
     return "\n".join(lines) or "  (no suspended frame)"
 
 
-async def finishes(run, seconds=30):
+def _worker_threads():
+    """Stack frames of live non-main threads so a stalled fsync/prepare shows up."""
+    frames = sys._current_frames()
+    main = threading.main_thread().ident
+    blocks = []
+    for thread in threading.enumerate():
+        if thread.ident is None or thread.ident == main:
+            continue
+        frame = frames.get(thread.ident)
+        if frame is None:
+            continue
+        stack = "".join(traceback.format_stack(frame)).rstrip()
+        blocks.append(f"{thread.name} (tid={thread.ident}):\n{stack}")
+    return "\n".join(blocks)
+
+
+async def finishes(run, seconds=30, *, cleanup=()):
     """Await a run that must end without help; a hang fails with where every task waits.
 
     The limit only guards against a hang. It is far above the normal runtime so a
-    stalled shared runner does not fail the test, and a real hang names its await.
+    stalled shared runner does not fail the test, and a real hang names its await
+    and any live worker thread frames.
     """
     task = asyncio.ensure_future(run)
     done, _ = await asyncio.wait({task}, timeout=seconds)
@@ -49,9 +68,15 @@ async def finishes(run, seconds=30):
         return task.result()
     waiting = "\n".join(f"{other.get_name()}:\n{_suspended_at(other)}"
                         for other in asyncio.all_tasks() if other is not asyncio.current_task())
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
-    pytest.fail(f"run still pending after {seconds}s; tasks were suspended at:\n{waiting}")
+    threads = _worker_threads()
+    detail = f"run still pending after {seconds}s; tasks were suspended at:\n{waiting}"
+    if threads:
+        detail += f"\nworker threads were at:\n{threads}"
+    to_cancel = [task, *(other for other in cleanup if not other.done())]
+    for other in to_cancel:
+        other.cancel()
+    await asyncio.gather(*to_cancel, return_exceptions=True)
+    pytest.fail(detail)
 
 
 @pytest.fixture
@@ -349,7 +374,7 @@ def test_external_cancel_preserves_success_and_attempts(tmp_path, wire):
             source, output, provider="typesafe", allow_remote=True, jobs=3,
             on_disclosure=lambda value: None,
         ))
-        await asyncio.wait_for(active.wait(), 5)
+        await finishes(active.wait(), cleanup=(task,))
         # Preparation runs in worker threads, so the first sender can be any of 0-2.
         [written] = output.glob("*.analysis.json")
         saved = written.read_bytes()
@@ -446,7 +471,7 @@ def test_cancel_before_http_leaves_no_record(tmp_path, monkeypatch, wire):
 
         monkeypatch.setattr(sidecar, "analyze_prepared", before_request)
         task = asyncio.create_task(analyze_directory(source, output, provider="typesafe", allow_remote=True))
-        await ready.wait()
+        await finishes(ready.wait(), cleanup=(task,))
         task.cancel()
         with pytest.raises(asyncio.CancelledError) as caught:
             await task
@@ -477,7 +502,7 @@ def test_cli_interrupt_prints_partial_summary(tmp_path, monkeypatch, wire, capsy
 
         wire["handler"] = handler
         task = asyncio.create_task(analyze_directory(*args, **kwargs))
-        await active.wait()
+        await finishes(active.wait(), cleanup=(task,))
         task.cancel()
         return await task
 
@@ -531,7 +556,7 @@ def test_non_auth_stop_allows_inflight_success(tmp_path, wire, status, reason):
         async def until_stopped():
             while len(list(output.glob("*.attempts/*.json"))) < 3:
                 await asyncio.sleep(0)
-        await asyncio.wait_for(until_stopped(), 5)
+        await finishes(until_stopped(), cleanup=(task,))
         assert not task.done()
         assert started == 4
         release.set()
@@ -611,7 +636,7 @@ def test_attempt_write_error_cannot_swallow_cancellation(tmp_path, monkeypatch, 
         wire["handler"] = handler
         monkeypatch.setattr(sidecar, "_record_attempt", cannot_write)
         task = asyncio.create_task(analyze_directory(source, output, provider="typesafe", allow_remote=True))
-        await ready.wait()
+        await finishes(ready.wait(), cleanup=(task,))
         task.cancel()
         with pytest.raises(asyncio.CancelledError) as caught:
             await task
@@ -664,7 +689,7 @@ sys.exit(main(args))
 """
     completed = subprocess.run(
         [sys.executable, "-c", code, str(source), str(output), mode],
-        capture_output=True, text=True, timeout=10,
+        capture_output=True, text=True, timeout=30,
     )
     assert completed.returncode == 130, completed.stderr
     if mode == "single":
@@ -768,7 +793,7 @@ def test_cancel_in_taskgroup_body_is_original_cancelled_error(tmp_path, wire):
 
         wire["handler"] = handler
         task = asyncio.create_task(body())
-        await asyncio.wait_for(ready.wait(), 5)
+        await finishes(ready.wait(), cleanup=(task,))
         task.cancel()
         with pytest.raises(asyncio.CancelledError) as caught:
             await task
@@ -972,7 +997,7 @@ def test_cancel_before_prepare_or_reuse_is_not_started(tmp_path, monkeypatch, wi
 
         monkeypatch.setattr(directory, "analyze_to_sidecar", before_source)
         task = asyncio.create_task(analyze_directory(source, output, provider="typesafe", allow_remote=True))
-        await ready.wait()
+        await finishes(ready.wait(), cleanup=(task,))
         task.cancel()
         with pytest.raises(asyncio.CancelledError) as caught:
             await task
@@ -1248,7 +1273,6 @@ def test_retry_after_delays_the_next_message(tmp_path, wire):
 
 
 def test_over_limit_retry_after_stops_dequeuing_before_its_item_records(tmp_path, monkeypatch, wire):
-    import threading
     import time
     source, output = tree(tmp_path, [f"{i}.eml" for i in range(5)])
     output.mkdir()
@@ -1264,7 +1288,7 @@ def test_over_limit_retry_after_stops_dequeuing_before_its_item_records(tmp_path
     reuse, record_attempt = sidecar._reuse, sidecar._record_attempt
 
     def reuse_after_limit(*args):
-        limited.wait(5)  # The local refusal completes after the over-limit 429.
+        assert limited.wait(30)  # The local refusal completes after the over-limit 429.
         return reuse(*args)
 
     def slow_record(*args):
@@ -1284,7 +1308,6 @@ def test_over_limit_retry_after_stops_dequeuing_before_its_item_records(tmp_path
 
 
 def test_rate_limit_cooldowns_recorded_out_of_order_each_count(tmp_path, monkeypatch, wire):
-    import threading
     source, output = tree(tmp_path, [f"{i}.eml" for i in range(5)])
     observed = {cooldown: threading.Event() for cooldown in (1, 2, 3)}
     counted = {cooldown: threading.Event() for cooldown in (1, 2, 3)}
@@ -1315,7 +1338,7 @@ def test_rate_limit_cooldowns_recorded_out_of_order_each_count(tmp_path, monkeyp
     def staggered_prepare(path, **kwargs):
         if Path(path).name == "1.eml":
             # Item 1 sends only after item 0's 429 began cooldown 1, so it starts cooldown 2.
-            assert observed[1].wait(5)
+            assert observed[1].wait(30)
         return prepare(path, **kwargs)
 
     # Records arrive as cooldown 2, then 1, then 3, then any success.
@@ -1325,7 +1348,7 @@ def test_rate_limit_cooldowns_recorded_out_of_order_each_count(tmp_path, monkeyp
         def persist(target, result):
             event = after.get(target.name.split(".")[0])
             if event is not None:
-                assert event.wait(5)
+                assert event.wait(30)
             return write(target, result)
         return persist
 
@@ -1431,3 +1454,30 @@ def test_outside_root_dot_underscore_file_is_never_opened(tmp_path, monkeypatch,
     assert len(wire["calls"]) == 1
     assert list(outside.iterdir()) == []
 
+
+def test_finishes_reports_async_and_thread_stacks_on_timeout():
+    release = threading.Event()
+    started = threading.Event()
+
+    def blocked_in_thread():
+        started.set()
+        release.wait(30)
+
+    async def scenario():
+        blocker = asyncio.create_task(asyncio.to_thread(blocked_in_thread))
+        companion = asyncio.create_task(asyncio.Event().wait())
+        while not started.is_set():
+            await asyncio.sleep(0.005)
+        try:
+            with pytest.raises(pytest.fail.Exception) as caught:
+                await finishes(asyncio.Event().wait(), seconds=0.05, cleanup=(companion,))
+            message = str(caught.value)
+            assert "tasks were suspended at:" in message
+            assert "worker threads were at:" in message
+            assert "blocked_in_thread" in message
+            assert companion.cancelled()
+        finally:
+            release.set()
+            await blocker
+
+    asyncio.run(scenario())
