@@ -18,6 +18,7 @@ FIXTURES_DIR = BENCH_DIR / "fixtures"
 RESULTS_DIR = BENCH_DIR / "results"
 CHARTS_DIR = BENCH_DIR / "charts"
 README_PATH = BENCH_DIR / "README.md"
+QA_DIR = BENCH_DIR / "qa"
 
 
 def _snapshot(root: Path) -> dict[str, bytes]:
@@ -257,6 +258,7 @@ def test_gitattributes_covers_byte_exact_benchmark_artifacts() -> None:
         "benchmarks/email_bench/results/*.json",
         "benchmarks/email_bench/charts/*.svg",
         "benchmarks/email_bench/external/**",
+        "benchmarks/email_bench/qa/**",
     ):
         assert rules.get(pattern) == ["-text"], pattern
     assert rules.get("benchmarks/email_bench/README.md") == ["text", "eol=lf"]
@@ -271,3 +273,23 @@ def test_external_corpus_files_are_byte_exact_and_metadata_is_lf() -> None:
         if rel.startswith(("fixtures/", "upstream/")) and rel != "fixtures/ground_truth.json":
             continue  # upstream bytes are verbatim (some Stalwart fixtures are CRLF on purpose)
         assert b"\r" not in path.read_bytes(), rel
+
+
+def test_committed_qa_track_files_are_lf_only() -> None:
+    files = [p for p in sorted(QA_DIR.rglob("*")) if p.is_file()]
+    assert {p.relative_to(QA_DIR).as_posix() for p in files} >= {"questions.json", "README.md"}
+    for path in files:
+        assert b"\r" not in path.read_bytes(), path
+
+
+def test_qa_check_fails_on_crlf_questions_and_readme(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    qa = tmp_path / "qa"
+    shutil.copytree(QA_DIR, qa)
+    argv = ["qa", "check", "--qa-dir", str(qa), "--fixtures-dir", str(FIXTURES_DIR), "--results-dir", str(RESULTS_DIR)]
+    assert cli.main(argv) == 0
+    _crlf(qa / "README.md")
+    assert cli.main(argv) == 1
+    assert "README.md" in capsys.readouterr().out
+    shutil.copyfile(QA_DIR / "README.md", qa / "README.md")
+    _crlf(qa / "questions.json")
+    assert cli.main(argv) == 1
