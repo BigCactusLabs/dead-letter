@@ -547,7 +547,9 @@
       "answer_format": "Give the person's name exactly as written in the email.",
       "answer_type": "person_name",
       "expected": "M\u00fcller",
-      "aliases": [],
+      "aliases": [
+        "Jos\u00e9phine M\u00fcller"
+      ],
       "unit": null,
       "case_sensitive": false,
       "requires_full_thread": false,
@@ -555,6 +557,10 @@
         {
           "kind": "latest_fact",
           "contains": "Caf\u00e9 Z\u00fcrich r\u00e9sum\u00e9 approved by M\u00fcller"
+        },
+        {
+          "kind": "source_contains",
+          "text": "From: Jos\u00e9phine M\u00fcller <jmuller@northwind.example>"
         }
       ]
     },

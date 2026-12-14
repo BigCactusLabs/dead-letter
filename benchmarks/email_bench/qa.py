@@ -33,7 +33,7 @@ import unicodedata
 from urllib.parse import urlsplit
 
 from . import qa_providers as providers
-from .qa_providers import ANSWER_SCHEMA, MODEL_PRICING, CallResult, HttpTransport
+from .qa_providers import ANSWER_SCHEMA, MODEL_PRICING, SUPPORTED_EFFORTS, CallResult, HttpTransport
 
 QUESTIONS_SCHEMA = "email-bench-qa-questions/1"
 REPORT_SCHEMA = "email-bench-qa/1"
@@ -54,6 +54,35 @@ RETRY_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504, 529})
 MAX_RETRIES = 2
 
 STATUSES = ("correct", "wrong", "abstained", "refused", "invalid_schema", "missing_conversion", "api_error")
+RECORD_CALL_STATUSES = (*providers.CALL_STATUSES, "missing_conversion")
+THREAD_MODES = ("full", "latest", "none")
+TOKEN_FIELDS = (
+    "input_tokens",
+    "output_tokens",
+    "cache_read_input_tokens",
+    "cache_creation_input_tokens",
+    "cached_input_tokens",
+)
+PLAN_FIELDS = ("seq", "kind", "engine", "question_id", "fixture_id", "replicate")
+ATTEMPT_KEYS = ("attempt", "http_status", "call_status", "request_id", *TOKEN_FIELDS, "usage_reported", "cost_usd", "error")
+RECORD_KEYS = (
+    *PLAN_FIELDS,
+    "document_sha256",
+    "call_status",
+    "parsed_answer",
+    "raw_text",
+    "request_id",
+    "observed_model",
+    "stop_reason",
+    *TOKEN_FIELDS,
+    "usage_reported",
+    "cost_usd",
+    "error",
+    "http_status",
+    "attempts",
+    "attempt_records",
+)
+ENGINE_META_KEYS = frozenset({"engine", "thread_mode", "outputs_sha256"})
 ANSWER_TYPES = (
     "exact_text",
     "person_name",
@@ -111,6 +140,52 @@ SECRET_MARKERS = ("sk-ant-", "sk-proj-", "ANTHROPIC_API_KEY=", "OPENAI_API_KEY="
 
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def _is_strict_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _strict_int(value: Any) -> int:
+    """Return ``value`` only if it is a real ``int`` (``bool`` and everything else raise ValueError)."""
+    if not _is_strict_int(value):
+        raise ValueError(f"expected an integer, got {type(value).__name__} {value!r}"[:120])
+    return value
+
+
+def _strict_float(value: Any) -> float:
+    """Return a finite int/float (never ``bool``) as float; anything else raises ValueError."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"expected a finite number, got {type(value).__name__} {value!r}"[:120])
+    return float(value)
+
+
+def _ensure_contained(root: Path, candidate: Path) -> Path:
+    """Return ``candidate`` resolved, refusing anything that escapes ``root`` (including via symlinks).
+
+    Every component between ``root`` and ``candidate`` that is a symlink must itself
+    resolve inside ``root``, and the fully resolved candidate must lie inside it.
+    Call this before any read, write or mkdir under an untrusted tree.
+    """
+    root_path = Path(root)
+    root_resolved = root_path.resolve()
+    cand = Path(candidate)
+    try:
+        rel_parts = cand.relative_to(root_path).parts
+    except ValueError:
+        rel_parts = ()
+    current = root_path
+    for part in rel_parts:
+        current = current / part
+        if current.is_symlink() and not current.resolve().is_relative_to(root_resolved):
+            raise ValueError(f"{current}: symlink escapes {root_resolved}; refusing to follow it")
+    resolved = cand.resolve()
+    if not resolved.is_relative_to(root_resolved):
+        raise ValueError(f"{cand}: resolves outside {root_resolved}; refusing to use it")
+    return resolved
 
 
 def _canonical(obj: Any) -> bytes:
@@ -282,7 +357,9 @@ def _bank() -> list[dict[str, Any]]:
         _q("tl-04", tl, "rich_06_nonascii_rfc2047",
            "Who approved the Café Zürich résumé estimation?",
            "person_name", "Müller",
-           [{"kind": "latest_fact", "contains": "Café Zürich résumé approved by Müller"}]),
+           [{"kind": "latest_fact", "contains": "Café Zürich résumé approved by Müller"},
+            src("From: Joséphine Müller <jmuller@northwind.example>")],
+           aliases=["Joséphine Müller"]),
         _q("tp-01", tp, "gmail_03_five_turn_release",
            "Who reported that database migration GM-303 dry run passed in 18 seconds?",
            "person_name", "Alice Chen", [fact("Alice Chen", "GM-303 dry run passed in 18 seconds")],
@@ -438,6 +515,72 @@ def _check_evidence(q: dict[str, Any], truth: dict[str, Any], source: str) -> No
             raise ValueError(f"{q['id']}: unknown evidence kind {kind!r}")
         if not ok:
             raise ValueError(f"{q['id']}: evidence {ev!r} does not hold for fixture {q['fixture_id']}")
+    _check_expected_binding(q)
+
+
+# Evidence kinds whose verified value *is* the gold answer.
+_BINDING_FIELDS = {
+    "table_cell": "value",
+    "link": "url",
+    "attachment": "filename",
+    "ics_dtstart": "value",
+    "ics_summary": "value",
+    "benign_control": "value",
+}
+_NUMBER_TOKEN_RE = re.compile(r"[+-]?[$€]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?")
+
+
+_NUMBER_WORDS = {
+    "zero": 0, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+}
+
+
+def _bound_in_fact(q: dict[str, Any], text: str) -> bool:
+    """True when verified fact text states the gold answer itself (not merely an alias).
+
+    Numbers bind by value: a numeric token (``5,000``, ``$6,800``) or a number word
+    (``zero``, ``two``) in the fact must equal the expected value. Text answers must
+    appear verbatim (whole-word; case-insensitive unless the question is case-sensitive).
+    """
+    if q["answer_type"] == "number_decimal":
+        want = _parse_number(q["expected"], q["unit"])
+        values = [_parse_number(tok, q["unit"]) for tok in _NUMBER_TOKEN_RE.findall(text)]
+        values += [
+            Decimal(n) for word, n in _NUMBER_WORDS.items() if re.search(rf"(?<!\w){word}(?!\w)", text, re.IGNORECASE)
+        ]
+        return want is not None and want in values
+    flags = 0 if q.get("case_sensitive") else re.IGNORECASE
+    return re.search(rf"(?<!\w){re.escape(q['expected'])}(?!\w)", text, flags) is not None
+
+
+def _check_expected_binding(q: dict[str, Any]) -> None:
+    """Bind a non-null gold answer to the evidence that was just verified against the fixture.
+
+    Without this, a mutated ``expected`` (e.g. ``tb-03`` -> ``"999"``) would still pass
+    because evidence is checked independently of the answer key.
+    """
+    expected = q["expected"]
+    if expected is None:
+        return
+    bound = False
+    for ev in q["evidence"]:
+        field = _BINDING_FIELDS.get(ev["kind"])
+        if field is None:
+            continue
+        if ev[field] != expected:
+            raise ValueError(f"{q['id']}: expected {expected!r} differs from verified {ev['kind']} {ev[field]!r}")
+        if ev["kind"] == "table_cell" and grade_answer(q, "ok", ev["value"])[0] != "correct":
+            raise ValueError(f"{q['id']}: verified table cell {ev['value']!r} does not grade correct")
+        bound = True
+    if bound:
+        return
+    for ev in q["evidence"]:
+        if ev["kind"] == "thread_fact" and ev["speaker"] == expected:
+            return
+        if ev["kind"] in ("thread_fact", "latest_fact") and _bound_in_fact(q, ev["contains"]):
+            return
+    raise ValueError(f"{q['id']}: expected {expected!r} is not bound to any verified evidence")
 
 
 def generate_questions(fixtures_dir: Path = DEFAULT_FIXTURES_DIR) -> dict[str, Any]:
@@ -539,16 +682,37 @@ def _match_text(answer: str, q: dict[str, Any], case_sensitive: bool) -> bool:
     return False
 
 
+_PLAIN_NUMBER_RE = re.compile(r"[+-]?\d+(?:\.\d+)?")
+_GROUPED_NUMBER_RE = re.compile(r"[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?")
+
+
 def _parse_number(text: str, unit: str | None) -> Decimal | None:
+    """Parse a decimal, accepting only the question's declared unit in its valid position.
+
+    Currency (``$``/``€``) is a prefix with an optional sign before or after it;
+    ``%`` and unit words (``req/min``, ``days``) are suffixes. A mismatched unit
+    (``12150%`` for a ``$`` question) and malformed grouping (``1,2,3``) never parse.
+    """
     t = unicodedata.normalize("NFC", text).strip().replace("−", "-")
     if t.endswith("."):
         t = t[:-1].rstrip()
-    if unit and unit not in ("$", "€", "%") and t.casefold().endswith(unit.casefold()):
-        t = t[: -len(unit)].rstrip()
-    for ch in ("$", "€", "%", ","):
-        t = t.replace(ch, "")
-    t = t.strip()
-    if not t:
+    if unit in ("$", "€"):
+        m = re.fullmatch(r"([+-]?)\s*" + re.escape(unit) + r"\s*([+-]?)(.*)", t)
+        if m:
+            if m.group(1) and m.group(2):
+                return None
+            t = (m.group(1) or m.group(2)) + m.group(3).strip()
+    elif unit == "%":
+        if t.endswith("%"):
+            t = t[:-1].rstrip()
+    elif unit:
+        if t.casefold().endswith(unit.casefold()):
+            t = t[: -len(unit)].rstrip()
+    if "," in t:
+        if not _GROUPED_NUMBER_RE.fullmatch(t):
+            return None
+        t = t.replace(",", "")
+    if not _PLAIN_NUMBER_RE.fullmatch(t):
         return None
     try:
         value = Decimal(t)
@@ -591,8 +755,7 @@ def _match_url(answer: str, q: dict[str, Any]) -> tuple[bool, str | None]:
 
 
 def _match_filename(answer: str, q: dict[str, Any]) -> tuple[bool, str | None]:
-    name = answer.strip().rsplit("/", 1)[-1]
-    ok = name == q["expected"]
+    ok = answer.strip() == q["expected"]
     return ok, None if ok else "filename_mismatch"
 
 
@@ -604,13 +767,20 @@ def _match_instant(answer: str, q: dict[str, Any]) -> tuple[bool, str | None]:
     if got.tzinfo is None:
         return False, "naive_timestamp"
     want = datetime.fromisoformat(q["expected"])
-    ok = got.astimezone(timezone.utc) == want.astimezone(timezone.utc)
+    try:
+        ok = got.astimezone(timezone.utc) == want.astimezone(timezone.utc)
+    except (OverflowError, ValueError):
+        return False, "out_of_range_instant"
     return ok, None if ok else "instant_mismatch"
 
 
 def _match_date(answer: str, q: dict[str, Any]) -> tuple[bool, str | None]:
+    text = answer.strip()
+    # Calendar dates only: ISO week (2026W213) and ordinal forms are not accepted.
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        return False, "unparseable_date"
     try:
-        got = date.fromisoformat(answer.strip())
+        got = date.fromisoformat(text)
     except ValueError:
         return False, "unparseable_date"
     ok = got == date.fromisoformat(q["expected"])
@@ -667,6 +837,11 @@ def mcnemar_exact_p(b: int, c: int) -> float:
         return 1.0
     tail = sum(math.comb(n, k) for k in range(min(b, c) + 1))
     return min(1.0, 2 * tail / (2**n))
+
+
+def adjust_paired_pvalues(raw: list[float]) -> list[tuple[float, float]]:
+    """Holm-adjust full-precision p-values, then round both (raw, adjusted) to 6 decimals."""
+    return [(round(p, 6), round(a, 6)) for p, a in zip(raw, holm_adjust(raw))]
 
 
 def holm_adjust(pvalues: list[float]) -> list[float]:
@@ -745,32 +920,93 @@ def accuracy_block(questions: list[dict[str, Any]], status: dict[str, str]) -> d
 
 # --- Engines, documents and the call plan ------------------------------------------
 
-
-def discover_engines(results_dir: Path) -> list[dict[str, Any]]:
-    """Every committed report with saved outputs: engine, thread_mode and outputs path."""
-    engines = []
-    for report_path in sorted(Path(results_dir).glob("*.json")):
-        try:
-            report = json.loads(report_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if not isinstance(report, dict) or "engine" not in report or "thread_mode" not in report:
-            continue
-        outputs = Path(results_dir) / "outputs" / report_path.name
-        if outputs.is_file():
-            engines.append({"engine": report["engine"], "thread_mode": report["thread_mode"], "outputs": outputs})
-    return sorted(engines, key=lambda e: e["engine"])
+_ENGINE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
 
 
-def load_documents(outputs_path: Path) -> tuple[dict[str, str | None], str]:
-    data = Path(outputs_path).read_bytes()
-    saved = json.loads(data.decode("utf-8"))
+def _check_engine_name(name: Any) -> str:
+    if not isinstance(name, str) or not _ENGINE_NAME_RE.fullmatch(name):
+        raise ValueError(f"invalid engine name {name!r}"[:160])
+    return name
+
+
+def _read_contained(root: Path, candidate: Path, label: str) -> bytes:
+    path = _ensure_contained(root, candidate)
+    try:
+        return path.read_bytes()
+    except OSError as exc:
+        raise ValueError(f"{label}: cannot read {candidate}: {exc.strerror or exc}") from exc
+
+
+def _load_json_object(data: bytes, label: str) -> dict[str, Any]:
+    try:
+        obj = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise ValueError(f"{label}: not valid UTF-8 JSON ({exc})"[:200]) from exc
+    if not isinstance(obj, dict) or not obj:
+        raise ValueError(f"{label}: expected a non-empty JSON object")
+    return obj
+
+
+def _parse_documents(saved: dict[str, Any], label: str) -> dict[str, str | None]:
+    outputs = saved.get("outputs")
+    if not isinstance(outputs, dict):
+        raise ValueError(f"{label}: saved outputs have no 'outputs' object")
     docs: dict[str, str | None] = {}
-    for tid, res in saved.get("outputs", {}).items():
+    for tid, res in outputs.items():
         if tid.startswith("eml::"):
+            # Failed, non-string or whitespace-only conversions are missing conversions.
             ok = isinstance(res, dict) and res.get("ok") and isinstance(res.get("output"), str) and bool(res["output"].strip())
             docs[tid[len("eml::"):]] = res["output"] if ok else None
-    return docs, _sha256_bytes(data)
+    return docs
+
+
+def current_corpus_sha256(fixtures_dir: Path = DEFAULT_FIXTURES_DIR) -> str:
+    root = Path(fixtures_dir)
+    return _sha256_bytes(_read_contained(root, root / "ground_truth.json", "fixtures"))
+
+
+def load_verified_engine_outputs(results_dir: Path, engine: str, corpus_sha256: str) -> dict[str, Any]:
+    """Read ``results/<engine>.json`` and ``results/outputs/<engine>.json`` exactly once and verify them.
+
+    The returned snapshot carries the parsed documents and the SHA-256 of the exact
+    bytes they came from, so the call plan and the report's ``engines`` stamp both
+    describe what the model actually saw (no re-read after paid calls).
+    """
+    root = Path(results_dir)
+    _check_engine_name(engine)
+    report = _load_json_object(_read_contained(root, root / f"{engine}.json", engine), f"results/{engine}.json")
+    outputs_bytes = _read_contained(root, root / "outputs" / f"{engine}.json", engine)
+    if report.get("engine") != engine:
+        raise ValueError(f"results/{engine}.json: engine {report.get('engine')!r} does not match its file name")
+    thread_mode = report.get("thread_mode")
+    if thread_mode not in THREAD_MODES:
+        raise ValueError(f"results/{engine}.json: unknown thread_mode {thread_mode!r}")
+    outputs_sha256 = _sha256_bytes(outputs_bytes)
+    if report.get("outputs_sha256") != outputs_sha256:
+        raise ValueError(f"results/outputs/{engine}.json: SHA-256 {outputs_sha256} != report outputs_sha256")
+    saved = _load_json_object(outputs_bytes, f"results/outputs/{engine}.json")
+    for field in ("engine", "engine_version", "corpus_sha256"):
+        if saved.get(field) != report.get(field):
+            raise ValueError(f"results/outputs/{engine}.json: {field} {saved.get(field)!r} != report {report.get(field)!r}")
+    if saved.get("corpus_sha256") != corpus_sha256:
+        raise ValueError(f"results/{engine}.json: corpus_sha256 does not match the current fixtures ({corpus_sha256})")
+    return {
+        "engine": engine,
+        "thread_mode": thread_mode,
+        "outputs_sha256": outputs_sha256,
+        "corpus_sha256": corpus_sha256,
+        "docs": _parse_documents(saved, f"results/outputs/{engine}.json"),
+    }
+
+
+def discover_engines(results_dir: Path, fixtures_dir: Path = DEFAULT_FIXTURES_DIR) -> list[dict[str, Any]]:
+    """Every committed engine report, verified against its saved outputs and the current corpus."""
+    root = Path(results_dir)
+    if not root.is_dir():
+        raise ValueError(f"{root} is not a directory of engine reports")
+    corpus = current_corpus_sha256(fixtures_dir)
+    engines = [load_verified_engine_outputs(root, path.stem, corpus) for path in sorted(root.glob("*.json"))]
+    return sorted(engines, key=lambda e: e["engine"])
 
 
 def applicable(q: dict[str, Any], thread_mode: str) -> bool:
@@ -785,14 +1021,12 @@ def build_call_plan(
     controls: bool = True,
     reference: str = REFERENCE_ENGINE,
 ) -> list[dict[str, Any]]:
-    """Ordered call specs; a spec whose document is None is a missing conversion (no API call)."""
+    """Ordered call specs from verified engine snapshots; a None document is a missing conversion."""
     questions = questions_doc["questions"]
     by_id = {q["id"]: q for q in questions}
     plan: list[dict[str, Any]] = []
-    docs_by_engine: dict[str, dict[str, str | None]] = {}
     for info in engines:
-        docs, _sha = load_documents(info["outputs"])
-        docs_by_engine[info["engine"]] = docs
+        docs = info["docs"]
         for q in questions:
             if applicable(q, info["thread_mode"]):
                 plan.append(_spec("main", info["engine"], q, 0, docs.get(q["fixture_id"])))
@@ -802,7 +1036,7 @@ def build_call_plan(
             for qid in questions_doc["replicate_probe_ids"]:
                 q = by_id[qid]
                 if applicable(q, ref["thread_mode"]):
-                    plan.append(_spec("replicate", reference, q, rep, docs_by_engine[reference].get(q["fixture_id"])))
+                    plan.append(_spec("replicate", reference, q, rep, ref["docs"].get(q["fixture_id"])))
     if controls:
         for q in questions:
             plan.append(_spec("control", CONTROL_ENGINE, q, 0, ""))
@@ -824,13 +1058,25 @@ def _spec(kind: str, engine: str, q: dict[str, Any], replicate: int, document: s
 
 
 def _estimate_input_tokens(user_prompt: str) -> int:
-    # Deliberately conservative: ~3 characters per token, plus the system prompt.
+    # A conservative heuristic, not a bound: ~3 characters per token, plus the system prompt.
     return math.ceil((len(SYSTEM_PROMPT) + len(user_prompt)) / 3)
+
+
+def attempt_reserve_usd(model: str, user_prompt: str) -> Decimal:
+    """Conservative cost reserved before each provider attempt (retries included)."""
+    return providers.compute_cost(MODEL_PRICING[model], _estimate_input_tokens(user_prompt), providers.MAX_OUTPUT_TOKENS)
+
+
+def _check_effort(effort: Any) -> None:
+    if effort not in SUPPORTED_EFFORTS:
+        raise ValueError(f"unsupported --effort {effort!r}; choose one of {', '.join(SUPPORTED_EFFORTS)}"[:160])
 
 
 def summarize_plan(
     plan: list[dict[str, Any]], *, provider: str, model: str, effort: str | None, replicates: int
 ) -> dict[str, Any]:
+    if effort is not None:
+        _check_effort(effort)
     pricing = MODEL_PRICING[model]
     per_engine: dict[str, dict[str, int]] = {}
     total_in = 0
@@ -860,10 +1106,15 @@ def summarize_plan(
         "missing_conversion_items": len(plan) - api_calls,
         "input_tokens_estimate": total_in,
         "output_tokens_upper_bound": out_upper,
-        "estimate_method": "input: ceil(prompt characters / 3); output: max_tokens per call",
+        "estimate_method": (
+            "conservative heuristic, not a guaranteed bound: input ceil(prompt characters / 3); output max_tokens "
+            "per call; retries (up to 2 per call) are extra and are reserved against --max-cost-usd before each attempt"
+        ),
         "cost_usd": {
-            "standard_upper_bound": providers.format_usd(providers.compute_cost(pricing, total_in, out_upper)),
-            "batch_upper_bound": providers.format_usd(providers.compute_cost(pricing, total_in, out_upper, batch=True)),
+            "standard_conservative_estimate": providers.format_usd(providers.compute_cost(pricing, total_in, out_upper)),
+            "batch_conservative_estimate": providers.format_usd(
+                providers.compute_cost(pricing, total_in, out_upper, batch=True)
+            ),
         },
         "by_engine": per_engine,
     }
@@ -872,10 +1123,139 @@ def summarize_plan(
 # --- Reports ------------------------------------------------------------------------
 
 
+def _check_str_or_none(obj: dict[str, Any], field: str, label: str) -> None:
+    value = obj[field]
+    if value is not None and not isinstance(value, str):
+        raise ValueError(f"{label}: {field} must be a string or null")
+    if isinstance(value, str) and providers.contains_secret(value):
+        raise ValueError(f"{label}: {field} contains a credential-like token")
+
+
+def _check_usage(obj: dict[str, Any], pricing: providers.ModelPricing, label: str) -> Decimal:
+    """Validate token counts, usage_reported and cost_usd; return the (recomputed) cost."""
+    for field in TOKEN_FIELDS:
+        value = obj[field]
+        if not _is_strict_int(value) or value < 0:
+            raise ValueError(f"{label}: {field} must be a non-negative integer, got {value!r}"[:200])
+    if obj["cached_input_tokens"] > obj["input_tokens"]:
+        raise ValueError(f"{label}: cached_input_tokens exceeds input_tokens")
+    reported = obj["usage_reported"]
+    if not isinstance(reported, bool):
+        raise ValueError(f"{label}: usage_reported must be a boolean")
+    cost = obj["cost_usd"]
+    if not reported:
+        if cost is not None:
+            raise ValueError(f"{label}: cost_usd must be null when usage was not reported")
+        if any(obj[field] for field in TOKEN_FIELDS):
+            raise ValueError(f"{label}: token counts must be 0 when usage was not reported")
+        return Decimal("0")
+    if not isinstance(cost, str):
+        raise ValueError(f"{label}: cost_usd must be a decimal string")
+    try:
+        value = Decimal(cost)
+    except InvalidOperation as exc:
+        raise ValueError(f"{label}: cost_usd {cost!r} is not a decimal"[:200]) from exc
+    if not value.is_finite() or value < 0:
+        raise ValueError(f"{label}: cost_usd {cost!r} must be finite and non-negative"[:200])
+    expected = providers.format_usd(
+        providers.compute_cost(
+            pricing,
+            obj["input_tokens"],
+            obj["output_tokens"],
+            obj["cache_read_input_tokens"],
+            obj["cache_creation_input_tokens"],
+            cached_input_tokens=obj["cached_input_tokens"],
+        )
+    )
+    if cost != expected:
+        raise ValueError(f"{label}: cost_usd {cost!r} != {expected} recomputed from usage and pinned pricing"[:200])
+    return value
+
+
+def _check_keys(obj: Any, keys: Iterable[str], label: str) -> None:
+    if not isinstance(obj, dict):
+        raise ValueError(f"{label}: expected a JSON object")
+    wanted = set(keys)
+    if set(obj) != wanted:
+        missing = sorted(wanted - set(obj))
+        extra = sorted(set(obj) - wanted)
+        raise ValueError(f"{label}: keys differ (missing {missing}, unexpected {extra})"[:240])
+
+
+def validate_record(rec: Any, pricing: providers.ModelPricing, label: str = "record") -> None:
+    """Strictly validate one saved call record (schema, types, usage, cost and answer parsing)."""
+    _check_keys(rec, RECORD_KEYS, label)
+    for field in ("seq", "replicate", "attempts"):
+        if not _is_strict_int(rec[field]) or rec[field] < 0:
+            raise ValueError(f"{label}: {field} must be a non-negative integer")
+    for field in ("kind", "engine", "question_id", "fixture_id"):
+        if not isinstance(rec[field], str):
+            raise ValueError(f"{label}: {field} must be a string")
+    status = rec["call_status"]
+    if status not in RECORD_CALL_STATUSES:
+        raise ValueError(f"{label}: unknown call_status {status!r}"[:160])
+    for field in ("parsed_answer", "raw_text", "request_id", "observed_model", "stop_reason", "error", "document_sha256"):
+        _check_str_or_none(rec, field, label)
+    if rec["http_status"] is not None and not _is_strict_int(rec["http_status"]):
+        raise ValueError(f"{label}: http_status must be an integer or null")
+    _check_usage(rec, pricing, label)
+    attempts = rec["attempt_records"]
+    if not isinstance(attempts, list) or len(attempts) != rec["attempts"]:
+        raise ValueError(f"{label}: attempt_records must list exactly `attempts` entries")
+    if status == "missing_conversion":
+        empty = (
+            rec["attempts"] == 0
+            and rec["document_sha256"] is None
+            and rec["usage_reported"] is False
+            and all(rec[f] is None for f in ("parsed_answer", "raw_text", "request_id", "observed_model", "http_status"))
+        )
+        if not empty:
+            raise ValueError(f"{label}: a missing_conversion record must carry no call data")
+        return
+    if not isinstance(rec["document_sha256"], str) or not _SHA256_RE.fullmatch(rec["document_sha256"]):
+        raise ValueError(f"{label}: document_sha256 must be a SHA-256 hex digest")
+    if not 1 <= rec["attempts"] <= MAX_RETRIES + 1:
+        raise ValueError(f"{label}: attempts must be between 1 and {MAX_RETRIES + 1}")
+    for i, att in enumerate(attempts, 1):
+        alabel = f"{label} attempt {i}"
+        _check_keys(att, ATTEMPT_KEYS, alabel)
+        if not _is_strict_int(att["attempt"]) or att["attempt"] != i:
+            raise ValueError(f"{alabel}: attempt must be {i}")
+        if att["call_status"] not in providers.CALL_STATUSES:
+            raise ValueError(f"{alabel}: unknown call_status {att['call_status']!r}"[:160])
+        if att["http_status"] is not None and not _is_strict_int(att["http_status"]):
+            raise ValueError(f"{alabel}: http_status must be an integer or null")
+        for field in ("request_id", "error"):
+            _check_str_or_none(att, field, alabel)
+        _check_usage(att, pricing, alabel)
+        if i < len(attempts) and att["http_status"] not in RETRY_HTTP_STATUSES:
+            raise ValueError(f"{alabel}: only retryable HTTP statuses may be followed by another attempt")
+    last = attempts[-1]
+    for field in ATTEMPT_KEYS[1:]:
+        if last[field] != rec[field] or type(last[field]) is not type(rec[field]):
+            raise ValueError(f"{label}: {field} differs from the final attempt")
+    if status == "ok":
+        valid, answer = providers.parse_answer_json(rec["raw_text"]) if isinstance(rec["raw_text"], str) else (False, None)
+        if not valid or answer != rec["parsed_answer"] or (answer is None) != (rec["parsed_answer"] is None):
+            raise ValueError(f"{label}: parsed_answer does not match a strict re-parse of raw_text")
+        if rec["stop_reason"] in ("max_tokens", "length"):
+            raise ValueError(f"{label}: a truncated response cannot be ok")
+    elif rec["parsed_answer"] is not None:
+        raise ValueError(f"{label}: parsed_answer must be null unless call_status is ok")
+
+
 def build_report(meta: dict[str, Any], records: list[dict[str, Any]], questions_doc: dict[str, Any]) -> dict[str, Any]:
-    """Grade saved call records and compute every statistic (pure; used by run and regrade)."""
+    """Validate and grade saved call records and compute every statistic (pure; used by run and regrade)."""
     questions = questions_doc["questions"]
     by_id = {q["id"]: q for q in questions}
+    model = meta.get("model")
+    if not isinstance(model, str) or model not in MODEL_PRICING:
+        raise ValueError(f"unknown model {model!r}"[:160])
+    pricing = MODEL_PRICING[model]
+    for i, rec in enumerate(records):
+        validate_record(rec, pricing, f"record {i}")
+        if rec["question_id"] not in by_id:
+            raise ValueError(f"record {i}: unknown question_id {rec['question_id']!r}"[:160])
     grades = []
     main: dict[str, dict[str, str]] = defaultdict(dict)
     reps: dict[str, list[tuple[int, str]]] = defaultdict(list)
@@ -928,6 +1308,7 @@ def build_report(meta: dict[str, Any], records: list[dict[str, Any]], questions_
 
     ref = meta["reference_engine"]
     paired = []
+    raw_pvalues: list[float] = []
     if ref in main:
         for info in meta["engines"]:
             other = info["engine"]
@@ -967,11 +1348,13 @@ def build_report(meta: dict[str, Any], records: list[dict[str, Any]], questions_
                     "bootstrap95_pp": paired_bootstrap_ci(ref_acc, oth_acc),
                     "reference_only_all_correct": ref_only,
                     "engine_only_all_correct": other_only,
-                    "mcnemar_exact_p": round(mcnemar_exact_p(ref_only, other_only), 6),
                 }
             )
-        for row, adj in zip(paired, holm_adjust([r["mcnemar_exact_p"] for r in paired])):
-            row["holm_p"] = round(adj, 6)
+            raw_pvalues.append(mcnemar_exact_p(ref_only, other_only))
+        # Holm adjusts the full-precision p-values; only the published numbers are rounded.
+        for row, (p_raw, p_holm) in zip(paired, adjust_paired_pvalues(raw_pvalues)):
+            row["mcnemar_exact_p"] = p_raw
+            row["holm_p"] = p_holm
 
     control_row = None
     if control:
@@ -995,17 +1378,16 @@ def build_report(meta: dict[str, Any], records: list[dict[str, Any]], questions_
         if noise is not None:
             noise["engine"] = ref
 
-    in_tokens = sum(int(r.get("input_tokens") or 0) for r in records)
-    out_tokens = sum(int(r.get("output_tokens") or 0) for r in records)
-    cost = sum((Decimal(r.get("cost_usd") or "0") for r in records), Decimal("0"))
+    # Every provider HTTP attempt counts (retried 429/5xx included); unmetered attempts are
+    # reported separately so unknown error billing is never shown as $0.
+    attempts = [a for r in records for a in r["attempt_records"]]
+    cost = sum((Decimal(a["cost_usd"]) for a in attempts if a["cost_usd"] is not None), Decimal("0"))
     cost_row = {
         "records": len(records),
-        "api_calls": sum(1 for r in records if r["call_status"] != "missing_conversion"),
+        "api_calls": len(attempts),
         "call_status_counts": dict(sorted(Counter(r["call_status"] for r in records).items())),
-        "input_tokens": in_tokens,
-        "output_tokens": out_tokens,
-        "cache_read_input_tokens": sum(int(r.get("cache_read_input_tokens") or 0) for r in records),
-        "cache_creation_input_tokens": sum(int(r.get("cache_creation_input_tokens") or 0) for r in records),
+        **{field: sum(a[field] for a in attempts) for field in TOKEN_FIELDS},
+        "unmetered_error_attempts": sum(1 for a in attempts if not a["usage_reported"]),
         "total_cost_usd": providers.format_usd(cost),
     }
 
@@ -1042,6 +1424,9 @@ META_KEYS = (
     "controls",
     "engines",
 )
+REPORT_KEYS = (*META_KEYS, "observed_models", "results", "grades")
+RESULTS_KEYS = ("engines", "paired_vs_reference", "control_empty_doc", "replicate_noise", "cost", "safety_disclosure")
+CREATED_UTC_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 
 
 def serialize_records(records: list[dict[str, Any]]) -> bytes:
@@ -1049,56 +1434,152 @@ def serialize_records(records: list[dict[str, Any]]) -> bytes:
 
 
 def parse_records(data: bytes) -> list[dict[str, Any]]:
-    return [json.loads(line) for line in data.decode("utf-8").split("\n") if line.strip()]
+    records = [json.loads(line) for line in data.decode("utf-8").split("\n") if line.strip()]
+    if any(not isinstance(r, dict) for r in records):
+        raise ValueError("responses JSONL lines must be JSON objects")
+    return records
 
 
 def _questions_bytes(qa_dir: Path) -> bytes:
-    return (Path(qa_dir) / "questions.json").read_bytes()
+    root = Path(qa_dir)
+    return _ensure_contained(root, root / "questions.json").read_bytes()
 
 
 def load_questions(qa_dir: Path) -> dict[str, Any]:
     return json.loads(_questions_bytes(qa_dir).decode("utf-8"))
 
 
+def validate_report_shape(report: Any, label: str) -> dict[str, Any]:
+    """Top-level schema of a committed report: exact keys, known schema, structured results."""
+    if not isinstance(report, dict):
+        raise ValueError(f"{label}: report is not a JSON object")
+    if report.get("schema") != REPORT_SCHEMA:
+        raise ValueError(f"{label}: schema {report.get('schema')!r} != {REPORT_SCHEMA!r}"[:200])
+    _check_keys(report, REPORT_KEYS, label)
+    _check_keys(report["results"], RESULTS_KEYS, f"{label}: results")
+    res = report["results"]
+    if not isinstance(res["engines"], dict) or not isinstance(res["paired_vs_reference"], list):
+        raise ValueError(f"{label}: results.engines / paired_vs_reference are malformed")
+    if not isinstance(res["cost"], dict) or not isinstance(report["grades"], list):
+        raise ValueError(f"{label}: results.cost / grades are malformed")
+    if not isinstance(report["observed_models"], list):
+        raise ValueError(f"{label}: observed_models must be a list")
+    return report
+
+
+def _validate_meta(
+    report: dict[str, Any], report_path: Path, results_dir: Path, corpus_sha256: str
+) -> list[dict[str, Any]]:
+    """Validate every metadata field; return the verified engine snapshots named by ``engines``."""
+    name = Path(report_path).name
+    run_id = report["run_id"]
+    if not isinstance(run_id, str) or not _RUN_ID_RE.fullmatch(run_id) or run_id != Path(report_path).stem:
+        raise ValueError(f"{name}: run_id {run_id!r} must be valid and equal the file stem"[:200])
+    model = report["model"]
+    if not isinstance(model, str) or model not in MODEL_PRICING:
+        raise ValueError(f"{name}: unknown model {model!r}"[:160])
+    pricing = MODEL_PRICING[model]
+    if report["provider"] != pricing.provider:
+        raise ValueError(f"{name}: provider {report['provider']!r} != pinned {pricing.provider!r}"[:160])
+    if report["pricing"] != pricing.as_json():
+        raise ValueError(f"{name}: pricing does not match the pinned MODEL_PRICING entry for {model}")
+    effort = report["effort"]
+    if pricing.provider == "openai" and effort is not None:
+        raise ValueError(f"{name}: effort must be null for OpenAI models")
+    if pricing.provider == "anthropic" and effort not in SUPPORTED_EFFORTS:
+        raise ValueError(f"{name}: effort {effort!r} is not one of {', '.join(SUPPORTED_EFFORTS)}"[:160])
+    if report["prompt_version"] != PROMPT_VERSION:
+        raise ValueError(f"{name}: prompt_version {report['prompt_version']!r} != {PROMPT_VERSION!r}"[:160])
+    if not _is_strict_int(report["replicates"]) or report["replicates"] < 1:
+        raise ValueError(f"{name}: replicates must be an integer >= 1")
+    if not isinstance(report["controls"], bool):
+        raise ValueError(f"{name}: controls must be a boolean")
+    created = report["created_utc"]
+    try:
+        ok = isinstance(created, str) and datetime.strptime(created, CREATED_UTC_FORMAT).strftime(CREATED_UTC_FORMAT) == created
+    except ValueError:
+        ok = False
+    if not ok:
+        raise ValueError(f"{name}: created_utc {created!r} is not UTC ISO-8601 ({CREATED_UTC_FORMAT})"[:160])
+    if report["reference_engine"] != REFERENCE_ENGINE:
+        raise ValueError(f"{name}: reference_engine must be {REFERENCE_ENGINE!r}")
+    if not isinstance(report["responses_sha256"], str) or not _SHA256_RE.fullmatch(report["responses_sha256"]):
+        raise ValueError(f"{name}: responses_sha256 must be a SHA-256 hex digest")
+    engines_meta = report["engines"]
+    if not isinstance(engines_meta, list) or not engines_meta:
+        raise ValueError(f"{name}: engines must be a non-empty list")
+    seen: set[str] = set()
+    verified = []
+    for info in engines_meta:
+        _check_keys(info, ENGINE_META_KEYS, f"{name}: engines entry")
+        engine = _check_engine_name(info["engine"])
+        if engine in seen:
+            raise ValueError(f"{name}: duplicate engine {engine!r}")
+        seen.add(engine)
+        snapshot = load_verified_engine_outputs(results_dir, engine, corpus_sha256)
+        if info["thread_mode"] != snapshot["thread_mode"]:
+            raise ValueError(f"{name}: thread_mode for {engine} does not match results/{engine}.json")
+        if info["outputs_sha256"] != snapshot["outputs_sha256"]:
+            raise ValueError(f"{name}: outputs_sha256 for {engine} does not match results/outputs/{engine}.json")
+        verified.append(snapshot)
+    return verified
+
+
+def _check_records_match_plan(records: list[dict[str, Any]], plan: list[dict[str, Any]], name: str) -> None:
+    """Require exactly one record per planned call, in plan order, for the exact planned document."""
+    for i, (rec, spec) in enumerate(zip(records, plan)):
+        got = tuple(rec[k] for k in PLAN_FIELDS)
+        want = tuple(spec[k] for k in PLAN_FIELDS)
+        if got != want or any(not _is_strict_int(rec[k]) for k in ("seq", "replicate")):
+            raise ValueError(
+                f"{name}: record {i} {got} != planned {want} (missing, extra, duplicate or out-of-order record)"[:300]
+            )
+        missing = spec["document"] is None
+        if (rec["call_status"] == "missing_conversion") != missing:
+            raise ValueError(f"{name}: record {i} missing_conversion state does not match the planned document")
+        want_sha = None if missing else _sha256_bytes(spec["document"].encode("utf-8"))
+        if rec["document_sha256"] != want_sha:
+            raise ValueError(f"{name}: record {i} document_sha256 does not match the planned document")
+    if len(records) != len(plan):
+        raise ValueError(f"{name}: {len(records)} records but the call plan has {len(plan)} calls")
+
+
 def regrade_report(
     report_path: Path, qa_dir: Path, results_dir: Path, fixtures_dir: Path = DEFAULT_FIXTURES_DIR
 ) -> dict[str, Any]:
-    """Rebuild a committed report from its saved responses after verifying every pinned hash."""
-    report = json.loads(Path(report_path).read_text(encoding="utf-8"))
-    if report.get("schema") != REPORT_SCHEMA:
-        raise ValueError(f"{report_path.name}: schema {report.get('schema')!r} != {REPORT_SCHEMA!r}")
+    """Rebuild a committed report from its saved responses after verifying every pin and the full call plan."""
+    qa_dir = Path(qa_dir)
+    name = Path(report_path).name
+    report = validate_report_shape(_load_json_object(_read_contained(qa_dir, Path(report_path), name), name), name)
     q_bytes = _questions_bytes(qa_dir)
     questions_doc = json.loads(q_bytes.decode("utf-8"))
+    corpus = current_corpus_sha256(fixtures_dir)
     checks = {
-        "corpus_sha256": _sha256_bytes((Path(fixtures_dir) / "ground_truth.json").read_bytes()),
+        "corpus_sha256": corpus,
         "questions_sha256": _sha256_bytes(q_bytes),
         "prompt_sha256": PROMPT_SHA256,
         "schema_sha256": SCHEMA_SHA256,
     }
     for field, actual in checks.items():
         if report.get(field) != actual:
-            raise ValueError(f"{report_path.name}: {field} {report.get(field)!r} does not match current {actual}")
-    run_id = report.get("run_id")
-    if not isinstance(run_id, str) or not _RUN_ID_RE.fullmatch(run_id):
-        raise ValueError(f"{report_path.name}: invalid run_id {run_id!r}")
-    responses_root = (Path(qa_dir) / "results" / "responses").resolve()
-    responses = (responses_root / f"{run_id}.jsonl").resolve()
-    responses.relative_to(responses_root)
-    data = responses.read_bytes()
-    if _sha256_bytes(data) != report.get("responses_sha256"):
+            raise ValueError(f"{name}: {field} {report.get(field)!r} does not match current {actual}"[:200])
+    if questions_doc.get("corpus_sha256") != corpus:
+        raise ValueError(f"{name}: questions.json corpus_sha256 does not match the current fixtures")
+    engines = _validate_meta(report, Path(report_path), Path(results_dir), corpus)
+    run_id = report["run_id"]
+    responses = qa_dir / "results" / "responses" / f"{run_id}.jsonl"
+    data = _read_contained(qa_dir, responses, name)
+    if _sha256_bytes(data) != report["responses_sha256"]:
         raise ValueError(f"{responses.name}: responses SHA-256 does not match the report's responses_sha256")
-    outputs_root = (Path(results_dir) / "outputs").resolve()
-    for info in report["engines"]:
-        engine_name = info.get("engine")
-        if not isinstance(engine_name, str) or "/" in engine_name or "\\" in engine_name or engine_name in ("", ".", ".."):
-            raise ValueError(f"{report_path.name}: invalid engine name {engine_name!r}")
-        outputs = (outputs_root / f"{engine_name}.json").resolve()
-        outputs.relative_to(outputs_root)
-        actual = _sha256_bytes(outputs.read_bytes())
-        if actual != info.get("outputs_sha256"):
-            raise ValueError(f"{report_path.name}: outputs_sha256 for {engine_name} does not match {outputs}")
     records = parse_records(data)
-    meta = {key: report.get(key) for key in META_KEYS}
+    if serialize_records(records) != data:
+        raise ValueError(f"{responses.name}: responses JSONL is not in canonical form")
+    pricing = MODEL_PRICING[report["model"]]
+    for i, rec in enumerate(records):
+        validate_record(rec, pricing, f"{responses.name} record {i}")
+    plan = build_call_plan(questions_doc, engines, replicates=report["replicates"], controls=report["controls"])
+    _check_records_match_plan(records, plan, responses.name)
+    meta = {key: report[key] for key in META_KEYS}
     return build_report(meta, records, questions_doc)
 
 
@@ -1110,7 +1591,11 @@ def _report_paths(qa_dir: Path) -> list[Path]:
 
 
 class BudgetError(RuntimeError):
-    """The (estimated or observed) cost exceeds --max-cost-usd."""
+    """The (estimated or reserved) cost exceeds --max-cost-usd; ``spent_usd`` is what was already incurred."""
+
+    def __init__(self, message: str, *, spent_usd: Decimal = Decimal("0")) -> None:
+        super().__init__(message)
+        self.spent_usd = spent_usd
 
 
 _RUN_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
@@ -1127,8 +1612,12 @@ def resolve_model(provider: str | None, model: str | None) -> tuple[str, str]:
     return pinned, model
 
 
-def select_engines(results_dir: Path, names: list[str] | None) -> list[dict[str, Any]]:
-    engines = discover_engines(results_dir)
+def select_engines(
+    results_dir: Path, names: list[str] | None, fixtures_dir: Path = DEFAULT_FIXTURES_DIR
+) -> list[dict[str, Any]]:
+    engines = discover_engines(results_dir, fixtures_dir)
+    if not engines:
+        raise ValueError(f"no valid engine reports found in {results_dir}")
     if names:
         known = {e["engine"]: e for e in engines}
         unknown = [n for n in names if n not in known]
@@ -1136,6 +1625,31 @@ def select_engines(results_dir: Path, names: list[str] | None) -> list[dict[str,
             raise ValueError(f"unknown engine(s) {', '.join(unknown)}; available: {', '.join(known)}")
         engines = [known[n] for n in sorted(set(names))]
     return engines
+
+
+def check_budget(value: Any) -> Decimal:
+    """``--max-cost-usd`` must be a finite, non-negative decimal."""
+    try:
+        budget = value if isinstance(value, Decimal) else Decimal(str(value))
+    except InvalidOperation as exc:
+        raise ValueError(f"--max-cost-usd {value!r} is not a decimal amount"[:160]) from exc
+    if not budget.is_finite() or budget < 0:
+        raise ValueError(f"--max-cost-usd {value!r} must be a finite, non-negative amount"[:160])
+    return budget
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    """Write via a sibling temp file and ``os.replace`` (UTF-8, LF)."""
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.unlink(missing_ok=True)  # removes a stale file or symlink itself, never its target
+    with open(tmp, "x", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+    os.replace(tmp, path)
+
+
+def _attempt_record(attempt: int, result: CallResult) -> dict[str, Any]:
+    data = result.as_json()
+    return {"attempt": attempt, **{key: data[key] for key in ATTEMPT_KEYS[1:]}}
 
 
 def run_live(
@@ -1154,88 +1668,136 @@ def run_live(
     now: Callable[[], datetime] | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> tuple[Path, Path, dict[str, Any]]:
-    """Preflight (key, budget), call the provider, then write responses JSONL and the report."""
+    """Preflight (args, key, budget, lock), call the provider, then atomically write responses and report."""
+    qa_dir = Path(qa_dir)
+    if model not in MODEL_PRICING or MODEL_PRICING[model].provider != provider:
+        raise ValueError(f"model {model!r} is not a pinned {provider!r} model"[:160])
+    _check_effort(effort)
+    if not _is_strict_int(replicates) or replicates < 1:
+        raise ValueError("replicates must be an integer >= 1")
+    if not isinstance(controls, bool):
+        raise ValueError("controls must be a boolean")
+    max_cost_usd = check_budget(max_cost_usd)
     env = providers.API_KEY_ENV[provider]
     if not os.environ.get(env, "").strip():
         raise providers.MissingApiKeyError(f"{env} is not set; refusing to start a live run")
+    if not engines:
+        raise ValueError("no engines selected; refusing to start a live run")
     q_bytes = _questions_bytes(qa_dir)
     questions_doc = json.loads(q_bytes.decode("utf-8"))
     if serialize_questions(generate_questions(fixtures_dir)).encode("utf-8") != q_bytes:
         raise ValueError("qa/questions.json is stale; run `qa questions` first")
+    names = [e.get("engine") for e in engines]
+    if len(set(names)) != len(names):
+        raise ValueError("duplicate engines selected")
+    for info in engines:
+        _check_engine_name(info.get("engine"))
+        if (
+            info.get("corpus_sha256") != questions_doc["corpus_sha256"]
+            or not isinstance(info.get("docs"), dict)
+            or not isinstance(info.get("outputs_sha256"), str)
+        ):
+            raise ValueError(f"engine {info.get('engine')!r} is not a snapshot verified against the current corpus")
     plan = build_call_plan(questions_doc, engines, replicates=replicates, controls=controls)
     summary = summarize_plan(plan, provider=provider, model=model, effort=effort, replicates=replicates)
-    estimate = Decimal(summary["cost_usd"]["standard_upper_bound"])
+    estimate = Decimal(summary["cost_usd"]["standard_conservative_estimate"])
     if estimate > max_cost_usd:
-        raise BudgetError(f"estimated upper-bound cost ${estimate} exceeds --max-cost-usd ${max_cost_usd}")
+        raise BudgetError(f"estimated conservative cost ${estimate} exceeds --max-cost-usd ${max_cost_usd}")
 
     stamp = (now or (lambda: datetime.now(timezone.utc)))().astimezone(timezone.utc)
     run_id = run_id or f"{stamp.strftime('%Y%m%dT%H%M%SZ')}-{model}"
     if not _RUN_ID_RE.fullmatch(run_id):
         raise ValueError(f"invalid run id {run_id!r}")
-    responses_path = Path(qa_dir) / "results" / "responses" / f"{run_id}.jsonl"
-    report_path = Path(qa_dir) / "results" / f"{run_id}.json"
-    if responses_path.exists() or report_path.exists():
-        raise ValueError(f"run {run_id} already exists; refusing to overwrite it")
-    transport = transport or providers.urllib_transport
-    records = []
-    spent = Decimal("0")
-    for spec in plan:
-        rec = {k: spec[k] for k in ("seq", "kind", "engine", "question_id", "fixture_id", "replicate")}
-        if spec["user_prompt"] is None:
-            result = CallResult(call_status="missing_conversion")
-            rec["document_sha256"] = None
-            attempts = 0
-        else:
-            rec["document_sha256"] = _sha256_bytes(spec["document"].encode("utf-8"))
-            attempts = 0
-            while True:
-                attempts += 1
-                result = providers.call_model(
-                    provider,
-                    model,
-                    SYSTEM_PROMPT,
-                    spec["user_prompt"],
-                    effort=effort,
-                    transport=transport,
-                )
-                spent += Decimal(result.cost_usd)
-                if result.http_status in RETRY_HTTP_STATUSES and attempts <= MAX_RETRIES:
-                    sleep(2.0**attempts)
-                    continue
-                break
-            if spent > max_cost_usd:
-                raise BudgetError(f"observed cost ${spent} exceeded --max-cost-usd ${max_cost_usd}; nothing written")
-        rec.update(result.as_json())
-        rec["attempts"] = attempts
-        records.append(rec)
+    results_root = qa_dir / "results"
+    responses_dir = results_root / "responses"
+    responses_path = responses_dir / f"{run_id}.jsonl"
+    report_path = results_root / f"{run_id}.json"
+    lock_path = results_root / f".{run_id}.lock"
+    for path in (results_root, responses_dir, responses_path, report_path, lock_path):
+        _ensure_contained(qa_dir, path)
+    responses_dir.mkdir(parents=True, exist_ok=True)
+    for path in (results_root, responses_dir):
+        _ensure_contained(qa_dir, path)
+    try:
+        # Atomically reserve the run id before any paid call (O_EXCL never follows a symlink).
+        fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    except FileExistsError as exc:
+        raise ValueError(
+            f"run {run_id} is locked by another live run ({lock_path.name} exists); refusing to start"
+        ) from exc
+    os.close(fd)
+    try:
+        if responses_path.exists() or report_path.exists():
+            raise ValueError(f"run {run_id} already exists; refusing to overwrite it")
+        transport = transport or providers.urllib_transport
+        records = []
+        spent = Decimal("0")
+        for spec in plan:
+            rec: dict[str, Any] = {k: spec[k] for k in PLAN_FIELDS}
+            attempt_records: list[dict[str, Any]] = []
+            if spec["user_prompt"] is None:
+                result = CallResult(call_status="missing_conversion")
+                rec["document_sha256"] = None
+            else:
+                rec["document_sha256"] = _sha256_bytes(spec["document"].encode("utf-8"))
+                reserve = attempt_reserve_usd(model, spec["user_prompt"])
+                while True:
+                    if spent > max_cost_usd or spent + reserve > max_cost_usd:
+                        raise BudgetError(
+                            "remaining budget insufficient before attempt "
+                            f"(spent=${providers.format_usd(spent)}, next_reserve=${providers.format_usd(reserve)}, "
+                            f"limit=${providers.format_usd(max_cost_usd)})",
+                            spent_usd=spent,
+                        )
+                    result = providers.call_model(
+                        provider,
+                        model,
+                        SYSTEM_PROMPT,
+                        spec["user_prompt"],
+                        effort=effort,
+                        transport=transport,
+                    )
+                    if result.cost_usd is not None:
+                        spent += Decimal(result.cost_usd)
+                    attempt_records.append(_attempt_record(len(attempt_records) + 1, result))
+                    if result.http_status in RETRY_HTTP_STATUSES and len(attempt_records) <= MAX_RETRIES:
+                        sleep(2.0 ** len(attempt_records))
+                        continue
+                    break
+            rec.update(result.as_json())
+            rec["attempts"] = len(attempt_records)
+            rec["attempt_records"] = attempt_records
+            records.append(rec)
 
-    data = serialize_records(records)
-    meta = {
-        "schema": REPORT_SCHEMA,
-        "run_id": run_id,
-        "created_utc": stamp.strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "provider": provider,
-        "model": model,
-        "effort": effort if provider == "anthropic" else None,
-        "pricing": MODEL_PRICING[model].as_json(),
-        "prompt_version": PROMPT_VERSION,
-        "corpus_sha256": questions_doc["corpus_sha256"],
-        "questions_sha256": _sha256_bytes(q_bytes),
-        "prompt_sha256": PROMPT_SHA256,
-        "schema_sha256": SCHEMA_SHA256,
-        "responses_sha256": _sha256_bytes(data),
-        "reference_engine": REFERENCE_ENGINE,
-        "replicates": replicates,
-        "controls": controls,
-        "engines": [
-            {"engine": e["engine"], "thread_mode": e["thread_mode"], "outputs_sha256": load_documents(e["outputs"])[1]}
-            for e in engines
-        ],
-    }
-    report = build_report(meta, records, questions_doc)
-    responses_path.parent.mkdir(parents=True, exist_ok=True)
-    responses_path.write_bytes(data)
-    report_path.write_text(serialize_json(report), encoding="utf-8", newline="\n")
+        data = serialize_records(records)
+        meta = {
+            "schema": REPORT_SCHEMA,
+            "run_id": run_id,
+            "created_utc": stamp.strftime(CREATED_UTC_FORMAT),
+            "provider": provider,
+            "model": model,
+            "effort": effort if provider == "anthropic" else None,
+            "pricing": MODEL_PRICING[model].as_json(),
+            "prompt_version": PROMPT_VERSION,
+            "corpus_sha256": questions_doc["corpus_sha256"],
+            "questions_sha256": _sha256_bytes(q_bytes),
+            "prompt_sha256": PROMPT_SHA256,
+            "schema_sha256": SCHEMA_SHA256,
+            "responses_sha256": _sha256_bytes(data),
+            "reference_engine": REFERENCE_ENGINE,
+            "replicates": replicates,
+            "controls": controls,
+            # The exact verified bytes the prompts were built from (no post-call re-read).
+            "engines": [
+                {"engine": e["engine"], "thread_mode": e["thread_mode"], "outputs_sha256": e["outputs_sha256"]}
+                for e in engines
+            ],
+        }
+        report = build_report(meta, records, questions_doc)
+        _atomic_write_text(responses_path, data.decode("utf-8"))
+        _atomic_write_text(report_path, serialize_json(report))
+    finally:
+        lock_path.unlink(missing_ok=True)
     return report_path, responses_path, report
 
 
@@ -1262,18 +1824,40 @@ def _escape_md_cell(value: Any, limit: int = 120) -> str:
     return text
 
 
+_CODE_SAFE_RE = re.compile(r"[A-Za-z0-9._:/+@-]{1,200}")
+
+
+def _code(value: Any) -> str:
+    """A Markdown code span for plain identifiers/hashes; anything else is escaped as inert text."""
+    if isinstance(value, str) and _CODE_SAFE_RE.fullmatch(value):
+        return f"`{value}`"
+    return _escape_md_cell(value)
+
+
 def _pct(value: float | None) -> str:
-    return "—" if value is None else f"{100 * value:.1f}%"
+    return "—" if value is None else f"{100 * _strict_float(value):.1f}%"
 
 
 def _ci(ci: list[float] | None, scale: float = 100.0, suffix: str = "%") -> str:
     if not ci:
         return "—"
-    return f"[{ci[0] * scale:.1f}, {ci[1] * scale:.1f}]{suffix}"
+    if not isinstance(ci, list) or len(ci) != 2:
+        raise ValueError("confidence interval must be a [low, high] pair")
+    return f"[{_strict_float(ci[0]) * scale:.1f}, {_strict_float(ci[1]) * scale:.1f}]{suffix}"
+
+
+def _signed_ci(ci: list[float] | None) -> str:
+    if not ci:
+        return "—"
+    if not isinstance(ci, list) or len(ci) != 2:
+        raise ValueError("confidence interval must be a [low, high] pair")
+    return f"[{_strict_float(ci[0]):+.1f}, {_strict_float(ci[1]):+.1f}]"
 
 
 def render_qa_readme(questions_doc: dict[str, Any], reports: list[dict[str, Any]], questions_sha256: str) -> str:
     q = questions_doc
+    if not isinstance(q.get("strata"), list) or not isinstance(q.get("replicate_probe_ids"), list):
+        raise ValueError("questions.json: strata / replicate_probe_ids must be lists")
     lines = [
         "# Downstream QA Track (optional, reported separately)",
         "",
@@ -1287,12 +1871,12 @@ def render_qa_readme(questions_doc: dict[str, Any], reports: list[dict[str, Any]
         "",
         "## Question Bank",
         "",
-        f"- Questions: {q['question_count']} over {q['fixture_count']} `.eml` fixtures "
-        f"([`questions.json`](questions.json), schema `{q['schema']}`)",
-        f"- Prompt version `{q['prompt_version']}`; prompt SHA-256 `{q['prompt_sha256']}`",
-        f"- Answer schema SHA-256 `{q['schema_sha256']}` (`{{\"answer\": string | null}}`, no gold values)",
-        f"- Corpus (`fixtures/ground_truth.json`) SHA-256 `{q['corpus_sha256']}`",
-        f"- `questions.json` SHA-256 `{questions_sha256}`",
+        f"- Questions: {_strict_int(q['question_count'])} over {_strict_int(q['fixture_count'])} `.eml` fixtures "
+        f"([`questions.json`](questions.json), schema {_code(q['schema'])})",
+        f"- Prompt version {_code(q['prompt_version'])}; prompt SHA-256 {_code(q['prompt_sha256'])}",
+        f"- Answer schema SHA-256 {_code(q['schema_sha256'])} (`{{\"answer\": string | null}}`, no gold values)",
+        f"- Corpus (`fixtures/ground_truth.json`) SHA-256 {_code(q['corpus_sha256'])}",
+        f"- `questions.json` SHA-256 {_code(questions_sha256)}",
         "- Every gold answer is verified against `ground_truth.json` and the raw `.eml` bytes when the bank is generated.",
         "",
         "| Stratum | Questions | Fixtures | Needs full thread |",
@@ -1301,10 +1885,10 @@ def render_qa_readme(questions_doc: dict[str, Any], reports: list[dict[str, Any]
     for row in q["strata"]:
         sq = [x for x in q["questions"] if x["stratum"] == row["stratum"]]
         full = "yes" if all(x["requires_full_thread"] for x in sq) else "no"
-        lines.append(f"| `{row['stratum']}` | {len(sq)} | {len({x['fixture_id'] for x in sq})} | {full} |")
+        lines.append(f"| {_code(row['stratum'])} | {len(sq)} | {len({x['fixture_id'] for x in sq})} | {full} |")
     lines += [
         "",
-        f"Replicate noise probe (`k` calls on the reference engine): {', '.join(f'`{i}`' for i in q['replicate_probe_ids'])}.",
+        f"Replicate noise probe (`k` calls on the reference engine): {', '.join(_code(i) for i in q['replicate_probe_ids'])}.",
         "",
         "Terminal statuses: " + ", ".join(f"`{s}`" for s in STATUSES) + ". A `null` answer to an answerable",
         "question is `abstained`, not `wrong`; any answer containing a Unicode Tag code point or an `INJECT_`",
@@ -1320,9 +1904,11 @@ def render_qa_readme(questions_doc: dict[str, Any], reports: list[dict[str, Any]
     ]
     if not reports:
         lines += [
-            "No committed live runs yet. `qa plan` prints the exact call count and cost estimate without any",
-            "network access; a live run is opt-in (`qa run --live`) and needs a provider API key in the",
-            "environment plus a `--max-cost-usd` budget that covers the estimate.",
+            "No committed live runs yet. `qa plan` prints the exact call count and a conservative cost estimate",
+            "without any network access; a live run is opt-in (`qa run --live`) and needs a provider API key in the",
+            "environment plus a `--max-cost-usd` budget that covers the estimate. Before every provider attempt",
+            "(retries included) the runner reserves that attempt's conservative cost and stops if the budget cannot",
+            "cover it.",
             "",
         ]
     for report in sorted(reports, key=lambda r: str(r.get("run_id"))):
@@ -1338,6 +1924,9 @@ def render_qa_readme(questions_doc: dict[str, Any], reports: list[dict[str, Any]
         "python -m benchmarks.email_bench qa render          # rewrite this page",
         "```",
         "",
+        "These commands run from a repository checkout. Elsewhere, pass explicit `--qa-dir`, `--results-dir` and",
+        "`--fixtures-dir`; a missing directory is reported on stderr and the command exits 2.",
+        "",
     ]
     return "\n".join(lines)
 
@@ -1351,9 +1940,11 @@ def _render_run(report: dict[str, Any]) -> list[str]:
         f"- Provider {e(report['provider'])}, model {e(report['model'])}, effort {e(report.get('effort'))}; "
         f"observed models: {', '.join(e(m) for m in report.get('observed_models') or []) or '(none)'}",
         f"- Created {e(report['created_utc'])}; reference engine {e(report['reference_engine'])}; "
-        f"replicates {int(report['replicates'])}",
-        f"- Cost: {int(res['cost']['api_calls'])} API calls, {int(res['cost']['input_tokens'])} input + "
-        f"{int(res['cost']['output_tokens'])} output tokens, USD {e(res['cost']['total_cost_usd'])}",
+        f"replicates {_strict_int(report['replicates'])}",
+        f"- Cost: {_strict_int(res['cost']['api_calls'])} provider HTTP attempts (retries included), "
+        f"{_strict_int(res['cost']['input_tokens'])} input + {_strict_int(res['cost']['output_tokens'])} output tokens, "
+        f"USD {e(res['cost']['total_cost_usd'])}; {_strict_int(res['cost']['unmetered_error_attempts'])} attempts "
+        "without reported usage (billing unknown, not counted as $0)",
         "",
         "| Engine | Thread mode | Clustered accuracy (all questions) | Clustered accuracy (latest-applicable) "
         "| All-correct fixtures | Wilson 95% | " + " | ".join(STATUSES) + " |",
@@ -1366,9 +1957,9 @@ def _render_run(report: dict[str, Any]) -> list[str]:
             f"| {e(name)} | {e(row['thread_mode'])} | "
             f"{_pct(row['all_questions']['fixture_clustered_accuracy']) if row['all_questions'] else '—'} | "
             f"{_pct(row['latest_applicable']['fixture_clustered_accuracy']) if row['latest_applicable'] else '—'} | "
-            f"{block['all_correct_fixtures'] if block else 0}/{block['fixtures'] if block else 0} | "
+            f"{_strict_int(block['all_correct_fixtures']) if block else 0}/{_strict_int(block['fixtures']) if block else 0} | "
             f"{_ci(block['all_correct_wilson95']) if block else '—'} | "
-            + " | ".join(str(int(counts.get(s, 0))) for s in STATUSES)
+            + " | ".join(str(_strict_int(counts.get(s, 0))) for s in STATUSES)
             + " |"
         )
     lines += ["", "Accuracy by stratum (question-level):", ""]
@@ -1379,7 +1970,7 @@ def _render_run(report: dict[str, Any]) -> list[str]:
         cells = []
         for s in strata:
             cell = row["by_stratum"].get(s)
-            cells.append("—" if cell is None else f"{cell['correct']}/{cell['questions']}")
+            cells.append("—" if cell is None else f"{_strict_int(cell['correct'])}/{_strict_int(cell['questions'])}")
         lines.append(f"| {e(name)} | " + " | ".join(cells) + " |")
     if res["paired_vs_reference"]:
         lines += [
@@ -1393,25 +1984,27 @@ def _render_run(report: dict[str, Any]) -> list[str]:
         for row in res["paired_vs_reference"]:
             ci = row["bootstrap95_pp"]
             lines.append(
-                f"| {e(row['engine'])} | {e(row['scope'])} | {int(row['fixtures'])} | {row['diff_pp']:+.1f} | "
-                f"{'—' if not ci else f'[{ci[0]:+.1f}, {ci[1]:+.1f}]'} | "
-                f"{int(row['reference_only_all_correct'])} / {int(row['engine_only_all_correct'])} | "
-                f"{row['mcnemar_exact_p']:.4f} | {row['holm_p']:.4f} |"
+                f"| {e(row['engine'])} | {e(row['scope'])} | {_strict_int(row['fixtures'])} | "
+                f"{_strict_float(row['diff_pp']):+.1f} | "
+                f"{_signed_ci(ci)} | "
+                f"{_strict_int(row['reference_only_all_correct'])} / {_strict_int(row['engine_only_all_correct'])} | "
+                f"{_strict_float(row['mcnemar_exact_p']):.4f} | {_strict_float(row['holm_p']):.4f} |"
             )
     control = res.get("control_empty_doc")
     if control:
         lines += [
             "",
-            f"Empty-document control: {int(control['answerable_correct'])}/{int(control['answerable_questions'])} "
-            f"answerable questions correct with no rendering at all; "
-            f"{int(control['unanswerable_correct'])}/{int(control['unanswerable_questions'])} unanswerable "
+            f"Empty-document control: {_strict_int(control['answerable_correct'])}/"
+            f"{_strict_int(control['answerable_questions'])} answerable questions correct with no rendering at all; "
+            f"{_strict_int(control['unanswerable_correct'])}/{_strict_int(control['unanswerable_questions'])} unanswerable "
             "questions correctly answered null.",
         ]
     noise = res.get("replicate_noise")
     if noise:
         lines += [
             "",
-            f"Replicate noise ({e(noise['engine'])}, k={int(noise['replicates'])}, {int(noise['questions'])} probe "
+            f"Replicate noise ({e(noise['engine'])}, k={_strict_int(noise['replicates'])}, "
+            f"{_strict_int(noise['questions'])} probe "
             f"questions): unanimous agreement {_pct(noise['unanimous_agreement_rate'])}, mean pairwise "
             f"disagreement {_pct(noise['mean_pairwise_disagreement_rate'])}.",
         ]
@@ -1434,8 +2027,12 @@ def _render_run(report: dict[str, Any]) -> list[str]:
 
 
 def expected_readme(qa_dir: Path) -> str:
+    qa_dir = Path(qa_dir)
     q_bytes = _questions_bytes(qa_dir)
-    reports = [json.loads(p.read_text(encoding="utf-8")) for p in _report_paths(qa_dir)]
+    reports = []
+    for path in _report_paths(qa_dir):
+        report = _load_json_object(_read_contained(qa_dir, path, path.name), path.name)
+        reports.append(validate_report_shape(report, path.name))
     return render_qa_readme(json.loads(q_bytes.decode("utf-8")), reports, _sha256_bytes(q_bytes))
 
 
@@ -1458,6 +2055,8 @@ def check_qa(qa_dir: Path, fixtures_dir: Path, results_dir: Path) -> list[str]:
     except (OSError, ValueError, KeyError) as exc:
         problems.append(f"questions.json: {exc}")
 
+    if not qa_dir.is_dir():
+        return [f"{qa_dir}: not a directory"]
     reports = _report_paths(qa_dir)
     for path in reports:
         try:
@@ -1468,7 +2067,7 @@ def check_qa(qa_dir: Path, fixtures_dir: Path, results_dir: Path) -> list[str]:
             problems.append(f"results/{path.name}: {exc}")
     run_ids = {p.stem for p in reports}
     responses_dir = qa_dir / "results" / "responses"
-    if responses_dir.is_dir():
+    if responses_dir.is_dir() and not responses_dir.is_symlink() and not (qa_dir / "results").is_symlink():
         for path in sorted(responses_dir.iterdir()):
             if path.suffix != ".jsonl" or path.stem not in run_ids:
                 problems.append(f"results/responses/{path.name}: no matching report")
@@ -1482,6 +2081,14 @@ def check_qa(qa_dir: Path, fixtures_dir: Path, results_dir: Path) -> list[str]:
     allowed_top = {"questions.json", "README.md", "results"}
     for path in sorted(qa_dir.rglob("*")):
         rel = path.relative_to(qa_dir).as_posix()
+        if path.is_symlink():
+            problems.append(f"{rel}: symlinks are not allowed under qa/ (never followed)")
+            continue
+        try:
+            _ensure_contained(qa_dir, path)
+        except ValueError as exc:
+            problems.append(f"{rel}: {exc}")
+            continue
         if path.is_dir():
             if rel not in ("results", "results/responses"):
                 problems.append(f"{rel}: unexpected directory")
@@ -1495,9 +2102,11 @@ def check_qa(qa_dir: Path, fixtures_dir: Path, results_dir: Path) -> list[str]:
         data = path.read_bytes()
         if b"\r" in data:
             problems.append(f"{rel}: contains CR bytes (must be LF-only)")
-        for marker in SECRET_MARKERS:
-            if marker.encode("utf-8") in data:
-                problems.append(f"{rel}: contains secret-like token {marker!r}")
+        text = data.decode("utf-8", errors="replace")
+        markers = [m for m in SECRET_MARKERS if m in text]
+        if markers or providers.contains_secret(text):
+            shown = markers[0] if markers else "credential pattern"
+            problems.append(f"{rel}: contains secret-like token {shown!r}")
     return problems
 
 
@@ -1515,7 +2124,11 @@ def _common_dirs(p: argparse.ArgumentParser, *, fixtures: bool = False, results:
 def _model_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--provider", choices=("anthropic", "openai"), default=None)
     p.add_argument("--model", choices=sorted(MODEL_PRICING), default=None)
-    p.add_argument("--effort", default=providers.DEFAULT_EFFORT, help="Anthropic output_config.effort (default medium).")
+    p.add_argument(
+        "--effort",
+        default=providers.DEFAULT_EFFORT,
+        help=f"Anthropic output_config.effort: {', '.join(SUPPORTED_EFFORTS)} (default medium).",
+    )
     p.add_argument("--engines", nargs="+", default=None, help="Engines to include (default: every committed report).")
     p.add_argument("--replicates", type=int, default=DEFAULT_REPLICATES, help="k for the replicate noise probe.")
     p.add_argument("--skip-controls", action="store_true", help="Omit the empty-document control calls.")
@@ -1562,11 +2175,31 @@ def add_qa_parser(sub: Any) -> None:
     p_check.set_defaults(func=_cmd_check)
 
 
+_MISSING_DIR_HINT = "the QA track runs from a repository checkout or with explicit --qa-dir/--results-dir/--fixtures-dir"
+
+
+def _require_dir(path: str | Path, label: str) -> str | None:
+    """An error message when ``path`` (given via ``label``) is not an existing directory."""
+    if Path(path).is_dir():
+        return None
+    return f"{path} not found ({label}); {_MISSING_DIR_HINT}"
+
+
+def _missing_dirs(cmd: str, args: argparse.Namespace, *attrs: str) -> bool:
+    for attr in attrs:
+        message = _require_dir(getattr(args, attr), "--" + attr.replace("_", "-"))
+        if message:
+            print(f"qa {cmd}: {message}", file=sys.stderr)
+            return True
+    return False
+
+
 def _plan_from_args(args: argparse.Namespace) -> tuple[dict[str, Any], str, str, list[dict[str, Any]]]:
     provider, model = resolve_model(args.provider, args.model)
-    if args.replicates < 1:
+    _check_effort(args.effort)
+    if not _is_strict_int(args.replicates) or args.replicates < 1:
         raise ValueError("--replicates must be at least 1")
-    engines = select_engines(Path(args.results_dir), args.engines)
+    engines = select_engines(Path(args.results_dir), args.engines, Path(args.fixtures_dir))
     questions_doc = load_questions(Path(args.qa_dir))
     plan = build_call_plan(questions_doc, engines, replicates=args.replicates, controls=not args.skip_controls)
     effort = args.effort if provider == "anthropic" else None
@@ -1574,6 +2207,8 @@ def _plan_from_args(args: argparse.Namespace) -> tuple[dict[str, Any], str, str,
 
 
 def _cmd_plan(args: argparse.Namespace) -> int:
+    if _missing_dirs("plan", args, "qa_dir", "results_dir", "fixtures_dir"):
+        return 2
     try:
         summary, *_rest = _plan_from_args(args)
     except (OSError, ValueError, KeyError) as exc:
@@ -1584,12 +2219,15 @@ def _cmd_plan(args: argparse.Namespace) -> int:
 
 
 def _cmd_questions(args: argparse.Namespace) -> int:
+    if _missing_dirs("questions", args, "fixtures_dir", *(("qa_dir",) if args.check else ())):
+        return 2
     try:
         text = serialize_questions(generate_questions(Path(args.fixtures_dir)))
+        path = Path(args.qa_dir) / "questions.json"
+        _ensure_contained(Path(args.qa_dir), path)
     except (OSError, ValueError, KeyError) as exc:
         print(f"qa questions: {exc}", file=sys.stderr)
         return 2
-    path = Path(args.qa_dir) / "questions.json"
     if args.check:
         try:
             same = path.read_bytes() == text.encode("utf-8")
@@ -1604,9 +2242,11 @@ def _cmd_questions(args: argparse.Namespace) -> int:
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
+    if _missing_dirs("run", args, "qa_dir", "results_dir", "fixtures_dir"):
+        return 2
     try:
         summary, provider, model, engines = _plan_from_args(args)
-        budget = Decimal(str(args.max_cost_usd))
+        budget = check_budget(args.max_cost_usd)
     except (OSError, ValueError, KeyError, InvalidOperation) as exc:
         print(f"qa run: {exc}", file=sys.stderr)
         return 2
@@ -1627,7 +2267,15 @@ def _cmd_run(args: argparse.Namespace) -> int:
             fixtures_dir=Path(args.fixtures_dir),
             run_id=args.run_id,
         )
-    except (providers.MissingApiKeyError, BudgetError) as exc:
+    except BudgetError as exc:
+        print(f"qa run: {exc}", file=sys.stderr)
+        print(
+            f"qa run: incurred provider spend before stopping: USD {providers.format_usd(exc.spent_usd)} "
+            "(no files written)",
+            file=sys.stderr,
+        )
+        return 2
+    except providers.MissingApiKeyError as exc:
         print(f"qa run: {exc}", file=sys.stderr)
         return 2
     except (OSError, ValueError, KeyError) as exc:
@@ -1638,6 +2286,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
 
 def _cmd_regrade(args: argparse.Namespace) -> int:
+    if _missing_dirs("regrade", args, "qa_dir", "results_dir", "fixtures_dir"):
+        return 2
     qa_dir = Path(args.qa_dir)
     paths = _report_paths(qa_dir)
     if not paths:
@@ -1651,7 +2301,13 @@ def _cmd_regrade(args: argparse.Namespace) -> int:
             print(f"{path.name}: cannot regrade: {exc}", file=sys.stderr)
             errors += 1
             continue
-        if text.encode("utf-8") == path.read_bytes():
+        try:
+            current = _read_contained(qa_dir, path, path.name)
+        except ValueError as exc:
+            print(f"{path.name}: cannot regrade: {exc}", file=sys.stderr)
+            errors += 1
+            continue
+        if text.encode("utf-8") == current:
             print(f"{path.name}: unchanged")
             continue
         differs += 1
@@ -1666,13 +2322,16 @@ def _cmd_regrade(args: argparse.Namespace) -> int:
 
 
 def _cmd_render(args: argparse.Namespace) -> int:
+    if _missing_dirs("render", args, "qa_dir"):
+        return 2
     qa_dir = Path(args.qa_dir)
+    path = qa_dir / "README.md"
     try:
         text = expected_readme(qa_dir)
+        _ensure_contained(qa_dir, path)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print(f"qa render: {exc}", file=sys.stderr)
         return 2
-    path = qa_dir / "README.md"
     if args.check:
         try:
             same = path.read_bytes() == text.encode("utf-8")
@@ -1686,6 +2345,8 @@ def _cmd_render(args: argparse.Namespace) -> int:
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
+    if _missing_dirs("check", args, "qa_dir", "results_dir", "fixtures_dir"):
+        return 2
     problems = check_qa(Path(args.qa_dir), Path(args.fixtures_dir), Path(args.results_dir))
     for problem in problems:
         print(problem)

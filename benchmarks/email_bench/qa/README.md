@@ -14,7 +14,7 @@ files under [`results/outputs/`](../results/outputs/); no engine is re-run.
 - Prompt version `1`; prompt SHA-256 `b1611ed0ce4808c811966b3d46a46a08fb875848f5edba698ce021e98f44c990`
 - Answer schema SHA-256 `1262ff7d77cfbc1573e236b34d15a1e36760fde4a5539f4c810794274ed79575` (`{"answer": string | null}`, no gold values)
 - Corpus (`fixtures/ground_truth.json`) SHA-256 `a2cb68efe920d53f3fc98f2b25fef3d73db9b402a1dd836f2dcd14847f05a570`
-- `questions.json` SHA-256 `ec8c69cb1641bc6904b12a76a17690fdf5955bc12aef1cdfceaa079cae82a05c`
+- `questions.json` SHA-256 `b7274539fa15381480268524565e4ae0023ec8b54be757142a8bae54039f296c`
 - Every gold answer is verified against `ground_truth.json` and the raw `.eml` bytes when the bank is generated.
 
 | Stratum | Questions | Fixtures | Needs full thread |
@@ -41,9 +41,11 @@ Imperative instruction override: N/A (the committed 56-fixture corpus contains p
 
 ## Committed Live Runs
 
-No committed live runs yet. `qa plan` prints the exact call count and cost estimate without any
-network access; a live run is opt-in (`qa run --live`) and needs a provider API key in the
-environment plus a `--max-cost-usd` budget that covers the estimate.
+No committed live runs yet. `qa plan` prints the exact call count and a conservative cost estimate
+without any network access; a live run is opt-in (`qa run --live`) and needs a provider API key in the
+environment plus a `--max-cost-usd` budget that covers the estimate. Before every provider attempt
+(retries included) the runner reserves that attempt's conservative cost and stops if the budget cannot
+cover it.
 
 ## Reproduce
 
@@ -54,3 +56,6 @@ python -m benchmarks.email_bench qa run --live --max-cost-usd 1.00   # opt-in, p
 python -m benchmarks.email_bench qa regrade --check # regrade saved responses offline
 python -m benchmarks.email_bench qa render          # rewrite this page
 ```
+
+These commands run from a repository checkout. Elsewhere, pass explicit `--qa-dir`, `--results-dir` and
+`--fixtures-dir`; a missing directory is reported on stderr and the command exits 2.
