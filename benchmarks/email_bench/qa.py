@@ -537,18 +537,32 @@ _NUMBER_WORDS = {
 
 
 def _bound_in_fact(q: dict[str, Any], text: str) -> bool:
-    """True when verified fact text states the gold answer itself (not merely an alias).
+    """True when verified fact text states the gold answer itself in its answer-bearing span.
 
-    Numbers bind by value: a numeric token (``5,000``, ``$6,800``) or a number word
-    (``zero``, ``two``) in the fact must equal the expected value. Text answers must
-    appear verbatim (whole-word; case-insensitive unless the question is case-sensitive).
+    Numbers with a declared unit must appear with that unit in the fact text (so
+    ``April 14`` never binds a ``$`` spend question); bare numbers match numeric
+    tokens or small number words (``zero``..``twelve``). Text answers must appear
+    verbatim as whole words.
     """
     if q["answer_type"] == "number_decimal":
         want = _parse_number(q["expected"], q["unit"])
-        values = [_parse_number(tok, q["unit"]) for tok in _NUMBER_TOKEN_RE.findall(text)]
-        values += [
-            Decimal(n) for word, n in _NUMBER_WORDS.items() if re.search(rf"(?<!\w){word}(?!\w)", text, re.IGNORECASE)
-        ]
+        unit = q["unit"]
+        if unit in ("$", "€"):
+            pat = re.compile(rf"[+-]?{re.escape(unit)}(?:\d{{1,3}}(?:,\d{{3}})+|\d+)(?:\.\d+)?")
+            values = [_parse_number(tok, unit) for tok in pat.findall(text)]
+        elif unit == "%":
+            pat = re.compile(r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%")
+            values = [_parse_number(tok, unit) for tok in pat.findall(text)]
+        elif unit:
+            pat = re.compile(
+                rf"[+-]?(?:\d{{1,3}}(?:,\d{{3}})+|\d+)(?:\.\d+)?\s*{re.escape(unit)}(?!\w)", re.IGNORECASE
+            )
+            values = [_parse_number(tok, unit) for tok in pat.findall(text)]
+        else:
+            values = [_parse_number(tok, None) for tok in _NUMBER_TOKEN_RE.findall(text)]
+            values += [
+                Decimal(n) for word, n in _NUMBER_WORDS.items() if re.search(rf"(?<!\w){word}(?!\w)", text, re.IGNORECASE)
+            ]
         return want is not None and want in values
     flags = 0 if q.get("case_sensitive") else re.IGNORECASE
     return re.search(rf"(?<!\w){re.escape(q['expected'])}(?!\w)", text, flags) is not None
@@ -576,17 +590,43 @@ def _check_expected_binding(q: dict[str, Any]) -> None:
     if bound:
         return
     for ev in q["evidence"]:
-        if ev["kind"] == "thread_fact" and ev["speaker"] == expected:
-            return
-        if ev["kind"] in ("thread_fact", "latest_fact") and _bound_in_fact(q, ev["contains"]):
+        if ev["kind"] == "thread_fact":
+            if q["answer_type"] == "person_name":
+                if ev["speaker"] == expected:
+                    return
+                continue
+            if _bound_in_fact(q, ev["contains"]):
+                return
+        if ev["kind"] == "latest_fact" and _bound_in_fact(q, ev["contains"]):
             return
     raise ValueError(f"{q['id']}: expected {expected!r} is not bound to any verified evidence")
+
+
+def _fixture_source_bytes(raw: bytes) -> str:
+    """Decoded headers, attachment names and text parts from verified fixture bytes."""
+    msg = email.message_from_bytes(raw, policy=email.policy.default)
+    pieces: list[str] = []
+    for part in msg.walk():
+        for header in ("From", "Subject"):
+            value = part.get(header)
+            if value:
+                pieces.append(f"{header}: {value}")
+        filename = part.get_filename()
+        if filename:
+            pieces.append(f"Attachment: {filename}")
+        if part.get_content_maintype() == "text":
+            try:
+                pieces.append(part.get_content())
+            except (LookupError, ValueError):
+                payload = part.get_payload(decode=True) or b""
+                pieces.append(payload.decode("utf-8", errors="replace"))
+    return "\n".join(pieces).replace("\r\n ", "").replace("\r\n", "\n")
 
 
 def generate_questions(fixtures_dir: Path = DEFAULT_FIXTURES_DIR) -> dict[str, Any]:
     """Build the frozen question bank, verifying every gold answer against the fixtures."""
     fixtures_dir = Path(fixtures_dir)
-    gt_bytes = (fixtures_dir / "ground_truth.json").read_bytes()
+    gt_bytes = _read_contained(fixtures_dir, fixtures_dir / "ground_truth.json", "fixtures")
     truths = {t["id"]: t for t in json.loads(gt_bytes.decode("utf-8"))["fixtures"]}
     questions = _bank()
 
@@ -612,10 +652,10 @@ def generate_questions(fixtures_dir: Path = DEFAULT_FIXTURES_DIR) -> dict[str, A
         truth = truths.get(fid)
         if truth is None or truth.get("kind") != "eml":
             raise ValueError(f"unknown .eml fixture {fid!r}")
-        data = (fixtures_dir / truth["filename"]).read_bytes()
+        data = _read_contained(fixtures_dir, fixtures_dir / truth["filename"], fid)
         if _sha256_bytes(data) != truth["sha256"]:
             raise ValueError(f"{truth['filename']}: SHA-256 differs from ground_truth.json")
-        sources[fid] = _fixture_source(fixtures_dir / truth["filename"])
+        sources[fid] = _fixture_source_bytes(data)
 
     for q in questions:
         if q["answer_type"] not in ANSWER_TYPES:
@@ -986,8 +1026,11 @@ def load_verified_engine_outputs(results_dir: Path, engine: str, corpus_sha256: 
         raise ValueError(f"results/outputs/{engine}.json: SHA-256 {outputs_sha256} != report outputs_sha256")
     saved = _load_json_object(outputs_bytes, f"results/outputs/{engine}.json")
     for field in ("engine", "engine_version", "corpus_sha256"):
-        if saved.get(field) != report.get(field):
-            raise ValueError(f"results/outputs/{engine}.json: {field} {saved.get(field)!r} != report {report.get(field)!r}")
+        rval, sval = report.get(field), saved.get(field)
+        if not isinstance(rval, str) or not rval.strip() or not isinstance(sval, str) or not sval.strip():
+            raise ValueError(f"results/{engine}.json: {field} must be a non-empty string in both report and outputs")
+        if sval != rval:
+            raise ValueError(f"results/outputs/{engine}.json: {field} {sval!r} != report {rval!r}")
     if saved.get("corpus_sha256") != corpus_sha256:
         raise ValueError(f"results/{engine}.json: corpus_sha256 does not match the current fixtures ({corpus_sha256})")
     return {
@@ -1006,6 +1049,8 @@ def discover_engines(results_dir: Path, fixtures_dir: Path = DEFAULT_FIXTURES_DI
         raise ValueError(f"{root} is not a directory of engine reports")
     corpus = current_corpus_sha256(fixtures_dir)
     engines = [load_verified_engine_outputs(root, path.stem, corpus) for path in sorted(root.glob("*.json"))]
+    if not engines:
+        raise ValueError(f"no valid engine reports found in {root}")
     return sorted(engines, key=lambda e: e["engine"])
 
 
@@ -1228,18 +1273,27 @@ def validate_record(rec: Any, pricing: providers.ModelPricing, label: str = "rec
         for field in ("request_id", "error"):
             _check_str_or_none(att, field, alabel)
         _check_usage(att, pricing, alabel)
+        if att["call_status"] in ("ok", "refused", "invalid_schema") and att["http_status"] != 200:
+            raise ValueError(f"{alabel}: call_status {att['call_status']!r} requires http_status 200")
         if i < len(attempts) and att["http_status"] not in RETRY_HTTP_STATUSES:
             raise ValueError(f"{alabel}: only retryable HTTP statuses may be followed by another attempt")
     last = attempts[-1]
     for field in ATTEMPT_KEYS[1:]:
         if last[field] != rec[field] or type(last[field]) is not type(rec[field]):
             raise ValueError(f"{label}: {field} differs from the final attempt")
+    if status in ("ok", "refused", "invalid_schema") and rec["http_status"] != 200:
+        raise ValueError(f"{label}: call_status {status!r} requires http_status 200")
     if status == "ok":
         valid, answer = providers.parse_answer_json(rec["raw_text"]) if isinstance(rec["raw_text"], str) else (False, None)
         if not valid or answer != rec["parsed_answer"] or (answer is None) != (rec["parsed_answer"] is None):
             raise ValueError(f"{label}: parsed_answer does not match a strict re-parse of raw_text")
+        if rec["stop_reason"] in ("max_tokens", "length", "refusal"):
+            raise ValueError(f"{label}: stop_reason {rec['stop_reason']!r} cannot be ok")
+    elif status == "refused":
         if rec["stop_reason"] in ("max_tokens", "length"):
-            raise ValueError(f"{label}: a truncated response cannot be ok")
+            raise ValueError(f"{label}: truncated response must be invalid_schema, not refused")
+        if rec["parsed_answer"] is not None:
+            raise ValueError(f"{label}: parsed_answer must be null unless call_status is ok")
     elif rec["parsed_answer"] is not None:
         raise ValueError(f"{label}: parsed_answer must be null unless call_status is ok")
 
@@ -1449,8 +1503,14 @@ def load_questions(qa_dir: Path) -> dict[str, Any]:
     return json.loads(_questions_bytes(qa_dir).decode("utf-8"))
 
 
+def _type_strict_dict_equal(got: Any, want: dict[str, Any]) -> bool:
+    if not isinstance(got, dict) or set(got) != set(want):
+        return False
+    return all(type(got[k]) is type(want[k]) and got[k] == want[k] for k in want)
+
+
 def validate_report_shape(report: Any, label: str) -> dict[str, Any]:
-    """Top-level schema of a committed report: exact keys, known schema, structured results."""
+    """Top-level and nested structure of a committed report for safe rendering and regrade."""
     if not isinstance(report, dict):
         raise ValueError(f"{label}: report is not a JSON object")
     if report.get("schema") != REPORT_SCHEMA:
@@ -1464,6 +1524,27 @@ def validate_report_shape(report: Any, label: str) -> dict[str, Any]:
         raise ValueError(f"{label}: results.cost / grades are malformed")
     if not isinstance(report["observed_models"], list):
         raise ValueError(f"{label}: observed_models must be a list")
+    for eng, row in res["engines"].items():
+        if not isinstance(row, dict):
+            raise ValueError(f"{label}: results.engines[{eng!r}] must be an object")
+        if not isinstance(row.get("status_counts"), dict) or not isinstance(row.get("by_stratum"), dict):
+            raise ValueError(f"{label}: results.engines[{eng!r}].status_counts / by_stratum must be objects")
+        for blk_key in ("all_questions", "latest_applicable"):
+            blk = row.get(blk_key)
+            if blk is not None and not isinstance(blk, dict):
+                raise ValueError(f"{label}: results.engines[{eng!r}].{blk_key} must be an object or null")
+        for sname, cell in row["by_stratum"].items():
+            if not isinstance(cell, dict):
+                raise ValueError(f"{label}: results.engines[{eng!r}].by_stratum[{sname!r}] must be an object")
+    for idx, prow in enumerate(res["paired_vs_reference"]):
+        if not isinstance(prow, dict):
+            raise ValueError(f"{label}: results.paired_vs_reference[{idx}] must be an object")
+    for opt in ("control_empty_doc", "replicate_noise"):
+        if res[opt] is not None and not isinstance(res[opt], dict):
+            raise ValueError(f"{label}: results.{opt} must be an object or null")
+    for idx, grow in enumerate(report["grades"]):
+        if not isinstance(grow, dict):
+            raise ValueError(f"{label}: grades[{idx}] must be an object")
     return report
 
 
@@ -1481,7 +1562,7 @@ def _validate_meta(
     pricing = MODEL_PRICING[model]
     if report["provider"] != pricing.provider:
         raise ValueError(f"{name}: provider {report['provider']!r} != pinned {pricing.provider!r}"[:160])
-    if report["pricing"] != pricing.as_json():
+    if not _type_strict_dict_equal(report["pricing"], pricing.as_json()):
         raise ValueError(f"{name}: pricing does not match the pinned MODEL_PRICING entry for {model}")
     effort = report["effort"]
     if pricing.provider == "openai" and effort is not None:
@@ -1577,14 +1658,50 @@ def regrade_report(
     pricing = MODEL_PRICING[report["model"]]
     for i, rec in enumerate(records):
         validate_record(rec, pricing, f"{responses.name} record {i}")
+    expected_count = _expected_plan_count(
+        questions_doc, engines, replicates=report["replicates"], controls=report["controls"]
+    )
+    if len(records) != expected_count:
+        raise ValueError(f"{responses.name}: {len(records)} records but the call plan has {expected_count} calls")
     plan = build_call_plan(questions_doc, engines, replicates=report["replicates"], controls=report["controls"])
     _check_records_match_plan(records, plan, responses.name)
     meta = {key: report[key] for key in META_KEYS}
     return build_report(meta, records, questions_doc)
 
 
+def _expected_plan_count(
+    questions_doc: dict[str, Any],
+    engines: list[dict[str, Any]],
+    *,
+    replicates: int,
+    controls: bool,
+    reference: str = REFERENCE_ENGINE,
+) -> int:
+    """Compute the exact call-plan length arithmetically before allocating any prompt strings."""
+    questions = questions_doc["questions"]
+    by_id = {q["id"]: q for q in questions}
+    total = sum(
+        sum(1 for q in questions if applicable(q, info["thread_mode"]))
+        for info in engines
+    )
+    ref = next((e for e in engines if e["engine"] == reference), None)
+    if ref is not None and replicates > 1:
+        probe_count = sum(1 for qid in questions_doc["replicate_probe_ids"] if applicable(by_id[qid], ref["thread_mode"]))
+        total += (replicates - 1) * probe_count
+    if controls:
+        total += len(questions)
+    return total
+
+
 def _report_paths(qa_dir: Path) -> list[Path]:
-    return sorted((Path(qa_dir) / "results").glob("*.json"))
+    root = Path(qa_dir)
+    results_dir = root / "results"
+    if not results_dir.exists() and not results_dir.is_symlink():
+        return []
+    safe_results = _ensure_contained(root, results_dir)
+    if not safe_results.is_dir():
+        return []
+    return sorted(safe_results.glob("*.json"))
 
 
 # --- Live runner ------------------------------------------------------------------
@@ -1638,13 +1755,37 @@ def check_budget(value: Any) -> Decimal:
     return budget
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
-    """Write via a sibling temp file and ``os.replace`` (UTF-8, LF)."""
+def _stage_temp_text(path: Path, text: str) -> Path:
+    """Stage UTF-8 LF text into a sibling temp file (never follows symlinks)."""
     tmp = path.with_name(f".{path.name}.tmp")
-    tmp.unlink(missing_ok=True)  # removes a stale file or symlink itself, never its target
+    tmp.unlink(missing_ok=True)
     with open(tmp, "x", encoding="utf-8", newline="\n") as fh:
         fh.write(text)
-    os.replace(tmp, path)
+    return tmp
+
+
+def _publish_pair(responses_path: Path, responses_text: str, report_path: Path, report_text: str) -> None:
+    """Stage both artifacts, publish atomically, and roll back if the second replace fails."""
+    resp_tmp: Path | None = None
+    rep_tmp: Path | None = None
+    resp_published = False
+    try:
+        resp_tmp = _stage_temp_text(responses_path, responses_text)
+        rep_tmp = _stage_temp_text(report_path, report_text)
+        os.replace(resp_tmp, responses_path)
+        resp_tmp = None
+        resp_published = True
+        os.replace(rep_tmp, report_path)
+        rep_tmp = None
+    except BaseException:
+        if resp_published:
+            responses_path.unlink(missing_ok=True)
+        raise
+    finally:
+        if resp_tmp is not None:
+            resp_tmp.unlink(missing_ok=True)
+        if rep_tmp is not None:
+            rep_tmp.unlink(missing_ok=True)
 
 
 def _attempt_record(attempt: int, result: CallResult) -> dict[str, Any]:
@@ -1732,6 +1873,7 @@ def run_live(
         transport = transport or providers.urllib_transport
         records = []
         spent = Decimal("0")
+        budget_committed = Decimal("0")
         for spec in plan:
             rec: dict[str, Any] = {k: spec[k] for k in PLAN_FIELDS}
             attempt_records: list[dict[str, Any]] = []
@@ -1742,11 +1884,11 @@ def run_live(
                 rec["document_sha256"] = _sha256_bytes(spec["document"].encode("utf-8"))
                 reserve = attempt_reserve_usd(model, spec["user_prompt"])
                 while True:
-                    if spent > max_cost_usd or spent + reserve > max_cost_usd:
+                    if budget_committed > max_cost_usd or budget_committed + reserve > max_cost_usd:
                         raise BudgetError(
                             "remaining budget insufficient before attempt "
-                            f"(spent=${providers.format_usd(spent)}, next_reserve=${providers.format_usd(reserve)}, "
-                            f"limit=${providers.format_usd(max_cost_usd)})",
+                            f"(spent=${providers.format_usd(spent)}, committed=${providers.format_usd(budget_committed)}, "
+                            f"next_reserve=${providers.format_usd(reserve)}, limit=${providers.format_usd(max_cost_usd)})",
                             spent_usd=spent,
                         )
                     result = providers.call_model(
@@ -1758,7 +1900,19 @@ def run_live(
                         transport=transport,
                     )
                     if result.cost_usd is not None:
-                        spent += Decimal(result.cost_usd)
+                        attempt_cost = Decimal(result.cost_usd)
+                        spent += attempt_cost
+                        budget_committed += attempt_cost
+                    else:
+                        # Unmetered attempt: retain its conservative reserve so retries cannot exceed the budget.
+                        budget_committed += reserve
+                    if spent > max_cost_usd or budget_committed > max_cost_usd:
+                        raise BudgetError(
+                            "observed or committed spend exceeded budget after attempt "
+                            f"(spent=${providers.format_usd(spent)}, committed=${providers.format_usd(budget_committed)}, "
+                            f"limit=${providers.format_usd(max_cost_usd)})",
+                            spent_usd=spent,
+                        )
                     attempt_records.append(_attempt_record(len(attempt_records) + 1, result))
                     if result.http_status in RETRY_HTTP_STATUSES and len(attempt_records) <= MAX_RETRIES:
                         sleep(2.0 ** len(attempt_records))
@@ -1794,8 +1948,7 @@ def run_live(
             ],
         }
         report = build_report(meta, records, questions_doc)
-        _atomic_write_text(responses_path, data.decode("utf-8"))
-        _atomic_write_text(report_path, serialize_json(report))
+        _publish_pair(responses_path, data.decode("utf-8"), report_path, serialize_json(report))
     finally:
         lock_path.unlink(missing_ok=True)
     return report_path, responses_path, report
@@ -2057,11 +2210,15 @@ def check_qa(qa_dir: Path, fixtures_dir: Path, results_dir: Path) -> list[str]:
 
     if not qa_dir.is_dir():
         return [f"{qa_dir}: not a directory"]
-    reports = _report_paths(qa_dir)
+    try:
+        reports = _report_paths(qa_dir)
+    except ValueError as exc:
+        problems.append(f"results: {exc}")
+        reports = []
     for path in reports:
         try:
             new = serialize_json(regrade_report(path, qa_dir, results_dir, fixtures_dir)).encode("utf-8")
-            if new != path.read_bytes():
+            if new != _read_contained(qa_dir, path, path.name):
                 problems.append(f"results/{path.name}: differs from an offline regrade")
         except (OSError, ValueError, KeyError, TypeError) as exc:
             problems.append(f"results/{path.name}: {exc}")
@@ -2072,11 +2229,15 @@ def check_qa(qa_dir: Path, fixtures_dir: Path, results_dir: Path) -> list[str]:
             if path.suffix != ".jsonl" or path.stem not in run_ids:
                 problems.append(f"results/responses/{path.name}: no matching report")
 
-    try:
-        if (qa_dir / "README.md").read_bytes() != expected_readme(qa_dir).encode("utf-8"):
-            problems.append("README.md: differs from a fresh `qa render`")
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        problems.append(f"README.md: {exc}")
+    readme_path = qa_dir / "README.md"
+    if readme_path.is_symlink():
+        problems.append("README.md: symlinks are not allowed under qa/ (never followed)")
+    else:
+        try:
+            if _read_contained(qa_dir, readme_path, "README.md") != expected_readme(qa_dir).encode("utf-8"):
+                problems.append("README.md: differs from a fresh `qa render`")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            problems.append(f"README.md: {exc}")
 
     allowed_top = {"questions.json", "README.md", "results"}
     for path in sorted(qa_dir.rglob("*")):
@@ -2219,7 +2380,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
 
 
 def _cmd_questions(args: argparse.Namespace) -> int:
-    if _missing_dirs("questions", args, "fixtures_dir", *(("qa_dir",) if args.check else ())):
+    if _missing_dirs("questions", args, "fixtures_dir", "qa_dir"):
         return 2
     try:
         text = serialize_questions(generate_questions(Path(args.fixtures_dir)))
@@ -2235,7 +2396,6 @@ def _cmd_questions(args: argparse.Namespace) -> int:
             same = False
         print(f"questions.json: {'unchanged' if same else 'differs'}")
         return 0 if same else 1
-    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8", newline="\n")
     print(f"wrote {path}")
     return 0
@@ -2281,7 +2441,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
     except (OSError, ValueError, KeyError) as exc:
         print(f"qa run: {providers.sanitize_error(str(exc))}", file=sys.stderr)
         return 2
-    print(f"wrote {report_path} and {responses_path}; total cost USD {report['results']['cost']['total_cost_usd']}")
+    cost_row = report["results"]["cost"]
+    unmetered = int(cost_row["unmetered_error_attempts"])
+    extra = f" ({unmetered} unmetered error attempts with unknown billing)" if unmetered else ""
+    print(f"wrote {report_path} and {responses_path}; total metered cost USD {cost_row['total_cost_usd']}{extra}")
     return 0
 
 

@@ -113,11 +113,20 @@ def test_cli_offline_commands_pass_on_committed_tree_and_write_nothing() -> None
     assert _snapshot(QA_DIR) == before
 
 
+def _empty_qa_dir(base: Path, name: str = "qa") -> Path:
+    """Create an isolated empty-run qa directory from questions.json without depending on committed results."""
+    qa_dir = base / name
+    qa_dir.mkdir(parents=True, exist_ok=True)
+    q_bytes = (QA_DIR / "questions.json").read_bytes()
+    (qa_dir / "questions.json").write_bytes(q_bytes)
+    doc = json.loads(q_bytes.decode("utf-8"))
+    readme = qa.render_qa_readme(doc, [], qa._sha256_bytes(q_bytes))
+    (qa_dir / "README.md").write_text(readme, encoding="utf-8", newline="\n")
+    return qa_dir
+
+
 def test_regrade_with_no_committed_runs_reports_it(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    qa_dir = tmp_path / "qa"
-    qa_dir.mkdir()
-    for name in ("questions.json", "README.md"):
-        shutil.copy2(QA_DIR / name, qa_dir / name)
+    qa_dir = _empty_qa_dir(tmp_path)
     assert not (qa_dir / "results").exists()
     assert cli.main(["qa", "regrade", "--check", "--qa-dir", str(qa_dir)]) == 0
     assert "No committed QA live runs to regrade" in capsys.readouterr().out
@@ -494,8 +503,8 @@ def test_pricing_catalog_is_exact_decimal() -> None:
     assert cached == {
         "claude-haiku-5-5": Decimal("0.01"),
         "claude-sonnet-5-5": Decimal("0.20"),
-        "gpt-5.4-mini-2026-03-17": Decimal("0.375"),
-        "gpt-6-luna": Decimal("0.05"),
+        "gpt-5.4-mini-2026-03-17": Decimal("0.075"),
+        "gpt-6-luna": Decimal("0.01"),
     }
     assert haiku.as_json()["cached_input_per_mtok"] == "0.01"
     assert qp.MODEL_PRICING["gpt-5.4-mini-2026-03-17"].batch_input == Decimal("0.375")
@@ -895,11 +904,11 @@ def _set_rec(index: int, **fields: Any) -> Callable[[list[dict[str, Any]]], list
 @pytest.mark.parametrize(
     ("mutate", "match"),
     [
-        (lambda r: [r[0], dict(r[0])], "duplicate or out-of-order"),
+        (lambda r: [r[0], dict(r[0])], "call plan has"),
         (lambda r: r[:-1], "call plan has"),
         (lambda r: [*r, dict(r[-1])], "call plan has"),
         (lambda r: [x for x in r if x["kind"] != "control"], "call plan has"),
-        (lambda r: [x for x in r if x["kind"] != "replicate"], "out-of-order"),
+        (lambda r: [x for x in r if x["kind"] != "replicate"], "call plan has"),
         (_swap01, "out-of-order"),
         (_set_rec(0, document_sha256="0" * 64), "document_sha256"),
         (lambda r: [_missing_conversion_copy(r[0]), *r[1:]], "missing_conversion state"),
@@ -1138,11 +1147,10 @@ def test_regrade_and_check_refuse_symlinked_responses_dir(live_run: dict[str, An
 
 
 def test_check_never_reads_file_symlinks_escaping_qa(tmp_path: Path) -> None:
-    qa_dir = tmp_path / "qa"
-    shutil.copytree(QA_DIR, qa_dir)
+    qa_dir = _empty_qa_dir(tmp_path)
     outside = tmp_path / "outside.json"
     outside.write_text('{"schema": "email-bench-qa/1"}', encoding="utf-8")
-    (qa_dir / "results").mkdir()
+    (qa_dir / "results").mkdir(exist_ok=True)
     (qa_dir / "results" / "evil.json").symlink_to(outside)
     problems = qa.check_qa(qa_dir, FIXTURES_DIR, RESULTS_DIR)
     assert any(p.startswith("results/evil.json: symlinks are not allowed") for p in problems)
@@ -1201,9 +1209,8 @@ def test_render_rejects_non_integer_counts_and_escapes_metadata(live_run: dict[s
 
 
 def test_expected_readme_validates_report_structure(tmp_path: Path) -> None:
-    qa_dir = tmp_path / "qa"
-    shutil.copytree(QA_DIR, qa_dir)
-    (qa_dir / "results").mkdir()
+    qa_dir = _empty_qa_dir(tmp_path)
+    (qa_dir / "results").mkdir(exist_ok=True)
     bad = qa_dir / "results" / "junk.json"
     for payload in ({"schema": "nope"}, {"schema": qa.REPORT_SCHEMA}, ["x"]):
         bad.write_text(json.dumps(payload), encoding="utf-8", newline="\n")
@@ -1337,8 +1344,8 @@ def test_openai_cached_prompt_tokens_are_priced_at_cached_rate() -> None:
     mini = qp.MODEL_PRICING["gpt-5.4-mini-2026-03-17"]
     usage = {"prompt_tokens": 2000, "completion_tokens": 20, "prompt_tokens_details": {"cached_tokens": 1000}}
     result = qp.parse_openai_response(200, openai_reply('{"answer": "a"}', usage=usage)[1], mini)
-    # 1000 * 0.75/1M + 1000 * 0.375/1M + 20 * 4.50/1M
-    assert result.cost_usd == "0.001215" and result.cached_input_tokens == 1000 and result.input_tokens == 2000
+    # 1000 * 0.75/1M + 1000 * 0.075/1M + 20 * 4.50/1M = 0.000750 + 0.000075 + 0.000090
+    assert result.cost_usd == "0.000915" and result.cached_input_tokens == 1000 and result.input_tokens == 2000
     for bad in ({"cached_tokens": 2001}, {"cached_tokens": -1}, {"cached_tokens": False}, "x"):
         usage = {"prompt_tokens": 2000, "completion_tokens": 20, "prompt_tokens_details": bad}
         r = qp.parse_openai_response(200, openai_reply('{"answer": "a"}', usage=usage)[1], mini)
@@ -1432,9 +1439,8 @@ def test_cli_reports_incurred_spend_on_budget_stop(
 
 def test_existing_lock_blocks_a_run_before_any_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", ANTHROPIC_KEY)
-    qa_dir = tmp_path / "qa"
-    shutil.copytree(QA_DIR, qa_dir)
-    (qa_dir / "results").mkdir()
+    qa_dir = _empty_qa_dir(tmp_path)
+    (qa_dir / "results").mkdir(exist_ok=True)
     (qa_dir / "results" / ".r1.lock").write_text("", encoding="utf-8")
     with pytest.raises(ValueError, match="locked"):
         _stdlib_run(tmp_path, lambda *_: anthropic_reply('{"answer": null}'))
@@ -1446,12 +1452,18 @@ def test_concurrent_run_with_same_id_is_refused(tmp_path: Path, monkeypatch: pyt
     monkeypatch.setenv("ANTHROPIC_API_KEY", ANTHROPIC_KEY)
     inner: list[BaseException] = []
     inner_calls: list[Any] = []
+    qa_dir_ref = tmp_path / "qa"
 
     def responder(*_args: Any) -> tuple[int, bytes]:
         if not inner:
             second = FakeTransport(lambda *_: anthropic_reply('{"answer": null}'))
             try:
-                _stdlib_run(tmp_path, lambda *_: anthropic_reply('{"answer": null}'))
+                qa.run_live(
+                    provider="anthropic", model="claude-haiku-5-5", effort="medium",
+                    engines=qa.select_engines(RESULTS_DIR, ["stdlib-email"]), replicates=1, controls=False,
+                    max_cost_usd=Decimal("1.00"), qa_dir=qa_dir_ref, transport=second, run_id="r1",
+                    sleep=lambda _: None,
+                )
             except ValueError as exc:
                 inner.append(exc)
             inner_calls.extend(second.calls)
@@ -1619,6 +1631,7 @@ def test_tl04_full_name_alias_is_backed_by_the_from_header() -> None:
         ["qa", "plan", "--results-dir", "{missing}"],
         ["qa", "plan", "--fixtures-dir", "{missing}"],
         ["qa", "questions", "--check", "--qa-dir", "{missing}"],
+        ["qa", "questions", "--qa-dir", "{missing}"],
         ["qa", "questions", "--fixtures-dir", "{missing}"],
         ["qa", "run", "--results-dir", "{missing}"],
         ["qa", "regrade", "--check", "--qa-dir", "{missing}"],
@@ -1665,3 +1678,178 @@ def test_record_schema_matches_call_result_fields() -> None:
     call_fields = set(qp.CallResult(call_status="ok").as_json())
     assert set(qa.RECORD_KEYS) == call_fields | set(qa.PLAN_FIELDS) | {"document_sha256", "attempts", "attempt_records"}
     assert set(qa.ATTEMPT_KEYS) - {"attempt"} <= call_fields
+
+
+# --- g2 delta review regressions (F3-F7, F10/G1-G7, F12, F15, F17, F21-F22) ---
+
+
+def test_g2_f3_pricing_bool_rejects_integer_one(live_run: dict[str, Any], tmp_path: Path) -> None:
+    def _patch(rep: dict[str, Any]) -> None:
+        rep["pricing"]["fixed_weight_snapshot"] = 1
+
+    _regrade_rejects(_forge(live_run, tmp_path, "f3int", report=_patch), "pricing")
+
+
+def test_g2_f4_empty_engine_version_rejected_in_discovery(tmp_path: Path) -> None:
+    results = _results_copy(tmp_path)
+    for rel in ("stdlib-email.json", "outputs/stdlib-email.json"):
+        p = results / rel
+        obj = json.loads(p.read_text(encoding="utf-8"))
+        obj.pop("engine_version", None)
+        p.write_text(json.dumps(obj, indent=2) + "\n", encoding="utf-8", newline="\n")
+    # Update outputs_sha256 so only engine_version is missing.
+    out_sha = qa._sha256_bytes((results / "outputs" / "stdlib-email.json").read_bytes())
+    rep_p = results / "stdlib-email.json"
+    rep = json.loads(rep_p.read_text(encoding="utf-8"))
+    rep["outputs_sha256"] = out_sha
+    rep_p.write_text(json.dumps(rep, indent=2) + "\n", encoding="utf-8", newline="\n")
+    with pytest.raises(ValueError, match="engine_version must be a non-empty string"):
+        qa.discover_engines(results)
+
+
+def test_g2_f5_readme_and_fixture_symlinks_rejected_before_read(tmp_path: Path) -> None:
+    qa_dir = _empty_qa_dir(tmp_path)
+    outside = tmp_path / "outside.md"
+    outside.write_text("secret", encoding="utf-8")
+    (qa_dir / "README.md").unlink()
+    (qa_dir / "README.md").symlink_to(outside)
+    problems = qa.check_qa(qa_dir, FIXTURES_DIR, RESULTS_DIR)
+    assert any("README.md: symlinks are not allowed" in p for p in problems)
+    # Symlinked fixture escaping fixtures_dir is rejected in generate_questions.
+    fx_dir = tmp_path / "fx"
+    shutil.copytree(FIXTURES_DIR, fx_dir)
+    out_eml = tmp_path / "escape.eml"
+    src = fx_dir / "rich_02_newsletter_stub_vs_html.eml"
+    shutil.move(str(src), out_eml)
+    src.symlink_to(out_eml)
+    with pytest.raises(ValueError, match="symlink escapes"):
+        qa.generate_questions(fx_dir)
+
+
+def test_g2_f6_malformed_nested_status_counts_raises_value_error(live_run: dict[str, Any]) -> None:
+    report = json.loads(json.dumps(live_run["report"]))
+    report["results"]["engines"]["stdlib-email"]["status_counts"] = []
+    with pytest.raises(ValueError, match="status_counts / by_stratum must be objects"):
+        qa.validate_report_shape(report, "bad.json")
+
+
+def test_g2_f7_env_var_secret_marker_redacted_in_live_200_response() -> None:
+    haiku = qp.MODEL_PRICING["claude-haiku-5-5"]
+    body = anthropic_reply('{"answer": "OPENAI_API_KEY=synthetic-value"}')[1]
+    res = qp.parse_anthropic_response(200, body, haiku)
+    assert res.call_status == "api_error" and res.parsed_answer is None and res.raw_text is None
+    assert res.error == qp.SECRET_REDACTED_ERROR
+
+
+def test_g2_g1_final_call_overspend_raises_budget_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", ANTHROPIC_KEY)
+    # 35 cheap calls then the 36th (final) call bills $0.100005 against a $0.005904 budget.
+    seen = {"n": 0}
+
+    def _late_spike(*_args: Any) -> tuple[int, bytes]:
+        seen["n"] += 1
+        if seen["n"] == 36:
+            return anthropic_reply('{"answer": null}', inp=1_000_000, out=10)
+        return anthropic_reply('{"answer": null}', inp=100, out=5)
+
+    _fake, qa_dir, exc = _stdlib_run(tmp_path, _late_spike, budget="0.010000")
+    assert isinstance(exc, qa.BudgetError) and exc.spent_usd > Decimal("0.100000")
+    assert not (qa_dir / "results" / "r1.json").exists()
+
+
+def test_g2_g2_unmetered_retries_consume_budget_reserve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", ANTHROPIC_KEY)
+    # Budget covers ~36 calls (stdlib-email conservative estimate is ~$0.006); unmetered 503 retries must not run 108 calls!
+    plan = qa.build_call_plan(qa.load_questions(QA_DIR), qa.select_engines(RESULTS_DIR, ["stdlib-email"]), replicates=1, controls=False)
+    est = qa.summarize_plan(plan, provider="anthropic", model="claude-haiku-5-5", effort="medium", replicates=1)["cost_usd"]["standard_conservative_estimate"]
+    fake, _qa_dir, exc = _stdlib_run(tmp_path, lambda *_: (503, b"service unavailable"), budget=est)
+    assert isinstance(exc, qa.BudgetError)
+    assert len(fake.calls) <= 36, f"unmetered retries ran {len(fake.calls)} calls past budget"
+
+
+def test_g2_f12_huge_usage_count_is_unmetered_not_crash() -> None:
+    haiku = qp.MODEL_PRICING["claude-haiku-5-5"]
+    body = anthropic_reply('{"answer": "ok"}', inp=10**32, out=10)[1]
+    res = qp.parse_anthropic_response(200, body, haiku)
+    assert res.call_status == "ok" and res.usage_reported is False and res.cost_usd is None
+
+
+def test_g2_f15_openai_length_plus_refusal_is_invalid_schema() -> None:
+    mini = qp.MODEL_PRICING["gpt-5.4-mini-2026-03-17"]
+    payload = json.dumps({
+        "id": "chatcmpl-trunc",
+        "model": "gpt-5.4-mini-2026-03-17",
+        "choices": [{"finish_reason": "length", "message": {"content": None, "refusal": "partial refusal"}}],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 256},
+    }).encode("utf-8")
+    res = qp.parse_openai_response(200, payload, mini)
+    assert res.call_status == "invalid_schema"
+
+
+def test_g2_f17_unrelated_number_or_word_in_fact_cannot_bind_gold() -> None:
+    tp06 = dict(BANK["tp-06"], expected="$14")  # "April 14" must not bind a "$" spend question!
+    with pytest.raises(ValueError, match="not bound"):
+        qa._check_expected_binding(tp06)
+    tp01 = dict(BANK["tp-01"], expected="seconds")  # person_name thread_fact must bind speaker only!
+    with pytest.raises(ValueError, match="not bound"):
+        qa._check_expected_binding(tp01)
+
+
+def test_g2_f22_discover_engines_rejects_empty_directory_directly(tmp_path: Path) -> None:
+    empty = tmp_path / "empty_results"
+    empty.mkdir()
+    with pytest.raises(ValueError, match="no valid engine reports"):
+        qa.discover_engines(empty)
+
+
+def test_g2_g3_validate_record_rejects_inconsistent_http_and_stop_reason(live_run: dict[str, Any]) -> None:
+    pricing = qp.MODEL_PRICING["claude-haiku-5-5"]
+    records = qa.parse_records(live_run["responses_path"].read_bytes())
+    base = next(r for r in records if r["call_status"] == "ok")
+    bad_http = json.loads(json.dumps(base))
+    bad_http["http_status"] = 503
+    bad_http["attempt_records"][-1]["http_status"] = 503
+    with pytest.raises(ValueError, match="requires http_status 200"):
+        qa.validate_record(bad_http, pricing)
+    bad_stop = json.loads(json.dumps(base))
+    bad_stop["stop_reason"] = "refusal"
+    with pytest.raises(ValueError, match="stop_reason 'refusal' cannot be ok"):
+        qa.validate_record(bad_stop, pricing)
+
+
+def test_g2_g4_regrade_rejects_huge_replicates_before_plan_allocation(
+    live_run: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    called = {"n": 0}
+    orig = qa.build_call_plan
+
+    def _spy(*args: Any, **kwargs: Any) -> Any:
+        called["n"] += 1
+        return orig(*args, **kwargs)
+
+    qa_dir = _forge(live_run, tmp_path, "g4", report=lambda r: r.__setitem__("replicates", 1_000_000))
+    monkeypatch.setattr(qa, "build_call_plan", _spy)
+    with pytest.raises(ValueError, match="call plan has"):
+        qa.regrade_report(qa_dir / "results" / RUN_REPORT, qa_dir, RESULTS_DIR)
+    assert called["n"] == 0, "build_call_plan must not allocate prompts before count check"
+
+
+def test_g2_g5_publish_pair_rolls_back_responses_on_report_replace_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resp = tmp_path / "r.jsonl"
+    rep = tmp_path / "r.json"
+    orig_replace = os.replace
+    calls = {"n": 0}
+
+    def _fail_second(src: Any, dst: Any) -> None:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError("simulated disk full")
+        orig_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", _fail_second)
+    with pytest.raises(OSError, match="simulated disk full"):
+        qa._publish_pair(resp, "{}\n", rep, "{}\n")
+    assert not resp.exists() and not rep.exists()
+    assert list(tmp_path.iterdir()) == [], "temp files and rolled-back responses must all be cleaned up"

@@ -9,7 +9,7 @@ at request time and are never returned, logged, or embedded in error strings.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 import json
 import os
 import re
@@ -103,7 +103,7 @@ MODEL_PRICING: dict[str, ModelPricing] = {
         provider="openai",
         input=Decimal("0.75"),
         output=Decimal("4.50"),
-        cached_input=Decimal("0.375"),
+        cached_input=Decimal("0.075"),
         batch_input=Decimal("0.375"),
         batch_output=Decimal("2.25"),
         fixed_weight_snapshot=True,
@@ -113,7 +113,7 @@ MODEL_PRICING: dict[str, ModelPricing] = {
         provider="openai",
         input=Decimal("0.10"),
         output=Decimal("0.50"),
-        cached_input=Decimal("0.05"),
+        cached_input=Decimal("0.01"),
         batch_input=Decimal("0.05"),
         batch_output=Decimal("0.25"),
         fixed_weight_snapshot=False,
@@ -184,6 +184,7 @@ _SECRET_PATTERNS = (
     re.compile(r"\bsk-[A-Za-z0-9_\-]{8,}"),
     re.compile(r"(?i)bearer\s+[A-Za-z0-9._\-]+"),
     re.compile(r"(?i)(x-api-key|authorization)\s*[:=]\s*\S+"),
+    re.compile(r"(?:ANTHROPIC|OPENAI)_API_KEY\s*="),
 )
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]+")
 
@@ -326,22 +327,28 @@ def _apply_usage(result: CallResult, pricing: ModelPricing, usage: dict[str, int
         result.usage_reported = False
         result.cost_usd = None
         return
+    try:
+        cost = format_usd(
+            compute_cost(
+                pricing,
+                usage["input_tokens"],
+                usage["output_tokens"],
+                usage["cache_read_input_tokens"],
+                usage["cache_creation_input_tokens"],
+                cached_input_tokens=usage["cached_input_tokens"],
+            )
+        )
+    except (InvalidOperation, OverflowError, ValueError):
+        result.usage_reported = False
+        result.cost_usd = None
+        return
     result.usage_reported = True
     result.input_tokens = usage["input_tokens"]
     result.output_tokens = usage["output_tokens"]
     result.cache_read_input_tokens = usage["cache_read_input_tokens"]
     result.cache_creation_input_tokens = usage["cache_creation_input_tokens"]
     result.cached_input_tokens = usage["cached_input_tokens"]
-    result.cost_usd = format_usd(
-        compute_cost(
-            pricing,
-            result.input_tokens,
-            result.output_tokens,
-            result.cache_read_input_tokens,
-            result.cache_creation_input_tokens,
-            cached_input_tokens=result.cached_input_tokens,
-        )
-    )
+    result.cost_usd = cost
 
 
 def _anthropic_usage(payload: Any) -> dict[str, int] | None:
@@ -470,12 +477,12 @@ def parse_anthropic_response(status: int, data: bytes, pricing: ModelPricing, ke
         if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str)
     )
     result.raw_text = text
-    if result.stop_reason == "refusal":
-        result.call_status = "refused"
-        return _finalize(result, key)
     if result.stop_reason == "max_tokens":
         # Truncated output is never trusted, even if the JSON happens to close.
         result.call_status = "invalid_schema"
+        return _finalize(result, key)
+    if result.stop_reason == "refusal":
+        result.call_status = "refused"
         return _finalize(result, key)
     valid, answer = parse_answer_json(text)
     if not valid:
@@ -543,16 +550,17 @@ def parse_openai_response(status: int, data: bytes, pricing: ModelPricing, key: 
     )
     _apply_usage(result, pricing, _openai_usage(payload))
     refusal = message.get("refusal")
+    text = message.get("content")
+    if result.stop_reason == "length":
+        # Truncated output is never trusted, even if refusal text or JSON happens to appear.
+        result.raw_text = refusal if isinstance(refusal, str) and refusal else (text if isinstance(text, str) else None)
+        result.call_status = "invalid_schema"
+        return _finalize(result, key)
     if isinstance(refusal, str) and refusal:
         result.call_status = "refused"
         result.raw_text = refusal
         return _finalize(result, key)
-    text = message.get("content")
     result.raw_text = text if isinstance(text, str) else None
-    if result.stop_reason == "length":
-        # Truncated output is never trusted, even if the JSON happens to close.
-        result.call_status = "invalid_schema"
-        return _finalize(result, key)
     valid, answer = parse_answer_json(text) if isinstance(text, str) else (False, None)
     if not valid:
         result.call_status = "invalid_schema"
