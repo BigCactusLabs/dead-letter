@@ -275,3 +275,36 @@ def test_path_b_skips_split_when_only_quoted_content_present(
             "STRUCTURED mutated QUOTED-only content: LATEST=%r STRUCTURED=%r"
             % (latest_zone.content, structured_zone.content)
         )
+
+
+def test_outlook_2003_wrapped_header_block_is_one_section(tmp_path: pathlib.Path) -> None:
+    # #359: a source newline inside the Sent: value used to split the block in two.
+    html = (
+        "<p>Hi. I am fine.</p>"
+        "<div><hr>"
+        "<p><b>From:</b> Alexander L [mailto:abc@example.com] <br>\n"
+        "<b>Sent:</b> Friday, June 27, 2014 12:06\nPM<br>\n"
+        "<b>To:</b> Alexander<br>\n"
+        "<b>Subject:</b> Test message</p></div>"
+        "<p>Hello! How are you?</p><p>Sasha.</p>"
+    )
+    source = tmp_path / "outlook2003.eml"
+    source.write_text(
+        "From: a@example.com\nSubject: Re: Test message\nMIME-Version: 1.0\n"
+        "Content-Type: text/html; charset=utf-8\n\n" + html,
+        encoding="utf-8",
+    )
+    output = tmp_path / "outlook2003.md"
+
+    result = pipeline_module.convert(
+        source, output=output, options=ConvertOptions(thread_mode=ThreadMode.STRUCTURED)
+    )
+
+    assert result.success
+    markdown = output.read_text(encoding="utf-8")
+    assert "thread_messages: 1\n" in markdown
+    assert markdown.count("\n## ") == 1
+    assert (
+        "## From Alexander L [mailto:abc@example.com] (Friday, June 27, 2014 12:06 PM) — Test message\n\n"
+        "Hello! How are you?\n\nSasha."
+    ) in markdown
