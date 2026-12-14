@@ -1,0 +1,77 @@
+email-to-markdown-bench external corpus
+=======================================
+
+The files under fixtures/ and upstream/ in this directory were authored by the
+third-party projects listed below and are redistributed under their licenses,
+whose full texts are in LICENSES/. Native .eml/.mbox fixtures are byte-for-byte
+copies of the upstream files. Each fixtures/quotequail_*.eml and fixtures/talon_*.eml
+file is a modified form of the upstream HTML file: eight neutral header lines and a
+blank line were prepended (see wrap_html_as_eml in ../external.py); the unmodified
+upstream file is kept in upstream/. The labels in fixtures/ground_truth.json are
+derived from the upstream projects' own tests and expected-parse files.
+
+mailatlas
+---------
+Repository: https://github.com/mailatlas/sample-data
+Commit: 8ca5cfb37fa836dcc0f61030c472f0daa5f78ec4
+License: MIT (LICENSES/mailatlas-MIT.txt)
+Copyright (c) 2026 Chirag Agrawal (from the upstream LICENSE).
+Files:
+  fixtures/eml/atlas-founder-forward.eml -> fixtures/mailatlas_founder_forward.eml
+  fixtures/eml/atlas-inline-chart.eml -> fixtures/mailatlas_inline_chart.eml
+  fixtures/eml/atlas-market-map.eml -> fixtures/mailatlas_market_map.eml
+  fixtures/mbox/atlas-demo.mbox -> fixtures/mailatlas_demo.mbox
+
+stalwart
+--------
+Repository: https://github.com/stalwartlabs/mail-parser
+Commit: e296401e8a91aabf96e8689e3ff9e5eec44d376a
+License: Apache-2.0 OR MIT (LICENSES/stalwart-Apache-2.0.txt, LICENSES/stalwart-MIT.txt)
+The upstream license texts carry no copyright line; see the upstream repository for its authors.
+Files:
+  resources/eml/regressions/alternative-related-image.eml -> fixtures/stalwart_alternative_related_image.eml
+  resources/eml/regressions/decoding-accessors.eml -> fixtures/stalwart_decoding_accessors.eml
+  resources/eml/regressions/fold-after-parameter-equals.eml -> fixtures/stalwart_fold_after_parameter_equals.eml
+  resources/eml/regressions/mixed-message.eml -> fixtures/stalwart_mixed_message.eml
+  resources/eml/regressions/mixed-pdf.eml -> fixtures/stalwart_mixed_pdf.eml
+  resources/eml/regressions/mixed-text-image-html.eml -> fixtures/stalwart_mixed_text_image_html.eml
+  resources/eml/regressions/multipart-basic.eml -> fixtures/stalwart_multipart_basic.eml
+  resources/eml/regressions/nested-encoded-message.eml -> fixtures/stalwart_nested_encoded_message.eml
+  resources/eml/regressions/nested-inline-message.eml -> fixtures/stalwart_nested_inline_message.eml
+  resources/eml/regressions/related-cid-inline-image.eml -> fixtures/stalwart_related_cid_inline_image.eml
+  resources/eml/regressions/unstructured-fields.eml -> fixtures/stalwart_unstructured_fields.eml
+
+quotequail
+----------
+Repository: https://github.com/closeio/quotequail
+Commit: 16a6f5f25302e0c3868367000dac16a5ce829f89
+License: MIT (LICENSES/quotequail-MIT.txt)
+Copyright (c) 2015 Elastic Inc. (Close.io) (from the upstream LICENSE).
+Files:
+  tests/files/apple_forward.html -> fixtures/quotequail_apple_forward.eml (unmodified copy: upstream/quotequail/apple_forward.html)
+  tests/files/apple_reply.html -> fixtures/quotequail_apple_reply.eml (unmodified copy: upstream/quotequail/apple_reply.html)
+  tests/files/gmail_forward.html -> fixtures/quotequail_gmail_forward.eml (unmodified copy: upstream/quotequail/gmail_forward.html)
+  tests/files/gmail_reply.html -> fixtures/quotequail_gmail_reply.eml (unmodified copy: upstream/quotequail/gmail_reply.html)
+  tests/files/ios_mail_reply_unescaped_address.html -> fixtures/quotequail_ios_mail_reply.eml (unmodified copy: upstream/quotequail/ios_mail_reply_unescaped_address.html)
+  tests/files/mailru_forward.html -> fixtures/quotequail_mailru_forward.eml (unmodified copy: upstream/quotequail/mailru_forward.html)
+  tests/files/outlook_forward.html -> fixtures/quotequail_outlook_forward.eml (unmodified copy: upstream/quotequail/outlook_forward.html)
+  tests/files/thunderbird_forward.html -> fixtures/quotequail_thunderbird_forward.eml (unmodified copy: upstream/quotequail/thunderbird_forward.html)
+  tests/files/yahoo_reply_unescaped_address.html -> fixtures/quotequail_yahoo_reply.eml (unmodified copy: upstream/quotequail/yahoo_reply_unescaped_address.html)
+
+talon
+-----
+Repository: https://github.com/mailgun/talon
+Commit: 44d1fa5e5b511734f9ed2eeb727dc57218446c22
+License: Apache-2.0 (LICENSES/talon-Apache-2.0.txt)
+The upstream Apache-2.0 LICENSE carries no copyright line; see the upstream repository for its authors.
+Files:
+  tests/fixtures/html_replies/gmail.html -> fixtures/talon_gmail.eml (unmodified copy: upstream/talon/gmail.html)
+  tests/fixtures/html_replies/hotmail.html -> fixtures/talon_hotmail.eml (unmodified copy: upstream/talon/hotmail.html)
+  tests/fixtures/html_replies/mail_ru.html -> fixtures/talon_mail_ru.eml (unmodified copy: upstream/talon/mail_ru.html)
+  tests/fixtures/html_replies/ms_outlook_2003.html -> fixtures/talon_ms_outlook_2003.eml (unmodified copy: upstream/talon/ms_outlook_2003.html)
+  tests/fixtures/html_replies/ms_outlook_2007.html -> fixtures/talon_ms_outlook_2007.eml (unmodified copy: upstream/talon/ms_outlook_2007.html)
+  tests/fixtures/html_replies/ms_outlook_2010.html -> fixtures/talon_ms_outlook_2010.eml (unmodified copy: upstream/talon/ms_outlook_2010.html)
+  tests/fixtures/html_replies/thunderbird.html -> fixtures/talon_thunderbird.eml (unmodified copy: upstream/talon/thunderbird.html)
+  tests/fixtures/html_replies/windows_mail.html -> fixtures/talon_windows_mail.eml (unmodified copy: upstream/talon/windows_mail.html)
+  tests/fixtures/html_replies/yahoo.html -> fixtures/talon_yahoo.eml (unmodified copy: upstream/talon/yahoo.html)
+  tests/fixtures/html_replies/yandex_ru.html -> fixtures/talon_yandex_ru.eml (unmodified copy: upstream/talon/yandex_ru.html)

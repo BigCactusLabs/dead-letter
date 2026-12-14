@@ -256,6 +256,18 @@ def test_gitattributes_covers_byte_exact_benchmark_artifacts() -> None:
         "benchmarks/email_bench/results/outputs/*.json",
         "benchmarks/email_bench/results/*.json",
         "benchmarks/email_bench/charts/*.svg",
+        "benchmarks/email_bench/external/**",
     ):
         assert rules.get(pattern) == ["-text"], pattern
     assert rules.get("benchmarks/email_bench/README.md") == ["text", "eol=lf"]
+
+
+def test_external_corpus_files_are_byte_exact_and_metadata_is_lf() -> None:
+    external = BENCH_DIR / "external"
+    files = [p for p in sorted(external.rglob("*")) if p.is_file()]
+    assert files
+    for path in files:
+        rel = path.relative_to(external).as_posix()
+        if rel.startswith(("fixtures/", "upstream/")) and rel != "fixtures/ground_truth.json":
+            continue  # upstream bytes are verbatim (some Stalwart fixtures are CRLF on purpose)
+        assert b"\r" not in path.read_bytes(), rel

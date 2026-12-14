@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The email benchmark has an independently authored external corpus track in
+  `benchmarks/email_bench/external/` (#343): 14 `.eml` and 1 `.mbox` from
+  MailAtlas and Stalwart `mail-parser`, and 19 HTML reply/forward bodies from
+  Quotequail and Talon wrapped in a neutral envelope, pinned by commit, license
+  and SHA-256, with labels derived from the upstream projects' test
+  assertions, expected parses, manifests and fixture content. It reports
+  per-axis scores only (no composite), and
+  `python -m benchmarks.email_bench external check` audits it offline in CI.
+
 ### Changed
 
 - A message forwarded as an attachment (`message/rfc822`, including

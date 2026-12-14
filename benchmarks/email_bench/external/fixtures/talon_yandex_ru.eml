@@ -1,0 +1,10 @@
+From: External Fixture Sender <sender@external-bench.example>
+To: External Fixture Recipient <recipient@external-bench.example>
+Date: Mon, 01 Jan 2024 12:00:00 +0000
+Subject: External Quote Fixture talon_yandex_ru
+Message-ID: <talon_yandex_ru@external-bench.example>
+MIME-Version: 1.0
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: 8bit
+
+<p>Hi. I am fine.<br /><br />Thanks,<br />Alex<br /><br />26.06.2014, 14:41, "Alexander L" &lt;<a href="mailto:abc@example.com">abc@example.com</a>&gt;:</p><blockquote> Hello! How are you?<br /><br /> Thanks,<br /> Sasha.</blockquote>

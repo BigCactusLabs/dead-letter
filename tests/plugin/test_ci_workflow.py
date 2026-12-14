@@ -62,7 +62,9 @@ def test_email_bench_windows_job_checks_byte_exact_artifacts_offline():
         "python -m benchmarks.email_bench generate --check",
         "python -m benchmarks.email_bench rescore --check",
         "python -m benchmarks.email_bench render --check --update-readme",
+        "python -m benchmarks.email_bench external check",
     ]
+    assert "benchmarks/email_bench/external/" in attrs["run"]
 
 
 def test_email_bench_windows_job_is_a_required_gate():

@@ -1,0 +1,770 @@
+{
+  "schema": "email-bench-external-provenance/1",
+  "sources": {
+    "mailatlas": {
+      "repository": "https://github.com/mailatlas/sample-data",
+      "commit": "8ca5cfb37fa836dcc0f61030c472f0daa5f78ec4",
+      "license": "MIT",
+      "license_files": [
+        "LICENSES/mailatlas-MIT.txt"
+      ]
+    },
+    "stalwart": {
+      "repository": "https://github.com/stalwartlabs/mail-parser",
+      "commit": "e296401e8a91aabf96e8689e3ff9e5eec44d376a",
+      "license": "Apache-2.0 OR MIT",
+      "license_files": [
+        "LICENSES/stalwart-Apache-2.0.txt",
+        "LICENSES/stalwart-MIT.txt"
+      ]
+    },
+    "quotequail": {
+      "repository": "https://github.com/closeio/quotequail",
+      "commit": "16a6f5f25302e0c3868367000dac16a5ce829f89",
+      "license": "MIT",
+      "license_files": [
+        "LICENSES/quotequail-MIT.txt"
+      ]
+    },
+    "talon": {
+      "repository": "https://github.com/mailgun/talon",
+      "commit": "44d1fa5e5b511734f9ed2eeb727dc57218446c22",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSES/talon-Apache-2.0.txt"
+      ]
+    }
+  },
+  "fixtures": [
+    {
+      "id": "mailatlas_founder_forward",
+      "fixture": "fixtures/mailatlas_founder_forward.eml",
+      "source": "mailatlas",
+      "track": "native_eml",
+      "repository": "https://github.com/mailatlas/sample-data",
+      "commit": "8ca5cfb37fa836dcc0f61030c472f0daa5f78ec4",
+      "upstream_path": "fixtures/eml/atlas-founder-forward.eml",
+      "license": "MIT",
+      "license_files": [
+        "LICENSES/mailatlas-MIT.txt"
+      ],
+      "upstream_sha256": "e059488ae781c5b553fbee946ede29456b305a074ffd883dbf7379fc539cb270",
+      "fixture_sha256": "e059488ae781c5b553fbee946ede29456b305a074ffd883dbf7379fc539cb270",
+      "label_upstream_paths": [
+        "fixtures.md",
+        "fixtures/eml/atlas-founder-forward.eml"
+      ],
+      "origin_evidence": "fixtures.md manifest: \"Forwarded-message wrapper used to exercise forwarded-header and boilerplate cleanup.\"; the manifest states every fixture is synthetic and avoids real people's addresses."
+    },
+    {
+      "id": "mailatlas_inline_chart",
+      "fixture": "fixtures/mailatlas_inline_chart.eml",
+      "source": "mailatlas",
+      "track": "native_eml",
+      "repository": "https://github.com/mailatlas/sample-data",
+      "commit": "8ca5cfb37fa836dcc0f61030c472f0daa5f78ec4",
+      "upstream_path": "fixtures/eml/atlas-inline-chart.eml",
+      "license": "MIT",
+      "license_files": [
+        "LICENSES/mailatlas-MIT.txt"
+      ],
+      "upstream_sha256": "8023c0ace33b6e3cdd096e5b8351cea48b8f744f8b1f070b95ef1c1b7d47ece4",
+      "fixture_sha256": "8023c0ace33b6e3cdd096e5b8351cea48b8f744f8b1f070b95ef1c1b7d47ece4",
+      "label_upstream_paths": [
+        "fixtures.md",
+        "fixtures/eml/atlas-inline-chart.eml"
+      ],
+      "origin_evidence": "fixtures.md manifest: \"Multipart HTML email with an inline SVG image used to exercise HTML snapshot and inline asset extraction.\"; the manifest states every fixture is synthetic and avoids real people's addresses."
+    },
+    {
+      "id": "mailatlas_market_map",
+      "fixture": "fixtures/mailatlas_market_map.eml",
+      "source": "mailatlas",
+      "track": "native_eml",
+      "repository": "https://github.com/mailatlas/sample-data",
+      "commit": "8ca5cfb37fa836dcc0f61030c472f0daa5f78ec4",
+      "upstream_path": "fixtures/eml/atlas-market-map.eml",
+      "license": "MIT",
+      "license_files": [
+        "LICENSES/mailatlas-MIT.txt"
+      ],
+      "upstream_sha256": "1f48c8f109e7462de63a8a0961cecf633f516b63b09120e38190f27208df7c73",
+      "fixture_sha256": "1f48c8f109e7462de63a8a0961cecf633f516b63b09120e38190f27208df7c73",
+      "label_upstream_paths": [
+        "fixtures.md",
+        "fixtures/eml/atlas-market-map.eml"
+      ],
+      "origin_evidence": "fixtures.md manifest: \"Plain-text market brief used for basic ingest and metadata checks.\"; the manifest states every fixture is synthetic and avoids real people's addresses."
+    },
+    {
+      "id": "stalwart_alternative_related_image",
+      "fixture": "fixtures/stalwart_alternative_related_image.eml",
+      "source": "stalwart",
+      "track": "native_eml",
+      "repository": "https://github.com/stalwartlabs/mail-parser",
+      "commit": "e296401e8a91aabf96e8689e3ff9e5eec44d376a",
+      "upstream_path": "resources/eml/regressions/alternative-related-image.eml",
+      "license": "Apache-2.0 OR MIT",
+      "license_files": [
+        "LICENSES/stalwart-Apache-2.0.txt",
+        "LICENSES/stalwart-MIT.txt"
+      ],
+      "upstream_sha256": "fd22cc99c039548b3045f833d8492f55e8645674a62b72f58d8ebb964b44a19a",
+      "fixture_sha256": "fd22cc99c039548b3045f833d8492f55e8645674a62b72f58d8ebb964b44a19a",
+      "label_upstream_paths": [
+        "resources/eml/regressions/README.md",
+        "resources/eml/regressions/alternative-related-image.json"
+      ],
+      "origin_evidence": "resources/eml/regressions/README.md: \"#67: image inside `multipart/related` inside `multipart/alternative`.\""
+    },
+    {
+      "id": "stalwart_decoding_accessors",
+      "fixture": "fixtures/stalwart_decoding_accessors.eml",
+      "source": "stalwart",
+      "track": "native_eml",
+      "repository": "https://github.com/stalwartlabs/mail-parser",
+      "commit": "e296401e8a91aabf96e8689e3ff9e5eec44d376a",
+      "upstream_path": "resources/eml/regressions/decoding-accessors.eml",
+      "license": "Apache-2.0 OR MIT",
+      "license_files": [
+        "LICENSES/stalwart-Apache-2.0.txt",
+        "LICENSES/stalwart-MIT.txt"
+      ],
+      "upstream_sha256": "a2f64ae0c429bfc77ee868fbeefa71a117d6de9f3d0d2f107dc301bc14802a50",
+      "fixture_sha256": "a2f64ae0c429bfc77ee868fbeefa71a117d6de9f3d0d2f107dc301bc14802a50",
+      "label_upstream_paths": [
+        "resources/eml/regressions/README.md",
+        "resources/eml/regressions/decoding-accessors.json"
+      ],
+      "origin_evidence": "resources/eml/regressions/README.md: \"`decoding_accessors`: quoted-printable text and base64 binary parts.\""
+    },
+    {
+      "id": "stalwart_fold_after_parameter_equals",
+      "fixture": "fixtures/stalwart_fold_after_parameter_equals.eml",
+      "source": "stalwart",
+      "track": "native_eml",
+      "repository": "https://github.com/stalwartlabs/mail-parser",
+      "commit": "e296401e8a91aabf96e8689e3ff9e5eec44d376a",
+      "upstream_path": "resources/eml/regressions/fold-after-parameter-equals.eml",
+      "license": "Apache-2.0 OR MIT",
+      "license_files": [
+        "LICENSES/stalwart-Apache-2.0.txt",
+        "LICENSES/stalwart-MIT.txt"
+      ],
+      "upstream_sha256": "8cd1ade9eeccafa768413b39d4717bb86fe4f9ecccfb8961f13c3e99a33ce6a9",
+      "fixture_sha256": "8cd1ade9eeccafa768413b39d4717bb86fe4f9ecccfb8961f13c3e99a33ce6a9",
+      "label_upstream_paths": [
+        "resources/eml/regressions/README.md",
+        "resources/eml/regressions/fold-after-parameter-equals.json"
+      ],
+      "origin_evidence": "resources/eml/regressions/README.md: \"#165, `fold_after_parameter_equals`: a folded line right after `=` in the `boundary`, `name` and `filename` parameters.\""
+    },
+    {
+      "id": "stalwart_mixed_message",
+      "fixture": "fixtures/stalwart_mixed_message.eml",
+      "source": "stalwart",
+      "track": "native_eml",
+      "repository": "https://github.com/stalwartlabs/mail-parser",
+      "commit": "e296401e8a91aabf96e8689e3ff9e5eec44d376a",
+      "upstream_path": "resources/eml/regressions/mixed-message.eml",
+      "license": "Apache-2.0 OR MIT",
+      "license_files": [
+        "LICENSES/stalwart-Apache-2.0.txt",
+        "LICENSES/stalwart-MIT.txt"
+      ],
+      "upstream_sha256": "b74b9e91c771d14e61e7717ecc3ec193b2ff04e08819f1176fb9c19033bf55b1",
+      "fixture_sha256": "b74b9e91c771d14e61e7717ecc3ec193b2ff04e08819f1176fb9c19033bf55b1",
+      "label_upstream_paths": [
+        "resources/eml/regressions/README.md",
+        "resources/eml/regressions/mixed-message.json"
+      ],
+      "origin_evidence": "resources/eml/regressions/README.md: \"RFC 8621 `hasAttachment`: attached message without disposition.\""
+    },
+    {
+      "id": "stalwart_mixed_pdf",
+      "fixture": "fixtures/stalwart_mixed_pdf.eml",
+      "source": "stalwart",
+      "track": "native_eml",
+      "repository": "https://github.com/stalwartlabs/mail-parser",
+      "commit": "e296401e8a91aabf96e8689e3ff9e5eec44d376a",
+      "upstream_path": "resources/eml/regressions/mixed-pdf.eml",
+      "license": "Apache-2.0 OR MIT",
+      "license_files": [
+        "LICENSES/stalwart-Apache-2.0.txt",
+        "LICENSES/stalwart-MIT.txt"
+      ],
+      "upstream_sha256": "9d41f5acb043ccccd52f8c0759976d64186a970a438f1dfdfea75c2080dfb0cb",
+      "fixture_sha256": "9d41f5acb043ccccd52f8c0759976d64186a970a438f1dfdfea75c2080dfb0cb",
+      "label_upstream_paths": [
+        "resources/eml/regressions/README.md",
+        "resources/eml/regressions/mixed-pdf.json"
+      ],
+      "origin_evidence": "resources/eml/regressions/README.md: \"RFC 8621 `hasAttachment`: PDF without disposition.\""
+    },
+    {
+      "id": "stalwart_mixed_text_image_html",
+      "fixture": "fixtures/stalwart_mixed_text_image_html.eml",
+      "source": "stalwart",
+      "track": "native_eml",
+      "repository": "https://github.com/stalwartlabs/mail-parser",
+      "commit": "e296401e8a91aabf96e8689e3ff9e5eec44d376a",
+      "upstream_path": "resources/eml/regressions/mixed-text-image-html.eml",
+      "license": "Apache-2.0 OR MIT",
+      "license_files": [
+        "LICENSES/stalwart-Apache-2.0.txt",
+        "LICENSES/stalwart-MIT.txt"
+      ],
+      "upstream_sha256": "21d3e661eb3c9339407996718f5770a4982d8dcb245e33e5162479802b26fcef",
+      "fixture_sha256": "21d3e661eb3c9339407996718f5770a4982d8dcb245e33e5162479802b26fcef",
+      "label_upstream_paths": [
+        "resources/eml/regressions/README.md",
+        "resources/eml/regressions/mixed-text-image-html.json"
+      ],
+      "origin_evidence": "resources/eml/regressions/README.md: \"#73: text and HTML bodies converted for `text_bodies` and `html_bodies`; read by `issue_73_text_bodies_yield_text`.\""
+    },
+    {
+      "id": "stalwart_multipart_basic",
+      "fixture": "fixtures/stalwart_multipart_basic.eml",
+      "source": "stalwart",
+      "track": "native_eml",
+      "repository": "https://github.com/stalwartlabs/mail-parser",
+      "commit": "e296401e8a91aabf96e8689e3ff9e5eec44d376a",
+      "upstream_path": "resources/eml/regressions/multipart-basic.eml",
+      "license": "Apache-2.0 OR MIT",
+      "license_files": [
+        "LICENSES/stalwart-Apache-2.0.txt",
+        "LICENSES/stalwart-MIT.txt"
+      ],
+      "upstream_sha256": "080a4d11e9145c28f53bd0fc04ed4ad7ecc90ebd555ccf95ad76e0401ff625c3",
+      "fixture_sha256": "080a4d11e9145c28f53bd0fc04ed4ad7ecc90ebd555ccf95ad76e0401ff625c3",
+      "label_upstream_paths": [
+        "resources/eml/regressions/README.md",
+        "resources/eml/regressions/multipart-basic.json"
+      ],
+      "origin_evidence": "resources/eml/regressions/README.md: \"`MULTIPART`: preamble, text and HTML parts, epilogue; read by `multipart_structure`, `depth_and_part_limits`, `headers_only`, `buffer_reuse_and_ownership`, `message_is_send_sync_and_covariant` and `mutated_inputs_never_panic` (seed).\""
+    },
+    {
+      "id": "stalwart_nested_encoded_message",
+      "fixture": "fixtures/stalwart_nested_encoded_message.eml",
+      "source": "stalwart",
+      "track": "native_eml",
+      "repository": "https://github.com/stalwartlabs/mail-parser",
+      "commit": "e296401e8a91aabf96e8689e3ff9e5eec44d376a",
+      "upstream_path": "resources/eml/regressions/nested-encoded-message.eml",
+      "license": "Apache-2.0 OR MIT",
+      "license_files": [
+        "LICENSES/stalwart-Apache-2.0.txt",
+        "LICENSES/stalwart-MIT.txt"
+      ],
+      "upstream_sha256": "a018bd0144a858cd5ebc8b4fad63b0913d0b74914d5a1893b468f6306a231c7b",
+      "fixture_sha256": "a018bd0144a858cd5ebc8b4fad63b0913d0b74914d5a1893b468f6306a231c7b",
+      "label_upstream_paths": [
+        "resources/eml/regressions/README.md",
+        "resources/eml/regressions/nested-encoded-message.json"
+      ],
+      "origin_evidence": "resources/eml/regressions/README.md: \"Formerly generated by `encoded_message(\"inner\", \"inner body\\n\")`: a base64 `message/rfc822` part; read by `nested_encoded_message`, `serialize_message` and `mutated_inputs_never_panic` (seed).\""
+    },
+    {
+      "id": "stalwart_nested_inline_message",
+      "fixture": "fixtures/stalwart_nested_inline_message.eml",
+      "source": "stalwart",
+      "track": "native_eml",
+      "repository": "https://github.com/stalwartlabs/mail-parser",
+      "commit": "e296401e8a91aabf96e8689e3ff9e5eec44d376a",
+      "upstream_path": "resources/eml/regressions/nested-inline-message.eml",
+      "license": "Apache-2.0 OR MIT",
+      "license_files": [
+        "LICENSES/stalwart-Apache-2.0.txt",
+        "LICENSES/stalwart-MIT.txt"
+      ],
+      "upstream_sha256": "f74e6f00ea43563249a6ef9d1355e59453d09a2e241b9c4ebd176353401def3b",
+      "fixture_sha256": "f74e6f00ea43563249a6ef9d1355e59453d09a2e241b9c4ebd176353401def3b",
+      "label_upstream_paths": [
+        "resources/eml/regressions/README.md",
+        "resources/eml/regressions/nested-inline-message.json"
+      ],
+      "origin_evidence": "resources/eml/regressions/README.md: \"`NESTED_INLINE`: a `message/rfc822` part; read by `nested_inline_message`, `buffer_reuse_and_ownership`, `serialize_message` and `mutated_inputs_never_panic` (seed).\""
+    },
+    {
+      "id": "stalwart_related_cid_inline_image",
+      "fixture": "fixtures/stalwart_related_cid_inline_image.eml",
+      "source": "stalwart",
+      "track": "native_eml",
+      "repository": "https://github.com/stalwartlabs/mail-parser",
+      "commit": "e296401e8a91aabf96e8689e3ff9e5eec44d376a",
+      "upstream_path": "resources/eml/regressions/related-cid-inline-image.eml",
+      "license": "Apache-2.0 OR MIT",
+      "license_files": [
+        "LICENSES/stalwart-Apache-2.0.txt",
+        "LICENSES/stalwart-MIT.txt"
+      ],
+      "upstream_sha256": "390890bc9677e1cb4da3c0ad91ad60ca17e44c7122430a7f87d19b02dec45e14",
+      "fixture_sha256": "390890bc9677e1cb4da3c0ad91ad60ca17e44c7122430a7f87d19b02dec45e14",
+      "label_upstream_paths": [
+        "resources/eml/regressions/README.md",
+        "resources/eml/regressions/related-cid-inline-image.json"
+      ],
+      "origin_evidence": "resources/eml/regressions/README.md: \"#70 and RFC 8621 `hasAttachment`: a cid image marked inline in `multipart/related`.\""
+    },
+    {
+      "id": "stalwart_unstructured_fields",
+      "fixture": "fixtures/stalwart_unstructured_fields.eml",
+      "source": "stalwart",
+      "track": "native_eml",
+      "repository": "https://github.com/stalwartlabs/mail-parser",
+      "commit": "e296401e8a91aabf96e8689e3ff9e5eec44d376a",
+      "upstream_path": "resources/eml/regressions/unstructured-fields.eml",
+      "license": "Apache-2.0 OR MIT",
+      "license_files": [
+        "LICENSES/stalwart-Apache-2.0.txt",
+        "LICENSES/stalwart-MIT.txt"
+      ],
+      "upstream_sha256": "6b106ff33417654aeaa912552cf48636f2d0c48a07323173cc2562446cf7dc2d",
+      "fixture_sha256": "6b106ff33417654aeaa912552cf48636f2d0c48a07323173cc2562446cf7dc2d",
+      "label_upstream_paths": [
+        "resources/eml/regressions/README.md",
+        "resources/eml/regressions/unstructured-fields.json"
+      ],
+      "origin_evidence": "resources/eml/regressions/README.md: \"Unstructured parser: Subject, Comments and Content-Description with encoded words and folds.\""
+    },
+    {
+      "id": "mailatlas_demo",
+      "fixture": "fixtures/mailatlas_demo.mbox",
+      "source": "mailatlas",
+      "track": "native_mbox",
+      "repository": "https://github.com/mailatlas/sample-data",
+      "commit": "8ca5cfb37fa836dcc0f61030c472f0daa5f78ec4",
+      "upstream_path": "fixtures/mbox/atlas-demo.mbox",
+      "license": "MIT",
+      "license_files": [
+        "LICENSES/mailatlas-MIT.txt"
+      ],
+      "upstream_sha256": "288d2caffa859217573fe475c83c96e73ad9d5eb8a9fcc5d44d834dd6acbfc78",
+      "fixture_sha256": "288d2caffa859217573fe475c83c96e73ad9d5eb8a9fcc5d44d834dd6acbfc78",
+      "label_upstream_paths": [
+        "fixtures.md",
+        "fixtures/mbox/atlas-demo.mbox"
+      ],
+      "origin_evidence": "fixtures.md manifest: \"Mailbox archive containing multiple synthetic messages for archive ingest examples.\"; the manifest states every fixture is synthetic."
+    },
+    {
+      "id": "quotequail_apple_forward",
+      "fixture": "fixtures/quotequail_apple_forward.eml",
+      "source": "quotequail",
+      "track": "wrapped_html",
+      "repository": "https://github.com/closeio/quotequail",
+      "commit": "16a6f5f25302e0c3868367000dac16a5ce829f89",
+      "upstream_path": "tests/files/apple_forward.html",
+      "license": "MIT",
+      "license_files": [
+        "LICENSES/quotequail-MIT.txt"
+      ],
+      "upstream_sha256": "da2d28e9fc2aa24ec01c6afbde4c7a757b429f182cff85458d04bc8f8f4fdbe7",
+      "fixture_sha256": "9a7e70c243951a7767f21b8ff4a845f29a777f8c96ed169a44703421b21ed049",
+      "label_upstream_paths": [
+        "tests/test_unwrap_html.py"
+      ],
+      "origin_evidence": "Input fixture of quotequail tests/test_unwrap_html.py::test_unwrap_html_file; addresses use example domains.",
+      "upstream_copy": "upstream/quotequail/apple_forward.html"
+    },
+    {
+      "id": "quotequail_apple_reply",
+      "fixture": "fixtures/quotequail_apple_reply.eml",
+      "source": "quotequail",
+      "track": "wrapped_html",
+      "repository": "https://github.com/closeio/quotequail",
+      "commit": "16a6f5f25302e0c3868367000dac16a5ce829f89",
+      "upstream_path": "tests/files/apple_reply.html",
+      "license": "MIT",
+      "license_files": [
+        "LICENSES/quotequail-MIT.txt"
+      ],
+      "upstream_sha256": "ac9190794d79e159731cae75665a65d45b977f2c5d13c6ddc9f2042a380557aa",
+      "fixture_sha256": "4699cb4e58cae18e62f134cc9d1da5e1d1aef9162090e9f8c23821b7b6e2604b",
+      "label_upstream_paths": [
+        "tests/test_unwrap_html.py"
+      ],
+      "origin_evidence": "Input fixture of quotequail tests/test_unwrap_html.py::test_unwrap_html_file; addresses use example domains.",
+      "upstream_copy": "upstream/quotequail/apple_reply.html"
+    },
+    {
+      "id": "quotequail_gmail_forward",
+      "fixture": "fixtures/quotequail_gmail_forward.eml",
+      "source": "quotequail",
+      "track": "wrapped_html",
+      "repository": "https://github.com/closeio/quotequail",
+      "commit": "16a6f5f25302e0c3868367000dac16a5ce829f89",
+      "upstream_path": "tests/files/gmail_forward.html",
+      "license": "MIT",
+      "license_files": [
+        "LICENSES/quotequail-MIT.txt"
+      ],
+      "upstream_sha256": "ded54a8e860eee2963d87c06b814e2e86102d07a3761a8643e5c1a64452917c3",
+      "fixture_sha256": "ee28cbf56e5d8aeee2398f42bfa98a2dde7f13ae9176a909a2bd5dcdf0704dcc",
+      "label_upstream_paths": [
+        "tests/test_unwrap_html.py"
+      ],
+      "origin_evidence": "Input fixture of quotequail tests/test_unwrap_html.py::test_unwrap_html_file; addresses use example domains.",
+      "upstream_copy": "upstream/quotequail/gmail_forward.html"
+    },
+    {
+      "id": "quotequail_gmail_reply",
+      "fixture": "fixtures/quotequail_gmail_reply.eml",
+      "source": "quotequail",
+      "track": "wrapped_html",
+      "repository": "https://github.com/closeio/quotequail",
+      "commit": "16a6f5f25302e0c3868367000dac16a5ce829f89",
+      "upstream_path": "tests/files/gmail_reply.html",
+      "license": "MIT",
+      "license_files": [
+        "LICENSES/quotequail-MIT.txt"
+      ],
+      "upstream_sha256": "a4f35b1f25859f8d194fe14aee04399353ccd725f892c69db597bc127a9272d1",
+      "fixture_sha256": "090bbba7c97a4ea5893180357d297c2739607bb75e088d37c2e776fce486c5e3",
+      "label_upstream_paths": [
+        "tests/test_unwrap_html.py"
+      ],
+      "origin_evidence": "Input fixture of quotequail tests/test_unwrap_html.py::test_unwrap_html_file; addresses use example domains.",
+      "upstream_copy": "upstream/quotequail/gmail_reply.html"
+    },
+    {
+      "id": "quotequail_ios_mail_reply",
+      "fixture": "fixtures/quotequail_ios_mail_reply.eml",
+      "source": "quotequail",
+      "track": "wrapped_html",
+      "repository": "https://github.com/closeio/quotequail",
+      "commit": "16a6f5f25302e0c3868367000dac16a5ce829f89",
+      "upstream_path": "tests/files/ios_mail_reply_unescaped_address.html",
+      "license": "MIT",
+      "license_files": [
+        "LICENSES/quotequail-MIT.txt"
+      ],
+      "upstream_sha256": "3ec79c8204ae750554f0a5cd1d294b708cb070db26b7a6134f6fc166e060803d",
+      "fixture_sha256": "cbc699254f55e8f5379ba160fc448813ec34386a05ab6d6ffba05b1df75985a0",
+      "label_upstream_paths": [
+        "tests/test_unwrap_html.py"
+      ],
+      "origin_evidence": "Input fixture of quotequail tests/test_unwrap_html.py::test_unwrap_html_ios_mail_reply_with_unescaped_address; addresses use example domains.",
+      "upstream_copy": "upstream/quotequail/ios_mail_reply_unescaped_address.html"
+    },
+    {
+      "id": "quotequail_mailru_forward",
+      "fixture": "fixtures/quotequail_mailru_forward.eml",
+      "source": "quotequail",
+      "track": "wrapped_html",
+      "repository": "https://github.com/closeio/quotequail",
+      "commit": "16a6f5f25302e0c3868367000dac16a5ce829f89",
+      "upstream_path": "tests/files/mailru_forward.html",
+      "license": "MIT",
+      "license_files": [
+        "LICENSES/quotequail-MIT.txt"
+      ],
+      "upstream_sha256": "467fcb55105386ffdc71e9edc2165d364f1ee34b22ea8ae4f3bdf7cfaca6f6e6",
+      "fixture_sha256": "2daf7aca1e79395bb32c1f63e7a4a101f8231562d46effbae7bfd07719680f10",
+      "label_upstream_paths": [
+        "tests/test_unwrap_html.py",
+        "tests/files/mailru_forward_unwrapped.html"
+      ],
+      "origin_evidence": "Input fixture of quotequail tests/test_unwrap_html.py::test_mailru_forward; addresses use example domains.",
+      "upstream_copy": "upstream/quotequail/mailru_forward.html"
+    },
+    {
+      "id": "quotequail_outlook_forward",
+      "fixture": "fixtures/quotequail_outlook_forward.eml",
+      "source": "quotequail",
+      "track": "wrapped_html",
+      "repository": "https://github.com/closeio/quotequail",
+      "commit": "16a6f5f25302e0c3868367000dac16a5ce829f89",
+      "upstream_path": "tests/files/outlook_forward.html",
+      "license": "MIT",
+      "license_files": [
+        "LICENSES/quotequail-MIT.txt"
+      ],
+      "upstream_sha256": "c1452b7881d32663a3e465ece5959f0bfb7cd2fc10401bc91012db57cf9ec108",
+      "fixture_sha256": "a40860a5acd2846bc31d8a33439c4f31f3e8cb05e89b8d8257ac7275b051ef22",
+      "label_upstream_paths": [
+        "tests/test_unwrap_html.py",
+        "tests/files/outlook_forward_unwrapped.html",
+        "tests/files/outlook_forward_unwrapped_top.html"
+      ],
+      "origin_evidence": "Input fixture of quotequail tests/test_unwrap_html.py::test_outlook_forward; addresses use example domains.",
+      "upstream_copy": "upstream/quotequail/outlook_forward.html"
+    },
+    {
+      "id": "quotequail_thunderbird_forward",
+      "fixture": "fixtures/quotequail_thunderbird_forward.eml",
+      "source": "quotequail",
+      "track": "wrapped_html",
+      "repository": "https://github.com/closeio/quotequail",
+      "commit": "16a6f5f25302e0c3868367000dac16a5ce829f89",
+      "upstream_path": "tests/files/thunderbird_forward.html",
+      "license": "MIT",
+      "license_files": [
+        "LICENSES/quotequail-MIT.txt"
+      ],
+      "upstream_sha256": "b38b988287498714c7de96d79dd3d37c11e45098f0c9d978ffe31694d71265b6",
+      "fixture_sha256": "e5221dc5c050c9025a5a265a7ddf11bdce56d105e604fb41fcc5de0b2c7da80f",
+      "label_upstream_paths": [
+        "tests/test_unwrap_html.py",
+        "tests/files/thunderbird_forward_unwrapped.html"
+      ],
+      "origin_evidence": "Input fixture of quotequail tests/test_unwrap_html.py::test_thunderbird_forward; addresses use example domains.",
+      "upstream_copy": "upstream/quotequail/thunderbird_forward.html"
+    },
+    {
+      "id": "quotequail_yahoo_reply",
+      "fixture": "fixtures/quotequail_yahoo_reply.eml",
+      "source": "quotequail",
+      "track": "wrapped_html",
+      "repository": "https://github.com/closeio/quotequail",
+      "commit": "16a6f5f25302e0c3868367000dac16a5ce829f89",
+      "upstream_path": "tests/files/yahoo_reply_unescaped_address.html",
+      "license": "MIT",
+      "license_files": [
+        "LICENSES/quotequail-MIT.txt"
+      ],
+      "upstream_sha256": "1c4d393a3ffecef9d7743742cda4c47ebeb74e5b8604b5ff3b6c9550cb1a63b9",
+      "fixture_sha256": "4338971bbaba72a881ef435742c6eef4068eec934e4785328b569291e03e594c",
+      "label_upstream_paths": [
+        "tests/test_unwrap_html.py"
+      ],
+      "origin_evidence": "Input fixture of quotequail tests/test_unwrap_html.py::test_unwrap_html_yahoo_reply_with_unescaped_address; addresses use example domains.",
+      "upstream_copy": "upstream/quotequail/yahoo_reply_unescaped_address.html"
+    },
+    {
+      "id": "talon_gmail",
+      "fixture": "fixtures/talon_gmail.eml",
+      "source": "talon",
+      "track": "wrapped_html",
+      "repository": "https://github.com/mailgun/talon",
+      "commit": "44d1fa5e5b511734f9ed2eeb727dc57218446c22",
+      "upstream_path": "tests/fixtures/html_replies/gmail.html",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSES/talon-Apache-2.0.txt"
+      ],
+      "upstream_sha256": "38f6854fb470a233314dca78bda72e1ee3c10db05a24e2626f58981d29fb8887",
+      "fixture_sha256": "9055857adefcbe14bbefe0985029cddb7f107b911ff7c6012767a0203ef0ba04",
+      "label_upstream_paths": [
+        "tests/html_quotations_test.py"
+      ],
+      "origin_evidence": "Input fixture of talon tests/html_quotations_test.py::test_gmail_reply (extract_reply_and_check).",
+      "upstream_copy": "upstream/talon/gmail.html"
+    },
+    {
+      "id": "talon_hotmail",
+      "fixture": "fixtures/talon_hotmail.eml",
+      "source": "talon",
+      "track": "wrapped_html",
+      "repository": "https://github.com/mailgun/talon",
+      "commit": "44d1fa5e5b511734f9ed2eeb727dc57218446c22",
+      "upstream_path": "tests/fixtures/html_replies/hotmail.html",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSES/talon-Apache-2.0.txt"
+      ],
+      "upstream_sha256": "80049dddbbdf05c743184bf6d71eabe6cd95d8e0b9fe110cabd0e2448bf71e1b",
+      "fixture_sha256": "d544b06b97f388b9eccf4342c7ca6106daa513e0b1d22600bc7b64c6f0927c19",
+      "label_upstream_paths": [
+        "tests/html_quotations_test.py"
+      ],
+      "origin_evidence": "Input fixture of talon tests/html_quotations_test.py::test_hotmail_reply (extract_reply_and_check).",
+      "upstream_copy": "upstream/talon/hotmail.html"
+    },
+    {
+      "id": "talon_mail_ru",
+      "fixture": "fixtures/talon_mail_ru.eml",
+      "source": "talon",
+      "track": "wrapped_html",
+      "repository": "https://github.com/mailgun/talon",
+      "commit": "44d1fa5e5b511734f9ed2eeb727dc57218446c22",
+      "upstream_path": "tests/fixtures/html_replies/mail_ru.html",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSES/talon-Apache-2.0.txt"
+      ],
+      "upstream_sha256": "6ce6649aab2cd4975affdea9e609a9064f91d2e0f25778e2cc3d493554c6df92",
+      "fixture_sha256": "e1e5217fc09f0b60ccc612bff67b79450d1f9ec19667fda60929f84d59821ece",
+      "label_upstream_paths": [
+        "tests/html_quotations_test.py"
+      ],
+      "origin_evidence": "Input fixture of talon tests/html_quotations_test.py::test_mail_ru_reply (extract_reply_and_check).",
+      "upstream_copy": "upstream/talon/mail_ru.html"
+    },
+    {
+      "id": "talon_ms_outlook_2003",
+      "fixture": "fixtures/talon_ms_outlook_2003.eml",
+      "source": "talon",
+      "track": "wrapped_html",
+      "repository": "https://github.com/mailgun/talon",
+      "commit": "44d1fa5e5b511734f9ed2eeb727dc57218446c22",
+      "upstream_path": "tests/fixtures/html_replies/ms_outlook_2003.html",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSES/talon-Apache-2.0.txt"
+      ],
+      "upstream_sha256": "06d983e608cfd951cf0682927b68e971f5d42a1a5d85843d212f3555b9e93e14",
+      "fixture_sha256": "46ddec2074432284f38066b6abec7b66ea3b4da12552ded2cdc12b6a9dba54e5",
+      "label_upstream_paths": [
+        "tests/html_quotations_test.py"
+      ],
+      "origin_evidence": "Input fixture of talon tests/html_quotations_test.py::test_ms_outlook_2003_reply (extract_reply_and_check).",
+      "upstream_copy": "upstream/talon/ms_outlook_2003.html"
+    },
+    {
+      "id": "talon_ms_outlook_2007",
+      "fixture": "fixtures/talon_ms_outlook_2007.eml",
+      "source": "talon",
+      "track": "wrapped_html",
+      "repository": "https://github.com/mailgun/talon",
+      "commit": "44d1fa5e5b511734f9ed2eeb727dc57218446c22",
+      "upstream_path": "tests/fixtures/html_replies/ms_outlook_2007.html",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSES/talon-Apache-2.0.txt"
+      ],
+      "upstream_sha256": "6608c3cba96362eb45db0c6c85653caabff6f760fe5f3f979a2d7222b7cffdf4",
+      "fixture_sha256": "8f42b68274cd0678af7d1c283829b78df101074ed6a09a8994a4e578f89ce38f",
+      "label_upstream_paths": [
+        "tests/html_quotations_test.py"
+      ],
+      "origin_evidence": "Input fixture of talon tests/html_quotations_test.py::test_ms_outlook_2007_reply (extract_reply_and_check).",
+      "upstream_copy": "upstream/talon/ms_outlook_2007.html"
+    },
+    {
+      "id": "talon_ms_outlook_2010",
+      "fixture": "fixtures/talon_ms_outlook_2010.eml",
+      "source": "talon",
+      "track": "wrapped_html",
+      "repository": "https://github.com/mailgun/talon",
+      "commit": "44d1fa5e5b511734f9ed2eeb727dc57218446c22",
+      "upstream_path": "tests/fixtures/html_replies/ms_outlook_2010.html",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSES/talon-Apache-2.0.txt"
+      ],
+      "upstream_sha256": "355f6b8b46615524c0cb8e68b0aee8bfed698a84a3baabb1dccde4ca31c3bb0e",
+      "fixture_sha256": "d260eed8b014b41c9b790b55ee6cacebc35c51aa28927a6ecfca9ea1ce130cf9",
+      "label_upstream_paths": [
+        "tests/html_quotations_test.py"
+      ],
+      "origin_evidence": "Input fixture of talon tests/html_quotations_test.py::test_ms_outlook_2010_reply (extract_reply_and_check).",
+      "upstream_copy": "upstream/talon/ms_outlook_2010.html"
+    },
+    {
+      "id": "talon_thunderbird",
+      "fixture": "fixtures/talon_thunderbird.eml",
+      "source": "talon",
+      "track": "wrapped_html",
+      "repository": "https://github.com/mailgun/talon",
+      "commit": "44d1fa5e5b511734f9ed2eeb727dc57218446c22",
+      "upstream_path": "tests/fixtures/html_replies/thunderbird.html",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSES/talon-Apache-2.0.txt"
+      ],
+      "upstream_sha256": "07200374aee88d68db6f29e3c5c3aa2ea7739cc0624a61aadb3681138996603e",
+      "fixture_sha256": "8153908b6aad1172dcbf19b84652e5f966d0d01d1e0def24e8b9921d1e7f6152",
+      "label_upstream_paths": [
+        "tests/html_quotations_test.py"
+      ],
+      "origin_evidence": "Input fixture of talon tests/html_quotations_test.py::test_thunderbird_reply (extract_reply_and_check).",
+      "upstream_copy": "upstream/talon/thunderbird.html"
+    },
+    {
+      "id": "talon_windows_mail",
+      "fixture": "fixtures/talon_windows_mail.eml",
+      "source": "talon",
+      "track": "wrapped_html",
+      "repository": "https://github.com/mailgun/talon",
+      "commit": "44d1fa5e5b511734f9ed2eeb727dc57218446c22",
+      "upstream_path": "tests/fixtures/html_replies/windows_mail.html",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSES/talon-Apache-2.0.txt"
+      ],
+      "upstream_sha256": "91ab25f5eb499b63c03ac08af3558fcbafeb8c6ba1d3b15f58493ef85f3c284d",
+      "fixture_sha256": "7dfc88640d9a3e2eae2b47fc940277461e8eb563ac6dc60086ef632461f41c3a",
+      "label_upstream_paths": [
+        "tests/html_quotations_test.py"
+      ],
+      "origin_evidence": "Input fixture of talon tests/html_quotations_test.py::test_windows_mail_reply (extract_reply_and_check).",
+      "upstream_copy": "upstream/talon/windows_mail.html"
+    },
+    {
+      "id": "talon_yahoo",
+      "fixture": "fixtures/talon_yahoo.eml",
+      "source": "talon",
+      "track": "wrapped_html",
+      "repository": "https://github.com/mailgun/talon",
+      "commit": "44d1fa5e5b511734f9ed2eeb727dc57218446c22",
+      "upstream_path": "tests/fixtures/html_replies/yahoo.html",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSES/talon-Apache-2.0.txt"
+      ],
+      "upstream_sha256": "7d10259870ef2131babb9c60c7922a1661c6828bc506f1a0039ced2c36ba21e2",
+      "fixture_sha256": "76db032e09aa06dc02a8aac7b5cf23e06d8043681307be31af9ad26a98db48f3",
+      "label_upstream_paths": [
+        "tests/html_quotations_test.py"
+      ],
+      "origin_evidence": "Input fixture of talon tests/html_quotations_test.py::test_yahoo_reply (extract_reply_and_check).",
+      "upstream_copy": "upstream/talon/yahoo.html"
+    },
+    {
+      "id": "talon_yandex_ru",
+      "fixture": "fixtures/talon_yandex_ru.eml",
+      "source": "talon",
+      "track": "wrapped_html",
+      "repository": "https://github.com/mailgun/talon",
+      "commit": "44d1fa5e5b511734f9ed2eeb727dc57218446c22",
+      "upstream_path": "tests/fixtures/html_replies/yandex_ru.html",
+      "license": "Apache-2.0",
+      "license_files": [
+        "LICENSES/talon-Apache-2.0.txt"
+      ],
+      "upstream_sha256": "fef7c8634da6e6b9f3784f5d11d75ad84d701ffb8e0f41d18b8b602fbd3f2a22",
+      "fixture_sha256": "e171bbc97bbd3433f10b903c83d2b67ab72024529861773781f9ebafb6a804ec",
+      "label_upstream_paths": [
+        "tests/html_quotations_test.py"
+      ],
+      "origin_evidence": "Input fixture of talon tests/html_quotations_test.py::test_yandex_ru_reply (extract_reply_and_check).",
+      "upstream_copy": "upstream/talon/yandex_ru.html"
+    }
+  ],
+  "excluded_candidates": [
+    {
+      "source": "github/email_reply_parser",
+      "repository": "https://github.com/github/email_reply_parser",
+      "commit": "8d1b096e622832572f9ba6c9a44c67d9379694e3",
+      "license": "MIT",
+      "reason": "real riak-users@lists.basho.com mailing-list posts (email_1_1 to email_1_3, email_long_quote), real GitHub issue messages (email_1_4, email_1_6, email_1_7, greedy_on, email_one_is_not_on, pathological), a real Google Apps Sync notice (email_2_1), and tiny .txt bodies that full-thread engines pass through verbatim."
+    },
+    {
+      "source": "mailgun/talon standard_replies/*.eml, reply-quotations-share-block.eml, signature/",
+      "repository": "https://github.com/mailgun/talon",
+      "commit": "44d1fa5e5b511734f9ed2eeb727dc57218446c22",
+      "license": "Apache-2.0",
+      "reason": "personal addresses (lsloan6@nyc.rr.com, adam@tictail.com), undocumented booking prose, and Enron/personal-mail signature training data."
+    },
+    {
+      "source": "stalwartlabs/mail-parser resources/eml/regressions/readme-example.eml",
+      "repository": "https://github.com/stalwartlabs/mail-parser",
+      "commit": "e296401e8a91aabf96e8689e3ff9e5eec44d376a",
+      "license": "Apache-2.0 OR MIT",
+      "reason": "uses the registered, non-RFC-2606 domain vandelay.com."
+    },
+    {
+      "source": "postalsys/synthetic-email-corpus",
+      "repository": "https://github.com/postalsys/synthetic-email-corpus",
+      "license": "CC-BY-4.0",
+      "reason": "CC-BY-4.0 is outside the Apache-2.0/MIT set vendored here."
+    },
+    {
+      "source": "docling-project/docling",
+      "repository": "https://github.com/docling-project/docling",
+      "license": "MIT",
+      "reason": "its synthetic .eml test files are held out because Docling is a ranked comparator (self-bias)."
+    }
+  ]
+}
