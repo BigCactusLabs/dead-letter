@@ -41,7 +41,7 @@
     "mbox_via_splitter": 0.931,
     "composite_score": 0.5426,
     "headline_ci95": [
-      0.4773,
+      0.4772,
       0.6154
     ],
     "median_tokens_o200k": 57.0,

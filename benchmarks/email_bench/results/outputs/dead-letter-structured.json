@@ -126,7 +126,7 @@
     "eml::plain_02_inline_interleaved": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: plain_02_inline_interleaved.eml\nsubject: 'Re: Kubernetes node pool upgrade'\nsender: omar@northwind.example\ndate: '2026-03-02T11:00:00+00:00'\nattachments: []\nthread_messages: 1\n---\n\nAnswers inline below:\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 9:30 AM)\n\nShould we drain stateful worker pool PT-201 first?\n\nYes, drain stateful pool PT-202 one availability zone at a time.\n\nWhat surge max should we set on node group PT-203?\n\nKeep maxSurge at 2 nodes per zone during PT-204 rollout.\n"
+      "output": "---\nsource: plain_02_inline_interleaved.eml\nsubject: 'Re: Kubernetes node pool upgrade'\nsender: omar@northwind.example\ndate: '2026-03-02T11:00:00+00:00'\nattachments: []\n---\n\nAnswers inline below:\n\nOn Mon, Mar 2, 2026 at 9:30 AM Alice Chen <alice@northwind.example> wrote:\n\n> Should we drain stateful worker pool PT-201 first?\n\nYes, drain stateful pool PT-202 one availability zone at a time.\n\n> What surge max should we set on node group PT-203?\n\nKeep maxSurge at 2 nodes per zone during PT-204 rollout.\n"
     },
     "eml::plain_03_mailing_list_footer": {
       "error": null,
