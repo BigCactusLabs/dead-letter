@@ -139,3 +139,42 @@ def test_adapter_counts_quote_ancestors_separately_in_sibling_chains() -> None:
     assert markdown.count("PAYLOAD") == 2
     assert max(line.count(">") for line in markdown.splitlines()) == 60
     assert warnings == []
+
+
+OUTLOOK_2003_REPLY = (
+    "<p>Hi. I am fine.</p>"
+    "<div><hr>"
+    "<p><b>From:</b> Alexander L [mailto:abc@example.com] <br>\n"
+    "<b>Sent:</b> Friday, June 27, 2014 12:06\nPM<br>\n"
+    "<b>To:</b> Alexander<br>\n"
+    "<b>Subject:</b> Test message</p></div>"
+    "<p>Hello! How are you?</p>"
+)
+
+
+def test_adapter_rejoins_header_value_wrapped_in_html_source() -> None:
+    markdown = convert_html_to_markdown(OUTLOOK_2003_REPLY)
+
+    assert "**Sent:** Friday, June 27, 2014 12:06 PM  \n**To:** Alexander" in markdown
+    assert "\n\nHello! How are you?" in markdown
+
+
+@pytest.mark.parametrize(
+    "markdown",
+    [
+        "**From:** A  \n**Sent:** Monday  \n**Subject:** Hi\n\nBody line\nsecond line",
+        "**Note:** first\nsecond",
+        "Plain paragraph\nwrapped line\n**From:** A",
+        "**Subject:** Hi\\\nBody after a backslash break",
+    ],
+)
+def test_join_wrapped_header_lines_leaves_other_text_alone(markdown: str) -> None:
+    assert html_to_markdown_adapter._join_wrapped_header_lines(markdown) == markdown
+
+
+def test_join_wrapped_header_lines_handles_several_continuations() -> None:
+    markdown = "**To:** a@example.com;\nb@example.com;\nc@example.com  \n**Subject:** Hi"
+
+    assert html_to_markdown_adapter._join_wrapped_header_lines(markdown) == (
+        "**To:** a@example.com; b@example.com; c@example.com  \n**Subject:** Hi"
+    )

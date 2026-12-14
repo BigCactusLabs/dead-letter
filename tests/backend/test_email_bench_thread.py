@@ -231,16 +231,16 @@ def test_docling_forwarded_attachment_without_speaker_scores_recall_only() -> No
 @pytest.mark.parametrize(
     ("engine", "turn", "expected"),
     [
-        ("dead-letter-structured", {"r": 1, "a": 1, "s": 0.0}, 0.75),
-        ("dead-letter-library", {"r": 1, "a": 1, "s": 0.0}, 0.75),
+        ("dead-letter-structured", {"r": 1, "a": 1, "s": 1.0}, 1.0),
+        ("dead-letter-library", {"r": 1, "a": 1, "s": 1.0}, 1.0),
         ("docling", {"r": 1, "a": 1, "s": 0.5}, 0.875),
         ("opendockit", {"r": 1, "a": 1, "s": 1.0}, 1.0),
         ("stdlib-html2text", {"r": 1, "a": 1, "s": 1.0}, 1.0),
     ],
 )
 def test_inline_interleaved_reply_separation(engine: str, turn: dict[str, Any], expected: float) -> None:
-    # dead-letter renders the quoted question and the inline answer as sibling paragraphs (no
-    # boundary closes the quoted turn); docling keeps a literal "&gt;" prefix (half credit);
+    # dead-letter keeps the quoted question as a blockquote that ends before the inline answer
+    # (#358); docling keeps a literal "&gt;" prefix (half credit);
     # a real blockquote that ends before the answer separates the turns fully.
     row = _row(engine, "plain_02_inline_interleaved")
     assert row["thread_turns"] == [turn]
@@ -820,18 +820,14 @@ def test_publisher_thread_separation_losses_are_listed() -> None:
     reports = [_report(engine) for engine in ENGINES]
     lines = charts._publisher_miss_lines(reports)
     plain_02 = [ln for ln in lines if ln.startswith("| `plain_02_inline_interleaved` |")]
-    preset = [ln for ln in plain_02 if ln.endswith("| dead-letter (MCP preset) |")]
-    assert preset == [
-        "| `plain_02_inline_interleaved` | thread separation: 1 turn lost boundary credit (thread 0.75) "
-        "| dead-letter (MCP preset) |"
-    ]
     library = [ln for ln in plain_02 if ln.endswith("| dead-letter (library defaults, full thread) |")]
     assert len(library) == 1 and "noise kept: `SIG_NOISE_PT202`" in library[0]
-    assert "thread separation: 1 turn lost boundary credit (thread 0.75)" in library[0]
-    # After #340/#341/#342, plain_02_inline_interleaved is the preset's only lost-credit fixture,
-    # while the library defaults row still lists its noise-suppression misses beside it.
+    assert "thread separation" not in library[0]
+    # After #358 no dead-letter row loses Thread credit; the preset rows lose none at all, while
+    # the library defaults row still lists its noise-suppression misses.
+    assert not [ln for ln in lines if "thread separation" in ln]
     preset_fixtures = {ln.split(" | ")[0] for ln in lines if "dead-letter (MCP preset)" in ln or ln.endswith("| all |")}
-    assert preset_fixtures == {"| `plain_02_inline_interleaved`"}
+    assert preset_fixtures == set()
     library_fixtures = {
         ln.split(" | ")[0] for ln in lines if "dead-letter (library defaults, full thread)" in ln or ln.endswith("| all |")
     }

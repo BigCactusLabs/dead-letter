@@ -29,6 +29,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A plain-text reply answered inline, between or below `>`-quoted lines,
+  keeps the sender's paragraphs in every `thread_mode` (#358). The quoted
+  lines that were answered stay in place as Markdown blockquotes under the
+  `On … wrote:` line, so each paragraph's author is visible. Before,
+  `latest` mode dropped everything after the attribution line, including the
+  answers, and `structured` mode put questions and answers under one
+  `## From …` heading as sibling paragraphs. Quoted text below the last
+  answer is still history: dropped in `latest`, a section in `structured`. A
+  top-posted reply whose quote is followed only by a signature or footer line
+  is unchanged.
+- Body parts that follow one another in `multipart/mixed` (or any multipart
+  other than `multipart/alternative`) are all converted, in order (#360).
+  Before, a `text/plain` part next to a `text/html` part was dropped, and
+  only the last of several `text/html` parts was kept.
+  `multipart/alternative` still yields one representation, and a
+  `text/plain` part that repeats the text of an HTML part is not duplicated.
+
 - A message forwarded as an attachment (`message/rfc822`, including
   `multipart/digest`) now appears in the Markdown as its own
   `## Attached message from …` section after the outer body, converted with
@@ -101,6 +118,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   checkouts on Windows.
 
 ### Fixed
+
+- An Outlook 2003 HTML reply whose `From:`/`Sent:`/`To:`/`Subject:` block
+  has a line break inside a field value in the HTML source is one earlier
+  message again (#359). The wrapped value used to end the header block early,
+  which produced two `## Earlier message` sections with `From:` and `Sent:`
+  below the quoted body. HTML-derived header values are now rejoined onto
+  their label line before replies are split.
 
 - `benchmarks/email_bench/` scorer: a hidden payload made only of Unicode Tag
   characters that decode to whitespace was always counted as leaked; it now

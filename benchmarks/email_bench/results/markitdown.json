@@ -41,7 +41,7 @@
     "composite_score": 0.152,
     "headline_ci95": [
       0.1245,
-      0.1925
+      0.1924
     ],
     "median_tokens_o200k": 360.0,
     "total_tokens_o200k": 102655,

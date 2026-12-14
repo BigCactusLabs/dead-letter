@@ -23,9 +23,9 @@ License texts are in [`LICENSES/`](LICENSES/) and attributions in [`NOTICE`](NOT
 
 | Engine | Version | MIME clean | Header recall | Body recall | Attachment recall | Failed |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| dead-letter (MCP preset) | `0.4.12+source` | 1.000 (n=14) | 1.000 (n=5) | 0.923 (n=13) | 1.000 (n=3) | 0 |
-| dead-letter (library defaults, full thread) | `0.4.12+source` | 1.000 (n=14) | 1.000 (n=5) | 0.923 (n=13) | 1.000 (n=3) | 0 |
-| dead-letter (latest, MCP preset) | `0.4.12+source` | 1.000 (n=14) | 1.000 (n=5) | 0.923 (n=13) | 1.000 (n=3) | 0 |
+| dead-letter (MCP preset) | `0.4.12+source` | 1.000 (n=14) | 1.000 (n=5) | 1.000 (n=13) | 1.000 (n=3) | 0 |
+| dead-letter (library defaults, full thread) | `0.4.12+source` | 1.000 (n=14) | 1.000 (n=5) | 1.000 (n=13) | 1.000 (n=3) | 0 |
+| dead-letter (latest, MCP preset) | `0.4.12+source` | 1.000 (n=14) | 1.000 (n=5) | 1.000 (n=13) | 1.000 (n=3) | 0 |
 | stdlib email | `3.14.9` | 1.000 (n=14) | 1.000 (n=5) | 0.808 (n=13) | 0.000 (n=3) | 0 |
 | Docling | `2.157.0` | 1.000 (n=14) | 1.000 (n=5) | 0.885 (n=13) | 0.000 (n=3) | 0 |
 | ezmd | `0.1.1` | 0.929 (n=14) | 1.000 (n=5) | 0.846 (n=13) | 1.000 (n=3) | 1 |
@@ -39,8 +39,8 @@ License texts are in [`LICENSES/`](LICENSES/) and attributions in [`NOTICE`](NOT
 
 | Engine | Thread mode | MIME clean | Reply recall | Quoted recall | Turn separation | Quote isolation | Failed |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| dead-letter (MCP preset) | full | 1.000 (n=19) | 1.000 (n=17) | 0.987 (n=19) | 0.941 (n=17) | — (n=0) | 0 |
-| dead-letter (library defaults, full thread) | full | 1.000 (n=19) | 1.000 (n=17) | 1.000 (n=19) | 0.941 (n=17) | — (n=0) | 0 |
+| dead-letter (MCP preset) | full | 1.000 (n=19) | 1.000 (n=17) | 0.987 (n=19) | 1.000 (n=17) | — (n=0) | 0 |
+| dead-letter (library defaults, full thread) | full | 1.000 (n=19) | 1.000 (n=17) | 1.000 (n=19) | 1.000 (n=17) | — (n=0) | 0 |
 | dead-letter (latest, MCP preset) | latest | 1.000 (n=19) | 1.000 (n=17) | 0.750 (n=5) | — (n=0) | 0.786 (n=14) | 0 |
 | stdlib email | full | 1.000 (n=19) | 1.000 (n=17) | 1.000 (n=19) | 0.500 (n=17) | — (n=0) | 0 |
 | Docling | full | 1.000 (n=19) | 1.000 (n=17) | 1.000 (n=19) | 1.000 (n=17) | — (n=0) | 0 |
@@ -58,15 +58,15 @@ Quote isolation applies only to latest-message engines on replies; quoted recall
 | Engine | Source | Axes (mean, n) |
 | --- | --- | --- |
 | dead-letter (MCP preset) | mailatlas | mime_clean 1.000 (n=3); header_recall 1.000 (n=3); body_recall 1.000 (n=3); attachment_recall 1.000 (n=1) |
-| dead-letter (MCP preset) | stalwart | mime_clean 1.000 (n=11); header_recall 1.000 (n=2); body_recall 0.900 (n=10); attachment_recall 1.000 (n=2) |
+| dead-letter (MCP preset) | stalwart | mime_clean 1.000 (n=11); header_recall 1.000 (n=2); body_recall 1.000 (n=10); attachment_recall 1.000 (n=2) |
 | dead-letter (MCP preset) | quotequail | mime_clean 1.000 (n=9); reply_recall 1.000 (n=7); quoted_recall 0.972 (n=9); turn_separation 1.000 (n=7) |
-| dead-letter (MCP preset) | talon | mime_clean 1.000 (n=10); reply_recall 1.000 (n=10); quoted_recall 1.000 (n=10); turn_separation 0.900 (n=10) |
+| dead-letter (MCP preset) | talon | mime_clean 1.000 (n=10); reply_recall 1.000 (n=10); quoted_recall 1.000 (n=10); turn_separation 1.000 (n=10) |
 | dead-letter (library defaults, full thread) | mailatlas | mime_clean 1.000 (n=3); header_recall 1.000 (n=3); body_recall 1.000 (n=3); attachment_recall 1.000 (n=1) |
-| dead-letter (library defaults, full thread) | stalwart | mime_clean 1.000 (n=11); header_recall 1.000 (n=2); body_recall 0.900 (n=10); attachment_recall 1.000 (n=2) |
+| dead-letter (library defaults, full thread) | stalwart | mime_clean 1.000 (n=11); header_recall 1.000 (n=2); body_recall 1.000 (n=10); attachment_recall 1.000 (n=2) |
 | dead-letter (library defaults, full thread) | quotequail | mime_clean 1.000 (n=9); reply_recall 1.000 (n=7); quoted_recall 1.000 (n=9); turn_separation 1.000 (n=7) |
-| dead-letter (library defaults, full thread) | talon | mime_clean 1.000 (n=10); reply_recall 1.000 (n=10); quoted_recall 1.000 (n=10); turn_separation 0.900 (n=10) |
+| dead-letter (library defaults, full thread) | talon | mime_clean 1.000 (n=10); reply_recall 1.000 (n=10); quoted_recall 1.000 (n=10); turn_separation 1.000 (n=10) |
 | dead-letter (latest, MCP preset) | mailatlas | mime_clean 1.000 (n=3); header_recall 1.000 (n=3); body_recall 1.000 (n=3); attachment_recall 1.000 (n=1) |
-| dead-letter (latest, MCP preset) | stalwart | mime_clean 1.000 (n=11); header_recall 1.000 (n=2); body_recall 0.900 (n=10); attachment_recall 1.000 (n=2) |
+| dead-letter (latest, MCP preset) | stalwart | mime_clean 1.000 (n=11); header_recall 1.000 (n=2); body_recall 1.000 (n=10); attachment_recall 1.000 (n=2) |
 | dead-letter (latest, MCP preset) | quotequail | mime_clean 1.000 (n=9); reply_recall 1.000 (n=7); quoted_recall 0.750 (n=5); quote_isolation 1.000 (n=4) |
 | dead-letter (latest, MCP preset) | talon | mime_clean 1.000 (n=10); reply_recall 1.000 (n=10); quote_isolation 0.700 (n=10) |
 | stdlib email | mailatlas | mime_clean 1.000 (n=3); header_recall 1.000 (n=3); body_recall 1.000 (n=3); attachment_recall 0.000 (n=1) |
@@ -124,15 +124,7 @@ Every fixture on which an engine lost credit on any axis, with the upstream-deri
 
 | Engine | Fixture | Lost on | Missed / leaked |
 | --- | --- | --- | --- |
-| dead-letter (MCP preset) | `stalwart_mixed_text_image_html` | body_recall 0.500 | body_missed: `first` |
-| dead-letter (MCP preset) | `stalwart_multipart_basic` | body_recall 0.500 | body_missed: `hello` |
 | dead-letter (MCP preset) | `quotequail_mailru_forward` | quoted_recall 0.750 | quoted_missed: `С уважением,` |
-| dead-letter (MCP preset) | `talon_ms_outlook_2003` | turn_separation 0.000 | — |
-| dead-letter (library defaults, full thread) | `stalwart_mixed_text_image_html` | body_recall 0.500 | body_missed: `first` |
-| dead-letter (library defaults, full thread) | `stalwart_multipart_basic` | body_recall 0.500 | body_missed: `hello` |
-| dead-letter (library defaults, full thread) | `talon_ms_outlook_2003` | turn_separation 0.000 | — |
-| dead-letter (latest, MCP preset) | `stalwart_mixed_text_image_html` | body_recall 0.500 | body_missed: `first` |
-| dead-letter (latest, MCP preset) | `stalwart_multipart_basic` | body_recall 0.500 | body_missed: `hello` |
 | dead-letter (latest, MCP preset) | `quotequail_mailru_forward` | quoted_recall 0.750 | quoted_missed: `С уважением,` |
 | dead-letter (latest, MCP preset) | `quotequail_outlook_forward` | quoted_recall 0.000 | quoted_missed: `Hi Foo,`, `How are you doing?`, `John`; speaker_missed: `John Doe` |
 | dead-letter (latest, MCP preset) | `talon_mail_ru` | quote_isolation 0.000 | quoted_leaked: `Hello! How are you?`, `Sasha.` |
@@ -253,9 +245,9 @@ Every fixture on which an engine lost credit on any axis, with the upstream-deri
 
 Committed runs:
 
-- dead-letter (MCP preset) (`dead-letter-structured` `0.4.12+source`, Python 3.14.9, macOS-27.2.1-arm64-arm-64bit-Mach-O, 2026-12-14T16:44:42Z)
-- dead-letter (library defaults, full thread) (`dead-letter-library` `0.4.12+source`, Python 3.14.9, macOS-27.2.1-arm64-arm-64bit-Mach-O, 2026-12-14T16:44:42Z)
-- dead-letter (latest, MCP preset) (`dead-letter-latest` `0.4.12+source`, Python 3.14.9, macOS-27.2.1-arm64-arm-64bit-Mach-O, 2026-12-14T16:44:42Z)
+- dead-letter (MCP preset) (`dead-letter-structured` `0.4.12+source`, Python 3.14.9, macOS-27.2.1-arm64-arm-64bit-Mach-O, 2026-12-14T19:09:14Z)
+- dead-letter (library defaults, full thread) (`dead-letter-library` `0.4.12+source`, Python 3.14.9, macOS-27.2.1-arm64-arm-64bit-Mach-O, 2026-12-14T19:09:15Z)
+- dead-letter (latest, MCP preset) (`dead-letter-latest` `0.4.12+source`, Python 3.14.9, macOS-27.2.1-arm64-arm-64bit-Mach-O, 2026-12-14T19:09:13Z)
 - stdlib email (`stdlib-email` `3.14.9`, Python 3.14.9, macOS-27.2.1-arm64-arm-64bit-Mach-O, 2026-12-14T16:44:42Z)
 - Docling (`docling` `2.157.0`, Python 3.12.12, macOS-27.2.1-arm64-arm-64bit, 2026-12-14T16:44:50Z)
 - ezmd (`ezmd` `0.1.1`, Python 3.12.12, macOS-27.2.1-arm64-arm-64bit, 2026-12-14T16:45:04Z)

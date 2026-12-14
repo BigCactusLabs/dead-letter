@@ -11,6 +11,7 @@ import random
 import re
 import statistics
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Any, Sequence
 
 from .corpus import FixtureTruth
@@ -1274,7 +1275,10 @@ def _headline_from_axes(axes: dict[str, Any], thread_mode: str) -> float:
         values.append(axes["thread_fidelity"] if axes["thread_fidelity"] is not None else 0.0)
     values.append(axes["noise_suppression"] if axes["noise_suppression"] is not None else 0.0)
     values.append(axes["safety_score"])
-    return round(sum(values) / len(values), 4)
+    # Exact half-to-even over the 4-decimal axis values: a float mean drifts at
+    # an exact midpoint (5.3055 / 6 rounds to 0.8843, not 0.8842), so the same
+    # axes would give a different composite than sensitivity.display_score.
+    return float(round(sum(Fraction(str(value)) for value in values) / len(values), 4))
 
 
 def headline_score(rows: list[dict[str, Any]], thread_mode: str) -> float:

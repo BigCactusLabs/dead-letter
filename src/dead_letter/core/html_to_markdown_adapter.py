@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from html_to_markdown import ConversionOptions, convert
 
 from dead_letter.core._html_parser import parse_html
+from dead_letter.core.forwarding import OUTLOOK_HEADER_LABELS
 from dead_letter.core.html_conversation import _BLOCK_TAGS, _unwrap_preserving_boundaries
 
 if TYPE_CHECKING:
@@ -122,6 +123,48 @@ def _markdown_content(result: object) -> str:
     raise TypeError(f"Unsupported html-to-markdown result: {type(result).__name__}")
 
 
+# A bold reply-header label ("**Sent:**") as Outlook's HTML projects it.
+_BOLD_HEADER_LABEL_RE = re.compile(
+    r"^\*\*(?:"
+    + "|".join(
+        re.escape(label)
+        for label in sorted(
+            {label for labels in OUTLOOK_HEADER_LABELS.values() for label in labels},
+            key=len,
+            reverse=True,
+        )
+    )
+    + r")[ \t\u00a0]?[:：]\*\*",
+    re.IGNORECASE,
+)
+
+
+def _join_wrapped_header_lines(markdown: str) -> str:
+    """Rejoin a reply-header value that the HTML source wrapped mid-line.
+
+    Outlook 2003 puts the whole From/Sent/To/Subject block in one paragraph,
+    with ``<br>`` between fields and source newlines inside a value. The
+    converter keeps those newlines, so "Sent: ... 12:06\\nPM" reads as a header
+    line followed by body text and the block splits in two. A line break
+    without a Markdown hard break is only whitespace in the source.
+    """
+    if "**" not in markdown:
+        return markdown
+    lines: list[str] = []
+    open_value = False
+    for line in markdown.split("\n"):
+        is_label = _BOLD_HEADER_LABEL_RE.match(line) is not None
+        if open_value and line.strip() and not is_label:
+            lines[-1] = f"{lines[-1].rstrip()} {line.lstrip()}"
+        else:
+            lines.append(line)
+            if not is_label:
+                open_value = False
+                continue
+        open_value = not line.endswith(("  ", "\\"))
+    return "\n".join(lines)
+
+
 def _normalize_list_indentation(markdown: str) -> str:
     """Indent nested list items beneath their parent marker content."""
     list_stack: list[tuple[int, int]] = []
@@ -195,4 +238,4 @@ def convert_html_to_markdown(
                 })
         return _text_preserving_fallback(flattened)
     markdown = _markdown_content(result)
-    return _normalize_list_indentation(markdown)
+    return _join_wrapped_header_lines(_normalize_list_indentation(markdown))
