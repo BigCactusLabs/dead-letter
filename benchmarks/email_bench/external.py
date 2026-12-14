@@ -25,7 +25,7 @@ import tempfile
 from types import SimpleNamespace
 from typing import Any, Callable
 
-from .adapters import DEFAULT_REPEAT, NOT_INSTALLED, get_adapter
+from .adapters import ADAPTERS, DEFAULT_REPEAT, NOT_INSTALLED, get_adapter
 from .runner import (
     EngineNotInstalledError,
     _run_worker,
@@ -1181,6 +1181,9 @@ def render_external_readme(external_dir: Path = DEFAULT_EXTERNAL_DIR) -> str:
     w("python -m benchmarks.email_bench external check            # offline audit, pure stdlib")
     w("python -m benchmarks.email_bench external rescore --check  # rescore committed outputs")
     w("uv run python -m benchmarks.email_bench external run --builtins")
+    w("python -m benchmarks.email_bench setup-venvs --venvs-dir ~/.cache/email-bench-venvs \\")
+    w("  --constraints-dir benchmarks/email_bench/constraints")
+    w("uv run python -m benchmarks.email_bench external run --all --venvs-dir ~/.cache/email-bench-venvs")
     w("python -m benchmarks.email_bench external render")
     w("```")
     w("")
@@ -1191,10 +1194,26 @@ def render_external_readme(external_dir: Path = DEFAULT_EXTERNAL_DIR) -> str:
         "word. Short labels (`x`, `foo`) can also match unrelated output text."
     )
     w(
-        "- Labels are string presence/absence checks. The downstream question-answering track planned in "
-        "[#343](https://github.com/BigCactusLabs/dead-letter/issues/343) remains open."
+        "- Labels are string presence/absence checks. Downstream question-answering accuracy is measured separately "
+        "by the optional [QA track](../qa/README.md) on the synthetic corpus."
     )
-    w("- Comparator engines are not run on this track yet; only the built-in engines are committed.")
+    present = {r["engine"] for r in reports}
+    expected_comparators = sorted(name for name, spec in ADAPTERS.items() if spec.requires)
+    missing_comparators = [name for name in expected_comparators if name not in present]
+    if not any(name in present for name in expected_comparators):
+        w("- Comparator engines are not run on this track yet; only the built-in engines are committed.")
+    elif missing_comparators:
+        w(
+            "- Not every comparator engine is committed on this track yet; missing: "
+            + ", ".join(f"`{name}`" for name in missing_comparators)
+            + "."
+        )
+    else:
+        w(
+            "- Comparator runs are from one macOS arm64 machine using the pinned environments in "
+            "[`../constraints/`](../constraints/) (Python 3.12); built-in engines ran in the repository environment. "
+            "Drop `--constraints-dir` to benchmark newer comparator releases."
+        )
     w("")
     return "\n".join(out)
 

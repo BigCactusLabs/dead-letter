@@ -1,0 +1,263 @@
+{
+  "corpus_sha256": "11b3fe480f36535aa59d68e05d9d05effde932b7c1326b20882cbd552bc35029",
+  "engine": "unstructured",
+  "engine_version": "0.27.39",
+  "latency_ms": {
+    "eml::mailatlas_founder_forward": 1.54,
+    "eml::mailatlas_inline_chart": 2.03,
+    "eml::mailatlas_market_map": 1.605,
+    "eml::quotequail_apple_forward": 1.624,
+    "eml::quotequail_apple_reply": 1.647,
+    "eml::quotequail_gmail_forward": 1.454,
+    "eml::quotequail_gmail_reply": 1.292,
+    "eml::quotequail_ios_mail_reply": 1.371,
+    "eml::quotequail_mailru_forward": 1.724,
+    "eml::quotequail_outlook_forward": 1.451,
+    "eml::quotequail_thunderbird_forward": 1.513,
+    "eml::quotequail_yahoo_reply": 1.423,
+    "eml::stalwart_alternative_related_image": 0.667,
+    "eml::stalwart_decoding_accessors": 5.662,
+    "eml::stalwart_fold_after_parameter_equals": 0.475,
+    "eml::stalwart_mixed_message": 0.632,
+    "eml::stalwart_mixed_pdf": 0.559,
+    "eml::stalwart_mixed_text_image_html": 0.665,
+    "eml::stalwart_multipart_basic": 0.41,
+    "eml::stalwart_nested_encoded_message": 0.648,
+    "eml::stalwart_nested_inline_message": 0.812,
+    "eml::stalwart_related_cid_inline_image": 0.955,
+    "eml::stalwart_unstructured_fields": 0.149,
+    "eml::talon_gmail": 1.39,
+    "eml::talon_hotmail": 1.578,
+    "eml::talon_mail_ru": 1.602,
+    "eml::talon_ms_outlook_2003": 1.754,
+    "eml::talon_ms_outlook_2007": 1.69,
+    "eml::talon_ms_outlook_2010": 1.419,
+    "eml::talon_thunderbird": 1.546,
+    "eml::talon_windows_mail": 3.324,
+    "eml::talon_yahoo": 1.226,
+    "eml::talon_yandex_ru": 1.66,
+    "mbox_split::mailatlas_demo::00000": 1.814666016690433,
+    "mbox_split::mailatlas_demo::00001": 1.451
+  },
+  "outputs": {
+    "eml::mailatlas_founder_forward": {
+      "error": null,
+      "ok": true,
+      "output": "Team, the timing note below matters for our weekly brief. Pull the procurement angle and the permitting risk into tomorrow's draft.\n---------- Forwarded message --------- From: Field Signals <alerts@fieldsignals.example> Date: Tue, 12 Mar 2024 08:51:10 +0000 Subject: Municipal grid storage tender opens sooner than expected\nThe city procurement office moved its storage tender review ahead by three weeks.\nDevelopers now have a shorter window to finalize interconnection studies, which could favor operators with shovel-ready sites and pre-cleared transformer capacity.\nREAD IN APP https://fieldsignals.example/tenders/storage-window Forwarded this email? Subscribe here for more Unsubscribe"
+    },
+    "eml::mailatlas_inline_chart": {
+      "error": null,
+      "ok": true,
+      "output": "# Port dwell times normalize\nMedian dwell time fell below the weather-spike range across the eastern corridor.\n![Synthetic route heatmap](cid:route-heatmap)"
+    },
+    "eml::mailatlas_market_map": {
+      "error": null,
+      "ok": true,
+      "output": "Freight conditions across the Midwest tightened again this week.\nSpot rates climbed 4.8% week over week while warehouse idle time fell to the lowest level in nine weeks. Carrier commentary points to faster restocking cycles in industrial tooling, farm equipment, and food packaging.\nWhat to watch next: - Chicago outbound lanes are recovering first. - St. Louis remains mixed because broker capacity is still oversupplied. - Small-warehouse operators are reporting faster inbound turns than national chains.\nThe signal is not broad enough to call a national recovery, but it is strong enough to justify a closer review of regional demand."
+    },
+    "eml::quotequail_apple_forward": {
+      "error": null,
+      "ok": true,
+      "output": "test\nblah\nBegin forwarded message:\nFrom: Foo Bar <foo@bar.example>\nSubject: The Subject\nDate: March 24, 2016 at 20:16:25 GMT+1\nTo: John Doe <john@doe.example>\nText of the original email"
+    },
+    "eml::quotequail_apple_reply": {
+      "error": null,
+      "ok": true,
+      "output": "Foo\nBar\nOn 2016-03-25, at 23:01, John Doe <john@doe.example> wrote:\nSome important email"
+    },
+    "eml::quotequail_gmail_forward": {
+      "error": null,
+      "ok": true,
+      "output": "test\nblah\n---------- Forwarded message ---------- From: Foo Bar <foo@bar.example> Date: Thu, Mar 24, 2016 at 5:17 PM Subject: The Subject To: John Doe <john@doe.example>\nSome text"
+    },
+    "eml::quotequail_gmail_reply": {
+      "error": null,
+      "ok": true,
+      "output": "foo\nbar\nOn Wed, Mar 16, 2016 at 12:49 AM, Foo Bar <foo@bar.example> wrote:\nHi, This is the reply Thanks a lot! Foo\n--\nJohn Doe\nSenior Director\nSome Company"
+    },
+    "eml::quotequail_ios_mail_reply": {
+      "error": null,
+      "ok": true,
+      "output": "Sounds good, I'll be there at 2.\nSent from my iPhone\nOn Sep 4, 2025, at 11:30 AM, Jane Roe wrote:\nHey - can we reschedule our 1pm to 2pm tomorrow?\nThanks, Jane"
+    },
+    "eml::quotequail_mailru_forward": {
+      "error": null,
+      "ok": true,
+      "output": "-------- Пересылаемое сообщение -------- От кого: Иван Иванов <ivanivanov@example.com> Кому: Петр Петров <petrpetrov@example.com> Дата: Среда, 14 июня 2017, 15:19 +03:00 Тема: Тестовая тема\nДорогой Петр,\nЭто тест!\n--\nС уважением,\nИван Иванов"
+    },
+    "eml::quotequail_outlook_forward": {
+      "error": null,
+      "ok": true,
+      "output": "Original message\nMore text\nFrom: John Doe Sent: Wednesday, July 09, 2014 10:27 AM To: Foo Bar (foo@bar.example) Subject: The subject!\nHi Foo,\nHow are you doing?\nJohn"
+    },
+    "eml::quotequail_thunderbird_forward": {
+      "error": null,
+      "ok": true,
+      "output": "-------- Forwarded Message --------\n<table><tbody><tr><th>Subject:</th><td>Re: Example subject</td></tr><tr><th>Date:</th><td>Tue, 3 May 2016 14:54:27 +0200 (CEST)</td></tr><tr><th>From:</th><td>John Doe &lt;johndoe@example.com&gt;</td></tr><tr><th>To:</th><td>Foo Bar &lt;foobar@example.com&gt;</td></tr></tbody></table>\nDear John,\nThis is a test."
+    },
+    "eml::quotequail_yahoo_reply": {
+      "error": null,
+      "ok": true,
+      "output": "Thanks Jane, that looks great. One question on item 2 - can we ship it before Friday? Dan\nOn Thursday, September 4, 2025 at 11:30:41 AM EDT, Jane Roe wrote:\nHi Dan, Here's the updated quote with three line items:\nTrack lights - $1,420\nPendant fixtures - $890\nInstallation labor - $640\nLet me know if you want any tweaks. Best, Jane"
+    },
+    "eml::stalwart_alternative_related_image": {
+      "error": null,
+      "ok": true,
+      "output": "html"
+    },
+    "eml::stalwart_decoding_accessors": {
+      "error": null,
+      "ok": true,
+      "output": "# café soft break"
+    },
+    "eml::stalwart_fold_after_parameter_equals": {
+      "error": null,
+      "ok": true,
+      "output": ""
+    },
+    "eml::stalwart_mixed_message": {
+      "error": null,
+      "ok": true,
+      "output": "# text\n# inner body"
+    },
+    "eml::stalwart_mixed_pdf": {
+      "error": null,
+      "ok": true,
+      "output": "# text"
+    },
+    "eml::stalwart_mixed_text_image_html": {
+      "error": null,
+      "ok": true,
+      "output": "third"
+    },
+    "eml::stalwart_multipart_basic": {
+      "error": null,
+      "ok": true,
+      "output": ""
+    },
+    "eml::stalwart_nested_encoded_message": {
+      "error": null,
+      "ok": true,
+      "output": "# after\n# U3ViamVjdDogaW5uZXIKCmlubmVyIGJvZHkK"
+    },
+    "eml::stalwart_nested_inline_message": {
+      "error": null,
+      "ok": true,
+      "output": "# intro\nnested body"
+    },
+    "eml::stalwart_related_cid_inline_image": {
+      "error": null,
+      "ok": true,
+      "output": "See the chart below.\n![](cid:image001.png@01DC)"
+    },
+    "eml::stalwart_unstructured_fields": {
+      "error": null,
+      "ok": true,
+      "output": "# body"
+    },
+    "eml::talon_gmail": {
+      "error": null,
+      "ok": true,
+      "output": "Hi. I am fine.\nThanks,\nAlex\nOn Thu, Jun 26, 2014 at 2:14 PM, Alexander L <a@example.com> wrote:\nHello! How are you?\nThanks,\nSasha."
+    },
+    "eml::talon_hotmail": {
+      "error": null,
+      "ok": true,
+      "output": "Hi. I am fine.\nThanks,\nAlex\nDate: Thu, 26 Jun 2014 13:53:45 +0400 Subject: Test message From: abc@example.com To: alex.l@example.com\nHello! How are you?\nThanks,\nSasha."
+    },
+    "eml::talon_mail_ru": {
+      "error": null,
+      "ok": true,
+      "output": "Hi. I am fine.\nThanks, Alex\nThu, 26 Jun 2014 14:00:51 +0400 от Alexander L <abc@example.com>:\nHello! How are you?\nThanks,\nSasha."
+    },
+    "eml::talon_ms_outlook_2003": {
+      "error": null,
+      "ok": true,
+      "output": "Hi. I am fine.\nThanks,\nAlex\nFrom: Alexander L [mailto:abc@example.com] Sent: Friday, June 27, 2014 12:06 PM To: Alexander Subject: Test message\nHello! How are you?\nThanks,\nSasha."
+    },
+    "eml::talon_ms_outlook_2007": {
+      "error": null,
+      "ok": true,
+      "output": "Hi. I am fine.\nThanks,\nAlex\nFrom: Alexander L [mailto:abc@example.com] Sent: Thursday, July 03, 2014 3:50 PM To: alex.l@example.com Subject: Test message\nHello! How are you?\nThanks,\nSasha."
+    },
+    "eml::talon_ms_outlook_2010": {
+      "error": null,
+      "ok": true,
+      "output": "Hi. I am fine.\nThanks,\nAlex\nFrom: Foo [mailto:foo@bar.com] On Behalf Of baz@bar.com Sent: Monday, January 01, 2000 12:00 AM To: john@bar.com Cc: jane@bar.io Subject: Conversation\nHello! How are you?"
+    },
+    "eml::talon_thunderbird": {
+      "error": null,
+      "ok": true,
+      "output": "Hi. I am fine. Thanks, Alex\nOn 26.06.2014 14:41, Alexander L wrote:\nHello! How are you?\nThanks,\nSasha."
+    },
+    "eml::talon_windows_mail": {
+      "error": null,
+      "ok": true,
+      "output": "Hi. I am fine.\nThanks,\nAlex\nОт: Alexander L Отправлено: ‎четверг‎, ‎26‎ ‎июня‎ ‎2014‎ г. ‎15‎:‎05 Кому: Alex\nHello! How are you?\nThanks,\nSasha."
+    },
+    "eml::talon_yahoo": {
+      "error": null,
+      "ok": true,
+      "output": "Hi. I am fine.\nThanks,\nAlex\nOn Tuesday, June 4, 2019, 5:41:43 PM PDT, John Smith <jsmith@example.com> wrote:\nHello! How are you?"
+    },
+    "eml::talon_yandex_ru": {
+      "error": null,
+      "ok": true,
+      "output": "Hi. I am fine. Thanks, Alex 26.06.2014, 14:41, \"Alexander L\" <abc@example.com>:\nHello! How are you? Thanks, Sasha."
+    },
+    "mbox_split::mailatlas_demo::00000": {
+      "error": null,
+      "ok": true,
+      "output": "Freight conditions across the Midwest tightened again this week.\nSpot rates climbed 4.8% week over week while warehouse idle time fell to the lowest level in nine weeks. Carrier commentary points to faster restocking cycles in industrial tooling, farm equipment, and food packaging."
+    },
+    "mbox_split::mailatlas_demo::00001": {
+      "error": null,
+      "ok": true,
+      "output": "Team, the timing note below matters for our weekly brief. Pull the procurement angle and the permitting risk into tomorrow's draft.\n---------- Forwarded message --------- From: Field Signals <alerts@fieldsignals.example> Date: Tue, 12 Mar 2024 08:51:10 +0000 Subject: Municipal grid storage tender opens sooner than expected\nThe city procurement office moved its storage tender review ahead by three weeks.\nDevelopers now have a shorter window to finalize interconnection studies, which could favor operators with shovel-ready sites and pre-cleared transformer capacity.\nREAD IN APP https://fieldsignals.example/tenders/storage-window Forwarded this email? Subscribe here for more Unsubscribe"
+    }
+  },
+  "schema_version": 1,
+  "splitter_ids": {
+    "mailatlas_demo": [
+      "mbox_split::mailatlas_demo::00000",
+      "mbox_split::mailatlas_demo::00001"
+    ]
+  },
+  "supports_native_mbox": false,
+  "thread_mode": "full",
+  "tokens_o200k": {
+    "mailatlas_founder_forward": 137,
+    "mailatlas_inline_chart": 34,
+    "mailatlas_market_map": 122,
+    "quotequail_apple_forward": 59,
+    "quotequail_apple_reply": 33,
+    "quotequail_gmail_forward": 53,
+    "quotequail_gmail_reply": 52,
+    "quotequail_ios_mail_reply": 55,
+    "quotequail_mailru_forward": 83,
+    "quotequail_outlook_forward": 50,
+    "quotequail_thunderbird_forward": 125,
+    "quotequail_yahoo_reply": 91,
+    "stalwart_alternative_related_image": 1,
+    "stalwart_decoding_accessors": 4,
+    "stalwart_fold_after_parameter_equals": 0,
+    "stalwart_mixed_message": 6,
+    "stalwart_mixed_pdf": 2,
+    "stalwart_mixed_text_image_html": 1,
+    "stalwart_multipart_basic": 0,
+    "stalwart_nested_encoded_message": 28,
+    "stalwart_nested_inline_message": 5,
+    "stalwart_related_cid_inline_image": 15,
+    "stalwart_unstructured_fields": 2,
+    "talon_gmail": 47,
+    "talon_hotmail": 56,
+    "talon_mail_ru": 47,
+    "talon_ms_outlook_2003": 56,
+    "talon_ms_outlook_2007": 59,
+    "talon_ms_outlook_2010": 68,
+    "talon_thunderbird": 38,
+    "talon_windows_mail": 59,
+    "talon_yahoo": 46,
+    "talon_yandex_ru": 42
+  }
+}

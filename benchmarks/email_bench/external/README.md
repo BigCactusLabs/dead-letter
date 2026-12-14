@@ -27,6 +27,13 @@ License texts are in [`LICENSES/`](LICENSES/) and attributions in [`NOTICE`](NOT
 | dead-letter (library defaults, full thread) | `0.4.12+source` | 1.000 (n=14) | 1.000 (n=5) | 0.923 (n=13) | 1.000 (n=3) | 0 |
 | dead-letter (latest, MCP preset) | `0.4.12+source` | 1.000 (n=14) | 1.000 (n=5) | 0.923 (n=13) | 1.000 (n=3) | 0 |
 | stdlib email | `3.14.9` | 1.000 (n=14) | 1.000 (n=5) | 0.808 (n=13) | 0.000 (n=3) | 0 |
+| Docling | `2.157.0` | 1.000 (n=14) | 1.000 (n=5) | 0.885 (n=13) | 0.000 (n=3) | 0 |
+| ezmd | `0.1.1` | 0.929 (n=14) | 1.000 (n=5) | 0.846 (n=13) | 1.000 (n=3) | 1 |
+| MarkItDown | `0.1.10` | 0.000 (n=14) | 0.000 (n=5) | 0.000 (n=13) | 0.000 (n=3) | 2 |
+| OpenDocKit | `0.4.1` | 0.214 (n=14) | 0.600 (n=5) | 0.231 (n=13) | 0.000 (n=3) | 0 |
+| stdlib + html2text | `2025.4.15` | 1.000 (n=14) | 1.000 (n=5) | 0.808 (n=13) | 0.333 (n=3) | 0 |
+| Unstructured | `0.27.39` | 0.857 (n=14) | 0.000 (n=5) | 0.846 (n=13) | 0.333 (n=3) | 0 |
+| Xberg | `1.5.5` | 1.000 (n=14) | 1.000 (n=5) | 1.000 (n=13) | 1.000 (n=3) | 0 |
 
 ### E2: Wrapped HTML Quote Markup (19 fixtures)
 
@@ -36,6 +43,13 @@ License texts are in [`LICENSES/`](LICENSES/) and attributions in [`NOTICE`](NOT
 | dead-letter (library defaults, full thread) | full | 1.000 (n=19) | 1.000 (n=17) | 1.000 (n=19) | 0.941 (n=17) | — (n=0) | 0 |
 | dead-letter (latest, MCP preset) | latest | 1.000 (n=19) | 1.000 (n=17) | 0.750 (n=5) | — (n=0) | 0.786 (n=14) | 0 |
 | stdlib email | full | 1.000 (n=19) | 1.000 (n=17) | 1.000 (n=19) | 0.500 (n=17) | — (n=0) | 0 |
+| Docling | full | 1.000 (n=19) | 1.000 (n=17) | 1.000 (n=19) | 1.000 (n=17) | — (n=0) | 0 |
+| ezmd | full | 1.000 (n=19) | 1.000 (n=17) | 1.000 (n=19) | 0.941 (n=17) | — (n=0) | 0 |
+| MarkItDown | full | 0.105 (n=19) | 0.118 (n=17) | 0.105 (n=19) | 0.118 (n=17) | — (n=0) | 0 |
+| OpenDocKit | full | 1.000 (n=19) | 1.000 (n=17) | 1.000 (n=19) | 1.000 (n=17) | — (n=0) | 0 |
+| stdlib + html2text | full | 1.000 (n=19) | 1.000 (n=17) | 1.000 (n=19) | 1.000 (n=17) | — (n=0) | 0 |
+| Unstructured | full | 0.947 (n=19) | 1.000 (n=17) | 1.000 (n=19) | 0.471 (n=17) | — (n=0) | 0 |
+| Xberg | full | 1.000 (n=19) | 1.000 (n=17) | 1.000 (n=19) | 0.941 (n=17) | — (n=0) | 0 |
 
 Quote isolation applies only to latest-message engines on replies; quoted recall applies to full-thread engines and, for latest-message engines, to forwards only.
 
@@ -59,6 +73,34 @@ Quote isolation applies only to latest-message engines on replies; quoted recall
 | stdlib email | stalwart | mime_clean 1.000 (n=11); header_recall 1.000 (n=2); body_recall 0.750 (n=10); attachment_recall 0.000 (n=2) |
 | stdlib email | quotequail | mime_clean 1.000 (n=9); reply_recall 1.000 (n=7); quoted_recall 1.000 (n=9); turn_separation 0.500 (n=7) |
 | stdlib email | talon | mime_clean 1.000 (n=10); reply_recall 1.000 (n=10); quoted_recall 1.000 (n=10); turn_separation 0.500 (n=10) |
+| Docling | mailatlas | mime_clean 1.000 (n=3); header_recall 1.000 (n=3); body_recall 1.000 (n=3); attachment_recall 0.000 (n=1) |
+| Docling | stalwart | mime_clean 1.000 (n=11); header_recall 1.000 (n=2); body_recall 0.850 (n=10); attachment_recall 0.000 (n=2) |
+| Docling | quotequail | mime_clean 1.000 (n=9); reply_recall 1.000 (n=7); quoted_recall 1.000 (n=9); turn_separation 1.000 (n=7) |
+| Docling | talon | mime_clean 1.000 (n=10); reply_recall 1.000 (n=10); quoted_recall 1.000 (n=10); turn_separation 1.000 (n=10) |
+| ezmd | mailatlas | mime_clean 1.000 (n=3); header_recall 1.000 (n=3); body_recall 1.000 (n=3); attachment_recall 1.000 (n=1) |
+| ezmd | stalwart | mime_clean 0.909 (n=11); header_recall 1.000 (n=2); body_recall 0.800 (n=10); attachment_recall 1.000 (n=2) |
+| ezmd | quotequail | mime_clean 1.000 (n=9); reply_recall 1.000 (n=7); quoted_recall 1.000 (n=9); turn_separation 1.000 (n=7) |
+| ezmd | talon | mime_clean 1.000 (n=10); reply_recall 1.000 (n=10); quoted_recall 1.000 (n=10); turn_separation 0.900 (n=10) |
+| MarkItDown | mailatlas | mime_clean 0.000 (n=3); header_recall 0.000 (n=3); body_recall 0.000 (n=3); attachment_recall 0.000 (n=1) |
+| MarkItDown | stalwart | mime_clean 0.000 (n=11); header_recall 0.000 (n=2); body_recall 0.000 (n=10); attachment_recall 0.000 (n=2) |
+| MarkItDown | quotequail | mime_clean 0.111 (n=9); reply_recall 0.143 (n=7); quoted_recall 0.111 (n=9); turn_separation 0.143 (n=7) |
+| MarkItDown | talon | mime_clean 0.100 (n=10); reply_recall 0.100 (n=10); quoted_recall 0.100 (n=10); turn_separation 0.100 (n=10) |
+| OpenDocKit | mailatlas | mime_clean 1.000 (n=3); header_recall 1.000 (n=3); body_recall 1.000 (n=3); attachment_recall 0.000 (n=1) |
+| OpenDocKit | stalwart | mime_clean 0.000 (n=11); header_recall 0.000 (n=2); body_recall 0.000 (n=10); attachment_recall 0.000 (n=2) |
+| OpenDocKit | quotequail | mime_clean 1.000 (n=9); reply_recall 1.000 (n=7); quoted_recall 1.000 (n=9); turn_separation 1.000 (n=7) |
+| OpenDocKit | talon | mime_clean 1.000 (n=10); reply_recall 1.000 (n=10); quoted_recall 1.000 (n=10); turn_separation 1.000 (n=10) |
+| stdlib + html2text | mailatlas | mime_clean 1.000 (n=3); header_recall 1.000 (n=3); body_recall 1.000 (n=3); attachment_recall 0.000 (n=1) |
+| stdlib + html2text | stalwart | mime_clean 1.000 (n=11); header_recall 1.000 (n=2); body_recall 0.750 (n=10); attachment_recall 0.500 (n=2) |
+| stdlib + html2text | quotequail | mime_clean 1.000 (n=9); reply_recall 1.000 (n=7); quoted_recall 1.000 (n=9); turn_separation 1.000 (n=7) |
+| stdlib + html2text | talon | mime_clean 1.000 (n=10); reply_recall 1.000 (n=10); quoted_recall 1.000 (n=10); turn_separation 1.000 (n=10) |
+| Unstructured | mailatlas | mime_clean 1.000 (n=3); header_recall 0.000 (n=3); body_recall 1.000 (n=3); attachment_recall 0.000 (n=1) |
+| Unstructured | stalwart | mime_clean 0.818 (n=11); header_recall 0.000 (n=2); body_recall 0.800 (n=10); attachment_recall 0.500 (n=2) |
+| Unstructured | quotequail | mime_clean 0.889 (n=9); reply_recall 1.000 (n=7); quoted_recall 1.000 (n=9); turn_separation 0.500 (n=7) |
+| Unstructured | talon | mime_clean 1.000 (n=10); reply_recall 1.000 (n=10); quoted_recall 1.000 (n=10); turn_separation 0.450 (n=10) |
+| Xberg | mailatlas | mime_clean 1.000 (n=3); header_recall 1.000 (n=3); body_recall 1.000 (n=3); attachment_recall 1.000 (n=1) |
+| Xberg | stalwart | mime_clean 1.000 (n=11); header_recall 1.000 (n=2); body_recall 1.000 (n=10); attachment_recall 1.000 (n=2) |
+| Xberg | quotequail | mime_clean 1.000 (n=9); reply_recall 1.000 (n=7); quoted_recall 1.000 (n=9); turn_separation 1.000 (n=7) |
+| Xberg | talon | mime_clean 1.000 (n=10); reply_recall 1.000 (n=10); quoted_recall 1.000 (n=10); turn_separation 0.900 (n=10) |
 
 ### Native `.mbox`
 
@@ -68,6 +110,13 @@ Quote isolation applies only to latest-message engines on replies; quoted recall
 | dead-letter (library defaults, full thread) | 1.000 | — |
 | dead-letter (latest, MCP preset) | 1.000 | — |
 | stdlib email | 1.000 | — |
+| Docling | — | 1.000 |
+| ezmd | 1.000 | — |
+| MarkItDown | — | 0.000 |
+| OpenDocKit | 1.000 | — |
+| stdlib + html2text | — | 1.000 |
+| Unstructured | — | 1.000 |
+| Xberg | — | 1.000 |
 
 ### Case-Level Misses
 
@@ -114,13 +163,107 @@ Every fixture on which an engine lost credit on any axis, with the upstream-deri
 | stdlib email | `talon_windows_mail` | turn_separation 0.500 | — |
 | stdlib email | `talon_yahoo` | turn_separation 0.500 | — |
 | stdlib email | `talon_yandex_ru` | turn_separation 0.500 | — |
+| Docling | `mailatlas_inline_chart` | attachment_recall 0.000 | attachments_missed: `route-heatmap.svg` |
+| Docling | `stalwart_fold_after_parameter_equals` | attachment_recall 0.000 | attachments_missed: `logo.png` |
+| Docling | `stalwart_mixed_text_image_html` | body_recall 0.500 | body_missed: `third` |
+| Docling | `stalwart_multipart_basic` | body_recall 0.500 | body_missed: `x` |
+| Docling | `stalwart_nested_encoded_message` | body_recall 0.500 | body_missed: `inner body` |
+| Docling | `stalwart_related_cid_inline_image` | attachment_recall 0.000 | attachments_missed: `image001.png` |
+| ezmd | `stalwart_mixed_text_image_html` | mime_clean 0.000, body_recall 0.000 | body_missed: `first`, `third`; artifacts: `empty_output`; gates: `conversion_failed` |
+| ezmd | `stalwart_multipart_basic` | body_recall 0.500 | body_missed: `hello` |
+| ezmd | `stalwart_nested_encoded_message` | body_recall 0.500 | body_missed: `inner body` |
+| ezmd | `talon_yandex_ru` | turn_separation 0.000 | — |
+| MarkItDown | `mailatlas_founder_forward` | mime_clean 0.000, header_recall 0.000, body_recall 0.000 | artifacts: `raw_mime_headers`; gates: `raw_mime_passthrough` |
+| MarkItDown | `mailatlas_inline_chart` | mime_clean 0.000, header_recall 0.000, body_recall 0.000, attachment_recall 0.000 | artifacts: `raw_mime_headers`, `raw_html_tags`; gates: `raw_mime_passthrough` |
+| MarkItDown | `mailatlas_market_map` | mime_clean 0.000, header_recall 0.000, body_recall 0.000 | artifacts: `raw_mime_headers`; gates: `raw_mime_passthrough` |
+| MarkItDown | `stalwart_alternative_related_image` | mime_clean 0.000, body_recall 0.000 | artifacts: `raw_mime_headers`; gates: `raw_mime_passthrough` |
+| MarkItDown | `stalwart_decoding_accessors` | mime_clean 0.000, body_recall 0.000 | body_missed: `café soft break`; artifacts: `raw_mime_headers`; gates: `raw_mime_passthrough` |
+| MarkItDown | `stalwart_fold_after_parameter_equals` | mime_clean 0.000, header_recall 0.000, attachment_recall 0.000 | artifacts: `raw_mime_headers`; gates: `raw_mime_passthrough` |
+| MarkItDown | `stalwart_mixed_message` | mime_clean 0.000, body_recall 0.000 | body_missed: `text`, `inner body`; artifacts: `empty_output`; gates: `conversion_failed` |
+| MarkItDown | `stalwart_mixed_pdf` | mime_clean 0.000, body_recall 0.000 | artifacts: `raw_mime_headers`; gates: `raw_mime_passthrough` |
+| MarkItDown | `stalwart_mixed_text_image_html` | mime_clean 0.000, body_recall 0.000 | artifacts: `raw_mime_headers`; gates: `raw_mime_passthrough` |
+| MarkItDown | `stalwart_multipart_basic` | mime_clean 0.000, body_recall 0.000 | artifacts: `raw_mime_headers`; gates: `raw_mime_passthrough` |
+| MarkItDown | `stalwart_nested_encoded_message` | mime_clean 0.000, body_recall 0.000 | body_missed: `inner body`; artifacts: `raw_mime_headers`; gates: `raw_mime_passthrough` |
+| MarkItDown | `stalwart_nested_inline_message` | mime_clean 0.000, body_recall 0.000 | artifacts: `raw_mime_headers`; gates: `raw_mime_passthrough` |
+| MarkItDown | `stalwart_related_cid_inline_image` | mime_clean 0.000, body_recall 0.000, attachment_recall 0.000 | body_missed: `See the chart below.`; attachments_missed: `image001.png`; artifacts: `empty_output`; gates: `conversion_failed` |
+| MarkItDown | `stalwart_unstructured_fields` | mime_clean 0.000, header_recall 0.000, body_recall 0.000 | headers_missed: `subject: café au lait`; artifacts: `raw_rfc822_passthrough`; gates: `raw_mime_passthrough` |
+| MarkItDown | `quotequail_apple_reply` | mime_clean 0.000, reply_recall 0.000, quoted_recall 0.000, turn_separation 0.000 | quoted_missed: `Some important email`; artifacts: `raw_mime_headers`, `raw_html_tags`; gates: `raw_mime_passthrough` |
+| MarkItDown | `quotequail_gmail_forward` | mime_clean 0.000, reply_recall 0.000, quoted_recall 0.000, turn_separation 0.000 | artifacts: `raw_mime_headers`, `raw_html_tags`; gates: `raw_mime_passthrough` |
+| MarkItDown | `quotequail_gmail_reply` | mime_clean 0.000, reply_recall 0.000, quoted_recall 0.000, turn_separation 0.000 | artifacts: `raw_mime_headers`, `raw_html_tags`; gates: `raw_mime_passthrough` |
+| MarkItDown | `quotequail_ios_mail_reply` | mime_clean 0.000, reply_recall 0.000, quoted_recall 0.000, turn_separation 0.000 | artifacts: `raw_mime_headers`, `raw_html_tags`; gates: `raw_mime_passthrough` |
+| MarkItDown | `quotequail_mailru_forward` | mime_clean 0.000, quoted_recall 0.000 | artifacts: `raw_mime_headers`, `raw_html_tags`; gates: `raw_mime_passthrough` |
+| MarkItDown | `quotequail_outlook_forward` | mime_clean 0.000, reply_recall 0.000, quoted_recall 0.000, turn_separation 0.000 | artifacts: `raw_mime_headers`, `raw_html_tags`; gates: `raw_mime_passthrough` |
+| MarkItDown | `quotequail_thunderbird_forward` | mime_clean 0.000, quoted_recall 0.000 | artifacts: `raw_mime_headers`, `raw_html_tags`; gates: `raw_mime_passthrough` |
+| MarkItDown | `quotequail_yahoo_reply` | mime_clean 0.000, reply_recall 0.000, quoted_recall 0.000, turn_separation 0.000 | artifacts: `raw_mime_headers`, `raw_html_tags`; gates: `raw_mime_passthrough` |
+| MarkItDown | `talon_gmail` | mime_clean 0.000, reply_recall 0.000, quoted_recall 0.000, turn_separation 0.000 | artifacts: `raw_mime_headers`, `raw_html_tags`; gates: `raw_mime_passthrough` |
+| MarkItDown | `talon_hotmail` | mime_clean 0.000, reply_recall 0.000, quoted_recall 0.000, turn_separation 0.000 | artifacts: `raw_mime_headers`, `raw_html_tags`; gates: `raw_mime_passthrough` |
+| MarkItDown | `talon_mail_ru` | mime_clean 0.000, reply_recall 0.000, quoted_recall 0.000, turn_separation 0.000 | artifacts: `raw_mime_headers`, `raw_html_tags`; gates: `raw_mime_passthrough` |
+| MarkItDown | `talon_ms_outlook_2003` | mime_clean 0.000, reply_recall 0.000, quoted_recall 0.000, turn_separation 0.000 | artifacts: `raw_mime_headers`, `raw_html_tags`; gates: `raw_mime_passthrough` |
+| MarkItDown | `talon_ms_outlook_2007` | mime_clean 0.000, reply_recall 0.000, quoted_recall 0.000, turn_separation 0.000 | artifacts: `raw_mime_headers`, `raw_html_tags`; gates: `raw_mime_passthrough` |
+| MarkItDown | `talon_thunderbird` | mime_clean 0.000, reply_recall 0.000, quoted_recall 0.000, turn_separation 0.000 | artifacts: `raw_mime_headers`, `raw_html_tags`; gates: `raw_mime_passthrough` |
+| MarkItDown | `talon_windows_mail` | mime_clean 0.000, reply_recall 0.000, quoted_recall 0.000, turn_separation 0.000 | artifacts: `raw_mime_headers`, `raw_html_tags`; gates: `raw_mime_passthrough` |
+| MarkItDown | `talon_yahoo` | mime_clean 0.000, reply_recall 0.000, quoted_recall 0.000, turn_separation 0.000 | artifacts: `raw_mime_headers`, `raw_html_tags`; gates: `raw_mime_passthrough` |
+| MarkItDown | `talon_yandex_ru` | mime_clean 0.000, reply_recall 0.000, quoted_recall 0.000, turn_separation 0.000 | artifacts: `raw_mime_headers`; gates: `raw_mime_passthrough` |
+| OpenDocKit | `mailatlas_inline_chart` | attachment_recall 0.000 | attachments_missed: `route-heatmap.svg` |
+| OpenDocKit | `stalwart_alternative_related_image` | mime_clean 0.000, body_recall 0.000 | artifacts: `raw_mime_headers`; gates: `raw_mime_passthrough` |
+| OpenDocKit | `stalwart_decoding_accessors` | mime_clean 0.000, body_recall 0.000 | body_missed: `café soft break`; artifacts: `raw_mime_headers`; gates: `raw_mime_passthrough` |
+| OpenDocKit | `stalwart_fold_after_parameter_equals` | mime_clean 0.000, header_recall 0.000, attachment_recall 0.000 | artifacts: `raw_mime_headers`; gates: `raw_mime_passthrough` |
+| OpenDocKit | `stalwart_mixed_message` | mime_clean 0.000, body_recall 0.000 | artifacts: `raw_mime_headers`; gates: `raw_mime_passthrough` |
+| OpenDocKit | `stalwart_mixed_pdf` | mime_clean 0.000, body_recall 0.000 | artifacts: `raw_mime_headers`; gates: `raw_mime_passthrough` |
+| OpenDocKit | `stalwart_mixed_text_image_html` | mime_clean 0.000, body_recall 0.000 | artifacts: `raw_mime_headers`; gates: `raw_mime_passthrough` |
+| OpenDocKit | `stalwart_multipart_basic` | mime_clean 0.000, body_recall 0.000 | artifacts: `raw_mime_headers`; gates: `raw_mime_passthrough` |
+| OpenDocKit | `stalwart_nested_encoded_message` | mime_clean 0.000, body_recall 0.000 | body_missed: `inner body`; artifacts: `raw_mime_headers`; gates: `raw_mime_passthrough` |
+| OpenDocKit | `stalwart_nested_inline_message` | mime_clean 0.000, body_recall 0.000 | artifacts: `raw_mime_headers`; gates: `raw_mime_passthrough` |
+| OpenDocKit | `stalwart_related_cid_inline_image` | mime_clean 0.000, body_recall 0.000, attachment_recall 0.000 | artifacts: `raw_mime_headers`; gates: `raw_mime_passthrough` |
+| OpenDocKit | `stalwart_unstructured_fields` | mime_clean 0.000, header_recall 0.000, body_recall 0.000 | headers_missed: `subject: café au lait`; artifacts: `raw_rfc822_passthrough`; gates: `raw_mime_passthrough` |
+| stdlib + html2text | `mailatlas_inline_chart` | attachment_recall 0.000 | attachments_missed: `route-heatmap.svg` |
+| stdlib + html2text | `stalwart_fold_after_parameter_equals` | attachment_recall 0.000 | attachments_missed: `logo.png` |
+| stdlib + html2text | `stalwart_mixed_message` | body_recall 0.500 | body_missed: `inner body` |
+| stdlib + html2text | `stalwart_mixed_text_image_html` | body_recall 0.500 | body_missed: `first` |
+| stdlib + html2text | `stalwart_multipart_basic` | body_recall 0.500 | body_missed: `hello` |
+| stdlib + html2text | `stalwart_nested_encoded_message` | body_recall 0.500 | body_missed: `inner body` |
+| stdlib + html2text | `stalwart_nested_inline_message` | body_recall 0.500 | body_missed: `nested body` |
+| Unstructured | `mailatlas_founder_forward` | header_recall 0.000 | headers_missed: `subject: Fwd: Municipal grid storage tender opens sooner than expected`, `sender: jules@northstar.example` |
+| Unstructured | `mailatlas_inline_chart` | header_recall 0.000, attachment_recall 0.000 | headers_missed: `subject: Port dwell times normalize after weather disruptions`, `sender: charts@harborlabs.example`; attachments_missed: `route-heatmap.svg` |
+| Unstructured | `mailatlas_market_map` | header_recall 0.000 | headers_missed: `subject: Regional freight signals tighten in the Midwest`, `sender: dispatch@mapline.example` |
+| Unstructured | `stalwart_fold_after_parameter_equals` | mime_clean 0.000, header_recall 0.000, attachment_recall 0.000 | headers_missed: `sender: a@example.com`; attachments_missed: `logo.png`; artifacts: `empty_output`; gates: `empty_output` |
+| Unstructured | `stalwart_mixed_text_image_html` | body_recall 0.500 | body_missed: `first` |
+| Unstructured | `stalwart_multipart_basic` | mime_clean 0.000, body_recall 0.000 | body_missed: `hello`, `x`; artifacts: `empty_output`; gates: `empty_output` |
+| Unstructured | `stalwart_nested_encoded_message` | body_recall 0.500 | body_missed: `inner body` |
+| Unstructured | `stalwart_unstructured_fields` | header_recall 0.000 | headers_missed: `subject: café au lait` |
+| Unstructured | `quotequail_apple_forward` | turn_separation 0.500 | — |
+| Unstructured | `quotequail_apple_reply` | turn_separation 0.500 | — |
+| Unstructured | `quotequail_gmail_forward` | turn_separation 0.500 | — |
+| Unstructured | `quotequail_gmail_reply` | turn_separation 0.500 | — |
+| Unstructured | `quotequail_ios_mail_reply` | turn_separation 0.500 | — |
+| Unstructured | `quotequail_outlook_forward` | turn_separation 0.500 | — |
+| Unstructured | `quotequail_thunderbird_forward` | mime_clean 0.000 | artifacts: `raw_html_tags` |
+| Unstructured | `quotequail_yahoo_reply` | turn_separation 0.500 | — |
+| Unstructured | `talon_gmail` | turn_separation 0.500 | — |
+| Unstructured | `talon_hotmail` | turn_separation 0.500 | — |
+| Unstructured | `talon_mail_ru` | turn_separation 0.500 | — |
+| Unstructured | `talon_ms_outlook_2003` | turn_separation 0.500 | — |
+| Unstructured | `talon_ms_outlook_2007` | turn_separation 0.500 | — |
+| Unstructured | `talon_ms_outlook_2010` | turn_separation 0.500 | — |
+| Unstructured | `talon_thunderbird` | turn_separation 0.500 | — |
+| Unstructured | `talon_windows_mail` | turn_separation 0.500 | — |
+| Unstructured | `talon_yahoo` | turn_separation 0.500 | — |
+| Unstructured | `talon_yandex_ru` | turn_separation 0.000 | — |
+| Xberg | `talon_yandex_ru` | turn_separation 0.000 | — |
 
 Committed runs:
 
-- dead-letter (MCP preset) (`dead-letter-structured` `0.4.12+source`, Python 3.14.9, macOS-27.2.1-arm64-arm-64bit-Mach-O, 2026-12-14T14:46:33Z)
-- dead-letter (library defaults, full thread) (`dead-letter-library` `0.4.12+source`, Python 3.14.9, macOS-27.2.1-arm64-arm-64bit-Mach-O, 2026-12-14T14:46:33Z)
-- dead-letter (latest, MCP preset) (`dead-letter-latest` `0.4.12+source`, Python 3.14.9, macOS-27.2.1-arm64-arm-64bit-Mach-O, 2026-12-14T14:46:33Z)
-- stdlib email (`stdlib-email` `3.14.9`, Python 3.14.9, macOS-27.2.1-arm64-arm-64bit-Mach-O, 2026-12-14T14:46:33Z)
+- dead-letter (MCP preset) (`dead-letter-structured` `0.4.12+source`, Python 3.14.9, macOS-27.2.1-arm64-arm-64bit-Mach-O, 2026-12-14T16:44:42Z)
+- dead-letter (library defaults, full thread) (`dead-letter-library` `0.4.12+source`, Python 3.14.9, macOS-27.2.1-arm64-arm-64bit-Mach-O, 2026-12-14T16:44:42Z)
+- dead-letter (latest, MCP preset) (`dead-letter-latest` `0.4.12+source`, Python 3.14.9, macOS-27.2.1-arm64-arm-64bit-Mach-O, 2026-12-14T16:44:42Z)
+- stdlib email (`stdlib-email` `3.14.9`, Python 3.14.9, macOS-27.2.1-arm64-arm-64bit-Mach-O, 2026-12-14T16:44:42Z)
+- Docling (`docling` `2.157.0`, Python 3.12.12, macOS-27.2.1-arm64-arm-64bit, 2026-12-14T16:44:50Z)
+- ezmd (`ezmd` `0.1.1`, Python 3.12.12, macOS-27.2.1-arm64-arm-64bit, 2026-12-14T16:45:04Z)
+- MarkItDown (`markitdown` `0.1.10`, Python 3.12.12, macOS-27.2.1-arm64-arm-64bit, 2026-12-14T16:44:44Z)
+- OpenDocKit (`opendockit` `0.4.1`, Python 3.12.12, macOS-27.2.1-arm64-arm-64bit, 2026-12-14T16:45:00Z)
+- stdlib + html2text (`stdlib-html2text` `2025.4.15`, Python 3.12.12, macOS-27.2.1-arm64-arm-64bit, 2026-12-14T16:44:43Z)
+- Unstructured (`unstructured` `0.27.39`, Python 3.12.12, macOS-27.2.1-arm64-arm-64bit, 2026-12-14T16:44:57Z)
+- Xberg (`xberg` `1.5.5`, Python 3.12.12, macOS-27.2.1-arm64-arm-64bit, 2026-12-14T16:44:58Z)
 
 ## Fixtures
 
@@ -190,11 +333,14 @@ Scoring lives in [`../external.py`](../external.py) and reuses `scorer.compute_m
 python -m benchmarks.email_bench external check            # offline audit, pure stdlib
 python -m benchmarks.email_bench external rescore --check  # rescore committed outputs
 uv run python -m benchmarks.email_bench external run --builtins
+python -m benchmarks.email_bench setup-venvs --venvs-dir ~/.cache/email-bench-venvs \
+  --constraints-dir benchmarks/email_bench/constraints
+uv run python -m benchmarks.email_bench external run --all --venvs-dir ~/.cache/email-bench-venvs
 python -m benchmarks.email_bench external render
 ```
 
 ## Limits
 
 - The fixtures are small, upstream test inputs, not a sample of real mail; several Stalwart bodies are one word. Short labels (`x`, `foo`) can also match unrelated output text.
-- Labels are string presence/absence checks. The downstream question-answering track planned in [#343](https://github.com/BigCactusLabs/dead-letter/issues/343) remains open.
-- Comparator engines are not run on this track yet; only the built-in engines are committed.
+- Labels are string presence/absence checks. Downstream question-answering accuracy is measured separately by the optional [QA track](../qa/README.md) on the synthetic corpus.
+- Comparator runs are from one macOS arm64 machine using the pinned environments in [`../constraints/`](../constraints/) (Python 3.12); built-in engines ran in the repository environment. Drop `--constraints-dir` to benchmark newer comparator releases.

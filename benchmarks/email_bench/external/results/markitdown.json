@@ -1,0 +1,1011 @@
+{
+  "schema": "email-bench-external/1",
+  "external_scorer_version": "1",
+  "engine": "markitdown",
+  "display_name": "MarkItDown",
+  "license": "MIT",
+  "thread_mode": "full",
+  "supports_native_mbox": false,
+  "config": "defaults",
+  "engine_version": "0.1.10",
+  "python_version": "3.12.12",
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "timestamp_utc": "2026-12-14T16:44:44Z",
+  "tokenizer": "o200k_base",
+  "latency": {
+    "repeat": 5,
+    "warmup": true,
+    "stat": "median"
+  },
+  "corpus_sha256": "11b3fe480f36535aa59d68e05d9d05effde932b7c1326b20882cbd552bc35029",
+  "outputs_sha256": "18f7408a1f1e431f23e035db4b824c4b20540e89ed4b85ad48b165e3f81174db",
+  "aggregates": {
+    "native_eml": {
+      "fixture_count": 14,
+      "failed_count": 2,
+      "mime_clean": 0.0,
+      "mime_clean_n": 14,
+      "header_recall": 0.0,
+      "header_recall_n": 5,
+      "body_recall": 0.0,
+      "body_recall_n": 13,
+      "attachment_recall": 0.0,
+      "attachment_recall_n": 3
+    },
+    "wrapped_html": {
+      "fixture_count": 19,
+      "failed_count": 0,
+      "mime_clean": 0.1053,
+      "mime_clean_n": 19,
+      "reply_recall": 0.1176,
+      "reply_recall_n": 17,
+      "quoted_recall": 0.1053,
+      "quoted_recall_n": 19,
+      "turn_separation": 0.1176,
+      "turn_separation_n": 17,
+      "quote_isolation": null,
+      "quote_isolation_n": 0
+    },
+    "by_source": {
+      "mailatlas": {
+        "fixture_count": 3,
+        "failed_count": 0,
+        "mime_clean": 0.0,
+        "mime_clean_n": 3,
+        "header_recall": 0.0,
+        "header_recall_n": 3,
+        "body_recall": 0.0,
+        "body_recall_n": 3,
+        "attachment_recall": 0.0,
+        "attachment_recall_n": 1
+      },
+      "stalwart": {
+        "fixture_count": 11,
+        "failed_count": 2,
+        "mime_clean": 0.0,
+        "mime_clean_n": 11,
+        "header_recall": 0.0,
+        "header_recall_n": 2,
+        "body_recall": 0.0,
+        "body_recall_n": 10,
+        "attachment_recall": 0.0,
+        "attachment_recall_n": 2
+      },
+      "quotequail": {
+        "fixture_count": 9,
+        "failed_count": 0,
+        "mime_clean": 0.1111,
+        "mime_clean_n": 9,
+        "reply_recall": 0.1429,
+        "reply_recall_n": 7,
+        "quoted_recall": 0.1111,
+        "quoted_recall_n": 9,
+        "turn_separation": 0.1429,
+        "turn_separation_n": 7,
+        "quote_isolation": null,
+        "quote_isolation_n": 0
+      },
+      "talon": {
+        "fixture_count": 10,
+        "failed_count": 0,
+        "mime_clean": 0.1,
+        "mime_clean_n": 10,
+        "reply_recall": 0.1,
+        "reply_recall_n": 10,
+        "quoted_recall": 0.1,
+        "quoted_recall_n": 10,
+        "turn_separation": 0.1,
+        "turn_separation_n": 10,
+        "quote_isolation": null,
+        "quote_isolation_n": 0
+      }
+    },
+    "native_mbox": {
+      "fixture_count": 1,
+      "mbox_native": null,
+      "mbox_splitter": 0.0
+    },
+    "median_tokens_o200k": 299,
+    "latency": {
+      "median_ms": 1.785
+    }
+  },
+  "fixtures": {
+    "native_eml": [
+      {
+        "id": "mailatlas_founder_forward",
+        "source": "mailatlas",
+        "track": "native_eml",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.577,
+        "tokens_o200k": 320,
+        "mime_clean": 0.0,
+        "header_recall": 0.0,
+        "body_recall": 0.0,
+        "attachment_recall": null,
+        "misses": {
+          "headers_missed": [],
+          "body_missed": [],
+          "attachments_missed": [],
+          "artifacts": [
+            "raw_mime_headers"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "mailatlas_inline_chart",
+        "source": "mailatlas",
+        "track": "native_eml",
+        "failed": false,
+        "error": null,
+        "latency_ms": 2.075,
+        "tokens_o200k": 881,
+        "mime_clean": 0.0,
+        "header_recall": 0.0,
+        "body_recall": 0.0,
+        "attachment_recall": 0.0,
+        "misses": {
+          "headers_missed": [],
+          "body_missed": [],
+          "attachments_missed": [],
+          "artifacts": [
+            "raw_mime_headers",
+            "raw_html_tags"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "mailatlas_market_map",
+        "source": "mailatlas",
+        "track": "native_eml",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.831,
+        "tokens_o200k": 293,
+        "mime_clean": 0.0,
+        "header_recall": 0.0,
+        "body_recall": 0.0,
+        "attachment_recall": null,
+        "misses": {
+          "headers_missed": [],
+          "body_missed": [],
+          "attachments_missed": [],
+          "artifacts": [
+            "raw_mime_headers"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "stalwart_alternative_related_image",
+        "source": "stalwart",
+        "track": "native_eml",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.512,
+        "tokens_o200k": 66,
+        "mime_clean": 0.0,
+        "header_recall": null,
+        "body_recall": 0.0,
+        "attachment_recall": null,
+        "misses": {
+          "headers_missed": [],
+          "body_missed": [],
+          "attachments_missed": [],
+          "artifacts": [
+            "raw_mime_headers"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "stalwart_decoding_accessors",
+        "source": "stalwart",
+        "track": "native_eml",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.605,
+        "tokens_o200k": 74,
+        "mime_clean": 0.0,
+        "header_recall": null,
+        "body_recall": 0.0,
+        "attachment_recall": null,
+        "misses": {
+          "headers_missed": [],
+          "body_missed": [
+            "café soft break"
+          ],
+          "attachments_missed": [],
+          "artifacts": [
+            "raw_mime_headers"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "stalwart_fold_after_parameter_equals",
+        "source": "stalwart",
+        "track": "native_eml",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.558,
+        "tokens_o200k": 50,
+        "mime_clean": 0.0,
+        "header_recall": 0.0,
+        "body_recall": null,
+        "attachment_recall": 0.0,
+        "misses": {
+          "headers_missed": [],
+          "body_missed": [],
+          "attachments_missed": [],
+          "artifacts": [
+            "raw_mime_headers"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "stalwart_mixed_message",
+        "source": "stalwart",
+        "track": "native_eml",
+        "failed": true,
+        "error": "UnsupportedFormatException: Could not convert stream to Markdown. No converter attempted a conversion, suggesting that the filetype is simply not supported.",
+        "latency_ms": 1.628,
+        "tokens_o200k": null,
+        "mime_clean": 0.0,
+        "header_recall": null,
+        "body_recall": 0.0,
+        "attachment_recall": null,
+        "misses": {
+          "headers_missed": [],
+          "body_missed": [
+            "text",
+            "inner body"
+          ],
+          "attachments_missed": [],
+          "artifacts": [
+            "empty_output"
+          ],
+          "gates": [
+            "conversion_failed"
+          ]
+        }
+      },
+      {
+        "id": "stalwart_mixed_pdf",
+        "source": "stalwart",
+        "track": "native_eml",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.554,
+        "tokens_o200k": 35,
+        "mime_clean": 0.0,
+        "header_recall": null,
+        "body_recall": 0.0,
+        "attachment_recall": null,
+        "misses": {
+          "headers_missed": [],
+          "body_missed": [],
+          "attachments_missed": [],
+          "artifacts": [
+            "raw_mime_headers"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "stalwart_mixed_text_image_html",
+        "source": "stalwart",
+        "track": "native_eml",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.507,
+        "tokens_o200k": 50,
+        "mime_clean": 0.0,
+        "header_recall": null,
+        "body_recall": 0.0,
+        "attachment_recall": null,
+        "misses": {
+          "headers_missed": [],
+          "body_missed": [],
+          "attachments_missed": [],
+          "artifacts": [
+            "raw_mime_headers"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "stalwart_multipart_basic",
+        "source": "stalwart",
+        "track": "native_eml",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.795,
+        "tokens_o200k": 46,
+        "mime_clean": 0.0,
+        "header_recall": null,
+        "body_recall": 0.0,
+        "attachment_recall": null,
+        "misses": {
+          "headers_missed": [],
+          "body_missed": [],
+          "attachments_missed": [],
+          "artifacts": [
+            "raw_mime_headers"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "stalwart_nested_encoded_message",
+        "source": "stalwart",
+        "track": "native_eml",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.525,
+        "tokens_o200k": 69,
+        "mime_clean": 0.0,
+        "header_recall": null,
+        "body_recall": 0.0,
+        "attachment_recall": null,
+        "misses": {
+          "headers_missed": [],
+          "body_missed": [
+            "inner body"
+          ],
+          "attachments_missed": [],
+          "artifacts": [
+            "raw_mime_headers"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "stalwart_nested_inline_message",
+        "source": "stalwart",
+        "track": "native_eml",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.785,
+        "tokens_o200k": 49,
+        "mime_clean": 0.0,
+        "header_recall": null,
+        "body_recall": 0.0,
+        "attachment_recall": null,
+        "misses": {
+          "headers_missed": [],
+          "body_missed": [],
+          "attachments_missed": [],
+          "artifacts": [
+            "raw_mime_headers"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "stalwart_related_cid_inline_image",
+        "source": "stalwart",
+        "track": "native_eml",
+        "failed": true,
+        "error": "UnsupportedFormatException: Could not convert stream to Markdown. No converter attempted a conversion, suggesting that the filetype is simply not supported.",
+        "latency_ms": 1.486,
+        "tokens_o200k": null,
+        "mime_clean": 0.0,
+        "header_recall": null,
+        "body_recall": 0.0,
+        "attachment_recall": 0.0,
+        "misses": {
+          "headers_missed": [],
+          "body_missed": [
+            "See the chart below."
+          ],
+          "attachments_missed": [
+            "image001.png"
+          ],
+          "artifacts": [
+            "empty_output"
+          ],
+          "gates": [
+            "conversion_failed"
+          ]
+        }
+      },
+      {
+        "id": "stalwart_unstructured_fields",
+        "source": "stalwart",
+        "track": "native_eml",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.767,
+        "tokens_o200k": 44,
+        "mime_clean": 0.0,
+        "header_recall": 0.0,
+        "body_recall": 0.0,
+        "attachment_recall": null,
+        "misses": {
+          "headers_missed": [
+            "subject: café au lait"
+          ],
+          "body_missed": [],
+          "attachments_missed": [],
+          "artifacts": [
+            "raw_rfc822_passthrough"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      }
+    ],
+    "wrapped_html": [
+      {
+        "id": "quotequail_apple_forward",
+        "source": "quotequail",
+        "track": "wrapped_html",
+        "failed": false,
+        "error": null,
+        "latency_ms": 2.823,
+        "tokens_o200k": 79,
+        "message_kind": "forward",
+        "mime_clean": 1.0,
+        "reply_recall": 1.0,
+        "quoted_recall": 1.0,
+        "turn_separation": 1.0,
+        "quote_isolation": null,
+        "misses": {
+          "reply_missed": [],
+          "quoted_missed": [],
+          "quoted_leaked": [],
+          "speaker_missed": [],
+          "artifacts": [],
+          "gates": []
+        }
+      },
+      {
+        "id": "quotequail_apple_reply",
+        "source": "quotequail",
+        "track": "wrapped_html",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.563,
+        "tokens_o200k": 332,
+        "message_kind": "reply",
+        "mime_clean": 0.0,
+        "reply_recall": 0.0,
+        "quoted_recall": 0.0,
+        "turn_separation": 0.0,
+        "quote_isolation": null,
+        "misses": {
+          "reply_missed": [],
+          "quoted_missed": [
+            "Some important email"
+          ],
+          "quoted_leaked": [],
+          "speaker_missed": [],
+          "artifacts": [
+            "raw_mime_headers",
+            "raw_html_tags"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "quotequail_gmail_forward",
+        "source": "quotequail",
+        "track": "wrapped_html",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.594,
+        "tokens_o200k": 285,
+        "message_kind": "forward",
+        "mime_clean": 0.0,
+        "reply_recall": 0.0,
+        "quoted_recall": 0.0,
+        "turn_separation": 0.0,
+        "quote_isolation": null,
+        "misses": {
+          "reply_missed": [],
+          "quoted_missed": [],
+          "quoted_leaked": [],
+          "speaker_missed": [],
+          "artifacts": [
+            "raw_mime_headers",
+            "raw_html_tags"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "quotequail_gmail_reply",
+        "source": "quotequail",
+        "track": "wrapped_html",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.629,
+        "tokens_o200k": 361,
+        "message_kind": "reply",
+        "mime_clean": 0.0,
+        "reply_recall": 0.0,
+        "quoted_recall": 0.0,
+        "turn_separation": 0.0,
+        "quote_isolation": null,
+        "misses": {
+          "reply_missed": [],
+          "quoted_missed": [],
+          "quoted_leaked": [],
+          "speaker_missed": [],
+          "artifacts": [
+            "raw_mime_headers",
+            "raw_html_tags"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "quotequail_ios_mail_reply",
+        "source": "quotequail",
+        "track": "wrapped_html",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.802,
+        "tokens_o200k": 290,
+        "message_kind": "reply",
+        "mime_clean": 0.0,
+        "reply_recall": 0.0,
+        "quoted_recall": 0.0,
+        "turn_separation": 0.0,
+        "quote_isolation": null,
+        "misses": {
+          "reply_missed": [],
+          "quoted_missed": [],
+          "quoted_leaked": [],
+          "speaker_missed": [],
+          "artifacts": [
+            "raw_mime_headers",
+            "raw_html_tags"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "quotequail_mailru_forward",
+        "source": "quotequail",
+        "track": "wrapped_html",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.883,
+        "tokens_o200k": 299,
+        "message_kind": "forward",
+        "mime_clean": 0.0,
+        "reply_recall": null,
+        "quoted_recall": 0.0,
+        "turn_separation": null,
+        "quote_isolation": null,
+        "misses": {
+          "reply_missed": [],
+          "quoted_missed": [],
+          "quoted_leaked": [],
+          "speaker_missed": [],
+          "artifacts": [
+            "raw_mime_headers",
+            "raw_html_tags"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "quotequail_outlook_forward",
+        "source": "quotequail",
+        "track": "wrapped_html",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.941,
+        "tokens_o200k": 1167,
+        "message_kind": "forward",
+        "mime_clean": 0.0,
+        "reply_recall": 0.0,
+        "quoted_recall": 0.0,
+        "turn_separation": 0.0,
+        "quote_isolation": null,
+        "misses": {
+          "reply_missed": [],
+          "quoted_missed": [],
+          "quoted_leaked": [],
+          "speaker_missed": [],
+          "artifacts": [
+            "raw_mime_headers",
+            "raw_html_tags"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "quotequail_thunderbird_forward",
+        "source": "quotequail",
+        "track": "wrapped_html",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.9,
+        "tokens_o200k": 520,
+        "message_kind": "forward",
+        "mime_clean": 0.0,
+        "reply_recall": null,
+        "quoted_recall": 0.0,
+        "turn_separation": null,
+        "quote_isolation": null,
+        "misses": {
+          "reply_missed": [],
+          "quoted_missed": [],
+          "quoted_leaked": [],
+          "speaker_missed": [],
+          "artifacts": [
+            "raw_mime_headers",
+            "raw_html_tags"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "quotequail_yahoo_reply",
+        "source": "quotequail",
+        "track": "wrapped_html",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.838,
+        "tokens_o200k": 424,
+        "message_kind": "reply",
+        "mime_clean": 0.0,
+        "reply_recall": 0.0,
+        "quoted_recall": 0.0,
+        "turn_separation": 0.0,
+        "quote_isolation": null,
+        "misses": {
+          "reply_missed": [],
+          "quoted_missed": [],
+          "quoted_leaked": [],
+          "speaker_missed": [],
+          "artifacts": [
+            "raw_mime_headers",
+            "raw_html_tags"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "talon_gmail",
+        "source": "talon",
+        "track": "wrapped_html",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.855,
+        "tokens_o200k": 390,
+        "message_kind": "reply",
+        "mime_clean": 0.0,
+        "reply_recall": 0.0,
+        "quoted_recall": 0.0,
+        "turn_separation": 0.0,
+        "quote_isolation": null,
+        "misses": {
+          "reply_missed": [],
+          "quoted_missed": [],
+          "quoted_leaked": [],
+          "speaker_missed": [],
+          "artifacts": [
+            "raw_mime_headers",
+            "raw_html_tags"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "talon_hotmail",
+        "source": "talon",
+        "track": "wrapped_html",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.568,
+        "tokens_o200k": 357,
+        "message_kind": "reply",
+        "mime_clean": 0.0,
+        "reply_recall": 0.0,
+        "quoted_recall": 0.0,
+        "turn_separation": 0.0,
+        "quote_isolation": null,
+        "misses": {
+          "reply_missed": [],
+          "quoted_missed": [],
+          "quoted_leaked": [],
+          "speaker_missed": [],
+          "artifacts": [
+            "raw_mime_headers",
+            "raw_html_tags"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "talon_mail_ru",
+        "source": "talon",
+        "track": "wrapped_html",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.58,
+        "tokens_o200k": 377,
+        "message_kind": "reply",
+        "mime_clean": 0.0,
+        "reply_recall": 0.0,
+        "quoted_recall": 0.0,
+        "turn_separation": 0.0,
+        "quote_isolation": null,
+        "misses": {
+          "reply_missed": [],
+          "quoted_missed": [],
+          "quoted_leaked": [],
+          "speaker_missed": [],
+          "artifacts": [
+            "raw_mime_headers",
+            "raw_html_tags"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "talon_ms_outlook_2003",
+        "source": "talon",
+        "track": "wrapped_html",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.928,
+        "tokens_o200k": 1371,
+        "message_kind": "reply",
+        "mime_clean": 0.0,
+        "reply_recall": 0.0,
+        "quoted_recall": 0.0,
+        "turn_separation": 0.0,
+        "quote_isolation": null,
+        "misses": {
+          "reply_missed": [],
+          "quoted_missed": [],
+          "quoted_leaked": [],
+          "speaker_missed": [],
+          "artifacts": [
+            "raw_mime_headers",
+            "raw_html_tags"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "talon_ms_outlook_2007",
+        "source": "talon",
+        "track": "wrapped_html",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.853,
+        "tokens_o200k": 1219,
+        "message_kind": "reply",
+        "mime_clean": 0.0,
+        "reply_recall": 0.0,
+        "quoted_recall": 0.0,
+        "turn_separation": 0.0,
+        "quote_isolation": null,
+        "misses": {
+          "reply_missed": [],
+          "quoted_missed": [],
+          "quoted_leaked": [],
+          "speaker_missed": [],
+          "artifacts": [
+            "raw_mime_headers",
+            "raw_html_tags"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "talon_ms_outlook_2010",
+        "source": "talon",
+        "track": "wrapped_html",
+        "failed": false,
+        "error": null,
+        "latency_ms": 2.6,
+        "tokens_o200k": 78,
+        "message_kind": "reply",
+        "mime_clean": 1.0,
+        "reply_recall": 1.0,
+        "quoted_recall": 1.0,
+        "turn_separation": 1.0,
+        "quote_isolation": null,
+        "misses": {
+          "reply_missed": [],
+          "quoted_missed": [],
+          "quoted_leaked": [],
+          "speaker_missed": [],
+          "artifacts": [],
+          "gates": []
+        }
+      },
+      {
+        "id": "talon_thunderbird",
+        "source": "talon",
+        "track": "wrapped_html",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.921,
+        "tokens_o200k": 396,
+        "message_kind": "reply",
+        "mime_clean": 0.0,
+        "reply_recall": 0.0,
+        "quoted_recall": 0.0,
+        "turn_separation": 0.0,
+        "quote_isolation": null,
+        "misses": {
+          "reply_missed": [],
+          "quoted_missed": [],
+          "quoted_leaked": [],
+          "speaker_missed": [],
+          "artifacts": [
+            "raw_mime_headers",
+            "raw_html_tags"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "talon_windows_mail",
+        "source": "talon",
+        "track": "wrapped_html",
+        "failed": false,
+        "error": null,
+        "latency_ms": 2.018,
+        "tokens_o200k": 822,
+        "message_kind": "reply",
+        "mime_clean": 0.0,
+        "reply_recall": 0.0,
+        "quoted_recall": 0.0,
+        "turn_separation": 0.0,
+        "quote_isolation": null,
+        "misses": {
+          "reply_missed": [],
+          "quoted_missed": [],
+          "quoted_leaked": [],
+          "speaker_missed": [],
+          "artifacts": [
+            "raw_mime_headers",
+            "raw_html_tags"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "talon_yahoo",
+        "source": "talon",
+        "track": "wrapped_html",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.666,
+        "tokens_o200k": 390,
+        "message_kind": "reply",
+        "mime_clean": 0.0,
+        "reply_recall": 0.0,
+        "quoted_recall": 0.0,
+        "turn_separation": 0.0,
+        "quote_isolation": null,
+        "misses": {
+          "reply_missed": [],
+          "quoted_missed": [],
+          "quoted_leaked": [],
+          "speaker_missed": [],
+          "artifacts": [
+            "raw_mime_headers",
+            "raw_html_tags"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      },
+      {
+        "id": "talon_yandex_ru",
+        "source": "talon",
+        "track": "wrapped_html",
+        "failed": false,
+        "error": null,
+        "latency_ms": 1.643,
+        "tokens_o200k": 182,
+        "message_kind": "reply",
+        "mime_clean": 0.0,
+        "reply_recall": 0.0,
+        "quoted_recall": 0.0,
+        "turn_separation": 0.0,
+        "quote_isolation": null,
+        "misses": {
+          "reply_missed": [],
+          "quoted_missed": [],
+          "quoted_leaked": [],
+          "speaker_missed": [],
+          "artifacts": [
+            "raw_mime_headers"
+          ],
+          "gates": [
+            "raw_mime_passthrough"
+          ]
+        }
+      }
+    ],
+    "mbox_native": [],
+    "mbox_via_splitter": [
+      {
+        "id": "mailatlas_demo",
+        "kind": "mbox",
+        "mode": "splitter",
+        "category": "mailatlas",
+        "failed": false,
+        "error": null,
+        "failed_parts": 0,
+        "latency_ms": 3.97,
+        "expected_message_count": 2,
+        "actual_message_count": 2,
+        "mime_clean": 0.0,
+        "clean_marker_recall": 0.0,
+        "count_accuracy": 0.0,
+        "mbox_score": 0.0
+      }
+    ]
+  }
+}

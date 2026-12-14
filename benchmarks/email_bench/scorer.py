@@ -1058,13 +1058,17 @@ def score_eml_fixture(
 
 def _estimate_combined_message_count(text: str) -> int:
     """Estimate message boundaries when an adapter returns one combined Markdown string."""
-    # Look for repeated Subject/From headers, numbered ezmd sections, or Message headings.
-    subject_hits = re.findall(r"(?im)^(?:\*\*Subject:?\*\*:?|Subject:)", text)
-    if len(subject_hits) > 1:
-        return len(subject_hits)
+    # Prefer explicit numbered section/message headings over Subject: lines,
+    # because a forwarded message inside one mbox entry can carry its own Subject:.
     ezmd_sec_hits = re.findall(r"(?m)^##\s+\d+\s+.+\{#sec-\d+\}\s*$", text)
     if len(ezmd_sec_hits) > 1:
         return len(ezmd_sec_hits)
+    numbered_heading_hits = re.findall(r"(?m)^#{1,2}\s+(?:Message|Email)\s+\d+\b", text)
+    if len(numbered_heading_hits) > 1:
+        return len(numbered_heading_hits)
+    subject_hits = re.findall(r"(?im)^(?:\*\*Subject:?\*\*:?|Subject:)", text)
+    if len(subject_hits) > 1:
+        return len(subject_hits)
     heading_hits = re.findall(r"(?m)^#{1,2}\s+(?:Message|Email|From\b)", text)
     if len(heading_hits) > 1:
         return len(heading_hits)
