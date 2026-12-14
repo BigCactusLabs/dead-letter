@@ -391,6 +391,118 @@ def _cmd_sensitivity(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_external_check(args: argparse.Namespace) -> int:
+    from .external import check_external
+
+    external_dir = Path(args.external_dir)
+    problems = check_external(external_dir)
+    for problem in problems:
+        print(problem)
+    if problems:
+        print(f"{len(problems)} problem(s) in {external_dir}")
+        return 1
+    print(f"{external_dir}: provenance, licenses, labels, reports and README are consistent")
+    return 0
+
+
+def _cmd_external_run(args: argparse.Namespace) -> int:
+    from .external import BUILTIN_ENGINES, run_external_engine
+
+    if args.repeat < 1:
+        print("--repeat must be at least 1", file=sys.stderr)
+        return 2
+    plan: list[tuple[str, str | None]] = []
+    if args.engine:
+        plan = [(args.engine, args.python)]
+    elif args.builtins:
+        plan = [(engine, None) for engine in BUILTIN_ENGINES]
+    else:
+        if not args.venvs_dir:
+            print("--all requires --venvs-dir DIR", file=sys.stderr)
+            return 2
+        for engine in list_engines():
+            if not ADAPTERS[engine].requires:
+                plan.append((engine, None))
+                continue
+            py = venv_python(Path(args.venvs_dir), engine)
+            if not py.exists():
+                print(f"missing environment for {engine}: {py} not found", file=sys.stderr)
+                return 2
+            plan.append((engine, str(py)))
+    for engine, py in plan:
+        try:
+            report = run_external_engine(
+                engine,
+                external_dir=Path(args.external_dir),
+                python_exe=py,
+                include_splitter=not args.no_splitter,
+                repeat=args.repeat,
+            )
+        except EngineNotInstalledError as exc:
+            print(f"{exc.engine} is not installed in {exc.interpreter}; nothing written", file=sys.stderr)
+            return 2
+        agg = report["aggregates"]
+        print(
+            json.dumps(
+                {
+                    "engine": report["engine"],
+                    "engine_version": report["engine_version"],
+                    "native_eml": agg["native_eml"],
+                    "wrapped_html": agg["wrapped_html"],
+                    "native_mbox": agg["native_mbox"],
+                },
+                indent=2,
+            )
+        )
+    return 0
+
+
+def _cmd_external_rescore(args: argparse.Namespace) -> int:
+    from .external import rescore_external_report
+
+    external_dir = Path(args.external_dir)
+    results_dir = external_dir / "results"
+    reports = sorted(results_dir.glob("*.json"))
+    if not reports:
+        print(f"No reports found in {results_dir}", file=sys.stderr)
+        return 2
+    differs = 0
+    for report_path in reports:
+        try:
+            new_report = rescore_external_report(report_path, results_dir / "outputs" / report_path.name, external_dir)
+        except (OSError, ValueError, KeyError) as exc:
+            print(f"{report_path.name}: cannot rescore: {exc}", file=sys.stderr)
+            return 2
+        text = serialize_report(new_report)
+        if text.encode("utf-8") == report_path.read_bytes():
+            print(f"{report_path.stem}: unchanged")
+            continue
+        differs += 1
+        if args.check:
+            print(f"{report_path.stem}: differs")
+        else:
+            report_path.write_text(text, encoding="utf-8", newline="\n")
+            print(f"{report_path.stem}: rewritten")
+    return 1 if (args.check and differs) else 0
+
+
+def _cmd_external_render(args: argparse.Namespace) -> int:
+    from .external import render_external_readme
+
+    external_dir = Path(args.external_dir)
+    readme = external_dir / "README.md"
+    text = render_external_readme(external_dir)
+    if args.check:
+        if readme.is_file() and readme.read_bytes() == text.encode("utf-8"):
+            print(f"{readme.name}: unchanged")
+            return 0
+        print(f"{readme.name}: differs")
+        return 1
+    readme.write_text(text, encoding="utf-8", newline="\n")
+    print(f"{readme}: written")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="email-bench",
@@ -504,6 +616,38 @@ def build_parser() -> argparse.ArgumentParser:
         help="markdown (default) prints the README section; json prints every count, rank and interval.",
     )
     p_sens.set_defaults(func=_cmd_sensitivity)
+
+    default_external = str(Path(__file__).resolve().parent / "external")
+    p_ext = sub.add_parser(
+        "external",
+        help="Independently authored external corpus track: audit, run, rescore, render.",
+    )
+    ext_sub = p_ext.add_subparsers(dest="external_command", required=True)
+    p_ext_check = ext_sub.add_parser(
+        "check",
+        help="Offline audit: provenance, licenses, fixture bytes, labels, LF endings, rescore and README (writes nothing).",
+    )
+    p_ext_check.add_argument("--external-dir", default=default_external)
+    p_ext_check.set_defaults(func=_cmd_external_check)
+    p_ext_run = ext_sub.add_parser("run", help="Run engines on the external corpus and write results/.")
+    ext_which = p_ext_run.add_mutually_exclusive_group(required=True)
+    ext_which.add_argument("--engine", choices=list_engines())
+    ext_which.add_argument("--builtins", action="store_true", help="Run the four built-in engines in this interpreter.")
+    ext_which.add_argument("--all", action="store_true", help="Run every engine; comparators use --venvs-dir DIR/<engine>.")
+    p_ext_run.add_argument("--venvs-dir", default=None)
+    p_ext_run.add_argument("--python", default=None, help="Optional isolated interpreter for --engine.")
+    p_ext_run.add_argument("--external-dir", default=default_external)
+    p_ext_run.add_argument("--repeat", type=int, default=DEFAULT_REPEAT)
+    p_ext_run.add_argument("--no-splitter", action="store_true", help="Skip mailbox.mbox splitter scoring.")
+    p_ext_run.set_defaults(func=_cmd_external_run)
+    p_ext_rescore = ext_sub.add_parser("rescore", help="Re-score external reports from their saved outputs.")
+    p_ext_rescore.add_argument("--external-dir", default=default_external)
+    p_ext_rescore.add_argument("--check", action="store_true", help="Write nothing; exit 1 if any report differs.")
+    p_ext_rescore.set_defaults(func=_cmd_external_rescore)
+    p_ext_render = ext_sub.add_parser("render", help="Render external/README.md from provenance, labels and reports.")
+    p_ext_render.add_argument("--external-dir", default=default_external)
+    p_ext_render.add_argument("--check", action="store_true", help="Write nothing; exit 1 if README.md differs.")
+    p_ext_render.set_defaults(func=_cmd_external_render)
 
     return parser
 

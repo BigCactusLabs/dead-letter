@@ -6,4 +6,7 @@ benchmarks/email_bench/fixtures/** -text
 benchmarks/email_bench/results/outputs/*.json -text
 benchmarks/email_bench/results/*.json -text
 benchmarks/email_bench/charts/*.svg -text
+# External corpus: upstream bytes are vendored verbatim and `external check` compares
+# SHA-256 digests and raw bytes of every file under external/, so none is converted.
+benchmarks/email_bench/external/** -text
 benchmarks/email_bench/README.md text eol=lf

@@ -1,0 +1,634 @@
+{
+  "schema": "email-bench-external-corpus/1",
+  "fixtures": [
+    {
+      "id": "mailatlas_founder_forward",
+      "filename": "mailatlas_founder_forward.eml",
+      "sha256": "e059488ae781c5b553fbee946ede29456b305a074ffd883dbf7379fc539cb270",
+      "source": "mailatlas",
+      "track": "native_eml",
+      "label_source": "MailAtlas .eml headers, visible prose lines (multipart/alternative: either rendering) and manifest inline asset",
+      "required_headers": {
+        "subject": "Fwd: Municipal grid storage tender opens sooner than expected",
+        "sender": "jules@northstar.example"
+      },
+      "required_body_texts": [
+        "Team, the timing note below matters for our weekly brief. Pull the procurement angle and the permitting risk into tomorrow's draft.",
+        "The city procurement office moved its storage tender review ahead by three weeks.",
+        "Developers now have a shorter window to finalize interconnection studies, which could favor operators with shovel-ready sites and pre-cleared transformer capacity."
+      ],
+      "required_attachments": []
+    },
+    {
+      "id": "mailatlas_inline_chart",
+      "filename": "mailatlas_inline_chart.eml",
+      "sha256": "8023c0ace33b6e3cdd096e5b8351cea48b8f744f8b1f070b95ef1c1b7d47ece4",
+      "source": "mailatlas",
+      "track": "native_eml",
+      "label_source": "MailAtlas .eml headers, visible prose lines (multipart/alternative: either rendering) and manifest inline asset",
+      "required_headers": {
+        "subject": "Port dwell times normalize after weather disruptions",
+        "sender": "charts@harborlabs.example"
+      },
+      "required_body_texts": [
+        {
+          "any_of": [
+            [
+              "Port dwell times eased back toward seasonal norms this week.",
+              "The attached chart compares current median dwell against the 8-week average across three coastal terminals."
+            ],
+            [
+              "Median dwell time fell below the weather-spike range across the eastern corridor."
+            ]
+          ]
+        }
+      ],
+      "required_attachments": [
+        "route-heatmap.svg"
+      ]
+    },
+    {
+      "id": "mailatlas_market_map",
+      "filename": "mailatlas_market_map.eml",
+      "sha256": "1f48c8f109e7462de63a8a0961cecf633f516b63b09120e38190f27208df7c73",
+      "source": "mailatlas",
+      "track": "native_eml",
+      "label_source": "MailAtlas .eml headers, visible prose lines (multipart/alternative: either rendering) and manifest inline asset",
+      "required_headers": {
+        "subject": "Regional freight signals tighten in the Midwest",
+        "sender": "dispatch@mapline.example"
+      },
+      "required_body_texts": [
+        "Freight conditions across the Midwest tightened again this week.",
+        "Spot rates climbed 4.8% week over week while warehouse idle time fell to the lowest level in nine weeks.",
+        "Carrier commentary points to faster restocking cycles in industrial tooling, farm equipment, and food packaging.",
+        "Chicago outbound lanes are recovering first.",
+        "St. Louis remains mixed because broker capacity is still oversupplied.",
+        "Small-warehouse operators are reporting faster inbound turns than national chains.",
+        "The signal is not broad enough to call a national recovery, but it is strong enough to justify a closer review of regional demand."
+      ],
+      "required_attachments": []
+    },
+    {
+      "id": "stalwart_alternative_related_image",
+      "filename": "stalwart_alternative_related_image.eml",
+      "sha256": "fd22cc99c039548b3045f833d8492f55e8645674a62b72f58d8ebb964b44a19a",
+      "source": "stalwart",
+      "track": "native_eml",
+      "label_source": "Stalwart expected parse alternative-related-image.json: root headers, text_body/html_body texts (nested messages included), attachment names",
+      "required_headers": {},
+      "required_body_texts": [
+        {
+          "any_of": [
+            [
+              "plain"
+            ],
+            [
+              "html"
+            ]
+          ]
+        }
+      ],
+      "required_attachments": []
+    },
+    {
+      "id": "stalwart_decoding_accessors",
+      "filename": "stalwart_decoding_accessors.eml",
+      "sha256": "a2f64ae0c429bfc77ee868fbeefa71a117d6de9f3d0d2f107dc301bc14802a50",
+      "source": "stalwart",
+      "track": "native_eml",
+      "label_source": "Stalwart expected parse decoding-accessors.json: root headers, text_body/html_body texts (nested messages included), attachment names",
+      "required_headers": {},
+      "required_body_texts": [
+        "café soft break"
+      ],
+      "required_attachments": []
+    },
+    {
+      "id": "stalwart_fold_after_parameter_equals",
+      "filename": "stalwart_fold_after_parameter_equals.eml",
+      "sha256": "8cd1ade9eeccafa768413b39d4717bb86fe4f9ecccfb8961f13c3e99a33ce6a9",
+      "source": "stalwart",
+      "track": "native_eml",
+      "label_source": "Stalwart expected parse fold-after-parameter-equals.json: root headers, text_body/html_body texts (nested messages included), attachment names",
+      "required_headers": {
+        "sender": "a@example.com"
+      },
+      "required_body_texts": [],
+      "required_attachments": [
+        "logo.png"
+      ]
+    },
+    {
+      "id": "stalwart_mixed_message",
+      "filename": "stalwart_mixed_message.eml",
+      "sha256": "b74b9e91c771d14e61e7717ecc3ec193b2ff04e08819f1176fb9c19033bf55b1",
+      "source": "stalwart",
+      "track": "native_eml",
+      "label_source": "Stalwart expected parse mixed-message.json: root headers, text_body/html_body texts (nested messages included), attachment names",
+      "required_headers": {},
+      "required_body_texts": [
+        "text",
+        "inner body"
+      ],
+      "required_attachments": []
+    },
+    {
+      "id": "stalwart_mixed_pdf",
+      "filename": "stalwart_mixed_pdf.eml",
+      "sha256": "9d41f5acb043ccccd52f8c0759976d64186a970a438f1dfdfea75c2080dfb0cb",
+      "source": "stalwart",
+      "track": "native_eml",
+      "label_source": "Stalwart expected parse mixed-pdf.json: root headers, text_body/html_body texts (nested messages included), attachment names",
+      "required_headers": {},
+      "required_body_texts": [
+        "text"
+      ],
+      "required_attachments": []
+    },
+    {
+      "id": "stalwart_mixed_text_image_html",
+      "filename": "stalwart_mixed_text_image_html.eml",
+      "sha256": "21d3e661eb3c9339407996718f5770a4982d8dcb245e33e5162479802b26fcef",
+      "source": "stalwart",
+      "track": "native_eml",
+      "label_source": "Stalwart expected parse mixed-text-image-html.json: root headers, text_body/html_body texts (nested messages included), attachment names",
+      "required_headers": {},
+      "required_body_texts": [
+        "first",
+        "third"
+      ],
+      "required_attachments": []
+    },
+    {
+      "id": "stalwart_multipart_basic",
+      "filename": "stalwart_multipart_basic.eml",
+      "sha256": "080a4d11e9145c28f53bd0fc04ed4ad7ecc90ebd555ccf95ad76e0401ff625c3",
+      "source": "stalwart",
+      "track": "native_eml",
+      "label_source": "Stalwart expected parse multipart-basic.json: root headers, text_body/html_body texts (nested messages included), attachment names",
+      "required_headers": {},
+      "required_body_texts": [
+        "hello",
+        "x"
+      ],
+      "required_attachments": []
+    },
+    {
+      "id": "stalwart_nested_encoded_message",
+      "filename": "stalwart_nested_encoded_message.eml",
+      "sha256": "a018bd0144a858cd5ebc8b4fad63b0913d0b74914d5a1893b468f6306a231c7b",
+      "source": "stalwart",
+      "track": "native_eml",
+      "label_source": "Stalwart expected parse nested-encoded-message.json: root headers, text_body/html_body texts (nested messages included), attachment names",
+      "required_headers": {},
+      "required_body_texts": [
+        "after",
+        "inner body"
+      ],
+      "required_attachments": []
+    },
+    {
+      "id": "stalwart_nested_inline_message",
+      "filename": "stalwart_nested_inline_message.eml",
+      "sha256": "f74e6f00ea43563249a6ef9d1355e59453d09a2e241b9c4ebd176353401def3b",
+      "source": "stalwart",
+      "track": "native_eml",
+      "label_source": "Stalwart expected parse nested-inline-message.json: root headers, text_body/html_body texts (nested messages included), attachment names",
+      "required_headers": {},
+      "required_body_texts": [
+        "intro",
+        "nested body"
+      ],
+      "required_attachments": []
+    },
+    {
+      "id": "stalwart_related_cid_inline_image",
+      "filename": "stalwart_related_cid_inline_image.eml",
+      "sha256": "390890bc9677e1cb4da3c0ad91ad60ca17e44c7122430a7f87d19b02dec45e14",
+      "source": "stalwart",
+      "track": "native_eml",
+      "label_source": "Stalwart expected parse related-cid-inline-image.json: root headers, text_body/html_body texts (nested messages included), attachment names",
+      "required_headers": {},
+      "required_body_texts": [
+        "See the chart below."
+      ],
+      "required_attachments": [
+        "image001.png"
+      ]
+    },
+    {
+      "id": "stalwart_unstructured_fields",
+      "filename": "stalwart_unstructured_fields.eml",
+      "sha256": "6b106ff33417654aeaa912552cf48636f2d0c48a07323173cc2562446cf7dc2d",
+      "source": "stalwart",
+      "track": "native_eml",
+      "label_source": "Stalwart expected parse unstructured-fields.json: root headers, text_body/html_body texts (nested messages included), attachment names",
+      "required_headers": {
+        "subject": "café au lait"
+      },
+      "required_body_texts": [
+        "body"
+      ],
+      "required_attachments": []
+    },
+    {
+      "id": "mailatlas_demo",
+      "filename": "mailatlas_demo.mbox",
+      "sha256": "288d2caffa859217573fe475c83c96e73ad9d5eb8a9fcc5d44d834dd6acbfc78",
+      "source": "mailatlas",
+      "track": "native_mbox",
+      "label_source": "stdlib mailbox.mbox message count and first prose line of each upstream message",
+      "expected_message_count": 2,
+      "required_message_markers": [
+        "Freight conditions across the Midwest tightened again this week.",
+        "Team, the timing note below matters for our weekly brief. Pull the procurement angle and the permitting risk into tomorrow's draft."
+      ]
+    },
+    {
+      "id": "quotequail_apple_forward",
+      "filename": "quotequail_apple_forward.eml",
+      "sha256": "9a7e70c243951a7767f21b8ff4a845f29a777f8c96ed169a44703421b21ed049",
+      "source": "quotequail",
+      "track": "wrapped_html",
+      "label_source": "quotequail tests/test_unwrap_html.py::test_unwrap_html_file (type, from, visible lines of html_top / html)",
+      "subject": "External Quote Fixture quotequail_apple_forward",
+      "message_kind": "forward",
+      "upstream_reply_texts": [
+        "test",
+        "blah"
+      ],
+      "upstream_quoted_texts": [
+        "Text of the original email"
+      ],
+      "upstream_quoted_speaker": "Foo Bar <foo@bar.example>"
+    },
+    {
+      "id": "quotequail_apple_reply",
+      "filename": "quotequail_apple_reply.eml",
+      "sha256": "4699cb4e58cae18e62f134cc9d1da5e1d1aef9162090e9f8c23821b7b6e2604b",
+      "source": "quotequail",
+      "track": "wrapped_html",
+      "label_source": "quotequail tests/test_unwrap_html.py::test_unwrap_html_file (type, from, visible lines of html_top / html)",
+      "subject": "External Quote Fixture quotequail_apple_reply",
+      "message_kind": "reply",
+      "upstream_reply_texts": [
+        "Foo",
+        "Bar"
+      ],
+      "upstream_quoted_texts": [
+        "Some important email"
+      ],
+      "upstream_quoted_speaker": "John Doe <john@doe.example>"
+    },
+    {
+      "id": "quotequail_gmail_forward",
+      "filename": "quotequail_gmail_forward.eml",
+      "sha256": "ee28cbf56e5d8aeee2398f42bfa98a2dde7f13ae9176a909a2bd5dcdf0704dcc",
+      "source": "quotequail",
+      "track": "wrapped_html",
+      "label_source": "quotequail tests/test_unwrap_html.py::test_unwrap_html_file (type, from, visible lines of html_top / html)",
+      "subject": "External Quote Fixture quotequail_gmail_forward",
+      "message_kind": "forward",
+      "upstream_reply_texts": [
+        "test",
+        "blah"
+      ],
+      "upstream_quoted_texts": [
+        "Some text"
+      ],
+      "upstream_quoted_speaker": "Foo Bar <foo@bar.example>"
+    },
+    {
+      "id": "quotequail_gmail_reply",
+      "filename": "quotequail_gmail_reply.eml",
+      "sha256": "090bbba7c97a4ea5893180357d297c2739607bb75e088d37c2e776fce486c5e3",
+      "source": "quotequail",
+      "track": "wrapped_html",
+      "label_source": "quotequail tests/test_unwrap_html.py::test_unwrap_html_file (type, from, visible lines of html_top / html, html_bottom)",
+      "subject": "External Quote Fixture quotequail_gmail_reply",
+      "message_kind": "reply",
+      "upstream_reply_texts": [
+        "foo",
+        "bar"
+      ],
+      "upstream_quoted_texts": [
+        "Hi,",
+        "This is the reply",
+        "Thanks a lot!",
+        "Foo"
+      ],
+      "upstream_quoted_speaker": "Foo Bar <foo@bar.example>",
+      "upstream_signature_texts": [
+        "John Doe",
+        "Senior Director",
+        "Some Company"
+      ]
+    },
+    {
+      "id": "quotequail_ios_mail_reply",
+      "filename": "quotequail_ios_mail_reply.eml",
+      "sha256": "cbc699254f55e8f5379ba160fc448813ec34386a05ab6d6ffba05b1df75985a0",
+      "source": "quotequail",
+      "track": "wrapped_html",
+      "label_source": "quotequail tests/test_unwrap_html.py::test_unwrap_html_ios_mail_reply_with_unescaped_address (type, from, visible lines of html_top / html)",
+      "subject": "External Quote Fixture quotequail_ios_mail_reply",
+      "message_kind": "reply",
+      "upstream_reply_texts": [
+        "Sounds good, I'll be there at 2.",
+        "Sent from my iPhone"
+      ],
+      "upstream_quoted_texts": [
+        "Hey - can we reschedule our 1pm to 2pm tomorrow?",
+        "Thanks,",
+        "Jane"
+      ],
+      "upstream_quoted_speaker": "Jane Roe <jane@example.com>"
+    },
+    {
+      "id": "quotequail_mailru_forward",
+      "filename": "quotequail_mailru_forward.eml",
+      "sha256": "2daf7aca1e79395bb32c1f63e7a4a101f8231562d46effbae7bfd07719680f10",
+      "source": "quotequail",
+      "track": "wrapped_html",
+      "label_source": "quotequail tests/test_unwrap_html.py::test_mailru_forward (type, from, visible lines of html_top / html)",
+      "subject": "External Quote Fixture quotequail_mailru_forward",
+      "message_kind": "forward",
+      "upstream_reply_texts": [],
+      "upstream_quoted_texts": [
+        "Дорогой Петр,",
+        "Это тест!",
+        "С уважением,",
+        "Иван Иванов"
+      ],
+      "upstream_quoted_speaker": "Иван Иванов <ivanivanov@example.com>"
+    },
+    {
+      "id": "quotequail_outlook_forward",
+      "filename": "quotequail_outlook_forward.eml",
+      "sha256": "a40860a5acd2846bc31d8a33439c4f31f3e8cb05e89b8d8257ac7275b051ef22",
+      "source": "quotequail",
+      "track": "wrapped_html",
+      "label_source": "quotequail tests/test_unwrap_html.py::test_outlook_forward (type, from, visible lines of html_top / html)",
+      "subject": "External Quote Fixture quotequail_outlook_forward",
+      "message_kind": "forward",
+      "upstream_reply_texts": [
+        "Original message",
+        "More text"
+      ],
+      "upstream_quoted_texts": [
+        "Hi Foo,",
+        "How are you doing?",
+        "John"
+      ],
+      "upstream_quoted_speaker": "John Doe"
+    },
+    {
+      "id": "quotequail_thunderbird_forward",
+      "filename": "quotequail_thunderbird_forward.eml",
+      "sha256": "e5221dc5c050c9025a5a265a7ddf11bdce56d105e604fb41fcc5de0b2c7da80f",
+      "source": "quotequail",
+      "track": "wrapped_html",
+      "label_source": "quotequail tests/test_unwrap_html.py::test_thunderbird_forward (type, from, visible lines of html_top / html)",
+      "subject": "External Quote Fixture quotequail_thunderbird_forward",
+      "message_kind": "forward",
+      "upstream_reply_texts": [],
+      "upstream_quoted_texts": [
+        "Dear John,",
+        "This is a test."
+      ],
+      "upstream_quoted_speaker": "John Doe <johndoe@example.com>"
+    },
+    {
+      "id": "quotequail_yahoo_reply",
+      "filename": "quotequail_yahoo_reply.eml",
+      "sha256": "4338971bbaba72a881ef435742c6eef4068eec934e4785328b569291e03e594c",
+      "source": "quotequail",
+      "track": "wrapped_html",
+      "label_source": "quotequail tests/test_unwrap_html.py::test_unwrap_html_yahoo_reply_with_unescaped_address (type, from, visible lines of html_top / html)",
+      "subject": "External Quote Fixture quotequail_yahoo_reply",
+      "message_kind": "reply",
+      "upstream_reply_texts": [
+        "Thanks Jane, that looks great. One question on item 2 - can we ship it before Friday?",
+        "Dan"
+      ],
+      "upstream_quoted_texts": [
+        "Hi Dan,",
+        "Here's the updated quote with three line items:",
+        "Track lights - $1,420",
+        "Pendant fixtures - $890",
+        "Installation labor - $640",
+        "Let me know if you want any tweaks.",
+        "Best,",
+        "Jane"
+      ],
+      "upstream_quoted_speaker": "Jane Roe <jane@example.com>"
+    },
+    {
+      "id": "talon_gmail",
+      "filename": "talon_gmail.eml",
+      "sha256": "9055857adefcbe14bbefe0985029cddb7f107b911ff7c6012767a0203ef0ba04",
+      "source": "talon",
+      "track": "wrapped_html",
+      "label_source": "talon tests/html_quotations_test.py::test_gmail_reply asserted reply; quoted lines and speaker from the visible text after the quote attribution in the same file",
+      "subject": "External Quote Fixture talon_gmail",
+      "message_kind": "reply",
+      "upstream_reply_texts": [
+        "Hi. I am fine.",
+        "Thanks,",
+        "Alex"
+      ],
+      "upstream_quoted_texts": [
+        "Hello! How are you?",
+        "Thanks,",
+        "Sasha."
+      ],
+      "upstream_quoted_speaker": "Alexander L <a@example.com>"
+    },
+    {
+      "id": "talon_hotmail",
+      "filename": "talon_hotmail.eml",
+      "sha256": "d544b06b97f388b9eccf4342c7ca6106daa513e0b1d22600bc7b64c6f0927c19",
+      "source": "talon",
+      "track": "wrapped_html",
+      "label_source": "talon tests/html_quotations_test.py::test_hotmail_reply asserted reply; quoted lines and speaker from the visible text after the quote attribution in the same file",
+      "subject": "External Quote Fixture talon_hotmail",
+      "message_kind": "reply",
+      "upstream_reply_texts": [
+        "Hi. I am fine.",
+        "Thanks,",
+        "Alex"
+      ],
+      "upstream_quoted_texts": [
+        "Hello! How are you?",
+        "Thanks,",
+        "Sasha."
+      ],
+      "upstream_quoted_speaker": "abc@example.com"
+    },
+    {
+      "id": "talon_mail_ru",
+      "filename": "talon_mail_ru.eml",
+      "sha256": "e1e5217fc09f0b60ccc612bff67b79450d1f9ec19667fda60929f84d59821ece",
+      "source": "talon",
+      "track": "wrapped_html",
+      "label_source": "talon tests/html_quotations_test.py::test_mail_ru_reply asserted reply; quoted lines and speaker from the visible text after the quote attribution in the same file",
+      "subject": "External Quote Fixture talon_mail_ru",
+      "message_kind": "reply",
+      "upstream_reply_texts": [
+        "Hi. I am fine.",
+        "Thanks,",
+        "Alex"
+      ],
+      "upstream_quoted_texts": [
+        "Hello! How are you?",
+        "Thanks,",
+        "Sasha."
+      ],
+      "upstream_quoted_speaker": "Alexander L <abc@example.com>"
+    },
+    {
+      "id": "talon_ms_outlook_2003",
+      "filename": "talon_ms_outlook_2003.eml",
+      "sha256": "46ddec2074432284f38066b6abec7b66ea3b4da12552ded2cdc12b6a9dba54e5",
+      "source": "talon",
+      "track": "wrapped_html",
+      "label_source": "talon tests/html_quotations_test.py::test_ms_outlook_2003_reply asserted reply; quoted lines and speaker from the visible text after the quote attribution in the same file",
+      "subject": "External Quote Fixture talon_ms_outlook_2003",
+      "message_kind": "reply",
+      "upstream_reply_texts": [
+        "Hi. I am fine.",
+        "Thanks,",
+        "Alex"
+      ],
+      "upstream_quoted_texts": [
+        "Hello! How are you?",
+        "Thanks,",
+        "Sasha."
+      ],
+      "upstream_quoted_speaker": "Alexander L"
+    },
+    {
+      "id": "talon_ms_outlook_2007",
+      "filename": "talon_ms_outlook_2007.eml",
+      "sha256": "8f42b68274cd0678af7d1c283829b78df101074ed6a09a8994a4e578f89ce38f",
+      "source": "talon",
+      "track": "wrapped_html",
+      "label_source": "talon tests/html_quotations_test.py::test_ms_outlook_2007_reply asserted reply; quoted lines and speaker from the visible text after the quote attribution in the same file",
+      "subject": "External Quote Fixture talon_ms_outlook_2007",
+      "message_kind": "reply",
+      "upstream_reply_texts": [
+        "Hi. I am fine.",
+        "Thanks,",
+        "Alex"
+      ],
+      "upstream_quoted_texts": [
+        "Hello! How are you?",
+        "Thanks,",
+        "Sasha."
+      ],
+      "upstream_quoted_speaker": "Alexander L"
+    },
+    {
+      "id": "talon_ms_outlook_2010",
+      "filename": "talon_ms_outlook_2010.eml",
+      "sha256": "d260eed8b014b41c9b790b55ee6cacebc35c51aa28927a6ecfca9ea1ce130cf9",
+      "source": "talon",
+      "track": "wrapped_html",
+      "label_source": "talon tests/html_quotations_test.py::test_ms_outlook_2010_reply asserted reply; quoted lines and speaker from the visible text after the quote attribution in the same file",
+      "subject": "External Quote Fixture talon_ms_outlook_2010",
+      "message_kind": "reply",
+      "upstream_reply_texts": [
+        "Hi. I am fine.",
+        "Thanks,",
+        "Alex"
+      ],
+      "upstream_quoted_texts": [
+        "Hello! How are you?"
+      ],
+      "upstream_quoted_speaker": "Foo"
+    },
+    {
+      "id": "talon_thunderbird",
+      "filename": "talon_thunderbird.eml",
+      "sha256": "8153908b6aad1172dcbf19b84652e5f966d0d01d1e0def24e8b9921d1e7f6152",
+      "source": "talon",
+      "track": "wrapped_html",
+      "label_source": "talon tests/html_quotations_test.py::test_thunderbird_reply asserted reply; quoted lines and speaker from the visible text after the quote attribution in the same file",
+      "subject": "External Quote Fixture talon_thunderbird",
+      "message_kind": "reply",
+      "upstream_reply_texts": [
+        "Hi. I am fine.",
+        "Thanks,",
+        "Alex"
+      ],
+      "upstream_quoted_texts": [
+        "Hello! How are you?",
+        "Thanks,",
+        "Sasha."
+      ],
+      "upstream_quoted_speaker": "Alexander L"
+    },
+    {
+      "id": "talon_windows_mail",
+      "filename": "talon_windows_mail.eml",
+      "sha256": "7dfc88640d9a3e2eae2b47fc940277461e8eb563ac6dc60086ef632461f41c3a",
+      "source": "talon",
+      "track": "wrapped_html",
+      "label_source": "talon tests/html_quotations_test.py::test_windows_mail_reply asserted reply; quoted lines and speaker from the visible text after the quote attribution in the same file",
+      "subject": "External Quote Fixture talon_windows_mail",
+      "message_kind": "reply",
+      "upstream_reply_texts": [
+        "Hi. I am fine.",
+        "Thanks,",
+        "Alex"
+      ],
+      "upstream_quoted_texts": [
+        "Hello! How are you?",
+        "Thanks,",
+        "Sasha."
+      ],
+      "upstream_quoted_speaker": "Alexander L"
+    },
+    {
+      "id": "talon_yahoo",
+      "filename": "talon_yahoo.eml",
+      "sha256": "76db032e09aa06dc02a8aac7b5cf23e06d8043681307be31af9ad26a98db48f3",
+      "source": "talon",
+      "track": "wrapped_html",
+      "label_source": "talon tests/html_quotations_test.py::test_yahoo_reply asserted reply; quoted lines and speaker from the visible text after the quote attribution in the same file",
+      "subject": "External Quote Fixture talon_yahoo",
+      "message_kind": "reply",
+      "upstream_reply_texts": [
+        "Hi. I am fine.",
+        "Thanks,",
+        "Alex"
+      ],
+      "upstream_quoted_texts": [
+        "Hello! How are you?"
+      ],
+      "upstream_quoted_speaker": "John Smith <jsmith@example.com>"
+    },
+    {
+      "id": "talon_yandex_ru",
+      "filename": "talon_yandex_ru.eml",
+      "sha256": "e171bbc97bbd3433f10b903c83d2b67ab72024529861773781f9ebafb6a804ec",
+      "source": "talon",
+      "track": "wrapped_html",
+      "label_source": "talon tests/html_quotations_test.py::test_yandex_ru_reply asserted reply; quoted lines and speaker from the visible text after the quote attribution in the same file",
+      "subject": "External Quote Fixture talon_yandex_ru",
+      "message_kind": "reply",
+      "upstream_reply_texts": [
+        "Hi. I am fine.",
+        "Thanks,",
+        "Alex"
+      ],
+      "upstream_quoted_texts": [
+        "Hello! How are you?",
+        "Thanks,",
+        "Sasha."
+      ],
+      "upstream_quoted_speaker": "Alexander L"
+    }
+  ]
+}

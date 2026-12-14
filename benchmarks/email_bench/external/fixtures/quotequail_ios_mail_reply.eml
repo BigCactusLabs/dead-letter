@@ -1,0 +1,10 @@
+From: External Fixture Sender <sender@external-bench.example>
+To: External Fixture Recipient <recipient@external-bench.example>
+Date: Mon, 01 Jan 2024 12:00:00 +0000
+Subject: External Quote Fixture quotequail_ios_mail_reply
+Message-ID: <quotequail_ios_mail_reply@external-bench.example>
+MIME-Version: 1.0
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: 8bit
+
+<html><head><meta http-equiv="content-type" content="text/html; charset=utf-8"></head><body dir="auto"><div dir="ltr">Sounds good, I'll be there at 2.</div><div dir="ltr"><br></div><div dir="ltr">Sent from my iPhone</div><div dir="ltr"><br>On Sep 4, 2025, at 11:30 AM, Jane Roe <jane@example.com> wrote:<br><br></div><blockquote type="cite"><div dir="ltr"><meta http-equiv="content-type" content="text/html; charset=utf-8"><div dir="ltr">Hey - can we reschedule our 1pm to 2pm tomorrow?</div><div dir="ltr"><br></div><div dir="ltr">Thanks,<br>Jane</div></div></blockquote></body></html>

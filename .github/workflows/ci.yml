@@ -171,7 +171,7 @@ jobs:
           autocrlf = subprocess.run(["git", "config", "--show-origin", "--get-all", "core.autocrlf"], capture_output=True, text=True)
           print("core.autocrlf:", autocrlf.stdout.strip() or "(unset)")
           out = subprocess.run(["git", "ls-files", "--eol", "-z", "--", "benchmarks/email_bench"], capture_output=True, text=True, check=True).stdout
-          byte_exact = ("benchmarks/email_bench/fixtures/", "benchmarks/email_bench/results/", "benchmarks/email_bench/charts/")
+          byte_exact = ("benchmarks/email_bench/fixtures/", "benchmarks/email_bench/results/", "benchmarks/email_bench/charts/", "benchmarks/email_bench/external/")
           bad, checked, readme = [], 0, None
           for entry in filter(None, out.split("\0")):
               info, path = entry.split("\t", 1)
@@ -198,6 +198,8 @@ jobs:
         run: python -m benchmarks.email_bench rescore --check
       - name: Charts and README render byte-identically
         run: python -m benchmarks.email_bench render --check --update-readme
+      - name: External corpus provenance, reports and README
+        run: python -m benchmarks.email_bench external check
 
   # Preserve the old required status name without hiding independent failures.
   test:
