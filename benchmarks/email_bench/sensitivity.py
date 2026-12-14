@@ -35,6 +35,7 @@ Arithmetic and tie rules (all stated again in the rendered output):
 from __future__ import annotations
 
 from collections import defaultdict
+from fractions import Fraction
 from itertools import combinations
 import math
 from operator import add
@@ -215,8 +216,8 @@ def weighted_scores(axis_scores: Sequence[Sequence[int]], weights: Sequence[int]
 
 
 def display_score(dot: int, weights: Sequence[int]) -> float:
-    """A weighted integer score on the 0-1 scale, rounded to 4 decimals for display."""
-    return round(dot / (sum(weights) * SCALE), 4)
+    """A weighted integer score on the 0-1 scale, rounded to 4 decimals with exact half-to-even."""
+    return float(round(Fraction(dot, sum(weights) * SCALE), 4))
 
 
 def competition_ranks(scores: Sequence[int]) -> tuple[int, ...]:

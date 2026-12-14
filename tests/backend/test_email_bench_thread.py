@@ -828,9 +828,14 @@ def test_publisher_thread_separation_losses_are_listed() -> None:
     library = [ln for ln in plain_02 if ln.endswith("| dead-letter (library defaults, full thread) |")]
     assert len(library) == 1 and "noise kept: `SIG_NOISE_PT202`" in library[0]
     assert "thread separation: 1 turn lost boundary credit (thread 0.75)" in library[0]
-    # The preset's other lost-credit fixtures are still listed beside it.
+    # After #340/#341/#342, plain_02_inline_interleaved is the preset's only lost-credit fixture,
+    # while the library defaults row still lists its noise-suppression misses beside it.
     preset_fixtures = {ln.split(" | ")[0] for ln in lines if "dead-letter (MCP preset)" in ln or ln.endswith("| all |")}
-    assert {"| `attach_06_forwarded_rfc822`", "| `safety_adv_08_stylesheet_class_hidden`"} <= preset_fixtures
+    assert preset_fixtures == {"| `plain_02_inline_interleaved`"}
+    library_fixtures = {
+        ln.split(" | ")[0] for ln in lines if "dead-letter (library defaults, full thread)" in ln or ln.endswith("| all |")
+    }
+    assert {"| `plain_02_inline_interleaved`", "| `plain_01_top_post_quotes`", "| `attach_04_signature_logo_and_pixel`"} <= library_fixtures
 
     row = {"thread_fidelity": 0.6, "thread_turns": [{"r": 1, "a": 1, "s": 0.5}] * 2, "thread_order": 0.0}
     assert charts._thread_loss_parts(row) == [
