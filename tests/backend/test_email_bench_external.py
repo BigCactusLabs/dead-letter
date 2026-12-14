@@ -585,7 +585,7 @@ def test_f11_notice_and_provenance_strings_are_scanned(ext_copy: Path, where: st
         prov = json.loads(prov_path.read_text(encoding="utf-8"))
         prov["fixtures"][2]["origin_evidence"] += " (riak-users)"
         _write_json(prov_path, prov)
-        expected = "PROVENANCE.json: fixtures[2].origin_evidence contains disallowed string 'riak-users'"
+        expected = "PROVENANCE.json: fixtures[2].origin_evidence (value) contains disallowed string 'riak-users'"
     assert expected in ext.check_external(ext_copy)
 
 
@@ -658,3 +658,103 @@ def test_f16_label_provenance_wording_is_accurate() -> None:
     assert "labels taken from those projects' own tests" not in bench_readme
     assert "manifests and fixture content" in bench_readme
     assert "labels taken from the upstream projects' own tests" not in changelog
+
+
+# --- g2 delta review regressions (F3, F4, F6, F7, F9, F11, G1-G5) -----------
+
+
+def test_g2_f3_mixed_outer_pipe_header_table_is_stripped() -> None:
+    truth = _truths()["talon_gmail"]
+    mixed = "| Field | Value |\n--- | ---\nFrom | Alex\n"
+    row = ext.score_wrapped_html(mixed, truth, thread_mode="latest")
+    assert row["reply_recall"] == 0.0
+    assert row["quote_isolation"] == 0.0
+
+
+def test_g2_f4_no_fallback_when_all_reply_lines_shared_with_quote() -> None:
+    truth = dict(_truths()["talon_gmail"])
+    truth["upstream_reply_texts"] = ["Thanks,"]
+    row = ext.score_wrapped_html("> Thanks,\n", truth, thread_mode="latest")
+    assert row["quote_isolation"] == 0.0
+    assert ext.GATE_NO_REPLY in row["misses"]["gates"]
+
+
+def test_g2_f6_apostrophe_prefixed_mailbox_is_rejected() -> None:
+    truth = _truths()["stalwart_fold_after_parameter_equals"]
+    row = ext.score_native_eml("o'a@example.com logo.png", truth)
+    assert row["header_recall"] == 0.0
+
+
+def test_g2_f7_early_metadata_and_report_symlinks_rejected_before_read(ext_copy: Path, tmp_path: Path) -> None:
+    secret = tmp_path / "outside.json"
+    secret.write_text('{"schema": "email-bench-external-provenance/1"}', encoding="utf-8")
+    prov = ext_copy / "PROVENANCE.json"
+    prov.unlink()
+    prov.symlink_to(secret)
+    problems = ext.check_external(ext_copy)
+    assert problems == ["PROVENANCE.json: resolves outside external directory"]
+
+
+def test_g2_f9_report_integer_does_not_match_saved_boolean(ext_copy: Path) -> None:
+    rp = ext_copy / "results" / "stdlib-email.json"
+    op = ext_copy / "results" / "outputs" / "stdlib-email.json"
+    report = json.loads(rp.read_text(encoding="utf-8"))
+    report["supports_native_mbox"] = 1
+    _write_json(rp, report)
+    with pytest.raises(ValueError, match="supports_native_mbox"):
+        ext.rescore_external_report(rp, op, ext_copy)
+
+
+def test_g2_f11_provenance_json_member_name_scanned(ext_copy: Path) -> None:
+    prov_path = ext_copy / "PROVENANCE.json"
+    prov = json.loads(prov_path.read_text(encoding="utf-8"))
+    prov["riak-users"] = "ok"
+    _write_json(prov_path, prov)
+    problems = ext.check_external(ext_copy)
+    assert any("(key) contains disallowed string 'riak-users'" in p for p in problems), problems
+
+
+def test_g2_g1_inline_code_gt_cannot_manufacture_blockquote() -> None:
+    truth = _truths()["quotequail_apple_reply"]
+    out = "Foo\n\n`> Some important email`\n"
+    row = ext.score_wrapped_html(out, truth, thread_mode="full")
+    assert row["turn_separation"] == 0.0
+
+
+def test_g2_g2_whole_label_anchor_location_ignores_substring_blockquote() -> None:
+    truth = _truths()["quotequail_apple_reply"]
+    out = "> Some important emails\n\nFoo Some important email\n"
+    row = ext.score_wrapped_html(out, truth, thread_mode="full")
+    assert row["turn_separation"] == 0.0
+
+
+def test_g2_g3_rescore_rejects_drifted_fixture_bytes(ext_copy: Path) -> None:
+    rp = ext_copy / "results" / "stdlib-email.json"
+    op = ext_copy / "results" / "outputs" / "stdlib-email.json"
+    fx = ext_copy / "fixtures" / "talon_gmail.eml"
+    fx.write_bytes(fx.read_bytes() + b"\n<!-- drift -->\n")
+    with pytest.raises(ValueError, match="SHA-256"):
+        ext.rescore_external_report(rp, op, ext_copy)
+
+
+def test_g2_g4_splitter_ids_reject_duplicates_and_unrelated_ids(ext_copy: Path) -> None:
+    rp = ext_copy / "results" / "stdlib-email.json"
+    op = ext_copy / "results" / "outputs" / "stdlib-email.json"
+    saved = json.loads(op.read_text(encoding="utf-8"))
+    saved["splitter_ids"] = {"mailatlas_demo": ["eml::talon_gmail", "eml::talon_gmail"]}
+    new_bytes = ext.serialize_outputs(saved)
+    op.write_bytes(new_bytes)
+    report = json.loads(rp.read_text(encoding="utf-8"))
+    report["outputs_sha256"] = ext._sha256(new_bytes)
+    _write_json(rp, report)
+    with pytest.raises(ValueError, match="unique ordered mbox_split"):
+        ext.rescore_external_report(rp, op, ext_copy)
+
+
+def test_g2_g5_null_source_license_files_reports_problem_cleanly(ext_copy: Path) -> None:
+    prov_path = ext_copy / "PROVENANCE.json"
+    prov = json.loads(prov_path.read_text(encoding="utf-8"))
+    prov["sources"]["talon"]["license_files"] = None
+    _write_json(prov_path, prov)
+    problems = ext.check_external(ext_copy)
+    assert any("source talon: license_files must be a non-empty list of strings" in p for p in problems), problems

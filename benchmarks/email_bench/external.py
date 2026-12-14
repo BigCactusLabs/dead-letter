@@ -134,9 +134,47 @@ def _strip_paired_markup(line: str) -> str:
     return line
 
 
-def _strip_markup_lines(text: str) -> str:
-    """Apply ``_strip_paired_markup`` to every line that is not a thematic break."""
-    return "\n".join(line if _HR_RE.match(line) else _strip_paired_markup(line) for line in text.split("\n"))
+def _strip_markup_lines(text: str, *, preserve_block_syntax: bool = False) -> str:
+    """Apply ``_strip_paired_markup`` to every line that is not a thematic break.
+
+    When ``preserve_block_syntax`` is True, stripping inline code or emphasis
+    cannot manufacture a leading blockquote (``>``) or heading (``#``) marker on
+    a line that did not originally begin with one.
+    """
+    out: list[str] = []
+    for line in text.split("\n"):
+        if _HR_RE.match(line):
+            out.append(line)
+            continue
+        cleaned = _strip_paired_markup(line)
+        if preserve_block_syntax:
+            orig_lead = line.lstrip(" \t")
+            new_lead = cleaned.lstrip(" \t")
+            if (new_lead.startswith(">") and not orig_lead.startswith(">")) or (
+                new_lead.startswith("#") and not orig_lead.startswith("#")
+            ):
+                cleaned = "\u200b" + cleaned
+        out.append(cleaned)
+    return "\n".join(out)
+
+
+def _mask_non_whole_word_anchor(text: str, anchor: str) -> str:
+    """Mask substring hits of ``anchor`` embedded inside longer words so thread location matches whole labels."""
+    norm = _match_norm(anchor)
+    if not norm:
+        return text
+    escaped = r"\s+".join(re.escape(part) for part in norm.split())
+    pattern = re.compile(escaped, re.IGNORECASE)
+
+    def _repl(match: re.Match[str]) -> str:
+        start, end = match.span()
+        left_word = start > 0 and text[start - 1].isalnum() or (start > 0 and text[start - 1] == "_")
+        right_word = end < len(text) and (text[end].isalnum() or text[end] == "_")
+        if left_word or right_word:
+            return "\ufffd" * (end - start)
+        return match.group(0)
+
+    return pattern.sub(_repl, text)
 
 
 def _table_cells(line: str) -> list[str]:
@@ -162,13 +200,13 @@ def _metadata_table_end(lines: list[str], i: int) -> int | None:
     second row is a delimiter row (GFM tables need no outer pipes). It is
     metadata only when some row names a header in its first column.
     """
-    if _TABLE_ROW_RE.match(lines[i]):
-        j = i
-        while j < len(lines) and _TABLE_ROW_RE.match(lines[j]):
-            j += 1
-    elif "|" in lines[i] and i + 1 < len(lines) and _TABLE_SEP_RE.match(lines[i + 1]):
+    if "|" in lines[i] and i + 1 < len(lines) and _TABLE_SEP_RE.match(lines[i + 1]):
         j = i + 2
         while j < len(lines) and lines[j].strip() and "|" in lines[j]:
+            j += 1
+    elif _TABLE_ROW_RE.match(lines[i]):
+        j = i
+        while j < len(lines) and _TABLE_ROW_RE.match(lines[j]):
             j += 1
     else:
         return None
@@ -248,7 +286,7 @@ def header_value_found(haystack_norm: str, value: str) -> bool:
     if not norm:
         return False
     if "@" in norm:
-        pattern = r"(?<![\w.+-])" + re.escape(norm) + r"(?![\w-]|\.[\w-])"
+        pattern = r"(?<![\w.!#$%&'*+/=?^`{|}~-])" + re.escape(norm) + r"(?![\w-]|\.[\w-])"
     else:
         pattern = r"(?<!\w)" + re.escape(norm) + r"(?!\w)"
     return re.search(pattern, haystack_norm, re.IGNORECASE) is not None
@@ -405,13 +443,9 @@ def distinctive_quoted_texts(truth: dict[str, Any]) -> list[str]:
 
 
 def distinctive_reply_texts(truth: dict[str, Any]) -> list[str]:
-    """Reply lines that do not also occur, whole-word, inside an upstream quoted line.
-
-    Falls back to every reply line when all of them also occur in the quote.
-    """
+    """Reply lines that do not also occur, whole-word, inside an upstream quoted line."""
     replies = truth["upstream_reply_texts"]
-    distinctive = [r for r in replies if not label_contained_in(r, truth["upstream_quoted_texts"])]
-    return distinctive or list(replies)
+    return [r for r in replies if not label_contained_in(r, truth["upstream_quoted_texts"])]
 
 
 def _speaker_found(norm: str, speaker: str) -> bool:
@@ -473,7 +507,10 @@ def score_wrapped_html(
                 required_latest_facts=[reply_anchor],
                 required_headers={},
             )
-            ts = _score_thread_fidelity(strip_inline_emphasis(body), thread_truth, thread_mode="full", raw_mime_passthrough=False)
+            prepared = _strip_markup_lines(body, preserve_block_syntax=True)
+            prepared = _mask_non_whole_word_anchor(prepared, reply_anchor)
+            prepared = _mask_non_whole_word_anchor(prepared, quoted_anchor)
+            ts = _score_thread_fidelity(prepared, thread_truth, thread_mode="full", raw_mime_passthrough=False)
             turn = ts.turns[0]
             turn_separation = round(float(turn["r"]) * float(turn["s"]), 4)
     if latest and truth["message_kind"] == "reply":
@@ -841,6 +878,11 @@ def _saved_splitter_ids(saved: dict[str, Any], truths: list[dict[str, Any]], out
             raise ValueError(f"saved outputs: splitter_ids names unknown mbox fixture {fid!r}")
         if not isinstance(ids, list) or not all(isinstance(tid, str) and tid in outputs for tid in ids):
             raise ValueError(f"saved outputs: splitter_ids[{fid!r}] is not a list of saved output ids")
+        expected_ids = [f"mbox_split::{fid}::{i:05d}" for i in range(len(ids))]
+        if ids != expected_ids:
+            raise ValueError(
+                f"saved outputs: splitter_ids[{fid!r}] must be unique ordered mbox_split::{fid}::<index> ids"
+            )
     return splitter_ids
 
 
@@ -866,7 +908,7 @@ def rescore_external_report(report_path: Path, outputs_path: Path, external_dir:
         raise ValueError(f"{outputs_path}: SHA-256 does not match the report's outputs_sha256")
     saved = json.loads(outputs_bytes.decode("utf-8"))
     for field in ("engine", "engine_version", "corpus_sha256", "thread_mode", "supports_native_mbox"):
-        if field not in saved or saved[field] != report.get(field):
+        if field not in saved or type(saved[field]) is not type(report.get(field)) or saved[field] != report.get(field):
             raise ValueError(f"{report_path}: {field} {report.get(field)!r} != saved outputs' {saved.get(field)!r}")
     if saved["thread_mode"] not in ("full", "latest") or not isinstance(saved["supports_native_mbox"], bool):
         raise ValueError(f"{outputs_path}: invalid thread_mode/supports_native_mbox")
@@ -874,6 +916,7 @@ def rescore_external_report(report_path: Path, outputs_path: Path, external_dir:
     if saved["corpus_sha256"] != corpus_sha256:
         raise ValueError(f"{outputs_path}: corpus_sha256 does not match {external_dir}/fixtures/ground_truth.json")
     truths = load_external_truth(external_dir)
+    _verify_digests(external_dir, truths)
     outputs: dict[str, dict[str, Any]] = saved["outputs"]
     latencies: dict[str, float] = {k: float(v) for k, v in saved["latency_ms"].items()}
     stored_tokens = _saved_tokens(saved, truths)
@@ -1185,11 +1228,28 @@ def _contained_path(root: Path, rel: Any, subdir: str) -> Path | None:
     return path
 
 
-def _strings_with_paths(obj: Any, path: tuple[Any, ...] = ()) -> list[tuple[tuple[Any, ...], str]]:
+def _ensure_inside(root: Path, candidate: Path) -> Path | None:
+    """Return resolved ``candidate`` iff it stays within ``root.resolve()``; else None."""
+    root_resolved = root.resolve()
+    resolved = candidate.resolve()
+    try:
+        resolved.relative_to(root_resolved)
+    except ValueError:
+        return None
+    return resolved
+
+
+def _strings_with_paths(obj: Any, path: tuple[Any, ...] = ()) -> list[tuple[tuple[Any, ...], str, bool]]:
+    """Yield ``(path, text, is_key)`` for every string value and object member name."""
     if isinstance(obj, str):
-        return [(path, obj)]
+        return [(path, obj, False)]
     if isinstance(obj, dict):
-        return [item for k, v in obj.items() for item in _strings_with_paths(v, (*path, k))]
+        out: list[tuple[tuple[Any, ...], str, bool]] = []
+        for k, v in obj.items():
+            if isinstance(k, str):
+                out.append(((*path, k), k, True))
+            out.extend(_strings_with_paths(v, (*path, k)))
+        return out
     if isinstance(obj, list):
         return [item for i, v in enumerate(obj) for item in _strings_with_paths(v, (*path, i))]
     return []
@@ -1203,45 +1263,74 @@ def check_external(external_dir: Path = DEFAULT_EXTERNAL_DIR) -> list[str]:
     """Every problem found by the offline audit (empty when the external track is consistent)."""
     problems: list[str] = []
     p = problems.append
+    ext_resolved = external_dir.resolve()
+    prov_path = _ensure_inside(ext_resolved, external_dir / "PROVENANCE.json")
+    gt_path = _ensure_inside(ext_resolved, external_dir / "fixtures" / "ground_truth.json")
+    if prov_path is None:
+        return ["PROVENANCE.json: resolves outside external directory"]
+    if gt_path is None:
+        return ["fixtures/ground_truth.json: resolves outside external directory"]
     try:
         prov = load_provenance(external_dir)
         truths = load_external_truth(external_dir)
     except (OSError, ValueError, KeyError) as exc:
         return [f"cannot load external metadata: {exc}"]
-    notice = (external_dir / "NOTICE").read_text(encoding="utf-8") if (external_dir / "NOTICE").is_file() else ""
-    if not notice:
-        p("NOTICE: missing or empty")
+    notice_path = _ensure_inside(ext_resolved, external_dir / "NOTICE")
+    if notice_path is None:
+        p("NOTICE: resolves outside external directory")
+        notice = ""
+    else:
+        notice = notice_path.read_text(encoding="utf-8") if notice_path.is_file() else ""
+        if not notice:
+            p("NOTICE: missing or empty")
 
     # 1. Provenance entries. Only paths validated by _contained_path are ever read.
     scanned: list[Path] = []
     listed_fixtures: set[str] = set()
     listed_upstream: set[str] = set()
     license_files_used: set[str] = set()
+    valid_source_licenses: dict[str, list[str]] = {}
     for name, src in prov["sources"].items():
-        if not _SHA1_RE.fullmatch(src.get("commit", "")):
+        if not isinstance(src, dict):
+            p(f"source {name}: entry must be an object")
+            continue
+        if not isinstance(src.get("commit"), str) or not _SHA1_RE.fullmatch(src["commit"]):
             p(f"source {name}: commit is not a 40-character SHA")
         if src.get("license") not in ALLOWED_LICENSES:
             p(f"source {name}: license {src.get('license')!r} not allowed")
-        if src.get("repository", "") not in notice or src.get("commit", "") not in notice:
+        src_lf = src.get("license_files")
+        if not isinstance(src_lf, list) or not src_lf or not all(isinstance(x, str) for x in src_lf):
+            p(f"source {name}: license_files must be a non-empty list of strings")
+        else:
+            valid_source_licenses[name] = sorted(src_lf)
+        if not isinstance(src.get("repository"), str) or src["repository"] not in notice or str(src.get("commit", "")) not in notice:
             p(f"source {name}: repository/commit not mentioned in NOTICE")
     for e in prov["fixtures"]:
         fid = e.get("id", "?")
         src = prov["sources"].get(e.get("source"))
-        if src is None:
+        if not isinstance(src, dict):
             p(f"{fid}: unknown source {e.get('source')!r}")
             continue
-        if e.get("commit") != src["commit"] or not _SHA1_RE.fullmatch(e.get("commit", "")):
+        if e.get("commit") != src.get("commit") or not isinstance(e.get("commit"), str) or not _SHA1_RE.fullmatch(e["commit"]):
             p(f"{fid}: commit {e.get('commit')!r} invalid or differs from source")
-        if e.get("license") not in ALLOWED_LICENSES or e.get("license") != src["license"]:
+        if e.get("license") not in ALLOWED_LICENSES or e.get("license") != src.get("license"):
             p(f"{fid}: license {e.get('license')!r} invalid or differs from source")
         if e.get("track") not in TRACKS:
             p(f"{fid}: unknown track {e.get('track')!r}")
         if e.get("repository") != src.get("repository"):
             p(f"{fid}: repository {e.get('repository')!r} differs from source {e.get('source')!r}")
         license_files = e.get("license_files") or []
-        if not isinstance(license_files, list) or sorted(map(str, license_files)) != sorted(src.get("license_files", [])):
+        expected_src_lf = valid_source_licenses.get(e.get("source"))
+        if expected_src_lf is not None and (
+            not isinstance(license_files, list)
+            or not all(isinstance(x, str) for x in license_files)
+            or sorted(license_files) != expected_src_lf
+        ):
             p(f"{fid}: license_files {license_files!r} differ from source {e.get('source')!r}")
-            license_files = license_files if isinstance(license_files, list) else []
+            license_files = [x for x in license_files if isinstance(x, str)] if isinstance(license_files, list) else []
+        elif not isinstance(license_files, list):
+            p(f"{fid}: license_files must be a list of strings")
+            license_files = []
         for lf in license_files:
             lpath = _contained_path(external_dir, lf, "LICENSES")
             if lpath is None:
@@ -1323,75 +1412,85 @@ def check_external(external_dir: Path = DEFAULT_EXTERNAL_DIR) -> list[str]:
                 p(f"{t['id']}: message_kind {t['message_kind']!r}")
             if t["subject"] != wrapped_subject(t["id"]):
                 p(f"{t['id']}: subject does not match the wrapper")
-    ext_resolved = external_dir.resolve()
-    for fixed in (external_dir / "fixtures" / "ground_truth.json", external_dir / "NOTICE"):
-        if fixed.is_file():
-            resolved = fixed.resolve()
-            try:
-                resolved.relative_to(ext_resolved)
-            except ValueError:
-                p(f"{fixed.relative_to(external_dir).as_posix()}: resolves outside external directory")
-            else:
-                scanned.append(resolved)
+    if gt_path.is_file():
+        scanned.append(gt_path)
+    if notice_path is not None and notice_path.is_file():
+        scanned.append(notice_path)
     for path in scanned:
         data = path.read_bytes().decode("utf-8", errors="replace").casefold()
         for bad in DISALLOWED_STRINGS:
             if bad in data:
                 p(f"{path.resolve().relative_to(ext_resolved).as_posix()}: contains disallowed string {bad!r}")
-    # PROVENANCE.json: every string value, except the excluded_candidates reasons that name the rejected strings.
-    for jpath, value in _strings_with_paths(prov):
-        if len(jpath) == 3 and jpath[0] == "excluded_candidates" and jpath[2] == "reason":
+    # PROVENANCE.json: every string value and key, except excluded_candidates[*].reason values.
+    for jpath, value, is_key in _strings_with_paths(prov):
+        if not is_key and len(jpath) == 3 and jpath[0] == "excluded_candidates" and jpath[2] == "reason":
             continue
         for bad in DISALLOWED_STRINGS:
             if bad in value.casefold():
-                p(f"PROVENANCE.json: {_json_path(jpath)} contains disallowed string {bad!r}")
+                kind = "key" if is_key else "value"
+                p(f"PROVENANCE.json: {_json_path(jpath)} ({kind}) contains disallowed string {bad!r}")
 
     # 4. LF line endings for metadata.
     meta = [external_dir / "PROVENANCE.json", external_dir / "NOTICE", external_dir / "README.md"]
     meta += [external_dir / "fixtures" / "ground_truth.json"]
-    meta += sorted((external_dir / "LICENSES").glob("*"))
+    meta += sorted((external_dir / "LICENSES").glob("*")) if (external_dir / "LICENSES").is_dir() else []
     meta += sorted((external_dir / "results").rglob("*.json")) if (external_dir / "results").is_dir() else []
     for path in meta:
         if path.is_file():
-            try:
-                path.resolve().relative_to(ext_resolved)
-            except ValueError:
+            contained = _ensure_inside(ext_resolved, path)
+            if contained is None:
                 p(f"{path.relative_to(external_dir).as_posix()}: resolves outside external directory")
                 continue
-            if not _is_lf_only(path.read_bytes()):
+            if not _is_lf_only(contained.read_bytes()):
                 p(f"{path.relative_to(external_dir).as_posix()}: has CR line endings")
 
     # 5. Reports rescore byte-identically.
-    results_dir = external_dir / "results"
-    report_paths = sorted(results_dir.glob("*.json")) if results_dir.is_dir() else []
+    results_dir = _ensure_inside(ext_resolved, external_dir / "results")
+    if results_dir is None:
+        p("results/: resolves outside external directory")
+        report_paths: list[Path] = []
+    else:
+        report_paths = sorted(results_dir.glob("*.json")) if results_dir.is_dir() else []
     if not report_paths:
         p("results/: no committed reports")
     for rp in report_paths:
-        op = results_dir / "outputs" / rp.name
+        rp_safe = _ensure_inside(ext_resolved, rp)
+        op_safe = _ensure_inside(ext_resolved, results_dir / "outputs" / rp.name) if results_dir is not None else None
+        if rp_safe is None or op_safe is None:
+            p(f"results/{rp.name}: report or outputs path resolves outside external directory")
+            continue
         try:
-            forbidden = forbidden_report_keys(json.loads(rp.read_text(encoding="utf-8")))
+            forbidden = forbidden_report_keys(json.loads(rp_safe.read_text(encoding="utf-8")))
         except (OSError, ValueError) as exc:
             p(f"results/{rp.name}: cannot load: {exc}")
             continue
         if forbidden:
             p(f"results/{rp.name}: forbidden key(s) {sorted(forbidden)}")
         try:
-            fresh = serialize_report(rescore_external_report(rp, op, external_dir))
+            fresh = serialize_report(rescore_external_report(rp_safe, op_safe, external_dir))
         except (OSError, ValueError, KeyError) as exc:
             p(f"results/{rp.name}: cannot rescore: {exc}")
             continue
-        if fresh.encode("utf-8") != rp.read_bytes():
+        if fresh.encode("utf-8") != rp_safe.read_bytes():
             p(f"results/{rp.name}: differs from a rescore of its saved outputs")
-    if results_dir.is_dir():
-        for op in sorted((results_dir / "outputs").glob("*.json")):
-            if not (results_dir / op.name).is_file():
-                p(f"results/outputs/{op.name}: no matching report")
+    if results_dir is not None and results_dir.is_dir():
+        outputs_dir = _ensure_inside(ext_resolved, results_dir / "outputs")
+        if outputs_dir is None:
+            p("results/outputs/: resolves outside external directory")
+        elif outputs_dir.is_dir():
+            for op in sorted(outputs_dir.glob("*.json")):
+                if not (results_dir / op.name).is_file():
+                    p(f"results/outputs/{op.name}: no matching report")
 
     # 6. README is the fresh render.
-    try:
-        expected = render_external_readme(external_dir).encode("utf-8")
-        if (external_dir / "README.md").read_bytes() != expected:
-            p("README.md: differs from `external render`")
-    except (OSError, ValueError, KeyError) as exc:
-        p(f"README.md: cannot render: {exc}")
+    readme_safe = _ensure_inside(ext_resolved, external_dir / "README.md")
+    if readme_safe is None:
+        p("README.md: resolves outside external directory")
+    else:
+        try:
+            expected = render_external_readme(external_dir).encode("utf-8")
+            if readme_safe.read_bytes() != expected:
+                p("README.md: differs from `external render`")
+        except (OSError, ValueError, KeyError) as exc:
+            p(f"README.md: cannot render: {exc}")
     return problems
