@@ -102,6 +102,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Preserve plain-text replies written between quoted questions, retaining quote
+  boundaries in structured mode and the sender’s replies in latest mode (#358).
+
 - `benchmarks/email_bench/` scorer: a hidden payload made only of Unicode Tag
   characters that decode to whitespace was always counted as leaked; it now
   leaks only when the raw characters are in the output.

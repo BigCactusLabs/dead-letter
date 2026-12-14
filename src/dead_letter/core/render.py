@@ -75,13 +75,16 @@ def render_markdown(
     if include_raw_html and raw_html is not None:
         front_matter["raw_html"] = raw_html
 
+    structured = opts.thread_mode is ThreadMode.STRUCTURED
     head_lines = []
     for zone in threaded.zones:
         if zone.kind is ZoneKind.QUOTED or not zone.content.strip():
             continue
+        if structured and "inline_thread" in zone.metadata:
+            continue
         head_lines.append(_render_zone_content(zone, zone.content))
     used_quoted_fallback = False
-    if not head_lines:
+    if not head_lines and not (structured and any("inline_thread" in z.metadata for z in threaded.zones)):
         used_quoted_fallback = True
         # In STRUCTURED mode, restore the original (un-stripped) content from
         # the _quoted_original snapshot so output stays byte-identical to LATEST.
@@ -95,13 +98,15 @@ def render_markdown(
 
     body = "\n\n".join(head_lines).strip()
 
-    if opts.thread_mode is ThreadMode.STRUCTURED and not used_quoted_fallback:
+    if structured and not used_quoted_fallback:
         forward_sections = _build_forward_sections(threaded)
         if forward_sections:
             body = "\n\n".join(
                 _render_zone_content(zone, zone.content)
                 for zone in threaded.zones
-                if zone.kind not in _SECTION_KINDS and zone.content.strip()
+                if zone.kind not in _SECTION_KINDS
+                and "inline_thread" not in zone.metadata
+                and zone.content.strip()
             ).strip()
         # thread_order reorders reply sections only; forwards keep document order.
         sections = [*forward_sections, *_build_thread_sections(threaded, opts)]
@@ -113,15 +118,34 @@ def render_markdown(
 
 
 def _build_thread_sections(threaded: ThreadedContent, opts: ConvertOptions) -> list[str]:
-    quoted = [z for z in threaded.zones if z.kind is ZoneKind.QUOTED]
-    if not quoted:
-        return []
     sections: list[str] = []
-    for zone in quoted:
-        content = zone.content.strip()
-        if not content or _SEPARATOR_ONLY_RE.fullmatch(content):
+    inline_parts: list[str] = []
+
+    def flush_inline() -> None:
+        if inline_parts:
+            sections.append("\n\n".join(["## Inline replies", *inline_parts]))
+            inline_parts.clear()
+
+    for zone in threaded.zones:
+        inline = zone.metadata.get("inline_thread")
+        if inline:
+            if inline == "start":
+                flush_inline()
+                author = _attribution_header(zone, lead="From", key="attribution")
+                if author:
+                    inline_parts.append(f"> {author.removeprefix('## ')}")
+            inline_parts.append(
+                _render_inline_quote(zone.content) if zone.kind is ZoneKind.QUOTED
+                else _render_zone_content(zone, zone.content)
+            )
             continue
-        sections.append(_render_thread_section(zone))
+        flush_inline()
+        if zone.kind is not ZoneKind.QUOTED:
+            continue
+        content = zone.content.strip()
+        if content and not _SEPARATOR_ONLY_RE.fullmatch(content):
+            sections.append(_render_thread_section(zone))
+    flush_inline()
     if opts.thread_order is ThreadOrder.OLDEST_FIRST:
         sections = list(reversed(sections))
     return sections
@@ -163,6 +187,23 @@ def _render_forward_section(zone: Zone) -> str:
     if body:
         return f"{header}\n\n{body}"
     return header
+
+
+_INLINE_QUOTE_PREFIX = re.compile(r"^[ \t]*(?:>[ \t]?)+").match
+
+
+def _render_inline_quote(content: str) -> str:
+    """Keep quote depth while escaping the plain-text content as elsewhere."""
+    lines = []
+    for line in content.splitlines():
+        prefix = _INLINE_QUOTE_PREFIX(line)
+        if not prefix:
+            lines.append(">")
+            continue
+        markers = ">" * prefix.group().count(">")
+        body = _escape_plain_text_markdown_html(line[prefix.end():])
+        lines.append(f"{markers} {body}" if body else markers)
+    return "\n".join(lines)
 
 
 def _render_thread_section(zone: Zone) -> str:

@@ -357,16 +357,11 @@ def test_baseline_engines_end_to_end_and_honest_tradeoffs(tmp_path: Path) -> Non
     # rendered as its own section, so its fact, speaker and boundary are credited.
     assert s_rows["attach_06_forwarded_rfc822"]["thread_fidelity"] == 1.0
     assert s_rows["attach_06_forwarded_rfc822"]["thread_turns"] == [{"r": 1, "a": 1, "s": 1.0}]
-    # plain_02_inline_interleaved (known defect): the inline answer follows the quoted
-    # question as a sibling paragraph, so nothing closes the quoted turn.
-    assert s_rows["plain_02_inline_interleaved"]["thread_fidelity"] == 0.75
-    assert s_rows["plain_02_inline_interleaved"]["thread_turns"] == [{"r": 1, "a": 1, "s": 0.0}]
-    assert all(
-        row["thread_fidelity"] == 1.0
-        for fid, row in s_rows.items()
-        if row["thread_fidelity"] is not None and fid != "plain_02_inline_interleaved"
-    )
-    assert s_agg["thread_fidelity"] == 0.9886
+    # Inline answers are separate from the quoted questions in the live converter (#358).
+    assert s_rows["plain_02_inline_interleaved"]["thread_turns"] == [{"r": 1, "a": 1, "s": 1.0}]
+    assert all(row["thread_fidelity"] == 1.0 for row in s_rows.values()
+               if row["thread_fidelity"] is not None)
+    assert s_agg["thread_fidelity"] == 1.0
     assert s_agg["table_fidelity"] == 1.0
     assert s_agg["safety_score"] == 1.0
     assert s_agg["hidden_block_rate"] == 1.0
@@ -378,7 +373,10 @@ def test_baseline_engines_end_to_end_and_honest_tradeoffs(tmp_path: Path) -> Non
     assert latest["thread_mode"] == "latest"
     assert l_agg["thread_fidelity"] is None
     assert l_agg["composite_score"] is None
-    assert 0.90 <= l_agg["latest_5axis_score"] < 1.0
+    assert l_agg["latest_5axis_score"] == 1.0
+    inline_latest = next(row for row in latest["fixtures"]["eml"]
+                         if row["id"] == "plain_02_inline_interleaved")
+    assert inline_latest["content_recall"] == 1.0
     assert l_agg["safety_score"] == 1.0
     assert l_agg["benign_retention_rate"] == 1.0
     assert l_agg["mbox_native"] == 1.0

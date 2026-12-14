@@ -198,7 +198,7 @@ def annotate_quoted_zones(
         if zone.kind is ZoneKind.FORWARDED_BODY:
             out.append(_annotate_forwarded_zone(zone))
             continue
-        if zone.kind is not ZoneKind.QUOTED:
+        if zone.kind is not ZoneKind.QUOTED or "inline_thread" in zone.metadata:
             out.append(zone)
             continue
         normalized = _strip_leading_quote_markers(zone.content)
