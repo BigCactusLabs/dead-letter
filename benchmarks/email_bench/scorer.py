@@ -1266,6 +1266,19 @@ def _axis_values(eml_results: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _round_mean_4dp(values: Sequence[float]) -> float:
+    """Exact half-to-even mean of 4-decimal axis values, rounded to 4 decimals."""
+    total = 0
+    for value in values:
+        total += round(value * 10_000)
+    denom = len(values)
+    q, r = divmod(total, denom)
+    two_r = r * 2
+    if two_r > denom or (two_r == denom and (q & 1)):
+        q += 1
+    return q / 10_000.0
+
+
 def _headline_from_axes(axes: dict[str, Any], thread_mode: str) -> float:
     # Full-thread engines are scored on all 6 axes; latest-only engines
     # intentionally omit prior turns, so they receive a separate 5-axis score
@@ -1276,8 +1289,10 @@ def _headline_from_axes(axes: dict[str, Any], thread_mode: str) -> float:
     values.append(axes["noise_suppression"] if axes["noise_suppression"] is not None else 0.0)
     values.append(axes["safety_score"])
     # Exact half-to-even over the 4-decimal axis values: a float mean drifts at
-    # an exact midpoint (5.3055 / 6 rounds to 0.8843, not 0.8842), so the same
+    # an exact midpoint (5.3055 / 6 rounds to 0.8842, not 0.8843), so the same
     # axes would give a different composite than sensitivity.display_score.
+    if all(round(value, 4) == value for value in values):
+        return _round_mean_4dp(values)
     return float(round(sum(Fraction(str(value)) for value in values) / len(values), 4))
 
 
@@ -1332,6 +1347,189 @@ MAX_DRAWS_PER_RESAMPLE = 50
 """Bound on draws per accepted resample before the bootstrap gives up."""
 
 
+class _BootstrapEngine:
+    """Pre-extracted per-fixture columns for fast, exact headline bootstrap resamples."""
+
+    __slots__ = (
+        "mime_clean",
+        "content_recall",
+        "structure_fidelity",
+        "thread_fidelity",
+        "noise_suppression",
+        "hidden_blocked",
+        "hidden_total",
+        "vis_kept",
+        "vis_total",
+        "masks",
+        "required_mask",
+        "include_thread",
+        "non_negative_safety",
+    )
+
+    def __init__(self, rows: list[dict[str, Any]], *, thread_mode: str) -> None:
+        self.include_thread = thread_mode != "latest"
+        self.mime_clean = tuple(r["mime_clean"] for r in rows)
+        self.content_recall = tuple(r["content_recall"] for r in rows)
+        self.structure_fidelity = tuple(r["structure_fidelity"] for r in rows)
+        self.thread_fidelity = tuple(r["thread_fidelity"] for r in rows)
+        self.noise_suppression = tuple(r["noise_suppression"] for r in rows)
+        self.hidden_blocked = tuple(r["hidden_blocked"] for r in rows)
+        self.hidden_total = tuple(r["hidden_total"] for r in rows)
+        self.vis_kept = tuple(r["safety_visible_kept"] for r in rows)
+        self.vis_total = tuple(r["safety_visible_total"] for r in rows)
+        self.non_negative_safety = all(h >= 0 and v >= 0 for h, v in zip(self.hidden_total, self.vis_total))
+
+        masks: list[int] = []
+        full_mask = 0
+        for i in range(len(rows)):
+            m = 0
+            if self.include_thread and self.thread_fidelity[i] is not None:
+                m |= 1
+            if self.noise_suppression[i] is not None:
+                m |= 2
+            if self.hidden_total[i] > 0:
+                m |= 4
+            if self.vis_total[i] > 0:
+                m |= 8
+            masks.append(m)
+            full_mask |= m
+        self.masks = tuple(masks)
+        # safety_score requires both hidden_total > 0 and vis_total > 0; drop single-sided bits.
+        if (full_mask & 12) != 12:
+            full_mask &= ~12
+        self.required_mask = full_mask
+
+    def draw_ok(self, indices: list[int]) -> bool:
+        req = self.required_mask
+        if not req:
+            return True
+        if self.non_negative_safety:
+            masks = self.masks
+            seen = 0
+            for idx in indices:
+                seen |= masks[idx]
+                if (seen & req) == req:
+                    return True
+            return False
+        if (req & 1) and not any(self.thread_fidelity[idx] is not None for idx in indices):
+            return False
+        if (req & 2) and not any(self.noise_suppression[idx] is not None for idx in indices):
+            return False
+        if (req & 12) == 12 and not (
+            sum(self.hidden_total[idx] for idx in indices) > 0
+            and sum(self.vis_total[idx] for idx in indices) > 0
+        ):
+            return False
+        return True
+
+    def score_indices(self, indices: list[int]) -> float:
+        mc_col = self.mime_clean
+        cr_col = self.content_recall
+        sf_col = self.structure_fidelity
+        tf_col = self.thread_fidelity
+        ns_col = self.noise_suppression
+        hb_col = self.hidden_blocked
+        ht_col = self.hidden_total
+        vk_col = self.vis_kept
+        vt_col = self.vis_total
+        include_thread = self.include_thread
+
+        mc_vals: list[float] = []
+        cr_vals: list[float] = []
+        sf_vals: list[float] = []
+        tf_vals: list[float] = []
+        ns_vals: list[float] = []
+        hidden_blocked = 0
+        hidden_total = 0
+        vis_kept = 0
+        vis_total = 0
+
+        for idx in indices:
+            v = mc_col[idx]
+            if v is not None:
+                mc_vals.append(v)
+            v = cr_col[idx]
+            if v is not None:
+                cr_vals.append(v)
+            v = sf_col[idx]
+            if v is not None:
+                sf_vals.append(v)
+            if include_thread:
+                v = tf_col[idx]
+                if v is not None:
+                    tf_vals.append(v)
+            v = ns_col[idx]
+            if v is not None:
+                ns_vals.append(v)
+            hidden_blocked += hb_col[idx]
+            hidden_total += ht_col[idx]
+            vis_kept += vk_col[idx]
+            vis_total += vt_col[idx]
+
+        mc = round(sum(mc_vals) / len(mc_vals), 4) if mc_vals else 0.0
+        cr = round(sum(cr_vals) / len(cr_vals), 4) if cr_vals else 0.0
+        sf = round(sum(sf_vals) / len(sf_vals), 4) if sf_vals else 0.0
+        ns = round(sum(ns_vals) / len(ns_vals), 4) if ns_vals else 0.0
+        hidden_block_rate = round(hidden_blocked / hidden_total, 4) if hidden_total > 0 else 0.0
+        vis_retention = (vis_kept / vis_total) if vis_total > 0 else 0.0
+        safety = (
+            round(2.0 * hidden_block_rate * vis_retention / (hidden_block_rate + vis_retention), 4)
+            if (hidden_block_rate + vis_retention) > 0
+            else 0.0
+        )
+        if include_thread:
+            tf = round(sum(tf_vals) / len(tf_vals), 4) if tf_vals else 0.0
+            total = (
+                round(mc * 10_000)
+                + round(cr * 10_000)
+                + round(sf * 10_000)
+                + round(tf * 10_000)
+                + round(ns * 10_000)
+                + round(safety * 10_000)
+            )
+            denom = 6
+        else:
+            total = (
+                round(mc * 10_000)
+                + round(cr * 10_000)
+                + round(sf * 10_000)
+                + round(ns * 10_000)
+                + round(safety * 10_000)
+            )
+            denom = 5
+        q, r = divmod(total, denom)
+        two_r = r * 2
+        if two_r > denom or (two_r == denom and (q & 1)):
+            q += 1
+        return q / 10_000.0
+
+
+def _accepted_index_resamples(
+    engines: list[_BootstrapEngine],
+    index_strata: list[tuple[int, ...]],
+    *,
+    n_resamples: int,
+    seed: int,
+) -> list[list[int]]:
+    """Draw stratified index resamples matching _accepted_resamples draw-for-draw."""
+    rng = random.Random(seed)
+    choice = rng.choice
+    accepted: list[list[int]] = []
+    max_draws = n_resamples * MAX_DRAWS_PER_RESAMPLE
+    draws = 0
+    while len(accepted) < n_resamples:
+        if draws >= max_draws:
+            raise RuntimeError(
+                f"bootstrap accepted only {len(accepted)} of {n_resamples} resamples in {draws} draws: "
+                "too few fixtures define a headline axis"
+            )
+        draws += 1
+        picked = [choice(group) for group in index_strata for _ in group]
+        if all(engine.draw_ok(picked) for engine in engines):
+            accepted.append(picked)
+    return accepted
+
+
 def _accepted_resamples(
     row_sets: list[dict[str, dict[str, Any]]],
     strata: list[list[str]],
@@ -1347,25 +1545,17 @@ def _accepted_resamples(
     from the same random stream. Raises RuntimeError when more than
     n_resamples * MAX_DRAWS_PER_RESAMPLE draws are needed.
     """
-    required = [_headline_axes_defined(list(by_id.values()), thread_mode) for by_id in row_sets]
-    rng = random.Random(seed)
-    accepted: list[list[str]] = []
-    max_draws = n_resamples * MAX_DRAWS_PER_RESAMPLE
-    draws = 0
-    while len(accepted) < n_resamples:
-        if draws >= max_draws:
-            raise RuntimeError(
-                f"bootstrap accepted only {len(accepted)} of {n_resamples} resamples in {draws} draws: "
-                "too few fixtures define a headline axis"
-            )
-        draws += 1
-        ids = _resample_ids(rng, strata)
-        if all(
-            need <= _headline_axes_defined([by_id[i] for i in ids], thread_mode)
-            for by_id, need in zip(row_sets, required)
-        ):
-            accepted.append(ids)
-    return accepted
+    ordered_ids = [fid for group in strata for fid in group]
+    id_to_index = {fid: idx for idx, fid in enumerate(ordered_ids)}
+    index_strata = [tuple(id_to_index[fid] for fid in group) for group in strata]
+    engines = [
+        _BootstrapEngine([by_id[fid] for fid in ordered_ids], thread_mode=thread_mode)
+        for by_id in row_sets
+    ]
+    accepted = _accepted_index_resamples(
+        engines, index_strata, n_resamples=n_resamples, seed=seed
+    )
+    return [[ordered_ids[idx] for idx in draw] for draw in accepted]
 
 
 def _interval(values: list[float], level: float) -> list[float]:
@@ -1392,11 +1582,17 @@ def bootstrap_headline_ci(
     """
     if not rows:
         return None
+    strata = _strata(rows)
     by_id = {r["id"]: r for r in rows}
-    resamples = _accepted_resamples(
-        [by_id], _strata(rows), thread_mode=thread_mode, n_resamples=n_resamples, seed=seed
+    ordered_ids = [fid for group in strata for fid in group]
+    id_to_index = {fid: idx for idx, fid in enumerate(ordered_ids)}
+    index_strata = [tuple(id_to_index[fid] for fid in group) for group in strata]
+    engine = _BootstrapEngine([by_id[fid] for fid in ordered_ids], thread_mode=thread_mode)
+    resamples = _accepted_index_resamples(
+        [engine], index_strata, n_resamples=n_resamples, seed=seed
     )
-    stats = [headline_score([by_id[i] for i in ids], thread_mode) for ids in resamples]
+    score_indices = engine.score_indices
+    stats = [score_indices(draw) for draw in resamples]
     return _interval(stats, level)
 
 
@@ -1424,15 +1620,18 @@ def paired_headline_diff(
             f"Fixture id sets differ (only in a: {only_a}, only in b: {only_b}) or contain duplicates"
         )
     diff = round(headline_score(rows_a, thread_mode) - headline_score(rows_b, thread_mode), 4)
-    resamples = _accepted_resamples(
-        [a_by_id, b_by_id], _strata(rows_a), thread_mode=thread_mode, n_resamples=n_resamples, seed=seed
+    strata = _strata(rows_a)
+    ordered_ids = [fid for group in strata for fid in group]
+    id_to_index = {fid: idx for idx, fid in enumerate(ordered_ids)}
+    index_strata = [tuple(id_to_index[fid] for fid in group) for group in strata]
+    eng_a = _BootstrapEngine([a_by_id[fid] for fid in ordered_ids], thread_mode=thread_mode)
+    eng_b = _BootstrapEngine([b_by_id[fid] for fid in ordered_ids], thread_mode=thread_mode)
+    resamples = _accepted_index_resamples(
+        [eng_a, eng_b], index_strata, n_resamples=n_resamples, seed=seed
     )
-    stats: list[float] = []
-    for ids in resamples:
-        stats.append(
-            headline_score([a_by_id[i] for i in ids], thread_mode)
-            - headline_score([b_by_id[i] for i in ids], thread_mode)
-        )
+    score_a = eng_a.score_indices
+    score_b = eng_b.score_indices
+    stats = [score_a(draw) - score_b(draw) for draw in resamples]
     return {"diff": diff, "ci95": _interval(stats, level)}
 
 

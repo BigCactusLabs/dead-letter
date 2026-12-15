@@ -21,7 +21,18 @@ def plugin_commands():
 
 
 def test_ci_includes_plugin_tests_step():
-    assert plugin_commands()["plugin-tests"] == ["uv", "run", "--locked", "--no-sync", "pytest", "-q", "tests/plugin"]
+    assert plugin_commands()["plugin-tests"] == [
+        "uv", "run", "--locked", "--no-sync", "pytest", "-n", "auto", "-q", "tests/plugin",
+    ]
+
+
+def test_ci_deduplicates_ubuntu_mbox_matrix_and_uses_pr_concurrency():
+    ci = yaml.safe_load(CI_PATH.read_text(encoding="utf-8"))
+    assert ci["concurrency"]["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
+    mcpb = ci["jobs"]["mcpb"]
+    mbox_step = next(step for step in mcpb["steps"] if step.get("name") == "MBOX and streamed-report contracts")
+    assert mbox_step.get("if") == "matrix.os != 'ubuntu-latest'"
+    assert "-n auto" in mbox_step["run"]
 
 
 def test_ci_includes_agent_skill_validation_step():
