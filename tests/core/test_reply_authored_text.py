@@ -351,3 +351,17 @@ def test_attribution_over_an_indented_quote_splits(tmp_path: Path, gap: str) -> 
 def test_dated_header_below_rejected_wrapped_candidate(tmp_path: Path, opener: str) -> None:
     text = f"Thanks.\n\n{opener}\nOn March 4, 2024, Carol wrote:\nold text"
     assert _markdown(tmp_path, text) == f"Thanks.\n\n{opener}"
+
+
+def test_plain_body_spacing_survives_reply_detection(tmp_path: Path) -> None:
+    body = "Table.  \n\n" + "-" * 40 + "\n\u3000First\n\u00a0Second"
+    text = body + "\n\nOn March 4, Ivan wrote:\nearlier"
+    assert _markdown(tmp_path, text) == body
+    assert _markdown(tmp_path, "<p>Ship to:<br>Nadia<br>Main Street</p>", "html") == (
+        "Ship to:  \nNadia  \nMain Street"
+    )
+
+
+def test_deleted_divider_does_not_create_a_different_split(tmp_path: Path) -> None:
+    body = "Intro\n\n" + "-" * 32 + "\nOn March 4, Ivan wrote:\nearlier"
+    assert _markdown(tmp_path, body) == "Intro\n\n" + "-" * 32

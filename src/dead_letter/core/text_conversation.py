@@ -234,19 +234,83 @@ def _plain_headers(text: str) -> Iterator[tuple[int, str, bool]]:
         consumed = match.end()
 
 
+class _SourceOffsets:
+    """Map offsets in the reader's matching copy back to the body.
+
+    mail-parser-reply strips individual lines, then replaces blank lines and
+    a divider with a newline. Record both edits without changing what the
+    header patterns see. The parser requests slice boundaries in source order.
+    """
+
+    def __init__(self, source: str) -> None:
+        self.lines: list[tuple[int, int, int, int]] = []
+        stripped = []
+        raw = clean = 0
+        for line in source.split("\n"):
+            value = line.strip()
+            stripped.append(value)
+            self.lines.append((clean, raw, len(line) - len(line.lstrip()), len(line)))
+            clean += len(value) + 1
+            raw += len(line) + 1
+        text = "\n".join(stripped)
+        self.dividers: list[tuple[int, int]] = []
+        removed = 0
+
+        def remove_divider(match: re.Match[str]) -> str:
+            nonlocal removed
+            removed += len(match[0]) - 2
+            self.dividers.append((match.end() - removed, removed))
+            return match[1] + "\n"
+
+        self.text = _DIVIDER_RE.sub(remove_divider, text)
+        self.line = self.divider = 0
+        self.removed = 0
+
+    def original(self, offset: int) -> int:
+        while self.divider < len(self.dividers) and self.dividers[self.divider][0] <= offset:
+            self.removed = self.dividers[self.divider][1]
+            self.divider += 1
+        offset += self.removed
+        while self.line + 1 < len(self.lines) and self.lines[self.line + 1][0] <= offset:
+            self.line += 1
+        start, raw, indent, length = self.lines[self.line]
+        if offset == start:
+            return raw
+        if self.line + 1 == len(self.lines) or offset < self.lines[self.line + 1][0] - 1:
+            return raw + indent + offset - start
+        return raw + length
+
+
+_DIVIDER_RE = re.compile(r"([^\n])\n{2,} ?[_-]{32,}")
+_SOURCE_SPACING_RE = re.compile(r"[ \t](?:\n|$)|^[\u3000\u00a0]|[_-]{32}", re.MULTILINE)
+
+
 class _PlainEmailMessage(_BoundedEmailMessage):
+    def _normalize_text(self) -> None:
+        self.source = self.text
+        self.offsets = None
+        if _SOURCE_SPACING_RE.search(self.source):
+            self.offsets = _SourceOffsets(self.source)
+            self.text = self.offsets.text
+        else:
+            super()._normalize_text()
+
     def read(self) -> _PlainEmailMessage:
-        current = 0
+        current = original = 0
         previous = ""
         for position, header, exact in _plain_headers(self.text):
             if not exact:
                 position = self.text.find(header, current + bool(current))
-            reply = EmailReply(headers=previous, content=self.text[current:position])
-            if reply.content:
+            end = self.offsets.original(position) if self.offsets else position
+            body = self.source[original:end] if self.offsets else self.text[current:position]
+            reply = EmailReply(headers=previous, content=body)
+            if self.text[current:position].strip():
                 self.replies.append(reply)
             current = max(0, position)
+            original = end
             previous = header
-        self.replies.append(EmailReply(headers=previous, content=self.text[current:]))
+        body = self.source[original:] if self.offsets else self.text[current:]
+        self.replies.append(EmailReply(headers=previous, content=body))
         return self
 
 
