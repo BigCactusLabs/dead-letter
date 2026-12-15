@@ -9,19 +9,22 @@ import secrets
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
-from contextlib import AbstractContextManager, asynccontextmanager, suppress
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager, suppress
 from io import BufferedWriter
 from pathlib import Path
 from typing import Protocol, cast
 from uuid import uuid4
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
+from starlette.exceptions import HTTPException
 from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 from starlette.routing import Route
+from starlette.types import Message, Receive, Scope, Send
 
 from dead_letter import __version__
 from dead_letter.backend import _upload_publish, mbox_jobs
@@ -127,6 +130,11 @@ def _batch_import_target_path(batch_dir: Path, filename: str, *, index: int = 1)
     stem = Path(safe_name).stem or "upload"
     suffix = f"-{index}" if index > 1 else ""
     return batch_dir.resolve() / f"{stem}{suffix}.eml"
+
+
+def _import_filename_has_controls(filename: str) -> bool:
+    # Match the MBOX upload filename check for C0 control characters and DEL.
+    return any(ord(char) < 0x20 or ord(char) == 0x7F for char in filename)
 
 
 def _write_chunk(handle: BufferedWriter, data: bytes) -> None:
@@ -274,7 +282,18 @@ async def _write_batch_import_file(batch_dir: Path, filename: str, content: _Upl
     return published.path
 
 
-def _format_batch_import_error(batch_dir: Path, exc: OSError | RuntimeError) -> str:
+@contextmanager
+def _reserve_batch_import_dir(batch_dir: Path) -> Iterator[None]:
+    batch_dir.parent.mkdir(parents=True, exist_ok=True)
+    batch_dir.mkdir(mode=0o700)
+    try:
+        yield
+    except BaseException:
+        shutil.rmtree(batch_dir, ignore_errors=True)
+        raise
+
+
+def _format_batch_import_error(batch_dir: Path, exc: Exception) -> str:
     if not isinstance(exc, UploadPublishError):
         return str(exc)
     try:
@@ -335,6 +354,36 @@ def _error_response(
 ) -> JSONResponse:
     payload = ErrorItem(path=path, code=code, message=message, stage=stage).model_dump()
     return JSONResponse(status_code=status_code, content={"errors": [payload]})
+
+
+def _is_eml_import(scope: Scope) -> bool:
+    return scope["type"] == "http" and scope["method"] == "POST" and scope["path"] in {
+        "/api/import", "/api/import-batch",
+    }
+
+
+class _ImportAwareBodyLimitMiddleware(RequestBodyLimitMiddleware):
+    """Keep the body backstop's response in the EML import error envelope."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if not _is_eml_import(scope):
+            await super().__call__(scope, receive, send)
+            return
+
+        replaced = False
+
+        async def send_import_response(message: Message) -> None:
+            nonlocal replaced
+            if message["type"] == "http.response.start" and message["status"] == 413:
+                headers = dict(message.get("headers", []))
+                if headers.get(b"content-type", b"").startswith(b"text/plain"):
+                    replaced = True
+                    response = _error_response(413, code="invalid_request", message="Content Too Large")
+                    await response(scope, receive, send)
+            if not replaced:
+                await send(message)
+
+        await super().__call__(scope, receive, send_import_response)
 
 
 def _csrf_error_response(message: str) -> JSONResponse:
@@ -408,7 +457,7 @@ def create_app(
     app.state.watch_manager = watcher
     app.state.csrf_token = secrets.token_urlsafe(32)
     # Added first, so it runs inside the CSRF check and leaves its 403s intact.
-    app.add_middleware(RequestBodyLimitMiddleware, max_body_size=_MAX_API_BODY_BYTES)
+    app.add_middleware(_ImportAwareBodyLimitMiddleware, max_body_size=_MAX_API_BODY_BYTES)
 
     @app.middleware("http")
     async def csrf_middleware(request: Request, call_next):
@@ -475,6 +524,21 @@ def create_app(
                 stage="validation",
             )
 
+    def _import_settings() -> WorkflowSettings | JSONResponse:
+        try:
+            configured = _current_settings()
+            if configured is not None:
+                _sync_job_manager_roots(configured)
+                return configured
+        except Exception as exc:
+            return _error_response(500, code="backend_error", message=str(exc), path="settings", stage="backend")
+        return _error_response(
+            409,
+            code="invalid_request",
+            message="workflow settings are not configured",
+            path="settings",
+        )
+
     async def _watch_status_response() -> WatchStatusResponse:
         status = watcher.status()
         latest_job_status = None
@@ -497,6 +561,15 @@ def create_app(
     async def validation_exception_handler(_request, exc: RequestValidationError):
         status = 422 if any(error["type"] in {"mbox_member_requires_archive", "mbox_invalid_member"} for error in exc.errors()) else 400
         return JSONResponse(status_code=status, content=_validation_error_payload(exc))
+
+    @app.exception_handler(HTTPException)
+    async def import_http_exception_handler(request: Request, exc: HTTPException):
+        if not _is_eml_import(request.scope):
+            return await http_exception_handler(request, exc)
+        response = _error_response(exc.status_code, code="invalid_request", message=str(exc.detail))
+        if exc.headers:
+            response.headers.update(exc.headers)
+        return response
 
     @app.get("/api/session", status_code=200)
     async def get_session() -> dict[str, str]:
@@ -867,21 +940,18 @@ def create_app(
         file: UploadFile = File(...),
         options: str = Form("{}"),
     ) -> ImportStartResponse | JSONResponse:
-        configured = _current_settings()
-        if configured is None:
-            return _error_response(
-                409,
-                code="invalid_request",
-                message="workflow settings are not configured",
-                path="settings",
-                stage="validation",
-            )
-        _sync_job_manager_roots(configured)
+        configured = _import_settings()
+        if isinstance(configured, JSONResponse):
+            return configured
         parsed_options = _parse_import_options(options)
         if isinstance(parsed_options, JSONResponse):
             return parsed_options
 
         filename = file.filename or "upload.eml"
+        if _import_filename_has_controls(filename):
+            return _error_response(
+                400, code="invalid_request", message="upload filename contains control characters", path="file",
+            )
         if not filename.lower().endswith(".eml"):
             return _error_response(
                 400,
@@ -933,7 +1003,7 @@ def create_app(
                 path=filename,
                 stage="validation",
             )
-        except (OSError, RuntimeError) as exc:
+        except Exception as exc:
             if imported is not None:
                 with suppress(OSError):
                     unlink_if_unchanged(imported)
@@ -968,16 +1038,9 @@ def create_app(
         files: list[UploadFile] = File(...),
         options: str = Form("{}"),
     ) -> BatchImportStartResponse | JSONResponse:
-        configured = _current_settings()
-        if configured is None:
-            return _error_response(
-                409,
-                code="invalid_request",
-                message="workflow settings are not configured",
-                path="settings",
-                stage="validation",
-            )
-        _sync_job_manager_roots(configured)
+        configured = _import_settings()
+        if isinstance(configured, JSONResponse):
+            return configured
         parsed_options = _parse_import_options(options)
         if isinstance(parsed_options, JSONResponse):
             return parsed_options
@@ -996,6 +1059,10 @@ def create_app(
                 path="files",
             )
 
+        if any(_import_filename_has_controls(upload.filename or "") for upload in files):
+            return _error_response(
+                400, code="invalid_request", message="upload filename contains control characters", path="files",
+            )
         invalid_names = [
             upload.filename or "unknown"
             for upload in files
@@ -1013,29 +1080,29 @@ def create_app(
         imported_paths: list[str] = []
         total_import_bytes = 0
         try:
-            for upload in files:
-                written = await _write_batch_import_file(
-                    batch_dir,
-                    upload.filename or "upload.eml",
-                    upload,
-                )
-                total_import_bytes += written.stat().st_size
-                if total_import_bytes > _MAX_IMPORT_BATCH_BYTES:
-                    raise UploadTooLargeError(
-                        f"batch upload exceeds 100 MB limit ({_MAX_IMPORT_BATCH_BYTES} bytes)"
+            with _reserve_batch_import_dir(batch_dir):
+                for upload in files:
+                    written = await _write_batch_import_file(
+                        batch_dir,
+                        upload.filename or "upload.eml",
+                        upload,
                     )
-                imported_paths.append(str(written))
+                    total_import_bytes += written.stat().st_size
+                    if total_import_bytes > _MAX_IMPORT_BATCH_BYTES:
+                        raise UploadTooLargeError(
+                            f"batch upload exceeds 100 MB limit ({_MAX_IMPORT_BATCH_BYTES} bytes)"
+                        )
+                    imported_paths.append(str(written))
 
-            job = await app.state.job_manager.create_job(
-                JobCreateRequest(
-                    mode="directory",
-                    input_path=str(batch_dir.resolve()),
-                    options=parsed_options,
-                ),
-                origin="import",
-            )
+                job = await app.state.job_manager.create_job(
+                    JobCreateRequest(
+                        mode="directory",
+                        input_path=str(batch_dir.resolve()),
+                        options=parsed_options,
+                    ),
+                    origin="import",
+                )
         except UploadTooLargeError as exc:
-            shutil.rmtree(batch_dir, ignore_errors=True)
             return _error_response(
                 413,
                 code="invalid_request",
@@ -1043,8 +1110,7 @@ def create_app(
                 path="files",
                 stage="validation",
             )
-        except (OSError, RuntimeError) as exc:
-            shutil.rmtree(batch_dir, ignore_errors=True)
+        except Exception as exc:
             message = _format_batch_import_error(batch_dir, exc)
             return _error_response(
                 500,
@@ -1053,11 +1119,6 @@ def create_app(
                 path="files",
                 stage="backend",
             )
-        except BaseException as exc:
-            # A cancelled batch leaves no batch directory behind.
-            if not isinstance(exc, Exception):
-                shutil.rmtree(batch_dir, ignore_errors=True)
-            raise
 
         return BatchImportStartResponse(
             imported_paths=imported_paths,
