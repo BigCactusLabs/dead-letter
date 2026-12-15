@@ -5,11 +5,11 @@ from __future__ import annotations
 import asyncio
 import os
 from collections import Counter, OrderedDict
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from time import monotonic
+from time import monotonic, time_ns
 from typing import Protocol
 
 from watchfiles import Change, DefaultFilter, awatch
@@ -96,6 +96,7 @@ class WatchManager:
         stable_poll_interval: float = 0.2,
         stable_observations_required: int = 11,
         stable_timeout_seconds: float = 5.0,
+        wall_time_ns: Callable[[], int] = time_ns,
         max_concurrent_checks: int = 32,
         max_pending_paths: int = 1024,
     ) -> None:
@@ -107,7 +108,9 @@ class WatchManager:
         self._dedupe_window_seconds = dedupe_window_seconds
         self._stable_poll_interval = stable_poll_interval
         self._stable_observations_required = stable_observations_required
+        self._quiet_period_ns = round((stable_observations_required - 1) * stable_poll_interval * 1_000_000_000)
         self._stable_timeout_seconds = stable_timeout_seconds
+        self._wall_time_ns = wall_time_ns
         self._max_concurrent_checks = max_concurrent_checks
         self._max_pending_paths = max_pending_paths
         self._task: asyncio.Task[None] | None = None
@@ -422,7 +425,12 @@ class WatchManager:
                 signature = _signature(stat)
                 if signature == previous_signature:
                     stable_observations += 1
-                    if stable_observations >= self._stable_observations_required:
+                    # A matching second sample can use time already spent
+                    # quiet before this worker picked up the file.
+                    if (
+                        stable_observations >= self._stable_observations_required
+                        or self._wall_time_ns() - stat.st_mtime_ns >= self._quiet_period_ns
+                    ):
                         return path.resolve()
                 else:
                     previous_signature = signature
