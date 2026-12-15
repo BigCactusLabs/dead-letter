@@ -72,3 +72,47 @@ def test_quote_and_heading_cleanup_cost_in_killable_process(shape):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert shape + ": done" in result.stdout
+
+
+
+_CID_COST_SCRIPT = textwrap.dedent("""\
+    import sys
+
+    from dead_letter.core._pipeline import _rewrite_inline_image_refs
+
+    shape = sys.argv[1]
+    text = {
+        'image_openers': '![' * 400000 + '(cid:a)',
+        'image_openers_one_close': '![' * 400000 + '](x) (cid:a)',
+        'image_openers_cid_text': '![(cid:a)' * 150000,
+    }[shape]
+    rewritten = _rewrite_inline_image_refs(text, None, embed_inline_images=False, stripped_cids={'a'})
+    assert rewritten == text, rewritten[:80]
+    print(shape + ': done', flush=True)
+""")
+
+
+@pytest.mark.parametrize("shape", ["image_openers", "image_openers_one_close", "image_openers_cid_text"])
+def test_inline_image_reference_cost_in_killable_process(shape):
+    # The reference pattern retried its image branch from every "![" up to
+    # the next "]": over 20 seconds for these inputs, milliseconds now.
+    result = subprocess.run(
+        [sys.executable, "-c", _CID_COST_SCRIPT, shape],
+        capture_output=True, text=True, timeout=20, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert shape + ": done" in result.stdout
+
+
+def test_inline_image_reference_scan_matches_the_pattern():
+    import random
+
+    from dead_letter.core._pipeline import _CID_REFERENCE_RE, _cid_reference_matches
+
+    rng = random.Random(186)
+    alphabet = ["!", "[", "]", "(", ")", "cid:", "(cid:", "![", "](cid:", " ", "a", "\n", "x)"]
+    for size in (1, 2, 3, 5, 8, 13, 30, 60):
+        for _ in range(2000):
+            text = "".join(rng.choice(alphabet) for _ in range(size))
+            expected = [(m.span(), m.groupdict()) for m in _CID_REFERENCE_RE.finditer(text)]
+            assert [(m.span(), m.groupdict()) for m in _cid_reference_matches(text)] == expected, text

@@ -187,6 +187,62 @@ _CID_TARGET_RE = re.compile(r"\(cid:(?P<cid>[^()\s]*)\)")
 _CID_REFERENCE_RE = re.compile(
     r"(?P<image>!\[[^\]]*\]\(cid:(?P<image_cid>[^()\s]*)\)\s*)|\(cid:(?P<cid>[^()\s]*)\)"
 )
+# The places where a _CID_REFERENCE_RE match can start, and the "]" that
+# decides whether an image match does.
+_CID_REFERENCE_START_RE = re.compile(r"!\[|\]|\(cid:")
+
+
+def _cid_reference_matches(markdown: str) -> Iterator[re.Match[str]]:
+    """The matches ``_CID_REFERENCE_RE.finditer`` yields, in linear time.
+
+    The pattern alone retries its image branch from every ``![`` up to the
+    next ``]``, which is quadratic for a run of openers. An image match from
+    an opener depends only on that next ``]``, so every opener before the
+    same ``]`` succeeds or fails with the earliest one: the pattern is
+    applied once per ``]``, at that earliest opener, and once at each
+    ``(cid:`` that no earlier match covers. Each application reads text that
+    no other one reads.
+    """
+    position = 0
+    opener: int | None = None
+    pending: list[int] = []
+
+    def flush() -> Iterator[re.Match[str]]:
+        nonlocal position
+        for start in pending:
+            if start >= position:
+                match = _CID_REFERENCE_RE.match(markdown, start)
+                if match is not None:
+                    position = match.end()
+                    yield match
+        pending.clear()
+
+    for token in _CID_REFERENCE_START_RE.finditer(markdown):
+        start = token.start()
+        if start < position:
+            continue
+        kind = token.group()
+        if kind == "![":
+            if opener is None:
+                opener = start
+        elif kind == "]":
+            if opener is None:
+                continue
+            match = _CID_REFERENCE_RE.match(markdown, opener)
+            opener = None
+            if match is not None:
+                position = match.end()
+                pending.clear()
+                yield match
+            else:
+                yield from flush()
+        elif opener is None:
+            pending.append(start)
+            yield from flush()
+        else:
+            # An image match from the open "![" would start earlier.
+            pending.append(start)
+    yield from flush()
 
 
 def _rewrite_inline_image_refs(
@@ -224,7 +280,13 @@ def _rewrite_inline_image_refs(
 
     # One pass over the original text with dict lookups: a spliced data URI is
     # never searched again, so a value containing ``(cid:`` cannot cascade.
-    return _CID_REFERENCE_RE.sub(substitute, markdown)
+    parts: list[str] = []
+    copied = 0
+    for match in _cid_reference_matches(markdown):
+        parts += (markdown[copied:match.start()], substitute(match))
+        copied = match.end()
+    parts.append(markdown[copied:])
+    return "".join(parts)
 
 
 def _exclude_stripped_inline_attachments(
