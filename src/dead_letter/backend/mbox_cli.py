@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
+import functools
 import json
+import os
+import signal
 import sys
-from contextlib import ExitStack, closing
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from time import monotonic
+from typing import ParamSpec
 
 from dead_letter.core.mbox import MboxLimits, UnescapeMode
 from dead_letter.core.mbox_import import convert_mbox
 from dead_letter.core.mbox_archive import _convert_mbox_archive
 from dead_letter.core.stream_report import StreamingReport
 from dead_letter.core.types import ConvertOptions
+
+P = ParamSpec("P")
 
 
 def _finish_report(report: StreamingReport, root: Path, *, resume: bool, **kwargs) -> Path:
@@ -28,6 +36,75 @@ def _finish_report(report: StreamingReport, root: Path, *, resume: bool, **kwarg
         raise
 
 
+@contextmanager
+def _termination_as_interrupt() -> Iterator[list[int]]:
+    """Route SIGTERM/SIGHUP through the Ctrl-C cleanup path (POSIX main thread).
+
+    Python's default action for these signals ends the process without running
+    cleanup, which would leave a timed worker and temporary directories behind.
+    Only a signal still at that default is routed: an ignored one (nohup) stays
+    ignored and a caller's handler stays installed. The first routed signal
+    raises KeyboardInterrupt; a repeat during cleanup takes the default action.
+    The received signal numbers are yielded to the caller.
+    """
+    received: list[int] = []
+    if os.name != "posix" or threading.current_thread() is not threading.main_thread():
+        yield received
+        return
+
+    def interrupt(signum: int, _frame: object) -> None:
+        if received:
+            signal.signal(signum, signal.SIG_DFL)
+            os.kill(os.getpid(), signum)
+            return
+        received.append(signum)
+        raise KeyboardInterrupt
+
+    signals = [getattr(signal, name, None) for name in ("SIGTERM", "SIGHUP")]
+    previous = {
+        signum: signal.signal(signum, interrupt) for signum in signals
+        if signum is not None and signal.getsignal(signum) is signal.SIG_DFL
+    }
+    try:
+        yield received
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
+def _terminate_after_cleanup(run: Callable[P, int]) -> Callable[P, int]:
+    """Make SIGTERM/SIGHUP clean up like Ctrl-C, then end with that signal (POSIX).
+
+    After the cleanup (interrupted report included), the signal is raised again
+    with its default action, so the process ends with the conventional status
+    for that signal rather than exit code 130.
+    """
+    @functools.wraps(run)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> int:
+        received: list[int] = []
+        try:
+            with _termination_as_interrupt() as received:
+                try:
+                    return run(*args, **kwargs)
+                except KeyboardInterrupt:
+                    if not received:
+                        raise
+                    return 130
+        finally:
+            # Also after a failed write: a supervisor may have closed stderr.
+            if received:
+                for stream in (sys.stdout, sys.stderr):
+                    try:
+                        if stream is not None:
+                            stream.flush()
+                    except (OSError, ValueError):
+                        pass
+                signal.signal(received[0], signal.SIG_DFL)
+                os.kill(os.getpid(), received[0])
+    return wrapper
+
+
+@_terminate_after_cleanup
 def run_mbox(
     source: str | Path,
     *,
