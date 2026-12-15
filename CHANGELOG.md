@@ -376,9 +376,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which left the rest of its text outside the fence as live Markdown or HTML.
 - Conversion time stays linear on crafted input in `On ... wrote:` detection,
   forwarded-header emphasis and hard-break unwrapping, inline image reference
-  lookup, and the inline style
-  values read by hidden-text stripping (`!important`, `rect(`, `inset(`,
-  background functions and long digit runs), which were quadratic.
+  lookup, and the inline style values read by hidden-text stripping
+  (`!important`, `rect(`, `inset(`, background functions and long digit
+  runs), which were quadratic.
 
 ## [0.4.12] - 2026-12-06
 
