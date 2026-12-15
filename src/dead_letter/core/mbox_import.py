@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import errno
 import json
+import re
 import shutil
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from dataclasses import dataclass, replace
@@ -35,26 +37,74 @@ _TAKEOUT_HEADER_FIELDS = (
     ("message-id", "message_id"),
     ("x-gm-thrid", "gmail_thread_id"),
 )
+_TAKEOUT_HEADER_NAMES = frozenset(header for header, _field in _TAKEOUT_HEADER_FIELDS)
 
 
-def _first_header_values(path: Path, *, strip_hidden_text: bool) -> dict[str, str]:
-    """Decoded value of the first occurrence of each Takeout header in ``path``.
+# Every place a Takeout header name could start a header line for the parser:
+# any letter case, whitespace before the colon, anywhere in the block (also
+# after a bare CR, or inside another value). Over-counting only costs a parse.
+_TAKEOUT_HEADER_NAME_RE = re.compile(
+    rb"(x-gmail-labels|message-id|x-gm-thrid)\s*:", re.IGNORECASE
+)
 
-    Takeout writes Gmail's own headers before the message's, so a sender's
-    later copy must not be joined into Gmail's value. Only the header block is
-    read and parsed, with the same mail-parser decoding as the message itself.
-    With ``strip_hidden_text``, Unicode Tag characters are removed as from
-    every other header value.
-    """
+
+def _header_block(path: Path) -> bytes:
+    """Bytes of ``path`` up to its first empty line; the parser's header
+    section always ends at or before that line."""
     lines: list[bytes] = []
     with path.open("rb") as handle:
         for line in handle:
             if line in (b"\n", b"\r\n"):
                 break
             lines.append(line)
+    return b"".join(lines)
+
+
+def _takeout_header_counts(block: bytes) -> Counter[bytes]:
+    """Upper bound on how often the parser can see each Takeout header in ``block``."""
+    return Counter(match.group(1).lower() for match in _TAKEOUT_HEADER_NAME_RE.finditer(block))
+
+
+def _takeout_header_values(
+    path: Path, headers: dict[str, str], *, strip_hidden_text: bool
+) -> dict[str, str]:
+    """Decoded value of the first occurrence of each Takeout header in ``path``.
+
+    Takeout writes Gmail's own headers before the message's, so a sender's
+    later copy must not be joined into Gmail's value. ``headers`` are the
+    message's parsed headers, where a repeated header's copies are joined.
+    When the header block holds at most one possible copy of each Takeout
+    header present, those values are already first values and are used as
+    they are; otherwise only the header block is parsed again.
+    """
+    present = {
+        key.lower(): value
+        for key, value in headers.items()
+        if key.lower() in _TAKEOUT_HEADER_NAMES
+    }
+    if not present:
+        return {}
+    block = _header_block(path)
+    counts = _takeout_header_counts(block)
+    if any(counts[name.encode("ascii")] != 1 for name in present):
+        return _first_header_values(block, strip_hidden_text=strip_hidden_text)
+    return {
+        field: strip_unicode_tags(present[header]) if strip_hidden_text else present[header]
+        for header, field in _TAKEOUT_HEADER_FIELDS
+        if header in present
+    }
+
+
+def _first_header_values(block: bytes, *, strip_hidden_text: bool) -> dict[str, str]:
+    """Parse ``block`` with the same mail-parser decoding as the message itself
+    and return the first occurrence of each Takeout header in it.
+
+    With ``strip_hidden_text``, Unicode Tag characters are removed as from
+    every other header value.
+    """
     headers = {
         key.lower(): value
-        for key, value in (mailparser.parse_from_bytes(b"".join(lines)).headers or {}).items()
+        for key, value in (mailparser.parse_from_bytes(block).headers or {}).items()
     }
     values: dict[str, str] = {}
     for header, field in _TAKEOUT_HEADER_FIELDS:
@@ -114,13 +164,13 @@ def _convert_record(
         # Source provenance describes the archive, never our ephemeral EML path.
         rendered.front_matter["source"] = "source.eml" if bundles else locator
         rendered.front_matter["source_mbox"] = provenance
-        headers = {key.lower() for key in parsed.headers}
-        if any(header in headers for header, _field in _TAKEOUT_HEADER_FIELDS):
-            # Preserve the entire decoded value of the first occurrence, not a
-            # lossy comma split; later copies of the header are dropped.
-            rendered.front_matter.update(
-                _first_header_values(record.path, strip_hidden_text=options.strip_hidden_text)
+        # Preserve the entire decoded value of the first occurrence, not a
+        # lossy comma split; later copies of the header are dropped.
+        rendered.front_matter.update(
+            _takeout_header_values(
+                record.path, parsed.headers, strip_hidden_text=options.strip_hidden_text,
             )
+        )
         if options.dry_run:
             return MboxConversion(locator, None, True, provenance, diagnostics)
         if bundles:
