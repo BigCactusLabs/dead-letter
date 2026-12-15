@@ -987,3 +987,81 @@ def test_subdivision_flag_tag_sequences_are_treated_the_same_in_headers_and_body
     assert result.subject == "Match day \U0001F3F4"
     assert _tag_count(front) == 0 and _tag_count(body) == 0
     assert "\U0001F3F4" in body
+
+
+
+# Reference forms of the style-value patterns that were rewritten to run in
+# linear time; the rewrites must give the same results.
+_REFERENCE_IMPORTANT = r"\s*!\s*important\s*$"
+_REFERENCE_NUMBER_UNIT = r"^([+-]?(?:\d+\.?\d*|\.\d+))([a-z]{0,4}|%)$"
+_REFERENCE_BG_TOKEN = r"[a-z-]+\([^)]*\)|[^\s,/]+"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("red !important", "red"),
+        ("red ! important  ", "red"),
+        ("red!important\n", "red"),
+        ("red !important;", "red !important;"),
+        ("a" + " " * 1000 + "b", "a" + " " * 1000 + "b"),
+        ("  !important", ""),
+    ],
+)
+def test_important_suffix_strip_examples(value: str, expected: str) -> None:
+    import re
+
+    from dead_letter.core.hidden_text import _IMPORTANT_RE
+
+    assert _IMPORTANT_RE.sub("", value) == expected
+    assert re.sub(_REFERENCE_IMPORTANT, "", value) == expected
+
+
+def test_style_value_scanners_match_reference_patterns_on_generated_corpus() -> None:
+    import random
+    import re
+
+    from dead_letter.core.hidden_text import (
+        _IMPORTANT_RE,
+        _NUMBER_UNIT_RE,
+        _background_tokens,
+        _call_arguments,
+    )
+
+    rng = random.Random(372)
+    important_tokens = [" ", "\t", "\n", "\r", "!", "important", "importan", "t", "a", "\u00a0", "\x1c"]
+    call_tokens = ["rect(", "inset(", "rect", "(", ")", " ", "a", "1px", ",", "re", "ct(", "set("]
+    number_tokens = ["1", "0", "9", ".", "+", "-", "px", "em", "%", "a", "\n", "abcde", " ", "\u0661"]
+    background_tokens = [
+        "a(", "rgb(", ")", " ", ",", "/", "-", "a", "1", "#fff", "(", "\t", "\u00a0", "\u00e9", "A", "b-c(",
+    ]
+
+    def sample(tokens: list[str]) -> str:
+        return "".join(rng.choice(tokens) for _ in range(rng.randint(0, 12)))
+
+    for _ in range(20_000):
+        value = sample(important_tokens)
+        assert _IMPORTANT_RE.sub("", value) == re.sub(_REFERENCE_IMPORTANT, "", value), repr(value)
+        value = sample(call_tokens)
+        for name in ("rect", "inset"):
+            match = re.search(name + r"\(([^)]*)\)", value)
+            assert _call_arguments(value, name) == (match.group(1) if match else None), repr(value)
+        value = sample(number_tokens)
+        expected = re.match(_REFERENCE_NUMBER_UNIT, value)
+        actual = _NUMBER_UNIT_RE.match(value)
+        assert (actual.groups() if actual else None) == (expected.groups() if expected else None), repr(value)
+        value = sample(background_tokens)
+        assert _background_tokens(value) == re.findall(_REFERENCE_BG_TOKEN, value), repr(value)
+
+
+def test_clip_and_important_declarations_still_hide_text() -> None:
+    html = (
+        '<p>visible</p>'
+        '<p style="position:absolute;clip:rect(0 0 0 0) !important">clipped</p>'
+        '<p style="clip-path:inset(50%)">inset</p>'
+    )
+    stats = HiddenTextStats()
+    cleaned = strip_hidden_html(html, stats)
+    assert "visible" in cleaned
+    assert "clipped" not in cleaned
+    assert "inset" not in cleaned

@@ -139,14 +139,19 @@ _SHEET_PROPS = frozenset({
 
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/|/\*.*\Z", re.DOTALL)
 _CSS_ESCAPE_RE = re.compile(r"\\([0-9a-fA-F]{1,6})[ \t\n\r\f]?|\\(.)", re.DOTALL)
-_IMPORTANT_RE = re.compile(r"\s*!\s*important\s*$")
+# Tried only where a whitespace run starts, and possessive, so a long run in a
+# value is scanned once rather than from each of its characters.
+_IMPORTANT_RE = re.compile(r"(?<!\s)\s*+!\s*+important\s*+$")
 _ZERO_LENGTH_RE = re.compile(r"^[+-]?(?:0+(?:\.0*)?|\.0+)(?:[a-z]{1,4}|%)?$")
-_NUMBER_UNIT_RE = re.compile(r"^([+-]?(?:\d+\.?\d*|\.\d+))([a-z]{0,4}|%)$")
-_RECT_RE = re.compile(r"rect\(([^)]*)\)")
-_INSET_RE = re.compile(r"inset\(([^)]*)\)")
+# Possessive digit runs: the unit has no digit or dot, so the number must take
+# every digit and dot it can, and trying shorter splits only costs time.
+_NUMBER_UNIT_RE = re.compile(r"^([+-]?(?:\d++(?:\.\d*+)?|\.\d++))([a-z]{0,4}|%)$")
 _FUNC_COLOR_RE = re.compile(r"^(rgba?|hsla?)\(([^)]*)\)$")
 _HEX_RE = re.compile(r"^[0-9a-f]+$")
-_BG_TOKEN_RE = re.compile(r"[a-z-]+\([^)]*\)|[^\s,/]+")
+# Tokens of a background value: ``name(...)`` or a run without separators.
+# ``_background_tokens`` reads them in one pass.
+_BG_FUNCTION_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz-")
+_BG_SEPARATOR_CHARS = frozenset(",/")
 
 _RELATIVE_FONT_UNITS = frozenset({"em", "%", "ex", "ch", "lh", "cap", "ic"})
 _INHERIT_KEYWORDS = frozenset({"inherit", "unset", "revert", "revert-layer"})
@@ -438,6 +443,40 @@ def _colors_match(fg: Color, bg: Color) -> bool:
     ) <= _MAX_COLOR_DISTANCE_SQUARED
 
 
+def _background_tokens(value: str) -> list[str]:
+    r"""Split a background value into tokens in linear time.
+
+    Same result as ``re.findall(r"[a-z-]+\([^)]*\)|[^\s,/]+", value)``. That
+    pattern rescanned to the end of the value from every ``name(`` with no
+    ``)`` after it; here the next ``)`` is looked up once and reused.
+    """
+    tokens: list[str] = []
+    length = len(value)
+    index = 0
+    close: int | None = 0  # next ")" at or after the last lookup; None: no more
+    while index < length:
+        name_end = index
+        while name_end < length and value[name_end] in _BG_FUNCTION_NAME_CHARS:
+            name_end += 1
+        if name_end > index and name_end < length and value[name_end] == "(":
+            if close is not None and close <= name_end:
+                found = value.find(")", name_end + 1)
+                close = None if found == -1 else found
+            if close is not None:
+                tokens.append(value[index:close + 1])
+                index = close + 1
+                continue
+        end = index
+        while end < length and not (value[end].isspace() or value[end] in _BG_SEPARATOR_CHARS):
+            end += 1
+        if end > index:
+            tokens.append(value[index:end])
+            index = end
+        else:
+            index += 1
+    return tokens
+
+
 def _background_color(value: str) -> Any:
     """Resolve a ``background``/``background-color`` value to a colour state."""
     if "url(" in value or "gradient" in value or "image(" in value:
@@ -447,7 +486,7 @@ def _background_color(value: str) -> Any:
     color = _parse_color(value)
     if color is None:
         saw_unknown = False
-        for token in _BG_TOKEN_RE.findall(value):
+        for token in _background_tokens(value):
             color = _parse_color(token)
             if color is not None:
                 break
@@ -494,7 +533,7 @@ def _colors_may_hide(html: str) -> bool:
             return True
         value = _IMPORTANT_RE.sub("", css_value.lower()).strip()
         if bg_prop:
-            for token in _BG_TOKEN_RE.findall(value):
+            for token in _background_tokens(value):
                 color = _parse_color(token)
                 if color is not None and color[3] > 0.0:
                     backgrounds.add(color)
@@ -599,11 +638,26 @@ def _coord_le(a: float, a_unit: str, b: float, b_unit: str) -> bool:
     return a_unit == b_unit and a <= b
 
 
+def _call_arguments(value: str, name: str) -> str | None:
+    r"""Text between the first ``name(`` in ``value`` and the next ``)``.
+
+    Same result as ``re.search(name + r"\(([^)]*)\)", value).group(1)``, but
+    found with two ``str.find`` calls: the pattern rescanned to the end of
+    the value from every unclosed ``name(``.
+    """
+    start = value.find(name + "(")
+    if start == -1:
+        return None
+    start += len(name) + 1
+    end = value.find(")", start)
+    return None if end == -1 else value[start:end]
+
+
 def _clip_rect_hidden(value: str) -> bool:
-    match = _RECT_RE.search(value)
-    if match is None:
+    arguments = _call_arguments(value, "rect")
+    if arguments is None:
         return False
-    tokens = [token for token in re.split(r"[\s,]+", match.group(1).strip()) if token]
+    tokens = [token for token in re.split(r"[\s,]+", arguments.strip()) if token]
     if len(tokens) != 4:
         return False
     coords: list[tuple[float, str]] = []
@@ -617,10 +671,10 @@ def _clip_rect_hidden(value: str) -> bool:
 
 
 def _clip_path_hidden(value: str) -> bool:
-    match = _INSET_RE.search(value)
-    if match is None:
+    arguments = _call_arguments(value, "inset")
+    if arguments is None:
         return False
-    tokens = match.group(1).split(" round", 1)[0].split()
+    tokens = arguments.split(" round", 1)[0].split()
     if not 1 <= len(tokens) <= 4:
         return False
     numbers = []

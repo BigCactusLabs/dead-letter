@@ -1,4 +1,4 @@
-"""Killable cost checks for quote detection and forward heading cleanup."""
+"""Killable cost checks for quote detection, forward headings and style values."""
 
 import subprocess
 import sys
@@ -10,6 +10,7 @@ _COST_SCRIPT = textwrap.dedent("""\
     import sys
 
     from dead_letter.core.forwarding import is_forward_marker_line, parse_forward_headers
+    from dead_letter.core import hidden_text
     from dead_letter.core.quotes import detect_quote_patterns
 
     shape = sys.argv[1]
@@ -25,7 +26,16 @@ _COST_SCRIPT = textwrap.dedent("""\
         'underscore_openers_bold_word': ' __a' * 64000 + ' **b**',
         'mixed_openers': ' **a __b' * 32000,
     }
-    if shape == 'header_value_space_run':
+    style_checks = {
+        'style_important_space_run': lambda: hidden_text._parse_style('margin:a' + ' ' * 320000 + 'b'),
+        'style_clip_rect_openers': lambda: hidden_text._clip_rect_hidden('rect(' * 80000),
+        'style_clip_path_inset_openers': lambda: hidden_text._clip_path_hidden('inset(' * 64000),
+        'style_number_digit_runs': lambda: hidden_text._number_unit('1' * 80000 + '.' + '1' * 80000 + '#'),
+        'style_background_openers': lambda: hidden_text._background_color('a( ' * 300000),
+    }
+    if shape in style_checks:
+        style_checks[shape]()
+    elif shape == 'header_value_space_run':
         parsed = parse_forward_headers('From: Carol' + ' ' * 160000 + 'x\\nSubject: Hi  \\n\\nBody.')
         assert parsed is not None
         assert parsed[0] == {'from': 'Carol x', 'subject': 'Hi'}
@@ -50,6 +60,8 @@ _COST_SCRIPT = textwrap.dedent("""\
     "on_words_attribution_next_line",
     "bold_openers", "underscore_openers", "underscore_openers_bold_word", "mixed_openers",
     "header_value_space_run", "marker_line_backslash_run",
+    "style_important_space_run", "style_clip_rect_openers", "style_clip_path_inset_openers",
+    "style_number_digit_runs", "style_background_openers",
 ])
 def test_quote_and_heading_cleanup_cost_in_killable_process(shape):
     # Each input took well over 20 seconds with the backtracking patterns and
