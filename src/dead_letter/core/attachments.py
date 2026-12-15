@@ -145,15 +145,18 @@ def collect_attachment_parts(
         transfer_encoding = str(part.get("content_transfer_encoding") or "").strip().lower()
         charset = str(part.get("charset") or "utf-8").strip() or "utf-8"
 
-        try:
-            if raw_payload is None:
-                raise ValueError("missing attachment payload")
-            payload = str(raw_payload)
-            decoded = (
-                decode_mime_base64(payload) if transfer_encoding == "base64"
-                else _encode_payload_with_fallback(payload, charset)
-            )
-        except ValueError:
+        decoded = None
+        if raw_payload is not None:
+            if transfer_encoding == "base64":
+                try:
+                    decoded = decode_mime_base64(str(raw_payload))
+                except Exception:
+                    # A decoder failure is local to this attachment. Isolated
+                    # MBOX workers also observe allocation failures at raise time.
+                    pass
+            else:
+                decoded = _encode_payload_with_fallback(str(raw_payload), charset)
+        if decoded is None:
             if defects is not None:
                 defects.append(PartDefect(
                     part_id=filename, code="mime_defect", severity="warning",
@@ -188,7 +191,7 @@ def extract_calendar_parts(raw_attachments: list[dict[str, Any]]) -> list[str]:
         if transfer_encoding == "base64":
             try:
                 decoded = decode_mime_base64(payload).decode("utf-8", errors="replace")
-            except binascii.Error:
+            except Exception:
                 continue
             parts.append(decoded)
             continue
