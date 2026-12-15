@@ -595,3 +595,55 @@ def test_fold_keeps_every_visible_character_and_leaves_no_fence_line() -> None:
             folded = html_to_markdown_adapter._fold_block_start_breaks(text)
             assert "".join(folded.split()) == "".join(text.split()), text
             assert not _starts_a_fence_line(folded), (text, folded)
+
+
+def _fenced_blocks(markdown: str) -> list[str]:
+    lines = markdown.split("\n")
+    return ["\n".join(lines[slice(*token.map)]) for token in _DEEP_PARSER.parse(markdown) if token.type == "fence"]
+
+
+@pytest.mark.parametrize("newlines", [1, 2, 3, 4])
+@pytest.mark.parametrize(
+    "pre",
+    [
+        "<pre>{}line</pre>",
+        "<pre>{}line\n\n</pre>",
+        "<pre>{}<b>bold</b>\nline</pre>",
+        "<pre><b>{}x</b>\nline</pre>",
+        "<pre>{}x&#13;\ny&#13;z</pre>",
+        "<blockquote><pre>{}line</pre></blockquote>",
+        "<ul><li>item<pre>{}line</pre></li></ul>",
+    ],
+)
+@pytest.mark.parametrize("other", ["a &lt; b", "a &lt;<span>b&gt;</span>", "a\n```", "a&#13;b"])
+def test_adapter_pre_lines_do_not_depend_on_changes_to_other_text(newlines: int, pre: str, other: str) -> None:
+    body = pre.format("\n" * newlines)
+
+    unchanged = convert_html_to_markdown(f"<p>a b</p>{body}")
+    changed = convert_html_to_markdown(f"<p>{other}</p>{body}")
+
+    assert len(_fenced_blocks(unchanged)) == 1
+    assert _fenced_blocks(changed) == _fenced_blocks(unchanged)
+
+
+def test_adapter_flattening_keeps_pre_lines() -> None:
+    pre = "<pre>\n\n\nline</pre>"
+    deep = "<div>" * 600 + "deep" + "</div>" * 600
+
+    assert _fenced_blocks(convert_html_to_markdown(deep + pre)) == _fenced_blocks(convert_html_to_markdown(pre))
+
+
+def test_adapter_passes_html_without_changed_text_to_the_converter_as_is(monkeypatch) -> None:
+    real_convert = html_to_markdown_adapter.convert
+    seen = []
+
+    def recording_convert(html, *, options):
+        seen.append(html)
+        return real_convert(html, options=options)
+
+    monkeypatch.setattr(html_to_markdown_adapter, "convert", recording_convert)
+    html = "<p>a b</p><pre>\n\n\nline</pre><p><code>&lt;b&gt;</code></p>"
+
+    convert_html_to_markdown(html)
+
+    assert seen == [html]

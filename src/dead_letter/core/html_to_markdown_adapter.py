@@ -38,6 +38,8 @@ _MARKUP_AFTER_LESS_THAN = frozenset(
 _MAX_AUTOLINK_LENGTH = 1024
 # Private-use code points that can stand in for a text "<" during conversion.
 _LESS_THAN_SENTINEL_RANGES = ((0xE000, 0xF900), (0xF0000, 0xFFFFE), (0x100000, 0x10FFFE))
+# Elements whose start tag drops a line break right after it when parsed.
+_LEADING_NEWLINE_TAGS = frozenset({"pre", "listing", "textarea"})
 # A text line break with the blank lines, spaces, tabs, quote markers and
 # list markers after it: what may stand before a code fence on a new line.
 _LINE_BREAK_RUN_RE = re.compile(r"\n(?:[ \t\n]|>|[-+*]|\d{1,9}+[.)])*+")
@@ -87,6 +89,22 @@ def _flatten_deep_html_tree(
         })
     if not unwrap:
         return html
+    return _serialize_tree(tree, html)
+
+
+def _serialize_tree(tree: LexborHTMLParser, html: str) -> str:
+    """Serialize *tree* so that parsing the result gives back the same text.
+
+    The parser drops a line break right after a ``pre`` start tag, and the
+    serializer does not write the extra one that would keep it, so each
+    round trip would take a leading line break from every ``pre``.
+    """
+    root = tree.root
+    if root is not None:
+        for node in root.traverse():
+            first = node.child if node.tag in _LEADING_NEWLINE_TAGS else None
+            if first is not None and first.tag == "-text" and (first.text_content or "").startswith("\n"):
+                first.insert_before("\n")
     serialized = tree.html
     return html if serialized is None else serialized
 
@@ -381,8 +399,7 @@ def convert_html_to_markdown(
             node.replace_with(neutral)
             changed = True
     if changed:
-        serialized = tree.html
-        source = source if serialized is None else serialized
+        source = _serialize_tree(tree, source)
     result = convert(
         source,
         options=ConversionOptions(

@@ -580,6 +580,15 @@ def test_html_code_text_below_the_depth_limit_is_plain_text(element: str, divs: 
         assert payload in _rendered_text(body)
 
 
+def test_html_pre_lines_do_not_depend_on_changes_to_other_text() -> None:
+    for newlines in (1, 2, 3, 4):
+        pre = "<pre>" + "\n" * newlines + "line</pre>"
+        changed = _converted_body("<p>a &lt; b</p>" + pre)
+        unchanged = _converted_body("<p>a b</p>" + pre)
+
+        assert _code_texts(changed) == _code_texts(unchanged), newlines
+
+
 def test_html_body_split_less_than_reproduction_is_inert() -> None:
     body = _converted_body(
         "<p>&lt;<span>img src=x onerror=alert(1)&gt;</span></p>"
