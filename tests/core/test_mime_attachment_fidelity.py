@@ -260,3 +260,169 @@ def test_other_message_types_still_use_their_existing_body_and_attachment_handli
     assert parsed.text_body.splitlines() == ["Cover note.", "Inner text"]
     assert parsed.attachments == ["original.msg"]
     assert parsed.embedded_messages == []
+
+
+@pytest.mark.parametrize(
+    ("wire", "expected", "discarded_tail"),
+    [
+        (b"QUI=\r\nQ0Q=\r\nRUY=", b"ABCDEF", False),
+        (b"QUJD\r\n==\r\n-- sig", b"ABC", True),
+        (b"QUI=\r\nQ0Q=\r\n-- sig", b"ABCD", True),
+    ],
+)
+def test_padded_chunks_and_trailing_text(tmp_path, wire, expected, discarded_tail):
+    part = (
+        b"Content-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=part.bin\r\n"
+        b"Content-Transfer-Encoding: base64\r\n\r\n" + wire
+    )
+    result, diag, _, _ = _bundle(tmp_path, _multipart(_COVER, part))
+    assert [p.read_bytes() for p in result.attachments] == [expected]
+    assert diag["attachments"] == {"referenced": 1, "retained": 1}
+    assert (
+        any(
+            w["code"] == "mime_defect" and "part.bin" in w["message"]
+            for w in diag["warnings"]
+        )
+        == discarded_tail
+    )
+
+
+def test_many_short_padded_chunks_decode_without_recursion():
+    from dead_letter.core.attachments import decode_mime_base64
+
+    count = 100_000
+    assert decode_mime_base64(b"YQ==\r\n" * count) == b"a" * count
+
+
+def _divergent_multipart(declaration, boundary, *parts):
+    return (
+        b"Content-Type: multipart/mixed; boundary="
+        + declaration
+        + b"\r\n\r\n"
+        + b"".join(b"--" + boundary + b"\r\n" + part + b"\r\n" for part in parts)
+        + b"--"
+        + boundary
+        + b"--"
+    )
+
+
+def _pdf_part(name, payload):
+    return (
+        b"Content-Type: application/pdf\r\nContent-Disposition: attachment; filename="
+        + name
+        + b"\r\n\r\n"
+        + payload
+    )
+
+
+@pytest.mark.parametrize(
+    ("declaration", "boundary"), [(b"C D", b"C D"), (b'"C\xe9"', b"C\xe9")]
+)
+def test_divergent_mime_trees_preserve_files_and_raw_forward(
+    tmp_path, declaration, boundary
+):
+    inner = b"From: reader@example.org\r\nSubject: fw\r\n\r\nForwarded."
+    raw = _multipart(
+        _COVER,
+        _divergent_multipart(
+            declaration,
+            boundary,
+            _pdf_part(b"one.pdf", b"ONE"),
+            _pdf_part(b"two.pdf", b"TWO"),
+        ),
+        b"Content-Type: message/rfc822\r\n\r\n" + inner,
+        b"Content-Type: application/zip\r\nContent-Disposition: attachment\r\n\r\nZIP",
+    )
+    result, diag, front, _ = _bundle(tmp_path, raw)
+    assert [p.read_bytes() for p in result.attachments] == [
+        b"ONE",
+        b"TWO",
+        b"ZIP",
+        inner,
+    ]
+    assert front["attachments"] == [p.name for p in result.attachments]
+    assert front["attachments"][:2] == ["one.pdf", "two.pdf"]
+    assert result.attachments[2].suffix == ".zip"
+    assert result.attachments[3].name == "fw.eml"
+    assert diag["attachments"] == {"referenced": 4, "retained": 4}
+
+
+def test_divergent_calendar_and_later_pdf_are_both_retained(tmp_path):
+    raw = _multipart(
+        _COVER,
+        _divergent_multipart(
+            b"C D", b"C D", _pdf_part(b"one.pdf", b"ONE"), _pdf_part(b"two.pdf", b"TWO")
+        ),
+        b"Content-Type: text/calendar\r\n\r\n" + _ICS,
+        _pdf_part(b"tail.pdf", b"TAIL"),
+    )
+    result, diag, front, _ = _bundle(tmp_path, raw)
+    assert [p.read_bytes() for p in result.attachments] == [
+        b"ONE",
+        b"TWO",
+        b"TAIL",
+        _ICS,
+    ]
+    assert front["calendar"] == ["Planning"]
+    assert diag["attachments"] == {"referenced": 4, "retained": 4}
+
+
+def test_absent_mime_tree_preserves_named_unnamed_calendar_and_raw_forward(
+    tmp_path, monkeypatch
+):
+    import mailparser
+
+    monkeypatch.setattr(mailparser.MailParser, "mime_tree", "")
+    inner = b"Subject: Nested\r\n\r\nExact bytes\r\n"
+    raw = _multipart(
+        _COVER,
+        b"Content-Type: application/pdf\r\nContent-Disposition: attachment\r\n\r\nUNNAMED",
+        _pdf_part(b"abcdefghij.txt", b"NAMED"),
+        b'Content-Type: message/rfc822\r\nContent-Disposition: attachment; filename="forward.eml"\r\n\r\n'
+        + inner,
+        b'Content-Type: application/ics\r\nContent-Disposition: attachment; filename="event.ics"\r\n\r\n'
+        + _ICS,
+        b"Content-Type: text/calendar\r\n\r\n" + _ICS,
+    )
+    names = []
+    for _ in range(2):
+        result, diag, front, _ = _bundle(tmp_path, raw)
+        assert [p.read_bytes() for p in result.attachments] == [
+            b"UNNAMED",
+            b"NAMED",
+            inner,
+            _ICS,
+            _ICS,
+        ]
+        assert result.attachments[0].suffix == ".pdf"
+        assert front["attachments"][1:4] == [
+            "abcdefghij.txt",
+            "forward.eml",
+            "event.ics",
+        ]
+        assert len(front["calendar"]) >= 1
+        assert diag["attachments"] == {"referenced": 5, "retained": 5}
+        names.append(front["attachments"])
+    assert names[0] == names[1]
+
+
+@pytest.mark.parametrize(
+    "declaration,boundary", [(b"C D", b"C D"), (b'"C\xe9"', b"C\xe9")]
+)
+def test_recovered_container_can_hold_an_unlisted_calendar_and_forward(
+    tmp_path, declaration, boundary
+):
+    inner = b"Subject: Recovered\r\n\r\nExact forwarded body"
+    raw = _multipart(
+        _COVER,
+        _divergent_multipart(
+            declaration,
+            boundary,
+            b"Content-Type: text/calendar\r\n\r\n" + _ICS,
+            b"Content-Type: message/rfc822\r\n\r\n" + inner,
+        ),
+    )
+    result, diag, front, _ = _bundle(tmp_path, raw)
+    assert sorted(p.read_bytes() for p in result.attachments) == sorted([inner, _ICS])
+    assert front["calendar"] == ["Planning"]
+    assert diag["attachments"] == {"referenced": 2, "retained": 2}

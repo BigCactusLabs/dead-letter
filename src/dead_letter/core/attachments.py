@@ -30,27 +30,59 @@ def generated_attachment_name(index: int, content_type: str, disposition: str, c
     return f"{prefix}-{index}{extension}"
 
 
-def decode_mime_base64(payload: bytes | str) -> bytes:
-    """Ignore MIME noise, repair missing padding, and stop at the first padded quantum."""
+_BASE64_NOISE = re.compile(rb"[^A-Za-z0-9+/]+")
+_BASE64_PADDING = re.compile(rb"=+")
+
+
+def decode_mime_base64(
+    payload: bytes | str, *, defects: list[PartDefect] | None = None, part_id: str = "attachment",
+) -> bytes:
+    """Recover the first MIME segment leniently and concatenate valid padded continuations."""
     if isinstance(payload, str):
         payload = payload.encode("utf-8")
+    data = payload.translate(None, b" \t\r\n\v\f")
     try:
-        return base64.b64decode(payload, validate=True)
+        return base64.b64decode(data, validate=True)
     except binascii.Error:
         pass
-    data = re.sub(rb"[^A-Za-z0-9+/=]+", b"", payload)
-    # CPython versions disagree on data after a complete padded quantum.
-    # Ignore stray padding, recognizing a terminator only at a legal offset.
-    ignored = 0
-    for padding in re.finditer(rb"=+", data):
-        offset = (padding.start() - ignored) % 4
-        count = padding.end() - padding.start()
-        if offset in (2, 3) and offset + count >= 4:
-            data = data[:padding.start()]
+
+    # Before the terminator MIME allows non-alphabet characters, and real
+    # attachments can omit padding. A padding run after complete quanta also
+    # marks the end (e.g. QUJD followed by a line containing only ==).
+    start = 0
+    first = bytearray()
+    padding_runs = _BASE64_PADDING.finditer(data)
+    for padding in padding_runs:
+        first.extend(_BASE64_NOISE.sub(b"", data[start:padding.start()]))
+        start = padding.end()
+        remainder = len(first) % 4
+        if first and remainder != 1 and padding.end() - padding.start() >= (-remainder % 4):
             break
-        ignored += count
-    data = data.replace(b"=", b"")
-    return base64.b64decode(data + b"=" * (-len(data) % 4), validate=True)
+    else:
+        first.extend(_BASE64_NOISE.sub(b"", data[start:]))
+        start = len(data)
+
+    first.extend(b"=" * (-len(first) % 4))
+    decoded = bytearray(base64.b64decode(first, validate=True))
+    # From here require each further segment to be complete and explicitly
+    # padded. Stripping punctuation or inventing padding here would turn a
+    # signature or other trailing text into attachment bytes.
+    for padding in padding_runs:
+        stop = padding.end()
+        if (stop - start) % 4 or stop - padding.start() > 2:
+            break
+        try:
+            chunk = base64.b64decode(data[start:stop], validate=True)
+        except binascii.Error:
+            break
+        decoded.extend(chunk)
+        start = stop
+    if start < len(data) and defects is not None:
+        defects.append(PartDefect(
+            part_id=part_id, code="mime_defect", severity="warning",
+            message=f"Attachment {part_id!r} has undecodable data after base64 padding",
+        ))
+    return bytes(decoded)
 
 
 def _sanitize_attachment_filename(raw_name: object, *, fallback: str = "attachment") -> str:
@@ -149,7 +181,7 @@ def collect_attachment_parts(
         if raw_payload is not None:
             if transfer_encoding == "base64":
                 try:
-                    decoded = decode_mime_base64(str(raw_payload))
+                    decoded = decode_mime_base64(str(raw_payload), defects=defects, part_id=filename)
                 except Exception:
                     # A decoder failure is local to this attachment. Isolated
                     # MBOX workers also observe allocation failures at raise time.

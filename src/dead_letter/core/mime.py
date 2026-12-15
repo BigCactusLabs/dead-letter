@@ -9,6 +9,7 @@ import html
 import os
 import re
 import stat
+from collections import Counter, defaultdict, deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -39,6 +40,7 @@ from dead_letter.core.slugs import slugify_subject
 from dead_letter.core.types import ParsedEmail, PartDefect
 
 _FORWARDED_TYPES = frozenset({"message/rfc822", "message/global"})
+_SUPPLEMENTAL_TYPES = _FORWARDED_TYPES | CALENDAR_TYPES
 _MAX_EMBEDDED_MESSAGE_SLUG_LENGTH = 100
 # Attached messages parsed for rendering: at most this many per message, and
 # this many levels of an attached message inside an attached message. Each
@@ -194,7 +196,7 @@ def _attachment_parser_disagreement_defect(
         code="attachment_parser_disagreement",
         message=(
             "mailparser extracted fewer named attachments than stdlib parser "
-            f"(mailparser={mailparser_count}, stdlib={stdlib_count}); using stdlib attachments"
+            f"(mailparser={mailparser_count}, stdlib={stdlib_count}); including stdlib attachments"
         ),
         severity="warning",
     )
@@ -362,22 +364,37 @@ class _WirePart(EmailMessage):
         return content_type.partition("/")[0]
 
 
-def _forwarded_attachments(raw: bytes) -> list[dict[str, Any]]:
-    message = BytesParser(_class=_WirePart, policy=policy.default).parsebytes(raw)
+def _forwarded_attachments(
+    raw: bytes, *, template: Message | None = None,
+) -> list[dict[str, Any]]:
+    if template is None:
+        parser = BytesParser(_class=_WirePart, policy=policy.default)
+    else:
+        # Use mail-parser's own boundary handling for its recovered subparts.
+        # The only change to its Message class is making forwards opaque.
+        class ParserWirePart(type(template)):
+            get_content_maintype = _WirePart.get_content_maintype
+
+        parser = BytesParser(_class=ParserWirePart, policy=template.policy)
+    message = parser.parsebytes(raw)
     attachments = []
     for part in message.walk():
         content_type = part.get_content_type()
         if content_type not in _FORWARDED_TYPES:
             continue
+        wire_defects: list[PartDefect] = []
+        declared_name = parse_subject(str(part.get_filename() or ""))
         cte = str(part.get("Content-Transfer-Encoding", "")).strip().lower()
         if cte == "base64":
             try:
-                content = decode_mime_base64(part.get_payload())
+                content = decode_mime_base64(
+                    part.get_payload(), defects=wire_defects, part_id=declared_name or "forwarded message",
+                )
             except binascii.Error:
                 content = None
         else:
             content = part.get_payload(decode=True)
-        filename = str(part.get_filename() or "").strip()
+        filename = declared_name
         if not filename:
             headers = BytesParser(policy=policy.default).parsebytes(content or b"", headersonly=True)
             subject = parse_subject(_normalize_header_value(headers.get("Subject", "")))
@@ -385,6 +402,9 @@ def _forwarded_attachments(raw: bytes) -> list[dict[str, Any]]:
             slug = slug[:_MAX_EMBEDDED_MESSAGE_SLUG_LENGTH].rstrip("-") or "forwarded-message"
             filename = f"{slug}.eml"
         attachments.append({
+            "declared_filename": declared_name,
+            "wire_disposition": part.get_content_disposition(),
+            "wire_defects": wire_defects,
             "filename": filename,
             "content-id": "",
             "mail_content_type": content_type,
@@ -500,8 +520,143 @@ def _compose_sequential_body(sequence: list[Message]) -> str | None:
     )
 
 
+def _trees_agree(tree: object, message: Message, attachments: list[dict[str, Any]]) -> bool:
+    """Verify the slot and its identity in both inventories before using a shared index."""
+    if not isinstance(tree, list):
+        return False
+    nodes = list(message.walk())
+    if len(tree) != len(nodes):
+        return False
+    parents = {child: i for i, node in enumerate(nodes) if node.is_multipart() for child in node.get_payload()}
+    seen = set()
+    for index, (entry, part) in enumerate(zip(tree, nodes)):
+        if (
+            not isinstance(entry, dict)
+            or entry.get("index") != index
+            or entry.get("parent") != parents.get(part)
+            or entry.get("content_type") != part.get_content_type()
+            or (entry.get("filename") or "") != str(part.get_filename() or "")
+            or entry.get("content_disposition") != part.get_content_disposition()
+            or (entry.get("content_id") or "") != str(part.get("Content-ID") or "")
+            or (part.get_content_maintype() == "multipart" and entry.get("boundary") != part.get_boundary())
+        ):
+            return False
+        slot = entry.get("attachment")
+        if slot is not None:
+            if type(slot) is not int or slot in seen or not 0 <= slot < len(attachments):
+                return False
+            attachment = attachments[slot]
+            if (attachment["mail_content_type"] != part.get_content_type()
+                    or (entry["filename"] and entry["filename"] != attachment["filename"])):
+                return False
+            seen.add(slot)
+    return len(seen) == len(attachments)
+
+
+def _append_missing_parts(
+    retained: list[dict[str, Any]], additions: list[dict[str, Any]], options: dict[str, bool],
+) -> None:
+    """Union two attachment inventories, preserving order and multiplicity within each."""
+    if not additions:
+        return
+    types = {p["mail_content_type"] for p in additions}
+
+    def key(part: dict[str, Any]) -> tuple:
+        kind = part["mail_content_type"]
+        cid = str(part.get("content-id") or "").strip("<>")
+        payload = None
+        if (
+            options["include_attachment_payloads"]
+            or (cid and options["include_inline_data_uris"])
+            or (kind in CALENDAR_TYPES and options["include_calendar_parts"])
+            or kind in _FORWARDED_TYPES
+        ):
+            payload = part.get("payload")
+            if payload is not None and part.get("content_transfer_encoding") == "base64":
+                # Both extractors represent file bytes as base64, possibly folded.
+                payload = "".join(payload.split())
+        return kind, part["filename"], cid, payload
+
+    available = Counter(key(p) for p in retained if p["mail_content_type"] in types)
+    for part in additions:
+        identity = key(part)
+        if available[identity]:
+            available[identity] -= 1
+        else:
+            retained.append(part)
+
+
+def _fallback_attachments(
+    raw: bytes, parser_parts: list[dict[str, Any]], message: Message, tree: object,
+    candidates: list[_StdlibAttachmentCandidate], forwarded: dict[int, dict[str, Any]], prefer_stdlib: bool, options: dict[str, bool],
+) -> list[dict[str, Any]]:
+    """Keep mail-parser's attachment order and append independently recovered parts."""
+    # The local tree can identify names within mail-parser even when its slots
+    # differ from stdlib's. Older versions expose only the declared MIME headers.
+    entries = {
+        e["attachment"]: e for e in tree if isinstance(e, dict) and e.get("attachment") is not None
+    } if isinstance(tree, list) else {}
+    declared_names = set()
+    parser_calendars = []
+    has_forward = False
+    for index, part in enumerate(message.walk()):
+        kind = part.get_content_type()
+        name = parse_subject(str(part.get_filename() or ""))
+        if name:
+            declared_names.add(name)
+        if kind in CALENDAR_TYPES:
+            parser_calendars.append(_StdlibAttachmentCandidate(
+                index, part, name, str(part.get("Content-ID") or "").strip("<>"),
+                part.get_content_disposition() or "",
+            ))
+        has_forward |= kind in _FORWARDED_TYPES
+
+    # Pair only mail-parser's own explicit forward slots with its wire bytes.
+    # Implicit forwards and ones visible only to stdlib are appended below.
+    wire_forwards = _forwarded_attachments(raw, template=message) if has_forward else []
+    explicit = defaultdict(deque)
+    for part in wire_forwards:
+        if part["wire_disposition"] == "attachment":
+            explicit[part["mail_content_type"], part["declared_filename"]].append(part)
+
+    retained = []
+    for slot, attachment in enumerate(parser_parts):
+        name = attachment["filename"]
+        kind = attachment["mail_content_type"]
+        entry = entries.get(slot)
+        if entry and entry.get("content_type") == kind and entry.get("filename") in (None, "", name):
+            name = entry.get("filename") or ""
+        elif name not in declared_names:
+            name = ""
+        if kind in _FORWARDED_TYPES and explicit[kind, name]:
+            retained.append(explicit[kind, name].popleft())
+        else:
+            retained.append(dict(attachment, filename=name))
+
+    _append_missing_parts(retained, wire_forwards, options)
+    _append_missing_parts(retained, list(forwarded.values()), options)
+    # The parser that exposes the extra calendar or named file can differ in
+    # either direction. Match retained content, never a slot in the other tree.
+    stdlib_extras = [c for c in candidates if prefer_stdlib or c.part.get_content_type() in CALENDAR_TYPES]
+    for supplement in (parser_calendars, stdlib_extras):
+        parts = _materialize_stdlib_attachments(supplement, **options)
+        for candidate, part in zip(supplement, parts, strict=True):
+            part["filename"] = candidate.filename
+        _append_missing_parts(retained, parts, options)
+
+    for index, part in enumerate(retained, 1):
+        if not part["filename"]:
+            disposition = str(part.get("content-disposition") or "").partition(";")[0].strip().lower()
+            part["filename"] = generated_attachment_name(
+                index, part["mail_content_type"], disposition, part.get("content-id") or "",
+            )
+    return retained
+
+
 def _ordered_attachments(
+    raw: bytes,
     parsed: mailparser.MailParser,
+    message: Message,
     candidates: list[_StdlibAttachmentCandidate],
     forwarded: dict[int, dict[str, Any]],
     defects: list[PartDefect],
@@ -509,46 +664,50 @@ def _ordered_attachments(
 ) -> list[dict[str, Any]]:
     parser_parts = list(parsed.attachments or [])
     named_count = sum(bool(candidate.filename) for candidate in candidates)
-    if named_count > len(parser_parts):
+    prefer_stdlib = named_count > len(parser_parts)
+    if prefer_stdlib:
         defects.append(_attachment_parser_disagreement_defect(
             mailparser_count=len(parser_parts), stdlib_count=named_count,
         ))
-        materialized = _materialize_stdlib_attachments(candidates, **options)
-        by_index = {candidate.index: part for candidate, part in zip(candidates, materialized, strict=True)}
-    else:
-        if (
-            not forwarded
-            and len(parser_parts) == named_count == len(candidates)
-            and all(p.get("filename") == c.filename for p, c in zip(parser_parts, candidates))
-        ):
-            # The ordinary named-only case needs no lazy mail-parser MIME tree.
+    parser_message = getattr(parsed, "message", None)
+    if (
+        not forwarded
+        and len(parser_parts) == named_count == len(candidates)
+        and all(p.get("filename") == c.filename for p, c in zip(parser_parts, candidates))
+    ):
+        # No positions are merged on this path. Check for calendar/forward
+        # nodes that mail-parser saw only inside a recovered container.
+        special = Counter(
+            kind for part in parser_message.walk()
+            if (kind := part.get_content_type()) in _SUPPLEMENTAL_TYPES
+        ) if isinstance(parser_message, Message) else Counter()
+        if special == Counter(p["mail_content_type"] for p in parser_parts if p["mail_content_type"] in CALENDAR_TYPES):
             return parser_parts
 
-        by_index = {}
-        for entry in (parsed.mime_tree if parser_parts else ()):
+    by_index = dict(forwarded)
+    if parser_parts or isinstance(parser_message, Message):
+        tree = getattr(parsed, "mime_tree", None)
+        if not _trees_agree(tree, message, parser_parts):
+            local_message = parser_message if isinstance(parser_message, Message) else message
+            return _fallback_attachments(
+                raw, parser_parts, local_message, tree, candidates, forwarded, prefer_stdlib, options,
+            )
+        for entry in tree:
             position = entry["attachment"]
             if position is None or entry["content_type"] in _FORWARDED_TYPES:
-                # Only direct forwards become attachments at this level;
-                # deeper forwarded messages belong to their own parent.
                 continue
-            index = entry["index"]
             attachment = parser_parts[position]
+            index = entry["index"]
             if not entry["filename"]:
                 attachment = dict(attachment, filename=generated_attachment_name(
                     index + 1, entry["content_type"], entry["content_disposition"], entry["content_id"],
                 ))
             by_index[index] = attachment
 
-        missing_calendars = [
-            c for c in candidates if c.index not in by_index and c.part.get_content_type() in CALENDAR_TYPES
-        ]
-        by_index.update(zip(
-            (c.index for c in missing_calendars),
-            _materialize_stdlib_attachments(missing_calendars, **options),
-            strict=True,
-        ))
-
-    by_index.update(forwarded)
+    missing = [
+        c for c in candidates if c.index not in by_index and (prefer_stdlib or c.part.get_content_type() in CALENDAR_TYPES)
+    ]
+    by_index.update(zip((c.index for c in missing), _materialize_stdlib_attachments(missing, **options), strict=True))
     return [by_index[index] for index in sorted(by_index)]
 
 
@@ -660,11 +819,14 @@ def parse_eml_bytes(
             (indexes[part] for part in embedded), _forwarded_attachments(raw), strict=True,
         ))
     raw_attachments = _ordered_attachments(
-        parsed, candidates, indexed_forwards, defects,
+        raw, parsed, stdlib_message, candidates, indexed_forwards, defects,
         include_attachment_payloads=include_attachment_payloads,
         include_inline_data_uris=include_inline_data_uris,
         include_calendar_parts=include_calendar_parts,
     )
+
+    for part in raw_attachments:
+        defects.extend(part.get("wire_defects", ()))
 
     embedded_parsed: list[ParsedEmail] = []
     if _embedded_depth < MAX_EMBEDDED_MESSAGE_DEPTH:
