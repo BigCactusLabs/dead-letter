@@ -3,40 +3,40 @@
   "engine": "dead-letter-library",
   "engine_version": "0.4.12+source",
   "latency_ms": {
-    "eml::mailatlas_founder_forward": 0.829,
-    "eml::mailatlas_inline_chart": 1.777,
-    "eml::mailatlas_market_map": 0.82,
-    "eml::quotequail_apple_forward": 1.06,
-    "eml::quotequail_apple_reply": 0.952,
-    "eml::quotequail_gmail_forward": 0.959,
-    "eml::quotequail_gmail_reply": 1.082,
-    "eml::quotequail_ios_mail_reply": 0.906,
-    "eml::quotequail_mailru_forward": 0.979,
-    "eml::quotequail_outlook_forward": 1.157,
-    "eml::quotequail_thunderbird_forward": 1.126,
-    "eml::quotequail_yahoo_reply": 1.06,
-    "eml::stalwart_alternative_related_image": 1.193,
-    "eml::stalwart_decoding_accessors": 0.873,
-    "eml::stalwart_fold_after_parameter_equals": 0.785,
-    "eml::stalwart_mixed_message": 1.014,
-    "eml::stalwart_mixed_pdf": 0.896,
-    "eml::stalwart_mixed_text_image_html": 1.076,
-    "eml::stalwart_multipart_basic": 0.933,
-    "eml::stalwart_nested_encoded_message": 0.958,
-    "eml::stalwart_nested_inline_message": 1.107,
-    "eml::stalwart_related_cid_inline_image": 1.289,
-    "eml::stalwart_unstructured_fields": 0.464,
-    "eml::talon_gmail": 1.087,
-    "eml::talon_hotmail": 0.948,
-    "eml::talon_mail_ru": 1.055,
-    "eml::talon_ms_outlook_2003": 1.305,
-    "eml::talon_ms_outlook_2007": 1.107,
-    "eml::talon_ms_outlook_2010": 1.117,
-    "eml::talon_thunderbird": 1.038,
-    "eml::talon_windows_mail": 1.229,
-    "eml::talon_yahoo": 0.98,
-    "eml::talon_yandex_ru": 0.822,
-    "mbox_native::mailatlas_demo": 1.962
+    "eml::mailatlas_founder_forward": 0.84,
+    "eml::mailatlas_inline_chart": 1.747,
+    "eml::mailatlas_market_map": 0.845,
+    "eml::quotequail_apple_forward": 1.129,
+    "eml::quotequail_apple_reply": 0.985,
+    "eml::quotequail_gmail_forward": 1.013,
+    "eml::quotequail_gmail_reply": 1.142,
+    "eml::quotequail_ios_mail_reply": 0.881,
+    "eml::quotequail_mailru_forward": 0.977,
+    "eml::quotequail_outlook_forward": 1.161,
+    "eml::quotequail_thunderbird_forward": 1.127,
+    "eml::quotequail_yahoo_reply": 1.057,
+    "eml::stalwart_alternative_related_image": 1.246,
+    "eml::stalwart_decoding_accessors": 0.987,
+    "eml::stalwart_fold_after_parameter_equals": 0.815,
+    "eml::stalwart_mixed_message": 1.011,
+    "eml::stalwart_mixed_pdf": 0.816,
+    "eml::stalwart_mixed_text_image_html": 1.144,
+    "eml::stalwart_multipart_basic": 0.934,
+    "eml::stalwart_nested_encoded_message": 1.014,
+    "eml::stalwart_nested_inline_message": 1.129,
+    "eml::stalwart_related_cid_inline_image": 1.338,
+    "eml::stalwart_unstructured_fields": 0.478,
+    "eml::talon_gmail": 1.079,
+    "eml::talon_hotmail": 0.965,
+    "eml::talon_mail_ru": 1.08,
+    "eml::talon_ms_outlook_2003": 1.493,
+    "eml::talon_ms_outlook_2007": 1.14,
+    "eml::talon_ms_outlook_2010": 1.189,
+    "eml::talon_thunderbird": 1.098,
+    "eml::talon_windows_mail": 1.244,
+    "eml::talon_yahoo": 1.093,
+    "eml::talon_yandex_ru": 0.908,
+    "mbox_native::mailatlas_demo": 1.981
   },
   "outputs": {
     "eml::mailatlas_founder_forward": {
@@ -167,7 +167,7 @@
     "eml::talon_mail_ru": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: talon_mail_ru.eml\nsubject: External Quote Fixture talon_mail_ru\nsender: sender@external-bench.example\ndate: '2024-01-01T12:00:00+00:00'\nattachments: []\n---\n\nHi. I am fine.\n\nThanks,\nAlex\n\nThu, 26 Jun 2014 14:00:51 +0400 от Alexander L <abc@example.com>:\n\n> Hello! How are you?\n>\n>\n> Thanks,\n>\n> Sasha.\n"
+      "output": "---\nsource: talon_mail_ru.eml\nsubject: External Quote Fixture talon_mail_ru\nsender: sender@external-bench.example\ndate: '2024-01-01T12:00:00+00:00'\nattachments: []\nthread_messages: 1\n---\n\nHi. I am fine.\n\nThanks,\nAlex\n\n## Earlier message\n\nThu, 26 Jun 2014 14:00:51 +0400 от Alexander L <abc@example.com>:\n\nHello! How are you?\nThanks,\nSasha.\n"
     },
     "eml::talon_ms_outlook_2003": {
       "error": null,
@@ -192,7 +192,7 @@
     "eml::talon_windows_mail": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: talon_windows_mail.eml\nsubject: External Quote Fixture talon_windows_mail\nsender: sender@external-bench.example\ndate: '2024-01-01T12:00:00+00:00'\nattachments: []\n---\n\nHi. I am fine.\n\nThanks,\n\nAlex\n\n**От:** [Alexander L](mailto:abc@example.com)\n**Отправлено:** ‎четверг‎, ‎26‎ ‎июня‎ ‎2014‎ г. ‎15‎:‎05\n**Кому:** [Alex](mailto:alex-ninja@example.com)\n\nHello! How are you?\n\nThanks,\n\nSasha.\n"
+      "output": "---\nsource: talon_windows_mail.eml\nsubject: External Quote Fixture talon_windows_mail\nsender: sender@external-bench.example\ndate: '2024-01-01T12:00:00+00:00'\nattachments: []\nthread_messages: 1\n---\n\nHi. I am fine.\n\nThanks,\n\nAlex\n\n## Earlier message\n\n**От:** [Alexander L](mailto:abc@example.com)\n**Отправлено:** ‎четверг‎, ‎26‎ ‎июня‎ ‎2014‎ г. ‎15‎:‎05\n**Кому:** [Alex](mailto:alex-ninja@example.com)\n\nHello! How are you?\n\nThanks,\n\nSasha.\n"
     },
     "eml::talon_yahoo": {
       "error": null,
@@ -202,7 +202,7 @@
     "eml::talon_yandex_ru": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: talon_yandex_ru.eml\nsubject: External Quote Fixture talon_yandex_ru\nsender: sender@external-bench.example\ndate: '2024-01-01T12:00:00+00:00'\nattachments: []\n---\n\nHi. I am fine.\n\nThanks,\nAlex\n\n26.06.2014, 14:41, \"Alexander L\" <<abc@example.com>>:\n> Hello! How are you?\n>\n> Thanks,\n> Sasha.\n"
+      "output": "---\nsource: talon_yandex_ru.eml\nsubject: External Quote Fixture talon_yandex_ru\nsender: sender@external-bench.example\ndate: '2024-01-01T12:00:00+00:00'\nattachments: []\nthread_messages: 1\n---\n\nHi. I am fine.\n\nThanks,\nAlex\n\n## Earlier message\n\n26.06.2014, 14:41, \"Alexander L\" <<abc@example.com>>:\nHello! How are you?\nThanks,\nSasha.\n"
     },
     "mbox_native::mailatlas_demo": {
       "error": null,
@@ -243,13 +243,13 @@
     "stalwart_unstructured_fields": 31,
     "talon_gmail": 118,
     "talon_hotmail": 123,
-    "talon_mail_ru": 105,
+    "talon_mail_ru": 110,
     "talon_ms_outlook_2003": 120,
     "talon_ms_outlook_2007": 119,
     "talon_ms_outlook_2010": 123,
     "talon_thunderbird": 105,
-    "talon_windows_mail": 135,
+    "talon_windows_mail": 145,
     "talon_yahoo": 109,
-    "talon_yandex_ru": 101
+    "talon_yandex_ru": 108
   }
 }
