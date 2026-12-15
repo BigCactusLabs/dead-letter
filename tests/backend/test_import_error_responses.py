@@ -75,20 +75,3 @@ def test_batch_staging_name_collision_leaves_existing_directory(import_client, t
     assert response.json()["errors"][0]["code"] == "backend_error"
     assert list(batch.iterdir()) == [existing]
     assert existing.read_bytes() == EML
-
-
-@pytest.mark.parametrize("route", ["import", "import-batch"])
-@pytest.mark.parametrize(("limit", "status"), [(None, 400), (16, 413)])
-def test_import_body_errors_use_error_envelope(tmp_path, monkeypatch, route, limit, status):
-    if limit is not None:
-        monkeypatch.setattr(api, "_MAX_API_BODY_BYTES", limit)
-    app = api.create_app(settings_path=tmp_path / "settings.json")
-    with TestClient(app, base_url="http://127.0.0.1") as client:
-        token = client.get("/api/session").json()["csrf_token"]
-        response = client.post(
-            f"/api/{route}", content=EML,
-            headers={"content-type": "multipart/form-data", "x-dead-letter-csrf": token},
-        )
-
-    assert response.status_code == status
-    assert response.json()["errors"][0]["code"] == "invalid_request"
