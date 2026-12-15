@@ -82,3 +82,50 @@ def test_disclaimer_pattern_is_linear_in_killable_process() -> None:
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "disclaimer bounded" in result.stdout
+
+
+# Structured attribution parsing ---------------------------------------------
+
+_LINKED = '<a href="mailto:ivan@example.test">ivan@example.test</a>'
+
+
+def _gmail_reply(address: str) -> str:
+    return (
+        '<div dir="ltr">Sounds good.</div><div class="gmail_quote">'
+        '<div dir="ltr" class="gmail_attr">On Mon, Mar 4, 2024 at 9:00 AM Ivan &lt;'
+        + address + '&gt; wrote:<br></div>'
+        '<blockquote class="gmail_quote"><p>Earlier question?</p></blockquote></div>'
+    )
+
+
+@pytest.mark.parametrize("strip_quoted_headers", [False, True])
+def test_gmail_linked_address_attribution_is_parsed(tmp_path: Path, strip_quoted_headers: bool) -> None:
+    expected = (
+        "Sounds good.\n\n## From Ivan <ivan@example.test> (Mon, Mar 4, 2024 at 9:00 AM)\n\n"
+        "Earlier question?"
+    )
+    options = {"thread_mode": ThreadMode.STRUCTURED, "strip_quoted_headers": strip_quoted_headers}
+
+    assert _markdown(tmp_path, _gmail_reply(_LINKED), "html", **options) == expected
+    assert _markdown(tmp_path, _gmail_reply("ivan@example.test"), "html", **options) == expected
+
+
+@pytest.mark.parametrize(
+    ("line", "sender"),
+    [
+        ("On Mon, Mar 4, 2024 at 9:00 AM Ivan <<ivan@example.test>> wrote:", "Ivan <ivan@example.test>"),
+        ("On Mon, Mar 4, 2024 at 9:00 AM Ivan\n<<ivan@example.test>> wrote:", "Ivan <ivan@example.test>"),
+        ("Am Mo., 4. März 2024 um 09:00 Uhr schrieb Ivan <<ivan@example.test>>:", "Ivan <ivan@example.test>"),
+        ("Le lun. 4 mars 2024 à 09:00, Ivan <<ivan@example.test>> a écrit :", "Ivan <ivan@example.test>"),
+        ("El lun, 4 mar 2024 a las 9:00, Ivan <<ivan@example.test>> escribió:", "Ivan <ivan@example.test>"),
+    ],
+    ids=["gmail", "gmail_wrapped", "german", "french", "spanish"],
+)
+def test_linked_address_sender_loses_doubled_brackets(line: str, sender: str) -> None:
+    from dead_letter.core.attribution import parse_attribution_line
+
+    match = parse_attribution_line(f"{line}\n> Earlier.\n")
+
+    assert match is not None
+    assert match.metadata.from_ == sender
+    assert match.matched_text == f"{line}\n"
