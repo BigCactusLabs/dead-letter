@@ -156,6 +156,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   attachment order fix (#372) reads `MailParser.mime_tree`, which first exists
   in 4.12.0.
 
+- An HTML body that is only one `<pre>` element of text (a plain-text message
+  in an HTML wrapper) now converts exactly as the same text in a `text/plain`
+  part: it is threaded, quoted and escaped as plain text, where it used to
+  render as a code block. Code inside any other HTML body is unchanged.
+
 - Watch waits about two seconds without change before converting a recently
   modified file, where it used to recheck once after 200 ms. A single new file
   is picked up about two seconds later than before (#375).
@@ -364,8 +369,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the first occurrence of each header. Google Takeout writes its own headers
   first, so a sender's extra `X-Gmail-Labels` or `X-GM-THRID` header is no
   longer merged into Gmail's values.
+- Code from `<pre>` and `<code>` stays one fenced block through history
+  splitting, signature and disclaimer removal, attribution-line cleanup, and
+  forward and quote rendering, in every thread mode and order. A reply header,
+  forwarded marker or signature line inside the code used to split the block,
+  which left the rest of its text outside the fence as live Markdown or HTML.
 - Conversion time stays linear on crafted input in `On ... wrote:` detection,
-  forwarded-header emphasis and hard-break unwrapping, and the inline style
+  forwarded-header emphasis and hard-break unwrapping, inline image reference
+  lookup, and the inline style
   values read by hidden-text stripping (`!important`, `rect(`, `inset(`,
   background functions and long digit runs), which were quadratic.
 
