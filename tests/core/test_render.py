@@ -1,8 +1,15 @@
 from __future__ import annotations
 
+import html
+import re
+import tempfile
+from email.message import EmailMessage
 from pathlib import Path
 
 import pytest
+from markdown_it import MarkdownIt
+
+from dead_letter.core import convert
 
 from dead_letter.core.render import render_markdown, serialize_markdown
 from dead_letter.core.types import (
@@ -442,3 +449,153 @@ def test_render_structured_fallback_byte_identical_to_latest() -> None:
     latest = render_markdown(parsed, latest_zones, options=ConvertOptions())
 
     assert structured.body == latest.body
+
+
+# HTML-sourced text gets the plain-text guarantee: it never becomes markup.
+_COMMONMARK = MarkdownIt("commonmark")
+_COMMONMARK.validateLink = lambda _url: True
+_HOSTILE_TEXT = [
+    "<img src=x onerror=alert(1)>",
+    "<script>alert(1)</script>",
+    "<iframe src=javascript:alert(1)>",
+    "<svg onload=alert(1)>",
+    "</p><img src=x onerror=alert(1)>",
+    "<!-- comment -->",
+    "<?php echo 1 ?>",
+    "<![CDATA[x]]>",
+    "<!DOCTYPE html>",
+    "<pre>x",
+    "<div onclick=alert(1)>",
+    "<javascript:alert(1)>",
+    "<JaVaScRiPt:alert(1)>",
+    "<data:text/html,x>",
+    "<vbscript:msgbox(1)>",
+]
+_LESS_THAN_FORMS = ["&lt;", "&#60;", "&#x3c;", "&LT;", "&lt"]
+
+
+def _html_text(text: str, less_than: str) -> str:
+    return text.replace("&", "&amp;").replace("<", less_than).replace(">", "&gt;")
+
+
+_SPLITS = {
+    "none": lambda e, t: e(t),
+    "span": lambda e, t: f"{e(t[:1])}<span>{e(t[1:])}</span>",
+    "empty-span": lambda e, t: f"{e(t[:1])}<span></span>{e(t[1:])}",
+    "b": lambda e, t: f"{e(t[:1])}<b>{e(t[1:])}</b>",
+    "i": lambda e, t: f"{e(t[:1])}<i>{e(t[1:])}</i>",
+    "a": lambda e, t: f'{e(t[:1])}<a href="https://example.com/">{e(t[1:4])}</a>{e(t[4:])}',
+    "font": lambda e, t: f"{e(t[:1])}<font>{e(t[1:])}</font>",
+    "comment": lambda e, t: f"{e(t[:1])}<!-- c -->{e(t[1:])}",
+    "nested": lambda e, t: f"<span>{e(t[:1])}</span><span><b><i>{e(t[1:])}</i></b></span>",
+    "tag-name": lambda e, t: f"{e(t[:3])}<span>{e(t[3:])}</span>",
+    "br": lambda e, t: f"line<br>{e(t)}",
+    "soft-break": lambda e, t: f"line\n{e(t)}",
+    "br-split": lambda e, t: f"{e(t[:1])}<br>{e(t[1:])}",
+}
+
+
+def _converted_body(html_body: str) -> str:
+    msg = EmailMessage()
+    msg["From"] = "alice@example.com"
+    msg["To"] = "bob@example.com"
+    msg["Subject"] = "Test"
+    msg.set_content(html_body, subtype="html")
+    with tempfile.TemporaryDirectory() as tmp:
+        eml = Path(tmp, "message.eml")
+        eml.write_bytes(bytes(msg))
+        result = convert(eml, output=Path(tmp, "message.md"))
+        assert result.success, result.error
+        return Path(result.output).read_text(encoding="utf-8").split("\n---\n", 1)[1].strip()
+
+
+def _live_markup(markdown: str) -> list[tuple[str, str]]:
+    found = []
+    stack = list(_COMMONMARK.parse(markdown))
+    while stack:
+        token = stack.pop()
+        if token.type in {"html_block", "html_inline"}:
+            found.append((token.type, token.content))
+        if token.type == "link_open" and token.markup == "autolink":
+            href = str(token.attrs.get("href", ""))
+            if not href.lower().startswith(("http:", "https:", "mailto:")):
+                found.append(("autolink", href))
+        stack.extend(token.children or [])
+    return found
+
+
+def _rendered_text(markdown: str) -> str:
+    text = html.unescape(re.sub(r"<[^>]*>", "", _COMMONMARK.render(markdown)))
+    return " ".join(text.split())
+
+
+@pytest.mark.parametrize("split", sorted(_SPLITS))
+def test_html_text_never_becomes_markup_whatever_splits_it(split: str) -> None:
+    cases = [(text, less_than) for text in _HOSTILE_TEXT for less_than in _LESS_THAN_FORMS]
+    paragraphs = [
+        f"<p>{index}: {_SPLITS[split](lambda part, lt=less_than: _html_text(part, lt), text)}</p>"
+        for index, (text, less_than) in enumerate(cases)
+    ]
+
+    body = _converted_body("".join(paragraphs))
+
+    assert _live_markup(body) == []
+    rendered = _rendered_text(body)
+    for index, (text, _less_than) in enumerate(cases):
+        # The text survives as text (comments are the only markup HTML drops).
+        if split == "comment":
+            continue
+        assert "".join(f"{index}: {text}".split()) in "".join(rendered.replace("line ", "").split())
+
+
+@pytest.mark.parametrize("element", ["pre", "code"])
+def test_html_code_text_stays_verbatim_inside_code(element: str) -> None:
+    body = _converted_body(
+        "".join(f"<p>{i}</p><{element}>{_html_text(text, '&lt;')}</{element}>" for i, text in enumerate(_HOSTILE_TEXT))
+    )
+
+    assert _live_markup(body) == []
+    tokens = _COMMONMARK.parse(body)
+    code = [token.content for token in tokens if token.type == "fence"]
+    code += [child.content for token in tokens for child in token.children or [] if child.type == "code_inline"]
+    expected = [f"{text}\n" for text in _HOSTILE_TEXT] if element == "pre" else _HOSTILE_TEXT
+    assert code == expected
+
+
+def test_html_body_split_less_than_reproduction_is_inert() -> None:
+    body = _converted_body(
+        "<p>&lt;<span>img src=x onerror=alert(1)&gt;</span></p>"
+        "<p>&lt;<span>script&gt;alert(2)&lt;</span>/script&gt;</p>"
+        "<p>&lt;javascript:alert(3)&gt;</p>"
+        "<p>&lt;img src=x onerror=alert(4)&gt;</p>"
+    )
+
+    assert body == (
+        "\\<img src=x onerror=alert(1)>\n\n"
+        "\\<script>alert(2)\\</script>\n\n"
+        "\\<javascript:alert(3)>\n\n"
+        "\\<img src=x onerror=alert(4)>"
+    )
+
+
+def test_html_body_reply_label_in_pre_keeps_fences_paired() -> None:
+    body = _converted_body(
+        "<p>See the log below.</p>"
+        "<pre>**From:** build-bot\nstep 1 ok</pre>"
+        "<p>Middle paragraph.</p>"
+        "<pre>&lt;img src=x onerror=alert(1)&gt;</pre>"
+        "<p>End.</p>"
+    )
+
+    assert body == (
+        "See the log below.\n\n```\n**From:** build-bot\nstep 1 ok\n```\n\n"
+        "Middle paragraph.\n\n```\n<img src=x onerror=alert(1)>\n```\n\nEnd."
+    )
+    assert _live_markup(body) == []
+
+
+def test_html_body_list_lines_inside_a_longer_fence_are_verbatim() -> None:
+    fence = "`" * 3
+    body = _converted_body(f"<pre>{fence}\n1. step\n  - detail\n{fence}</pre>")
+
+    assert body == "````\n```\n1. step\n  - detail\n```\n````"
