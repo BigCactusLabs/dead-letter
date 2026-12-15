@@ -461,3 +461,168 @@ def test_marker_without_a_header_cannot_spend_the_reader_budget(tmp_path: Path) 
     note = "Please" + " " * 730 + "see below:\n> Begin forwarded message:\n> prose"
     text = f"{note}\n\nOn March 4, 2024, Carol wrote:\nolder"
     assert _markdown(tmp_path, text) == note.replace(">", "&gt;")
+
+
+def _forward_with_note(after: str) -> str:
+    return (
+        "FYI, see Carol's note.\n\n> Begin forwarded message:\n>\n"
+        "> From: Carol <carol@example.test>\n> Subject: Budget\n>\n"
+        "> The budget is attached.\n" + after
+    )
+
+
+def test_text_after_a_quoted_forward_stays_in_the_body(tmp_path: Path) -> None:
+    body = _forward_with_note("\nMy take: we should approve it by Friday.")
+
+    assert _markdown(tmp_path, body, thread_mode=ThreadMode.STRUCTURED) == (
+        "FYI, see Carol's note.\n\nMy take: we should approve it by Friday.\n\n"
+        "## Forwarded from Carol <carol@example.test> — Budget\n\nThe budget is attached."
+    )
+    assert _markdown(tmp_path, body) == (
+        "FYI, see Carol's note.\n\nMy take: we should approve it by Friday.\n\n"
+        "Begin forwarded message:\n\nFrom: Carol <carol@example.test>\nSubject: Budget\n\n"
+        "The budget is attached."
+    )
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_quoted_forward_keeps_its_blank_lines_and_wrapped_lines(tmp_path: Path, mode: ThreadMode) -> None:
+    body = _forward_with_note(">\n> A long line that a mailer\nwrapped here.\n> Last line.")
+
+    rendered = _markdown(tmp_path, body, thread_mode=mode)
+
+    assert rendered.startswith("FYI, see Carol's note.\n\n")
+    assert rendered.endswith("A long line that a mailer\nwrapped here.\nLast line.")
+
+def test_quote_block_end_is_linear_in_killable_process() -> None:
+    script = textwrap.dedent("""\
+        import time
+
+        from dead_letter.core.text_conversation import segment_text_conversation
+
+        forward = '> Begin forwarded message:\\n> From: Carol <c@example.test>\\n'
+        for name, text in {
+            'long_line': forward + '> ' + 'x' * 100_000 + '\\nafter',
+            'short_lines': forward + '> x\\ny\\n' * 10_000,
+            'many_forwards': (forward + '> x\\n\\nnote\\n\\n') * 2_000,
+        }.items():
+            started = time.perf_counter()
+            segment_text_conversation(text, split_forwards=True)
+            elapsed = time.perf_counter() - started
+            assert elapsed < 2, (name, elapsed)
+        print('quote blocks bounded')
+    """)
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=20, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "quote blocks bounded" in result.stdout
+
+def _quoted(sender: str, subject: str, text: str) -> str:
+    return (
+        f"> Begin forwarded message:\n>\n> From: {sender} <{sender.lower()}@example.test>\n"
+        f"> Subject: {subject}\n>\n> {text}\n"
+    )
+
+
+_SIGNATURE = "-- \nNadia\nNadia Corp"
+
+
+def test_signature_before_a_quoted_forward_keeps_the_postscript(tmp_path: Path) -> None:
+    body = f"FYI.\n{_SIGNATURE}\n\n" + _quoted("Carol", "Budget", "Attached.") + "\nPlease approve by Friday."
+
+    assert _markdown(tmp_path, body, strip_signatures=True) == (
+        "FYI.\n\nPlease approve by Friday.\n\nBegin forwarded message:\n\n"
+        "From: Carol <carol@example.test>\nSubject: Budget\n\nAttached."
+    )
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    ("trailer", "option"),
+    [(_SIGNATURE, "strip_signatures"), ("Disclaimer: confidential.", "strip_disclaimers")],
+    ids=["signature", "disclaimer"],
+)
+def test_cleanup_reads_text_after_a_quoted_forward_from_its_first_line(
+    tmp_path: Path, mode: ThreadMode, trailer: str, option: str
+) -> None:
+    body = _quoted("Carol", "Budget", "Attached.") + "\n" + trailer
+
+    rendered = _markdown(tmp_path, body, thread_mode=mode, **{option: True})
+
+    assert rendered.endswith("Attached.")
+    assert "Nadia" not in rendered
+    assert "confidential" not in rendered
+
+def test_quoted_marker_with_an_unquoted_header_is_not_split_at_its_quote_block(
+    tmp_path: Path,
+) -> None:
+    body = (
+        "FYI.\n\n> Begin forwarded message:\nFrom: Carol <carol@example.test>\n"
+        "Subject: Budget\n\nThe budget is attached."
+    )
+
+    assert _markdown(tmp_path, body, thread_mode=ThreadMode.STRUCTURED) == (
+        "FYI.\n\n## Forwarded from Carol <carol@example.test> — Budget\n\nThe budget is attached."
+    )
+
+
+def test_notes_between_quoted_forwards_are_linear_in_killable_process() -> None:
+    script = textwrap.dedent("""\
+        import time
+
+        from dead_letter.core.text_conversation import segment_text_conversation
+
+        forward = '> Begin forwarded message:\\n> From: Carol <c@example.test>\\n> body\\n'
+        for name, text in {
+            'long_note': forward + 'x' * 100_000 + '\\n',
+            'many_notes': (forward + 'Note.\\n') * 10_000,
+        }.items():
+            assert name != 'many_notes' or text.count('\\n') == 40_000
+            for split in (False, True):
+                started = time.perf_counter()
+                segment_text_conversation(text, split_forwards=split, quoted_forwards=True)
+                elapsed = time.perf_counter() - started
+                assert elapsed < 2, (name, split, elapsed)
+        print('notes bounded')
+    """)
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=20, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "notes bounded" in result.stdout
+
+
+@pytest.mark.parametrize("blank", ["", ">\n"])
+def test_quoted_marker_uses_an_unquoted_header_without_moving_it(tmp_path: Path, blank: str) -> None:
+    text = f"FYI.\n\n> Begin forwarded message:\n{blank}From: Bob <b@example.test>\nSubject: Hi\n\nBob body"
+    assert _markdown(tmp_path, text, thread_mode="structured") == (
+        "FYI.\n\n## Forwarded from Bob <b@example.test> — Hi\n\nBob body"
+    )
+
+
+def test_nested_forwards_stay_in_source_order_at_the_section_limit() -> None:
+    from dead_letter.core.text_conversation import segment_text_conversation
+
+    outer = "FYI.\n> Begin forwarded message:\n> From: Outer <o@example.test>\n>\n"
+    nested = "".join(
+        f"> Note {i}.\n>\n> > Begin forwarded message:\n> > From: S{i} <s{i}@example.test>\n"
+        f"> >\n> > Body {i}\n>\n" for i in range(1, 66)
+    )
+    zones = segment_text_conversation(outer + nested, split_forwards=True).zones
+    assert sum(z.kind.value == "forward_header" for z in zones) == 64
+    assert [z.content.splitlines()[0] for z in zones if z.kind.value == "forwarded_body"] == [
+        "From: Outer <o@example.test>", *(f"From: S{i} <s{i}@example.test>" for i in range(1, 64))
+    ]
+    assert zones[-1].content.index("Body 63") < zones[-1].content.index("Body 64") < zones[-1].content.index("Body 65")
+
+
+@pytest.mark.parametrize("tail", [
+    "Notes.\n  > history", "On March 4, Ivan wrote:\nhistory", "-------------------- Original Message -----",
+    "**From:** Ivan\n**Date:** Tuesday", "Begin forwarded message:\nnot a header",
+])
+def test_ambiguous_forward_suffix_stays_in_forward(tmp_path: Path, tail: str) -> None:
+    text = _forward_with_note("\n" + tail)
+    actual = _markdown(tmp_path, text, thread_mode="structured")
+    assert actual.startswith("FYI, see Carol's note.\n\n## Forwarded from Carol")
+    assert "The budget is attached." in actual.split("## Forwarded", 1)[1]

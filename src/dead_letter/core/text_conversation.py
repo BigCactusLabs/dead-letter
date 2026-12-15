@@ -513,7 +513,7 @@ def _bold_header_field(line: str) -> str | None:
     return _OUTLOOK_HEADER_FIELDS.get(match.group("label").casefold()) if match else None
 
 
-def _bold_header_blocks(source: str) -> Iterator[int]:
+def _bold_header_blocks(source: str, *, require_recipient: bool = True) -> Iterator[int]:
     """Offsets of bold From lines directly followed by a bold Sent/Date line.
 
     Outlook and Windows Mail HTML replies set the header block apart with a
@@ -533,7 +533,7 @@ def _bold_header_blocks(source: str) -> Iterator[int]:
             recipient = False
         elif field in {"to", "subject"}:
             recipient = True
-        elif field == "date" and recipient:
+        elif field == "date" and (recipient or not require_recipient):
             qualified.add(index)
     for index, line in enumerate(lines[:-1]):
         opener = _FENCE_RE.match(line)
@@ -704,6 +704,42 @@ def _split_nested_quoted_forwards(
     return result
 
 
+def _authored_forward_suffix(source: str, marker: re.Match[str]) -> int | None:
+    """Start of the sender's postscript to a single quoted Apple Mail forward.
+
+    Include its preceding newline so cleanup sees a signature or disclaimer
+    on the first line. Any evidence of another quote or forward leaves the
+    original forward section intact, including its nested-section limits.
+    """
+    if not marker.group("quote") or not marker[0].rstrip().endswith((":", "：")):
+        return None
+    normalized = normalize_marker_text(source)
+    markers = FORWARD_MARKER_RE.finditer(normalized)
+    if next(markers).start() != marker.start() or next(markers, None) is not None:
+        return None
+    start = marker.end()
+    for line in source[start:].split("\n"):
+        stripped = line.lstrip()
+        if stripped and not stripped.startswith(">"):
+            break
+        start += len(line) + 1
+    else:
+        return None
+    # A quoted marker can qualify at base through an *unquoted* header.
+    # Keep that marker with its header and payload.
+    if not followed_by_header_line(normalized[:start], marker.end(), quoted=True):
+        return None
+    suffix = source[start:]
+    if any(
+        line.lstrip().startswith(">") or is_outlook_separator_line(line)
+        for line in suffix.split("\n")
+    ) or next(_bold_header_blocks(suffix, require_recipient=False), None) is not None:
+        return None
+    if _has_reply_header(suffix) or _has_reply_header(source[:marker.start()]):
+        return None
+    return start - 1
+
+
 def _segment_forwarded_message(
     source: str, *, split_forwards: bool = False, quoted_forwards: bool = False
 ) -> ConversationResult | None:
@@ -712,6 +748,7 @@ def _segment_forwarded_message(
     matches = _forward_matches(source, quoted_forwards=quoted_forwards or split_forwards, authored_notes=True)
     if not matches or _separator_in_reply_history(source[: matches[0].start()]):
         return None
+    suffix = _authored_forward_suffix(source, matches[0]) if len(matches) == 1 else None
     if not split_forwards:
         # One header/body pair holding everything after the first marker keeps
         # latest-mode output byte-identical to the pre-split renderer.
@@ -730,6 +767,11 @@ def _segment_forwarded_message(
             )
         )
 
+    if suffix is not None:
+        zones.append(ConversationZone(
+            kind=ZoneKind.BODY, content=source[suffix:], source_kind="plain", confidence=0.8,
+        ))
+        source = source[:suffix]
     sections = _forward_sections(source, matches)
     if split_forwards:
         sections = _split_nested_quoted_forwards(
