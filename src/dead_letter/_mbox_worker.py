@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import errno
 import json
+import math
 import os
 import sys
 from pathlib import Path
@@ -21,6 +22,11 @@ EXIT_MEMORY_LIMIT = 4
 # Storage exhaustion can prevent even a failure receipt from being written.
 # Reserve this status for caught errno values, without a control-file write.
 EXIT_STORAGE_ERROR = 5
+# A POSIX parent sets this to the worker's own wall-clock deadline in seconds
+# and holds the write end of a pipe on the worker's stdin (see _bound_lifetime).
+LIFETIME_ENV = "DEAD_LETTER_WORKER_LIFETIME"
+# macOS setitimer(2) rejects values above 100,000,000 seconds.
+_MAX_TIMER_SECONDS = 100_000_000
 BUDGET_NAMES = ("memory_mib", "cpu_seconds", "max_output_mib")
 BUDGET_STATUS_FILE = "budget-status.json"
 NONCE_LENGTH = 32
@@ -177,6 +183,50 @@ class _MemoryErrorWatch:
             self._tool = None
 
 
+def _bound_lifetime() -> None:
+    """Stop this worker without its parent's help (POSIX parents only).
+
+    The parent enforces the timeout and kills the worker, but a parent that is
+    killed cannot. Two parent-independent bounds therefore apply:
+
+    * A real-time timer raises SIGALRM at the deadline. SIGALRM keeps its
+      default action, so the kernel ends the process even while native code
+      holds the GIL; no Python handler has to run.
+    * A daemon thread blocks reading stdin, a pipe whose only write end the
+      parent holds. Every parent exit, SIGKILL included, closes it, and EOF
+      ends the worker. This works on Linux and macOS alike, unlike Linux's
+      PR_SET_PDEATHSIG; it runs once the GIL is free, and the timer bounds
+      the rest.
+    """
+    value = os.environ.get(LIFETIME_ENV)
+    if value is None or os.name != "posix":
+        return
+    seconds = float(value)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("Invalid worker lifetime")
+    import signal
+    import threading
+
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.setitimer(signal.ITIMER_REAL, min(seconds, _MAX_TIMER_SECONDS))
+
+    def watch_parent() -> None:
+        while True:
+            try:
+                data = os.read(0, 1)
+            except OSError:
+                data = b""
+            if not data:
+                os._exit(1)
+
+    # A small stack keeps the watcher out of a tight address-space budget.
+    previous = threading.stack_size(256 * 1024)
+    try:
+        threading.Thread(target=watch_parent, name="dead-letter-parent-watch", daemon=True).start()
+    finally:
+        threading.stack_size(previous)
+
+
 def _disable_core_dumps() -> None:
     # Do this before importing the MIME/native libraries. Best effort: OS crash
     # collectors and externally configured dump services remain host policy.
@@ -283,6 +333,10 @@ def _run_budgeted(request_path: Path, budgets: dict[str, int], nonce: str) -> in
 
 
 def main() -> int:
+    try:
+        _bound_lifetime()
+    except (OSError, ValueError):
+        return 2
     try:
         if len(sys.argv) < 2:
             return 2
