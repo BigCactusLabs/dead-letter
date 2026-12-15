@@ -66,8 +66,9 @@ _OUTLOOK_BLOCK = re.compile(
 )
 
 # German: "Am <date> schrieb <sender>:"
+# The sender may wrap once, as Gmail does inside a long "<address>".
 _GERMAN = re.compile(
-    r"^Am\s+(?P<date>[^\n]+?)\s+schrieb\s+(?P<from_>[^\n]+?):\s*$",
+    r"^Am\s+(?P<date>[^\n]+?)\s+schrieb\s+(?P<from_>[^\n]+?(?:\n[^\n]+?)?):\s*$",
     re.MULTILINE,
 )
 
@@ -75,13 +76,13 @@ _GERMAN = re.compile(
 # Date can contain commas (e.g., "jeu., 5 mars 2026 à 10:23"); the sender group
 # disallows commas to anchor the split unambiguously.
 _FRENCH = re.compile(
-    r"^Le\s+(?P<date>.+?),\s+(?P<from_>[^,\n]+?(?:<[^>]+>)?)\s+a\s+écrit\s*:\s*$",
+    r"^Le\s+(?P<date>.+?),\s+(?P<from_>[^,\n]+?(?:<[^>]+>)?)\s+a\s+[ée]crit\s*:\s*$",
     re.MULTILINE,
 )
 
 # Spanish: "El <date>, <sender> escribió:"
 _SPANISH = re.compile(
-    r"^El\s+(?P<date>.+?),\s+(?P<from_>[^,\n]+?(?:<[^>]+>)?)\s+escribió:\s*$",
+    r"^El\s+(?P<date>.+?),\s+(?P<from_>[^,\n]+?(?:<[^>]+>)?)\s+escribi[óo]\s*:\s*$",
     re.MULTILINE,
 )
 
@@ -106,6 +107,12 @@ def _normalize_field(value: str | None) -> str | None:
         return None
     collapsed = _WHITESPACE_RE.sub(" ", value).strip()
     return collapsed or None
+
+
+def _normalize_sender(value: str | None) -> str | None:
+    """Normalize a sender, closing the gap a line wrap leaves after ``<``."""
+    sender = _normalize_field(value)
+    return sender.replace("< ", "<") if sender else None
 
 
 def _complete_lines_within(text: str, limit: int) -> str:
@@ -143,7 +150,7 @@ def parse_attribution_line(text: str) -> AttributionMatch | None:
             continue
         groups = match.groupdict()
         metadata = AttributionMetadata(
-            from_=_normalize_field(groups.get("from_")),
+            from_=_normalize_sender(groups.get("from_")),
             date=_normalize_field(groups.get("date")),
             subject=_normalize_field(groups.get("subject")),
         )

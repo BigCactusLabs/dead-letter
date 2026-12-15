@@ -1201,7 +1201,8 @@ def test_output_that_must_not_change_is_byte_identical(key: str, tmp_path: Path)
     """Goldens were captured from main before forward handling changed.
 
     The gmail_quote fixture was updated for #233: no positive evidence means
-    current body. Safe plain-text autolinks such as ``<a@example.com>`` were
+    current body. The multilingual_thread entries were updated for #365: its
+    German and French attribution lines now split the reply history. Safe plain-text autolinks such as ``<a@example.com>`` were
     later unescaped from ``&lt;...&gt;``; that was the only change to the
     other entries' bytes.
 

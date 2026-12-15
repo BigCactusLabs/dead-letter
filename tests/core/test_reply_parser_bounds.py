@@ -1,4 +1,4 @@
-"""Compatibility and killable cost checks for the English reply reader."""
+"""Compatibility and killable cost checks for the bounded reply reader."""
 
 import inspect
 import random
@@ -81,6 +81,15 @@ _CONVERSION_SCRIPT = textwrap.dedent("""\
         'from_stars': 'padding ' * 2000 + '\\nFrom: ' + '*' * 16000 + 'x',
         'disclaimers': 'CAUTION:.' * 8000,
         'newlines': 'before blank run' + '\\n' * 32000 + 'after blank run',
+        'am_line': 'Am 1 ' + 'x' * 32000,
+        'am_schrieb': 'Am 1' + ' schrieb x' * 3200,
+        'am_schrieb_colons': 'Am 1 @' + ' schrieb x:' * 2900 + ' y',
+        'am_lines': '\\n'.join('Am 1 @ schrieb ' + 'x:' * 2048 + ' y' for _ in range(20)),
+        'le_ecrit': 'Le 1 @' + ' a écrit :' * 3200 + ' y',
+        'le_lines': '\\n'.join('Le 1 @ ' + 'x' * 4096 for _ in range(20)),
+        'el_escribio': 'El 1 @' + ' escribió:' * 3200 + ' y',
+        'quoted_openers': '\\n'.join('> ' * 200 + 'Le 1 @' for _ in range(160)),
+        'at_signs': 'Am 1 ' + '@' * 16000 + '\\n' + '@' * 16000,
     }
     if shape == 'html_pre':
         body = (
@@ -109,7 +118,7 @@ _CONVERSION_SCRIPT = textwrap.dedent("""\
         assert rendered.count(sentinel) == 1, sentinel
     if shape != 'html_pre':
         # Markdown escapes and blank-line normalization do not remove authored text.
-        compact = lambda value: ''.join(value.replace('\\\\', '').split())
+        compact = lambda value: ''.join(value.replace('\\\\', '').replace('&gt;', '>').split())
         assert compact(candidate) in compact(rendered), shape
     print(f'{shape}: {elapsed:.6f}s; content preserved', flush=True)
     if len(sys.argv) < 4:
@@ -119,6 +128,8 @@ _CONVERSION_SCRIPT = textwrap.dedent("""\
 
 @pytest.mark.parametrize("shape", [
     "on_line", "on_words", "on_lines", "from_stars", "disclaimers", "newlines", "html_pre",
+    "am_line", "am_schrieb", "am_schrieb_colons", "am_lines", "le_ecrit", "le_lines",
+    "el_escribio", "quoted_openers", "at_signs",
 ])
 def test_reply_parser_conversion_cost_in_killable_process(tmp_path, shape):
     result = subprocess.run(
