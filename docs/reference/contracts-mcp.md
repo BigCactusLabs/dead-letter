@@ -77,7 +77,8 @@ These differ from the CLI and the Python API:
   equivalent CLI run on a malformed HTML body.
 - **`convert_eml_to_bundle` is copy-only.** `source_handling` accepts `"copy"`;
   `"move"` and `"delete"` are rejected with a `ToolError`. The original `.eml`
-  is never modified over MCP.
+  is never modified over MCP. A leading `~` in `bundle_root` is expanded on the
+  server host before any bundle directory is created.
 - **`convert_directory` requires `output_directory`.** Unlike `convert_dir`, it
   has no in-place default. The inputSchema lists it as required, and an empty
   string is rejected.

@@ -61,7 +61,7 @@ uv run --locked --extra typesafe dead-letter analyze message.eml \
 Selecting `--provider typesafe` without `--dry-run` is the CLI opt-in. Before the
 request, a JSON disclosure on stderr identifies the effective destination host,
 scope and experimental profile. If the disclosure sink fails, nothing is sent.
-Single-message results are JSON on stdout. Without `--output`, single-message
+Single-message results are JSON on stdout. The CLI escapes non-ASCII characters in JSON written to stdout or stderr. Sidecars are written as UTF-8. Without `--output`, single-message
 execution writes no file. Directory execution requires `--output-dir`, as described
 below. Source email and front matter are never changed.
 Shell redirection is not an atomic sidecar/reuse contract.
@@ -73,7 +73,7 @@ to any result you retain. Classifications never authorize replies, payments,
 link-following, file reads, mailbox mutations or additional tool access.
 
 Exit codes: 0 for success or a documented skip; 1 for preparation/provider failure;
-2 for invalid arguments; 130 for interruption. Preflight failures return safe
+2 for invalid arguments; 130 for interruption. Before provider preflight, including in dry runs, blank or out-of-range values for `--max-retries`, `--timeout-seconds` and `--max-context-segments` return `invalid_provider_retries`, `invalid_provider_timeout` and `invalid_context_limit`, respectively. An invalid `--model` returns `invalid_model_identifier` and a blank `--identity` returns `invalid_focus_identity`. A blank `--budget-seconds` or a value outside the range greater than 0 and at most 300 seconds returns `invalid_provider_budget` before provider preflight, including in dry runs. These errors exit 2. Argument errors handled by the top-level CLI parser use its standard usage message. Preflight failures return safe
 stderr JSON. Provider failures return a failed result envelope on stdout with a
 safe error code. Always inspect `execution_status` and `assessment_status`; a
 zero exit alone does not mean a semantic assessment occurred.
@@ -88,9 +88,9 @@ uv run --locked --extra typesafe dead-letter analyze message.eml \
 ```
 
 The parent directory must already exist. Before source reads or provider
-preflight, an exclusive `.<name>.<uuid>.tmp` probe is created and removed to
-check that the parent is writable. `PATH.attempts` must be absent or a real,
-non-symlink directory; an existing attempts directory is also probed for writes.
+preflight, an exclusive `.dl-<uuid>.tmp` probe is created and removed to
+check that the parent is writable. For output `PATH`, attempts use the sibling directory `PATH.attempts`. If that directory name is too long for the filesystem, attempts use `.dl-<sha256>.attempts` in the same parent, where the hash is the SHA-256 of the filesystem-encoded basename of `PATH`. The attempts directory must be absent or a real,
+non-symlink directory. An existing attempts directory is also probed for writes.
 A directory, symlink (including a broken link), other non-regular output target,
 or unusable destination is refused with `analysis_output_invalid` (exit 2).
 An unresolvable `~user` or destination path computation error uses the same safe
@@ -101,15 +101,14 @@ cannot prevent permissions or available space from changing later. The source
 previews remain local and write no files.
 
 If PATH is absent, a successful envelope is saved there. Any non-success result
-(failed or skipped) is instead saved as a separate record under `PATH.attempts/`,
-with a unique filename. These records carry the safe status/error code, attempts,
+(failed or skipped) is saved as a separate record with a unique filename in the attempts directory. These records carry the safe status/error code, attempts,
 retry count, fingerprints and creation time; they are never reused as success.
 For absent PATH, provider preflight runs before the source is read. Its failures
 use the same safe stderr JSON and exit 1 as stdout-only analysis, with no attempt
 record. Source/preparation errors also return safe errors without a sidecar.
 Cancellation still propagates. If `analyze_to_sidecar` or single-file CLI
 `--output` is interrupted after at least one HTTP request starts, a safe record
-is written under `PATH.attempts/` with `execution_status: interrupted`,
+is written in the attempts directory with `execution_status: interrupted`,
 `error_code: analysis_interrupted` and `billing_status: unknown`. No success
 sidecar is written, and cancellation before any HTTP request leaves no attempt
 record. Ctrl-C returns exit 130. The original `asyncio.CancelledError` is
@@ -179,7 +178,7 @@ status and answers are retained: a disk error does not turn a successful
 inference into an empty failed inference. This also retains failure/skip
 envelopes if recording their attempt fails.
 
-Writes use a unique `.<name>.<uuid>.tmp` in the destination directory, exclusive
+Writes use a unique `.dl-<uuid>.tmp` in the destination directory, exclusive
 creation, file fsync, and no-clobber hard-link publication. Supported platforms
 also fsync the directory. On macOS the file is additionally flushed with
 `fcntl(F_FULLFSYNC)` when available; unsupported volumes use ordinary fsync.
@@ -234,13 +233,7 @@ sorting. File symlinks inside the root can be selected; symlink directories are
 not traversed. When several paths resolve to one file, the file's own path is
 retained if it is among them, otherwise the alias that sorts first, so the
 retained path (and its sidecar path) does not depend on directory listing order
-or Python version. Output must be outside the resolved source tree; a nested
-output (including symlink or case aliases and missing path components) returns
-`analysis_output_inside_source`, exit 2. Existing ancestors are checked by
-filesystem identity as well as normalized path keys. An existing output root
-that is not a directory, including a symlink to a non-directory, returns
-`analysis_output_invalid`, exit 2, before any item starts or files are created.
-These checks keep generated output outside the source tree.
+or Python version. The output root must be disjoint from the resolved source tree. An output root inside the source or containing it, including symlink or case aliases and missing path components, returns `analysis_output_inside_source` (exit 2). A planned target or output directory that resolves inside the source returns the same error before any item starts. An existing output root contains the source when the source or one of its ancestors is the same file as the output root, compared by filesystem identity; a missing output root cannot contain the source. Whether output is inside the source also uses filesystem identity and normalized path keys. An existing output root that is not a directory, including a symlink to a non-directory, returns `analysis_output_invalid`, exit 2, before any item starts or files are created.
 
 The output tree mirrors source-relative paths; parent directories are created:
 
@@ -249,10 +242,11 @@ mail/a/b/x.eml  -> analysis/a/b/x.analysis.json
                   analysis/a/b/x.analysis.json.attempts/<unique-id>.json
 ```
 
+Directory analysis uses the same shortened attempts directory as `--output` when the ordinary directory name would exceed the filesystem limit.
+
 All targets are computed before scheduling. Sources with colliding target names,
 including case-insensitive aliases and resolved parent aliases, each fail with
-`analysis_output_collision` and make no request. Prefix overlaps are also
-collisions: if one result path or its `.attempts` directory is an ancestor of
+`analysis_output_collision` and make no request. A prefix overlap also causes a collision. If one result path or its attempts directory is an ancestor of
 another result path, all involved items are refused before execution. For
 example, `x.eml` conflicts with `x.analysis.json/y.eml` and
 `x.analysis.json.attempts/y.eml`, regardless of scheduling order.
@@ -533,7 +527,7 @@ non-regular inputs and bounds raw input to 100,000,000 bytes by default. It is n
 a streaming mailbox reader, strict process-memory bound, or filesystem transaction
 against an external process changing a file during the read.
 
-Analysis consumes pre-render zones. Quote-only rendering fallback cannot promote
+Analysis consumes pre-render zones. Analysis removes NUL characters from included snapshot text before building segments and hashing state. Other characters in that snapshot text are preserved, including tabs and line endings. The source hash still covers the original EML bytes. Quote-only rendering fallback cannot promote
 old requests to new authored text. Signature/disclaimer/P.S. text is retained;
 known quoted attribution remains an untrusted claim and missing attribution is
 unknown. Original Date headers anchor message-time interpretation without invented

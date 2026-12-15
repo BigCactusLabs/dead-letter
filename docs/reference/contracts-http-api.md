@@ -95,7 +95,7 @@ Response (`200`):
 Rules:
 
 - First run returns `configured=false` with null folder paths.
-- If the persisted settings file is malformed, the backend treats settings as unconfigured and returns the same `configured=false` shape.
+- If the persisted settings file is malformed or unreadable, the backend treats settings as unconfigured and returns the same `configured=false` shape. It logs one warning per failed read.
 - Once configured, `inbox_path` and `cabinet_path` are resolved absolute paths.
 - `POST /api/jobs`, `POST /api/import`, `POST /api/import-batch`, and `POST /api/watch` return `409` until workflow folders have been saved.
 - Settings are persisted to a platform-specific local config file:
@@ -844,7 +844,7 @@ Success response (`202`):
 Rules:
 
 - Workflow folders must already be configured, otherwise the endpoint returns `409`.
-- Only `.eml` filenames are accepted.
+- Only `.eml` filenames are accepted. Filenames containing ASCII control characters (including NUL and DEL) are rejected before staging with `400 invalid_request` and `path="file"`.
 - Invalid `options` payloads return `400` with the standard error envelope and `path="options"`.
 - Uploaded files larger than 100 MB are rejected with `413`.
 - The upload is streamed into a hidden `.upload-<id>.part` file in Inbox, which neither Watch nor directory scans pick up, then published under a collision-safe filename (`name.eml`, `name-2.eml`, ...) without replacing an existing file, capped at 10,000 attempts. Exceeding the cap returns `500` with `backend_error`. The `.eml` name is given to the complete upload with a hard link or, where hard links are unavailable or refused (`EPERM`, `ENOTSUP`, `EOPNOTSUPP`, `ENOSYS`, `EMLINK`, `EXDEV`, `EACCES` on POSIX, or any non-exists, non-space error on Windows), with an atomic rename that fails if the name exists (`renameat2` `RENAME_NOREPLACE` on Linux, `renamex_np` `RENAME_EXCL` on macOS, `rename` on Windows), so it never holds a partial file. Note that Samba SMB servers implement no-replace rename as an existence check followed by a replacing rename, so two concurrent clients writing to the same SMB share can still race.
@@ -891,13 +891,14 @@ Rules:
 - Workflow folders must already be configured, otherwise the endpoint returns `409`.
 - At least one uploaded file is required.
 - Batch uploads accept at most 100 files. Larger batches are rejected with `413` before any batch directory is staged.
+- Filenames containing ASCII control characters (including NUL and DEL) are rejected before staging with `400 invalid_request` and `path="files"`.
 - Every uploaded filename must end with `.eml`; any non-`.eml` filename is rejected with `422`.
 - Uploaded files larger than 100 MB are rejected with `413`.
 - The aggregate staged batch payload is capped at 100 MB. If the total exceeds the cap after staging a file, the reserved `_batch-*` directory is removed and the endpoint returns `413`.
 - Uploaded files are streamed through hidden part files into `Inbox/_batch-<uuid>/` and published under collision-safe filenames (`name.eml`, `name-2.eml`, ...) the same way as single imports, capped at 10,000 attempts. Exceeding the cap returns `500` with `backend_error`.
 - Import immediately creates one directory-mode job using the reserved batch directory and the provided options. Directory-mode discovery skips confirmed macOS AppleDouble metadata sidecars (`._*.eml` starting with the AppleDouble magic) while keeping literal `._`-prefixed mail and unreadable or zero-inode `._*.eml` files eligible for conversion/per-file error reporting (entries that vanish, become non-regular, or change/escape while probing are dropped without reopening).
 - Active watch sessions ignore `_batch-*` directories, so batch imports do not create duplicate watch-origin jobs.
-- If batch import setup fails or is cancelled before the job is created, the reserved `_batch-*` directory is removed (and a fallback-copy failure reports that staging was removed rather than pointing at a deleted `.partial` path).
+- If batch import setup fails or is cancelled before the job is created, the server removes the `_batch-*` directory reserved by that request and its contents. If the generated directory name already exists, the server returns `500 backend_error` and leaves that directory untouched. A fallback-copy failure reports whether staging was removed and omits a deleted `.partial` path.
 - After the batch job reaches a terminal state, the reserved `_batch-*` directory is removed only when it is empty. If retained source `.eml` files remain, the directory is preserved.
 
 All non-2xx responses use the standard top-level error envelope.
