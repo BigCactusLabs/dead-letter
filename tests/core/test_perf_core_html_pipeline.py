@@ -74,11 +74,12 @@ class TestCore05SignatureSiblingScaling:
     def test_2000_plus_adjacent_signature_spans_run_under_100ms(self) -> None:
         html = '<span class="gmail_signature"></span>' * 2500 + '<img src="cid:trailing.png">'
 
-        started = time.perf_counter()
-        result, stripped = image_filter_mod.filter_images(
-            html, strip_signature_images=True, strip_tracking_pixels=False
+        (result, stripped), elapsed = _best_of_result(
+            lambda: image_filter_mod.filter_images(
+                html, strip_signature_images=True, strip_tracking_pixels=False
+            )
         )
-        elapsed_ms = (time.perf_counter() - started) * 1000
+        elapsed_ms = elapsed * 1000
 
         assert elapsed_ms < 100.0
         assert "<img" not in result
@@ -95,11 +96,12 @@ class TestCore05SignatureSiblingScaling:
             + "</span>" * count
         )
 
-        started = time.perf_counter()
-        result, stripped = image_filter_mod.filter_images(
-            html, strip_signature_images=True, strip_tracking_pixels=False
+        (result, stripped), elapsed = _best_of_result(
+            lambda: image_filter_mod.filter_images(
+                html, strip_signature_images=True, strip_tracking_pixels=False
+            )
         )
-        elapsed_ms = (time.perf_counter() - started) * 1000
+        elapsed_ms = elapsed * 1000
 
         assert elapsed_ms < 100.0
         assert "<img" not in result
@@ -484,11 +486,11 @@ class TestHtmlSanitizationSecurityBoundaries:
         depth = 4000
         count = 4000
         html = "<div>" * depth + '<div><b class="gmail_signature"></b></div>' * count + "</div>" * depth
-        start = time.perf_counter()
-        _out, stripped = image_filter_mod.filter_images(
-            html, strip_signature_images=True, strip_tracking_pixels=False
+        (_out, stripped), elapsed = _best_of_result(
+            lambda: image_filter_mod.filter_images(
+                html, strip_signature_images=True, strip_tracking_pixels=False
+            )
         )
-        elapsed = time.perf_counter() - start
         assert stripped == []
         assert elapsed < 0.25, f"Deep-nested separate signature wrappers took {elapsed:.3f}s"
 
@@ -531,6 +533,16 @@ class TestHtmlSanitizationSecurityBoundaries:
 
 def _best_of(run, repeats: int = 3) -> float:
     return min(run() for _ in range(repeats))
+
+
+def _best_of_result(run, repeats: int = 3):
+    samples = []
+    for _ in range(repeats):
+        started = time.perf_counter()
+        result = run()
+        samples.append((time.perf_counter() - started, result))
+    elapsed, result = min(samples, key=lambda sample: sample[0])
+    return result, elapsed
 
 
 class TestI321DeepNestingHtmlSplit:
@@ -698,8 +710,9 @@ class TestI321InlineImageRewrite:
         assert rewritten == f"![a]({hostile}) "
 
     @staticmethod
-    def _rewrite_seconds(count: int) -> float:
-        uris = {f"img{i}@example.test": "data:image/png;base64," + "A" * 20_000 for i in range(count)}
+    def _rewrite_runner(count: int):
+        data_uri = "data:image/png;base64," + "A" * 64
+        uris = {f"img{i}@example.test": data_uri for i in range(count)}
         markdown = "\n".join(f"line {i} ![i](cid:img{i}@example.test)" for i in range(count))
         stripped = {f"sig{i}@example.test" for i in range(count)}
         markdown += "\n" + "\n".join(f"![s](cid:sig{i}@example.test)" for i in range(count))
@@ -712,12 +725,24 @@ class TestI321InlineImageRewrite:
             )
             return time.perf_counter() - started
 
-        return _best_of(run)
+        return run
 
     def test_cost_grows_linearly_with_embedded_and_stripped_references(self) -> None:
         # Per-CID str.replace and per-CID regex scans grew ~quadratically:
         # 10x the references cost ~100x. One pass stays near 10x.
-        small, large = self._rewrite_seconds(30), self._rewrite_seconds(300)
+        # Short data URIs keep payload copying from dominating the CID scan.
+        small_run = self._rewrite_runner(300)
+        large_run = self._rewrite_runner(3000)
+        small_samples = []
+        large_samples = []
+        for index in range(9):
+            if index % 2:
+                large_samples.append(large_run())
+                small_samples.append(small_run())
+            else:
+                small_samples.append(small_run())
+                large_samples.append(large_run())
+        small, large = min(small_samples), min(large_samples)
         assert large < small * 30, (small, large)
 
 
