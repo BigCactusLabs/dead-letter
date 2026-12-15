@@ -16,6 +16,7 @@ from typing import Any, Literal
 
 from dead_letter.core.attribution import annotate_quoted_zones
 from dead_letter.core.calendar import MAX_CALENDAR_PARSE_BYTES, summarize_calendar_parts_within_cap
+from dead_letter.core.code_fences import CodeFenceVault, may_contain_fence
 from dead_letter.core.forwarding import split_forward_marker
 from dead_letter.core.html import html_has_italic_nodes, html_to_markdown, unwrap_italic_tags
 from dead_letter.core.hidden_text import (
@@ -466,8 +467,8 @@ def _threaded_content_from_conversation(
 
     # Convert HTML zones to markdown text before cleanup so that
     # plaintext-based strip patterns (signatures, disclaimers, etc.) can match.
-    text_zones: list[ConversationZone] = []
     render_warnings: list[dict[str, str]] = []
+    converted: list[tuple[ConversationZone, str]] = []
     for zone in conversation.zones:
         content = zone.content
         if zone.source_kind == "html":
@@ -483,6 +484,28 @@ def _threaded_content_from_conversation(
             )
             content = html_result.markdown
             render_warnings.extend(html_result.warnings)
+        converted.append((zone, content))
+
+    # Fenced code in converted zones is hidden from every splitting and
+    # cleanup pass below and restored afterwards. A message whose code cannot
+    # be hidden safely goes to the whole-body path instead.
+    vault: CodeFenceVault | None = None
+    if any(zone.source_kind == "html" and may_contain_fence(content) for zone, content in converted):
+        vault = CodeFenceVault.for_texts([
+            *(content for _zone, content in converted),
+            *(value for zone, _content in converted for value in zone.metadata.values() if isinstance(value, str)),
+        ])
+        if vault is None:
+            return None, None, None
+
+    text_zones: list[ConversationZone] = []
+    for zone, content in converted:
+        if zone.source_kind == "html":
+            if vault is not None:
+                protected = vault.protect(content)
+                if protected is None:
+                    return None, None, None
+                content = protected
             content = _rewrite_inline_image_refs(
                 content,
                 parsed,
@@ -533,6 +556,11 @@ def _threaded_content_from_conversation(
 
     annotated = annotate_quoted_zones(text_zones, options)
     cleaned = cleanup_zones(annotated, options)
+    if vault is not None:
+        restored = vault.restore_zones(cleaned)
+        if restored is None:
+            return None, None, None
+        cleaned = restored
 
     zones: list[Zone] = []
     for zone in cleaned:
@@ -666,6 +694,45 @@ def _split_path_b_quoted_zone(zones: list[ConversationZone]) -> list[Conversatio
         return [*zones[:idx], _make_quoted(reply_blocks[0]), *zones[idx + 1:]]
 
     return [*zones[:idx], _tag_degenerate(), *zones[idx + 1:]]
+
+
+def _html_markdown_zones(
+    markdown: str,
+    parsed: ParsedEmail,
+    options: ConvertOptions,
+    *,
+    quote_patterns: set[str],
+    stripped_cids: set[str],
+) -> ThreadedContent:
+    """Zones of a whole HTML-derived body, with its fenced code kept whole.
+
+    Each fenced block is hidden behind a placeholder line while history
+    splitting and cleanup run, then restored where its placeholder ended up.
+    When the code cannot be hidden or restored safely, the body is one zone
+    and no history is split.
+    """
+
+    def rewrite(text: str) -> str:
+        return _rewrite_inline_image_refs(
+            text,
+            parsed,
+            embed_inline_images=options.embed_inline_images,
+            stripped_cids=stripped_cids,
+        )
+
+    if not may_contain_fence(markdown):
+        return build_zones(rewrite(markdown), quote_patterns=quote_patterns, options=options, source_kind="html")
+    vault = CodeFenceVault.for_texts([markdown])
+    protected = vault.protect(markdown) if vault is not None else None
+    if vault is not None and protected is not None:
+        threaded = build_zones(rewrite(protected), quote_patterns=quote_patterns, options=options, source_kind="html")
+        zones = vault.restore_zones(threaded.zones)
+        if zones is not None:
+            return ThreadedContent(zones=zones)
+    metadata = {"quote_patterns": ",".join(sorted(quote_patterns))} if quote_patterns else {}
+    return ThreadedContent(
+        zones=[Zone(kind=ZoneKind.BODY, content=rewrite(markdown).strip(), source_kind="html", metadata=metadata)]
+    )
 
 
 def _defect_warnings(parsed: ParsedEmail) -> list[dict[str, str]]:
@@ -952,12 +1019,6 @@ def _build_pipeline_snapshot(
                     threading_source_kind = "html"
                     quote_patterns = html_result.quote_patterns
                     raw_html = html_result.raw_html
-                    text_for_threading = _rewrite_inline_image_refs(
-                        text_for_threading,
-                        parsed,
-                        embed_inline_images=options.embed_inline_images,
-                        stripped_cids=stripped_cids,
-                    )
                     if quote_patterns:
                         segmentation_path = "plain_fallback"
                         client_hint = _client_hint_from_quote_patterns(quote_patterns)
@@ -971,12 +1032,21 @@ def _build_pipeline_snapshot(
                         confidence = "medium"
                         fallback_used = "html_markdown_panic_repaired" if repaired_html_after_panic else None
 
-        threaded = build_zones(
-            text_for_threading,
-            quote_patterns=quote_patterns,
-            options=options,
-            source_kind=threading_source_kind,
-        )
+        if threading_source_kind == "html":
+            threaded = _html_markdown_zones(
+                text_for_threading,
+                parsed,
+                options,
+                quote_patterns=quote_patterns,
+                stripped_cids=stripped_cids,
+            )
+        else:
+            threaded = build_zones(
+                text_for_threading,
+                quote_patterns=quote_patterns,
+                options=options,
+                source_kind=threading_source_kind,
+            )
         if diagnostics is None:
             diagnostics = _build_diagnostics_summary(
                 parsed,

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING
 from html_to_markdown import ConversionOptions, convert
 
 from dead_letter.core._html_parser import parse_html
+from dead_letter.core.code_fences import _CodeFenceTracker
 from dead_letter.core.forwarding import OUTLOOK_HEADER_LABELS
 from dead_letter.core.html_conversation import _BLOCK_TAGS, _unwrap_preserving_boundaries
 from dead_letter.core.render import _SAFE_AUTOLINK_RE
@@ -43,10 +44,6 @@ _LESS_THAN_SENTINEL_RANGES = ((0xE000, 0xF900), (0xF0000, 0xFFFFE), (0x100000, 0
 _SOFT_BREAK_BLOCK_START_RE = re.compile(
     r"\n[ \t]*+(?:(?:>|[-+*]|\d{1,9}+[.)])[ \t]*+)*+(?=[`~])"
     r"|\n[ \t]*+(?:(?:>|[-+*]|\d{1,9}+[.)])[ \t]*+)++\Z"
-)
-# A fenced code block opener after any block-quote markers and list markers.
-_FENCE_OPEN_RE = re.compile(
-    r"(?P<prefix>(?:[ ]*+(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ ]))[ ]*+)*+)[ ]*+(?P<fence>`{3,}+|~{3,}+)(?P<info>.*)"
 )
 
 
@@ -195,48 +192,6 @@ def _escape_less_than(text: str, marker: str) -> str:
         out.append("\\\\<" if run % 2 else "\\<")
         out.append(piece)
     return "".join(out)
-
-
-class _CodeFenceTracker:
-    """Follow fenced code blocks through converter Markdown, one line at a time.
-
-    The converter writes every code block as a fence (``code_block_style``
-    is backticks; text indentation is escaped or dropped), possibly behind
-    block-quote and list-item prefixes. An opener is a run of three or more
-    backticks or tildes after those prefixes. A line closes the block only
-    when its prefix holds the opener's number of ``>`` markers and nothing
-    else but spaces, its fence starts within three columns of the opener's
-    container, uses the opener's character with at least the opener's length,
-    and is followed by nothing but whitespace. Doubtful lines stay inside the
-    block, so a pass that skips code lines never rewrites code it misread.
-    """
-
-    __slots__ = ("_open",)
-
-    def __init__(self) -> None:
-        self._open: tuple[int, int, str, int] | None = None
-
-    def in_code(self, line: str) -> bool:
-        """Return whether *line* opens, continues or closes a fenced code block."""
-        if self._open is None:
-            match = _FENCE_OPEN_RE.fullmatch(line)
-            if match is None:
-                return False
-            fence = match["fence"]
-            if fence[0] == "`" and "`" in match["info"]:
-                return False
-            prefix = match["prefix"]
-            self._open = (prefix.count(">"), len(prefix), fence[0], len(fence))
-            return True
-        quotes, container, char, length = self._open
-        start = len(line) - len(line.lstrip(" >"))
-        prefix = line[:start]
-        if prefix.count(">") == quotes and container <= start <= container + 3:
-            rest = line[start:]
-            run = len(rest) - len(rest.lstrip(char))
-            if run >= length and not rest[run:].strip(" \t"):
-                self._open = None
-        return True
 
 
 def _skipping_warning_kinds(result: object) -> set[str]:

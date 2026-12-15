@@ -178,7 +178,16 @@ outside `pre` that would start a Markdown line with a code fence, directly or
 behind quote or list markers, becomes a space, as HTML renders it. Carriage
 returns in the HTML source are read as line breaks, as HTML parsers read them,
 and one from a character reference in text outside `pre` becomes a space.
-Text inside `pre` and `code` stays verbatim in code.
+Text inside `pre` and `code` stays verbatim in code, in every thread mode and
+order: history splitting, signature, disclaimer and attribution-line cleanup,
+and forward and quote handling treat each fenced code block as one unit. The
+block stays in the zone where it opens, its lines are never read as history
+markers, signatures or quote markers, and its fences stay paired; when a pass
+changes the quote depth of the line that opens it, the whole block follows.
+Inline image references inside fenced code are left as written. When a fenced
+block's extent is uncertain, the body stays one zone without history
+splitting. These passes break HTML-derived lines only at CR and LF, never at a
+form feed or a Unicode line separator.
 The block-separated text fallback escapes `<` the same way.
 
 Plain-text Outlook history splits before mail-parser-reply, including English.

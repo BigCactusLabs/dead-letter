@@ -599,3 +599,275 @@ def test_html_body_list_lines_inside_a_longer_fence_are_verbatim() -> None:
     body = _converted_body(f"<pre>{fence}\n1. step\n  - detail\n{fence}</pre>")
 
     assert body == "````\n```\n1. step\n  - detail\n```\n````"
+
+
+
+# Fenced code from an HTML body stays one block through history splitting,
+# cleanup and rendering, in every thread mode and order.
+_FENCE_PAYLOADS = [
+    "<img src=x onerror=alert(1)>",
+    "<script>alert(2)</script>",
+    "<javascript:alert(3)>",
+]
+_HISTORY_TEXT = {
+    "outlook": "-----Original Message-----\nFrom: Bob\nSent: Monday, March 2, 2026 9:00 AM\nTo: Alice\nSubject: Old",
+    "header-block": "From: Bob <bob@example.com>\nSent: Monday, March 2, 2026 9:00 AM\nTo: Alice\nSubject: Old",
+    "bold-labels": "**From:** Bob\n**Sent:** Monday, March 2, 2026 9:00 AM\n**To:** Alice",
+    "on-wrote": "On Mon, Mar 2, 2026 at 9:00 AM Bob <bob@example.com> wrote:",
+    "forwarded": (
+        "---------- Forwarded message ---------\nFrom: Bob <bob@example.com>\n"
+        "Date: Mon, Mar 2, 2026 at 9:00 AM\nSubject: Old\nTo: Alice"
+    ),
+    "quote-markers": "> quoted\n>> deeper\n>\n> > spaced",
+    "signature": "-- \nBob",
+    "disclaimer": "CONFIDENTIALITY NOTICE: keep this",
+}
+_HISTORY_HTML = {
+    "outlook": (
+        "<p>-----Original Message-----<br>From: Carol<br>Sent: Sunday, March 1, 2026 8:00 AM"
+        "<br>To: Alice<br>Subject: Older</p>"
+    ),
+    "on-wrote": "<p>On Sun, Mar 1, 2026 at 8:00 AM Carol &lt;carol@example.com&gt; wrote:</p>",
+    "forwarded": (
+        "<p>---------- Forwarded message ---------<br>From: Carol &lt;carol@example.com&gt;"
+        "<br>Date: Sun, Mar 1, 2026 at 8:00 AM<br>Subject: Older<br>To: Alice</p>"
+    ),
+    "signature": "<p>-- <br>Carol</p>",
+}
+_PRE_CONTAINERS = {
+    "pre": lambda inner: f"<pre>{inner}</pre>",
+    "blockquote": lambda inner: f"<blockquote><p>quoted</p><pre>{inner}</pre></blockquote>",
+    "nested-blockquote": lambda inner: f"<blockquote><blockquote><pre>{inner}</pre></blockquote></blockquote>",
+    "list-item": lambda inner: f"<ul><li>item<pre>{inner}</pre></li><li>next</li></ul>",
+}
+_THREAD_OPTIONS = [
+    {"thread_mode": mode, "thread_order": order}
+    for mode in ("latest", "structured")
+    for order in ("latest-first", "oldest-first")
+]
+_FENCE = "\x60" * 3
+
+
+def _converted_html(html_body: str, **options: object) -> str:
+    msg = EmailMessage()
+    msg["From"] = "alice@example.com"
+    msg["To"] = "bob@example.com"
+    msg["Subject"] = "Test"
+    msg.set_content(html_body, subtype="html")
+    with tempfile.TemporaryDirectory() as tmp:
+        eml = Path(tmp, "message.eml")
+        eml.write_bytes(bytes(msg))
+        result = convert(eml, output=Path(tmp, "message.md"), options=ConvertOptions(**options))
+        assert result.success, result.error
+        return Path(result.output).read_text(encoding="utf-8").split("\n---\n", 1)[1].strip()
+
+
+def _code_texts(markdown: str) -> list[str]:
+    tokens = _COMMONMARK.parse(markdown)
+    texts = [token.content for token in tokens if token.type in {"fence", "code_block"}]
+    texts += [child.content for token in tokens for child in token.children or [] if child.type == "code_inline"]
+    return texts
+
+
+def _unclosed_fences(markdown: str) -> list[int]:
+    """Opening lines of fences that end without a closing fence line."""
+    lines = markdown.split("\n")
+    unclosed = []
+    for token in _COMMONMARK.parse(markdown):
+        if token.type != "fence":
+            continue
+        first, end = token.map
+        last = lines[end - 1].lstrip(" >")
+        run = len(last) - len(last.lstrip(token.markup[0]))
+        if end - 1 == first or run < len(token.markup) or last[run:].strip(" \t"):
+            unclosed.append(first)
+    return unclosed
+
+
+def _assert_code_stays_code(markdown: str, payloads: list[str]) -> None:
+    assert _live_markup(markdown) == []
+    assert _unclosed_fences(markdown) == []
+    code = _code_texts(markdown)
+    for payload in payloads:
+        assert markdown.count(payload) == sum(text.count(payload) for text in code), payload
+
+
+def _escaped(text: str) -> str:
+    return html.escape(text, quote=False)
+
+
+def _history_layouts(container: str, shape: str) -> dict[str, str]:
+    wrap = _PRE_CONTAINERS[container]
+    text = _HISTORY_TEXT[shape]
+    outer = _HISTORY_HTML.get(shape, _HISTORY_HTML["outlook"])
+    payload = "\n".join(_FENCE_PAYLOADS)
+    return {
+        "inside": "<p>Hi</p>" + wrap(_escaped(f"{text}\n{payload}\n{text}\ntail")),
+        "label-first": "<p>Hi</p>" + wrap(_escaped(f"{text}\n{payload}")) + "<p>After.</p>",
+        "around": "<p>Hi</p>" + outer + wrap(_escaped(f"{text}\n{payload}")),
+        "interleaved": (
+            "<p>Hi</p>" + wrap(_escaped(payload)) + outer + wrap(_escaped(f"{text}\n{payload}"))
+            + _HISTORY_HTML["on-wrote"] + wrap(_escaped(f"{payload}\n{text}"))
+        ),
+    }
+
+
+@pytest.mark.parametrize("container", sorted(_PRE_CONTAINERS))
+@pytest.mark.parametrize("layout", ["inside", "label-first", "around", "interleaved"])
+def test_html_fenced_code_survives_history_splitting(container: str, layout: str) -> None:
+    for shape in sorted(_HISTORY_TEXT):
+        html_body = _history_layouts(container, shape)[layout]
+        for options in _THREAD_OPTIONS:
+            body = _converted_html(html_body, strip_signatures=True, strip_disclaimers=True, **options)
+            try:
+                _assert_code_stays_code(body, _FENCE_PAYLOADS)
+            except AssertionError as error:
+                raise AssertionError(f"{shape} {options}: {error}\n{body}") from error
+
+
+def test_html_pre_holding_outlook_history_stays_one_code_block() -> None:
+    # A pre holding two Outlook header blocks was split inside the fence, so
+    # oldest-first output moved the code after the fence closed.
+    block = "-----Original Message-----\nFrom: Bob{n}\nSent: Monday, March {n}, 2026 9:00 AM\nTo: A\nSubject: S{n}\n\n{extra}\n"
+    html_body = (
+        "<p>Hi</p><pre>" + block.format(n=2, extra="&lt;img src=x onerror=alert(1)&gt;")
+        + block.format(n=1, extra="tail") + "</pre>"
+    )
+    for order in ("latest-first", "oldest-first"):
+        body = _converted_html(html_body, thread_mode="structured", thread_order=order)
+
+        assert _live_markup(body) == []
+        assert body == (
+            f"Hi\n\n{_FENCE}\n" + block.format(n=2, extra="<img src=x onerror=alert(1)>")
+            + block.format(n=1, extra="tail") + _FENCE
+        )
+
+
+def test_html_history_between_two_pre_blocks_still_splits() -> None:
+    html_body = (
+        "<p>Reply.</p><pre>&lt;img src=x onerror=alert(1)&gt;</pre>"
+        + _HISTORY_HTML["outlook"]
+        + "<p>Older text.</p><pre>&lt;script&gt;alert(2)&lt;/script&gt;</pre>"
+    )
+    for order in ("latest-first", "oldest-first"):
+        body = _converted_html(html_body, thread_mode="structured", thread_order=order)
+
+        _assert_code_stays_code(body, _FENCE_PAYLOADS)
+        assert "## From Carol (Sunday, March 1, 2026 8:00 AM) — Older" in body
+        reply, history = body.split("## From Carol", 1)
+        if order == "oldest-first":
+            history, reply = body.split("## From Carol", 1)[1], body
+        assert "alert(2)" in history
+        assert "alert(1)" in reply
+
+    latest = _converted_html(html_body)
+    assert "alert(1)" in latest and "alert(2)" not in latest
+
+
+def test_html_pre_follows_the_quote_depth_of_its_zone() -> None:
+    code = f"> not a marker\n<img src=x onerror=alert(1)>\n\n>>>\n-- \n{_FENCE}\n~~~\n"
+    html_body = (
+        "<p>Reply.</p>" + _HISTORY_HTML["on-wrote"]
+        + "<blockquote><p>Outer.</p><blockquote><p>Inner.</p>"
+        f"<pre>{_escaped(code)}</pre>"
+        "<p>After.</p></blockquote></blockquote>"
+    )
+    for options in _THREAD_OPTIONS:
+        body = _converted_html(html_body, strip_signatures=True, **options)
+
+        _assert_code_stays_code(body, _FENCE_PAYLOADS)
+        if options["thread_mode"] == "structured":
+            assert code in _code_texts(body)
+    structured = _converted_html(html_body, thread_mode="structured")
+    # The attribution parser strips every quote level (and the blank quote
+    # lines with them), so the block moves to the top level with its text.
+    assert structured.endswith(f"\n\nOuter.\nInner.\n{_FENCE}\x60\n{code}{_FENCE}\x60\nAfter.")
+
+
+def test_html_pre_left_open_by_the_html_stays_code() -> None:
+    html_body = "<p>Hi</p>" + _HISTORY_HTML["outlook"] + "<p>Old.</p><pre>-- \n&lt;img src=x onerror=alert(1)&gt;"
+    for options in _THREAD_OPTIONS:
+        body = _converted_html(html_body, strip_signatures=True, **options)
+
+        _assert_code_stays_code(body, _FENCE_PAYLOADS)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "\U000f0000\U000f00000\U000f0000",
+        "\U000f0000 1 \U000f0000\n\U000f0001\U000f00010\U000f0001",
+        "\\1 \\g<0> \\' \\&",
+    ],
+)
+def test_html_pre_with_placeholder_like_text_round_trips(text: str) -> None:
+    html_body = (
+        "<p>Reply.</p>" + _HISTORY_HTML["outlook"]
+        + f"<pre>{_escaped(text)}\n&lt;img src=x onerror=alert(1)&gt;</pre><pre>second</pre>"
+    )
+    for options in _THREAD_OPTIONS:
+        body = _converted_html(html_body, **options)
+
+        _assert_code_stays_code(body, _FENCE_PAYLOADS)
+        if options["thread_mode"] == "structured":
+            assert f"{text}\n<img src=x onerror=alert(1)>\n" in _code_texts(body)
+            assert "second\n" in _code_texts(body)
+
+
+@pytest.mark.parametrize(
+    "separator",
+    ["\u2028", "\u2029", "\x85", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x00", " ", "　"],
+)
+def test_html_pre_with_unusual_line_and_space_characters_stays_code(separator: str) -> None:
+    code = (
+        f"a{separator}{_FENCE}\n{_FENCE}{separator}\n{separator}{_FENCE}\n"
+        f"-----Original Message-----{separator}\n&lt;img src=x onerror=alert(1)&gt;"
+    )
+    html_body = (
+        "<p>Reply.</p>" + _HISTORY_HTML["on-wrote"]
+        + f"<blockquote><p>On{separator}{_FENCE}</p><pre>{code}</pre><p>x{separator}{_FENCE}</p></blockquote>"
+        + _HISTORY_HTML["outlook"] + f"<pre>{code}</pre>"
+    )
+    for options in _THREAD_OPTIONS:
+        for strip in (False, True):
+            body = _converted_html(html_body, strip_quoted_headers=strip, strip_signatures=strip, **options)
+
+            _assert_code_stays_code(body, _FENCE_PAYLOADS)
+
+
+@pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\x85", "\x0b", "\x0c", "\x1c"])
+def test_html_quoted_zone_text_line_separator_cannot_open_a_fence(separator: str) -> None:
+    # Removing a leading "On ... wrote:" line re-split the zone with
+    # splitlines(), so a fence run after the separator started a line and
+    # paired with the pre's opening fence.
+    html_body = (
+        "<p>Reply.</p><p>On second thought, I wrote:</p>"
+        f"<blockquote><p>On top of that I wrote:</p><p>x{separator}{_FENCE} y</p>"
+        "<pre>&lt;img src=x onerror=alert(1)&gt;</pre><p>z</p></blockquote>"
+    )
+    for options in _THREAD_OPTIONS:
+        body = _converted_html(html_body, strip_quoted_headers=True, **options)
+
+        _assert_code_stays_code(body, _FENCE_PAYLOADS)
+        assert f"x{separator}{_FENCE} y" in body or options["thread_mode"] == "latest"
+
+
+def test_html_forward_and_inline_quote_rendering_keep_fences_paired() -> None:
+    forward = (
+        "<p>FYI</p>" + _HISTORY_HTML["forwarded"]
+        + "<pre>From: Mallory\nDate: today\n&lt;img src=x onerror=alert(1)&gt;</pre><p>Body.</p>"
+    )
+    inline = (
+        "<p>Answers below.</p>" + _HISTORY_HTML["on-wrote"]
+        + "<blockquote><p>First question?</p><pre>&lt;script&gt;alert(2)&lt;/script&gt;\n&gt; still code</pre></blockquote>"
+        + "<p>First answer.</p>"
+        + "<blockquote><p>Second question?</p></blockquote><p>Second answer.</p>"
+    )
+    for html_body in (forward, inline):
+        for options in _THREAD_OPTIONS:
+            body = _converted_html(html_body, **options)
+
+            _assert_code_stays_code(body, _FENCE_PAYLOADS)
+    structured = _converted_html(forward, thread_mode="structured")
+    assert "## Forwarded from Carol" in structured
+    assert "From: Mallory\nDate: today\n<img src=x onerror=alert(1)>\n" in _code_texts(structured)
