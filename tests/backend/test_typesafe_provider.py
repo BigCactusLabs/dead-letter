@@ -16,7 +16,6 @@ import subprocess
 import sys
 from dataclasses import replace
 from email.message import EmailMessage
-from pathlib import Path
 
 import pytest
 

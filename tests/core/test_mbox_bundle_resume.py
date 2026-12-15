@@ -2,12 +2,10 @@
 
 import hashlib
 import json
-import os
 import shutil
 import subprocess
 import sys
 from email.message import EmailMessage
-from pathlib import Path
 
 import pytest
 

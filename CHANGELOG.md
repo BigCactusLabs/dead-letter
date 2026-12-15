@@ -141,6 +141,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   characters that decode to whitespace was always counted as leaked; it now
   leaks only when the raw characters are in the output.
 
+- An MBOX import from the CLI no longer ends in a traceback when Ctrl-C
+  arrives before its size limits are set up. It exits with status 130 like
+  any other interrupted import, and with `--report` it writes a report with
+  status `interrupted`.
+
 ## [0.4.12] - 2026-12-06
 
 ### Added
