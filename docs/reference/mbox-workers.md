@@ -146,6 +146,7 @@ convert_mbox("archive.mbox", output="markdown", timeout_seconds=60,
 Each value is a positive integer. A budget without `--mbox-timeout`
 (`timeout_seconds`) is a usage error, reported before any conversion or output.
 The wall-clock timeout remains the universal backstop on every platform.
+On Linux and macOS each worker also enforces its own deadline one second after the timeout (a worker ended by its own `SIGALRM` is reported as `mbox_message_timeout`), and exits when its parent's end of a stdin pipe closes, so a worker does not outlive a stopped or killed CLI. While native code holds the GIL, only that deadline applies.
 
 | Control | CLI / Python | Linux | macOS | Windows | Mechanism and limitation |
 | --- | --- | --- | --- | --- | --- |
@@ -344,7 +345,7 @@ Parent publication still uses the existing writers: a file can be visible while
 being copied, and ordinary exceptions trigger cleanup. Output plus report receipt
 are **not one transaction**. Parent SIGKILL/power loss, repeated interruption
 during cleanup, and a machine-wide resource failure remain outside recovery
-guarantees. Reruns remain collision-safe, not deduplicated or resumable, unless
+guarantees; after a parent SIGKILL the worker still stops (on Linux and macOS), but temporary directories can remain. The CLI handles SIGTERM and SIGHUP like Ctrl-C unless they were already ignored or handled. A worker's own deadline is armed after its interpreter imports the package, and a process forked by the host application while a conversion runs can delay parent-death detection until that deadline. Reruns remain collision-safe, not deduplicated or resumable, unless
 you opt into the `--mbox-resume` journal (see
 [resumable MBOX imports](mbox-resume.md)). See the
 [base Takeout contract](gmail-takeout.md) for immutable-source and dialect limits.

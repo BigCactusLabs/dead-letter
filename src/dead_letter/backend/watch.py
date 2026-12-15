@@ -5,11 +5,11 @@ from __future__ import annotations
 import asyncio
 import os
 from collections import Counter, OrderedDict
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from time import monotonic
+from time import monotonic, time_ns
 from typing import Protocol
 
 from watchfiles import Change, DefaultFilter, awatch
@@ -17,6 +17,7 @@ from watchfiles import Change, DefaultFilter, awatch
 from dead_letter.backend.filesystem import FilesystemBrowser
 from dead_letter.backend.schemas import ErrorItem
 from dead_letter.backend.schemas import JobCreateRequest, JobOptions
+from dead_letter.backend.settings import path_is_within
 from dead_letter.core.mime import is_appledouble_sidecar
 
 
@@ -30,12 +31,47 @@ class _JobCreator(Protocol):
 
 
 class _EmlFilter(DefaultFilter):
+    def __init__(self, root: Path | None = None, jobs: _JobCreator | None = None) -> None:
+        super().__init__()
+        self.root = root
+        self.jobs = jobs
+
+    def in_cabinet(self, path: Path) -> bool:
+        cabinet = getattr(self.jobs, "cabinet_root", None)
+        return cabinet is not None and path_is_within(path, cabinet)
+
     def __call__(self, change: Change, path: str) -> bool:
-        if not super().__call__(change, path):
+        if not path.lower().endswith(".eml") or not super().__call__(change, path):
             return False
-        if "/_batch-" in path.replace("\\", "/"):
+        candidate = Path(path)
+        if self.root is not None:
+            if not candidate.is_relative_to(self.root):
+                return False
+            relative = candidate.relative_to(self.root)
+        else:
+            relative = candidate
+        if any(part.startswith("_batch-") for part in relative.parts[:-1]):
             return False
-        return path.lower().endswith(".eml")
+        # Cabinet is a directory. Inspect the containing directories so even
+        # an unstatable file entry cannot interrupt filtering of other mail.
+        if self.in_cabinet(candidate.parent):
+            return False
+        resolved = candidate.resolve()
+        return resolved.parent == candidate.parent or not self.in_cabinet(resolved.parent)
+
+
+_FileSignature = tuple[int, int, int, int]
+
+
+def _signature(stat: os.stat_result) -> _FileSignature:
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def _file_signature(path: Path) -> _FileSignature | None:
+    try:
+        return _signature(path.stat())
+    except OSError:
+        return None
 
 
 @dataclass(slots=True)
@@ -58,8 +94,9 @@ class WatchManager:
         browser: FilesystemBrowser,
         dedupe_window_seconds: float = 5.0,
         stable_poll_interval: float = 0.2,
-        stable_observations_required: int = 2,
+        stable_observations_required: int = 11,
         stable_timeout_seconds: float = 5.0,
+        wall_time_ns: Callable[[], int] = time_ns,
         max_concurrent_checks: int = 32,
         max_pending_paths: int = 1024,
     ) -> None:
@@ -71,14 +108,17 @@ class WatchManager:
         self._dedupe_window_seconds = dedupe_window_seconds
         self._stable_poll_interval = stable_poll_interval
         self._stable_observations_required = stable_observations_required
+        self._quiet_period_ns = round((stable_observations_required - 1) * stable_poll_interval * 1_000_000_000)
         self._stable_timeout_seconds = stable_timeout_seconds
+        self._wall_time_ns = wall_time_ns
         self._max_concurrent_checks = max_concurrent_checks
         self._max_pending_paths = max_pending_paths
         self._task: asyncio.Task[None] | None = None
         self._stop_event: asyncio.Event | None = None
         self._status = WatchStatus()
+        self._file_filter = _EmlFilter()
         self._upload_paths: Counter[Path] = Counter()
-        self._recent_paths: OrderedDict[Path, float] = OrderedDict()
+        self._recent_paths: OrderedDict[Path, tuple[float, _FileSignature | None]] = OrderedDict()
         self._dot_underscore_paths: set[Path] = set()
         self._snapshot_dot_underscore: set[Path] = set()
 
@@ -131,6 +171,7 @@ class WatchManager:
             raise ValueError(f"path is not a directory: {path}")
 
         job_options = JobOptions.model_validate(options)
+        self._file_filter = _EmlFilter(resolved, job_manager)
         self._recent_paths.clear()
         self._dot_underscore_paths.clear()
         self._snapshot_dot_underscore.clear()
@@ -247,7 +288,7 @@ class WatchManager:
         started.set()
         async for changes in awatch(
             directory,
-            watch_filter=_EmlFilter(),
+            watch_filter=self._file_filter,
             stop_event=stop_event,
             debounce=300,
             step=75,
@@ -367,22 +408,29 @@ class WatchManager:
 
     async def _wait_for_stable_file(self, path: Path) -> Path | None:
         deadline = monotonic() + self._stable_timeout_seconds
-        previous_signature: tuple[int, int] | None = None
+        previous_signature: _FileSignature | None = None
         stable_observations = 0
 
         while monotonic() < deadline:
             if self._stop_event is not None and self._stop_event.is_set():
                 return None
             if not path.exists() or not path.is_file():
+                previous_signature = None
+                stable_observations = 0
                 await asyncio.sleep(self._stable_poll_interval)
                 continue
 
             try:
                 stat = path.stat()
-                signature = (stat.st_size, stat.st_mtime_ns)
+                signature = _signature(stat)
                 if signature == previous_signature:
                     stable_observations += 1
-                    if stable_observations >= self._stable_observations_required:
+                    # A matching second sample can use time already spent
+                    # quiet before this worker picked up the file.
+                    if (
+                        stable_observations >= self._stable_observations_required
+                        or self._wall_time_ns() - stat.st_mtime_ns >= self._quiet_period_ns
+                    ):
                         return path.resolve()
                 else:
                     previous_signature = signature
@@ -410,7 +458,7 @@ class WatchManager:
         stable_path = await self._wait_for_stable_file(candidate)
         if stable_path is None:
             return False
-        if not self._is_within_active_watch_root(stable_path):
+        if not self._is_within_active_watch_root(stable_path) or self._file_filter.in_cabinet(stable_path):
             return True
         if (
             candidate.name.startswith("._")
@@ -425,7 +473,7 @@ class WatchManager:
         if self._is_recent_duplicate(stable_path):
             return True
 
-        self._remember_recent_path(stable_path)
+        signature = self._remember_recent_path(stable_path)
         self._status.files_detected += 1
         request = JobCreateRequest(
             mode="file",
@@ -437,11 +485,14 @@ class WatchManager:
         latest_job_id = getattr(created_job, "id", None)
         if isinstance(latest_job_id, str) and latest_job_id:
             self._status.latest_job_id = latest_job_id
-        return True
+        # A new version may have arrived while admission was awaiting the
+        # job manager. Let its pending event schedule a fresh stability check.
+        current = _file_signature(stable_path)
+        return current is None or current == signature
 
     def _snapshot_existing_eml_files(self, directory: Path) -> list[Path]:
         dir_filter = DefaultFilter()
-        file_filter = _EmlFilter()
+        file_filter = self._file_filter
         startup_paths: list[Path] = []
         dot_underscore: set[Path] = set()
 
@@ -451,6 +502,7 @@ class WatchManager:
                 name
                 for name in dirnames
                 if dir_filter(Change.added, str(root_path / name)) and not name.startswith("_batch-")
+                and not file_filter.in_cabinet(root_path / name)
             )
             for name in sorted(filenames):
                 candidate = root_path / name
@@ -473,27 +525,33 @@ class WatchManager:
         an earlier path of the batch waits.
         """
         self._expire_recent_paths(received_at)
-        return [path for path in paths if path not in self._recent_paths and path not in self._upload_paths]
+        return [path for path in paths if not self._is_recent_duplicate(path, received_at)]
 
     def _expire_recent_paths(self, now: float) -> None:
         # Entries are ordered by their latest observation, including renewals.
         while self._recent_paths:
-            oldest = next(iter(self._recent_paths.values()))
+            oldest, _ = next(iter(self._recent_paths.values()))
             if now - oldest < self._dedupe_window_seconds:
                 break
             self._recent_paths.popitem(last=False)
 
-    def _is_recent_duplicate(self, path: Path) -> bool:
+    def _is_recent_duplicate(self, path: Path, received_at: float | None = None) -> bool:
         if path in self._upload_paths:
             return True
-        seen_at = self._recent_paths.get(path)
-        return seen_at is not None and monotonic() - seen_at < self._dedupe_window_seconds
+        entry = self._recent_paths.get(path)
+        if entry is None:
+            return False
+        seen_at, signature = entry
+        now = monotonic() if received_at is None else received_at
+        return now - seen_at < self._dedupe_window_seconds and _file_signature(path) == signature
 
-    def _remember_recent_path(self, path: Path) -> None:
+    def _remember_recent_path(self, path: Path) -> _FileSignature | None:
         now = monotonic()
         self._expire_recent_paths(now)
-        self._recent_paths[path] = now
+        signature = _file_signature(path)
+        self._recent_paths[path] = (now, signature)
         self._recent_paths.move_to_end(path)
+        return signature
 
     def _is_within_active_watch_root(self, path: Path) -> bool:
         if self._status.path is None:

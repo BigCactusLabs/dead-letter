@@ -152,6 +152,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `render --check` and the `email-bench-windows` CI job verify byte-exact
   checkouts on Windows.
 
+- `mail-parser` is now required at 4.12.0 or later, up from 4.10.0. The
+  attachment order fix (#372) reads `MailParser.mime_tree`, which first exists
+  in 4.12.0.
+
+- Watch waits about two seconds without change before converting a recently
+  modified file, where it used to recheck once after 200 ms. A single new file
+  is picked up about two seconds later than before (#375).
+
 ### Fixed
 
 - An Outlook 2003 HTML reply whose `From:`/`Sent:`/`To:`/`Subject:` block
@@ -169,6 +177,150 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   arrives before its size limits are set up. It exits with status 130 like
   any other interrupted import, and with `--report` it writes a report with
   status `interrupted`.
+
+- Named inline `text/plain` and `text/html` files stay in the attachment list,
+  and the sender's own text remains the message body (#372).
+
+- Bundles recover base64 attachments with missing padding and decode
+  separately padded chunks in sequence. If data after the padding cannot be
+  decoded, the bundle keeps the decoded prefix and reports a `mime_defect`. An
+  attachment whose payload cannot be recovered is left out of the retained
+  count, and deleting the source then reports
+  `attachment_discarded_with_source_deleted` (#372).
+
+- Calendar summaries and bundle attachments include `text/calendar` and
+  `application/ics` parts, including unnamed invites in
+  `multipart/alternative` (#372).
+
+- Long attachment filenames are shortened on UTF-8 character boundaries before
+  a bundle is written. The extension is kept, and room is left for
+  duplicate-name suffixes such as `-2` (#372).
+
+- Plain-text and HTML bodies are decoded as UTF-8 with replacement characters
+  when their declared charset is unknown or cannot decode the text (#372).
+
+- A forwarded `message/global` email gets its own attachment and Markdown
+  section, as `message/rfc822` does (#372).
+
+- Attachments without filenames get repeatable names (`attachment-N.ext`, or
+  `inline-N.ext` for inline parts) with extensions from a fixed content-type
+  table. Attachments follow MIME order when both parsers agree. Otherwise
+  mail-parser's attachments keep their order and additional recovered parts
+  follow. Content-ID references still resolve for retained and embedded inline
+  images (#372).
+
+- A bundled forwarded message keeps its original bytes, including header
+  folding and line endings, also with 7bit and 8bit transfer encoding (#372).
+
+- HTML `font color`, `body text` and `bgcolor` values are read with the HTML
+  legacy colour rules, which have no alpha channel, so text coloured
+  `transparent`, `#ffffff00`, `#fff0` or `#0000` (which mail clients show) is
+  no longer stripped as hidden text (#374).
+
+- Front matter values containing NEL (U+0085), line or paragraph separators,
+  or other line-break characters are written as escaped double-quoted strings,
+  and a last value ending in Unicode whitespace such as a no-break space keeps
+  it, so front matter loads back exactly as converted. A Latin-1 subject with
+  byte 0x85 used to reload with a space (#374).
+
+- Inbox, Cabinet, job input and Watch targets are checked through filesystem
+  aliases, such as symlinks and differently cased names on case-insensitive
+  volumes, so an alias cannot be used to nest Cabinet in Inbox, use it as a
+  job source or watch it. If a directory cannot be examined, the checks
+  continue with its nearest readable ancestor, and loading saved settings
+  continues past a folder that cannot be examined. Before, a nested or aliased
+  Cabinet was accepted and Watch could convert and move archived mail (#375).
+
+- Saving an empty or relative Inbox or Cabinet path returns a validation error
+  and keeps the saved settings. Before, an empty Inbox was bound to the
+  server's working directory (#375).
+
+- Watch waits for a file to be quiet before converting it. It polls file
+  identity, size and modification time every 200 ms and needs 11 matching
+  samples, spanning two seconds, or two matching samples when the file's
+  modification time is already at least two seconds old. A change or a missing
+  file resets the count. A writer that pauses briefly no longer has a partly
+  written file converted and moved. On a volume whose clock lags the host by
+  more than two seconds, or whose timestamps are coarser than two seconds, the
+  age rule can pass a file before two seconds have elapsed since its last
+  write (#375).
+
+- Conversion compares the source's size and modification time, as well as its
+  device and inode, with what it read before moving or deleting it, and leaves
+  a changed file in place (#375).
+
+- Watch processes a new file that reuses the path of a recently converted or
+  imported file, while still suppressing repeat events for the same file
+  (#376).
+
+- Watching a folder that contains Cabinet excludes Cabinet from the startup
+  scan and live events, so archived mail is not converted again and does not
+  count as Watch failures (#376).
+
+- Watch processes mail below a user folder named like `_batch-*` that lies
+  above the watch root. Only `_batch-*` folders below the watch root are
+  ignored (#376).
+
+- EML uploads reject filenames containing control characters with a structured
+  error, and failed batch setup removes its reserved staging directory (#377).
+
+- The web UI starts with workflow settings unconfigured and logs a warning
+  when it cannot read the saved settings file (#377).
+
+- EML conversion reports individual failures and unsupported input files on
+  stderr with exit status 1 (#377).
+
+- `dead-letter doctor` shell suggestions quote Inbox and Cabinet paths that
+  contain spaces or shell metacharacters (#377).
+
+- A running EML job refuses a cancel request once its terminal status is
+  chosen, so the API status and the written report agree. Before, a late
+  cancel could leave the API showing `cancelled` while the report said
+  `succeeded` (#377).
+
+- A Watch request whose path contains a NUL byte returns a `400` validation
+  error. Before, it returned `500` (#377).
+
+- Compressed MBOX imports now fail cleanly with `mbox_archive_unsupported` or
+  `mbox_archive_corrupt`, and the CLI still writes its `--report`, when a ZIP
+  member uses patched data or strong encryption, a ZIP name is flagged UTF-8
+  but is not valid UTF-8, or a TAR member carries any `GNU.sparse.*` PAX
+  keyword. These previously raised a Python exception or a misleading framing
+  error. Exceptions raised by `staging_check` and `cancel_requested` callbacks
+  still propagate unchanged (#378).
+
+- On Linux and macOS, a `--mbox-timeout` worker no longer outlives a stopped
+  CLI: SIGTERM and SIGHUP now run the same cleanup as Ctrl-C (worker reaped,
+  temporary files removed, interrupted report written) before the CLI exits
+  with that signal, unless the signal was already ignored (as under `nohup`)
+  or handled by the caller. Each worker also stops one second after its own
+  timeout or as soon as its parent exits (#378).
+
+- MCP `convert_eml_to_bundle` expands `~` in `bundle_root` before creating
+  directories, so a home-relative bundle works even when the server's working
+  directory is read-only (#379).
+
+- `dead-letter analyze` escapes non-ASCII characters in terminal JSON so
+  results can be printed through non-UTF-8 consoles and pipes (#379).
+
+- Directory analysis rejects overlapping source and output trees and refuses
+  planned output paths that resolve inside the source before starting any
+  item. It uses filesystem identity to decide whether the output root contains
+  the source (#379).
+
+- Analysis writes sidecars with long valid filenames using fixed-length
+  temporary names and a shorter attempts directory when needed (#379).
+
+- `dead-letter analyze` returns exit 2 and an argument-specific error for
+  invalid retries, operation timeouts, total budgets, context limits, model
+  identifiers and blank identities before provider preflight (#379).
+
+- The top-level CLI parser reports a usage error for blank numeric analysis
+  options (#379).
+
+- Analysis removes NUL characters from parsed email evidence before building
+  its state, so a message with NUL bytes in its text can still be analyzed
+  (#379).
 
 ## [0.4.12] - 2026-12-06
 

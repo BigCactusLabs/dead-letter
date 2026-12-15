@@ -9,8 +9,8 @@ import secrets
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
-from contextlib import AbstractContextManager, asynccontextmanager, suppress
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager, suppress
 from io import BufferedWriter
 from pathlib import Path
 from typing import Protocol, cast
@@ -34,7 +34,7 @@ from dead_letter.backend.mbox_jobs import (
     MboxResumeSourceChangedError,
     MboxResumeUnavailableError,
 )
-from dead_letter.backend.settings import SettingsStore
+from dead_letter.backend.settings import SettingsStore, path_is_within
 from dead_letter.backend.schemas import (
     BatchImportStartResponse,
     ErrorItem,
@@ -127,6 +127,11 @@ def _batch_import_target_path(batch_dir: Path, filename: str, *, index: int = 1)
     stem = Path(safe_name).stem or "upload"
     suffix = f"-{index}" if index > 1 else ""
     return batch_dir.resolve() / f"{stem}{suffix}.eml"
+
+
+def _import_filename_has_controls(filename: str) -> bool:
+    # Match the MBOX upload filename check for C0 control characters and DEL.
+    return any(ord(char) < 0x20 or ord(char) == 0x7F for char in filename)
 
 
 def _write_chunk(handle: BufferedWriter, data: bytes) -> None:
@@ -274,7 +279,18 @@ async def _write_batch_import_file(batch_dir: Path, filename: str, content: _Upl
     return published.path
 
 
-def _format_batch_import_error(batch_dir: Path, exc: OSError | RuntimeError) -> str:
+@contextmanager
+def _reserve_batch_import_dir(batch_dir: Path) -> Iterator[None]:
+    batch_dir.parent.mkdir(parents=True, exist_ok=True)
+    batch_dir.mkdir()
+    try:
+        yield
+    except BaseException:
+        shutil.rmtree(batch_dir, ignore_errors=True)
+        raise
+
+
+def _format_batch_import_error(batch_dir: Path, exc: Exception) -> str:
     if not isinstance(exc, UploadPublishError):
         return str(exc)
     try:
@@ -437,6 +453,7 @@ def create_app(
         return cast(WorkflowSettings | None, app.state.settings.load())
 
     def _sync_job_manager_roots(configured: WorkflowSettings) -> None:
+        watch_jobs.cabinet_root = configured.cabinet_path
         if hasattr(app.state.job_manager, "update_roots"):
             app.state.job_manager.update_roots(
                 inbox_root=configured.inbox_path,
@@ -444,6 +461,8 @@ def create_app(
             )
 
     class _SettingsBackedJobCreator:
+        cabinet_root: Path | None = None
+
         async def create_job(
             self,
             request: JobCreateRequest,
@@ -456,7 +475,11 @@ def create_app(
             _sync_job_manager_roots(configured)
             return await app.state.job_manager.create_job(request, origin=origin)
 
+    watch_jobs = _SettingsBackedJobCreator()
+
     def _resolve_watch_target(path: str) -> Path:
+        if "\x00" in path:
+            raise ValueError("watch path contains a NUL byte")
         raw_path = Path(path).expanduser()
         if raw_path.is_absolute():
             return raw_path.resolve()
@@ -882,6 +905,10 @@ def create_app(
             return parsed_options
 
         filename = file.filename or "upload.eml"
+        if _import_filename_has_controls(filename):
+            return _error_response(
+                400, code="invalid_request", message="upload filename contains control characters", path="file",
+            )
         if not filename.lower().endswith(".eml"):
             return _error_response(
                 400,
@@ -933,7 +960,7 @@ def create_app(
                 path=filename,
                 stage="validation",
             )
-        except (OSError, RuntimeError) as exc:
+        except Exception as exc:
             if imported is not None:
                 with suppress(OSError):
                     unlink_if_unchanged(imported)
@@ -996,6 +1023,10 @@ def create_app(
                 path="files",
             )
 
+        if any(_import_filename_has_controls(upload.filename or "") for upload in files):
+            return _error_response(
+                400, code="invalid_request", message="upload filename contains control characters", path="files",
+            )
         invalid_names = [
             upload.filename or "unknown"
             for upload in files
@@ -1013,29 +1044,29 @@ def create_app(
         imported_paths: list[str] = []
         total_import_bytes = 0
         try:
-            for upload in files:
-                written = await _write_batch_import_file(
-                    batch_dir,
-                    upload.filename or "upload.eml",
-                    upload,
-                )
-                total_import_bytes += written.stat().st_size
-                if total_import_bytes > _MAX_IMPORT_BATCH_BYTES:
-                    raise UploadTooLargeError(
-                        f"batch upload exceeds 100 MB limit ({_MAX_IMPORT_BATCH_BYTES} bytes)"
+            with _reserve_batch_import_dir(batch_dir):
+                for upload in files:
+                    written = await _write_batch_import_file(
+                        batch_dir,
+                        upload.filename or "upload.eml",
+                        upload,
                     )
-                imported_paths.append(str(written))
+                    total_import_bytes += written.stat().st_size
+                    if total_import_bytes > _MAX_IMPORT_BATCH_BYTES:
+                        raise UploadTooLargeError(
+                            f"batch upload exceeds 100 MB limit ({_MAX_IMPORT_BATCH_BYTES} bytes)"
+                        )
+                    imported_paths.append(str(written))
 
-            job = await app.state.job_manager.create_job(
-                JobCreateRequest(
-                    mode="directory",
-                    input_path=str(batch_dir.resolve()),
-                    options=parsed_options,
-                ),
-                origin="import",
-            )
+                job = await app.state.job_manager.create_job(
+                    JobCreateRequest(
+                        mode="directory",
+                        input_path=str(batch_dir.resolve()),
+                        options=parsed_options,
+                    ),
+                    origin="import",
+                )
         except UploadTooLargeError as exc:
-            shutil.rmtree(batch_dir, ignore_errors=True)
             return _error_response(
                 413,
                 code="invalid_request",
@@ -1043,8 +1074,7 @@ def create_app(
                 path="files",
                 stage="validation",
             )
-        except (OSError, RuntimeError) as exc:
-            shutil.rmtree(batch_dir, ignore_errors=True)
+        except Exception as exc:
             message = _format_batch_import_error(batch_dir, exc)
             return _error_response(
                 500,
@@ -1053,11 +1083,6 @@ def create_app(
                 path="files",
                 stage="backend",
             )
-        except BaseException as exc:
-            # A cancelled batch leaves no batch directory behind.
-            if not isinstance(exc, Exception):
-                shutil.rmtree(batch_dir, ignore_errors=True)
-            raise
 
         return BatchImportStartResponse(
             imported_paths=imported_paths,
@@ -1096,18 +1121,21 @@ def create_app(
             resolved_watch_path = _resolve_watch_target(watch_path)
         except PermissionError as exc:
             return _error_response(403, code="invalid_request", message=str(exc), path=watch_path)
-        if resolved_watch_path.is_relative_to(configured.cabinet_path):
+        except ValueError as exc:
+            return _error_response(400, code="invalid_request", message=str(exc), path=watch_path)
+        if path_is_within(resolved_watch_path, configured.cabinet_path):
             return _error_response(
                 400,
                 code="invalid_request",
                 message="watch target cannot be inside Cabinet",
                 path=watch_path,
             )
+        _sync_job_manager_roots(configured)
         try:
             await watcher.start(
                 watch_path,
                 request.options.model_dump(),
-                _SettingsBackedJobCreator(),
+                watch_jobs,
             )
         except PermissionError as exc:
             return _error_response(403, code="invalid_request", message=str(exc), path=watch_path)

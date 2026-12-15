@@ -881,7 +881,7 @@ async def test_watch_uses_batch_arrival_time_when_resolving_paths(browser, monke
     imported = browser.root / "mail" / "a-imported.eml"
     fresh = browser.root / "mail" / "b-fresh.eml"
     emit = asyncio.Event()
-    manager = WatchManager(browser=browser, dedupe_window_seconds=5, max_concurrent_checks=1)
+    manager = WatchManager(browser=browser, dedupe_window_seconds=5, max_concurrent_checks=1, stable_poll_interval=0.001)
     jobs = _RecordingJobManager()
 
     async def fake_awatch(_directory, *, stop_event, **kwargs):

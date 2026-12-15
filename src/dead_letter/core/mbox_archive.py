@@ -162,7 +162,9 @@ def _stage_zip(raw: BinaryIO, target: Path, selection: _Selection) -> dict[str, 
                 chosen = info
         selection.finish()
         assert chosen is not None
-        if chosen.flag_bits & 1 or chosen.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        # Flag bits 0 (encrypted), 5 (patched data) and 6 (strong encryption)
+        # are refused before zipfile.open() raises its own exceptions for them.
+        if chosen.flag_bits & 0x61 or chosen.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
             raise _ArchiveError("unsupported", "Encrypted or unsupported ZIP compression")
         if chosen.file_size > selection.limits.max_decompressed_bytes:
             raise _ArchiveError("limit_exceeded", "Declared MBOX size exceeds configured limit")
@@ -282,8 +284,11 @@ def _convert_mbox_archive(
                 format_name = _format(source, raw)
                 try:
                     metadata = (_stage_zip if format_name == "zip" else _stage_tgz)(raw, staged, selection)
-                except Exception:
+                except Exception as exc:
                     _check_container(raw, source, initial, initial_path)
+                    if _parser_error(exc):
+                        code = "unsupported" if isinstance(exc, NotImplementedError) else "corrupt"
+                        raise _ArchiveError(code, f"Archive staging failed ({type(exc).__name__})") from None
                     raise
                 _check_container(raw, source, initial, initial_path)
                 # Only this detached, restricted object reaches Markdown, records
@@ -315,6 +320,28 @@ def _convert_mbox_archive(
             "code": f"mbox_archive_{code}", "message": f"Archive staging failed ({type(exc).__name__})",
             "stage": "mbox",
         })
+
+
+_ZIP_PACKAGE = os.path.dirname(zipfile.__file__) + os.sep
+
+
+def _parser_error(exc: Exception) -> bool:
+    """Whether zipfile or tarfile itself raised this ValueError/NotImplementedError.
+
+    Backstop for parser errors on hostile input (UnicodeDecodeError included).
+    The innermost traceback frame decides, so errors from caller callbacks
+    (``staging_check``, ``cancel_requested``) and from dead-letter's own code
+    propagate unchanged, even when a parser read calls back into them.
+    """
+    if not isinstance(exc, (ValueError, NotImplementedError)) or isinstance(exc, _ArchiveError):
+        return False
+    tb = exc.__traceback__
+    if tb is None:
+        return False
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    filename = tb.tb_frame.f_code.co_filename
+    return filename == tarfile.__file__ or filename.startswith(_ZIP_PACKAGE)
 
 
 def _check_container(raw: BinaryIO, source: Path, initial: os.stat_result, initial_path: os.stat_result) -> None:
@@ -375,7 +402,7 @@ _TAR_HOOKS_MISSING = "This Python's tarfile lacks the header hooks TGZ metadata 
 def _stage_tgz(raw: BinaryIO, target: Path, selection: _Selection) -> dict[str, Any]:
     # The metadata/sparse limits below rely on a private tarfile hook. Fail
     # closed if this CPython does not provide it, rather than parse unbounded.
-    if not callable(getattr(tarfile.TarInfo, "_proc_member", None)):
+    if not all(callable(getattr(tarfile.TarInfo, hook, None)) for hook in ("_proc_member", "_apply_pax_info")):
         raise _ArchiveError("unsupported", _TAR_HOOKS_MISSING)
     checked = _CheckedGzipInput(raw, selection.limits.max_decompressed_bytes, selection.cancel_requested)
     metadata_bytes = depth = hook_calls = 0
@@ -427,6 +454,13 @@ def _stage_tgz(raw: BinaryIO, target: Path, selection: _Selection) -> dict[str, 
 
         def _reject_sparse(self, *args):
             raise _ArchiveError("unsupported", "Sparse TAR members are not supported")
+
+        def _apply_pax_info(self, pax_headers, encoding, errors):
+            # Local and global PAX records reach members here. Any GNU sparse
+            # keyword (numeric or not) would rewrite the size or need a map.
+            if any(key.startswith("GNU.sparse.") for key in pax_headers):
+                self._reject_sparse()
+            return super()._apply_pax_info(pax_headers, encoding, errors)
 
         _proc_gnusparse_00 = _reject_sparse
         _proc_gnusparse_01 = _reject_sparse
@@ -558,7 +592,14 @@ def _check_zip_directory(raw: BinaryIO, limits: ArchiveLimits) -> None:
     while consumed < cd_size:
         if cd_size - consumed < 46 or directory[consumed:consumed + 4] != b"PK\x01\x02":
             corrupt()
+        (flags,) = struct.unpack_from("<H", directory, consumed + 8)
         name_size, extra_size, comment_size = struct.unpack_from("<3H", directory, consumed + 28)
+        if flags & 0x800:
+            # ZipFile decodes names flagged UTF-8 without catching the error.
+            try:
+                directory[consumed + 46:consumed + 46 + name_size].decode("utf-8")
+            except UnicodeDecodeError:
+                raise _ArchiveError("corrupt", "ZIP member name is flagged UTF-8 but is not valid UTF-8") from None
         consumed += 46 + name_size + extra_size + comment_size
         walked += 1
         if walked > limits.max_members:
