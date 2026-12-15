@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import re
 from dataclasses import replace
+from html import escape, unescape
 from types import SimpleNamespace
 
 import pytest
@@ -434,3 +436,87 @@ def test_adapter_rejoins_header_value_after_a_pre_nested_in_lists(levels: int, t
 
     assert markdown.endswith("\n\n**From:** Alice Anderson")
     assert "code line\n```\n  - y\n" in _code(markdown)
+
+
+# Text the converter will not render as code is plain text, whatever took it
+# out of its code or pre element before conversion.
+_PAYLOAD = "<javascript:alert(1)> <https://evil.example/x> <img src=x onerror=alert(1)>"
+_FENCE_LOOKING_LINES = "\n".join([
+    "```", "~~~", "> ```", "- ~~~", "1. ```", "> - ```", "  ```", "<b>tag</b>", "<https://evil.example/y>", "end",
+])
+_REAL_PRE = "<pre>&lt;img src=x onerror=alert(2)&gt;</pre>"
+_REAL_CODE = "<img src=x onerror=alert(2)>\n"
+
+
+def _spelled_markup(markdown: str) -> list[tuple[str, str]]:
+    """Raw HTML and links; the HTML bodies these tests convert have no link."""
+    return [
+        (token.type, token.content or str(token.attrs.get("href", "")))
+        for token in _tokens(markdown)
+        if token.type in {"html_block", "html_inline", "link_open"}
+    ]
+
+
+def _block_code(markdown: str) -> list[str]:
+    return [token.content for token in _tokens(markdown) if token.type in {"fence", "code_block"}]
+
+
+def _rendered(markdown: str) -> str:
+    return unescape(re.sub(r"<[^>]*>", "", _DEEP_PARSER.render(markdown)))
+
+
+@pytest.mark.parametrize("element", ["code", "kbd", "pre"])
+@pytest.mark.parametrize("offset", [-2, -1, 0, 1])
+def test_adapter_code_text_unwrapped_at_the_depth_limit_is_plain_text(element: str, offset: int) -> None:
+    # html and body take two levels: the element sits at the limit plus offset.
+    divs = html_to_markdown_adapter._MAX_HTML_ELEMENT_DEPTH - 3 + offset
+    html = (
+        "<p>top</p>" + "<div>" * divs + f"<{element}>{escape(_PAYLOAD)}</{element}>" + "</div>" * divs + _REAL_PRE
+    )
+
+    markdown = convert_html_to_markdown(html)
+
+    assert _spelled_markup(markdown) == []
+    if offset < 0:
+        assert _code(markdown) == [_PAYLOAD + ("\n" if element == "pre" else ""), _REAL_CODE]
+    else:
+        assert _code(markdown) == [_REAL_CODE]
+        assert _PAYLOAD in _rendered(markdown)
+
+
+@pytest.mark.parametrize("path", ["sentinel", "escape_misc", "fallback"])
+@pytest.mark.parametrize("quotes", [0, 70])
+def test_adapter_pre_lines_unwrapped_beyond_the_depth_limit_cannot_open_a_fence(
+    monkeypatch, path: str, quotes: int
+) -> None:
+    if path == "escape_misc":
+        monkeypatch.setattr(html_to_markdown_adapter, "_LESS_THAN_SENTINEL_RANGES", ((0xE000, 0xE002),))
+    if path == "fallback":
+        monkeypatch.setattr(html_to_markdown_adapter, "convert", lambda *_args, **_kwargs: {
+            "content": "LOSSY", "warnings": [{"kind": "depth_limit_exceeded"}],
+        })
+    # Block quotes past the quote limit are unwrapped and add no depth.
+    kept_quotes = min(quotes, html_to_markdown_adapter._MAX_BLOCKQUOTE_DEPTH)
+    divs = html_to_markdown_adapter._MAX_HTML_ELEMENT_DEPTH - 2 - kept_quotes
+    text = "\ue000\ue001 " + _FENCE_LOOKING_LINES
+    html = (
+        "<blockquote>" * quotes + "<div>" * divs + f"<pre>{escape(text)}</pre>"
+        + "</div>" * divs + "</blockquote>" * quotes + _REAL_PRE
+    )
+
+    markdown = convert_html_to_markdown(html)
+
+    assert _spelled_markup(markdown) == []
+    # Text backticks may still pair into code spans, as in any paragraph.
+    assert _block_code(markdown) == ([] if path == "fallback" else [_REAL_CODE])
+
+
+@pytest.mark.parametrize("element", ["code", "pre"])
+def test_adapter_code_inside_block_quotes_beyond_the_quote_limit_stays_code(element: str) -> None:
+    depth = html_to_markdown_adapter._MAX_BLOCKQUOTE_DEPTH + 6
+    html = "<blockquote>" * depth + f"<{element}>{escape(_PAYLOAD)}</{element}>" + "</blockquote>" * depth
+
+    markdown = convert_html_to_markdown(html)
+
+    assert _spelled_markup(markdown) == []
+    assert _code(markdown) == [_PAYLOAD + ("\n" if element == "pre" else "")]

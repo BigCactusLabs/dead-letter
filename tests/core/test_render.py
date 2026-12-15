@@ -562,6 +562,24 @@ def test_html_code_text_stays_verbatim_inside_code(element: str) -> None:
     assert code == expected
 
 
+@pytest.mark.parametrize("element", ["code", "pre"])
+@pytest.mark.parametrize("divs", [505, 520])
+def test_html_code_text_below_the_depth_limit_is_plain_text(element: str, divs: int) -> None:
+    payload = "<javascript:alert(1)> <https://evil.example/x> <img src=x onerror=alert(1)>"
+    body = _converted_body(
+        "<p>top</p>" + "<div>" * divs + f"<{element}>{_html_text(payload, '&lt;')}</{element}>" + "</div>" * divs
+    )
+
+    tokens = [token for parent in _COMMONMARK.parse(body) for token in (parent, *(parent.children or []))]
+    # The body has no link of its own: no link of any scheme may appear.
+    assert [token.type for token in tokens if token.type in {"html_block", "html_inline", "link_open"}] == []
+    if divs < 509:
+        assert _code_texts(body) == [payload + ("\n" if element == "pre" else "")]
+    else:
+        assert _code_texts(body) == []
+        assert payload in _rendered_text(body)
+
+
 def test_html_body_split_less_than_reproduction_is_inert() -> None:
     body = _converted_body(
         "<p>&lt;<span>img src=x onerror=alert(1)&gt;</span></p>"

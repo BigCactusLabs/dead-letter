@@ -52,8 +52,11 @@ def _flatten_deep_html_tree(
     html: str,
     *,
     warnings: list[dict[str, str]] | None = None,
-    force_serialize: bool = False,
 ) -> str:
+    """Unwrap elements beyond the depth limits and return the HTML to convert.
+
+    Returns *html* itself when nothing was unwrapped.
+    """
     root = tree.root
     if root is None:
         return html
@@ -85,7 +88,7 @@ def _flatten_deep_html_tree(
             "message": "Deeply nested HTML was flattened; text was preserved and formatting beyond the depth limit was reduced",
             "severity": "warning",
         })
-    if not unwrap and not force_serialize:
+    if not unwrap:
         return html
     serialized = tree.html
     return html if serialized is None else serialized
@@ -320,18 +323,25 @@ def convert_html_to_markdown(
     keeps a text newline as a Markdown line break without escaping what
     follows, so a newline (or carriage return) outside ``pre`` that would
     start a line with a code fence, possibly behind quote or list markers,
-    becomes the space HTML renders it as.
+    becomes the space HTML renders it as. Text is classified in the document
+    the converter parses, after deep nesting is flattened, so text that loses
+    its code or pre element there is treated as any other text.
     """
     # HTML input preprocessing reads every CR and CRLF as LF; the converter's
     # parser does not, and would carry a raw CR into the Markdown.
     if "\r" in html:
         html = html.replace("\r\n", "\n").replace("\r", "\n")
     tree = parsed_tree if parsed_tree is not None else parse_html(html)
+    source = _flatten_deep_html_tree(tree, html, warnings=warnings)
+    if source is not html:
+        # Unwrapping can take text out of its code or pre element: classify
+        # text in the document the converter will parse.
+        tree = parse_html(source)
     targets = _text_nodes_to_neutralize(tree)
     sentinel = None
     escape_misc = False
     if any("<" in text and not in_code for _node, text, in_code, _in_pre in targets):
-        sentinel = _pick_less_than_sentinel(html)
+        sentinel = _pick_less_than_sentinel(source)
         escape_misc = sentinel is None
     changed = False
     for node, text, in_code, in_pre in targets:
@@ -343,9 +353,11 @@ def convert_html_to_markdown(
         if neutral != text:
             node.replace_with(neutral)
             changed = True
-    flattened = _flatten_deep_html_tree(tree, html, warnings=warnings, force_serialize=changed)
+    if changed:
+        serialized = tree.html
+        source = source if serialized is None else serialized
     result = convert(
-        flattened,
+        source,
         options=ConversionOptions(
             heading_style="atx",
             code_block_style="backticks",
@@ -364,7 +376,7 @@ def convert_html_to_markdown(
                     "message": "HTML rendering reached a content limit; text was preserved with reduced formatting",
                     "severity": "warning",
                 })
-        return _text_preserving_fallback(flattened, sentinel=sentinel)
+        return _text_preserving_fallback(source, sentinel=sentinel)
     # CommonMark ends a line at "\r" too; give later passes the same lines.
     markdown = _markdown_content(result).replace("\r\n", "\n").replace("\r", "\n")
     if sentinel is not None:
