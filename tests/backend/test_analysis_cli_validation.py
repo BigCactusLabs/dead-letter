@@ -25,6 +25,18 @@ def test_preview_prints_non_ascii_text_to_cp1252_stdout(tmp_path, monkeypatch):
     assert result["state"]["message"]["authored_segments"][0]["text"] == "Please review 会議."
 
 
+@pytest.mark.parametrize("option", ["--max-retries", "--timeout-seconds", "--max-context-segments"])
+def test_top_level_parser_returns_usage_for_blank_analysis_option(capsys, option):
+    with pytest.raises(SystemExit) as error:
+        cli.main(["--", "analyze", "message.eml", "--provider", "typesafe", option, ""])
+
+    assert error.value.code == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "usage: dead-letter analyze" in captured.err
+    assert option in captured.err
+
+
 @pytest.mark.parametrize("mode", ["preview", "stdout", "sidecar", "directory"])
 @pytest.mark.parametrize(("option", "value", "code"), [
     ("--max-retries", "4", "invalid_provider_retries"),
@@ -33,6 +45,11 @@ def test_preview_prints_non_ascii_text_to_cp1252_stdout(tmp_path, monkeypatch):
     ("--timeout-seconds", "301", "invalid_provider_timeout"),
     ("--timeout-seconds", "nan", "invalid_provider_timeout"),
     ("--timeout-seconds", " ", "invalid_provider_timeout"),
+    ("--budget-seconds", "0", "invalid_provider_budget"),
+    ("--budget-seconds", "-1", "invalid_provider_budget"),
+    ("--budget-seconds", "301", "invalid_provider_budget"),
+    ("--budget-seconds", "nan", "invalid_provider_budget"),
+    ("--budget-seconds", " ", "invalid_provider_budget"),
     ("--max-context-segments", "-1", "invalid_context_limit"),
     ("--max-context-segments", "101", "invalid_context_limit"),
     ("--max-context-segments", "", "invalid_context_limit"),

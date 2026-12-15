@@ -8,6 +8,41 @@ from dead_letter.analysis import AnalysisError, analyze_directory, directory
 from tests.backend.test_analysis_eml import email_file
 
 
+def test_case_variant_output_root_uses_filesystem_identity(tmp_path):
+    archive = tmp_path / "archive"
+    source = archive / "Mail" / "2026"
+    source.mkdir(parents=True)
+    output = archive / "mail"
+    if output.exists():
+        assert output.samefile(source.parent)
+        with pytest.raises(AnalysisError, match="^analysis_output_inside_source$"):
+            directory._validate_output_root(source, output)
+    else:
+        output.mkdir()
+        directory._validate_output_root(source, output)
+
+
+@pytest.mark.parametrize("output_exists", [True, False])
+def test_casefolded_path_keys_do_not_prove_output_contains_source(
+    tmp_path, monkeypatch, output_exists,
+):
+    archive = tmp_path / "archive"
+    source = archive / "Mail" / "2026"
+    source.mkdir(parents=True)
+    output = archive / "disjoint"
+    if output_exists:
+        output.mkdir()
+    # Model the colliding keys of distinct Mail and mail directories even when
+    # the filesystem running the tests treats those two names as aliases.
+    original_key = directory._path_key
+    monkeypatch.setattr(
+        directory, "_path_key",
+        lambda path: original_key(archive / "mail" if path == output else path),
+    )
+
+    directory._validate_output_root(source, output)
+
+
 @pytest.mark.parametrize("via_symlink", [False, True])
 def test_output_cannot_contain_source(tmp_path, monkeypatch, via_symlink):
     output = tmp_path / "parent"

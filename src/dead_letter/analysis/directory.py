@@ -32,14 +32,18 @@ def _path_key(path: Path) -> str:
     return os.path.normcase(str(path)).casefold()
 
 
-def _is_at_or_inside(path: Path, root: Path) -> bool:
-    if Path(_path_key(path)).is_relative_to(Path(_path_key(root))):
-        return True
-    # Existing ancestors provide filesystem identity when spelling or aliases differ.
+def _is_at_or_inside_by_identity(path: Path, root: Path) -> bool:
     return root.exists() and any(
         ancestor.exists() and os.path.samefile(ancestor, root)
         for ancestor in (path, *path.parents)
     )
+
+
+def _is_at_or_inside(path: Path, root: Path) -> bool:
+    if Path(_path_key(path)).is_relative_to(Path(_path_key(root))):
+        return True
+    # Existing ancestors provide filesystem identity when spelling or aliases differ.
+    return _is_at_or_inside_by_identity(path, root)
 
 
 def _validate_output_root(source: Path, output: Path) -> None:
@@ -48,7 +52,7 @@ def _validate_output_root(source: Path, output: Path) -> None:
             raise AnalysisError("analysis_output_invalid")
         resolved = output.resolve()
         if (_is_at_or_inside(output, source) or _is_at_or_inside(resolved, source)
-                or _is_at_or_inside(source, resolved)):
+                or _is_at_or_inside_by_identity(source, resolved)):
             raise AnalysisError("analysis_output_inside_source")
     except (OSError, RuntimeError, ValueError) as exc:
         if isinstance(exc, AnalysisError):

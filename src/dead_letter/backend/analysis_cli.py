@@ -30,6 +30,11 @@ def _number(convert, empty_code: str, value: str) -> int | float:
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
+    def number_type(convert, empty_code: str):
+        if isinstance(parser, _Parser):
+            return partial(_number, convert, empty_code)
+        return convert
+
     parser.add_argument("input_path", help="One .eml file or a directory tree of .eml files")
     parser.add_argument("--provider", choices=("typesafe",), required=True,
                         help="Explicit opt-in to sending normalized email to this provider")
@@ -37,7 +42,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--identity", action="append", default=[],
                         help="Focus identity/alias; repeat for aliases of the same person")
     parser.add_argument("--model", help="Requested model identifier")
-    parser.add_argument("--max-context-segments", type=partial(_number, int, "invalid_context_limit"), default=3,
+    parser.add_argument("--max-context-segments", type=number_type(int, "invalid_context_limit"), default=3,
                         help="Maximum quoted/forwarded segments; excluded context is reported")
     parser.add_argument("--dry-run", action="store_true",
                         help="Local preview only; no network, SDK import or API key required")
@@ -48,11 +53,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--jobs", default=None, help="Directory workers (1-16; default: 4)")
     parser.add_argument("--alias-max-age", type=float, default=86400,
                         help="Maximum reused alias age in seconds (default: 86400)")
-    parser.add_argument("--timeout-seconds", type=partial(_number, float, "invalid_provider_timeout"), default=15.0,
+    parser.add_argument("--timeout-seconds", type=number_type(float, "invalid_provider_timeout"), default=15.0,
                         help="Per-operation HTTP timeout (default: 15 seconds)")
-    parser.add_argument("--budget-seconds", type=float, default=45.0,
+    parser.add_argument("--budget-seconds", type=number_type(float, "invalid_provider_budget"), default=45.0,
                         help="Total provider-call budget including retries (default: 45 seconds)")
-    parser.add_argument("--max-retries", type=partial(_number, int, "invalid_provider_retries"), default=2,
+    parser.add_argument("--max-retries", type=number_type(int, "invalid_provider_retries"), default=2,
                         help="SDK retries after initial request (0-3; default: 2)")
 
 
@@ -182,7 +187,7 @@ def main(argv: list[str] | None = None) -> int:
                discarded_fresh_result=getattr(exc, "discarded_fresh_result", False))
         return 2 if exc.code in {"analysis_output_invalid", "invalid_alias_max_age",
                                   "analysis_output_inside_source", "invalid_analysis_jobs",
-                                  "invalid_provider_timeout", "invalid_provider_retries",
+                                  "invalid_provider_timeout", "invalid_provider_budget", "invalid_provider_retries",
                                   "invalid_model_identifier"} else 1
     except KeyboardInterrupt:
         _error("analysis_interrupted")
