@@ -44,12 +44,15 @@ all four jobs plus packaging. Source-import provenance and the synthetic
 MBOX audit remain in CI; MCPB platform checks are unchanged.
 
 Individual commands remain listed in [Contributing](../../CONTRIBUTING.md).
-Source Python checks use `uv run --locked --no-sync`: setup is explicit,
-and a verification run does not silently refresh the development environment.
+Source Python checks use `uv run --locked --no-sync pytest -n auto`: setup is
+explicit, suites parallelize across available CPU cores via `pytest-xdist`, and
+a verification run does not silently refresh the development environment.
 Schema/skill checks need Node/npm and `gh` with skill support (2.90+).
-Packaging resolves build/runtime dependencies and pinned `twine==7.0.0`; it
-can require network access for installation. Runtime probes use synthetic local
-mail and fake HTTP for analysis; they make no live provider requests.
+Packaging resolves build/runtime dependencies and pinned `twine==7.0.0`, running
+the eight isolated profile probes concurrently while keeping deterministic
+output order; it can require network access for installation. Runtime probes use
+synthetic local mail and fake HTTP for analysis; they make no live provider
+requests.
 
 ## Workflow syntax and security
 

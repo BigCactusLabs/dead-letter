@@ -2,12 +2,38 @@ name: client-installs
 
 on:
   pull_request:
+    paths:
+      - server.json
+      - README.md
+      - examples/mcp/**
+      - docs/project/submissions/cline/**
+      - scripts/generate_client_installs.py
+      - scripts/smoke_client_install.py
+      - scripts/smoke_cline_registration.py
+      - scripts/smoke_mcpb.py
+      - scripts/audit_mcp_discovery.py
+      - .github/workflows/client-installs.yml
   workflow_dispatch:
   push:
     branches: [main]
+    paths:
+      - server.json
+      - README.md
+      - examples/mcp/**
+      - docs/project/submissions/cline/**
+      - scripts/generate_client_installs.py
+      - scripts/smoke_client_install.py
+      - scripts/smoke_cline_registration.py
+      - scripts/smoke_mcpb.py
+      - scripts/audit_mcp_discovery.py
+      - .github/workflows/client-installs.yml
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   published-launcher:

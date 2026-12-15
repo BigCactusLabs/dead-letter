@@ -6,10 +6,13 @@ on:
   push:
     branches:
       - main
-      - feat/**
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   core:
@@ -142,7 +145,8 @@ jobs:
       - name: Setup uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          enable-cache: false
+          enable-cache: true
+          prune-cache: true
       - name: Build and verify isolated distribution installs
         run: python scripts/verify.py packaging
 
@@ -214,6 +218,7 @@ jobs:
     if: always()
     needs: [core, backend, plugin, frontend, packaging, email-bench-windows]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions: {}
     steps:
       - name: Require every independent suite
@@ -237,6 +242,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -257,13 +263,17 @@ jobs:
         with:
           enable-cache: true
           prune-cache: true
+      - name: Sync workspace
+        run: uv sync --extra dev --locked
       - name: Checkout and import provenance
-        run: uv run --extra dev --locked python scripts/ci_provenance.py
+        run: uv run --locked --no-sync python scripts/ci_provenance.py
       - name: Provenance contracts
-        run: uv run --extra dev --locked python -m unittest discover -s tests/core -p test_ci_provenance.py
+        run: uv run --locked --no-sync python -m unittest discover -s tests/core -p test_ci_provenance.py
+      # Linux MBOX and streamed-report contracts already run in core and backend.
       - name: MBOX and streamed-report contracts
+        if: matrix.os != 'ubuntu-latest'
         shell: bash
-        run: uv run --extra dev --locked pytest -q tests/core/test_mbox*.py tests/core/test_stream_report*.py tests/backend/test_mbox*.py
+        run: uv run --locked --no-sync pytest -n auto -q tests/core/test_mbox*.py tests/core/test_stream_report*.py tests/backend/test_mbox*.py
       - name: Build the MCPB bundle from this checkout
         run: python scripts/build_mcpb.py --local-source . --output-dir build/local-dist
       - name: Smoke test the bundle

@@ -1,4 +1,4 @@
-"""One sequential verification entry point; JSON on stdout, check output on stderr.
+"""One verification entry point; JSON on stdout, check output on stderr.
 
 Run `uv sync --extra dev --locked` before source checks. No publishing commands
 are used. Existing --dist-dir/--checksums artifacts are tested without rebuilding.
@@ -7,40 +7,66 @@ Exit 0: all passed; 1: a check failed; 2: checks could not run (no failures).
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILES = ("core", "cli", "mcp", "ui", "benchmark", "sdist", "typesafe", "sdist-typesafe")
 SUITES = ("core", "backend", "plugin", "frontend", "metadata")
+_STDERR_LOCK = threading.Lock()
+_THREAD_STATE = threading.local()
 
 
 def run_check(name: str, command: list[str], *, cwd: Path = ROOT, timeout: int = 1200) -> dict:
     result = {"name": name, "command": command}
     if not shutil.which(command[0]):
         return {**result, "status": "could-not-run", "reason": f"missing executable: {command[0]}"}
-    print(f"\n== {name} ==", file=sys.stderr, flush=True)
+    buffered = bool(getattr(_THREAD_STATE, "buffer_output", False))
+    if not buffered:
+        print(f"\n== {name} ==", file=sys.stderr, flush=True)
     started = time.monotonic()
+    captured: bytes | None = None
     try:
-        completed = subprocess.run(command, cwd=cwd, stdout=sys.stderr, stderr=sys.stderr, timeout=timeout, check=False)
+        if buffered:
+            completed = subprocess.run(
+                command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                timeout=timeout, check=False,
+            )
+            captured = completed.stdout
+        else:
+            completed = subprocess.run(
+                command, cwd=cwd, stdout=sys.stderr, stderr=sys.stderr,
+                timeout=timeout, check=False,
+            )
     except OSError as exc:
         result.update(status="could-not-run", reason=str(exc))
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
+        if buffered and exc.output:
+            captured = exc.output if isinstance(exc.output, bytes) else exc.output.encode("utf-8", "replace")
         result.update(status="failed", reason=f"exceeded {timeout}s timeout")
     else:
         result.update(status="passed" if completed.returncode == 0 else "failed", returncode=completed.returncode)
     result["seconds"] = round(time.monotonic() - started, 3)
+    if buffered:
+        with _STDERR_LOCK:
+            print(f"\n== {name} ==", file=sys.stderr, flush=True)
+            if captured:
+                sys.stderr.buffer.write(captured)
+                sys.stderr.buffer.flush()
     return result
 
 
 def source_commands(mode: str, suites: list[str] | None = None) -> list[tuple[str, list[str]]]:
-    pytest = ["uv", "run", "--locked", "--no-sync", "pytest", "-q"]
+    pytest = ["uv", "run", "--locked", "--no-sync", "pytest", "-n", "auto", "-q"]
     groups = {
         "core": [("core", pytest + ["tests/core"])],
         "backend": [("backend", pytest + ["tests/backend"])],
@@ -97,13 +123,29 @@ def packaging_checks(directory: Path, manifest: Path, *, build: bool, version: s
                           for name in ("readme-render", *[f"installed-{p}" for p in PROFILES])]
     files = sorted(str(p) for p in directory.iterdir() if p.suffix == ".whl" or p.name.endswith(".tar.gz"))
     results.append(run_check("readme-render", ["uv", "tool", "run", "--from", "twine==7.0.0", "twine", "check", "--strict", *files]))
-    for profile in PROFILES:
-        if not shutil.which("uv"):
-            results.append({"name": f"installed-{profile}", "status": "could-not-run", "reason": "missing executable: uv"})
-            continue
-        results.append(run_check(f"installed-{profile}", [sys.executable, str(ROOT / "scripts/smoke_package.py"),
-                                                         "--dist-dir", str(directory), "--checksums", str(manifest),
-                                                         "--version", version, "--profile", profile]))
+    if not shutil.which("uv"):
+        return results + [{"name": f"installed-{profile}", "status": "could-not-run", "reason": "missing executable: uv"}
+                          for profile in PROFILES]
+
+    def run_profile(profile: str) -> dict:
+        _THREAD_STATE.buffer_output = True
+        try:
+            return run_check(
+                f"installed-{profile}",
+                [sys.executable, str(ROOT / "scripts/smoke_package.py"),
+                 "--dist-dir", str(directory), "--checksums", str(manifest),
+                 "--version", version, "--profile", profile],
+            )
+        finally:
+            _THREAD_STATE.buffer_output = False
+
+    # Start the heaviest profiles first so they overlap with lighter ones, while
+    # preserving canonical PROFILES order in the JSON output.
+    schedule = sorted(PROFILES, key=lambda p: (0 if "typesafe" in p else 1, PROFILES.index(p)))
+    workers = min(4, len(PROFILES), os.cpu_count() or 1)
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        by_profile = dict(zip(schedule, executor.map(run_profile, schedule), strict=True))
+    results.extend(by_profile[profile] for profile in PROFILES)
     return results
 
 

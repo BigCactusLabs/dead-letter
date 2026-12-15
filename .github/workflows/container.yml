@@ -46,10 +46,10 @@ on:
 permissions:
   contents: read
 
-# Do not cancel a release between staging, testing, and promotion.
+# Never cancel a release or main push; supersede stale PR runs only.
 concurrency:
-  group: container-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: false
+  group: container-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   prepare:
@@ -66,7 +66,6 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Resolve source and immutable base images once for all jobs
         id: inputs
         env:

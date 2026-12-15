@@ -195,15 +195,17 @@ it must not be removed just because a local container build needs no PyPI
 release. Avoid duplicating readiness checks in separate shell loops.
 
 The separate `client-installs` workflow (`published-launcher` on each OS,
-`cline-registration`) runs on every PR and on `main`; it launches the latest
-*public* PyPI package and compares its tools against `PUBLISHED_TOOLS`. When a
-release adds or changes MCP tools, that comparison fails on the preparation PR
-and on `main` after merge until the new version reaches PyPI. This workflow is
-not part of the release gate and does not block tagging or publication. Once
-`wait-pypi` confirms readiness, rerun its failed jobs on the release commit to
-turn `main` green again. Both jobs keep a uv cache keyed on the OS and
-`server.json`; a failed job saves no cache, and the first passing run after a
-release starts from an empty cache.
+`cline-registration`) runs on PRs and `main` pushes that touch client-install,
+submission, or discovery files (including `server.json`, so every release
+preparation PR and release commit triggers it), as well as on `workflow_dispatch`;
+it launches the latest *public* PyPI package and compares its tools against
+`PUBLISHED_TOOLS`. When a release adds or changes MCP tools, that comparison
+fails on the preparation PR and on `main` after merge until the new version
+reaches PyPI. This workflow is not part of the release gate and does not block
+tagging or publication. Once `wait-pypi` confirms readiness, rerun its failed
+jobs on the release commit to turn `main` green again. Both jobs keep a uv cache
+keyed on the OS and `server.json`; a failed job saves no cache, and the first
+passing run after a release starts from an empty cache.
 
 Use a maintainer-authorized CLI/session for the release event. A release
 created by another workflow's default `GITHUB_TOKEN` generally does not start
