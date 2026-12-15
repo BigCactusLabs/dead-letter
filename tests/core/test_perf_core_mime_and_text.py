@@ -8,6 +8,7 @@ from email.message import EmailMessage, Message
 from email.parser import BytesParser
 from importlib import metadata
 from pathlib import Path
+import re
 import time
 from types import SimpleNamespace
 
@@ -625,10 +626,12 @@ def test_core12_serialize_markdown_keeps_non_bmp_characters_raw_like_safe_dump()
     assert "\\U0001F355" not in serialized
 
 
+# NEL, LS and PS are written raw by safe_dump, which loses NEL on reload; the
+# front matter escapes them instead (tests/core/test_front_matter_line_breaks.py).
 @pytest.mark.parametrize(
     "risky",
-    ["\x85", "\u2028", "\u2029", "\ufeff", "\t", "\r", "\\", '"'],
-    ids=["nel", "line-sep", "para-sep", "bom", "tab", "cr", "backslash", "double-quote"],
+    ["\ufeff", "\t", "\r", "\\", '"'],
+    ids=["bom", "tab", "cr", "backslash", "double-quote"],
 )
 def test_core12_serialize_markdown_matches_safe_dump_on_emitter_divergent_characters(risky: str) -> None:
     front_matter = {
@@ -669,6 +672,19 @@ def test_core12_convert_writes_encoded_emoji_subject_unescaped(tmp_path: Path) -
     assert "subject: Lunch \U0001F355 Friday" in front_matter_lines
 
 
+_LINE_BREAK_RE = re.compile("[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
+
+
+def _has_line_break(value: object) -> bool:
+    if isinstance(value, str):
+        return _LINE_BREAK_RE.search(value) is not None
+    if isinstance(value, dict):
+        return any(_has_line_break(key) or _has_line_break(item) for key, item in value.items())
+    if isinstance(value, list):
+        return any(_has_line_break(item) for item in value)
+    return False
+
+
 def test_core12_serialize_markdown_matches_safe_dump_on_seeded_generated_mappings() -> None:
     import random
 
@@ -704,7 +720,14 @@ def test_core12_serialize_markdown_matches_safe_dump_on_seeded_generated_mapping
         }
         rendered = render_module.RenderedMarkdown(front_matter=front_matter, body="Body text.")
         expected = _expected_document(front_matter)
-        assert serialize_markdown(rendered) == expected, repr(front_matter)
+        serialized = serialize_markdown(rendered)
+        if not _has_line_break(front_matter):
+            assert serialized == expected, repr(front_matter)
+        else:
+            # Values holding a line break are double-quoted and escaped instead.
+            block = serialized.split("---\n", 2)[1]
+            assert yaml.safe_load(block) == front_matter, repr(front_matter)
+            assert block.splitlines() == block.split("\n")[:-1], repr(front_matter)
         if "\\" not in expected and '"' not in expected:
             unescaped_documents += 1
     # The generator must produce both escaped and unescaped documents.
@@ -726,7 +749,7 @@ def test_core12_serialize_markdown_uses_c_dumper_for_ascii_and_bmp_front_matter(
     def _unexpected_safe_dump(*args: object, **kwargs: object) -> str:
         raise AssertionError("pure-Python SafeDumper used for front matter the C dumper handles")
 
-    monkeypatch.setattr(yaml, "safe_dump", _unexpected_safe_dump)
+    monkeypatch.setattr(render_module, "_SafeFrontMatterDumper", _unexpected_safe_dump)
     rendered = render_module.RenderedMarkdown(front_matter=front_matter, body="Body text.")
 
     assert serialize_markdown(rendered) == expected

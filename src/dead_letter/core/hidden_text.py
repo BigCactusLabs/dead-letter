@@ -95,8 +95,10 @@ _MAY_CONTAIN_HIDDEN_RE = re.compile(
 )
 _COLOR_DECL_RE = re.compile(
     r"(?<![\w-])(?:(background(?:-color)?)|color)\s*:\s*([^;\"'<>]{1,200})"
-    r"|(?<![\w-])(bgcolor|color|text)\s*=\s*[\"']?\s*([^\"'\s>]{1,64})",
-    re.IGNORECASE,
+    # An attribute value, then the character after it: the pre-check uses the
+    # value only when that character shows it is complete (see _colors_may_hide).
+    r"|(?<![\w-])(bgcolor|color|text)\s*=\s*([\"']?)([^\"'\s>&]{0,64})(.?)",
+    re.IGNORECASE | re.DOTALL,
 )
 
 _STYLE_OPEN_RE = re.compile(r"<style\b[^>]{0,200}>", re.IGNORECASE)
@@ -140,6 +142,10 @@ _RECT_RE = re.compile(r"rect\(([^)]*)\)")
 _INSET_RE = re.compile(r"inset\(([^)]*)\)")
 _FUNC_COLOR_RE = re.compile(r"^(rgba?|hsla?)\(([^)]*)\)$")
 _HEX_RE = re.compile(r"^[0-9a-f]+$")
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+_ASCII_WHITESPACE = " \t\n\f\r"
+_ATTR_VALUE_END = frozenset(("", ">", *_ASCII_WHITESPACE))
+_MAX_NAMED_COLOR_LEN = 20  # "lightgoldenrodyellow"
 _BG_TOKEN_RE = re.compile(r"[a-z-]+\([^)]*\)|[^\s,/]+")
 
 _RELATIVE_FONT_UNITS = frozenset({"em", "%", "ex", "ch", "lh", "cap", "ic"})
@@ -336,7 +342,45 @@ def _is_blank(text: str | None) -> bool:
     return not text or not text.strip(_BLANK_CHARS)
 
 
-def _parse_color(value: str, *, legacy: bool = False) -> Color | None:
+def _parse_legacy_color(value: str) -> Color | None:
+    """Parse an HTML colour attribute (``font color``, ``body text``, ``bgcolor``).
+
+    Follows the HTML "rules for parsing a legacy colour value": there is no
+    alpha channel, ``""`` and ``transparent`` are ignored (None, so the
+    attribute changes nothing), and every other value is an opaque colour, so
+    ``#ffffff00`` is yellow, not transparent white.
+    """
+    if not value:
+        return None
+    value = value.strip(_ASCII_WHITESPACE)
+    # Later steps read at most the first 128 characters.
+    value = value[:128]
+    key = value.lower() if len(value) <= _MAX_NAMED_COLOR_LEN and value.isascii() else ""
+    if key == "transparent":
+        return None
+    named = _NAMED_COLORS.get(key)
+    if named is not None:
+        return (*named, 1.0)
+    if len(value) == 4 and value[0] == "#" and _HEX_RE.match(key[1:]):
+        return (int(key[1], 16) * 17, int(key[2], 16) * 17, int(key[3], 16) * 17, 1.0)
+    digits = "".join("00" if ord(ch) > 0xFFFF else ch for ch in value)[:128]
+    if digits.startswith("#"):
+        digits = digits[1:]
+    digits = "".join(ch if ch in _HEX_DIGITS else "0" for ch in digits)
+    if not digits or len(digits) % 3:
+        digits += "0" * (3 - len(digits) % 3)
+    length = len(digits) // 3
+    parts = [digits[i * length:(i + 1) * length] for i in range(3)]
+    if length > 8:
+        parts = [part[length - 8:] for part in parts]
+        length = 8
+    while length > 2 and all(part[0] == "0" for part in parts):
+        parts = [part[1:] for part in parts]
+        length -= 1
+    return (int(parts[0][:2], 16), int(parts[1][:2], 16), int(parts[2][:2], 16), 1.0)
+
+
+def _parse_color(value: str) -> Color | None:
     """Parse a CSS colour to ``(r, g, b, alpha)``; None when not understood."""
     value = value.strip()
     if not value:
@@ -346,15 +390,15 @@ def _parse_color(value: str, *, legacy: bool = False) -> Color | None:
     named = _NAMED_COLORS.get(value)
     if named is not None:
         return (*named, 1.0)
-    if value[0] == "#" or legacy:
-        digits = value[1:] if value[0] == "#" else value
+    if value[0] == "#":
+        digits = value[1:]
         if not _HEX_RE.match(digits):
             return None
-        if len(digits) in (3, 4) and value[0] == "#":
+        if len(digits) in (3, 4):
             digits = "".join(ch * 2 for ch in digits)
         if len(digits) == 6:
             return (int(digits[0:2], 16), int(digits[2:4], 16), int(digits[4:6], 16), 1.0)
-        if len(digits) == 8 and value[0] == "#":
+        if len(digits) == 8:
             return (
                 int(digits[0:2], 16), int(digits[2:4], 16), int(digits[4:6], 16),
                 int(digits[6:8], 16) / 255.0,
@@ -443,15 +487,20 @@ def _colors_may_hide(html: str) -> bool:
     """Stage 2 pre-check: could any declared colour pair hide text?"""
     foregrounds: set[Color] = set()
     backgrounds: set[Color] = set()
-    for bg_prop, css_value, attr_name, attr_value in _COLOR_DECL_RE.findall(html):
+    for bg_prop, css_value, attr_name, quote, attr_value, after in _COLOR_DECL_RE.findall(html):
         if attr_name:
-            color = _parse_color(attr_value.lower(), legacy=True)
+            # A legacy colour depends on the whole value (a whitespace-only
+            # value is black), so a value seen only in part (inner or only
+            # whitespace, empty quotes, a character reference, or cut at 64
+            # characters) leaves the decision to the DOM walk.
+            complete = after == quote if quote else after in _ATTR_VALUE_END
+            if not attr_value or not complete:
+                return True
+            color = _parse_legacy_color(attr_value)
             if color is None:
                 continue
             if attr_name.lower() == "bgcolor":
                 backgrounds.add(color)
-            elif color[3] <= 0.0:
-                return True
             else:
                 foregrounds.add(color)
             continue
@@ -1107,17 +1156,17 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
                         attrs.get("text") if tag == "body" else None
                     )
                     if attr_fg:
-                        new_fg = _parse_color(attr_fg.lower(), legacy=True)
+                        parsed_fg = _parse_legacy_color(attr_fg)
+                        if parsed_fg is not None:
+                            new_fg = parsed_fg
                 if new_fg is not _NOCHANGE:
                     fg = new_fg
                 new_bg = style.bg
                 if new_bg is _NOCHANGE:
                     attr_bg = attrs.get("bgcolor")
                     if attr_bg:
-                        parsed_bg = _parse_color(attr_bg.lower(), legacy=True)
-                        if parsed_bg is None or 0.0 < parsed_bg[3] < 1.0:
-                            new_bg = _UNKNOWN
-                        elif parsed_bg[3] > 0.0:
+                        parsed_bg = _parse_legacy_color(attr_bg)
+                        if parsed_bg is not None:
                             new_bg = parsed_bg
                 if "background" in attrs and attrs.get("background"):
                     new_bg = _UNKNOWN  # background image: effective colour unknown
