@@ -26,39 +26,45 @@ _KIND_MAP = {
 }
 
 
+def _without_nul(text: str | None) -> str | None:
+    return text.replace("\x00", "") if text is not None else None
+
+
 def message_from_snapshot(snapshot: EmailSnapshot) -> NormalizedMessage:
     """Project existing zone labels, never infer ownership from rendered Markdown.
 
     A forward marker is joined to its immediately following forwarded body so
     it cannot consume the only available parent-context slot by itself. Unknown
-    authors stay unknown. Decorative zones are not semantic evidence.
+    authors stay unknown. Decorative zones are not semantic evidence. Remove NUL
+    from snapshot text at this boundary, before building normalized evidence.
     """
     segments = []
     forward_headers = []
     for zone in snapshot.zones:
+        text = zone.text.replace("\x00", "")
         if zone.kind == "forward_header":
-            forward_headers.append(zone)
+            forward_headers.append(Segment(zone.id, "forwarded", text))
             continue
         if forward_headers:
             if zone.kind == "forwarded_body":
-                text = "\n\n".join([*(header.text for header in forward_headers), zone.text])
+                text = "\n\n".join([*(header.text for header in forward_headers), text])
             else:
-                segments.extend(Segment(header.id, "forwarded", header.text)
-                                for header in forward_headers)
-                text = zone.text
+                segments.extend(forward_headers)
             forward_headers = []
-        else:
-            text = zone.text
         kind = _KIND_MAP.get(zone.kind)
         if kind is not None:
-            segments.append(Segment(zone.id, kind, text, author=zone.author, sent_at=zone.sent_at))
+            segments.append(Segment(
+                zone.id, kind, text, author=_without_nul(zone.author), sent_at=_without_nul(zone.sent_at),
+            ))
         elif zone.kind != "decorative":
             # A new core zone type must not silently become an assessed absence.
             raise AnalysisError("unsupported_snapshot_zone")
-    segments.extend(Segment(header.id, "forwarded", header.text) for header in forward_headers)
+    segments.extend(forward_headers)
     return NormalizedMessage(
-        subject=snapshot.subject, sender=snapshot.sender, sent_at=snapshot.sent_at,
-        segments=tuple(segments), to=snapshot.to, cc=snapshot.cc,
+        subject=snapshot.subject.replace("\x00", ""),
+        sender=snapshot.sender.replace("\x00", ""), sent_at=_without_nul(snapshot.sent_at),
+        segments=tuple(segments), to=tuple(recipient.replace("\x00", "") for recipient in snapshot.to),
+        cc=tuple(recipient.replace("\x00", "") for recipient in snapshot.cc),
         attachment_count=snapshot.attachment_count,
         reply_headers_present=snapshot.reply_headers_present,
         conversion_degraded=snapshot.diagnostics.get("state") != "normal",
