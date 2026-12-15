@@ -365,3 +365,99 @@ def test_plain_body_spacing_survives_reply_detection(tmp_path: Path) -> None:
 def test_deleted_divider_does_not_create_a_different_split(tmp_path: Path) -> None:
     body = "Intro\n\n" + "-" * 32 + "\nOn March 4, Ivan wrote:\nearlier"
     assert _markdown(tmp_path, body) == "Intro\n\n" + "-" * 32
+
+# Apple Mail quoted forwards -------------------------------------------------
+
+_QUOTED_FORWARD = (
+    "> Begin forwarded message:\n>\n"
+    "> From: Carol <carol@example.test>\n> Subject: Budget\n"
+    "> Date: March 4, 2024 at 9:00:00 AM GMT\n>\n> The Q2 budget is capped at 10k."
+)
+
+
+@pytest.mark.parametrize("note", ["FYI, see below:", "FYI, see below.", "Note：", "Contact:"])
+def test_quoted_forward_after_a_note_ending_in_a_colon_is_kept(tmp_path: Path, note: str) -> None:
+    latest = _markdown(tmp_path, f"{note}\n\n{_QUOTED_FORWARD}")
+
+    assert latest.startswith(f"{note}\n\nBegin forwarded message:\n\nFrom: Carol")
+    assert latest.endswith("The Q2 budget is capped at 10k.")
+    structured = _markdown(tmp_path, f"{note}\n\n{_QUOTED_FORWARD}", thread_mode=ThreadMode.STRUCTURED)
+    assert "## Forwarded from Carol <carol@example.test>" in structured
+
+
+@pytest.mark.parametrize(
+    "attribution",
+    [
+        "On Sat, Carol wrote:",
+        "On Mon, Mar 4, 2024 at 9:00 AM Ivan <ivan@example.test> wrote:",
+        "On Mon, Mar 4, 2024 at 9:00 AM Ivan <\nivan@example.test> wrote:",
+        "Am 4. März 2024 um 09:00 schrieb Ivan <ivan@example.test>:",
+        "Tue, 05 Mar 2024 09:30:00 +0100 от Ivan Petrov <ivan@example.test>:",
+    ],
+    ids=["english", "gmail", "gmail_wrapped", "german", "addressed"],
+)
+def test_quoted_forward_under_an_attribution_stays_reply_history(
+    tmp_path: Path, attribution: str
+) -> None:
+    latest = _markdown(tmp_path, f"Latest reply.\n\n{attribution}\n{_QUOTED_FORWARD}")
+
+    assert latest == "Latest reply."
+
+
+def test_quoted_forward_attribution_check_is_linear_in_killable_process() -> None:
+    script = textwrap.dedent("""\
+        import time
+
+        from dead_letter.core.text_conversation import segment_text_conversation
+
+        forward = '> Begin forwarded message:\\n> From: Carol <c@example.test>\\n> body\\n'
+        for name, text in {
+            'long_note': 'x' * 100_000 + ':\\n' + forward,
+            'many_notes': ('See below:\\n' + forward) * 2_000,
+        }.items():
+            started = time.perf_counter()
+            segment_text_conversation(text, split_forwards=True)
+            elapsed = time.perf_counter() - started
+            assert elapsed < 2, (name, elapsed)
+        print('quoted forwards bounded')
+    """)
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=20, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "quoted forwards bounded" in result.stdout
+@pytest.mark.parametrize(
+    "attribution",
+    [
+        "On Mon, Mar 4, 2024 at 9:00 AM Ivan\n  <ivan@example.test> wrote:",
+        "On Mon, Mar 4, 2024 at 9:00 AM\nIvan Petrov <ivan@example.test>\nwrote:",
+    ],
+    ids=["gmail_indented_address", "english_three_lines"],
+)
+def test_wrapped_attribution_over_a_quoted_forward_is_reply_history(
+    tmp_path: Path, attribution: str
+) -> None:
+    latest = _markdown(tmp_path, f"Latest reply.\n\n{attribution}\n{_QUOTED_FORWARD}")
+
+    assert latest == "Latest reply."
+
+
+
+
+def test_colon_note_in_an_accepted_reply_keeps_base_zones() -> None:
+    from dead_letter.core.text_conversation import segment_text_conversation
+
+    text = ("My reply.\n\nOn March 4, 2024, Carol wrote:\nHere is the file:\n"
+            "> Begin forwarded message:\n> From: Dave <d@example.test>\n> Subject: File\n>\n> Dave body")
+    result = segment_text_conversation(text, split_forwards=True)
+    assert [(z.kind.value, z.content) for z in result.zones] == [
+        ("body", "My reply."),
+        ("quoted", "On March 4, 2024, Carol wrote:\nHere is the file:\n> Begin forwarded message:"),
+        ("quoted", "> From: Dave <d@example.test>\n> Subject: File\n>\n> Dave body"),
+    ]
+
+
+def test_marker_without_a_header_cannot_spend_the_reader_budget(tmp_path: Path) -> None:
+    note = "Please" + " " * 730 + "see below:\n> Begin forwarded message:\n> prose"
+    text = f"{note}\n\nOn March 4, 2024, Carol wrote:\nolder"
+    assert _markdown(tmp_path, text) == note.replace(">", "&gt;")

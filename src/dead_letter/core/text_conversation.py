@@ -204,17 +204,15 @@ def _plain_headers(text: str) -> Iterator[tuple[int, str, bool]]:
     """
     lines = text.split("\n")
     starts = _qualified_from_lines(lines)
-    offset = consumed = 0
+    offset = 0
     for index, line in enumerate(lines):
         start = offset
         offset += len(line) + 1
-        if start < consumed:
-            continue
         match = None
         if index in starts:
             # The base field pattern can include the preceding newline, even
             # before a '>'-quoted field, unlike the attribution alternatives.
-            field_start = start - 1 if start > consumed else start
+            field_start = max(0, start - 1)
             match = _FIELD_BLOCK_RE.match(text, field_start)
         if match is not None:
             yield match.start(), match[0], True
@@ -231,7 +229,13 @@ def _plain_headers(text: str) -> Iterator[tuple[int, str, bool]]:
                 addressed or match[0],
                 bool(addressed or english),
             )
-        consumed = match.end()
+        # The rest is already reply history. Preserve the base reader's
+        # boundaries there (including headers embedded in quoted forwards).
+        for older in _LINEAR_HEADER_RE.finditer(text, match.end()):
+            for group, header in enumerate(older.groups(), start=1):
+                if header:
+                    yield older.start(group), header, group == _ADDRESSED_GROUP
+        return
 
 
 class _SourceOffsets:
@@ -595,40 +599,57 @@ def _separator_in_reply_history(prefix: str) -> bool:
     return False
 
 
-def _opens_quoted_forward(source: str, start: int) -> bool:
-    """Accept a ``>``-quoted marker only where a quote block opens without an
-    attribution line, as in Apple Mail's plain-text forwards.
-
-    A quoted marker under ``On ... wrote:`` (or any line ending in a colon) or
-    deeper inside a quote is reply history containing a forward, which keeps
-    its reply handling.
-    """
+def _previous_nonblank_line(source: str, start: int) -> str:
     end = start
     while end > 0:
         line_start = source.rfind("\n", 0, end - 1) + 1
         stripped = source[line_start:end].strip()
-        end = line_start
         if stripped:
-            return not stripped.startswith(">") and not stripped.endswith(":")
-    return True
+            return stripped
+        end = line_start
+    return ""
 
 
-def _forward_matches(source: str, *, quoted_forwards: bool) -> list[re.Match[str]]:
-    """Forward separator lines in ``source`` that are followed by a header line.
+def _has_reply_header(source: str) -> bool:
+    """Classify a candidate region without spending the reply reader's budget."""
+    if next(_bold_header_blocks(source), None) is not None or next(_outlook_history_boundaries(source), None):
+        return True
+    sentinel = _indentation_sentinel(source)
+    protected = _protect_leading_indentation(source, sentinel=sentinel)
+    text = _DIVIDER_RE.sub(r"\1\n", "\n".join(line.strip() for line in protected.split("\n")))
+    return next(_plain_headers(text), None) is not None
 
-    A ``>``-quoted (Apple Mail) marker counts only with ``quoted_forwards``
-    and where it opens a quote block (see ``_opens_quoted_forward``).
-    """
+
+def _forward_matches(
+    source: str, *, quoted_forwards: bool, authored_notes: bool = False,
+) -> list[re.Match[str]]:
+    """Header-backed forward markers, excluding markers inside quoted history."""
     normalized = normalize_marker_text(source)
-    return [
-        match
-        for match in FORWARD_MARKER_RE.finditer(normalized)
-        if (
-            not match.group("quote")
-            or (quoted_forwards and _opens_quoted_forward(source, match.start()))
-        )
-        and followed_by_header_line(normalized, match.end(), quoted=bool(match.group("quote")))
-    ]
+    matches = []
+    checked = 0
+    in_history = False
+    for match in FORWARD_MARKER_RE.finditer(normalized):
+        quoted = bool(match.group("quote"))
+        if quoted and not quoted_forwards:
+            continue
+        if not followed_by_header_line(normalized, match.end(), quoted=quoted):
+            continue
+        if quoted:
+            previous = _previous_nonblank_line(source, match.start())
+            if previous.startswith(">"):
+                continue
+            if previous.endswith(":"):
+                if not authored_notes or not match[0].rstrip().endswith((":", "：")) or in_history:
+                    continue
+                # Include the marker as quote evidence for an undated or
+                # addressed attribution. Each prefix ends at the next marker,
+                # so a message with many colon-ending notes is scanned once.
+                in_history = _has_reply_header(source[checked:match.end()])
+                checked = match.start()
+                if in_history:
+                    continue
+        matches.append(match)
+    return matches
 
 
 def _forward_sections(source: str, matches: list[re.Match[str]]) -> list[tuple[str, str, bool]]:
@@ -688,7 +709,7 @@ def _segment_forwarded_message(
 ) -> ConversationResult | None:
     # Quoted (Apple Mail) markers are always split out for structured output;
     # latest mode takes them only when the caller asks (text/plain sources).
-    matches = _forward_matches(source, quoted_forwards=quoted_forwards or split_forwards)
+    matches = _forward_matches(source, quoted_forwards=quoted_forwards or split_forwards, authored_notes=True)
     if not matches or _separator_in_reply_history(source[: matches[0].start()]):
         return None
     if not split_forwards:
