@@ -631,3 +631,40 @@ def test_inline_divider_does_not_change_unrelated_spacing() -> None:
 
     source = "Intro\n\u2002line\nRule " + "-" * 40
     assert segment_text_conversation(source).zones[0].content == source.replace("\u2002", "")
+
+
+def test_colon_notes_inside_an_outer_forward_keep_the_entire_base_section() -> None:
+    from dead_letter.core.text_conversation import segment_text_conversation
+
+    marker = "Begin forwarded message:"
+    contents = (
+        "From: Outer <o@example.test>\n\n"
+        + "".join(
+            f"Note {i}:\n\n> {marker}\n> From: S{i} <s{i}@example.test>\n>\n> Body {i}\n\n"
+            for i in range(1, 66)
+        )
+    )
+    quote = "\n".join(f"> {line}" if line else ">" for line in contents.rstrip().split("\n"))
+    text = f"FYI.\n> {marker}\n{quote}"
+    zones = segment_text_conversation(text, split_forwards=True).zones
+    assert [(z.kind.value, z.content) for z in zones] == [
+        ("body", "FYI."), ("forward_header", marker), ("forwarded_body", contents.rstrip()),
+    ]
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_multiple_quoted_forwards_keep_the_base_zones(split: bool) -> None:
+    from dead_letter.core.text_conversation import segment_text_conversation
+
+    marker = "Begin forwarded message:"
+    a = "From: Alice\nSubject: A\n\nBody A\n\nAnother."
+    b = "From: Bob\nSubject: B\n\nBody B\n\nPostscript."
+    text = (f"FYI.\n\n> {marker}\n> From: Alice\n> Subject: A\n>\n> Body A\n\nAnother.\n\n"
+            f"> {marker}\n> From: Bob\n> Subject: B\n>\n> Body B\n\nPostscript.")
+    zones = segment_text_conversation(text, quoted_forwards=True, split_forwards=split).zones
+    expected = [("body", "FYI."), ("forward_header", marker)]
+    if split:
+        expected.extend([("forwarded_body", a), ("forward_header", marker), ("forwarded_body", b)])
+    else:
+        expected.append(("forwarded_body", f"{a}\n\n{marker}\n{b}"))
+    assert [(z.kind.value, z.content) for z in zones] == expected
