@@ -1682,12 +1682,12 @@ async def test_tools_declare_safety_annotations():
         "convert_mbox",
         "get_diagnostics",
     }
-    for name, annotations in tools.items():
-        assert annotations is not None, name
-        assert annotations.open_world_hint is False, name
+    for name, tool_annotations in tools.items():
+        assert tool_annotations is not None, name
+        assert tool_annotations.open_world_hint is False, name
         if name == "get_diagnostics":
-            assert annotations.read_only_hint is True
+            assert tool_annotations.read_only_hint is True
         else:
-            assert annotations.read_only_hint is False, name
-            assert annotations.destructive_hint is False, name
-            assert annotations.idempotent_hint is False, name
+            assert tool_annotations.read_only_hint is False, name
+            assert tool_annotations.destructive_hint is False, name
+            assert tool_annotations.idempotent_hint is False, name
