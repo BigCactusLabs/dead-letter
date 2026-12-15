@@ -286,10 +286,7 @@ def _convert_mbox_archive(
                     metadata = (_stage_zip if format_name == "zip" else _stage_tgz)(raw, staged, selection)
                 except Exception as exc:
                     _check_container(raw, source, initial, initial_path)
-                    if isinstance(exc, (ValueError, NotImplementedError)) and not isinstance(exc, _ArchiveError):
-                        # Backstop for zipfile/tarfile parser errors on hostile
-                        # input (UnicodeDecodeError included). Only staging is
-                        # covered; conversion errors keep their own paths.
+                    if _parser_error(exc):
                         code = "unsupported" if isinstance(exc, NotImplementedError) else "corrupt"
                         raise _ArchiveError(code, f"Archive staging failed ({type(exc).__name__})") from None
                     raise
@@ -323,6 +320,28 @@ def _convert_mbox_archive(
             "code": f"mbox_archive_{code}", "message": f"Archive staging failed ({type(exc).__name__})",
             "stage": "mbox",
         })
+
+
+_ZIP_PACKAGE = os.path.dirname(zipfile.__file__) + os.sep
+
+
+def _parser_error(exc: Exception) -> bool:
+    """Whether zipfile or tarfile itself raised this ValueError/NotImplementedError.
+
+    Backstop for parser errors on hostile input (UnicodeDecodeError included).
+    The innermost traceback frame decides, so errors from caller callbacks
+    (``staging_check``, ``cancel_requested``) and from dead-letter's own code
+    propagate unchanged, even when a parser read calls back into them.
+    """
+    if not isinstance(exc, (ValueError, NotImplementedError)) or isinstance(exc, _ArchiveError):
+        return False
+    tb = exc.__traceback__
+    if tb is None:
+        return False
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    filename = tb.tb_frame.f_code.co_filename
+    return filename == tarfile.__file__ or filename.startswith(_ZIP_PACKAGE)
 
 
 def _check_container(raw: BinaryIO, source: Path, initial: os.stat_result, initial_path: os.stat_result) -> None:

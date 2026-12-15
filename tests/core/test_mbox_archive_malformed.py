@@ -102,6 +102,14 @@ def test_global_gnu_sparse_pax_keyword_is_unsupported(tmp_path):
     assert error["code"] == "mbox_archive_unsupported"
 
 
+def parser_raiser(module, exc):
+    # A stand-in whose frame reports the parser module's file, as an error
+    # raised inside zipfile or tarfile does.
+    namespace = {"exc": exc}
+    exec(compile("def raiser(*args, **kwargs):\n    raise exc\n", module.__file__, "exec"), namespace)
+    return namespace["raiser"]
+
+
 @pytest.mark.parametrize(("exc", "code"), [
     (ValueError("parser detail"), "mbox_archive_corrupt"),
     (UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"), "mbox_archive_corrupt"),
@@ -109,20 +117,65 @@ def test_global_gnu_sparse_pax_keyword_is_unsupported(tmp_path):
 ])
 @pytest.mark.parametrize("name", ["mail.zip", "mail.tgz"])
 def test_parser_value_and_not_implemented_errors_become_fatal_results(tmp_path, monkeypatch, exc, code, name):
-    def broken(*args, **kwargs):
-        raise exc
-    monkeypatch.setattr(archive, "_copy_member", broken)
-    error = staging_result(tmp_path, name, zip_bytes() if name.endswith(".zip") else tgz_bytes())
+    data = zip_bytes() if name.endswith(".zip") else tgz_bytes()
+    if name.endswith(".zip"):
+        monkeypatch.setattr(zipfile.ZipFile, "open", parser_raiser(zipfile, exc))
+    else:
+        monkeypatch.setattr(tarfile.TarFile, "extractfile", parser_raiser(tarfile, exc))
+    error = staging_result(tmp_path, name, data)
     assert error["code"] == code
     # Parser text is not echoed; only the exception type is named.
     assert error["message"] == f"Archive staging failed ({type(exc).__name__})"
 
 
-def test_backstop_does_not_cover_other_exceptions(tmp_path, monkeypatch):
+class CallerError(ValueError):
+    pass
+
+
+def archive_at(tmp_path, name):
+    source = tmp_path / name
+    source.write_bytes(zip_bytes() if name.endswith(".zip") else tgz_bytes())
+    return source
+
+
+@pytest.mark.parametrize("name", ["mail.zip", "mail.tgz"])
+def test_staging_check_value_error_propagates_unchanged(tmp_path, name):
+    raised = CallerError("caller reason")
+    def staging_check(path, written):
+        raise raised
+    with pytest.raises(CallerError) as caught:
+        list(convert_mbox_archive(archive_at(tmp_path, name), output=tmp_path / "out", staging_check=staging_check))
+    assert caught.value is raised
+
+
+@pytest.mark.parametrize("name", ["mail.zip", "mail.tgz"])
+def test_cancel_callback_value_error_during_staging_propagates_unchanged(tmp_path, name):
+    raised = CallerError("caller reason")
+    calls = []
+    def cancel_requested():
+        calls.append(None)
+        if len(calls) > 1:  # The first call precedes staging.
+            raise raised
+        return False
+    with pytest.raises(CallerError) as caught:
+        list(convert_mbox_archive(archive_at(tmp_path, name), output=tmp_path / "out",
+                                  cancel_requested=cancel_requested))
+    assert caught.value is raised
+
+
+@pytest.mark.parametrize("name", ["mail.zip", "mail.tgz"])
+def test_dead_letter_value_error_during_staging_is_not_reclassified(tmp_path, monkeypatch, name):
+    raised = CallerError("internal")
     def broken(*args, **kwargs):
-        raise RuntimeError("unexpected")
+        raise raised
     monkeypatch.setattr(archive, "_copy_member", broken)
-    source = tmp_path / "mail.zip"
-    source.write_bytes(zip_bytes())
+    with pytest.raises(CallerError) as caught:
+        list(convert_mbox_archive(archive_at(tmp_path, name), output=tmp_path / "out"))
+    assert caught.value is raised
+
+
+def test_backstop_does_not_cover_other_exceptions(tmp_path, monkeypatch):
+    source = archive_at(tmp_path, "mail.zip")
+    monkeypatch.setattr(zipfile.ZipFile, "open", parser_raiser(zipfile, RuntimeError("unexpected")))
     with pytest.raises(RuntimeError, match="unexpected"):
         list(convert_mbox_archive(source, output=tmp_path / "out"))
