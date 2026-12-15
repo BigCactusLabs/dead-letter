@@ -184,3 +184,170 @@ def test_attribution_patterns_are_linear_in_killable_process() -> None:
 def test_nested_quote_markers_accept_horizontal_space(tmp_path: Path, space: str) -> None:
     body = f"New.\nOn March 4, Ivan wrote:\n> First\n>\n>{space}> Older."
     assert _markdown(tmp_path, body, thread_mode="structured").endswith("First\n\nOlder.")
+
+
+# Bare header blocks ------------------------------------------------------
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Please read the memo below.\n\nTo: All staff\nSubject: Office closure\n\n"
+        "The office is closed on Friday.",
+        "New contact form submission:\n\nName: Jane Doe\nFrom: jane@example.test\n"
+        "Subject: Refund request\nMessage: I was charged twice for order 1234.",
+        "Notes:\n\nFrom: the warehouse\nDate: tomorrow\n\nPallets arrive at noon.",
+        "Routing:\n\nSent: Monday\nTo: Bob\nSubject: Q2\n\nPlease file it.",
+    ],
+    ids=["to_subject", "from_subject", "from_date", "no_from"],
+)
+def test_header_like_lines_without_an_outlook_block_stay_in_the_body(
+    tmp_path: Path, body: str, mode: ThreadMode
+) -> None:
+    rendered = _markdown(tmp_path, body, thread_mode=mode)
+
+    assert rendered == body
+    assert "##" not in rendered
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        "From: Carol <carol@example.test>\nSent: Monday, March 4, 2024 9:00 AM\n"
+        "To: Nadia\nSubject: Budget",
+        "From: Carol <carol@example.test>\nDate: Monday, March 4, 2024 9:00 AM\nTo: Nadia",
+        "From: Carol <carol@example.test>\nSubject: Budget\nDate: Monday, March 4, 2024",
+    ],
+    ids=["outlook", "from_date_to", "apple_order"],
+)
+def test_outlook_style_header_block_still_starts_history(tmp_path: Path, block: str) -> None:
+    body = f"Latest reply.\n\n{block}\n\nThe Q2 budget is capped at 10k."
+
+    assert _markdown(tmp_path, body) == "Latest reply."
+    structured = _markdown(tmp_path, body, thread_mode=ThreadMode.STRUCTURED)
+    assert structured.startswith("Latest reply.\n\n## ")
+    assert "The Q2 budget is capped at 10k." in structured
+
+
+def test_header_block_counts_from_its_from_line(tmp_path: Path) -> None:
+    body = (
+        "Latest reply.\n\nTo: Nadia\nFrom: Carol <carol@example.test>\n"
+        "Sent: Monday, March 4, 2024 9:00 AM\nSubject: Budget\n\nEarlier text."
+    )
+
+    assert _markdown(tmp_path, body) == "Latest reply.\n\nTo: Nadia"
+
+
+def test_quoted_header_block_still_splits_history(tmp_path: Path) -> None:
+    body = (
+        "Latest reply.\n\n> From: Carol <carol@example.test>\n> Sent: Monday\n"
+        "> To: Nadia\n> Subject: Budget\n>\n> Earlier text."
+    )
+
+    assert _markdown(tmp_path, body) == "Latest reply."
+
+
+# English "On ... wrote:" ------------------------------------------------
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Team,\n\nOn reflection, I agree with what Bob wrote:\n\n"
+        "We need to ship on Friday.\n\nNadia",
+        "Hi Ivan,\n\nOn the budget question, here is what Carol\nwrote:\n\n"
+        '"Spending is capped at 10k."\n\nNadia',
+    ],
+    ids=["one_line", "wrapped"],
+)
+def test_prose_on_wrote_line_stays_in_the_body(
+    tmp_path: Path, body: str, mode: ThreadMode
+) -> None:
+    rendered = _markdown(tmp_path, body, thread_mode=mode)
+
+    assert rendered.replace("\\", "") == body
+
+
+@pytest.mark.parametrize(
+    ("attribution", "history"),
+    [
+        ("On Sat, Carol wrote:", "> oldest"),
+        ("On Sat, Carol wrote:", "\n> oldest"),
+        ("On Mon, Mar 4, 2024 at 9:00 AM Ivan <ivan@example.test> wrote:", "Earlier text."),
+        ("On Mon, Mar 4, 2024 at 9:00 AM Ivan <\nivan@example.test> wrote:", "Earlier text."),
+        ("> On Sat, Carol wrote:", "> > oldest"),
+    ],
+    ids=["quoted_next", "quoted_after_blank", "dated", "dated_wrapped", "quoted_attribution"],
+)
+def test_real_on_wrote_attribution_still_starts_history(
+    tmp_path: Path, attribution: str, history: str
+) -> None:
+    body = f"Latest reply.\n\n{attribution}\n{history}"
+
+    assert _markdown(tmp_path, body) == "Latest reply."
+
+
+def test_reply_header_filters_are_linear_in_killable_process() -> None:
+    script = textwrap.dedent("""\
+        import time
+
+        from dead_letter.core.text_conversation import segment_text_conversation
+
+        candidates = {
+            'on_long_line': 'On ' + 'x' * 100_000 + ' wrote:',
+            'on_short_lines': 'On x wrote:\\n' * 10_000,
+            'on_blank_lines': ('On x wrote:' + '\\n' * 50) * 200,
+            'labels_long_line': 'To: ' + 'x' * 100_000 + '\\nSubject: y',
+            'labels_short_lines': 'To: a\\nSubject: b\\n' * 10_000,
+            'quote_markers': 'From: a\\n' + '> ' * 50_000 + 'To: b',
+        }
+        for name, text in candidates.items():
+            started = time.perf_counter()
+            segment_text_conversation(text)
+            elapsed = time.perf_counter() - started
+            assert elapsed < 2, (name, elapsed)
+        print('filters bounded')
+    """)
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=20, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "filters bounded" in result.stdout
+
+
+
+def test_attribution_splits_at_the_occurrence_that_passed(tmp_path: Path) -> None:
+    body = (
+        "Hi.\n\nOn Sat, Carol wrote:\nthat we should wait.\n\nAgreed.\n\n"
+        "On Sat, Carol wrote:\n> Let's wait."
+    )
+
+    assert _markdown(tmp_path, body) == (
+        "Hi.\n\nOn Sat, Carol wrote:\nthat we should wait.\n\nAgreed."
+    )
+
+
+def test_rejected_label_lines_leave_the_attribution_under_them(tmp_path: Path) -> None:
+    body = (
+        "Please route this.\n\nTo: Bob\nSubject: Q2\n"
+        "On Mon, Mar 4, 2024 at 9:00 AM Carol <carol@example.test> wrote:\n> Earlier question?"
+    )
+
+    assert _markdown(tmp_path, body) == "Please route this.\n\nTo: Bob\nSubject: Q2"
+    assert _markdown(tmp_path, body, thread_mode=ThreadMode.STRUCTURED) == (
+        "Please route this.\n\nTo: Bob\nSubject: Q2\n\n"
+        "## From Carol <carol@example.test> (Mon, Mar 4, 2024 at 9:00 AM)\n\nEarlier question?"
+    )
+
+@pytest.mark.parametrize("gap", ["", "\n"], ids=["direct", "blank_line"])
+def test_attribution_over_an_indented_quote_splits(tmp_path: Path, gap: str) -> None:
+    body = f"Thanks.\n\nOn Saturday, Carol wrote:\n{gap}  > earlier text"
+
+    assert _markdown(tmp_path, body) == "Thanks."
+
+
+
+@pytest.mark.parametrize("opener", ["On the other hand,", "On the other hand,\nsome prose"])
+def test_dated_header_below_rejected_wrapped_candidate(tmp_path: Path, opener: str) -> None:
+    text = f"Thanks.\n\n{opener}\nOn March 4, 2024, Carol wrote:\nold text"
+    assert _markdown(tmp_path, text) == f"Thanks.\n\n{opener}"

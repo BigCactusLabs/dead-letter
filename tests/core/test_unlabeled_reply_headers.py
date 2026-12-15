@@ -391,16 +391,13 @@ BALANCED_BOLD_BLOCKS = {
 
 
 @pytest.mark.parametrize("name", sorted(BALANCED_BOLD_BLOCKS))
-def test_plain_text_bold_header_block_starts_history(name: str, tmp_path: Path) -> None:
+def test_plain_text_bold_pair_alone_stays_authored(name: str, tmp_path: Path) -> None:
     text = f"Latest.\n\n{BALANCED_BOLD_BLOCKS[name]}\n\nEarlier PX-70.\n"
 
-    _front_matter, latest = _convert_text(tmp_path, text, ThreadMode.LATEST)
-    assert latest == "Latest."
-
-    _front_matter, structured = _convert_text(tmp_path, text, ThreadMode.STRUCTURED)
-    body, _, section = structured.partition(HISTORY)
-    assert body == "Latest."
-    assert section.endswith("Earlier PX-70.")
+    for mode in MODES:
+        front_matter, body = _convert_text(tmp_path, text, mode)
+        assert body == text.strip()
+        assert "thread_messages" not in front_matter
 
 
 UNBALANCED_BOLD_BLOCKS = {

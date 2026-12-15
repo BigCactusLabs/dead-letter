@@ -150,6 +150,106 @@ class _BoundedEmailMessage(EmailMessage):
         return self
 
 
+
+_HEADER_FLAGS = re.MULTILINE | re.IGNORECASE
+_ATTRIBUTION_RE = re.compile(
+    "|".join([_WROTE_HEADER, _LOCALIZED_WROTE_HEADER, _ADDRESSED_HEADER, GENERIC_MAIL_SEPARATOR]),
+    _HEADER_FLAGS,
+)
+_FIELD_RE = re.compile(
+    r"(?:> ?)*+[* ]*(From|Sent|To|Subject|Date|Cc|Organization):", re.IGNORECASE,
+)
+_FIELD_BLOCK_RE = re.compile(_FROM_HEADER, _HEADER_FLAGS)
+_QUOTE_BELOW_RE = re.compile(
+    r"\n(?:(?:" + _INDENT_MARKER + r")?" + _SP + r"*\n)*"
+    r"(?:" + _INDENT_MARKER + r")?" + _SP + r"*>"
+)
+
+
+def _qualified_from_lines(lines: list[str]) -> set[int]:
+    """Index From lines with both required fields later in the same run.
+
+    An empty field may put its value on the following line. The base field
+    pattern allows up to two whitespace characters before that value.
+    Work backwards so even a long form with the same label costs one pass.
+    """
+    fields = [_FIELD_RE.match(line) for line in lines]
+    dated: set[int] = set()
+    addressed: set[int] = set()
+    starts: set[int] = set()
+    for i in reversed(range(len(lines))):
+        field = fields[i]
+        if field is None:
+            continue
+        following = i + 1
+        if following < len(lines) and not fields[following] and not lines[i][field.end():].strip(" *"):
+            if not lines[following] and following + 1 < len(lines) and not fields[following + 1]:
+                following += 1
+            following += 1
+        label = field[1].lower()
+        if label in ("sent", "date") or following in dated:
+            dated.add(i)
+        if label in ("to", "subject") or following in addressed:
+            addressed.add(i)
+        if label == "from" and i in dated and i in addressed:
+            starts.add(i)
+    return starts
+
+
+def _plain_headers(text: str) -> Iterator[tuple[int, str, bool]]:
+    """Yield (offset, header, use matched offset) in base pattern priority.
+
+    Only an accepted header consumes later line starts. A rejected attribution
+    can wrap over another header; that line gets its own turn in the loop.
+    """
+    lines = text.split("\n")
+    starts = _qualified_from_lines(lines)
+    offset = consumed = 0
+    for index, line in enumerate(lines):
+        start = offset
+        offset += len(line) + 1
+        if start < consumed:
+            continue
+        match = None
+        if index in starts:
+            # The base field pattern can include the preceding newline, even
+            # before a '>'-quoted field, unlike the attribution alternatives.
+            field_start = start - 1 if start > consumed else start
+            match = _FIELD_BLOCK_RE.match(text, field_start)
+        if match is not None:
+            yield match.start(), match[0], True
+        else:
+            match = _ATTRIBUTION_RE.match(text, start)
+            if match is None:
+                continue
+            english = match[2] is not None
+            if english and not (any(c.isdigit() for c in line) or _QUOTE_BELOW_RE.match(text, match.end())):
+                continue
+            addressed = match["addressed"]
+            yield (
+                match.start("addressed") if addressed else start,
+                addressed or match[0],
+                bool(addressed or english),
+            )
+        consumed = match.end()
+
+
+class _PlainEmailMessage(_BoundedEmailMessage):
+    def read(self) -> _PlainEmailMessage:
+        current = 0
+        previous = ""
+        for position, header, exact in _plain_headers(self.text):
+            if not exact:
+                position = self.text.find(header, current + bool(current))
+            reply = EmailReply(headers=previous, content=self.text[current:position])
+            if reply.content:
+                self.replies.append(reply)
+            current = max(0, position)
+            previous = header
+        self.replies.append(EmailReply(headers=previous, content=self.text[current:]))
+        return self
+
+
 # Outlook-style reply separator line, which opens a From/Sent header block.
 _OUTLOOK_SEPARATOR_RE = re.compile(
     r"^[ \t]*(?:_{20,}|-{3,}[ \t]*(?:Original Message|Ursprüngliche Nachricht|"
@@ -258,7 +358,8 @@ def _read_email_replies(
             message="'count' is passed as positional argument",
             category=DeprecationWarning,
         )
-        message = _BoundedEmailMessage(
+        reader = _PlainEmailMessage if budget is not None else _BoundedEmailMessage
+        message = reader(
             text=protected_text, languages=["en"], _header_regex=_LINEAR_HEADER_RE,
         ).read()
 
@@ -355,6 +456,17 @@ def _bold_header_blocks(source: str) -> Iterator[int]:
     lines = source.split("\n")
     offset = 0
     fence = ""
+    # Index each contiguous bold block once, including very long label runs.
+    recipient = False
+    qualified = set()
+    for index in reversed(range(len(lines))):
+        field = _bold_header_field(lines[index])
+        if field is None:
+            recipient = False
+        elif field in {"to", "subject"}:
+            recipient = True
+        elif field == "date" and recipient:
+            qualified.add(index)
     for index, line in enumerate(lines[:-1]):
         opener = _FENCE_RE.match(line)
         if fence:
@@ -371,7 +483,7 @@ def _bold_header_blocks(source: str) -> Iterator[int]:
             fence = opener.group(1)
         elif (
             _bold_header_field(line) == "from"
-            and _bold_header_field(lines[index + 1]) == "date"
+            and index + 1 in qualified
         ):
             yield offset
         offset += len(line) + 1
