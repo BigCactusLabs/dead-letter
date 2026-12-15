@@ -79,9 +79,22 @@ _LOCALIZED_WROTE_HEADER = (
     ])
     + r"))$"
 )
+# Mail.ru, Yandex and other webmail clients write a reply attribution with
+# no keyword the patterns above know ("<date> от Name <address>:" or
+# "<date>, <time>, \"Name\" <address>:"). Without a keyword, the line must have
+# a time (hh:mm), end with an address in angle brackets and a colon, and be
+# followed by a ``>``-quoted line, after blank lines at most. html-to-markdown
+# doubles the brackets of a linked address. Every lookahead stops at a line
+# end, and the address scan is bounded by whitespace and brackets.
+_ADDRESSED_HEADER = (
+    r"^((?=[^\n]*\d:\d\d)"
+    r"(?=[^\n]*<{1,2}[^\s<>@]+@[^\s<>]+>{1,2}" + _SP + r"?[:：]" + _SP + r"*$)"
+    r"(?>[^\n]*))(?=\n(?:" + _SP + r"*\n)*" + _SP + r"*>)"
+)
 _LINEAR_HEADER_RE = re.compile(
     "|".join([
-        _WROTE_HEADER, _LOCALIZED_WROTE_HEADER, _FROM_HEADER, f"({GENERIC_MAIL_SEPARATOR})",
+        _WROTE_HEADER, _LOCALIZED_WROTE_HEADER, _ADDRESSED_HEADER, _FROM_HEADER,
+        f"({GENERIC_MAIL_SEPARATOR})",
     ]),
     re.MULTILINE | re.IGNORECASE,
 )
@@ -271,6 +284,29 @@ def _outlook_history_boundaries(
             ):
                 header_offset = offset + sum(len(part) + 1 for part in lines[index:block_start])
                 yield offset, header_offset
+        offset += len(line) + 1
+
+
+def _bold_header_field(line: str) -> str | None:
+    """The Outlook field of a bold label line at column zero (``**From:**``)."""
+    if not line.startswith("**"):
+        return None
+    match = _OUTLOOK_HEADER_RE.match(line)
+    return _OUTLOOK_HEADER_FIELDS.get(match.group("label").casefold()) if match else None
+
+
+def _bold_header_blocks(source: str) -> Iterator[int]:
+    """Offsets of bold From lines directly followed by a bold Sent/Date line.
+
+    Outlook and Windows Mail HTML replies set the header block apart with a
+    border, not a separator line; the Markdown projection keeps only the bold
+    labels. Plain-text Outlook history still needs its separator line.
+    """
+    lines = source.split("\n")
+    offset = 0
+    for index, line in enumerate(lines[:-1]):
+        if _bold_header_field(line) == "from" and _bold_header_field(lines[index + 1]) == "date":
+            yield offset
         offset += len(line) + 1
 
 
@@ -599,6 +635,14 @@ def segment_text_conversation(
         (separator - leading, header - leading)
         for separator, header in _outlook_history_boundaries(normalized, column_zero=True)
     ]
+    # A bold block right under a separator already starts that boundary.
+    headers = {header for _separator, header in boundaries}
+    boundaries.extend(
+        (start - leading, start - leading)
+        for start in _bold_header_blocks(normalized)
+        if start - leading not in headers
+    )
+    boundaries.sort()
     authored = source[:boundaries[0][0]].strip() if boundaries else source
     # The latest message spends the shared budget first; history slices that
     # would exceed what remains stay raw QUOTED zones.

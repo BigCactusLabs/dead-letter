@@ -50,6 +50,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (its date), so prose such as `Le client a écrit :` stays in the body. In
   `structured` headings, a sender whose `<address>` was wrapped onto the next
   line no longer renders as `< address>`; this also applies to `On … wrote:`.
+- Two more reply layouts are split from their quoted history. A line that
+  has a time (`hh:mm`), ends in the quoted sender's `<address>` and a colon,
+  and is followed by `>`-quoted text is an attribution line, as Mail.ru
+  (`… от Name <address>:`) and Yandex (`date, time, "Name" <address>:`)
+  write it above an HTML blockquote; plain text is read the same way. A
+  bold From-label line (`**Von:**`, `**От:**`) directly followed by a bold
+  Sent/Date-label line starts history without a separator line, in every
+  supported label language; this is how HTML-derived text renders the Outlook
+  and Windows Mail header block, which the client sets off with a border.
+  Before, only English labels were recognized there. The Russian Outlook
+  labels `От`, `Отправлено` and `Кому` are added. `latest` mode drops that
+  history and `structured` mode renders it as an `## Earlier message`
+  section; before, both modes kept the quoted text in the body. A line
+  without a time or without the bracketed address at its end, a line with no
+  quote under it, and other bold label blocks (`**Organizer:**`, `**When:**`)
+  stay in the body.
 - Body parts that follow one another in `multipart/mixed` (or any multipart
   other than `multipart/alternative`) are all converted, in order (#360).
   Before, a `text/plain` part next to a `text/html` part was dropped, and
