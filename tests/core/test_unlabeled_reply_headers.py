@@ -421,3 +421,87 @@ def test_labels_without_balanced_bold_stay_in_the_body(
     assert "thread_messages" not in front_matter
     assert "## Earlier message" not in body
     assert body.endswith("Earlier PX-70.")
+
+
+# Messages where exactly one requirement of the addressed attribution fails.
+# Each renders as on main before the rule existed: everything stays in the body.
+ONE_ROW_FAILS = {
+    "quoted_line": (
+        "Latest.\n\n> 09:30, Ivan <ivan@example.test>:\n> Question PX-81?\n\nAnswer PX-80.",
+        "Latest.\n\n&gt; 09:30, Ivan <ivan@example.test>:\n&gt; Question PX-81?\n\nAnswer PX-80.",
+    ),
+    "indented_quoted_line": (
+        "Latest.\n\n  > 09:30, Ivan <ivan@example.test>:\n> Question PX-81?\n\nAnswer PX-80.",
+        "Latest.\n\n  &gt; 09:30, Ivan <ivan@example.test>:\n&gt; Question PX-81?\n\n"
+        "Answer PX-80.",
+    ),
+    "ratio_not_a_clock_time": (
+        "Latest.\n\nI proposed the split 70:30 to <sam@example.test>:\n> Mix PX-79.",
+        "Latest.\n\nI proposed the split 70:30 to <sam@example.test>:\n&gt; Mix PX-79.",
+    ),
+    "hour_24": (
+        "Latest.\n\nMeet at 24:00 with <sam@example.test>:\n> Mix PX-79.",
+        "Latest.\n\nMeet at 24:00 with <sam@example.test>:\n&gt; Mix PX-79.",
+    ),
+    "minute_60": (
+        "Latest.\n\nMeet at 12:60 with <sam@example.test>:\n> Mix PX-79.",
+        "Latest.\n\nMeet at 12:60 with <sam@example.test>:\n&gt; Mix PX-79.",
+    ),
+    "second_60": (
+        "Latest.\n\nMeet at 12:30:60 with <sam@example.test>:\n> Mix PX-79.",
+        "Latest.\n\nMeet at 12:30:60 with <sam@example.test>:\n&gt; Mix PX-79.",
+    ),
+}
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("name", sorted(ONE_ROW_FAILS))
+def test_line_missing_one_addressed_requirement_stays_in_the_body(
+    name: str, mode: ThreadMode, tmp_path: Path
+) -> None:
+    text, expected = ONE_ROW_FAILS[name]
+
+    front_matter, body = _convert_text(tmp_path, text, mode)
+
+    assert "thread_messages" not in front_matter
+    assert body == expected
+
+
+@pytest.mark.parametrize("time", ["09:30", "9:30", "23:59:59", "0:00"])
+def test_clock_times_make_an_addressed_attribution(time: str, tmp_path: Path) -> None:
+    text = f"Latest.\n\nTue, 5 Mar 2024 {time} от Ivan <ivan@example.test>:\n> Earlier PX-70.\n"
+
+    _front_matter, latest = _convert_text(tmp_path, text, ThreadMode.LATEST)
+    assert latest == "Latest."
+
+    front_matter, structured = _convert_text(tmp_path, text, ThreadMode.STRUCTURED)
+    assert "thread_messages: 1\n" in front_matter
+    body, _, section = structured.partition(HISTORY)
+    assert body == "Latest."
+    assert section.endswith("Earlier PX-70.")
+
+
+# A fence closes only on a line of its own character, at least as long as the
+# opening run, with nothing after it but whitespace.
+INNER_FENCE_LINES = {
+    "shorter_backticks": ("````", "```"),
+    "other_character": ("```", "~~~"),
+    "info_string": ("```", "```python"),
+}
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("name", sorted(INNER_FENCE_LINES))
+def test_inner_fence_line_does_not_close_the_code_block(
+    name: str, mode: ThreadMode, tmp_path: Path
+) -> None:
+    fence, inner = INNER_FENCE_LINES[name]
+    text = (
+        f"Intro.\n\n{fence}\n{inner}\n**Von:** Bob\n**Gesendet:** Dienstag\n{fence}\n\n"
+        "After PX-76 paragraph."
+    )
+
+    front_matter, body = _convert_text(tmp_path, text, mode)
+
+    assert "thread_messages" not in front_matter
+    assert body == text

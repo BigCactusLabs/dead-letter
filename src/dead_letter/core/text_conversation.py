@@ -83,18 +83,21 @@ _INDENT_SENTINEL_PREFIX = "\ue000dead-letter-indent-"
 _INDENT_SENTINEL_SUFFIX = "\ue001"
 # Mail.ru, Yandex and other webmail clients write a reply attribution with
 # no keyword the patterns above know ("<date> от Name <address>:" or
-# "<date>, <time>, \"Name\" <address>:"). Without a keyword, the line must have
-# a time (hh:mm, no digit on either side), end with an address in angle
-# brackets and a colon, and be followed by a ``>``-quoted line, after blank
-# lines at most. html-to-markdown doubles the brackets of a linked address.
-# The reader matches indentation-protected text, so an indentation marker
-# before the header is not captured and a line holding only one counts as
-# blank. Every lookahead stops at a line end, and the address scan is bounded
-# by whitespace and brackets.
+# "<date>, <time>, \"Name\" <address>:"). Without a keyword, the line must not
+# start with ``>`` after its indentation, must have a clock time (hour 0-23,
+# minute and optional second 00-59, no digit on either side), end with an
+# address in angle brackets and a colon, and be followed by a ``>``-quoted
+# line, after blank lines at most. html-to-markdown doubles the brackets of a
+# linked address. The reader matches indentation-protected text, so an
+# indentation marker before the header is not captured and a line holding
+# only one counts as blank. The marker and indentation are consumed once
+# (atomic), every lookahead stops at a line end, and the address scan is
+# bounded by whitespace and brackets, so each line costs linear time.
 _INDENT_MARKER = re.escape(_INDENT_SENTINEL_PREFIX) + r"[0-9a-f]+" + re.escape(_INDENT_SENTINEL_SUFFIX)
+_CLOCK_TIME = r"(?<!\d)(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?!:?\d)"
 _ADDRESSED_HEADER = (
-    r"^(?:" + _INDENT_MARKER + _SP + r"*)?"
-    r"(?P<addressed>(?=[^\n]*(?<!\d)\d{1,2}:\d\d(?!\d))"
+    r"^(?>(?:" + _INDENT_MARKER + _SP + r"*)?)(?!>)"
+    r"(?P<addressed>(?=[^\n]*" + _CLOCK_TIME + r")"
     r"(?=[^\n]*<{1,2}[^\s<>@]+@[^\s<>]+>{1,2}" + _SP + r"?[:：]" + _SP + r"*$)"
     r"(?>[^\n]*))"
     r"(?=\n(?:" + _SP + r"*(?:" + _INDENT_MARKER + _SP + r"*)?\n)*" + _SP + r"*>)"
@@ -166,6 +169,8 @@ _OUTLOOK_HEADER_RE = re.compile(
     r"^[ \t]*\*{0,2}(?P<label>" + _OUTLOOK_HEADER_LABELS + r")\*{0,2}[ \t\u00a0]?[:：]\*{0,2}",
     re.IGNORECASE,
 )
+# A fenced code delimiter: three or more backticks or tildes.
+_FENCE_RE = re.compile(r"[ \t]*(`{3,}|~{3,})")
 # A label in balanced bold at column zero, colon inside or outside: ``**From:**``
 # or ``**From**:``.
 _BOLD_HEADER_LABEL_RE = re.compile(
@@ -349,13 +354,23 @@ def _bold_header_blocks(source: str) -> Iterator[int]:
     """
     lines = source.split("\n")
     offset = 0
-    in_fence = False
+    fence = ""
     for index, line in enumerate(lines[:-1]):
-        if line.lstrip().startswith(("```", "~~~")):
-            in_fence = not in_fence
+        opener = _FENCE_RE.match(line)
+        if fence:
+            # Only a run of the opening character, at least as long, with
+            # nothing after it closes the block.
+            if (
+                opener
+                and opener.group(1).startswith(fence[0])
+                and len(opener.group(1)) >= len(fence)
+                and not line[opener.end():].strip()
+            ):
+                fence = ""
+        elif opener:
+            fence = opener.group(1)
         elif (
-            not in_fence
-            and _bold_header_field(line) == "from"
+            _bold_header_field(line) == "from"
             and _bold_header_field(lines[index + 1]) == "date"
         ):
             yield offset

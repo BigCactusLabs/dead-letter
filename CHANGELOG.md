@@ -51,8 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `structured` headings, a sender whose `<address>` was wrapped onto the next
   line no longer renders as `< address>`; this also applies to `On … wrote:`.
 - Two more reply layouts are split from their quoted history. A line that
-  has a time (`hh:mm`, not part of a longer digit run such as `1:100`),
-  ends in the quoted sender's `<address>` and a colon, and is followed by
+  is not itself `>`-quoted, has a clock time (hour 0-23, minute and optional
+  second 00-59, not part of a longer digit run, so `1:100`, `70:30` and
+  `24:00` are not times), ends in the quoted sender's `<address>` and a colon, and is followed by
   `>`-quoted text (after empty or whitespace-only lines at most) is an
   attribution line, as Mail.ru (`… от Name <address>:`) and Yandex
   (`date, time, "Name" <address>:`) write it above an HTML blockquote; plain
@@ -67,11 +68,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   separator-backed Outlook block. The Russian Outlook labels `От`,
   `Отправлено` and `Кому` are added. `latest` mode drops that history and
   `structured` mode renders it as an `## Earlier message` section; before,
-  both modes kept the quoted text in the body. A line without a time or
-  without the bracketed address at its end, a line with no quote under it,
-  labels without bold closed around them (`**Von: Berlin`), bold labels in
-  fenced code, and other bold label blocks (`**Organizer:**`, `**When:**`)
-  stay in the body.
+  both modes kept the quoted text in the body. A quoted line, a line without
+  a clock time or without the bracketed address at its end, a line with no
+  quote under it, labels without bold closed around them (`**Von: Berlin`),
+  bold labels in fenced code (a fence closes only on a run of its own
+  character at least as long as the opening one), and other bold label
+  blocks (`**Organizer:**`, `**When:**`) stay in the body.
 - Body parts that follow one another in `multipart/mixed` (or any multipart
   other than `multipart/alternative`) are all converted, in order (#360).
   Before, a `text/plain` part next to a `text/html` part was dropped, and

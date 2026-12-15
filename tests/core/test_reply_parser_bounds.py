@@ -96,6 +96,7 @@ _CONVERSION_SCRIPT = textwrap.dedent("""\
         'bold_labels': '\\n'.join('**From:** x' for _ in range(4000)),
         'addressed_blank_lines': '\\n'.join('1:11 <a@b>:' + '\\n  ' * 400 + '\\nx' for _ in range(40)),
         'addressed_repeats': '\\n\\n'.join(['1:11 <a@b>:'] * 4000) + '\\n> q\\n\\nanswer',
+        'indented_lines': '\\n'.join(' ' * 64 + 'x ' * 16000 for _ in range(20)),
     }
     if shape == 'html_pre':
         body = (
@@ -103,6 +104,15 @@ _CONVERSION_SCRIPT = textwrap.dedent("""\
             '<b>From:</b> A &lt;a@example.test&gt;<br><b>Sent:</b> Monday<br>'
             '<b>To:</b> B<br><b>Subject:</b> synthetic</div><div><pre>'
             + '\\n' * 32000 + 'AUTHORED_END</pre></div></body></html>'
+        )
+        subtype = 'html'
+    elif shape == 'html_pre_indented':
+        body = (
+            '<html><body><p>AUTHORED_START</p><div id="divRplyFwdMsg">'
+            '<b>From:</b> A &lt;a@example.test&gt;<br><b>Sent:</b> Monday<br>'
+            '<b>To:</b> B<br><b>Subject:</b> synthetic</div><div><pre>'
+            + '\\n'.join(' ' * 16000 + 'x y' for _ in range(4))
+            + '\\nAUTHORED_END</pre></div></body></html>'
         )
         subtype = 'html'
     else:
@@ -125,7 +135,7 @@ _CONVERSION_SCRIPT = textwrap.dedent("""\
         rendered = output.read_text()
         for sentinel in ('AUTHORED_START', 'AUTHORED_END'):
             assert rendered.count(sentinel) == 1, sentinel
-        if shape != 'html_pre':
+        if subtype == 'plain':
             # Markdown escapes and blank-line normalization do not remove authored text.
             compact = lambda value: ''.join(
                 value.replace('\\\\', '').replace('&gt;', '>').replace('&lt;', '<').split()
@@ -143,7 +153,7 @@ _CONVERSION_SCRIPT = textwrap.dedent("""\
     "am_line", "am_schrieb", "am_schrieb_colons", "am_lines", "le_ecrit", "le_lines",
     "el_escribio", "quoted_openers", "at_signs",
     "addressed_times", "addressed_tokens", "addressed_lines", "bold_labels",
-    "addressed_blank_lines", "addressed_repeats",
+    "addressed_blank_lines", "addressed_repeats", "indented_lines", "html_pre_indented",
 ])
 def test_reply_parser_conversion_cost_in_killable_process(tmp_path, shape):
     result = subprocess.run(
