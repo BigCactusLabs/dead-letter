@@ -26,7 +26,7 @@ Rules:
 - Writes markdown output unless `dry_run=True`.
 - If `output` is omitted, writes next to source using a slugified subject filename. If the subject slugifies to empty (for example a subject in a non-Latin script with no ASCII decomposition), falls back to the slugified source filename stem, and only then to `email`.
 - A `Subject` with an unsupported or non-text charset decodes as UTF-8 with replacement characters; a malformed RFC 2047 encoded word is kept as its original text. Neither aborts conversion.
-- `embed_inline_images` data URIs are single-line: MIME base64 line folding is removed from the URI, not from attachment bytes.
+- `embed_inline_images` data URIs are single-line and hold only the part's bare `type/subtype` (RFC 2045 token characters, lowercased, no parameters) and the canonical base64 of its decoded bytes; nothing of the transfer-encoded text reaches the Markdown, and attachment bytes are unchanged. An inline part whose type has other characters, or whose payload does not decode, is not embedded and keeps its `cid:` reference.
 - `output` is treated as the Markdown filename when it ends in `.md`, unless it ends with a path separator or names an existing directory; otherwise it is a directory and the slugified filename is written inside it.
 - With `strip_signature_images` or `strip_tracking_pixels`, a stripped inline asset is omitted from rendered Markdown and attachment output only when no remaining body image references its Content-ID. With `embed_inline_images`, rendered data URIs count as references, so embedded images keep their attachment files and metadata.
 - If output path collides, appends incrementing suffix (`-2`, `-3`, ...).

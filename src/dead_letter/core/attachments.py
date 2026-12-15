@@ -74,23 +74,39 @@ def collect_inline_cid_map(raw_attachments: list[dict[str, Any]]) -> dict[str, s
     return mapping
 
 
+# RFC 2045 token characters: US-ASCII except SPACE, CTLs and tspecials.
+_MIME_TOKEN = r"[!#$%&'*+\-.^_`{|}~0-9A-Za-z]+"
+_INLINE_MEDIA_TYPE_RE = re.compile(rf"{_MIME_TOKEN}/{_MIME_TOKEN}")
+
+
 def collect_inline_cid_data_uris(raw_attachments: list[dict[str, Any]]) -> dict[str, str]:
-    """Build CID -> data URI mapping for inline attachments with base64 payloads."""
+    """Build CID -> data URI mapping for inline attachments with base64 payloads.
+
+    The URI is written from the decoded bytes, re-encoded as canonical base64,
+    and a bare ``type/subtype`` of RFC 2045 token characters: nothing of the
+    part's transfer-encoded text reaches the Markdown. A part whose type has
+    other characters or whose payload does not decode is not embedded.
+    """
     mapping: dict[str, str] = {}
     for part in raw_attachments:
         content_id = str(part.get("content-id") or "").strip().strip("<>")
         content_type = str(part.get("mail_content_type") or "").strip().lower()
-        # MIME folds base64 across lines; Markdown destinations cannot contain
-        # that whitespace. Only normalize the URI, never the attachment bytes.
-        payload = "".join(str(part.get("payload") or "").split())
         transfer_encoding = str(part.get("content_transfer_encoding") or "").strip().lower()
 
-        if not content_id or not content_type or not payload:
+        if not content_id or _INLINE_MEDIA_TYPE_RE.fullmatch(content_type) is None:
             continue
         if transfer_encoding != "base64":
             continue
+        # Decode as collect_attachment_parts does, so the embedded image holds
+        # the same bytes a bundle would write.
+        try:
+            decoded = base64.b64decode(str(part.get("payload") or ""))
+        except ValueError:
+            continue
+        if not decoded:
+            continue
 
-        mapping[content_id] = f"data:{content_type};base64,{payload}"
+        mapping[content_id] = f"data:{content_type};base64,{base64.b64encode(decoded).decode('ascii')}"
 
     return mapping
 
