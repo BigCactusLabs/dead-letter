@@ -26,7 +26,9 @@ LINE_BREAKS = tuple(
 
 def _front_block(document: str) -> str:
     assert document.startswith("---\n")
-    return document.split("---\n", 2)[1]
+    block, fence, _body = document.removeprefix("---\n").partition("\n---\n")
+    assert fence
+    return block + "\n"
 
 
 def _assert_exact_and_single_line(front_matter: dict) -> str:
@@ -97,6 +99,19 @@ _TEXT = st.text(
     ),
     max_size=120,
 )
+
+
+@pytest.mark.parametrize(
+    "front_matter",
+    [
+        {"subject": "Plan---", "headers": {"X": "draft\u00a0"}},
+        {"subject": "Plan---"},
+        {"subject": "Re", "headers": {"X": "draft\u00a0"}},
+        {"subject": "Re", "attachments": ["notes\u3000"]},
+    ],
+)
+def test_trailing_unicode_whitespace_and_dashes_round_trip(front_matter: dict) -> None:
+    _assert_exact_and_single_line(front_matter)
 
 
 @given(

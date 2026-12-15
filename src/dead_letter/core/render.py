@@ -325,7 +325,8 @@ def serialize_markdown(rendered: RenderedMarkdown) -> str:
             sort_keys=False,
             allow_unicode=True,
         )
-    yaml_block = yaml_block.strip()
+    # Only the emitter's final newline: a last value may end in Unicode whitespace.
+    yaml_block = yaml_block.removesuffix("\n")
     body = rendered.body.strip()
 
     if body:
