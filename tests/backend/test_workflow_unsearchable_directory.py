@@ -77,7 +77,14 @@ def test_load_still_rejects_regular_file_beside_unsearchable_folder(locked, tmp_
 
 @pytest.mark.parametrize("endpoint", ["watch", "jobs"])
 @pytest.mark.anyio
-async def test_convert_readable_sibling_of_unsearchable_directory(locked, tmp_path, endpoint):
+async def test_convert_readable_sibling_of_unsearchable_directory(locked, tmp_path, endpoint, monkeypatch):
+    # Exercise startup discovery without racing live filesystem notifications
+    # or permission errors from the OS event backend.
+    async def no_arrivals(directory, *, stop_event, **kwargs):
+        yield set()
+        await stop_event.wait()
+
+    monkeypatch.setattr("dead_letter.backend.watch.awatch", no_arrivals)
     inbox = locked.parent
     cabinet = tmp_path / "Cabinet"
     source = inbox / "ok.eml"
