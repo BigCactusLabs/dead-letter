@@ -3,10 +3,54 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import re
+from pathlib import PurePosixPath
 from typing import Any
 
-from dead_letter.core.types import AttachmentPart
+from dead_letter.core.types import AttachmentPart, PartDefect
+
+CALENDAR_TYPES = frozenset({"text/calendar", "application/ics"})
+# Fixed across operating systems. Unknown MIME types use .bin.
+_ATTACHMENT_EXTENSIONS = {
+    "application/json": ".json", "application/pdf": ".pdf", "application/rtf": ".rtf",
+    "application/zip": ".zip", "application/ics": ".ics", "application/xml": ".xml",
+    "audio/mpeg": ".mp3", "audio/wav": ".wav", "image/gif": ".gif",
+    "image/jpeg": ".jpg", "image/png": ".png", "image/svg+xml": ".svg",
+    "image/tiff": ".tif", "image/webp": ".webp", "text/calendar": ".ics",
+    "text/csv": ".csv", "text/html": ".html", "text/plain": ".txt",
+    "text/rtf": ".rtf", "text/vcard": ".vcf", "video/mp4": ".mp4",
+}
+
+
+def generated_attachment_name(index: int, content_type: str, disposition: str, content_id: str) -> str:
+    inline = disposition == "inline" or (not disposition and content_id)
+    prefix = "inline" if inline else "attachment"
+    extension = _ATTACHMENT_EXTENSIONS.get(content_type, ".bin")
+    return f"{prefix}-{index}{extension}"
+
+
+def decode_mime_base64(payload: bytes | str) -> bytes:
+    """Ignore MIME noise, repair missing padding, and stop at the first padded quantum."""
+    if isinstance(payload, str):
+        payload = payload.encode("utf-8")
+    try:
+        return base64.b64decode(payload, validate=True)
+    except binascii.Error:
+        pass
+    data = re.sub(rb"[^A-Za-z0-9+/=]+", b"", payload)
+    # CPython versions disagree on data after a complete padded quantum.
+    # Ignore stray padding, recognizing a terminator only at a legal offset.
+    ignored = 0
+    for padding in re.finditer(rb"=+", data):
+        offset = (padding.start() - ignored) % 4
+        count = padding.end() - padding.start()
+        if offset in (2, 3) and offset + count >= 4:
+            data = data[:padding.start()]
+            break
+        ignored += count
+    data = data.replace(b"=", b"")
+    return base64.b64decode(data + b"=" * (-len(data) % 4), validate=True)
 
 
 def _sanitize_attachment_filename(raw_name: object, *, fallback: str = "attachment") -> str:
@@ -17,7 +61,15 @@ def _sanitize_attachment_filename(raw_name: object, *, fallback: str = "attachme
     parts = [part for part in re.split(r"[\\/]+", name) if part not in {"", ".", ".."}]
     if not parts:
         return fallback
-    return parts[-1]
+    basename = parts[-1]
+    if len(basename.encode("utf-8")) <= 240:
+        return basename
+    path = PurePosixPath(basename)
+    # Keep at least one complete stem character even if the extension alone
+    # exceeds the component budget. The filesystem still has room for -N.
+    stem = path.stem.encode("utf-8")
+    suffix = path.suffix.encode("utf-8")[:240 - len(path.stem[0].encode("utf-8"))].decode("utf-8", "ignore")
+    return stem[:240 - len(suffix.encode("utf-8"))].decode("utf-8", "ignore") + suffix
 
 
 def collect_attachment_names(raw_attachments: list[dict[str, Any]]) -> list[str]:
@@ -48,7 +100,7 @@ def collect_inline_cid_data_uris(raw_attachments: list[dict[str, Any]]) -> dict[
         content_id = str(part.get("content-id") or "").strip().strip("<>")
         content_type = str(part.get("mail_content_type") or "").strip().lower()
         # MIME folds base64 across lines; Markdown destinations cannot contain
-        # that whitespace. Only normalize the URI, never the attachment bytes.
+        # that whitespace. Encode the same bytes the bundle would write.
         payload = "".join(str(part.get("payload") or "").split())
         transfer_encoding = str(part.get("content_transfer_encoding") or "").strip().lower()
 
@@ -57,7 +109,12 @@ def collect_inline_cid_data_uris(raw_attachments: list[dict[str, Any]]) -> dict[
         if transfer_encoding != "base64":
             continue
 
-        mapping[content_id] = f"data:{content_type};base64,{payload}"
+        try:
+            decoded = decode_mime_base64(payload)
+        except binascii.Error:
+            continue
+        canonical = base64.b64encode(decoded).decode("ascii")
+        mapping[content_id] = f"data:{content_type};base64,{canonical}"
 
     return mapping
 
@@ -71,7 +128,9 @@ def _encode_payload_with_fallback(payload: str, charset: str) -> bytes:
         return payload.encode("utf-8", errors="replace")
 
 
-def collect_attachment_parts(raw_attachments: list[dict[str, Any]]) -> list[AttachmentPart]:
+def collect_attachment_parts(
+    raw_attachments: list[dict[str, Any]], *, defects: list[PartDefect] | None = None,
+) -> list[AttachmentPart]:
     """Decode raw attachment payloads for bundle-writing workflows."""
     parts: list[AttachmentPart] = []
 
@@ -80,20 +139,27 @@ def collect_attachment_parts(raw_attachments: list[dict[str, Any]]) -> list[Atta
         # An explicitly empty payload is a valid zero-byte attachment.
         # Metadata-only entries still must not invent an attachment file.
         raw_payload = part.get("payload")
-        if not filename or raw_payload is None:
+        if not filename:
             continue
-        payload = str(raw_payload)
 
         transfer_encoding = str(part.get("content_transfer_encoding") or "").strip().lower()
         charset = str(part.get("charset") or "utf-8").strip() or "utf-8"
 
-        if transfer_encoding == "base64":
-            try:
-                decoded = base64.b64decode(payload)
-            except Exception:
-                continue
-        else:
-            decoded = _encode_payload_with_fallback(payload, charset)
+        try:
+            if raw_payload is None:
+                raise ValueError("missing attachment payload")
+            payload = str(raw_payload)
+            decoded = (
+                decode_mime_base64(payload) if transfer_encoding == "base64"
+                else _encode_payload_with_fallback(payload, charset)
+            )
+        except ValueError:
+            if defects is not None:
+                defects.append(PartDefect(
+                    part_id=filename, code="mime_defect", severity="warning",
+                    message=f"Attachment {filename!r} has no decodable payload",
+                ))
+            continue
 
         parts.append(
             AttachmentPart(
@@ -109,11 +175,11 @@ def collect_attachment_parts(raw_attachments: list[dict[str, Any]]) -> list[Atta
 
 
 def extract_calendar_parts(raw_attachments: list[dict[str, Any]]) -> list[str]:
-    """Decode text/calendar attachment payloads as UTF-8 strings."""
+    """Decode calendar attachment payloads as UTF-8 strings."""
     parts: list[str] = []
     for part in raw_attachments:
         content_type = str(part.get("mail_content_type") or "").lower()
-        if "text/calendar" not in content_type:
+        if content_type not in CALENDAR_TYPES:
             continue
 
         payload = str(part.get("payload") or "")
@@ -121,8 +187,8 @@ def extract_calendar_parts(raw_attachments: list[dict[str, Any]]) -> list[str]:
 
         if transfer_encoding == "base64":
             try:
-                decoded = base64.b64decode(payload).decode("utf-8", errors="replace")
-            except Exception:
+                decoded = decode_mime_base64(payload).decode("utf-8", errors="replace")
+            except binascii.Error:
                 continue
             parts.append(decoded)
             continue

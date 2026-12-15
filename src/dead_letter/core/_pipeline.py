@@ -725,6 +725,10 @@ def _build_pipeline_snapshot(
     if parsed is None:
         parsed = parse_eml(source, **_parse_options(options, include_attachment_payloads))
     referenced_attachments = len(parsed.attachments)
+    if include_attachment_payloads and len(parsed.attachment_parts) != referenced_attachments:
+        # Keep the original reference count for discard diagnostics, but only
+        # list files for which the parser actually recovered bytes.
+        parsed = replace(parsed, attachments=[part.filename for part in parsed.attachment_parts])
 
     stripped_images: list[StrippedImage] = []
     filtered_html_body = parsed.html_body
