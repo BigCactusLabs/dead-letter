@@ -56,6 +56,8 @@ Flags (`store_true`, default `false`, except `--strip-hidden-text`, which defaul
   - without `--output`, directory conversions write the report to the input directory root
   - report `results[].source` uses the source basename for file mode and source-relative POSIX paths for directory mode
 
+A failed `.eml` conversion prints one line to stderr as `<name>: <code>: <message>` and results in exit status `1`. File mode uses the input basename, and directory mode uses source-relative paths. When the conversion provides no error code, the CLI uses `conversion_error`. An unsupported input file also produces one stderr line and exit status `1`.
+
 Backward compatibility: bare `dead-letter <path>` (without `convert` subcommand) is treated as `dead-letter convert <path>` when the first argument is not a registered subcommand and does not start with `-`.
 
 ### `dead-letter doctor [--json]`
@@ -69,6 +71,8 @@ Validates runtime environment. Checks:
 5. Experimental analysis (`typesafe_analysis`): whether the TypeSafe SDK is installed and `TYPESAFE_API_KEY` is set. Presence only; the provider is never contacted, and the check is `skip` unless both are present
 6. Inbox path readable and traversable (from saved settings)
 7. Cabinet path writable and traversable, confirmed by a temp-file write probe (from saved settings)
+
+Suggested `mkdir -p` and `ls -la` commands quote configured path arguments for POSIX shells where needed.
 
 Exit codes:
 
