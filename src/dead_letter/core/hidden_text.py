@@ -95,8 +95,10 @@ _MAY_CONTAIN_HIDDEN_RE = re.compile(
 )
 _COLOR_DECL_RE = re.compile(
     r"(?<![\w-])(?:(background(?:-color)?)|color)\s*:\s*([^;\"'<>]{1,200})"
-    r"|(?<![\w-])(bgcolor|color|text)\s*=\s*[\"']?\s*([^\"'\s>]{1,64})",
-    re.IGNORECASE,
+    # An attribute value, then the character after it: the pre-check uses the
+    # value only when that character shows it is complete (see _colors_may_hide).
+    r"|(?<![\w-])(bgcolor|color|text)\s*=\s*([\"']?)([^\"'\s>&]{0,64})(.?)",
+    re.IGNORECASE | re.DOTALL,
 )
 
 _STYLE_OPEN_RE = re.compile(r"<style\b[^>]{0,200}>", re.IGNORECASE)
@@ -142,6 +144,8 @@ _FUNC_COLOR_RE = re.compile(r"^(rgba?|hsla?)\(([^)]*)\)$")
 _HEX_RE = re.compile(r"^[0-9a-f]+$")
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 _ASCII_WHITESPACE = " \t\n\f\r"
+_ATTR_VALUE_END = frozenset(("", ">", *_ASCII_WHITESPACE))
+_MAX_NAMED_COLOR_LEN = 20  # "lightgoldenrodyellow"
 _BG_TOKEN_RE = re.compile(r"[a-z-]+\([^)]*\)|[^\s,/]+")
 
 _RELATIVE_FONT_UNITS = frozenset({"em", "%", "ex", "ch", "lh", "cap", "ic"})
@@ -349,7 +353,9 @@ def _parse_legacy_color(value: str) -> Color | None:
     if not value:
         return None
     value = value.strip(_ASCII_WHITESPACE)
-    key = value.lower() if value.isascii() else ""
+    # Later steps read at most the first 128 characters.
+    value = value[:128]
+    key = value.lower() if len(value) <= _MAX_NAMED_COLOR_LEN and value.isascii() else ""
     if key == "transparent":
         return None
     named = _NAMED_COLORS.get(key)
@@ -481,8 +487,15 @@ def _colors_may_hide(html: str) -> bool:
     """Stage 2 pre-check: could any declared colour pair hide text?"""
     foregrounds: set[Color] = set()
     backgrounds: set[Color] = set()
-    for bg_prop, css_value, attr_name, attr_value in _COLOR_DECL_RE.findall(html):
+    for bg_prop, css_value, attr_name, quote, attr_value, after in _COLOR_DECL_RE.findall(html):
         if attr_name:
+            # A legacy colour depends on the whole value (a whitespace-only
+            # value is black), so a value seen only in part (inner or only
+            # whitespace, empty quotes, a character reference, or cut at 64
+            # characters) leaves the decision to the DOM walk.
+            complete = after == quote if quote else after in _ATTR_VALUE_END
+            if not attr_value or not complete:
+                return True
             color = _parse_legacy_color(attr_value)
             if color is None:
                 continue

@@ -12,12 +12,13 @@ from pathlib import Path
 
 import pytest
 
-from dead_letter.core import convert
+from dead_letter.core import _html_parser, convert
 from dead_letter.core.hidden_text import (
     REASON_COLOR_TRANSPARENT,
     REASON_MATCHING_BG_COLOR,
     HiddenTextStats,
     _parse_legacy_color,
+    strip_hidden_from_tree,
     strip_hidden_html,
 )
 
@@ -146,3 +147,75 @@ def test_convert_keeps_font_text_with_legacy_only_colour_values(tmp_path: Path) 
     assert result.output is not None
     body = result.output.read_text(encoding="utf-8").split("\n---\n", 1)[1]
     assert "ONE TWO THREE FOUR" in body
+
+
+def test_legacy_colour_parsing_bounds_long_values() -> None:
+    # Only the first 128 characters (after stripping) affect the result.
+    value = "#" + "0" * 126 + "f" + "x" * 1_000_000
+    assert _parse_legacy_color(value) == (0, 0, 240, 1.0)
+    assert _parse_legacy_color("  red" + " " * 1_000_000) == (255, 0, 0, 1.0)
+    assert _parse_legacy_color("\U0001F600" * 1_000_000) == (0, 0, 0, 1.0)
+
+
+_LONG_LEGACY = "#" + "0" * 63 + "ab" * 30
+
+
+def _walk_only(html: str) -> str:
+    tree = _html_parser.parse_html(html)
+    strip_hidden_from_tree(tree, HiddenTextStats())
+    return tree.body.html
+
+
+def _convert_body(tmp_path: Path, html: str) -> str:
+    msg = EmailMessage()
+    msg["From"] = "alice@example.com"
+    msg["To"] = "bob@example.com"
+    msg["Subject"] = "Pre-check"
+    msg.set_content(html, subtype="html")
+    eml = tmp_path / "message.eml"
+    eml.write_bytes(bytes(msg))
+    result = convert(eml, output=tmp_path / "message.md")
+    assert result.success, result.error
+    assert result.output is not None
+    return result.output.read_text(encoding="utf-8").split("\n---\n", 1)[1]
+
+
+def _hex(color: tuple | None) -> str:
+    assert color is not None
+    return "#%02x%02x%02x" % color[:3]
+
+
+@pytest.mark.parametrize(
+    ("fg_attr", "bg"),
+    [
+        # Whitespace-only is black under the legacy rules.
+        ('color=" "', "#000000"),
+        ("color='\t'", "#000000"),
+        # A value with inner whitespace: its prefix "#ff" names another colour.
+        ('color="#ff ff ff"', "#ffffff"),
+        # Longer than the pre-check's 64-character window.
+        (f'color="{_LONG_LEGACY}"', _hex(_parse_legacy_color(_LONG_LEGACY))),
+        # A character reference: the walk sees the decoded value.
+        ('color="&#35;ffffff"', "#ffffff"),
+    ],
+)
+def test_precheck_never_skips_a_walk_that_strips_legacy_colours(
+    tmp_path: Path, fg_attr: str, bg: str
+) -> None:
+    html = (
+        "<p>Visible greeting.</p>"
+        f'<table><tr><td bgcolor="{bg}"><font {fg_attr}>SECRET_PAYLOAD</font></td></tr></table>'
+    )
+    assert "SECRET_PAYLOAD" not in _walk_only(html)
+
+    stripped, stats = _strip(html)
+    assert "SECRET_PAYLOAD" not in stripped
+    assert REASON_MATCHING_BG_COLOR in stats.reasons
+    body = _convert_body(tmp_path, html)
+    assert "SECRET_PAYLOAD" not in body
+    assert "Visible greeting." in body
+
+
+def test_long_legacy_value_prefix_names_another_colour() -> None:
+    # Guards the parametrized case above: the 64-character prefix differs.
+    assert _parse_legacy_color(_LONG_LEGACY[:64]) != _parse_legacy_color(_LONG_LEGACY)
