@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,9 +28,9 @@ def default_settings_path() -> Path:
 def path_is_within(path: Path, root: Path) -> bool:
     """Compare resolved paths, including filesystem aliases of existing ancestors.
 
-    The remaining components below a missing root's last existing ancestor
-    must match exactly. A volume without inode information still gets the
-    resolved lexical check.
+    If the root cannot be inspected, match its nearest accessible ancestor
+    by identity and the remaining components exactly. Volumes without inode
+    information still get the resolved lexical check.
     """
     if path.is_relative_to(root):
         return True
@@ -38,7 +39,7 @@ def path_is_within(path: Path, root: Path) -> bool:
         try:
             root_stat = anchor.stat()
             break
-        except (FileNotFoundError, NotADirectoryError):
+        except OSError:
             if anchor == anchor.parent:
                 return False
             anchor = anchor.parent
@@ -49,7 +50,7 @@ def path_is_within(path: Path, root: Path) -> bool:
         try:
             if os.path.samestat(ancestor.stat(), root_stat):
                 return path.relative_to(ancestor).parts[:len(tail)] == tail
-        except (FileNotFoundError, NotADirectoryError):
+        except OSError:
             continue
     return False
 
@@ -100,10 +101,12 @@ class SettingsStore:
             )
         except (KeyError, TypeError, ValueError):
             return None
-        if settings.inbox_path.exists() and not settings.inbox_path.is_dir():
-            return None
-        if settings.cabinet_path.exists() and not settings.cabinet_path.is_dir():
-            return None
+        for folder in (settings.inbox_path, settings.cabinet_path):
+            try:
+                if not stat.S_ISDIR(folder.stat().st_mode):
+                    return None
+            except OSError:
+                continue
         return settings
 
     def save(self, *, inbox_path: str | Path, cabinet_path: str | Path) -> WorkflowSettings:
