@@ -110,9 +110,10 @@ def test_aliased_cabinet_remains_intact_for_file_directory_and_watch(client, tmp
     assert kept.read_bytes() == payload
 
 
-def test_watch_rejects_nul_in_path(client, tmp_path):
+@pytest.mark.parametrize("path", ["mail\x00box", "bad\x00/../Inbox"])
+def test_watch_rejects_nul_in_path(client, tmp_path, path):
     assert configure(client, tmp_path / "Inbox", tmp_path / "Cabinet").status_code == 200
-    response = client.post("/api/watch", json={"path": "mail\x00box"})
+    response = client.post("/api/watch", json={"path": path})
     assert response.status_code == 400
     assert response.json()["errors"][0]["code"] == "invalid_request"
     assert client.get("/api/watch").json()["active"] is False

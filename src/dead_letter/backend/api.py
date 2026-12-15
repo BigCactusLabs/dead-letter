@@ -462,6 +462,8 @@ def create_app(
     watch_jobs = _SettingsBackedJobCreator()
 
     def _resolve_watch_target(path: str) -> Path:
+        if "\x00" in path:
+            raise ValueError("watch path contains a NUL byte")
         raw_path = Path(path).expanduser()
         if raw_path.is_absolute():
             return raw_path.resolve()

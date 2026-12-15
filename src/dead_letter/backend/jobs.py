@@ -107,6 +107,7 @@ class _JobRecord:
     finished_at: datetime | None = None
     origin: str = "manual"
     cancel_requested: bool = False
+    eml_cancellation_sealed: bool = False
     mbox_runner: MboxJobRunner | None = None
     mbox_slot_held: bool = False
 
@@ -570,7 +571,7 @@ class JobManager:
             if record is None:
                 return None
 
-            if record.status in TERMINAL_STATUSES:
+            if record.status in TERMINAL_STATUSES or record.eml_cancellation_sealed:
                 return JobCancelResponse(id=job_id, status=record.status, accepted=False)
 
             if record.mbox_runner is not None:
@@ -987,6 +988,10 @@ class JobManager:
         except Exception as exc:
             await self._record_run_failure(job_id, exc, transition=False)
 
+        # Seal the cancel decision and capture report inputs in one critical
+        # section. Keep the job running until its report has been published.
+        report_inputs: dict[str, object] | None = None
+        report_file = None
         async with self._lock:
             record = self._jobs[job_id]
             if record.status in TERMINAL_STATUSES:
@@ -1000,14 +1005,7 @@ class JobManager:
             else:
                 final_status = "succeeded"
 
-        # Write report if enabled. The inputs are captured under the lock; the
-        # report is built and written in a worker thread without it. The job
-        # stays non-terminal until the locked section below records the report
-        # path and applies the terminal status together.
-        report_inputs: dict[str, object] | None = None
-        report_file = None
-        async with self._lock:
-            record = self._jobs[job_id]
+            record.eml_cancellation_sealed = True
             if record.request.options.report:
                 started = record.started_at or record.created_at
                 report_inputs = {
@@ -1029,8 +1027,7 @@ class JobManager:
             if record is not None and report_file is not None:
                 record.report_path = str(report_file)
             if record is not None and final_status is not None and record.status not in TERMINAL_STATUSES:
-                status_to_apply = "cancelled" if record.cancel_requested else final_status
-                self._transition(record, status_to_apply)
+                self._transition(record, final_status)
             input_path = None if record is None else Path(record.request.input_path)
         if input_path is not None and input_path.name.startswith("_batch-") and input_path.is_dir():
             try:
