@@ -23,6 +23,7 @@ from dead_letter.core.hidden_text import (
     may_contain_hidden_html,
     strip_hidden_html,
     strip_unicode_tags,
+    strip_unicode_tags_from_headers,
 )
 from dead_letter.core.html_conversation import segment_html_conversation
 from dead_letter.core.image_filter import filter_images_with_remaining_cids
@@ -747,6 +748,15 @@ def _build_pipeline_snapshot(
         cleaned_text_body = strip_unicode_tags(parsed.text_body, hidden_text_stats)
         if cleaned_text_body != parsed.text_body:
             parsed = replace(parsed, text_body=cleaned_text_body)
+    if hidden_text_stats is not None:
+        # Every reader of subject, sender and headers (front matter, output
+        # name, snapshot and analysis request) reads this parsed object.
+        # Runs are counted once, in the headers they were decoded from.
+        cleaned_headers = strip_unicode_tags_from_headers(parsed.headers, hidden_text_stats)
+        cleaned_subject = strip_unicode_tags(parsed.subject)
+        cleaned_sender = strip_unicode_tags(parsed.sender)
+        if (cleaned_headers, cleaned_subject, cleaned_sender) != (parsed.headers, parsed.subject, parsed.sender):
+            parsed = replace(parsed, headers=cleaned_headers, subject=cleaned_subject, sender=cleaned_sender)
     stripped_cids = {
         s.reference.removeprefix("cid:")
         for s in stripped_images

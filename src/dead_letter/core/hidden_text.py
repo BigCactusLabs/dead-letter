@@ -80,8 +80,11 @@ _UNICODE_TAG_RE = re.compile("[\U000e0000-\U000e007f]+")
 # encodings (entities, CSS escapes, CSS comments) that could disguise one.
 # Colour-based hiding is covered by the stage 2 scan below. Possessive
 # quantifiers keep the ``style`` branch linear on unterminated quotes.
+# ``title``, ``noscript``, ``template``: the walk removes their text from
+# ``<head>``, where nh3 would keep it although a mail client never shows it.
 _MAY_CONTAIN_HIDDEN_RE = re.compile(
     r"display\s*:\s*none"
+    r"|<(?:title|noscript|template)\b"
     r"|\bhidden\b"
     r"|visibility\s*:\s*collapse"
     r"|mso-hide"
@@ -93,23 +96,26 @@ _MAY_CONTAIN_HIDDEN_RE = re.compile(
     r"|style\s*=\s*(?:[^\"'\s>]|\"(?:[^\"&\\/]|/(?!\*))*+(?:[&\\]|/\*)|'(?:[^'&\\/]|/(?!\*))*+(?:[&\\]|/\*))",
     re.IGNORECASE,
 )
+# The attribute branch takes the whole value as the parser will, quoted or not.
 _COLOR_DECL_RE = re.compile(
     r"(?<![\w-])(?:(background(?:-color)?)|color)\s*:\s*([^;\"'<>]{1,200})"
-    r"|(?<![\w-])(bgcolor|color|text)\s*=\s*[\"']?\s*([^\"'\s>]{1,64})",
+    r"|(?<![\w-])(bgcolor|color|text)\s*=\s*(\"[^\"]*+\"|'[^']*+'|[^\s>]*+)",
     re.IGNORECASE,
 )
 
-_STYLE_OPEN_RE = re.compile(r"<style\b[^>]{0,200}>", re.IGNORECASE)
+# The open tag's end is found with ``str.find``, so its attributes have no length cap.
+_STYLE_OPEN_RE = re.compile(r"<style\b", re.IGNORECASE)
 _STYLE_CLOSE_RE = re.compile(r"</style\s*>", re.IGNORECASE)
 # ``&``: a sheet inside <svg>/<math> has its character references decoded by
 # the parser, so its raw text is not what the walk will see.
 _STYLE_BLOCK_UNSAFE_RE = re.compile(r"[<>\"'&]")
 # A font or font-size declaration, then (in its value) a size that could be
-# zero or unreadably small. Scanned declaration by declaration so the value
-# length is unbounded without quadratic rescans.
+# zero or unreadably small: an absolute size up to 2, or any relative size
+# below 1em / 100%, since nested relative sizes compound. Scanned declaration
+# by declaration so the value length is unbounded without quadratic rescans.
 _FONT_DECL_RE = re.compile(r"font(?:-size)?\s*:", re.IGNORECASE)
 _FONT_VALUE_RE = re.compile(r"[^;\"'<>]*+")
-_FONT_SMALL_RE = re.compile(r"(?<![\w.#/])[+-]?(?:0|[12](?!\d)|\.\d|(?:[3-9]|10)(?:\.\d*)?%)")
+_FONT_SMALL_RE = re.compile(r"(?<![\w.#/])[+-]?(?:0|[12](?!\d)|\.\d|\d{1,2}(?:\.\d*)?%)")
 _SHEET_TOKEN_RE = re.compile(r"[{};\"']|/\*")
 _SHEET_BLOCK_END_RE = re.compile(r"[{}\"']|/\*")
 _STRING_END_RES = {'"': re.compile(r'["\n]'), "'": re.compile(r"['\n]")}
@@ -148,8 +154,10 @@ _HIDDEN_OVERFLOW = frozenset({"hidden", "clip"})
 _SIZE_PROPS = ("max-height", "height", "width", "max-width")
 _OVERFLOW_PROPS = ("overflow", "overflow-x", "overflow-y")
 
-# Not rendered as body text; nh3 owns their removal.
+# Not rendered as body text; nh3 owns their removal, except that the walk
+# removes <head> and <title> text nh3 would keep.
 _SKIP_TAGS = frozenset({"head", "style", "script", "title", "template"})
+_HEAD_TEXT_TAGS = frozenset({"title", "noscript", "template"})
 # Replaced/visible-in-their-own-right elements: never pruned as "empty".
 _REPLACED_TAGS = frozenset({
     "img", "hr", "svg", "video", "audio", "picture", "canvas", "iframe",
@@ -232,8 +240,8 @@ class HiddenTextStats:
 class _Style:
     subtree_reason: str | None = None
     visibility: bool | None = None  # True hidden, False visible, None inherit
-    # ("px", size) at or below the tiny limit, ("rel", factor of the parent
-    # size), False readable, None inherit.
+    # ("px", size) in pixels, ("rel", factor of the parent size), False a
+    # size this module cannot compute (keywords, calc()), None inherit.
     font_size: tuple[str, float] | Literal[False] | None = None
     fg: Any = _NOCHANGE
     bg: Any = _NOCHANGE
@@ -250,6 +258,23 @@ def strip_unicode_tags(text: str, stats: HiddenTextStats | None = None) -> str:
     if runs and stats is not None:
         stats.count += runs
         stats.reasons.add(REASON_UNICODE_TAG)
+    return cleaned
+
+
+def strip_unicode_tags_from_headers(
+    headers: dict[str, Any], stats: HiddenTextStats | None = None
+) -> dict[str, Any]:
+    """Strip Unicode Tag characters from header values, keys unchanged.
+
+    Strings and strings inside lists are cleaned; other values are kept as they are.
+    """
+    cleaned: dict[str, Any] = {}
+    for name, value in headers.items():
+        if isinstance(value, str):
+            value = strip_unicode_tags(value, stats)
+        elif isinstance(value, list):
+            value = [strip_unicode_tags(item, stats) if isinstance(item, str) else item for item in value]
+        cleaned[name] = value
     return cleaned
 
 
@@ -290,13 +315,17 @@ def _without_style_sheets(html: str) -> str | None:
     pieces: list[str] = []
     sheets: list[str] = []
     position = 0
-    for opening in _STYLE_OPEN_RE.finditer(html):
-        if opening.start() < position:
-            continue
-        close = _STYLE_CLOSE_RE.search(html, opening.end())
+    while True:
+        opening = _STYLE_OPEN_RE.search(html, position)
+        if opening is None:
+            break
+        tag_end = html.find(">", opening.end())
+        if tag_end < 0:
+            return None
+        close = _STYLE_CLOSE_RE.search(html, tag_end + 1)
         if close is None:
             return None
-        inner = html[opening.end():close.start()].strip()
+        inner = html[tag_end + 1:close.start()].strip()
         if inner.startswith("<!--"):
             inner = inner[4:]
         if inner.endswith("-->"):
@@ -445,6 +474,12 @@ def _colors_may_hide(html: str) -> bool:
     backgrounds: set[Color] = set()
     for bg_prop, css_value, attr_name, attr_value in _COLOR_DECL_RE.findall(html):
         if attr_name:
+            if attr_value[:1] in ("'", '"'):
+                if len(attr_value) < 2 or attr_value[-1] != attr_value[0]:
+                    return True  # unterminated quote: the parser's value is unclear
+                attr_value = attr_value[1:-1]
+            if "&" in attr_value:
+                return True  # a character reference the parser decodes
             color = _parse_color(attr_value.lower(), legacy=True)
             if color is None:
                 continue
@@ -520,7 +555,7 @@ def _number_unit(token: str) -> tuple[float, str] | None:
 
 
 def _font_size_state(value: str) -> tuple[str, float] | Literal[False] | None:
-    """``("px", n)``: zero or tiny. ``("rel", f)``: f times the parent. False: readable. None: inherits."""
+    """``("px", n)``: n pixels. ``("rel", f)``: f times the parent. False: not computed. None: inherits."""
     if value in _INHERIT_KEYWORDS or value in ("larger", "smaller") or not value:
         return None
     parsed = _number_unit(value)
@@ -537,7 +572,7 @@ def _font_size_state(value: str) -> tuple[str, float] | Literal[False] | None:
     if unit in _RELATIVE_FONT_UNITS:
         return None
     pixels = _ABSOLUTE_FONT_UNIT_PX.get(unit)
-    if pixels is not None and number * pixels <= _MAX_TINY_FONT_PX:
+    if pixels is not None:
         return ("px", number * pixels)
     return False
 
@@ -1055,14 +1090,26 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
     subtree_remove: list[Any] = []
     prune: list[Any] = []
 
-    # Stack entries: (element, vis_hidden, fs_px, fg, bg) inherited from the
-    # parent. fs_px is the font size when it is at or below the tiny limit,
-    # else None.
-    stack: list[tuple[Any, bool, float | None, Any, Any]] = [(root, False, None, None, None)]
+    # Stack entries: (element, vis_hidden, fs_px, fs_factor, fg, bg) inherited
+    # from the parent. fs_px is the computed font size in pixels, or None when
+    # it is not known; fs_factor is then the product of the relative sizes
+    # declared since the last size that was known or not computable.
+    stack: list[tuple[Any, bool, float | None, float, Any, Any]] = [(root, False, None, 1.0, None, None)]
     while stack:
-        node, vis_hidden, fs_px, fg, bg = stack.pop()
+        node, vis_hidden, fs_px, fs_factor, fg, bg = stack.pop()
         tag = node.tag
         if tag in _SKIP_TAGS:
+            # A mail client never shows <head> or <title> text, but nh3 keeps
+            # title and noscript text: remove them so the output does not
+            # depend on whether this walk ran.
+            if tag == "head":
+                child = node.child
+                while child is not None:
+                    if child.tag in _HEAD_TEXT_TAGS and not _is_blank(child.text(deep=True, separator="")):
+                        subtree_remove.append(child)
+                    child = child.next
+            elif tag == "title" and not _is_blank(node.text(deep=True, separator="")):
+                subtree_remove.append(node)
             continue
         attrs = node.attributes
         sheet_text = sheet_styles.get(node.mem_id) if sheet_styles else None
@@ -1090,17 +1137,20 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
                     vis_hidden = style.visibility
                 size = style.font_size
                 if size is False:
-                    fs_px = None
+                    fs_px, fs_factor = None, 1.0
                 elif size is not None:
                     kind, number = size
-                    if kind == "rel":
-                        if fs_px is not None:
-                            number *= fs_px
-                        elif number <= _MAX_TINY_FONT_FACTOR:
-                            number *= 16.0  # tiny against any parent a client renders
-                        else:
-                            number = math.inf
-                    fs_px = number if number <= _MAX_TINY_FONT_PX else None
+                    if kind == "px":
+                        fs_px, fs_factor = number, 1.0
+                    elif fs_px is not None:
+                        fs_px *= number
+                        if number <= _MAX_TINY_FONT_FACTOR:
+                            fs_px = min(fs_px, number * 16.0)  # tiny for any parent size
+                    else:
+                        fs_factor *= number
+                        if fs_factor <= _MAX_TINY_FONT_FACTOR:
+                            # Tiny against any parent a client renders.
+                            fs_px, fs_factor = fs_factor * 16.0, 1.0
                 new_fg = style.fg
                 if new_fg is _NOCHANGE:
                     attr_fg = attrs.get("color") if tag == "font" else (
@@ -1143,7 +1193,8 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
                 subtree_remove.append(target)
             continue
 
-        reason = _text_hidden_reason(vis_hidden, fs_px, fg, bg)
+        tiny_px = fs_px if fs_px is not None and fs_px <= _MAX_TINY_FONT_PX else None
+        reason = _text_hidden_reason(vis_hidden, tiny_px, fg, bg)
         if reason is not None:
             if tag in _REPLACED_TAGS:
                 if reason == REASON_VISIBILITY_HIDDEN:
@@ -1161,7 +1212,7 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
                         stats.record(reason)
                         text_remove.append(child)
             elif child_tag and child_tag[0] != "-" and child_tag[0] != "!":
-                stack.append((child, vis_hidden, fs_px, fg, bg))
+                stack.append((child, vis_hidden, fs_px, fs_factor, fg, bg))
             child = child.next
 
     if not text_remove and not subtree_remove:
