@@ -243,11 +243,17 @@ including during a dry run. Preserve the original archive for lossless recovery.
 
 Alongside subject, sender, date and attachments, output contains:
 
-- `gmail_labels`: the entire normalized `X-Gmail-Labels` value, when present.
-  It is a string, not a guessed comma-split taxonomy; the original header bytes
-  remain in the archive and, with default quoting, the source EML.
-- `message_id` and `gmail_thread_id`, when present. Missing or duplicate IDs
-  never cause messages to be dropped.
+- `gmail_labels`: the entire normalized value of the first `X-Gmail-Labels`
+  header, when present. It is a string, not a guessed comma-split taxonomy; the
+  original header bytes remain in the archive and, with default quoting, the
+  source EML.
+- `message_id` and `gmail_thread_id`, from the first `Message-ID` and
+  `X-GM-THRID` header, when present. Missing or duplicate IDs never cause
+  messages to be dropped.
+- Takeout writes Gmail's own headers before the message's headers, so a later
+  copy of any of these three headers is dropped from front matter rather than
+  joined to Gmail's value. In an MBOX not exported by Gmail, the first copy is
+  whatever the sender or another tool wrote.
 - `source_mbox`: archive basename, one-based index, envelope/message/end byte
   offsets, stored size, full SHA-256 and the selected unescape policy.
 

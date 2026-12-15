@@ -168,3 +168,47 @@ def test_cancellation_removes_only_incomplete_output(tmp_path, monkeypatch, bund
         next(rows)
     assert list(root.iterdir()) == []
     assert path.exists()
+
+
+def test_takeout_fields_use_first_header_occurrence(tmp_path):
+    # Takeout writes Gmail's own headers first; later copies come from the sender.
+    source = tmp_path / "takeout.mbox"
+    source.write_bytes(
+        POSTMARK
+        + b"X-GM-THRID: 111\n"
+        + b"X-Gmail-Labels: Inbox,=?UTF-8?Q?Caf=C3=A9?=\n"
+        + b"Message-ID: <first@example.test>\n"
+        + b"From: sender@example.test\n"
+        + b"Subject: hello\n"
+        + b"X-Gmail-Labels: Starred,Important\n"
+        + b"x-gm-thrid: 999\n"
+        + b"MESSAGE-ID: <second@example.test>\n"
+        + b"\n"
+        + b"body\n\n"
+    )
+    for bundles in (False, True):
+        with closing(convert_mbox(source, output=tmp_path / f"out-{bundles}", bundles=bundles)) as rows:
+            (row,) = list(rows)
+        metadata = frontmatter(row.output)
+        assert metadata["gmail_labels"] == "Inbox,Café"
+        assert str(metadata["gmail_thread_id"]) == "111"
+        assert metadata["message_id"] == "<first@example.test>"
+
+
+def test_takeout_single_headers_are_unchanged(tmp_path):
+    source = tmp_path / "takeout.mbox"
+    source.write_bytes(
+        POSTMARK
+        + b"X-GM-THRID: 111\n"
+        + b"X-Gmail-Labels: Inbox,=?UTF-8?Q?Caf=C3=A9?=, Starred\n"
+        + b"From: sender@example.test\n"
+        + b"Subject: hello\n"
+        + b"\n"
+        + b"body\n\n"
+    )
+    with closing(convert_mbox(source, output=tmp_path / "out")) as rows:
+        (row,) = list(rows)
+    metadata = frontmatter(row.output)
+    assert metadata["gmail_labels"] == "Inbox,Café, Starred"
+    assert str(metadata["gmail_thread_id"]) == "111"
+    assert "message_id" not in metadata

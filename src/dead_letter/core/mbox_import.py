@@ -11,6 +11,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+import mailparser
+
 from dead_letter.core._pipeline import (
     _build_rendered_markdown,
     _collision_safe_bundle_dir,
@@ -22,8 +24,44 @@ from dead_letter.core.mbox import (
     MboxFormatError, MboxLimits, MboxRecord, UnescapeMode, _raise_if_cancelled, iter_mbox,
 )
 from dead_letter.core.mbox_isolation import MboxBudgetError, WorkerBudgets
+from dead_letter.core.mime import _normalize_header_value
 from dead_letter.core.render import serialize_markdown
 from dead_letter.core.types import ConvertOptions
+
+
+_TAKEOUT_HEADER_FIELDS = (
+    ("x-gmail-labels", "gmail_labels"),
+    ("message-id", "message_id"),
+    ("x-gm-thrid", "gmail_thread_id"),
+)
+
+
+def _first_header_values(path: Path) -> dict[str, str]:
+    """Decoded value of the first occurrence of each Takeout header in ``path``.
+
+    Takeout writes Gmail's own headers before the message's, so a sender's
+    later copy must not be joined into Gmail's value. Only the header block is
+    read and parsed, with the same mail-parser decoding as the message itself.
+    """
+    lines: list[bytes] = []
+    with path.open("rb") as handle:
+        for line in handle:
+            if line in (b"\n", b"\r\n"):
+                break
+            lines.append(line)
+    headers = {
+        key.lower(): value
+        for key, value in (mailparser.parse_from_bytes(b"".join(lines)).headers or {}).items()
+    }
+    values: dict[str, str] = {}
+    for header, field in _TAKEOUT_HEADER_FIELDS:
+        if header in headers:
+            value = headers[header]
+            # mail-parser lists every occurrence of a repeated header in order.
+            if isinstance(value, list) and value:
+                value = value[0]
+            values[field] = _normalize_header_value(value)
+    return values
 
 
 @dataclass(slots=True)
@@ -72,15 +110,11 @@ def _convert_record(
         # Source provenance describes the archive, never our ephemeral EML path.
         rendered.front_matter["source"] = "source.eml" if bundles else locator
         rendered.front_matter["source_mbox"] = provenance
-        headers = {key.lower(): value for key, value in parsed.headers.items()}
-        for header, field in (
-            ("x-gmail-labels", "gmail_labels"),
-            ("message-id", "message_id"),
-            ("x-gm-thrid", "gmail_thread_id"),
-        ):
-            if header in headers:
-                # Preserve the entire decoded value, not a lossy comma split.
-                rendered.front_matter[field] = headers[header]
+        headers = {key.lower() for key in parsed.headers}
+        if any(header in headers for header, _field in _TAKEOUT_HEADER_FIELDS):
+            # Preserve the entire decoded value of the first occurrence, not a
+            # lossy comma split; later copies of the header are dropped.
+            rendered.front_matter.update(_first_header_values(record.path))
         if options.dry_run:
             return MboxConversion(locator, None, True, provenance, diagnostics)
         if bundles:
