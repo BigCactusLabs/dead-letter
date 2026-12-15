@@ -41,13 +41,13 @@ def _flatten_deep_html_tree(
         if node.next is not None:
             stack.append((node.next, parent_depth, in_pre, parent_quote_depth))
         child = node.child
-        depth = parent_depth + (not node.tag.startswith("-"))
-        quote_depth = parent_quote_depth + (node.tag == "blockquote")
-        child_in_pre = in_pre or node.tag == "pre"
+        tag = node.tag
+        non_element = tag is None or tag.startswith("-")
+        depth = parent_depth + (not non_element)
+        quote_depth = parent_quote_depth + (tag == "blockquote")
+        child_in_pre = in_pre or tag == "pre"
         # Reserve one level for block-boundary markers inserted by unwrapping.
-        if not node.tag.startswith("-") and (
-            depth >= _MAX_HTML_ELEMENT_DEPTH or quote_depth > _MAX_BLOCKQUOTE_DEPTH
-        ):
+        if not non_element and (depth >= _MAX_HTML_ELEMENT_DEPTH or quote_depth > _MAX_BLOCKQUOTE_DEPTH):
             unwrap.append((node, in_pre))
             depth = parent_depth
             quote_depth = parent_quote_depth
@@ -62,7 +62,10 @@ def _flatten_deep_html_tree(
             "message": "Deeply nested HTML was flattened; text was preserved and formatting beyond the depth limit was reduced",
             "severity": "warning",
         })
-    return tree.html if unwrap else html
+    if not unwrap:
+        return html
+    serialized = tree.html
+    return html if serialized is None else serialized
 
 
 def _flatten_deep_html(html: str, *, warnings: list[dict[str, str]] | None = None) -> str:
@@ -72,6 +75,8 @@ def _flatten_deep_html(html: str, *, warnings: list[dict[str, str]] | None = Non
 def _text_preserving_fallback(html: str) -> str:
     tree = parse_html(html)
     root = tree.body or tree.root
+    if root is None:
+        return ""
     stack = [(root, False)]
     parts: list[str] = []
     while stack:

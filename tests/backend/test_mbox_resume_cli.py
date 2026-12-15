@@ -1,10 +1,8 @@
 """CLI recovery receipts survive report loss without duplicate Markdown."""
 
 import json
-import os
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 

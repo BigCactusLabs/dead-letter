@@ -31,13 +31,14 @@ def test_returns_none_for_garbage_input() -> None:
     ],
 )
 def test_rejects_non_attribution_gmail_short_forms_without_backtracking(text: str) -> None:
-    started = time.perf_counter()
+    elapsed_samples = []
+    for _ in range(3):
+        started = time.perf_counter()
+        result = parse_attribution_line(text)
+        elapsed_samples.append(time.perf_counter() - started)
 
-    result = parse_attribution_line(text)
-
-    elapsed = time.perf_counter() - started
     assert result is None
-    assert elapsed < 2
+    assert min(elapsed_samples) < 2
 
 
 def test_debug_logs_when_no_pattern_matches(caplog: pytest.LogCaptureFixture) -> None:

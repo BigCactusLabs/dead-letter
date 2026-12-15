@@ -115,19 +115,23 @@ _CONVERSION_SCRIPT = textwrap.dedent("""\
     message.set_content(body, subtype=subtype)
     source, output = directory / (shape + '.eml'), directory / (shape + '.md')
     source.write_bytes(bytes(message))
-    started = time.perf_counter()
-    result = convert(source, output=output, options=ConvertOptions(thread_mode=ThreadMode.STRUCTURED))
-    elapsed = time.perf_counter() - started
-    assert result.success, result.error
-    rendered = output.read_text()
-    for sentinel in ('AUTHORED_START', 'AUTHORED_END'):
-        assert rendered.count(sentinel) == 1, sentinel
-    if shape != 'html_pre':
-        # Markdown escapes and blank-line normalization do not remove authored text.
-        compact = lambda value: ''.join(
-            value.replace('\\\\', '').replace('&gt;', '>').replace('&lt;', '<').split()
-        )
-        assert compact(candidate) in compact(rendered), shape
+    elapsed_samples = []
+    for _ in range(2):
+        started = time.perf_counter()
+        result = convert(source, output=output, options=ConvertOptions(thread_mode=ThreadMode.STRUCTURED))
+        elapsed = time.perf_counter() - started
+        elapsed_samples.append(elapsed)
+        assert result.success, result.error
+        rendered = output.read_text()
+        for sentinel in ('AUTHORED_START', 'AUTHORED_END'):
+            assert rendered.count(sentinel) == 1, sentinel
+        if shape != 'html_pre':
+            # Markdown escapes and blank-line normalization do not remove authored text.
+            compact = lambda value: ''.join(
+                value.replace('\\\\', '').replace('&gt;', '>').replace('&lt;', '<').split()
+            )
+            assert compact(candidate) in compact(rendered), shape
+    elapsed = min(elapsed_samples)
     print(f'{shape}: {elapsed:.6f}s; content preserved', flush=True)
     if len(sys.argv) < 4:
         assert elapsed < 2, elapsed

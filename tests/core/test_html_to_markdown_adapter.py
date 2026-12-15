@@ -141,6 +141,54 @@ def test_adapter_counts_quote_ancestors_separately_in_sibling_chains() -> None:
     assert warnings == []
 
 
+@pytest.mark.parametrize(
+    ("html", "text"),
+    [
+        ("<p>a</p><?pi x?>", "a"),
+        ("<div><?php echo 1 ?>t</div>", "t"),
+    ],
+)
+def test_flatten_deep_html_tolerates_tagless_nodes(html: str, text: str) -> None:
+    flattened = html_to_markdown_adapter._flatten_deep_html(html)
+
+    assert text in flattened
+
+
+def test_html_to_markdown_tolerates_tagless_node_when_already_sanitized() -> None:
+    from dead_letter.core.html import html_to_markdown
+
+    result = html_to_markdown("<p>a</p><?pi x?>", already_sanitized=True)
+
+    assert "a" in result.markdown
+
+
+def test_text_preserving_fallback_returns_empty_without_root(monkeypatch) -> None:
+    monkeypatch.setattr(
+        html_to_markdown_adapter,
+        "parse_html",
+        lambda _html: SimpleNamespace(body=None, root=None),
+    )
+
+    assert html_to_markdown_adapter._text_preserving_fallback("ignored") == ""
+
+
+def test_flatten_deep_html_returns_original_without_serialization(monkeypatch) -> None:
+    tree = parse_html("<p>Original</p>")
+    monkeypatch.setattr(html_to_markdown_adapter, "_MAX_HTML_ELEMENT_DEPTH", 1)
+    monkeypatch.setattr(
+        html_to_markdown_adapter,
+        "_unwrap_preserving_boundaries",
+        lambda *_args, **_kwargs: None,
+    )
+
+    parsed_tree = SimpleNamespace(root=tree.root, html=None)
+    html = "<p>Original</p>"
+
+    flattened = html_to_markdown_adapter._flatten_deep_html_tree(parsed_tree, html)
+
+    assert flattened == html
+
+
 OUTLOOK_2003_REPLY = (
     "<p>Hi. I am fine.</p>"
     "<div><hr>"

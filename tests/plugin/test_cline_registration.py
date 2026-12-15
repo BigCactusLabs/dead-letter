@@ -27,14 +27,22 @@ def test_uses_persisted_transport_and_preserves_existing_settings():
 @pytest.mark.parametrize("change", ["approval", "deleted_sentinel", "changed_sentinel", "extra_server", "flat_schema", "remote", "other_command", "new_setting"])
 def test_configuration_drift_fails(change):
     after = saved()
-    if change == "approval": after["mcpServers"]["dead-letter"]["autoApprove"] = ["convert_eml"]
-    elif change == "deleted_sentinel": del after["mcpServers"]["preserve-me"]
-    elif change == "changed_sentinel": after["auditSentinel"] = "lost"
-    elif change == "extra_server": after["mcpServers"]["extra"] = {}
-    elif change == "flat_schema": after["mcpServers"]["dead-letter"] = LAUNCHER
-    elif change == "remote": after["mcpServers"]["dead-letter"]["transport"] = {"type": "http", "url": "https://example.invalid"}
-    elif change == "other_command": after["mcpServers"]["dead-letter"]["transport"] = {"type": "stdio", "command": "sh", "args": []}
-    else: after["new_setting"] = True
+    if change == "approval":
+        after["mcpServers"]["dead-letter"]["autoApprove"] = ["convert_eml"]
+    elif change == "deleted_sentinel":
+        del after["mcpServers"]["preserve-me"]
+    elif change == "changed_sentinel":
+        after["auditSentinel"] = "lost"
+    elif change == "extra_server":
+        after["mcpServers"]["extra"] = {}
+    elif change == "flat_schema":
+        after["mcpServers"]["dead-letter"] = LAUNCHER
+    elif change == "remote":
+        after["mcpServers"]["dead-letter"]["transport"] = {"type": "http", "url": "https://example.invalid"}
+    elif change == "other_command":
+        after["mcpServers"]["dead-letter"]["transport"] = {"type": "stdio", "command": "sh", "args": []}
+    else:
+        after["new_setting"] = True
     with pytest.raises(cline.RegistrationFailure):
         cline.validate_registration(BEFORE, after, LAUNCHER)
 
@@ -80,7 +88,8 @@ def test_orchestration_uses_saved_launcher_and_uninstalls_even_after_failure(tmp
         assert f"--package={cline.CLINE_PACKAGE}@{cline.CLINE_VERSION}" in command
         commands.append(command)
         settings = Path(env["CLINE_MCP_SETTINGS_PATH"])
-        if command[-1] == "--version": return cline.CLINE_VERSION
+        if command[-1] == "--version":
+            return cline.CLINE_VERSION
         value = json.loads(settings.read_text())
         if "install" in command:
             assert command[-len(LAUNCHER['args']):] == LAUNCHER['args']
@@ -94,7 +103,8 @@ def test_orchestration_uses_saved_launcher_and_uninstalls_even_after_failure(tmp
     def protocol(*, command, environment):
         assert command == ["uvx", *LAUNCHER["args"]]
         assert "OPENAI_API_KEY" not in environment
-        if protocol_fails: raise RuntimeError("synthetic protocol failure")
+        if protocol_fails:
+            raise RuntimeError("synthetic protocol failure")
     monkeypatch.setitem(sys.modules, "generate_client_installs", SimpleNamespace(public_launcher=lambda _: LAUNCHER))
     monkeypatch.setitem(sys.modules, "smoke_client_install", SimpleNamespace(check=protocol))
     monkeypatch.setattr(cline, "run", run)

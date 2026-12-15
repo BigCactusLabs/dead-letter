@@ -55,10 +55,13 @@ def run_mbox(
     fatal = False
     recovery_counts = dict.fromkeys(("new", "reused", "recovered", "retried"), 0)
     archive_summary = {} if archive_input else None
+    max_message_bytes = max_message_mib * 1024 * 1024
+    max_line_bytes = 1024 * 1024
     with ExitStack() as stack:
         report = stack.enter_context(StreamingReport()) if options.report else None
         try:
-            limits = MboxLimits(max_message_bytes=max_message_mib * 1024 * 1024)
+            limits = MboxLimits(max_message_bytes=max_message_bytes)
+            max_line_bytes = limits.max_line_bytes
             convert = _convert_mbox_archive if archive_input else convert_mbox
             archive_options = dict(member=member, staging_dir=staging_dir, archive_summary=archive_summary) if archive_input else {}
             if resume:
@@ -101,8 +104,8 @@ def run_mbox(
         if report is not None:
             try:
                 import_options = {"unescape": unescape, "bundles": bundles,
-                                  "max_message_bytes": limits.max_message_bytes,
-                                  "max_line_bytes": limits.max_line_bytes,
+                                  "max_message_bytes": max_message_bytes,
+                                  "max_line_bytes": max_line_bytes,
                                   "timeout_seconds": timeout_seconds,
                                   "memory_limit_mib": memory_limit_mib,
                                   "cpu_seconds": cpu_seconds,

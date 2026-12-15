@@ -59,7 +59,9 @@ def public_launcher(server: dict) -> dict:
 
 def install_links(launcher: dict) -> dict[str, str]:
     """HTTPS wrappers keep GitHub from stripping custom-protocol links."""
-    compact = lambda value: json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+    def compact(value):
+        return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+
     vscode = "vscode:mcp/install?" + quote(compact({"name": "dead-letter", **launcher}), safe="")
     cursor = base64.b64encode(compact({"type": "stdio", **launcher}).encode("utf-8")).decode("ascii")
     return {
@@ -85,7 +87,10 @@ def replace_link_block(text: str, links: dict[str, str]) -> str:
 def artifacts(root: Path = ROOT) -> dict[str, str]:
     server = json.loads((root / "server.json").read_text(encoding="utf-8"))
     launcher = public_launcher(server)
-    dump = lambda value: json.dumps(value, indent=2, ensure_ascii=False) + "\n"
+
+    def dump(value):
+        return json.dumps(value, indent=2, ensure_ascii=False) + "\n"
+
     entry = {
         "$schema": "../../../schemas/mcp.schema.json",
         "id": "dead-letter",
