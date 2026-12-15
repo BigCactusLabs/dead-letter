@@ -207,7 +207,11 @@ def _bound_lifetime() -> None:
     import signal
     import threading
 
+    # The disposition and mask are inherited across exec: a launching thread
+    # may have SIGALRM blocked, which would leave the timer without effect.
+    # Unblock it before the watcher thread starts, which inherits this mask.
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
     signal.setitimer(signal.ITIMER_REAL, min(seconds, _MAX_TIMER_SECONDS))
 
     def watch_parent() -> None:

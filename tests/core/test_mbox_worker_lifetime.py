@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 from pathlib import Path
 
@@ -18,7 +19,11 @@ from dead_letter.core import mbox_isolation as isolation
 from dead_letter.core.mbox import MboxRecord
 from dead_letter.core.types import ConvertOptions
 
-pytestmark = pytest.mark.skipif(os.name != "posix", reason="POSIX worker lifetime; Windows uses its job object")
+# Skip before any POSIX-only name is looked up (Windows has no SIGALRM/mkfifo).
+if os.name != "posix" or not hasattr(os, "mkfifo") or not all(
+    hasattr(signal, name) for name in ("SIGALRM", "setitimer", "pthread_sigmask")
+):
+    pytest.skip("POSIX worker lifetime; Windows uses its job object", allow_module_level=True)
 
 MESSAGE = b"Subject: lifetime\n\nBody\n"
 
@@ -45,15 +50,43 @@ def stop(process):
     process.wait()
 
 
+def pid_is_live(pid):
+    """True when pid exists and is not an exited zombie (a container's PID 1 may not reap)."""
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        if Path("/proc").is_dir():
+            return False
+    except OSError:
+        pass
+    else:
+        fields = text.rsplit(")", 1)[-1].split()
+        return bool(fields) and fields[0] not in {"Z", "X", "x"}
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def gone(pid, seconds=10.0):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
+        if not pid_is_live(pid):
             return True
         time.sleep(0.05)
     return False
+
+
+def kill_session_leader(pid):
+    # The worker leads its own session; a recycled pid almost never does.
+    try:
+        if pid_is_live(pid) and os.getpgid(pid) == pid:
+            os.kill(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
 
 
 def test_worker_ends_itself_at_its_own_deadline(tmp_path):
@@ -61,6 +94,29 @@ def test_worker_ends_itself_at_its_own_deadline(tmp_path):
     try:
         # The parent's pipe stays open: only the worker's own timer can stop it.
         assert process.wait(timeout=10) == -signal.SIGALRM
+    finally:
+        stop(process)
+        process.stdin.close()
+
+
+def test_worker_unblocks_an_inherited_sigalrm(tmp_path):
+    # The signal mask survives exec: a launching thread that blocks SIGALRM
+    # must not disable the worker's own deadline.
+    request = blocking_request(tmp_path)
+    launched = {}
+
+    def launch():
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+        launched["process"] = launch_worker(request, "0.5")
+
+    thread = threading.Thread(target=launch)
+    thread.start()
+    thread.join()
+    process = launched["process"]
+    try:
+        assert process.wait(timeout=5) == -signal.SIGALRM
+    except subprocess.TimeoutExpired:
+        pytest.fail("worker with an inherited blocked SIGALRM outlived its deadline")
     finally:
         stop(process)
         process.stdin.close()
@@ -112,7 +168,7 @@ def test_worker_stops_after_its_parent_is_killed(tmp_path):
         parent.wait()
         stopped = gone(pid)
         if not stopped:
-            os.kill(pid, signal.SIGKILL)
+            kill_session_leader(pid)
         assert stopped, "worker outlived its killed parent"
     finally:
         stop(parent)
