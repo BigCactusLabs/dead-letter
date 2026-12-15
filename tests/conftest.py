@@ -13,7 +13,10 @@ import pytest
 from hypothesis import HealthCheck, settings
 
 
-settings.register_profile("ci", derandomize=True, max_examples=30, deadline=500, print_blob=True)
+# The deadline is per example. On a shared CI runner under pytest-xdist an
+# example that takes 4 ms has stalled for 1.2 s and 2.0 s, so the limit only
+# has to catch an example that is orders of magnitude too slow.
+settings.register_profile("ci", derandomize=True, max_examples=30, deadline=5000, print_blob=True)
 settings.register_profile(
     "fuzz", max_examples=300, deadline=None, print_blob=True,
     suppress_health_check=(HealthCheck.too_slow,),
