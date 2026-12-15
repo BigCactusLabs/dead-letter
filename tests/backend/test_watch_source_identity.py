@@ -149,7 +149,12 @@ def test_live_and_startup_filters_exclude_aliased_cabinet(tmp_path, alias_type):
             pytest.skip("volume has case-sensitive names")
     else:
         alias = mail / "archive-link"
-        alias.symlink_to(cabinet, target_is_directory=True)
+        try:
+            alias.symlink_to(cabinet, target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("creating symlinks requires Windows symlink privileges")
+            raise
     manager = WatchManager(browser=FilesystemBrowser(root=mail))
     manager._file_filter = watch._EmlFilter(mail, JobManager(inbox_root=inbox, cabinet_root=alias))
     assert manager._snapshot_existing_eml_files(mail) == [outside.resolve()]
@@ -197,3 +202,23 @@ async def test_file_arriving_after_http_import_reuses_its_name(tmp_path, monkeyp
             assert not target.exists()
         finally:
             await manager.stop()
+
+
+def test_cabinet_filter_does_not_stat_unreadable_eml_entry(tmp_path, monkeypatch):
+    inbox, cabinet = tmp_path / "Inbox", tmp_path / "Cabinet"
+    inbox.mkdir()
+    cabinet.mkdir()
+    candidate = inbox / "note.eml"
+    candidate.write_bytes(b"Subject: synthetic\n\nbody")
+    file_filter = watch._EmlFilter(inbox, JobManager(inbox_root=inbox, cabinet_root=cabinet))
+    stat = Path.stat
+
+    def inaccessible_file(path, *args, **kwargs):
+        if path == candidate:
+            raise PermissionError(path)
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", inaccessible_file)
+    # Stability/admission owns file checks. One unreadable entry must not
+    # terminate the Watch event consumer or suppress other candidates.
+    assert file_filter(Change.added, str(candidate))

@@ -52,11 +52,12 @@ class _EmlFilter(DefaultFilter):
             relative = candidate
         if any(part.startswith("_batch-") for part in relative.parts[:-1]):
             return False
-        # Check the listed path as well as a file symlink's destination.
-        if self.in_cabinet(candidate):
+        # Cabinet is a directory. Inspect the containing directories so even
+        # an unstatable file entry cannot interrupt filtering of other mail.
+        if self.in_cabinet(candidate.parent):
             return False
         resolved = candidate.resolve()
-        return resolved == candidate or not self.in_cabinet(resolved)
+        return resolved.parent == candidate.parent or not self.in_cabinet(resolved.parent)
 
 
 _FileSignature = tuple[int, int, int, int]

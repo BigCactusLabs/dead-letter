@@ -109,9 +109,9 @@ class SettingsStore:
     def save(self, *, inbox_path: str | Path, cabinet_path: str | Path) -> WorkflowSettings:
         settings = validate_workflow_paths(inbox_path=inbox_path, cabinet_path=cabinet_path)
         settings.inbox_path.mkdir(parents=True, exist_ok=True)
-        settings.cabinet_path.mkdir(parents=True, exist_ok=True)
-        # Creating previously missing components reveals their actual filesystem identity.
+        # The Inbox now has a physical identity even if both names were new.
         validate_workflow_paths(inbox_path=settings.inbox_path, cabinet_path=settings.cabinet_path)
+        settings.cabinet_path.mkdir(parents=True, exist_ok=True)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._path.write_text(
             json.dumps(

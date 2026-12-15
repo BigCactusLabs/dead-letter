@@ -50,7 +50,12 @@ def alias(tmp_path, request):
             pytest.skip("volume has case-sensitive names")
     else:
         path = tmp_path / "shortcut"
-        path.symlink_to(mail, target_is_directory=True)
+        try:
+            path.symlink_to(mail, target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("creating symlinks requires Windows symlink privileges")
+            raise
     return mail, path
 
 
@@ -126,4 +131,5 @@ def test_settings_recheck_case_of_newly_created_folders(client, tmp_path, alias)
     saved = configure(client, tmp_path / "Inbox", tmp_path / "Cabinet").json()
     response = configure(client, mail / "New", path / "new" / "Archive")
     assert response.status_code == 400
+    assert not (path / "new" / "Archive").exists()
     assert client.get("/api/settings").json() == saved
