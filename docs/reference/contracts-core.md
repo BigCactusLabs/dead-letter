@@ -178,7 +178,11 @@ outside `pre` that would start a Markdown line with a code fence, directly or
 behind quote or list markers, becomes a space, as HTML renders it. Carriage
 returns in the HTML source are read as line breaks, as HTML parsers read them,
 and one from a character reference in text outside `pre` becomes a space.
-Text inside `pre` and `code` stays verbatim in code, in every thread mode and
+An HTML body that is only one `pre` element of text (no other element beside
+or inside it, enclosing elements only `html`, `body` or `div`, and no other
+text) is a plain-text message in an HTML wrapper and converts exactly as that
+text would in a `text/plain` part.
+Any other text inside `pre` and `code` stays verbatim in code, in every thread mode and
 order: history splitting, signature, disclaimer and attribution-line cleanup,
 and forward and quote handling treat each fenced code block as one unit. The
 block stays in the zone where it opens, its lines are never read as history

@@ -596,9 +596,9 @@ def test_html_body_reply_label_in_pre_keeps_fences_paired() -> None:
 
 def test_html_body_list_lines_inside_a_longer_fence_are_verbatim() -> None:
     fence = "`" * 3
-    body = _converted_body(f"<pre>{fence}\n1. step\n  - detail\n{fence}</pre>")
+    body = _converted_body(f"<p>Steps:</p><pre>{fence}\n1. step\n  - detail\n{fence}</pre>")
 
-    assert body == "````\n```\n1. step\n  - detail\n```\n````"
+    assert body == "Steps:\n\n````\n```\n1. step\n  - detail\n```\n````"
 
 
 
@@ -871,3 +871,232 @@ def test_html_forward_and_inline_quote_rendering_keep_fences_paired() -> None:
     structured = _converted_html(forward, thread_mode="structured")
     assert "## Forwarded from Carol" in structured
     assert "From: Mallory\nDate: today\n<img src=x onerror=alert(1)>\n" in _code_texts(structured)
+
+
+
+# An HTML body that is only one pre of text is a plain-text message in an
+# HTML wrapper: it converts exactly as that text in a text/plain part would.
+_PLAIN_LINES = [
+    *_HOSTILE_TEXT,
+    _FENCE, _FENCE + " python", "~~~", "  ~~~~ x", "    " + _FENCE, "> " + _FENCE,
+    "> quoted", ">> deeper", ">", "> > spaced",
+    "-- ", "Bob",
+    "On Mon, Mar 2, 2026 at 9:00 AM Bob <bob@example.com> wrote:",
+    "---------- Forwarded message ---------", "From: Bob <bob@example.com>", "Subject: Old",
+    "-----Original Message-----", "Sent: Monday, March 2, 2026 9:00 AM", "To: Alice",
+    "**From:** Bob", "# not a heading", "1. step", "  - detail", "",
+    "a\u2028" + _FENCE, "b\u2029c", "d\x85" + _FENCE, "e\x0b" + _FENCE, _FENCE + "\x0c", "\x1c\x1d\x1e",
+    " " + _FENCE, "　" + _FENCE, "trailing  ", "\tTabbed",
+]
+
+
+def _plain_and_pre_messages(text: str, tmp: str, wrap: str = "<html><body><pre>{}</pre></body></html>") -> tuple[Path, Path]:
+    paths = []
+    for name, subtype, content in (
+        ("plain.eml", "plain", text),
+        ("pre.eml", "html", wrap.format(_escaped(text))),
+    ):
+        msg = EmailMessage()
+        msg["From"] = "alice@example.com"
+        msg["To"] = "bob@example.com"
+        msg["Subject"] = "Test"
+        msg["Date"] = "Mon, 02 Mar 2026 10:00:00 +0000"
+        msg.set_content(content, subtype=subtype)
+        path = Path(tmp, name)
+        path.write_bytes(bytes(msg))
+        paths.append(path)
+    return paths[0], paths[1]
+
+
+def _body_of(path: Path, **options: object) -> str:
+    result = convert(path, output=path.with_suffix(".md"), options=ConvertOptions(**options))
+    assert result.success, result.error
+    return Path(result.output).read_text(encoding="utf-8").split("\n---\n", 1)[1]
+
+
+def _generated_plain_texts() -> list[str]:
+    import random
+
+    rng = random.Random(20261215)
+    texts = ["\n".join(_PLAIN_LINES)]
+    for _ in range(40):
+        lines = [rng.choice(_PLAIN_LINES) for _ in range(rng.randint(1, 14))]
+        if not "".join(lines).strip():
+            lines.append("word")
+        texts.append("\n".join(lines) + rng.choice(["", "\n"]))
+    return texts
+
+
+def test_html_body_of_one_pre_converts_as_its_text_in_a_plain_part() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        for text in _generated_plain_texts():
+            plain, pre = _plain_and_pre_messages(text, tmp)
+            for options in _THREAD_OPTIONS:
+                for strip in (False, True):
+                    extra = {"strip_signatures": strip, "strip_quoted_headers": strip, "strip_disclaimers": strip}
+                    expected = _body_of(plain, **options, **extra)
+                    assert _body_of(pre, **options, **extra) == expected, (text, options, strip)
+
+
+@pytest.mark.parametrize(
+    "wrap",
+    [
+        "<pre>{}</pre>",
+        "<div><div><pre>{}</pre></div></div>",
+        "<html><head></head><body>\n  <!-- note --><div>\n<pre>{}</pre>\n</div>\n</body></html>",
+    ],
+)
+def test_html_body_of_one_pre_matches_plain_in_any_wrapper(wrap: str) -> None:
+    text = "Please confirm.\n\nOn Monday, Mira <mira@example.test> wrote:\n> Earlier " + _FENCE + "\n> <b>x</b>"
+    with tempfile.TemporaryDirectory() as tmp:
+        plain, pre = _plain_and_pre_messages(text, tmp, wrap)
+        for options in _THREAD_OPTIONS:
+            body = _body_of(pre, **options)
+            assert body == _body_of(plain, **options)
+            assert _FENCE + "\n" not in body.split("Earlier", 1)[0]
+            assert _live_markup(body) == []
+
+
+def test_html_body_of_one_pre_line_ending_normalisation() -> None:
+    # The HTML parser drops one newline right after <pre> and reads CR and
+    # CRLF as LF; the plain part is compared with that text.
+    raw = "\nfirst\r\nsecond\rthird\n\nOn Mon, Mar 2, 2026 at 9:00 AM Bob <bob@example.com> wrote:\n> old"
+    text = raw[1:].replace("\r\n", "\n").replace("\r", "\n")
+    with tempfile.TemporaryDirectory() as tmp:
+        plain, _ = _plain_and_pre_messages(text, tmp)
+        msg = EmailMessage()
+        msg["From"] = "alice@example.com"
+        msg["To"] = "bob@example.com"
+        msg["Subject"] = "Test"
+        msg["Date"] = "Mon, 02 Mar 2026 10:00:00 +0000"
+        msg.set_content("<pre>" + _escaped(raw) + "</pre>", subtype="html", cte="base64")
+        pre = Path(tmp, "crlf.eml")
+        pre.write_bytes(bytes(msg))
+        for options in _THREAD_OPTIONS:
+            assert _body_of(pre, **options) == _body_of(plain, **options)
+
+
+@pytest.mark.parametrize(
+    "html_body",
+    [
+        "<p>Hi</p><pre>{}</pre>",
+        "word<pre>{}</pre>",
+        "<pre>{}</pre>after",
+        "<pre>{}<b>bold</b></pre>",
+        "<pre>{}<br>x</pre>",
+        '<pre>{}<a href="https://example.com/">x</a></pre>',
+        "<pre><code>{}</code></pre>",
+        "<pre>{}</pre><pre>second</pre>",
+        "<blockquote><pre>{}</pre></blockquote>",
+        '<pre>{}</pre><img src="https://example.com/a.png" alt="a">',
+        "<div><pre>{}</pre></div><div></div>",
+        "<span><pre>{}</pre></span>",
+    ],
+)
+def test_html_body_beside_or_inside_other_elements_keeps_the_fenced_block(html_body: str) -> None:
+    code = _escaped("-----Original Message-----\nFrom: Bob\nSent: Monday, March 2, 2026 9:00 AM\n" + _FENCE_PAYLOADS[0])
+    for options in _THREAD_OPTIONS:
+        body = _converted_html(html_body.format(code), **options)
+
+        _assert_code_stays_code(body, _FENCE_PAYLOADS[:1])
+        assert _FENCE_PAYLOADS[0] in "".join(_code_texts(body))
+
+
+@pytest.mark.parametrize(
+    ("html_body", "expected"),
+    [
+        ("<pre>a &lt;b&gt;</pre>", "a <b>"),
+        ("<html><head></head><body><div><pre>\nx\ny</pre></div>\n</body></html>", "x\ny"),
+        ("<!-- c --><pre>a<!-- d -->b</pre>", "ab"),
+        ("<pre> </pre>", None),
+        ("<pre> </pre>", None),
+        ("<pre></pre>", None),
+        ("<p>x</p><pre>a</pre>", None),
+        ("<pre>a</pre><pre>b</pre>", None),
+        ("<pre>a<b>b</b></pre>", None),
+        ("<pre>a</pre><div></div>", None),
+        ("<pre>a</pre> ", None),
+        ("<html><head><title>t</title></head><body><pre>a</pre></body></html>", None),
+        ("<p>no pre</p>", None),
+        ("", None),
+    ],
+)
+def test_pre_only_text_recognises_only_a_lone_pre_of_text(html_body: str, expected: str | None) -> None:
+    from dead_letter.core.html import pre_only_text
+    from dead_letter.core.sanitize import sanitize_html
+
+    assert pre_only_text(sanitize_html(html_body) if html_body else html_body) == expected
+
+
+def test_html_body_of_one_pre_keeps_html_diagnostics_and_tag_stripping(tmp_path: Path) -> None:
+    from dead_letter.core._pipeline import _build_rendered_markdown
+
+    msg = EmailMessage()
+    msg["From"] = "alice@example.com"
+    msg["To"] = "bob@example.com"
+    msg["Subject"] = "Test"
+    msg.set_content(
+        '<div><pre>Reply \U000e0041\U000e0042here.\n\nOn Mon, Mar 2, 2026 at 9:00 AM Bob wrote:\n&gt; old</pre>'
+        '<span style="display:none"></span></div>',
+        subtype="html",
+    )
+    source = tmp_path / "message.eml"
+    source.write_bytes(bytes(msg))
+
+    result, _parsed, rendered, diagnostics = _build_rendered_markdown(
+        source, ConvertOptions(thread_mode="structured")
+    )
+
+    assert result.success
+    assert diagnostics is not None
+    assert diagnostics["selected_body"] == "html"
+    assert diagnostics["stripped_hidden_text"]["count"] == 1
+    assert "\U000e0041" not in rendered.body
+    assert rendered.body.startswith("Reply here.\n\n")
+    assert _FENCE not in rendered.body
+
+
+def test_attached_message_with_one_pre_body_converts_as_plain(tmp_path: Path) -> None:
+    from dead_letter.core._pipeline import _build_rendered_markdown
+
+    text = "Inner reply <b>x</b>\n\nOn Mon, Mar 2, 2026 at 9:00 AM Bob <bob@example.com> wrote:\n> old " + _FENCE
+    inner = EmailMessage()
+    inner["From"] = "Rita <rita@venue.example>"
+    inner["To"] = "dana@northwind.example"
+    inner["Subject"] = "Inner"
+    inner["Date"] = "Mon, 02 Mar 2026 10:00:00 +0000"
+    inner.set_content("<pre>" + _escaped(text) + "</pre>", subtype="html")
+    plain_inner = EmailMessage()
+    for name in ("From", "To", "Subject", "Date"):
+        plain_inner[name] = inner[name]
+    plain_inner.set_content(text)
+    bodies = []
+    for attached in (inner, plain_inner):
+        outer = EmailMessage()
+        outer["From"] = "Dana <dana@northwind.example>"
+        outer["To"] = "legal@northwind.example"
+        outer["Subject"] = "Fwd: inner"
+        outer.set_content("See attached.\n")
+        outer.add_attachment(attached)
+        source = tmp_path / "outer.eml"
+        source.write_bytes(bytes(outer))
+        result, _parsed, rendered, _diagnostics = _build_rendered_markdown(source, ConvertOptions())
+        assert result.success
+        bodies.append(rendered.body)
+
+    assert bodies[0] == bodies[1]
+    assert "## Attached message from Rita" in bodies[0]
+    assert _FENCE + "\n" not in bodies[0]
+
+
+def test_analysis_corpus_long_message_quotes_history_again() -> None:
+    from dead_letter.core.snapshot import read_snapshot
+
+    corpus = Path(__file__).resolve().parents[2] / "benchmarks/analysis_eval/corpus"
+    snapshot = read_snapshot(corpus / "wind-harp-long.eml")
+
+    assert [zone.kind for zone in snapshot.zones] == ["body", "quoted"]
+    assert snapshot.zones[0].text.startswith("Please secure the harp frame")
+    assert sum(len(zone.text) for zone in snapshot.zones if zone.kind == "quoted") > 5000
+    assert all(zone.source_kind == "plain" for zone in snapshot.zones)
+    assert snapshot.diagnostics["selected_body"] == "html"

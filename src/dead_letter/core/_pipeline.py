@@ -18,7 +18,7 @@ from dead_letter.core.attribution import annotate_quoted_zones
 from dead_letter.core.calendar import MAX_CALENDAR_PARSE_BYTES, summarize_calendar_parts_within_cap
 from dead_letter.core.code_fences import CodeFenceVault, may_contain_fence
 from dead_letter.core.forwarding import split_forward_marker
-from dead_letter.core.html import html_has_italic_nodes, html_to_markdown, unwrap_italic_tags
+from dead_letter.core.html import html_has_italic_nodes, html_to_markdown, pre_only_text, unwrap_italic_tags
 from dead_letter.core.hidden_text import (
     HiddenTextStats,
     may_contain_hidden_html,
@@ -919,7 +919,11 @@ def _build_pipeline_snapshot(
     html_failure_message: str | None = None
     html_warnings: list[dict[str, str]] = []
 
-    if parsed.selected_body_kind == "html":
+    # A body that is only one pre of text is a plain-text message in an HTML
+    # wrapper: it takes the plain-text path below, given the pre text.
+    pre_text = pre_only_text(sanitized_html_body or "") if parsed.selected_body_kind == "html" else None
+
+    if parsed.selected_body_kind == "html" and pre_text is None:
         try:
             threaded, raw_html, html_context = _threaded_content_from_conversation(
                 parsed,
@@ -953,7 +957,10 @@ def _build_pipeline_snapshot(
         html_repair_available = False
         repaired_html_after_panic = False
 
-        if filtered_html_body:
+        if pre_text is not None:
+            text_for_threading = pre_text
+            raw_html = sanitized_html_body if options.include_raw_html else None
+        elif filtered_html_body:
             html_result = None
             sanitized_for_fallback = sanitized_html_body or ""
             if html_failure_message is None:

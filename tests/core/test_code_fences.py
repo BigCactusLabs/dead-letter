@@ -38,10 +38,22 @@ def _extents(vault: CodeFenceVault, original: str, protected: str) -> set[int]:
     return hidden
 
 
+def _protect(vault: CodeFenceVault, text: str) -> str:
+    protected = vault.protect(text)
+    assert protected is not None
+    return protected
+
+
+def _restore(vault: CodeFenceVault, text: str) -> str:
+    restored = vault.restore(text)
+    assert restored is not None
+    return restored
+
+
 def _code_lines(markdown: str, kinds: set[str]) -> set[int]:
     lines: set[int] = set()
     for token in _PARSER.parse(markdown):
-        if token.type in kinds:
+        if token.type in kinds and token.map is not None:
             lines.update(range(*token.map))
     return lines
 
@@ -155,16 +167,15 @@ def test_marker_is_absent_from_every_text() -> None:
     vault = CodeFenceVault.for_texts(texts)
 
     assert vault is not None and vault.marker == "\U000f0003"
-    assert CodeFenceVault.for_texts(["".join(chr(c) for c in range(0xF0000, 0xFFFFE)) + "\U00100000"]).marker == (
-        "\U00100001"
-    )
+    crowded = CodeFenceVault.for_texts(["".join(chr(c) for c in range(0xF0000, 0xFFFFE)) + "\U00100000"])
+    assert crowded is not None and crowded.marker == "\U00100001"
 
 
 def test_restore_is_literal_and_single_pass() -> None:
     code = f"{_F}\n\\1 \\g<0> \\' \\& \U000f00010\U000f0001\n{_F}"
     vault = CodeFenceVault.for_texts([code])
     assert vault is not None and vault.marker == "\U000f0000"
-    protected = vault.protect(f"a\n{code}\nb")
+    protected = _protect(vault, f"a\n{code}\nb")
 
     assert vault.restore(protected) == f"a\n{code}\nb"
 
@@ -183,7 +194,7 @@ def test_restore_is_literal_and_single_pass() -> None:
 )
 def test_altered_placeholder_fails_closed(mangle) -> None:
     vault = CodeFenceVault("\U000f0000")
-    protected = vault.protect(f"a\n{_F}\n<b>\n{_F}")
+    protected = _protect(vault, f"a\n{_F}\n<b>\n{_F}")
     head, line = protected.split("\n")
 
     assert vault.restore(f"{head}\n{mangle(line)}") is None
@@ -191,7 +202,7 @@ def test_altered_placeholder_fails_closed(mangle) -> None:
 
 def test_repeated_or_leftover_placeholder_fails_closed() -> None:
     vault = CodeFenceVault("\U000f0000")
-    line = vault.protect(f"{_F}\n<b>\n{_F}")
+    line = _protect(vault, f"{_F}\n<b>\n{_F}")
     zone = ConversationZone(kind=ZoneKind.BODY, content=line, source_kind="html")
 
     assert vault.restore_zones([zone]) is not None
@@ -203,7 +214,7 @@ def test_repeated_or_leftover_placeholder_fails_closed() -> None:
 
 def test_metadata_keeps_blocks_only_in_the_quoted_snapshot() -> None:
     vault = CodeFenceVault("\U000f0000")
-    line = vault.protect(f"> {_F}\n> <b>\n> {_F}")
+    line = _protect(vault, f"> {_F}\n> <b>\n> {_F}")
     zone = ConversationZone(
         kind=ZoneKind.QUOTED,
         content=line.removeprefix("> "),
@@ -211,7 +222,9 @@ def test_metadata_keeps_blocks_only_in_the_quoted_snapshot() -> None:
         metadata={"_quoted_original": f"On x wrote:\n{line}", "attribution_from": f"Bob {line}", "attribution_date": line},
     )
 
-    [restored] = vault.restore_zones([zone])
+    zones = vault.restore_zones([zone])
+    assert zones is not None
+    [restored] = zones
     assert restored.content == f"{_F}\n<b>\n{_F}"
     assert restored.metadata == {"_quoted_original": f"On x wrote:\n> {_F}\n> <b>\n> {_F}", "attribution_from": "Bob >", "attribution_date": ">"}
 
@@ -220,8 +233,8 @@ def test_metadata_keeps_blocks_only_in_the_quoted_snapshot() -> None:
 def test_restored_block_takes_the_placeholder_line_prefix(new_prefix: str) -> None:
     original = f"> > {_F}\n> > <b>\n> >\n> >   indented\n> > {_F}"
     vault = CodeFenceVault("\U000f0000")
-    line = vault.protect(original)
-    restored = vault.restore(new_prefix + line.removeprefix("> > "))
+    line = _protect(vault, original)
+    restored = _restore(vault, new_prefix + line.removeprefix("> > "))
 
     [fence] = [token for token in _PARSER.parse(restored) if token.type == "fence"]
     assert fence.content == "<b>\n\n  indented\n"
@@ -230,7 +243,7 @@ def test_restored_block_takes_the_placeholder_line_prefix(new_prefix: str) -> No
 
 def test_placeholder_line_passes_every_text_pass_unchanged() -> None:
     vault = CodeFenceVault("\U000f0000")
-    line = vault.protect(f"{_F}\n-- \n{_F}")
+    line = _protect(vault, f"{_F}\n-- \n{_F}")
     assert not set(line) & set(" >-_#")
     for text in (line, f"> {line}", f"  {line}"):
         assert [str(reply.content) for reply in parse_email_replies(text)] == [text]
