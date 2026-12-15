@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 from email.message import EmailMessage
 from pathlib import Path
 
 import pytest
+from hypothesis import given, settings, strategies as st
 
 from dead_letter.core import ConvertOptions, convert
 from dead_letter.core._pipeline import convert_to_bundle_with_diagnostics
@@ -892,6 +894,90 @@ def test_nested_relative_font_sizes_that_stay_readable_are_kept(fragment: str) -
     cleaned, stats = _strip(f"<p>Visible.</p><p>{fragment}</p>")
     assert "KEEP" in cleaned
     assert stats.count == 0
+
+
+# Each row: the declarations from the outermost element inward, then whether
+# the innermost text is hidden. A declaration of 10% (0.1em) or less of its
+# parent is tiny under any parent; relative sizes that compound to 2px or less
+# under a known size, or to 10% or less with none, are tiny too.
+_FONT_LEVEL_TABLE = [
+    (["font-size:120%", "font-size:10%"], True),
+    (["font-size:19.2px", "font-size:10%"], True),
+    (["font-size:10%"], True),
+    (["font-size:120%", "font-size:0.1em"], True),
+    (["font-size:300%", "font-size:5%"], True),
+    (["font-size:2em", "font-size:2em", "font-size:2em", "font-size:10%"], True),
+    (["font-size:150%", "font-size:150%", "font-size:150%", "font-size:.08em"], True),
+    (["font:bold 120%/1.2 Arial", "font:10%/1 Arial"], True),
+    (["font-size:1.2em", "font:italic 0.1em Arial"], True),
+    (["font-size:120%", "font-size:12px", "font-size:15%"], True),
+    (["font-size:50%", "font-size:30px", "font-size:200%", "font-size:3%"], True),
+    (["font-size:40px", "font-size:50%", "font-size:50%", "font-size:15%"], True),
+    (["font-size:20%", "font-size:50%"], True),
+    (["font-size:120%", "font-size:80%"], False),
+    (["font-size:120%", "font-size:11%"], False),
+    (["font-size:300%", "font-size:30%", "font-size:30%"], False),
+    (["font-size:10%", "font-size:2000%"], False),
+    (["font-size:120%", "font-size:10%", "font-size:16px"], False),
+    (["font:120% Arial", "font:bold 80%/1 Arial"], False),
+    (["font-size:40px", "font-size:50%", "font-size:50%", "font-size:50%"], False),
+    (["font-size:large", "font-size:50%", "font-size:50%"], False),
+]
+
+
+def _nested_font_html(declarations: list[str], payload: str) -> str:
+    opening = "".join(f'<div style="{declaration}">' for declaration in declarations)
+    return f"<p>Visible.</p>{opening}{payload}{'</div>' * len(declarations)}"
+
+
+@pytest.mark.parametrize(("declarations", "hidden"), _FONT_LEVEL_TABLE)
+def test_tiny_font_rules_apply_at_every_nesting_level(declarations: list[str], hidden: bool) -> None:
+    cleaned, stats = _strip(_nested_font_html(declarations, "PAYLOAD"))
+    assert "Visible." in cleaned
+    assert ("PAYLOAD" not in cleaned) is hidden
+    assert stats.reasons == ({REASON_FONT_SIZE_TINY} if hidden else set())
+
+
+# Declarations for the generated chains: (css, kind, number), with relative
+# numbers already in parent factors, as the style parser reads them.
+_FONT_CHAIN_STEPS = (
+    [(f"font-size:{v}px", "px", float(v)) for v in (1, 2, 3, 10, 12, 16, 19.2, 40)]
+    + [(f"font:{v}px Arial", "px", float(v)) for v in (2, 12)]
+    + [(f"font-size:{v}%", "rel", v * 0.01) for v in (3, 5, 10, 11, 15, 20, 50, 80, 120, 300, 2000)]
+    + [(f"font-size:{v}em", "rel", v * 1.0) for v in (0.05, 0.1, 0.12, 0.5, 1.2, 2)]
+    + [(f"font:bold {v}%/1 Arial", "rel", v * 0.01) for v in (10, 120)]
+    + [("font-size:large", "kw", 0.0), ("font-size:inherit", "inherit", 0.0)]
+)
+
+
+def _tiny_on_main_rules(chain: list[tuple[str, str, float]]) -> bool:
+    """The font-size rule hidden-text stripping applied before compounding was
+    tracked: a known tiny size is carried down, a relative size multiplies it,
+    and a relative size of 10% or less with no tiny size above is tiny."""
+    tiny_px: float | None = None
+    for _css, kind, number in chain:
+        if kind == "kw":
+            tiny_px = None
+        elif kind == "px":
+            tiny_px = number if number <= 2.0 else None
+        elif kind == "rel":
+            if tiny_px is not None:
+                size = number * tiny_px
+            elif number <= 0.1:
+                size = number * 16.0
+            else:
+                size = math.inf
+            tiny_px = size if size <= 2.0 else None
+    return tiny_px is not None
+
+
+@settings(max_examples=400, deadline=None)
+@given(st.lists(st.sampled_from(_FONT_CHAIN_STEPS), min_size=1, max_size=4))
+def test_nothing_tiny_under_the_earlier_font_rule_stays_visible(chain) -> None:
+    if not _tiny_on_main_rules(chain):
+        return
+    cleaned, _stats = _strip(_nested_font_html([css for css, _kind, _number in chain], "PAYLOAD"))
+    assert "PAYLOAD" not in cleaned
 
 
 # --- Unicode Tag characters in headers ----------------------------------------

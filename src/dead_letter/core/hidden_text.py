@@ -1244,9 +1244,10 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
                             fs_px = min(fs_px, number * 16.0)  # tiny for any parent size
                     else:
                         fs_factor *= number
-                        if fs_factor <= _MAX_TINY_FONT_FACTOR:
-                            # Tiny against any parent a client renders.
-                            fs_px, fs_factor = fs_factor * 16.0, 1.0
+                        if number <= _MAX_TINY_FONT_FACTOR or fs_factor <= _MAX_TINY_FONT_FACTOR:
+                            # Tiny against any parent a client renders, whatever
+                            # the relative sizes declared above it.
+                            fs_px, fs_factor = min(fs_factor, number) * 16.0, 1.0
                 new_fg = style.fg
                 if new_fg is _NOCHANGE:
                     attr_fg = attrs.get("color") if tag == "font" else (
