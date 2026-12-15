@@ -46,6 +46,7 @@ from dead_letter.backend.schemas import (
     QualityDiagnostics,
     Summary,
 )
+from dead_letter.backend.settings import path_is_within
 from dead_letter.core import convert_to_bundle as core_convert_to_bundle
 from dead_letter.core._pipeline import convert_to_bundle_with_diagnostics as core_convert_to_bundle_with_diagnostics
 from dead_letter.core.mime import (
@@ -106,6 +107,7 @@ class _JobRecord:
     finished_at: datetime | None = None
     origin: str = "manual"
     cancel_requested: bool = False
+    eml_cancellation_sealed: bool = False
     mbox_runner: MboxJobRunner | None = None
     mbox_slot_held: bool = False
 
@@ -225,6 +227,10 @@ class JobManager:
         self._tasks: set[asyncio.Task[None]] = set()
         self._mbox_tasks: set[asyncio.Task[None]] = set()
         self._lock = asyncio.Lock()
+
+    @property
+    def cabinet_root(self) -> Path:
+        return self._cabinet_root
 
     def update_roots(self, *, inbox_root: str | Path, cabinet_root: str | Path) -> None:
         self._inbox_root = Path(inbox_root).expanduser().resolve()
@@ -565,7 +571,7 @@ class JobManager:
             if record is None:
                 return None
 
-            if record.status in TERMINAL_STATUSES:
+            if record.status in TERMINAL_STATUSES or record.eml_cancellation_sealed:
                 return JobCancelResponse(id=job_id, status=record.status, accepted=False)
 
             if record.mbox_runner is not None:
@@ -623,7 +629,7 @@ class JobManager:
     @staticmethod
     def _resolve_files(request: JobCreateRequest, *, cabinet_root: Path) -> list[Path]:
         input_path = Path(request.input_path).expanduser().resolve()
-        if input_path.is_relative_to(cabinet_root):
+        if path_is_within(input_path, cabinet_root):
             raise ValueError(f"Cabinet sources are not allowed: {input_path}")
 
         if request.mode == "file":
@@ -643,7 +649,7 @@ class JobManager:
         # pruned before it is read.
         for dirpath, dirnames, filenames in os.walk(input_path):
             current = Path(dirpath)
-            dirnames[:] = [name for name in dirnames if not (current / name).is_relative_to(cabinet_root)]
+            dirnames[:] = [name for name in dirnames if not path_is_within(current / name, cabinet_root)]
             for name in filenames:
                 candidate = current / name
                 if candidate.suffix.lower() != ".eml" or not candidate.is_file():
@@ -652,7 +658,7 @@ class JobManager:
                     resolved_candidate = candidate.resolve()
                     if not resolved_candidate.is_relative_to(input_path):
                         continue
-                    if resolved_candidate.is_relative_to(cabinet_root):
+                    if path_is_within(resolved_candidate, cabinet_root):
                         continue
                     if resolved_candidate in seen_resolved:
                         continue
@@ -982,6 +988,10 @@ class JobManager:
         except Exception as exc:
             await self._record_run_failure(job_id, exc, transition=False)
 
+        # Seal the cancel decision and capture report inputs in one critical
+        # section. Keep the job running until its report has been published.
+        report_inputs: dict[str, object] | None = None
+        report_file = None
         async with self._lock:
             record = self._jobs[job_id]
             if record.status in TERMINAL_STATUSES:
@@ -995,14 +1005,7 @@ class JobManager:
             else:
                 final_status = "succeeded"
 
-        # Write report if enabled. The inputs are captured under the lock; the
-        # report is built and written in a worker thread without it. The job
-        # stays non-terminal until the locked section below records the report
-        # path and applies the terminal status together.
-        report_inputs: dict[str, object] | None = None
-        report_file = None
-        async with self._lock:
-            record = self._jobs[job_id]
+            record.eml_cancellation_sealed = True
             if record.request.options.report:
                 started = record.started_at or record.created_at
                 report_inputs = {
@@ -1024,8 +1027,7 @@ class JobManager:
             if record is not None and report_file is not None:
                 record.report_path = str(report_file)
             if record is not None and final_status is not None and record.status not in TERMINAL_STATUSES:
-                status_to_apply = "cancelled" if record.cancel_requested else final_status
-                self._transition(record, status_to_apply)
+                self._transition(record, final_status)
             input_path = None if record is None else Path(record.request.input_path)
         if input_path is not None and input_path.name.startswith("_batch-") and input_path.is_dir():
             try:
