@@ -1,6 +1,12 @@
 from __future__ import annotations
 
+from pathlib import PurePosixPath, PureWindowsPath
+
+import pytest
+from hypothesis import given, strategies as st
+
 from dead_letter.core.attachments import (
+    _sanitize_attachment_filename,
     collect_attachment_parts,
     collect_attachment_names,
     collect_inline_cid_data_uris,
@@ -93,3 +99,151 @@ def test_collect_attachment_parts_falls_back_for_unknown_charset() -> None:
     assert len(parts) == 1
     assert parts[0].filename == "note.txt"
     assert parts[0].payload == b"hello"
+
+
+# Characters Windows rejects in a file name, plus every control character.
+_WINDOWS_FORBIDDEN = set('<>:"|?*') | {chr(c) for c in range(0x20)} | {chr(c) for c in range(0x7F, 0xA0)}
+_RESERVED_STEMS = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
+    f"{device}{digit}" for device in ("COM", "LPT") for digit in "0123456789\u00b9\u00b2\u00b3"
+}
+_ATTACHMENTS_DIR = PureWindowsPath(r"C:\cabinet\m\attachments")
+
+HOSTILE_NAMES = [
+    "D:payload.exe",
+    "d:payload.exe",
+    "C:",
+    "C:\\Windows\\System32\\evil.dll",
+    "C:/Windows/evil.dll",
+    "\\\\server\\share\\x.txt",
+    "\\\\?\\C:\\x.txt",
+    "\\\\.\\PhysicalDrive0",
+    "report.pdf:hidden",
+    "report.pdf::$DATA",
+    "<img1@example.com>",
+    'quote"d|pipe?star*.txt',
+    "line\nbreak.txt",
+    "tab\tname.txt",
+    "bell\x07.txt",
+    "nul\x00byte.txt",
+    "del\x7f.txt",
+    "c1\x85next.txt",
+    "trailing.",
+    "trailing dots...",
+    "trailing space.txt ",
+    "trailing.txt . . ",
+    "   leading.txt",
+    "...",
+    ". .",
+    "CON",
+    "con.txt",
+    "Con .txt",
+    "NUL.tar.gz",
+    "aux",
+    "PRN.",
+    "COM1.log",
+    "lpt9",
+    "COM0",
+    "COM\u00b9.txt",
+    "lpt\u00b3",
+    "CONIN$",
+    "conout$.txt",
+    "../../CON",
+    "a/b/..",
+    "..",
+    "/",
+    ":",
+    "<>:\"|?*",
+]
+
+
+def _assert_safe_name(name: str) -> None:
+    assert name, "a sanitized name must never be empty"
+    assert not (set(name) & _WINDOWS_FORBIDDEN), name
+    assert "/" not in name and "\\" not in name
+    assert name not in {".", ".."}
+    assert not name.endswith((".", " ")) and not name.startswith(" ")
+    assert name.split(".", 1)[0].rstrip(" ").upper() not in _RESERVED_STEMS
+    for root in (_ATTACHMENTS_DIR, PurePosixPath("/cabinet/m/attachments")):
+        joined = root / name
+        assert joined.parent == root and joined.name == name
+        assert not PureWindowsPath(name).drive and not PureWindowsPath(name).root
+
+
+@pytest.mark.parametrize("raw", HOSTILE_NAMES)
+def test_sanitize_attachment_filename_neutralizes_hostile_names(raw: str) -> None:
+    _assert_safe_name(_sanitize_attachment_filename(raw))
+
+
+@given(st.text())
+def test_sanitize_attachment_filename_property_stays_inside_attachments_dir(raw: str) -> None:
+    name = _sanitize_attachment_filename(raw)
+    if raw.strip():
+        _assert_safe_name(name)
+    else:
+        assert name == ""
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("D:payload.exe", "payload.exe"),
+        ("report.pdf:hidden", "report.pdf_hidden"),
+        ("<img1@example.com>", "_img1@example.com_"),
+        ("line\nbreak.txt", "line_break.txt"),
+        ("trailing dots...", "trailing dots"),
+        ("trailing space.txt ", "trailing space.txt"),
+        ("con.txt", "_con.txt"),
+        ("NUL.tar.gz", "_NUL.tar.gz"),
+        ("COM\u00b9.txt", "_COM\u00b9.txt"),
+        ("CONOUT$", "_CONOUT$"),
+        ("...", "attachment"),
+        ("C:", "attachment"),
+        # Lookalikes of reserved names are ordinary names.
+        ("CONSOLE.txt", "CONSOLE.txt"),
+        ("COM10.txt", "COM10.txt"),
+        ("auxiliary", "auxiliary"),
+    ],
+)
+def test_sanitize_attachment_filename_examples(raw: str, expected: str) -> None:
+    assert _sanitize_attachment_filename(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "agenda.pdf",
+        "résumé final.pdf",
+        "日本語の資料.xlsx",
+        "Ελληνικά.docx",
+        "отчёт (1).txt",
+        "emoji-🎉.png",
+        ".hidden",
+        "archive.tar.gz",
+        "a&b#c%d.txt",
+    ],
+)
+def test_sanitize_attachment_filename_keeps_legal_names(raw: str) -> None:
+    assert _sanitize_attachment_filename(raw) == raw
+
+
+def test_unsafe_characters_are_replaced_not_removed() -> None:
+    # Replacement keeps "ab:c.txt" apart from an attachment that is really "abc.txt".
+    assert _sanitize_attachment_filename("ab:c.txt") == "ab_c.txt"
+    assert _sanitize_attachment_filename("ab\x00c.txt") == "ab_c.txt"
+    assert _sanitize_attachment_filename("abc.txt") == "abc.txt"
+
+
+def test_sanitized_name_is_shared_by_names_cid_map_and_parts() -> None:
+    raw = [
+        {
+            "filename": "<img1@example.com>",
+            "content-id": "<img1@example.com>",
+            "payload": "eA==",
+            "content_transfer_encoding": "base64",
+            "mail_content_type": "image/png",
+        },
+    ]
+
+    assert collect_attachment_names(raw) == ["_img1@example.com_"]
+    assert collect_inline_cid_map(raw) == {"img1@example.com": "_img1@example.com_"}
+    assert [part.filename for part in collect_attachment_parts(raw)] == ["_img1@example.com_"]

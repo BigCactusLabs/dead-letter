@@ -429,3 +429,85 @@ def test_convert_to_bundle_returns_failure_for_missing_input(tmp_path: Path) -> 
     assert result.success is False
     assert result.error is not None
     assert "missing.eml" in result.error
+
+
+def _write_named_parts_email(path: Path, filenames: list[str], *, inline_cid: str | None = None) -> Path:
+    part = (
+        "--B\r\nContent-Type: application/octet-stream\r\n"
+        'Content-Disposition: attachment; filename="{}"\r\n\r\nx\r\n'
+    )
+    body = "--B\r\nContent-Type: text/plain\r\n\r\nhi\r\n"
+    if inline_cid is not None:
+        body = (
+            "--B\r\nContent-Type: text/html\r\n\r\n"
+            f'<p>See <img src="cid:{inline_cid}" alt="chart" width="200" height="120"></p>\r\n'
+        )
+    raw = (
+        "From: alice@example.com\r\nSubject: test\r\nMIME-Version: 1.0\r\n"
+        'Content-Type: multipart/mixed; boundary="B"\r\n\r\n'
+        + body
+        + "".join(part.format(name) for name in filenames)
+    )
+    if inline_cid is not None:
+        # No filename: mail-parser names the part after its raw Content-ID.
+        raw += (
+            "--B\r\nContent-Type: image/png\r\nContent-Transfer-Encoding: base64\r\n"
+            f"Content-ID: <{inline_cid}>\r\nContent-Disposition: inline\r\n\r\n"
+            "iVBORw0KGgo=\r\n"
+        )
+    path.write_bytes((raw + "--B--\r\n").encode())
+    return path
+
+
+def test_convert_to_bundle_keeps_hostile_attachment_names_inside_attachments_dir(
+    tmp_path: Path,
+) -> None:
+    source = _write_named_parts_email(
+        tmp_path / "m.eml",
+        ["D:payload.exe", "report.pdf:hidden", "CON.txt", "evil\u0007name.txt"],
+    )
+
+    result = convert_to_bundle(source, bundle_root=tmp_path / "cabinet", source_handling="copy")
+
+    assert result.success is True
+    assert result.bundle is not None
+    attachments_dir = result.bundle / "attachments"
+    names = [path.name for path in result.attachments]
+    assert names == ["payload.exe", "report.pdf_hidden", "_CON.txt", "evil_name.txt"]
+    assert all(path.parent == attachments_dir for path in result.attachments)
+    assert sorted(p.name for p in attachments_dir.iterdir()) == sorted(names)
+    front = _front_matter(result.markdown)
+    assert front["attachments"] == names
+    assert front["attachment_files"] == [f"attachments/{name}" for name in names]
+
+
+def test_convert_to_bundle_resolves_unnamed_inline_image_under_sanitized_name(
+    tmp_path: Path,
+) -> None:
+    source = _write_named_parts_email(tmp_path / "m.eml", [], inline_cid="img1@example.com")
+
+    result = convert_to_bundle(
+        source,
+        bundle_root=tmp_path / "cabinet",
+        source_handling="copy",
+        options=ConvertOptions(strip_signature_images=True, strip_tracking_pixels=True),
+    )
+
+    assert result.success is True
+    # The CID map, the attachment list and the written file agree, so the
+    # referenced image is retained rather than dropped as unreferenced.
+    assert [path.name for path in result.attachments] == ["_img1@example.com_"]
+    front = _front_matter(result.markdown)
+    assert front["attachments"] == ["_img1@example.com_"]
+    assert front["attachment_files"] == ["attachments/_img1@example.com_"]
+    assert "cid:img1@example.com" in result.markdown.read_text(encoding="utf-8")
+
+
+def test_convert_to_bundle_keeps_attachments_that_sanitize_to_one_name(tmp_path: Path) -> None:
+    source = _write_named_parts_email(tmp_path / "m.eml", ["ab:c.txt", "ab?c.txt", "ab_c.txt"])
+
+    result = convert_to_bundle(source, bundle_root=tmp_path / "cabinet", source_handling="copy")
+
+    assert result.success is True
+    # Existing collision handling suffixes later files; none overwrites another.
+    assert [path.name for path in result.attachments] == ["ab_c.txt", "ab_c-2.txt", "ab_c-3.txt"]

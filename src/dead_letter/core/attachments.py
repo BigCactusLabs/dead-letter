@@ -9,15 +9,41 @@ from typing import Any
 from dead_letter.core.types import AttachmentPart
 
 
+# Applied on every platform, following the Windows file naming rules: a MIME
+# name must never select a drive, an NTFS alternate data stream or a device.
+_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
+# Characters Windows rejects in names, plus every control character (C0, DEL, C1).
+# They are replaced rather than removed so "a:b.txt" stays apart from "ab.txt".
+_UNSAFE_FILENAME_CHARS_RE = re.compile(r'[<>:"|?*\x00-\x1f\x7f-\x9f]')
+_RESERVED_DEVICE_STEMS = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    | {f"{device}{digit}" for device in ("COM", "LPT") for digit in "0123456789\u00b9\u00b2\u00b3"}
+)
+
+
 def _sanitize_attachment_filename(raw_name: object, *, fallback: str = "attachment") -> str:
-    name = str(raw_name or "").strip().replace("\x00", "")
+    """Return a safe basename for a MIME-supplied name, or "" when there is none.
+
+    Keeps the last `/` or `\\` segment, drops a drive prefix, replaces
+    `<>:"|?*` and control characters with `_`, strips leading spaces and
+    trailing dots and spaces, and prefixes `_` to a reserved device stem
+    (`CON`, `NUL.txt`, `COM1`, ...). A name with nothing usable left
+    becomes `fallback`.
+    """
+    name = str(raw_name or "").strip()
     if not name:
         return ""
 
     parts = [part for part in re.split(r"[\\/]+", name) if part not in {"", ".", ".."}]
     if not parts:
         return fallback
-    return parts[-1]
+    name = _DRIVE_PREFIX_RE.sub("", parts[-1])
+    name = _UNSAFE_FILENAME_CHARS_RE.sub("_", name).lstrip(" ").rstrip(". ")
+    if not name:
+        return fallback
+    if name.split(".", 1)[0].rstrip(" ").upper() in _RESERVED_DEVICE_STEMS:
+        name = f"_{name}"
+    return name
 
 
 def collect_attachment_names(raw_attachments: list[dict[str, Any]]) -> list[str]:
