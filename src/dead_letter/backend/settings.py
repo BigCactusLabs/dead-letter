@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,11 +45,13 @@ class SettingsStore:
         return self._path
 
     def load(self) -> WorkflowSettings | None:
-        if not self._path.exists():
-            return None
-
         try:
+            if not self._path.exists():
+                return None
             payload = json.loads(self._path.read_text(encoding="utf-8"))
+        except OSError as exc:
+            logging.getLogger(__name__).warning("Cannot read workflow settings at %s: %s", self._path, exc)
+            return None
         except (json.JSONDecodeError, UnicodeDecodeError):
             return None
 
