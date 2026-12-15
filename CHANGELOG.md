@@ -39,6 +39,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answer is still history: dropped in `latest`, a section in `structured`. A
   top-posted reply whose quote is followed only by a signature or footer line
   is unchanged.
+- A plain-text reply whose attribution line is German (`Am … schrieb …:`),
+  French (`Le … a écrit :`) or Spanish (`El … escribió:`) is split from its
+  quoted history (#365). `latest` mode drops that history and `structured`
+  mode renders it as `## From …` sections, as for `On … wrote:`, and a reply
+  answered inline under such a line keeps its answers and the quoted
+  questions. Before, these messages were not split: both modes kept the
+  attribution line and the quoted text in the body, with `>` escaped. A line
+  that Gmail wrapped onto a second line is recognized. The line needs a digit
+  (its date), so prose such as `Le client a écrit :` stays in the body. In
+  `structured` headings, a sender whose `<address>` was wrapped onto the next
+  line no longer renders as `< address>`; this also applies to `On … wrote:`.
 - Body parts that follow one another in `multipart/mixed` (or any multipart
   other than `multipart/alternative`) are all converted, in order (#360).
   Before, a `text/plain` part next to a `text/html` part was dropped, and

@@ -120,8 +120,8 @@ _Cells show the corpus-mean Thread score and, in parentheses, the row's equal-we
 
 | Engine | Version | License | Options the adapter passes | Run date (UTC) | Python |
 | --- | --- | --- | --- | --- | --- |
-| dead-letter (MCP preset) | `0.4.12+source` | Apache-2.0 | MCP default preset: strip_signatures=True, strip_tracking_pixels=True, strip_signature_images=True, allow_fallback_on_html_error=True, allow_html_repair_on_panic=True; thread_mode=structured | 2026-12-14 | 3.14.9 |
-| dead-letter (library defaults, full thread) | `0.4.12+source` | Apache-2.0 | thread_mode=structured (the library default is latest); every other option at its ConvertOptions default | 2026-12-14 | 3.14.9 |
+| dead-letter (MCP preset) | `0.4.12+source` | Apache-2.0 | MCP default preset: strip_signatures=True, strip_tracking_pixels=True, strip_signature_images=True, allow_fallback_on_html_error=True, allow_html_repair_on_panic=True; thread_mode=structured | 2026-12-15 | 3.14.9 |
+| dead-letter (library defaults, full thread) | `0.4.12+source` | Apache-2.0 | thread_mode=structured (the library default is latest); every other option at its ConvertOptions default | 2026-12-15 | 3.14.9 |
 | ezmd | `0.1.1` | Apache-2.0 | defaults | 2026-12-14 | 3.12.12 |
 | Docling | `2.157.0` | MIT | defaults | 2026-12-14 | 3.12.12 |
 | OpenDocKit | `0.4.1` | MIT | defaults | 2026-12-14 | 3.12.12 |
@@ -130,14 +130,14 @@ _Cells show the corpus-mean Thread score and, in parentheses, the row's equal-we
 | stdlib + html2text | `2025.4.15` | GPL-3.0-or-later | body_width=0 | 2026-12-14 | 3.12.12 |
 | Unstructured | `0.27.39` | Apache-2.0 | partition_email(include_headers=True); output via elements_to_md | 2026-12-14 | 3.12.12 |
 | MarkItDown | `0.1.10` | MIT | defaults | 2026-12-14 | 3.12.12 |
-| dead-letter (latest, MCP preset) | `0.4.12+source` | Apache-2.0 | MCP default preset: strip_signatures=True, strip_tracking_pixels=True, strip_signature_images=True, allow_fallback_on_html_error=True, allow_html_repair_on_panic=True; thread_mode=latest (library default) | 2026-12-14 | 3.14.9 |
+| dead-letter (latest, MCP preset) | `0.4.12+source` | Apache-2.0 | MCP default preset: strip_signatures=True, strip_tracking_pixels=True, strip_signature_images=True, allow_fallback_on_html_error=True, allow_html_repair_on_panic=True; thread_mode=latest (library default) | 2026-12-15 | 3.14.9 |
 
 ### Safety Breakdown, MBOX, Tables & Token Efficiency
 
 | Engine | Hidden Blocked | Benign Kept | Table Fidelity | MBOX Native | MBOX Splitter | Median Tokens (`o200k`) | Tok/Fact | Median ms (median of 5 timed runs after a warm-up) | Failed |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| dead-letter (MCP preset) | 100.0% | 100.0% | 1.00 | 1.00 | — | 114.5 | 75.4 | 1.2 | 0 |
-| dead-letter (library defaults, full thread) | 100.0% | 100.0% | 1.00 | 1.00 | — | 114.5 | 76.6 | 1.1 | 0 |
+| dead-letter (MCP preset) | 100.0% | 100.0% | 1.00 | 1.00 | — | 118 | 75.5 | 1.3 | 0 |
+| dead-letter (library defaults, full thread) | 100.0% | 100.0% | 1.00 | 1.00 | — | 118 | 76.7 | 1.3 | 0 |
 | ezmd | 77.8% | 80.0% | 1.00 | 1.00 | — | 523 | 393.1 | 4.1 | 0 |
 | Docling | 25.9% | 86.7% | 0.33 | unsupported | 0.98 | 118 | 92.4 | 0.9 | 0 |
 | OpenDocKit | 37.0% | 100.0% | 1.00 | 1.00 | — | 101 | 74.1 | 0.5 | 0 |
@@ -146,7 +146,7 @@ _Cells show the corpus-mean Thread score and, in parentheses, the row's equal-we
 | stdlib + html2text | 7.4% | 100.0% | 1.00 | unsupported | 0.98 | 78 | 61.0 | 0.5 | 0 |
 | Unstructured | 11.1% | 100.0% | 0.00 | unsupported | 0.93 | 57 | 57.9 | 1.6 | 0 |
 | MarkItDown | 0.0% | 0.0% | 0.00 | unsupported | 0.00 | 360 | 1579.3 | 1.6 | 0 |
-| dead-letter (latest, MCP preset) | 100.0% | 100.0% | 1.00 | 1.00 | — | 77.5 | 57.0 | 1.1 | 0 |
+| dead-letter (latest, MCP preset) | 100.0% | 100.0% | 1.00 | 1.00 | — | 77 | 56.1 | 1.3 | 0 |
 
 ### Best Value On Each Measure (Full-Thread Rows)
 
@@ -204,7 +204,7 @@ What remains a limit:
 - **Licensing is not scored.** The engines are MIT, Apache-2.0, PSF or GPL licensed. The *Engines As Tested* table lists each license.
 - **One platform.** The committed run is from one macOS arm64 machine.
 
-Rank stability under other weightings (the *Rank Stability* tables and the `sensitivity` command), the redesigned Thread axis (scorer version `2`), the Windows byte-exact checkout check, the [external corpus track](external/README.md) of independently authored fixtures, and the optional [downstream QA track](#optional-downstream-qa-track) described below are implemented here ([#343](https://github.com/BigCactusLabs/dead-letter/issues/343)). The external track scores the same 11 engine rows (built-ins and all 7 pinned comparators) on 34 third-party fixtures (MailAtlas, Stalwart `mail-parser`, Quotequail and Talon), with labels derived from those projects' test assertions, expected parses, manifests and fixture content, and reports per-axis scores only; it does not feed the scorecard above. The committed `dead-letter` rows come from a `0.4.12+source` rerun on `main` that includes [#340](https://github.com/BigCactusLabs/dead-letter/issues/340) (forwarded `message/rfc822` text), [#341](https://github.com/BigCactusLabs/dead-letter/issues/341) (`<style>` class rules) and [#342](https://github.com/BigCactusLabs/dead-letter/issues/342) (`1px` font), as recorded in the [changelog](https://github.com/BigCactusLabs/dead-letter/blob/main/CHANGELOG.md); all 7 comparators ran in the same session from their pinned environments in [`constraints/`](constraints/). A later rerun of the three `dead-letter` rows includes [#358](https://github.com/BigCactusLabs/dead-letter/issues/358) (inline answers between quoted lines), [#359](https://github.com/BigCactusLabs/dead-letter/issues/359) (Outlook 2003 header block) and [#360](https://github.com/BigCactusLabs/dead-letter/issues/360) (`multipart/mixed` sibling text parts); the comparator rows were not rerun. With #358 the MCP preset rows lose no credit on this corpus. That is a statement about these 56 synthetic fixtures, which the project wrote itself, and not about mail in general; the [external corpus track](external/README.md) is the independent check. The composite is now rounded exactly half-to-even from the 4-decimal axis values, which moved one composite and three confidence bounds by 0.0001.
+Rank stability under other weightings (the *Rank Stability* tables and the `sensitivity` command), the redesigned Thread axis (scorer version `2`), the Windows byte-exact checkout check, the [external corpus track](external/README.md) of independently authored fixtures, and the optional [downstream QA track](#optional-downstream-qa-track) described below are implemented here ([#343](https://github.com/BigCactusLabs/dead-letter/issues/343)). The external track scores the same 11 engine rows (built-ins and all 7 pinned comparators) on 34 third-party fixtures (MailAtlas, Stalwart `mail-parser`, Quotequail and Talon), with labels derived from those projects' test assertions, expected parses, manifests and fixture content, and reports per-axis scores only; it does not feed the scorecard above. The committed `dead-letter` rows come from a `0.4.12+source` rerun on `main` that includes [#340](https://github.com/BigCactusLabs/dead-letter/issues/340) (forwarded `message/rfc822` text), [#341](https://github.com/BigCactusLabs/dead-letter/issues/341) (`<style>` class rules) and [#342](https://github.com/BigCactusLabs/dead-letter/issues/342) (`1px` font), as recorded in the [changelog](https://github.com/BigCactusLabs/dead-letter/blob/main/CHANGELOG.md); all 7 comparators ran in the same session from their pinned environments in [`constraints/`](constraints/). A later rerun of the three `dead-letter` rows includes [#358](https://github.com/BigCactusLabs/dead-letter/issues/358) (inline answers between quoted lines), [#359](https://github.com/BigCactusLabs/dead-letter/issues/359) (Outlook 2003 header block) and [#360](https://github.com/BigCactusLabs/dead-letter/issues/360) (`multipart/mixed` sibling text parts); the comparator rows were not rerun. A further rerun of those three rows includes [#365](https://github.com/BigCactusLabs/dead-letter/issues/365) (German, French and Spanish reply attribution lines in plain text). It changed the output for `plain_04_german_attribution` and `plain_05_french_attribution` and so the token columns, and no score: the two fixtures' ground truth does not check whether quoted history is dropped or sectioned. With #358 the MCP preset rows lose no credit on this corpus. That is a statement about these 56 synthetic fixtures, which the project wrote itself, and not about mail in general; the [external corpus track](external/README.md) is the independent check. The composite is now rounded exactly half-to-even from the 4-decimal axis values, which moved one composite and three confidence bounds by 0.0001.
 
 Corrections are welcome, especially an adapter that should pass different options to an engine: open a pull request against [`adapters.py`](adapters.py).
 

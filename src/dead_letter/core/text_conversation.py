@@ -34,8 +34,55 @@ _FROM_HEADER = (
     + r")[* ]*(?:From|Sent|To|Subject|Date|Cc|Organization):"
     r"(?>[ *]*)(?:\s{,2})(?:(?>.*)|)){2,}(?:\n.*){,1})"
 )
+# German, French and Spanish forms of "On ... wrote:" (#365). mail-parser-reply
+# 1.36 ships patterns for them, but its German one took about 10 s on a
+# 4,000-character line of repeated "schrieb", and its French and Spanish ones
+# miss the headers Gmail writes or wraps, so these are written here. Each is
+# tried once per line start and reads at most two lines: a lazy scan ends in a
+# fixed suffix, an atomic group commits to the first keyword, and every
+# lookahead stops at a line end. A header needs a digit on its first line (the date). One wrapped
+# onto a second line also needs an "@", since mailers wrap the line only when
+# an address makes it long. Prose such as "Le client a écrit :" stays authored.
+_SP = r"[^\S\n]"
+_WORD_START = r"(?<=[\s>])"
+_DATED = r"(?=[^\n]*\d)"
+_ADDRESSED = r"(?=[^\n]*(?:\n[^\n]*)?@)"
+_REST_OF_LINE = r"(?>[^\n]*)"
+
+
+def _trailing_keyword_header(opener: str, keyword: str) -> str:
+    """``OPENER date, sender KEYWORD`` on one line or wrapped onto a second."""
+    end = r"[^\n]*?" + _WORD_START + keyword
+    return (
+        opener + _SP + _DATED
+        + r"(?:" + end + r"|" + _ADDRESSED + _REST_OF_LINE + r"\n" + end + r")"
+    )
+
+
+_SCHRIEB = r"(?>[^\n]*?" + _WORD_START + r"schrieb"
+# "Am date schrieb sender:" keeps the sender after the keyword, so the line
+# ends in a bare colon: on one line, wrapped after "schrieb" (usually inside
+# the sender's "<address>"), or wrapped before it.
+_SCHRIEB_HEADER = (
+    r"Am" + _SP + _DATED + r"(?:"
+    + _SCHRIEB + _SP + r")" + _REST_OF_LINE + r"(?<=:)"
+    + r"|" + _ADDRESSED + _SCHRIEB + r"(?=\s))" + _REST_OF_LINE + r"\n" + _REST_OF_LINE + r"(?<=:)"
+    + r"|" + _ADDRESSED + _REST_OF_LINE + r"\n" + _SCHRIEB + _SP + r")" + _REST_OF_LINE + r"(?<=:)"
+    + r")"
+)
+_LOCALIZED_WROTE_HEADER = (
+    r"^(" + QUOTED_MATCH_INCLUDE + r"(?:"
+    + "|".join([
+        _SCHRIEB_HEADER,
+        _trailing_keyword_header("Le", r"a" + _SP + r"[ée]crit" + _SP + r"?:"),
+        _trailing_keyword_header("El", r"escribi[óo]" + _SP + r"?:"),
+    ])
+    + r"))$"
+)
 _LINEAR_HEADER_RE = re.compile(
-    "|".join([_WROTE_HEADER, _FROM_HEADER, f"({GENERIC_MAIL_SEPARATOR})"]),
+    "|".join([
+        _WROTE_HEADER, _LOCALIZED_WROTE_HEADER, _FROM_HEADER, f"({GENERIC_MAIL_SEPARATOR})",
+    ]),
     re.MULTILINE | re.IGNORECASE,
 )
 
@@ -109,7 +156,10 @@ def _protect_leading_indentation(text: str, *, sentinel: str) -> str:
 
 
 def parse_email_replies(text: str) -> list[EmailReply]:
-    """Read content/headers with the bounded English reply parser.
+    """Read content/headers with the bounded reply parser.
+
+    Recognizes English headers as mail-parser-reply does, plus the German,
+    French and Spanish attribution lines in ``_LOCALIZED_WROTE_HEADER``.
 
     Plain-text callers also use ``_parse_text_replies`` with the existing
     whitespace-run guard as defense in depth.
@@ -229,8 +279,8 @@ def _separator_in_reply_history(prefix: str) -> bool:
 
     ``prefix`` is the text before the separator line. Walking back over blank
     and ``>``-quoted lines, the separator is reply history only when the
-    line reached is a reply attribution mail-parser-reply recognizes
-    ("On ... wrote:") or closes an Outlook ``____`` /
+    line reached is a reply attribution the reply parser recognizes
+    ("On ... wrote:" or its localized form) or closes an Outlook ``____`` /
     ``-----Original Message-----`` + From/Sent header block. A ``>`` line or
     attribution-like line in the forwarder's own note, followed by ordinary
     text, does not count.
@@ -415,8 +465,8 @@ def _interleaved_runs(
     """Split an inline-answered reply into quoted and authored runs.
 
     Returns ``(before, attribution, runs)`` when the text under the first
-    "On ... wrote:" line is ``>``-quoted and the sender wrote unquoted
-    paragraphs between or below the quoted ones. Each run is ``(quoted,
+    "On ... wrote:" line (or its localized form) is ``>``-quoted and the
+    sender wrote unquoted paragraphs between or below the quoted ones. Each run is ``(quoted,
     text)`` in source order; quoted text has one ``>`` level removed.
 
     Returns ``None``, leaving the reply parser's split in place, when the

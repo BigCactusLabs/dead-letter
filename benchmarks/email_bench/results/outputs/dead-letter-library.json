@@ -136,12 +136,12 @@
     "eml::plain_04_german_attribution": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: plain_04_german_attribution.eml\nsubject: 'AW: Rechenzentrum Wartungsfenster'\nsender: hannah@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments: []\n---\n\nWartungsfenster PT-402 ist für Sonntag 02:00 MEZ bestätigt.\n\nAm Mon, 2. Mar 2026 schrieb Lukas Weber <lukas@northwind.example>:\n&gt; Bitte Rack-Switch PT-401 im Voraus sichern.\n"
+      "output": "---\nsource: plain_04_german_attribution.eml\nsubject: 'AW: Rechenzentrum Wartungsfenster'\nsender: hannah@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments: []\nthread_messages: 1\n---\n\nWartungsfenster PT-402 ist für Sonntag 02:00 MEZ bestätigt.\n\n## From Lukas Weber <lukas@northwind.example> (Mon, 2. Mar 2026)\n\nBitte Rack-Switch PT-401 im Voraus sichern.\n"
     },
     "eml::plain_05_french_attribution": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: plain_05_french_attribution.eml\nsubject: 'Re: Audit sécurité trimestriel'\nsender: lucas@northwind.example\ndate: '2026-03-02T14:00:00+00:00'\nattachments: []\n---\n\nRapport final PT-502 validé par l'équipe conformité.\n\nLe lun. 2 mars 2026 à 14:10, Camille Laurent <camille@northwind.example> a écrit :\n&gt; Les journaux d'accès PT-501 sont archivés pour 90 jours.\n"
+      "output": "---\nsource: plain_05_french_attribution.eml\nsubject: 'Re: Audit sécurité trimestriel'\nsender: lucas@northwind.example\ndate: '2026-03-02T14:00:00+00:00'\nattachments: []\nthread_messages: 1\n---\n\nRapport final PT-502 validé par l'équipe conformité.\n\n## From Camille Laurent <camille@northwind.example> (lun. 2 mars 2026 à 14:10)\n\nLes journaux d'accès PT-501 sont archivés pour 90 jours.\n"
     },
     "eml::plain_06_plaintext_forward": {
       "error": null,

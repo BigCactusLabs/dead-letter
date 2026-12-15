@@ -710,7 +710,9 @@ def test_multilingual_thread_structured(tmp_path) -> None:
     )
 
     text = output.read_text(encoding="utf-8")
-    assert "Bob" in text
+    assert "## From Bob <bob@example.com> (Mittwoch, 4. März 2026 um 09:55)" in text
+    assert "## From Alice <alice@example.com> (mar. 3 mars 2026 à 09:50)" in text
+    assert "schrieb" not in text and "a écrit" not in text
 
 
 def test_outlook_with_cc_thread_parses_attribution(tmp_path) -> None:

@@ -194,6 +194,47 @@ def test_parses_german_attribution() -> None:
     assert result.metadata.date == "Donnerstag, 5. März 2026 um 10:23"
 
 
+def test_parses_german_attribution_wrapped_inside_the_address() -> None:
+    text = (
+        "Am Do., 5. März 2026 um 10:23 Uhr schrieb Alice Verylongname <\n"
+        "alice.verylongname@example.com>:\n"
+        "> body\n"
+    )
+
+    result = parse_attribution_line(text)
+
+    assert result is not None
+    assert result.metadata.from_ == "Alice Verylongname <alice.verylongname@example.com>"
+    assert result.metadata.date == "Do., 5. März 2026 um 10:23 Uhr"
+    assert text[result.consumed_end:] == "> body\n"
+
+
+def test_gmail_address_wrapped_after_the_bracket_has_no_inner_space() -> None:
+    text = (
+        "On Thu, Mar 5, 2026 at 10:23 AM Alice Verylongname <\n"
+        "alice.verylongname@example.com> wrote:\n"
+        "> body\n"
+    )
+
+    result = parse_attribution_line(text)
+
+    assert result is not None
+    assert result.metadata.from_ == "Alice Verylongname <alice.verylongname@example.com>"
+
+
+@pytest.mark.parametrize("text", [
+    "Le 5 mars 2026 à 10:23, Alice <alice@example.com> a ecrit :\n> body\n",
+    "El 5 mar 2026 a las 10:23, Alice <alice@example.com> escribio:\n> body\n",
+    "El 5 mar 2026 a las 10:23, Alice <alice@example.com> escribió :\n> body\n",
+])
+def test_parses_unaccented_and_spaced_keyword_variants(text: str) -> None:
+    result = parse_attribution_line(text)
+
+    assert result is not None
+    assert result.metadata.from_ == "Alice <alice@example.com>"
+    assert text[result.consumed_end:] == "> body\n"
+
+
 def test_parses_french_attribution() -> None:
     text = "Le jeu., 5 mars 2026 à 10:23, Alice <alice@example.com> a écrit :\n> body\n"
 
