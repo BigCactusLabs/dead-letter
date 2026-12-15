@@ -481,7 +481,7 @@ def test_convert_to_bundle_keeps_hostile_attachment_names_inside_attachments_dir
     assert front["attachment_files"] == [f"attachments/{name}" for name in names]
 
 
-def test_convert_to_bundle_resolves_unnamed_inline_image_under_sanitized_name(
+def test_convert_to_bundle_resolves_unnamed_inline_image_under_generated_name(
     tmp_path: Path,
 ) -> None:
     source = _write_named_parts_email(tmp_path / "m.eml", [], inline_cid="img1@example.com")
@@ -496,10 +496,12 @@ def test_convert_to_bundle_resolves_unnamed_inline_image_under_sanitized_name(
     assert result.success is True
     # The CID map, the attachment list and the written file agree, so the
     # referenced image is retained rather than dropped as unreferenced.
-    assert [path.name for path in result.attachments] == ["_img1@example.com_"]
+    # An unnamed inline part gets a generated name, never one taken from its
+    # Content-ID.
+    assert [path.name for path in result.attachments] == ["inline-3.png"]
     front = _front_matter(result.markdown)
-    assert front["attachments"] == ["_img1@example.com_"]
-    assert front["attachment_files"] == ["attachments/_img1@example.com_"]
+    assert front["attachments"] == ["inline-3.png"]
+    assert front["attachment_files"] == ["attachments/inline-3.png"]
     assert "cid:img1@example.com" in result.markdown.read_text(encoding="utf-8")
 
 

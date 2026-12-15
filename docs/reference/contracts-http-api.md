@@ -95,7 +95,8 @@ Response (`200`):
 Rules:
 
 - First run returns `configured=false` with null folder paths.
-- If the persisted settings file is malformed, the backend treats settings as unconfigured and returns the same `configured=false` shape.
+- If the persisted settings file is malformed or unreadable, the backend treats settings as unconfigured and returns the same `configured=false` shape. It logs one warning per failed read.
+- If a configured folder cannot be examined, loading the saved settings continues. A saved path that is relative, or that exists and is not a directory, makes the settings unconfigured.
 - Once configured, `inbox_path` and `cabinet_path` are resolved absolute paths.
 - `POST /api/jobs`, `POST /api/import`, `POST /api/import-batch`, and `POST /api/watch` return `409` until workflow folders have been saved.
 - Settings are persisted to a platform-specific local config file:
@@ -128,9 +129,11 @@ Response (`200`):
 
 Rules:
 
+- Both paths must be absolute after home-directory expansion. Empty or relative paths return `400` and leave the saved settings unchanged.
 - Inbox and Cabinet must resolve to separate directories.
 - Cabinet cannot equal Inbox or be nested inside it.
 - Inbox cannot be nested inside Cabinet.
+- The separation checks recognize symlink aliases and filesystem aliases such as differently cased names on case-insensitive volumes. When a directory cannot be examined, the checks use the nearest ancestor they can inspect and compare the remaining components case-exactly. On a volume that reports no inode numbers, only the comparison of resolved paths applies. Saving settings checks separation again once the Inbox exists, so a rejected save can leave a newly created Inbox directory in place.
 - Missing directories are created on save.
 - Settings are persisted to the platform-specific dead-letter settings file.
 
@@ -192,7 +195,7 @@ Output placement is server-owned:
 - Single-file create responses include an expected `bundle_path` derived from the source stem.
 - Directory jobs report `bundle_path=null` because multiple bundles may be written.
 - Terminal status responses update `bundle_path` to the actual resolved bundle directory for successful single-file jobs.
-- Cabinet sources are rejected as job input.
+- Cabinet sources, including filesystem aliases, are rejected as job input. Directory jobs prune the Cabinet subtree before enumerating its files.
 - Successful file jobs move the source `.eml` into the Cabinet bundle by default.
 - `delete_eml=true` changes successful file handling to delete the source instead of retaining a `.eml` artifact in Cabinet.
 - Failed file jobs leave the source at its original path.
@@ -704,8 +707,11 @@ Success response (`202` when accepted):
 
 Other responses:
 
-- `409` when the job is terminal, or MBOX report finalization has sealed
-  cancellation (standard top-level `errors` envelope).
+- `409` when the job is terminal or report finalization has sealed cancellation
+  (standard top-level `errors` envelope). For a running EML job, the backend
+  seals cancellation when it selects the terminal status, before it builds or
+  writes the report. An earlier accepted cancellation is recorded in both the
+  job snapshot and its report.
 - `404` for unknown or evicted job id.
 
 ### `POST /api/jobs/{id}/retry`
@@ -844,7 +850,7 @@ Success response (`202`):
 Rules:
 
 - Workflow folders must already be configured, otherwise the endpoint returns `409`.
-- Only `.eml` filenames are accepted.
+- Only `.eml` filenames are accepted. Filenames containing ASCII control characters (including NUL and DEL) are rejected before staging with `400 invalid_request` and `path="file"`.
 - Invalid `options` payloads return `400` with the standard error envelope and `path="options"`.
 - Uploaded files larger than 100 MB are rejected with `413`.
 - The upload is streamed into a hidden `.upload-<id>.part` file in Inbox, which neither Watch nor directory scans pick up, then published under a collision-safe filename (`name.eml`, `name-2.eml`, ...) without replacing an existing file, capped at 10,000 attempts. Exceeding the cap returns `500` with `backend_error`. The `.eml` name is given to the complete upload with a hard link or, where hard links are unavailable or refused (`EPERM`, `ENOTSUP`, `EOPNOTSUPP`, `ENOSYS`, `EMLINK`, `EXDEV`, `EACCES` on POSIX, or any non-exists, non-space error on Windows), with an atomic rename that fails if the name exists (`renameat2` `RENAME_NOREPLACE` on Linux, `renamex_np` `RENAME_EXCL` on macOS, `rename` on Windows), so it never holds a partial file. Note that Samba SMB servers implement no-replace rename as an existence check followed by a replacing rename, so two concurrent clients writing to the same SMB share can still race.
@@ -891,13 +897,14 @@ Rules:
 - Workflow folders must already be configured, otherwise the endpoint returns `409`.
 - At least one uploaded file is required.
 - Batch uploads accept at most 100 files. Larger batches are rejected with `413` before any batch directory is staged.
+- Filenames containing ASCII control characters (including NUL and DEL) are rejected before staging with `400 invalid_request` and `path="files"`.
 - Every uploaded filename must end with `.eml`; any non-`.eml` filename is rejected with `422`.
 - Uploaded files larger than 100 MB are rejected with `413`.
 - The aggregate staged batch payload is capped at 100 MB. If the total exceeds the cap after staging a file, the reserved `_batch-*` directory is removed and the endpoint returns `413`.
 - Uploaded files are streamed through hidden part files into `Inbox/_batch-<uuid>/` and published under collision-safe filenames (`name.eml`, `name-2.eml`, ...) the same way as single imports, capped at 10,000 attempts. Exceeding the cap returns `500` with `backend_error`.
 - Import immediately creates one directory-mode job using the reserved batch directory and the provided options. Directory-mode discovery skips confirmed macOS AppleDouble metadata sidecars (`._*.eml` starting with the AppleDouble magic) while keeping literal `._`-prefixed mail and unreadable or zero-inode `._*.eml` files eligible for conversion/per-file error reporting (entries that vanish, become non-regular, or change/escape while probing are dropped without reopening).
 - Active watch sessions ignore `_batch-*` directories, so batch imports do not create duplicate watch-origin jobs.
-- If batch import setup fails or is cancelled before the job is created, the reserved `_batch-*` directory is removed (and a fallback-copy failure reports that staging was removed rather than pointing at a deleted `.partial` path).
+- If batch import setup fails or is cancelled before the job is created, the server removes the `_batch-*` directory reserved by that request and its contents. If the generated directory name already exists, the server returns `500 backend_error` and leaves that directory untouched. A fallback-copy failure reports whether staging was removed and omits a deleted `.partial` path.
 - After the batch job reaches a terminal state, the reserved `_batch-*` directory is removed only when it is empty. If retained source `.eml` files remain, the directory is preserved.
 
 All non-2xx responses use the standard top-level error envelope.
@@ -943,14 +950,13 @@ Rules:
 - `path=""` watches the configured Inbox by default.
 - Non-empty `path` may be either an absolute path or a browser-root-relative path.
 - Only one watch session is active at a time.
-- Watch targets inside Cabinet are rejected.
+- Watch rejects Cabinet and any target inside it, including aliases. A target may contain Cabinet. Watch excludes that subtree from both the startup scan and live processing.
 - Live event watching is registered before the start request returns; `.eml` files already present are then snapshotted and auto-submitted once alongside live events, so a file created during startup is not missed.
 - New `.eml` files are auto-submitted as file-mode jobs using the provided options.
-- Paths inside reserved `_batch-*` directories are ignored.
+- Watch ignores paths inside `_batch-*` directories below the watch root. A matching name at or above the watch root is allowed.
 - Watch skips macOS AppleDouble metadata files such as `._hello.eml` (including in-root `._`-named symlinks to AppleDouble targets) after checking the file header; if a `._` candidate disappears during stability polling or before its header is read, Watch ignores it without recording a failure. Email with a literal `._` prefix is still eligible.
 - Symlinked `.eml` files whose resolved targets escape the active watch directory are ignored.
-- Watch processing waits for file stability and suppresses near-duplicate events
-  for a short dedupe window. All paths in a live event batch use the time Watch
+- Watch polls file identity, size and nanosecond modification time every 200 ms by default. Once a file's modification time is at least two seconds in the past according to the host clock, two consecutive matching samples suffice. Otherwise Watch waits for 11 consecutive matching samples spanning two seconds, including for future-dated files. A change or a missing file resets the count. On a volume whose clock lags the host by more than the quiet period, or whose timestamps are coarser than the quiet period, the file's apparent age can qualify it for the two-sample check before two seconds have actually elapsed since the last write. During the five-second dedupe window, repeat events for the observed file at a path are suppressed. A new file at that path remains eligible, including after an upload through `POST /api/import`. All paths in a live event batch use the time Watch
   received the batch, even if resolving the paths or queuing them takes longer
   than the window. Watch applies the same rule when it receives the startup scan.
 - Watch processing failures are counted in `failed_events` and the latest failure is exposed as `last_error`.
@@ -961,7 +967,7 @@ Error responses:
 
 - `403` for traversal/escape attempts
 - `404` for missing paths
-- `400` for non-directory targets
+- `400` for non-directory targets, targets inside Cabinet, or a path containing a NUL byte
 - `409` when workflow settings are missing or a watch session is already active
 
 All non-2xx responses use the standard top-level error envelope.

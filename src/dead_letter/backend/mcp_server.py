@@ -262,7 +262,7 @@ def convert_eml_to_bundle(
     options = _build_options(locals())
     source = _check_eml_source(eml_path)
 
-    bundle_path = Path(bundle_root)
+    bundle_path = Path(bundle_root).expanduser()
     try:
         bundle_path.mkdir(parents=True, exist_ok=True)
     except OSError as exc:

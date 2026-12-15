@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from dead_letter import _mbox_worker
 from dead_letter._mbox_worker import (
-    BUDGET_STATUS_FILE, EXIT_BUDGET_APPLY_FAILED, EXIT_MEMORY_LIMIT, EXIT_STORAGE_ERROR,
+    BUDGET_STATUS_FILE, EXIT_BUDGET_APPLY_FAILED, EXIT_MEMORY_LIMIT, EXIT_STORAGE_ERROR, LIFETIME_ENV,
 )
 from dead_letter.core.mbox import MboxCancelled, _raise_if_cancelled
 
@@ -184,6 +184,11 @@ def _worker_command(request: Path, *budget_args: str) -> list[str]:
     return [sys.executable, "-I", "-B", script, str(request), *budget_args]
 
 
+# A POSIX worker ends itself this long after its own timeout (see
+# _mbox_worker._bound_lifetime), so the parent's timeout normally acts first.
+_WORKER_DEADLINE_MARGIN = 1.0
+
+
 class _WorkerResourceLimit(Exception):
     """A resource outcome established by the parent, not a child's exit code."""
 
@@ -211,15 +216,28 @@ def _run_worker(
             ) from exc
     process = None
     pending: BaseException | None = None
+    # POSIX: the worker's stdin is a pipe whose write end only this process
+    # holds, and the worker gets its own deadline, so it stops even if this
+    # process is killed. Windows keeps the job object's kill-on-close.
+    parent_end = None
+    stdin: int = subprocess.DEVNULL
+    env = None
+    if os.name == "posix":
+        stdin, parent_end = os.pipe()
+        env = {**os.environ, LIFETIME_ENV: repr(float(timeout) + _WORKER_DEADLINE_MARGIN)}
     try:
-        # DEVNULL avoids unbounded captured logs and leaking private parser errors.
-        # A new group/session leaves terminal Ctrl-C handling to the parent.
-        process = subprocess.Popen(
-            _worker_command(request, *budget_args), cwd=request.parent,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            close_fds=True, start_new_session=os.name == "posix",
-            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
-        )
+        try:
+            # DEVNULL avoids unbounded captured logs and leaking private parser errors.
+            # A new group/session leaves terminal Ctrl-C handling to the parent.
+            process = subprocess.Popen(
+                _worker_command(request, *budget_args), cwd=request.parent, env=env,
+                stdin=stdin, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                close_fds=True, start_new_session=os.name == "posix",
+                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+            )
+        finally:
+            if parent_end is not None:
+                os.close(stdin)
         deadline = monotonic() + timeout
         while True:
             _raise_if_cancelled(cancel_requested)
@@ -233,6 +251,9 @@ def _run_worker(
                 _raise_if_cancelled(cancel_requested)
                 if monotonic() >= deadline:
                     raise subprocess.TimeoutExpired(process.args, timeout) from None
+        if parent_end is not None and returncode == -signal.SIGALRM:
+            # The worker's own deadline fired before this loop noticed ours.
+            raise subprocess.TimeoutExpired(process.args, timeout)
         if job is not None:
             try:
                 if returncode == 0:
@@ -264,6 +285,8 @@ def _run_worker(
             pending = exc
             raise
         finally:
+            if parent_end is not None:
+                os.close(parent_end)
             if job is not None:
                 try:
                     job.close(terminate=killed)

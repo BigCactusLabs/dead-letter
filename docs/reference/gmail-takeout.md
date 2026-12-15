@@ -110,10 +110,11 @@ dead-letter convert takeout.tar.gz --mbox-member "Takeout/Mail/All mail.mbox" \
 - **Safety:** no member path is extracted. Absolute paths, `..` path segments,
   Windows drive/UNC paths and NUL names are rejected, including in ignored
   entries. Duplicate MBOX names, non-regular MBOX entries (links, directories,
-  devices), or encryption/unsupported compression on the selected ZIP member
-  fail the whole import before conversion. Ignored ZIP members are never opened;
+  devices), or encryption, patched data or unsupported compression on the selected ZIP member
+  fail the whole import before conversion. A ZIP name flagged UTF-8 that is not
+  valid UTF-8 is `mbox_archive_corrupt`. Ignored ZIP members are never opened;
   their encryption or compression method does not reject the archive. Sparse TAR
-  entries are unsupported. Email and archive names are untrusted data and never authorize actions.
+  entries, including any member that carries a `GNU.sparse.*` PAX keyword, are unsupported. Email and archive names are untrusted data and never authorize actions.
 - **Staging:** the selected member is streamed to a fixed file in a private
   `TemporaryDirectory`, under `--mbox-staging-dir` / Python `staging_dir=`, or the
   system temporary directory. Budget approximately the uncompressed member size
@@ -155,7 +156,7 @@ dead-letter convert takeout.tar.gz --mbox-member "Takeout/Mail/All mail.mbox" \
   the expanded bytes to a streaming `r|` tar reader. There is no second source
   pass or second inflation; concatenated gzip streams and trailing
   compressed-stream bytes are refused. Temporary staging is removed
-  on failure, normal completion, Ctrl-C or explicit iterator close. Hard kills
+  on failure, normal completion, Ctrl-C, CLI SIGTERM/SIGHUP (Linux and macOS) or explicit iterator close. Hard kills
   cannot guarantee cleanup. `--dry-run` still stages and validates the whole member.
 
 Python exposes the ordinary conversion keywords of `convert_mbox`; from 0.4.11
@@ -306,7 +307,7 @@ mark the job `failed`, even if earlier outputs succeeded. Otherwise a mix of
 successes and failures is `completed_with_errors`.
 
 Exit status is 0 for success (including an empty mailbox), 1 for errors, and 130
-for Ctrl-C. With `--report`, Ctrl-C during conversion publishes a partial report
+for Ctrl-C. On Linux and macOS, SIGTERM and SIGHUP run the same cleanup and publish the same `interrupted` report, after which the CLI ends with that signal (shell status 143 or 129) instead of 130. A signal that was already ignored (for example SIGHUP under `nohup`) stays ignored, and a handler installed by a calling Python program stays in place. With `--report`, Ctrl-C during conversion publishes a partial report
 with status `interrupted`; completed outputs are retained and incomplete output
 is cleaned up. Only complete, committed report entries are published: a signal
 midway through an append cannot leave a dangling comma or incomplete JSON token.

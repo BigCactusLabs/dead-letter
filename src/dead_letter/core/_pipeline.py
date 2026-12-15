@@ -726,6 +726,10 @@ def _build_pipeline_snapshot(
     if parsed is None:
         parsed = parse_eml(source, **_parse_options(options, include_attachment_payloads))
     referenced_attachments = len(parsed.attachments)
+    if include_attachment_payloads and len(parsed.attachment_parts) != referenced_attachments:
+        # Keep the original reference count for discard diagnostics, but only
+        # list files for which the parser actually recovered bytes.
+        parsed = replace(parsed, attachments=[part.filename for part in parsed.attachment_parts])
 
     stripped_images: list[StrippedImage] = []
     filtered_html_body = parsed.html_body
@@ -1109,10 +1113,15 @@ def _read_source(source: Path, admission: _Admission | None = None) -> tuple[byt
 
 
 def _require_unchanged_source(source: Path, opened: os.stat_result) -> None:
-    """Best-effort identity check immediately before the pathname operation."""
+    """Check identity, size and modification time just before the pathname operation."""
     if not opened.st_ino:
         raise OSError(f"Cannot verify source identity before move or deletion: {source}")
-    if not os.path.samestat(os.stat(source), opened):
+    current = os.stat(source)
+    if (
+        not os.path.samestat(current, opened)
+        or current.st_size != opened.st_size
+        or current.st_mtime_ns != opened.st_mtime_ns
+    ):
         raise OSError(f"Source changed after it was read; left in place: {source}")
 
 

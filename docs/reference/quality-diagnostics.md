@@ -44,7 +44,7 @@ This summary is intended for operator review. It is not the raw internal convers
 - `attachments`: `{referenced, retained}` counts, populated when the message has attachments eligible for retention. The job-status API returns `null` when there are none (same convention as `client_hint`); the raw MCP diagnostics dict and per-job report omit the key entirely.
   - `referenced`: attachment count before any filtering pass — this includes both `filter_images` exclusions (signature-image/tracking-pixel layers) and the unreferenced-inline-asset pass, so an image removed by either path is still counted
   - `retained`: attachment count written to the rendered output and bundle
-  - A `retained < referenced` gap means attachments were dropped; pair it with the `attachment_reference_without_attachments` warning, or with `attachment_discarded_with_source_deleted` when `source_handling="delete"`, for a machine-detectable signal.
+  - A `retained < referenced` gap means attachments were dropped; pair it with the `attachment_reference_without_attachments` warning, or with `attachment_discarded_with_source_deleted` when `source_handling="delete"`, for a machine-detectable signal. An attachment whose payload could not be recovered for bundle writing also reports a `mime_defect`.
 
 ## State Meanings
 
@@ -73,11 +73,11 @@ This summary is intended for operator review. It is not the raw internal convers
 
 Warning codes emitted by the pipeline:
 
-- `mime_defect` — structural MIME parsing defects (e.g., malformed headers, encoding issues) recovered during parsing
-- `attachment_parser_disagreement` — stdlib MIME parsing found more named attachments than `mailparser`; stdlib extraction was used
+- `mime_defect` — structural MIME parsing defects (e.g., malformed headers, encoding issues) recovered during parsing, including an attachment whose payload could not be recovered for bundle writing or whose decoded prefix was retained after invalid trailing base64 data
+- `attachment_parser_disagreement` — stdlib MIME parsing found more named attachments than `mailparser`; the stdlib attachments are added to mail-parser's list instead of replacing it
 - `attachment_reference_without_attachments` — rendered message body references attached files, but no retained attachments were extracted
 - `attachment_discarded_with_source_deleted` — `source_handling="delete"` removed the source `.eml`, but one or more attachment parts were discarded during conversion (`retained < referenced`), so bytes were permanently lost; severity `warning`. Not emitted on dry runs, which never delete the source or discard bytes.
-- `calendar_summary_skipped` — one or more `text/calendar` parts exceeded the 2 MiB (2,097,152 decoded bytes) parse cap, so no front matter `calendar` summary was produced for them; the attachment listing is unchanged
+- `calendar_summary_skipped` — one or more `text/calendar` or `application/ics` parts exceeded the 2 MiB (2,097,152 decoded bytes) parse cap, so no front matter `calendar` summary was produced for them; the attachment listing is unchanged
 - `html_depth_flattened` — HTML nested deeper than 512 elements or 64 blockquotes was flattened; text is kept and formatting is reduced
 - `html_depth_limit` — the renderer hit its traversal-depth limit, so block-separated text was used
 - `html_content_skipped` — the renderer reported truncated input, so block-separated text was used

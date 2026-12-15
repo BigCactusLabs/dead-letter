@@ -7,11 +7,13 @@ import asyncio
 import json
 import os
 import sys
+from functools import partial
 from pathlib import Path
 
 
 class _ArgumentError(Exception):
-    pass
+    def __init__(self, code: str = "invalid_analysis_arguments") -> None:
+        self.code = code
 
 
 class _Parser(argparse.ArgumentParser):
@@ -21,7 +23,18 @@ class _Parser(argparse.ArgumentParser):
         raise _ArgumentError
 
 
+def _number(convert, empty_code: str, value: str) -> int | float:
+    if not value.strip():
+        raise _ArgumentError(empty_code)
+    return convert(value)
+
+
 def add_arguments(parser: argparse.ArgumentParser) -> None:
+    def number_type(convert, empty_code: str):
+        if isinstance(parser, _Parser):
+            return partial(_number, convert, empty_code)
+        return convert
+
     parser.add_argument("input_path", help="One .eml file or a directory tree of .eml files")
     parser.add_argument("--provider", choices=("typesafe",), required=True,
                         help="Explicit opt-in to sending normalized email to this provider")
@@ -29,7 +42,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--identity", action="append", default=[],
                         help="Focus identity/alias; repeat for aliases of the same person")
     parser.add_argument("--model", help="Requested model identifier")
-    parser.add_argument("--max-context-segments", type=int, default=3,
+    parser.add_argument("--max-context-segments", type=number_type(int, "invalid_context_limit"), default=3,
                         help="Maximum quoted/forwarded segments; excluded context is reported")
     parser.add_argument("--dry-run", action="store_true",
                         help="Local preview only; no network, SDK import or API key required")
@@ -40,11 +53,11 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--jobs", default=None, help="Directory workers (1-16; default: 4)")
     parser.add_argument("--alias-max-age", type=float, default=86400,
                         help="Maximum reused alias age in seconds (default: 86400)")
-    parser.add_argument("--timeout-seconds", type=float, default=15.0,
+    parser.add_argument("--timeout-seconds", type=number_type(float, "invalid_provider_timeout"), default=15.0,
                         help="Per-operation HTTP timeout (default: 15 seconds)")
-    parser.add_argument("--budget-seconds", type=float, default=45.0,
+    parser.add_argument("--budget-seconds", type=number_type(float, "invalid_provider_budget"), default=45.0,
                         help="Total provider-call budget including retries (default: 45 seconds)")
-    parser.add_argument("--max-retries", type=int, default=2,
+    parser.add_argument("--max-retries", type=number_type(int, "invalid_provider_retries"), default=2,
                         help="SDK retries after initial request (0-3; default: 2)")
 
 
@@ -54,7 +67,7 @@ def _error(code: str, *, hint: str | None = None, discarded_fresh_result: bool =
         result["hint"] = hint
     if discarded_fresh_result:
         result["discarded_fresh_result"] = True
-    print(json.dumps(result, sort_keys=True), file=sys.stderr)
+    print(json.dumps(result, ensure_ascii=True, sort_keys=True), file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -65,8 +78,8 @@ def main(argv: list[str] | None = None) -> int:
     add_arguments(parser)
     try:
         args = parser.parse_args(argv)
-    except _ArgumentError:
-        _error("invalid_analysis_arguments", hint="Use dead-letter analyze --help.")
+    except _ArgumentError as exc:
+        _error(exc.code, hint="Use dead-letter analyze --help.")
         return 2
     try:
         is_directory = Path(args.input_path).expanduser().is_dir()
@@ -103,18 +116,32 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     from dead_letter.analysis import AnalysisError, prepare_eml
-    from dead_letter.analysis.contracts import DEFAULT_BASE_URL, DEFAULT_MODEL
+    from dead_letter.analysis.contracts import DEFAULT_BASE_URL, DEFAULT_MODEL, _validate_model_identifier
     from dead_letter.analysis.providers.typesafe import TypeSafeConfig
+    from dead_letter.analysis.state import _focus_identity_aliases, _validate_context_limit
 
     try:
+        _validate_context_limit(args.max_context_segments)
+    except ValueError:
+        _error("invalid_context_limit")
+        return 2
+    identity = tuple(args.identity)
+    try:
+        _focus_identity_aliases(identity)
+    except ValueError:
+        _error("invalid_focus_identity")
+        return 2
+
+    try:
+        model = DEFAULT_MODEL if args.model is None else args.model
+        _validate_model_identifier(model)
         config = TypeSafeConfig(
             base_url=os.environ.get("TYPESAFE_BASE_URL", DEFAULT_BASE_URL),
             timeout_seconds=args.timeout_seconds, budget_seconds=args.budget_seconds,
             max_retries=args.max_retries,
         )
-        options = dict(profile_name=args.profile, focus_identity=tuple(args.identity),
-                       max_context_segments=args.max_context_segments,
-                       model=DEFAULT_MODEL if args.model is None else args.model)
+        options = dict(profile_name=args.profile, focus_identity=identity,
+                       max_context_segments=args.max_context_segments, model=model)
         if is_directory:
             from dead_letter.analysis import analyze_directory
 
@@ -144,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
             from dead_letter.analysis.service import analyze_eml
             result = asyncio.run(analyze_eml(args.input_path, provider=args.provider,
                                             allow_remote=True, config=config, **options))
-        print(json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2, sort_keys=True))
+        print(json.dumps(result, ensure_ascii=True, allow_nan=False, indent=2, sort_keys=True))
         if is_directory:
             if result["status"] == "interrupted":
                 return 130
@@ -159,7 +186,9 @@ def main(argv: list[str] | None = None) -> int:
         _error(exc.code, hint=hint,
                discarded_fresh_result=getattr(exc, "discarded_fresh_result", False))
         return 2 if exc.code in {"analysis_output_invalid", "invalid_alias_max_age",
-                                  "analysis_output_inside_source", "invalid_analysis_jobs"} else 1
+                                  "analysis_output_inside_source", "invalid_analysis_jobs",
+                                  "invalid_provider_timeout", "invalid_provider_budget", "invalid_provider_retries",
+                                  "invalid_model_identifier"} else 1
     except KeyboardInterrupt:
         _error("analysis_interrupted")
         return 130

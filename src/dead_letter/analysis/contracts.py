@@ -62,6 +62,11 @@ def digest(value: str) -> str:
         raise AnalysisError("invalid_json_data") from None
 
 
+def _validate_model_identifier(model: str) -> None:
+    if not isinstance(model, str) or not _IDENTIFIER.fullmatch(model):
+        raise AnalysisError("invalid_model_identifier")
+
+
 def validate_base_url(value: str) -> str:
     """Normalize an explicit endpoint; never consult email/profile/environment.
 
@@ -209,8 +214,7 @@ def prepare_request(
     """
     if not isinstance(message, NormalizedMessage):
         raise AnalysisError("invalid_normalized_message")
-    if not isinstance(model, str) or not _IDENTIFIER.fullmatch(model):
-        raise AnalysisError("invalid_model_identifier")
+    _validate_model_identifier(model)
     endpoint = validate_base_url(base_url)
     profile = get_profile(profile_name)
     state = build_state(message, focus_identity=focus_identity,

@@ -63,12 +63,23 @@ def _live_tokens(markdown: str) -> list[str]:
         "iVBORw0KGgo=)<img/src=x/onerror=alert(1)>[click](javascript:alert(2))",
     ],
 )
+def test_text_after_inline_image_padding_never_reaches_the_markdown(tmp_path: Path, payload: str) -> None:
+    markdown = _convert_related(tmp_path, payload)
+
+    # The bytes before the padding are what a bundle would write; they are
+    # embedded re-encoded, and nothing after the padding is copied.
+    assert markdown.strip().splitlines()[-1] == "![pic](data:image/png;base64,iVBORw0KGgo=)"
+    assert "onerror" not in markdown and "javascript" not in markdown
+    assert not any(0xE0000 <= ord(c) <= 0xE007F for c in markdown)
+    assert _live_tokens(markdown) == []
+
+
+@pytest.mark.parametrize("payload", ["A", "A)<!>", "===="])
 def test_undecodable_inline_image_is_not_embedded(tmp_path: Path, payload: str) -> None:
     markdown = _convert_related(tmp_path, payload)
 
     assert markdown.strip().splitlines()[-1] == "![pic](cid:pic@x)"
     assert "data:" not in markdown
-    assert not any(0xE0000 <= ord(c) <= 0xE007F for c in markdown)
     assert _live_tokens(markdown) == []
 
 
@@ -146,21 +157,25 @@ def test_media_types_outside_the_token_grammar_are_not_embedded(
 
 
 @pytest.mark.parametrize(
-    "payload",
+    ("payload", "decoded"),
     [
-        "TE9HTw==",
-        "TE9H\r\nTw==",
-        "TE9HTw",
-        "T E 9 H T w = =",
-        "TE9H*Tw==)",
-        "TE9HTw==)<img src=x onerror=1>",
-        "AAAA",
-        "/+/+",
-        "_-_-",
+        ("TE9HTw==", b"LOGO"),
+        ("TE9H\r\nTw==", b"LOGO"),
+        # Missing padding is recovered, as for the attachment a bundle writes.
+        ("TE9HTw", b"LOGO"),
+        ("T E 9 H T w = =", b"LOGO"),
+        ("TE9H*Tw==)", b"LOGO"),
+        # Text after the padding is dropped, never copied.
+        ("TE9HTw==)<img src=x onerror=1>", b"LOGO"),
+        ("AAAA", b"\x00\x00\x00"),
+        ("/+/+", b"\xff\xef\xfe"),
+        ("_-_-", b""),
+        ("A", b""),
+        ("", b""),
     ],
 )
 def test_every_embedded_uri_is_canonical_base64_of_the_decoded_bytes(
-    payload: str,
+    payload: str, decoded: bytes
 ) -> None:
     part = {
         "content-id": "<a@x>",
@@ -168,10 +183,6 @@ def test_every_embedded_uri_is_canonical_base64_of_the_decoded_bytes(
         "content_transfer_encoding": "base64",
         "payload": payload,
     }
-    try:
-        decoded = base64.b64decode(payload)
-    except ValueError:
-        decoded = b""
 
     uris = collect_inline_cid_data_uris([part])
 

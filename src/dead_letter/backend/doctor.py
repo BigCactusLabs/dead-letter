@@ -6,6 +6,7 @@ import importlib
 import importlib.util
 import json
 import os
+import shlex
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -113,8 +114,9 @@ def check_typesafe_analysis() -> CheckResult:
 def check_inbox_path(path: Path | None) -> CheckResult:
     if path is None:
         return CheckResult("inbox_path", "skip", "Inbox path: not configured")
+    quoted_path = shlex.quote(str(path))
     if not path.exists():
-        return CheckResult("inbox_path", "err", f"Inbox path: {path} (does not exist)", fix=f"mkdir -p {path}")
+        return CheckResult("inbox_path", "err", f"Inbox path: {path} (does not exist)", fix=f"mkdir -p {quoted_path}")
     if not path.is_dir():
         return CheckResult("inbox_path", "err", f"Inbox path: {path} (not a directory)", fix="provide a directory path")
     if not os.access(path, os.R_OK | os.X_OK):
@@ -122,7 +124,7 @@ def check_inbox_path(path: Path | None) -> CheckResult:
             "inbox_path",
             "err",
             f"Inbox path: {path} (not readable or traversable)",
-            fix=f"check permissions with `ls -la {path}`",
+            fix=f"check permissions with `ls -la {quoted_path}`",
         )
     return CheckResult("inbox_path", "ok", f"Inbox path: {path} (readable)")
 
@@ -130,12 +132,13 @@ def check_inbox_path(path: Path | None) -> CheckResult:
 def check_cabinet_path(path: Path | None) -> CheckResult:
     if path is None:
         return CheckResult("cabinet_path", "skip", "Cabinet path: not configured")
+    quoted_path = shlex.quote(str(path))
     if not path.exists():
-        return CheckResult("cabinet_path", "err", f"Cabinet path: {path} (does not exist)", fix=f"mkdir -p {path}")
+        return CheckResult("cabinet_path", "err", f"Cabinet path: {path} (does not exist)", fix=f"mkdir -p {quoted_path}")
     if not path.is_dir():
         return CheckResult("cabinet_path", "err", f"Cabinet path: {path} (not a directory)", fix="provide a directory path")
     if not os.access(path, os.W_OK | os.X_OK):
-        return CheckResult("cabinet_path", "err", f"Cabinet path: {path} (not writable)", fix=f"check permissions with `ls -la {path}`")
+        return CheckResult("cabinet_path", "err", f"Cabinet path: {path} (not writable)", fix=f"check permissions with `ls -la {quoted_path}`")
     fd: int | None = None
     probe_path: str | None = None
     try:
@@ -145,7 +148,7 @@ def check_cabinet_path(path: Path | None) -> CheckResult:
             "cabinet_path",
             "err",
             f"Cabinet path: {path} (not writable)",
-            fix=f"check permissions with `ls -la {path}`",
+            fix=f"check permissions with `ls -la {quoted_path}`",
         )
     finally:
         if fd is not None:

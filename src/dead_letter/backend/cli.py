@@ -208,6 +208,11 @@ def _write_cli_report(
     write_report(report, report_dir)
 
 
+def _print_conversion_error(name: str, message: str, code: str = "conversion_error") -> None:
+    line = f"{name}: {code}: {message}"
+    print(" ".join(line.splitlines()), file=sys.stderr)
+
+
 def _run_convert(args: argparse.Namespace) -> int:
     input_path = Path(args.input_path).expanduser().resolve()
     options = _to_core_options(args)
@@ -240,31 +245,36 @@ def _run_convert(args: argparse.Namespace) -> int:
         print("MBOX-specific options require a .mbox or ZIP/TGZ input file", file=sys.stderr)
         return 1
 
-    if input_path.is_dir():
-        results = core_convert_dir(input_path, output=args.output, options=options)
-        if options.report:
-            _write_cli_report(
-                input_path=input_path,
-                mode="directory",
-                output=args.output,
-                options=options,
-                results=results,
-                duration_ms=int((monotonic() - started_at) * 1000),
-            )
-        failures = sum(1 for item in results if not item.success)
-        return 1 if failures else 0
+    try:
+        if input_path.is_dir():
+            mode = "directory"
+            results = core_convert_dir(input_path, output=args.output, options=options)
+        else:
+            mode = "file"
+            results = [core_convert(input_path, output=args.output, options=options)]
+    except (OSError, ValueError) as exc:
+        _print_conversion_error(input_path.name, str(exc))
+        return 1
 
-    result = core_convert(input_path, output=args.output, options=options)
+    failed = False
+    for result in results:
+        if not result.success:
+            failed = True
+            _print_conversion_error(
+                _report_source(result, input_path=input_path, mode=mode),
+                result.error or "unknown conversion error",
+                result.error_code or "conversion_error",
+            )
     if options.report:
         _write_cli_report(
             input_path=input_path,
-            mode="file",
+            mode=mode,
             output=args.output,
             options=options,
-            results=[result],
+            results=results,
             duration_ms=int((monotonic() - started_at) * 1000),
         )
-    return 0 if result.success else 1
+    return 1 if failed else 0
 
 
 def _run_doctor(args: argparse.Namespace) -> int:
