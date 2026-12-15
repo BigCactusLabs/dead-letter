@@ -141,7 +141,7 @@ In plain text, a reply attribution line is `On … wrote:` or its German, French
 
 A plain-text reply answered inline is rendered the same way in both modes. It is recognized when the text under the first reply attribution line (`On … wrote:` or a localized form above) starts with `>`-quoted lines and the sender wrote unquoted paragraphs between or below them. The attribution line stays in the body; each quoted run that an authored paragraph follows is rendered in place as a Markdown blockquote with one `>` level removed (deeper levels become nested `> >` markers, and the quoted text is escaped like other plain text); authored paragraphs follow as body text. These inline quotes are not sections and are not counted in `thread_messages`. Quoted text below the last authored paragraph is ordinary history: dropped in `latest`, rendered as sections in `structured`. The reply parser's split is kept unchanged when the history is not `>`-quoted (Outlook `From:`/`Sent:` blocks, a second unquoted attribution line) or when every unquoted run under the quote starts with a signature or footer line (`--`, or three or more of `_ - = * ~` alone on a line). An unquoted line directly between two quoted lines, with no blank line on either side, counts as the wrapped remainder of the quoted line above it and stays in the quote; an answer is set off by a blank line or ends the text. In the analysis snapshot the inline quotes are `quoted` zones with the attribution's author and date, between `body` zones of the sender.
 
-In HTML-derived text, a bold reply-header label line (`**From:**`, `**Sent:**`, `**To:**`, `**Subject:**` and the localized Outlook labels) that does not end in a Markdown hard break is joined with the non-blank, non-label lines that follow it. Such a line break is only source whitespace inside one field value (Outlook 2003 writes the whole block as one paragraph), and leaving it in place ended the header block early. Fenced code is never joined: a fence line ends the value, and lines inside a fenced block, also behind block-quote and list-item prefixes, are neither label lines nor continuations. Such a fence closes only at a run of its opening character at least as long as the opening run, with nothing after it but whitespace, behind the opener's number of `>` markers and within three columns of the opener's container; a doubtful line stays inside the block. Nested-list re-indentation of HTML-derived text skips the same fenced lines.
+In HTML-derived text, a bold reply-header label line (`**From:**`, `**Sent:**`, `**To:**`, `**Subject:**` and the localized Outlook labels) that does not end in a Markdown hard break is joined with the non-blank, non-label lines that follow it. Such a line break is only source whitespace inside one field value (Outlook 2003 writes the whole block as one paragraph), and leaving it in place ended the header block early. Fenced code is never joined: a fence line ends the value, and lines inside a fenced block, also behind block-quote and list-item prefixes, are neither label lines nor continuations. Such a fence closes only at a line that continues the opener's block-quote and list containers and holds a run of its opening character at least as long as the opening run, with nothing after it but whitespace, no more than three columns right of the container content the opener's column allows; a line with fewer `>` markers than the opener ends the quote and the block, and any other doubtful line keeps every later line inside the block. Nested-list re-indentation of HTML-derived text skips the same fenced lines.
 
 The shared attribution parser limits regex input to 1,000 Python characters,
 including line breaks. For longer text, it considers only complete leading
@@ -161,7 +161,7 @@ containers preserves each exposed paragraph edge; existing block and break
 boundaries remain intact.
 
 Before Markdown rendering, nesting is capped at 512 element levels by iterative
-unwrapping, preserving text and block boundaries. Nested blockquotes are capped
+unwrapping, preserving text (including the leading line breaks of a `pre` element) and block boundaries. Nested blockquotes are capped
 separately at 64 levels to bound the size of Markdown quote prefixes. Any
 flattening adds a `html_depth_flattened` diagnostics warning because formatting
 beyond the nesting limit is reduced. If the renderer still reports skipped content, conversion uses
@@ -174,23 +174,29 @@ HTML-derived text never becomes markup, as plain text never does. Every text
 autolink is written as `\<`, whichever elements, comments or character
 references separate it from the text that follows; attribute-free email
 autolinks (`<a@example.com>`) stay live as in plain text. A line break in text
-outside `pre` that would start a Markdown line with a code fence, directly or
-behind quote or list markers, becomes a space, as HTML renders it. Carriage
+outside `pre` that would start a Markdown line with a code fence, directly,
+after blank lines, or behind quote or list markers, becomes a space, as HTML
+renders it; only the line break and the blank space around it are replaced,
+and every other character, markers included, stays in order. Text is sorted
+into code and plain text after nesting is flattened: text whose `code` or
+`pre` element was unwrapped by the depth caps is plain text and gets the same
+escaping and line-break handling. Carriage
 returns in the HTML source are read as line breaks, as HTML parsers read them,
 and one from a character reference in text outside `pre` becomes a space.
 An HTML body that is only one `pre` element of text (no other element beside
 or inside it, enclosing elements only `html`, `body` or `div`, and no other
 text) is a plain-text message in an HTML wrapper and converts exactly as that
 text would in a `text/plain` part.
-Any other text inside `pre` and `code` stays verbatim in code, in every thread mode and
-order: history splitting, signature, disclaimer and attribution-line cleanup,
+Any other text still inside `pre` and `code` after flattening stays verbatim
+in code, in every thread mode and order: history splitting, signature, disclaimer and attribution-line cleanup,
 and forward and quote handling treat each fenced code block as one unit. The
 block stays in the zone where it opens, its lines are never read as history
 markers, signatures or quote markers, and its fences stay paired; when a pass
 changes the quote depth of the line that opens it, the whole block follows.
 Inline image references inside fenced code are left as written. When a fenced
 block's extent is uncertain, the body stays one zone without history
-splitting. These passes break HTML-derived lines only at CR and LF, never at a
+splitting, and inline image references are then rewritten across the whole
+body, code included. These passes break HTML-derived lines only at CR and LF, never at a
 form feed or a Unicode line separator.
 The block-separated text fallback escapes `<` the same way.
 

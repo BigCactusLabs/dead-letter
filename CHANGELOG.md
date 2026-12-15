@@ -327,6 +327,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   its state, so a message with NUL bytes in its text can still be analyzed
   (#379).
 
+- A `<pre>` block in HTML that has to be flattened for depth keeps its leading
+  blank lines.
+
 ### Security
 
 - Text in an HTML body can no longer become raw HTML or a `javascript:` or
@@ -335,7 +338,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unescaped, and so did text spelling `<javascript:...>`. Every text `<`
   that could start a tag, comment or autolink is now written as `\<`;
   `<name@example.com>` stays a link, as in plain text. The reduced-formatting
-  fallback for HTML that reaches a content limit escapes `<` the same way.
+  fallback for HTML that reaches a content limit escapes `<` the same way,
+  and so does text whose `<code>` or `<pre>` element is removed when deeply
+  nested HTML is flattened.
 - Code blocks from `<pre>` stay verbatim and closed. A line break in HTML
   text can no longer start a code fence that re-pairs later fences and
   exposes their content, and nested-list re-indentation and reply-header
