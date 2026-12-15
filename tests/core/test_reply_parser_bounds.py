@@ -94,6 +94,8 @@ _CONVERSION_SCRIPT = textwrap.dedent("""\
         'addressed_tokens': '1:11 ' + '<a@b' * 8000 + '>: y',
         'addressed_lines': '\\n'.join('1:11 ' + '<a@b>' * 800 + ' :x' for _ in range(20)),
         'bold_labels': '\\n'.join('**From:** x' for _ in range(4000)),
+        'addressed_blank_lines': '\\n'.join('1:11 <a@b>:' + '\\n  ' * 400 + '\\nx' for _ in range(40)),
+        'addressed_repeats': '\\n\\n'.join(['1:11 <a@b>:'] * 4000) + '\\n> q\\n\\nanswer',
     }
     if shape == 'html_pre':
         body = (
@@ -137,6 +139,7 @@ _CONVERSION_SCRIPT = textwrap.dedent("""\
     "am_line", "am_schrieb", "am_schrieb_colons", "am_lines", "le_ecrit", "le_lines",
     "el_escribio", "quoted_openers", "at_signs",
     "addressed_times", "addressed_tokens", "addressed_lines", "bold_labels",
+    "addressed_blank_lines", "addressed_repeats",
 ])
 def test_reply_parser_conversion_cost_in_killable_process(tmp_path, shape):
     result = subprocess.run(

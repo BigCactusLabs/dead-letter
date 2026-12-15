@@ -7,6 +7,7 @@ Windows Mail header blocks without a separator line. Fixtures are synthetic.
 
 from __future__ import annotations
 
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -52,19 +53,29 @@ BOLD_BLOCKS = {
 
 
 def _convert_html(tmp_path: Path, html: str, mode: ThreadMode) -> tuple[str, str]:
-    source = tmp_path / "message.eml"
+    return _convert(tmp_path, "html", f"<html><body>{html}</body></html>", mode)
+
+
+def _convert_text(tmp_path: Path, text: str, mode: ThreadMode) -> tuple[str, str]:
+    return _convert(tmp_path, "plain", text, mode)
+
+
+def _convert(tmp_path: Path, subtype: str, content: str, mode: ThreadMode) -> tuple[str, str]:
+    # One directory per call: a test may convert several messages.
+    directory = Path(tempfile.mkdtemp(dir=tmp_path))
+    source = directory / "message.eml"
     source.write_text(
         "From: Nadia <nadia@example.test>\n"
         "To: Ivan Petrov <ivan@example.test>\n"
         "Subject: PX-70\n"
         "Date: Tue, 05 Mar 2024 10:00:00 +0000\n"
         "MIME-Version: 1.0\n"
-        'Content-Type: text/html; charset="utf-8"\n'
+        f'Content-Type: text/{subtype}; charset="utf-8"\n'
         "Content-Transfer-Encoding: 8bit\n\n"
-        f"<html><body>{html}</body></html>\n",
+        f"{content}\n",
         encoding="utf-8",
     )
-    output = tmp_path / f"{mode.value}.md"
+    output = directory / f"{mode.value}.md"
     result = convert(source, output=output, options=ConvertOptions(thread_mode=mode))
     assert result.success
     _, front_matter, body = output.read_text(encoding="utf-8").split("---\n", 2)
@@ -224,3 +235,189 @@ def test_unbolded_localized_header_lines_without_separator_stay_in_the_body(
 
     assert [zone.kind for zone in zones] == [ZoneKind.BODY]
     assert "thread_messages" not in front_matter
+
+
+HISTORY = "\n\n## Earlier message\n\n"
+HEADER = '05.03.2024, 09:30, "Ivan Petrov" <ivan@example.test>:'
+FORWARD_HTML = (
+    "<div>See the forward below.</div><div>---------- Forwarded message ---------<br>"
+    "From: Carol &lt;carol@example.test&gt;<br>Date: Mon, 4 Mar 2024 08:00<br>"
+    "Subject: PX-69<br>To: Ivan &lt;ivan@example.test&gt;<br><br>Original PX-69 text.</div>"
+)
+
+
+def test_forward_under_a_bold_header_block_stays_history(tmp_path: Path) -> None:
+    html = f"{AUTHORED_HTML}{BOLD_BLOCKS['de_outlook']}{FORWARD_HTML}"
+
+    front_matter, latest = _convert_html(tmp_path, html, ThreadMode.LATEST)
+    assert latest == AUTHORED
+    assert "thread_messages" not in front_matter
+
+    # As under a separator-backed block: the old reply and the forward
+    # inside it are history, with no forwarded section.
+    front_matter, structured = _convert_html(tmp_path, html, ThreadMode.STRUCTURED)
+    assert "thread_messages: 2\n" in front_matter
+    assert "## Forwarded" not in structured
+    body, _, section = structured.partition(HISTORY)
+    assert body == AUTHORED
+    assert "**Von:** Ivan Petrov" in section
+    assert "Original PX-69 text." in section
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("before", ["", NOT_HEADER_BLOCKS["meeting_details"]])
+def test_forward_without_a_bold_header_block_is_still_split(
+    before: str, mode: ThreadMode, tmp_path: Path
+) -> None:
+    html = f"{AUTHORED_HTML}{before}{FORWARD_HTML}"
+
+    _front_matter, body = _convert_html(tmp_path, html, mode)
+
+    assert body.startswith("Short PX-71 answer.")
+    assert "See the forward below." in body
+    if mode is ThreadMode.STRUCTURED:
+        assert "## Forwarded from Carol" in body
+    assert body.endswith("Original PX-69 text.")
+
+
+FENCED_BOLD_LABELS = {
+    "html_code_block": (
+        _convert_html,
+        "<p>Intro.</p><pre><code>**Von:** Bob\n**Gesendet:** Dienstag</code></pre>"
+        "<p>After PX-76 paragraph.</p>",
+    ),
+    "plain_text_fence": (
+        _convert_text,
+        "Intro.\n\n~~~\n**Von:** Bob\n**Gesendet:** Dienstag\n~~~\n\nAfter PX-76 paragraph.",
+    ),
+}
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("name", sorted(FENCED_BOLD_LABELS))
+def test_bold_labels_in_fenced_code_stay_in_the_body(
+    name: str, mode: ThreadMode, tmp_path: Path
+) -> None:
+    convert_message, content = FENCED_BOLD_LABELS[name]
+
+    front_matter, body = convert_message(tmp_path, content, mode)
+
+    assert "thread_messages" not in front_matter
+    assert "**Von:** Bob" in body
+    assert "**Gesendet:** Dienstag" in body
+    assert body.endswith("After PX-76 paragraph.")
+
+
+def test_repeated_addressed_line_splits_where_the_quote_follows(tmp_path: Path) -> None:
+    text = f"Latest.\n\n{HEADER}\n\nAuthored PX-78 middle.\n\n{HEADER}\n> Earlier PX-70.\n"
+
+    _front_matter, latest = _convert_text(tmp_path, text, ThreadMode.LATEST)
+    assert latest.startswith("Latest.")
+    assert latest.endswith("Authored PX-78 middle.")
+
+    front_matter, structured = _convert_text(tmp_path, text, ThreadMode.STRUCTURED)
+    assert "thread_messages: 1\n" in front_matter
+    body, _, section = structured.partition(HISTORY)
+    assert body == latest
+    assert "Authored PX-78" not in section
+    assert section.endswith("Earlier PX-70.")
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_repeated_addressed_line_keeps_inline_answers(mode: ThreadMode, tmp_path: Path) -> None:
+    text = (
+        f"Latest.\n\n{HEADER}\n\nAuthored PX-78 middle.\n\n{HEADER}\n"
+        "> First PX-72 question?\n\nFirst PX-73 answer.\n"
+    )
+
+    front_matter, body = _convert_text(tmp_path, text, mode)
+
+    assert "thread_messages" not in front_matter
+    assert "Authored PX-78 middle." in body
+    assert body.endswith("> First PX-72 question?\n\nFirst PX-73 answer.")
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_indented_addressed_attribution_keeps_inline_answers(
+    mode: ThreadMode, tmp_path: Path
+) -> None:
+    answered = "> First PX-72 question?\n\nFirst PX-73 answer.\n"
+
+    unindented = _convert_text(tmp_path, f"Answers inline:\n\n{HEADER}\n{answered}", mode)
+    indented = _convert_text(tmp_path, f"Answers inline:\n\n  {HEADER}\n{answered}", mode)
+
+    assert indented == unindented
+    assert indented[1].endswith("First PX-73 answer.")
+
+
+# Digits around a colon that are not an hh:mm time.
+NOT_A_TIME = {
+    "ratio": "Use ratio 1:100 for <sam@example.test>:",
+    "long_count": "Shipped 123:45 units to <sam@example.test>:",
+}
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("name", sorted(NOT_A_TIME))
+def test_digits_without_a_time_do_not_make_an_attribution(
+    name: str, mode: ThreadMode, tmp_path: Path
+) -> None:
+    text = f"Latest.\n\n{NOT_A_TIME[name]}\n> Mix PX-79.\n"
+
+    front_matter, body = _convert_text(tmp_path, text, mode)
+
+    assert "thread_messages" not in front_matter
+    assert "## Earlier message" not in body
+    assert body.endswith("Mix PX-79.")
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("blank", [" ", "\t"])
+def test_whitespace_line_before_the_quote_counts_as_blank(
+    blank: str, mode: ThreadMode, tmp_path: Path
+) -> None:
+    empty = _convert_text(tmp_path, f"Latest.\n\n{HEADER}\n\n> Earlier PX-70.\n", mode)
+    spaced = _convert_text(tmp_path, f"Latest.\n\n{HEADER}\n{blank}\n> Earlier PX-70.\n", mode)
+
+    assert spaced == empty
+    assert spaced[1].startswith("Latest.")
+    assert ("Earlier PX-70." in spaced[1]) is (mode is ThreadMode.STRUCTURED)
+
+
+BALANCED_BOLD_BLOCKS = {
+    "colon_inside": "**Von:** Ivan Petrov\n**Gesendet:** Dienstag, 5. März 2024 09:30",
+    "colon_outside": "**Von**: Ivan Petrov\n**Gesendet**: Dienstag, 5. März 2024 09:30",
+}
+
+
+@pytest.mark.parametrize("name", sorted(BALANCED_BOLD_BLOCKS))
+def test_plain_text_bold_header_block_starts_history(name: str, tmp_path: Path) -> None:
+    text = f"Latest.\n\n{BALANCED_BOLD_BLOCKS[name]}\n\nEarlier PX-70.\n"
+
+    _front_matter, latest = _convert_text(tmp_path, text, ThreadMode.LATEST)
+    assert latest == "Latest."
+
+    _front_matter, structured = _convert_text(tmp_path, text, ThreadMode.STRUCTURED)
+    body, _, section = structured.partition(HISTORY)
+    assert body == "Latest."
+    assert section.endswith("Earlier PX-70.")
+
+
+UNBALANCED_BOLD_BLOCKS = {
+    "unclosed": "**Von: Berlin\n**Gesendet: Dienstag",
+    "closed_late": "**Von: Berlin**\n**Gesendet: Dienstag**",
+}
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("name", sorted(UNBALANCED_BOLD_BLOCKS))
+def test_labels_without_balanced_bold_stay_in_the_body(
+    name: str, mode: ThreadMode, tmp_path: Path
+) -> None:
+    text = f"Latest.\n\n{UNBALANCED_BOLD_BLOCKS[name]}\n\nEarlier PX-70.\n"
+
+    front_matter, body = _convert_text(tmp_path, text, mode)
+
+    assert "thread_messages" not in front_matter
+    assert "## Earlier message" not in body
+    assert body.endswith("Earlier PX-70.")

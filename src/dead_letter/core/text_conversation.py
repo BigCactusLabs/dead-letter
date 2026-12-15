@@ -79,17 +79,25 @@ _LOCALIZED_WROTE_HEADER = (
     ])
     + r"))$"
 )
+_INDENT_SENTINEL_PREFIX = "\ue000dead-letter-indent-"
+_INDENT_SENTINEL_SUFFIX = "\ue001"
 # Mail.ru, Yandex and other webmail clients write a reply attribution with
 # no keyword the patterns above know ("<date> от Name <address>:" or
 # "<date>, <time>, \"Name\" <address>:"). Without a keyword, the line must have
-# a time (hh:mm), end with an address in angle brackets and a colon, and be
-# followed by a ``>``-quoted line, after blank lines at most. html-to-markdown
-# doubles the brackets of a linked address. Every lookahead stops at a line
-# end, and the address scan is bounded by whitespace and brackets.
+# a time (hh:mm, no digit on either side), end with an address in angle
+# brackets and a colon, and be followed by a ``>``-quoted line, after blank
+# lines at most. html-to-markdown doubles the brackets of a linked address.
+# The reader matches indentation-protected text, so an indentation marker
+# before the header is not captured and a line holding only one counts as
+# blank. Every lookahead stops at a line end, and the address scan is bounded
+# by whitespace and brackets.
+_INDENT_MARKER = re.escape(_INDENT_SENTINEL_PREFIX) + r"[0-9a-f]+" + re.escape(_INDENT_SENTINEL_SUFFIX)
 _ADDRESSED_HEADER = (
-    r"^((?=[^\n]*\d:\d\d)"
+    r"^(?:" + _INDENT_MARKER + _SP + r"*)?"
+    r"(?P<addressed>(?=[^\n]*(?<!\d)\d{1,2}:\d\d(?!\d))"
     r"(?=[^\n]*<{1,2}[^\s<>@]+@[^\s<>]+>{1,2}" + _SP + r"?[:：]" + _SP + r"*$)"
-    r"(?>[^\n]*))(?=\n(?:" + _SP + r"*\n)*" + _SP + r"*>)"
+    r"(?>[^\n]*))"
+    r"(?=\n(?:" + _SP + r"*(?:" + _INDENT_MARKER + _SP + r"*)?\n)*" + _SP + r"*>)"
 )
 _LINEAR_HEADER_RE = re.compile(
     "|".join([
@@ -98,6 +106,7 @@ _LINEAR_HEADER_RE = re.compile(
     ]),
     re.MULTILINE | re.IGNORECASE,
 )
+_ADDRESSED_GROUP = _LINEAR_HEADER_RE.groupindex["addressed"]
 
 
 class _BoundedEmailMessage(EmailMessage):
@@ -105,6 +114,37 @@ class _BoundedEmailMessage(EmailMessage):
         # Consumers use only content/headers, which do not depend on these
         # fields. Avoid upstream's quadratic signature/disclaimer searches.
         return [], ""
+
+    def read(self) -> _BoundedEmailMessage:
+        """Upstream's ``read``, except that an addressed attribution splits
+        where the header regex matched it.
+
+        Upstream looks each matched header up again with ``str.find``. The
+        addressed form counts only with a quote under it, so the same line
+        earlier in the text without one would be found instead, and the text
+        between the two would be lost. Other headers keep upstream's lookup.
+        """
+        current_position = 0
+        previous_header = ""
+        for match in self.HEADER_REGEX.finditer(self.text):
+            for group, header in enumerate(match.groups(), start=1):
+                if not header:
+                    continue
+                if group == _ADDRESSED_GROUP:
+                    position = match.start(group)
+                else:
+                    position = self.text.find(
+                        header, current_position + 1 if current_position > 0 else current_position
+                    )
+                reply = EmailReply(headers=previous_header, content=self.text[current_position:position])
+                current_position = position if position >= 0 else 0
+                previous_header = header
+                if reply.content:
+                    self.replies.append(reply)
+        self.replies.append(
+            EmailReply(headers=previous_header, content=self.text[current_position:])
+        )
+        return self
 
 
 # Outlook-style reply separator line, which opens a From/Sent header block.
@@ -119,10 +159,18 @@ _OUTLOOK_HEADER_FIELDS = {
     for label in labels
 }
 # Locale labels come from the shared table; Outlook headers accept both colon forms.
+_OUTLOOK_HEADER_LABELS = "|".join(
+    re.escape(label) for label in sorted(_OUTLOOK_HEADER_FIELDS, key=len, reverse=True)
+)
 _OUTLOOK_HEADER_RE = re.compile(
-    r"^[ \t]*\*{0,2}(?P<label>"
-    + "|".join(re.escape(label) for label in sorted(_OUTLOOK_HEADER_FIELDS, key=len, reverse=True))
-    + r")\*{0,2}[ \t\u00a0]?[:：]\*{0,2}",
+    r"^[ \t]*\*{0,2}(?P<label>" + _OUTLOOK_HEADER_LABELS + r")\*{0,2}[ \t\u00a0]?[:：]\*{0,2}",
+    re.IGNORECASE,
+)
+# A label in balanced bold at column zero, colon inside or outside: ``**From:**``
+# or ``**From**:``.
+_BOLD_HEADER_LABEL_RE = re.compile(
+    r"\*\*(?P<label>" + _OUTLOOK_HEADER_LABELS + r")"
+    r"(?:[ \t\u00a0]?[:：]\*\*|\*\*[ \t\u00a0]?[:：])",
     re.IGNORECASE,
 )
 # mail-parser-reply 1.36 searches an unanchored signature alternative with
@@ -146,8 +194,6 @@ _MAX_FORWARD_SECTIONS = 64
 # time while ordinary chains still split fully.
 _NESTED_SCAN_BUDGET_FACTOR = 4
 _NESTED_SCAN_BUDGET_FLOOR = 1_000_000
-_INDENT_SENTINEL_PREFIX = "\ue000dead-letter-indent-"
-_INDENT_SENTINEL_SUFFIX = "\ue001"
 _DEFAULT_INDENT_SENTINEL = f"{_INDENT_SENTINEL_PREFIX}0{_INDENT_SENTINEL_SUFFIX}"
 
 
@@ -289,9 +335,7 @@ def _outlook_history_boundaries(
 
 def _bold_header_field(line: str) -> str | None:
     """The Outlook field of a bold label line at column zero (``**From:**``)."""
-    if not line.startswith("**"):
-        return None
-    match = _OUTLOOK_HEADER_RE.match(line)
+    match = _BOLD_HEADER_LABEL_RE.match(line)
     return _OUTLOOK_HEADER_FIELDS.get(match.group("label").casefold()) if match else None
 
 
@@ -300,12 +344,20 @@ def _bold_header_blocks(source: str) -> Iterator[int]:
 
     Outlook and Windows Mail HTML replies set the header block apart with a
     border, not a separator line; the Markdown projection keeps only the bold
-    labels. Plain-text Outlook history still needs its separator line.
+    labels. Plain-text Outlook history still needs its separator line. Lines
+    inside fenced code are not scanned.
     """
     lines = source.split("\n")
     offset = 0
+    in_fence = False
     for index, line in enumerate(lines[:-1]):
-        if _bold_header_field(line) == "from" and _bold_header_field(lines[index + 1]) == "date":
+        if line.lstrip().startswith(("```", "~~~")):
+            in_fence = not in_fence
+        elif (
+            not in_fence
+            and _bold_header_field(line) == "from"
+            and _bold_header_field(lines[index + 1]) == "date"
+        ):
             yield offset
         offset += len(line) + 1
 
@@ -317,7 +369,8 @@ def _separator_in_reply_history(prefix: str) -> bool:
     and ``>``-quoted lines, the separator is reply history only when the
     line reached is a reply attribution the reply parser recognizes
     ("On ... wrote:" or its localized form) or closes an Outlook ``____`` /
-    ``-----Original Message-----`` + From/Sent header block. A ``>`` line or
+    ``-----Original Message-----`` + From/Sent header block, or when a bold
+    From/Sent block without a separator comes before it. A ``>`` line or
     attribution-like line in the forwarder's own note, followed by ordinary
     text, does not count.
     """
@@ -328,8 +381,12 @@ def _separator_in_reply_history(prefix: str) -> bool:
     if last < 0:
         return False
     # Outlook history is unquoted, so everything after its separator +
-    # From/Sent block is reply history.
-    if next(_outlook_history_boundaries(prefix), None) is not None:
+    # From/Sent block, or after its bold block without a separator, is reply
+    # history.
+    if (
+        next(_outlook_history_boundaries(prefix), None) is not None
+        or next(_bold_header_blocks(prefix), None) is not None
+    ):
         return True
     if _OUTLOOK_HEADER_RE.match(lines[last]):
         return _outlook_block_ends_at(lines, last)
@@ -526,10 +583,17 @@ def _interleaved_runs(
         )
     ):
         return None
-    start = source.find(attribution)
-    if start < 0 or (start and source[start - 1] != "\n"):
+    # The attribution line the quote follows, which may be indented; an
+    # earlier line with the same text and no quote under it is not the one.
+    found = re.search(
+        r"^[^\S\n]*(" + re.escape(attribution) + r")(?=[^\S\n]*(?:\n[^\S\n]*)*\n>)",
+        source,
+        re.MULTILINE,
+    )
+    if found is None:
         return None
-    lines = source[start + len(attribution):].split("\n")
+    start = found.start(1)
+    lines = source[found.end(1):].split("\n")
 
     def quoted(index: int) -> bool:
         return 0 <= index < len(lines) and lines[index].startswith(">")
