@@ -41,7 +41,7 @@ License texts are in [`LICENSES/`](LICENSES/) and attributions in [`NOTICE`](NOT
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | dead-letter (MCP preset) | full | 1.000 (n=19) | 1.000 (n=17) | 0.987 (n=19) | 1.000 (n=17) | — (n=0) | 0 |
 | dead-letter (library defaults, full thread) | full | 1.000 (n=19) | 1.000 (n=17) | 1.000 (n=19) | 1.000 (n=17) | — (n=0) | 0 |
-| dead-letter (latest, MCP preset) | latest | 1.000 (n=19) | 1.000 (n=17) | 0.750 (n=5) | — (n=0) | 0.786 (n=14) | 0 |
+| dead-letter (latest, MCP preset) | latest | 1.000 (n=19) | 1.000 (n=17) | 0.750 (n=5) | — (n=0) | 1.000 (n=14) | 0 |
 | stdlib email | full | 1.000 (n=19) | 1.000 (n=17) | 1.000 (n=19) | 0.500 (n=17) | — (n=0) | 0 |
 | Docling | full | 1.000 (n=19) | 1.000 (n=17) | 1.000 (n=19) | 1.000 (n=17) | — (n=0) | 0 |
 | ezmd | full | 1.000 (n=19) | 1.000 (n=17) | 1.000 (n=19) | 0.941 (n=17) | — (n=0) | 0 |
@@ -68,7 +68,7 @@ Quote isolation applies only to latest-message engines on replies; quoted recall
 | dead-letter (latest, MCP preset) | mailatlas | mime_clean 1.000 (n=3); header_recall 1.000 (n=3); body_recall 1.000 (n=3); attachment_recall 1.000 (n=1) |
 | dead-letter (latest, MCP preset) | stalwart | mime_clean 1.000 (n=11); header_recall 1.000 (n=2); body_recall 1.000 (n=10); attachment_recall 1.000 (n=2) |
 | dead-letter (latest, MCP preset) | quotequail | mime_clean 1.000 (n=9); reply_recall 1.000 (n=7); quoted_recall 0.750 (n=5); quote_isolation 1.000 (n=4) |
-| dead-letter (latest, MCP preset) | talon | mime_clean 1.000 (n=10); reply_recall 1.000 (n=10); quote_isolation 0.700 (n=10) |
+| dead-letter (latest, MCP preset) | talon | mime_clean 1.000 (n=10); reply_recall 1.000 (n=10); quote_isolation 1.000 (n=10) |
 | stdlib email | mailatlas | mime_clean 1.000 (n=3); header_recall 1.000 (n=3); body_recall 1.000 (n=3); attachment_recall 0.000 (n=1) |
 | stdlib email | stalwart | mime_clean 1.000 (n=11); header_recall 1.000 (n=2); body_recall 0.750 (n=10); attachment_recall 0.000 (n=2) |
 | stdlib email | quotequail | mime_clean 1.000 (n=9); reply_recall 1.000 (n=7); quoted_recall 1.000 (n=9); turn_separation 0.500 (n=7) |
@@ -127,9 +127,6 @@ Every fixture on which an engine lost credit on any axis, with the upstream-deri
 | dead-letter (MCP preset) | `quotequail_mailru_forward` | quoted_recall 0.750 | quoted_missed: `С уважением,` |
 | dead-letter (latest, MCP preset) | `quotequail_mailru_forward` | quoted_recall 0.750 | quoted_missed: `С уважением,` |
 | dead-letter (latest, MCP preset) | `quotequail_outlook_forward` | quoted_recall 0.000 | quoted_missed: `Hi Foo,`, `How are you doing?`, `John`; speaker_missed: `John Doe` |
-| dead-letter (latest, MCP preset) | `talon_mail_ru` | quote_isolation 0.000 | quoted_leaked: `Hello! How are you?`, `Sasha.` |
-| dead-letter (latest, MCP preset) | `talon_windows_mail` | quote_isolation 0.000 | quoted_leaked: `Hello! How are you?`, `Sasha.` |
-| dead-letter (latest, MCP preset) | `talon_yandex_ru` | quote_isolation 0.000 | quoted_leaked: `Hello! How are you?`, `Sasha.` |
 | stdlib email | `mailatlas_inline_chart` | attachment_recall 0.000 | attachments_missed: `route-heatmap.svg` |
 | stdlib email | `stalwart_fold_after_parameter_equals` | attachment_recall 0.000 | attachments_missed: `logo.png` |
 | stdlib email | `stalwart_mixed_message` | body_recall 0.500 | body_missed: `inner body` |
@@ -245,9 +242,9 @@ Every fixture on which an engine lost credit on any axis, with the upstream-deri
 
 Committed runs:
 
-- dead-letter (MCP preset) (`dead-letter-structured` `0.4.12+source`, Python 3.14.9, macOS-27.2.1-arm64-arm-64bit-Mach-O, 2026-12-14T19:09:14Z)
-- dead-letter (library defaults, full thread) (`dead-letter-library` `0.4.12+source`, Python 3.14.9, macOS-27.2.1-arm64-arm-64bit-Mach-O, 2026-12-14T19:09:15Z)
-- dead-letter (latest, MCP preset) (`dead-letter-latest` `0.4.12+source`, Python 3.14.9, macOS-27.2.1-arm64-arm-64bit-Mach-O, 2026-12-14T19:09:13Z)
+- dead-letter (MCP preset) (`dead-letter-structured` `0.4.12+source`, Python 3.14.9, macOS-27.2.1-arm64-arm-64bit-Mach-O, 2026-12-15T04:15:58Z)
+- dead-letter (library defaults, full thread) (`dead-letter-library` `0.4.12+source`, Python 3.14.9, macOS-27.2.1-arm64-arm-64bit-Mach-O, 2026-12-15T04:15:59Z)
+- dead-letter (latest, MCP preset) (`dead-letter-latest` `0.4.12+source`, Python 3.14.9, macOS-27.2.1-arm64-arm-64bit-Mach-O, 2026-12-15T04:15:57Z)
 - stdlib email (`stdlib-email` `3.14.9`, Python 3.14.9, macOS-27.2.1-arm64-arm-64bit-Mach-O, 2026-12-14T16:44:42Z)
 - Docling (`docling` `2.157.0`, Python 3.12.12, macOS-27.2.1-arm64-arm-64bit, 2026-12-14T16:44:50Z)
 - ezmd (`ezmd` `0.1.1`, Python 3.12.12, macOS-27.2.1-arm64-arm-64bit, 2026-12-14T16:45:04Z)

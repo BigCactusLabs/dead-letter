@@ -136,8 +136,8 @@ _Cells show the corpus-mean Thread score and, in parentheses, the row's equal-we
 
 | Engine | Hidden Blocked | Benign Kept | Table Fidelity | MBOX Native | MBOX Splitter | Median Tokens (`o200k`) | Tok/Fact | Median ms (median of 5 timed runs after a warm-up) | Failed |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| dead-letter (MCP preset) | 100.0% | 100.0% | 1.00 | 1.00 | — | 118 | 75.5 | 1.3 | 0 |
-| dead-letter (library defaults, full thread) | 100.0% | 100.0% | 1.00 | 1.00 | — | 118 | 76.7 | 1.3 | 0 |
+| dead-letter (MCP preset) | 100.0% | 100.0% | 1.00 | 1.00 | — | 118 | 75.5 | 1.4 | 0 |
+| dead-letter (library defaults, full thread) | 100.0% | 100.0% | 1.00 | 1.00 | — | 118 | 76.7 | 1.2 | 0 |
 | ezmd | 77.8% | 80.0% | 1.00 | 1.00 | — | 523 | 393.1 | 4.1 | 0 |
 | Docling | 25.9% | 86.7% | 0.33 | unsupported | 0.98 | 118 | 92.4 | 0.9 | 0 |
 | OpenDocKit | 37.0% | 100.0% | 1.00 | 1.00 | — | 101 | 74.1 | 0.5 | 0 |

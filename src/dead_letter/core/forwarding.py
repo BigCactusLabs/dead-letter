@@ -108,19 +108,20 @@ _HARD_BREAK_RE = re.compile(r"(?:\s|\\)+$")
 
 # Outlook desktop/OWA labels supported by the Exchange MessageHeaders.xml
 # resource and independent mail artifacts/reports: en, de, fr, es, nl, it, ja,
-# and evidence-backed Simplified Chinese. Exclude the erroneous it(OWA)
+# and evidence-backed Simplified Chinese and Russian (От, Отправлено, Кому in
+# talon's Windows Mail reply sample). Exclude the erroneous it(OWA)
 # Inizio/Fine row and unconfirmed Traditional Chinese Outlook labels.
 # Reply-history recognition and forward parsing share these field labels.
 OUTLOOK_HEADER_LABELS: dict[str, tuple[str, ...]] = {
-    "from": ("From", "Von", "De", "Van", "Da", "差出人", "发件人"),
+    "from": ("From", "Von", "De", "Van", "Da", "差出人", "发件人", "От"),
     "date": (
         "Sent", "Date", "Gesendet", "Envoyé", "Enviado", "Enviado el",
-        "Verzonden", "Inviato", "送信日時", "发送时间",
+        "Verzonden", "Inviato", "送信日時", "发送时间", "Отправлено",
     ),
     "subject": (
         "Subject", "Betreff", "Objet", "Asunto", "Onderwerp", "Oggetto", "件名", "主题",
     ),
-    "to": ("To", "An", "À", "Para", "Aan", "A", "宛先", "收件人"),
+    "to": ("To", "An", "À", "Para", "Aan", "A", "宛先", "收件人", "Кому"),
     "cc": ("Cc", "抄送"),
     "bcc": ("Bcc",),
     "reply-to": ("Reply-To",),
