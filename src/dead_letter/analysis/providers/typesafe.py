@@ -11,7 +11,6 @@ import hashlib
 import http.cookiejar
 import importlib
 import json
-import math
 import os
 import re
 import sys
@@ -83,10 +82,12 @@ class TypeSafeConfig:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "base_url", validate_base_url(self.base_url))
-        for name in ("timeout_seconds", "budget_seconds"):
-            value = getattr(self, name)
-            if type(value) not in (int, float) or not 0 < value <= 300 or not math.isfinite(value):
-                raise AnalysisError("invalid_provider_budget")
+        for value, code in (
+            (self.timeout_seconds, "invalid_provider_timeout"),
+            (self.budget_seconds, "invalid_provider_budget"),
+        ):
+            if type(value) not in (int, float) or not 0 < value <= 300:
+                raise AnalysisError(code)
         if type(self.max_retries) is not int or not 0 <= self.max_retries <= 3:
             raise AnalysisError("invalid_provider_retries")
 
@@ -132,7 +133,7 @@ def disclosure(request: PreparedRequest) -> dict:
 
 
 def emit_disclosure(value: dict) -> None:
-    print(json.dumps(value, sort_keys=True), file=sys.stderr, flush=True)
+    print(json.dumps(value, ensure_ascii=True, sort_keys=True), file=sys.stderr, flush=True)
 
 
 def _validate_request(request: PreparedRequest, config: TypeSafeConfig) -> dict:

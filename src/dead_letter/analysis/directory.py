@@ -13,7 +13,7 @@ from dead_letter.analysis.providers._cooldown import CooldownGate
 from dead_letter.analysis.providers.typesafe import (
     TypeSafeConfig, TypeSafeProvider, emit_disclosure, preflight,
 )
-from dead_letter.analysis.sidecar import analyze_to_sidecar
+from dead_letter.analysis.sidecar import _attempts_directory, analyze_to_sidecar
 from dead_letter.core._pipeline import _iter_source_eml_files
 
 _AUTH = {"provider_authentication_failed", "provider_permission_denied"}
@@ -32,18 +32,24 @@ def _path_key(path: Path) -> str:
     return os.path.normcase(str(path)).casefold()
 
 
+def _is_at_or_inside(path: Path, root: Path) -> bool:
+    if Path(_path_key(path)).is_relative_to(Path(_path_key(root))):
+        return True
+    # Existing ancestors provide filesystem identity when spelling or aliases differ.
+    return root.exists() and any(
+        ancestor.exists() and os.path.samefile(ancestor, root)
+        for ancestor in (path, *path.parents)
+    )
+
+
 def _validate_output_root(source: Path, output: Path) -> None:
     try:
         if (output.exists() or output.is_symlink()) and not output.is_dir():
             raise AnalysisError("analysis_output_invalid")
         resolved = output.resolve()
-        if Path(_path_key(resolved)).is_relative_to(Path(_path_key(source))):
+        if (_is_at_or_inside(output, source) or _is_at_or_inside(resolved, source)
+                or _is_at_or_inside(source, resolved)):
             raise AnalysisError("analysis_output_inside_source")
-        # Existing ancestors provide filesystem identity even when spelling or
-        # mount aliases differ; the key comparison above covers a missing tail.
-        for ancestor in (output, *output.parents, resolved, *resolved.parents):
-            if ancestor.exists() and os.path.samefile(ancestor, source):
-                raise AnalysisError("analysis_output_inside_source")
     except (OSError, RuntimeError, ValueError) as exc:
         if isinstance(exc, AnalysisError):
             raise
@@ -66,10 +72,30 @@ def _resolve_strictly(path: Path) -> Path:
     return path.resolve(strict=True).joinpath(*reversed(missing))
 
 
-def _contained_parent(target: Path, root: Path) -> Path | None:
+def _reject_source_alias(path: Path, source: Path, *, link_only: bool = False) -> None:
+    try:
+        if link_only and not path.is_symlink():
+            return
+        resolved = path.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return  # Unresolvable links are already refused by containment or sidecar checks.
+    if _is_at_or_inside(resolved, source):
+        raise AnalysisError("analysis_output_inside_source")
+
+
+def _contained_parent(target: Path, root: Path, source: Path) -> Path | None:
     """Return the resolved target parent only when it is provably inside root."""
     try:
         parent = _resolve_strictly(target.parent)
+    except (OSError, RuntimeError, ValueError):
+        _reject_source_alias(target.parent, source)
+        return None
+    try:
+        if _is_at_or_inside(parent, source):
+            raise AnalysisError("analysis_output_inside_source")
+        resolved_target = parent / target.name
+        for path in (resolved_target, _attempts_directory(resolved_target)):
+            _reject_source_alias(path, source, link_only=True)
         if root.exists():
             # Identity, not spelling, so case and Unicode normalization cannot mislead.
             inside = any(
@@ -79,6 +105,8 @@ def _contained_parent(target: Path, root: Path) -> Path | None:
         else:
             # Nothing under a missing root can be a link, so spelling decides.
             inside = Path(_path_key(parent)).is_relative_to(Path(_path_key(root)))
+    except AnalysisError:
+        raise
     except (OSError, RuntimeError, ValueError):
         # Containment that cannot be established is refused.
         return None
@@ -165,7 +193,7 @@ async def analyze_directory(
         # Resolve parent aliases as well as case aliases before starting any work.
         names = {str(target)}
         # A symlinked directory in the output tree must not carry writes out of it.
-        resolved_parent = _contained_parent(target, root)
+        resolved_parent = _contained_parent(target, root, source)
         if resolved_parent is None:
             outside.add(index)
             continue
@@ -173,7 +201,8 @@ async def analyze_directory(
         for name in names:
             aliases.setdefault(_path_key(canonical(Path(name))), set()).add(index)
             # An existing attempts directory may be reached through another spelling.
-            attempts.setdefault(_path_key(canonical(Path(name + ".attempts"))), set()).add(index)
+            attempts_path = _attempts_directory(Path(name))
+            attempts.setdefault(_path_key(canonical(attempts_path)), set()).add(index)
     reserved = {key: set(indices) for key, indices in aliases.items()}
     for key, indices in attempts.items():
         reserved.setdefault(key, set()).update(indices)
@@ -301,7 +330,7 @@ async def analyze_directory(
             gate.joined(asyncio.current_task())  # Drop any stale 429 from an earlier item.
             try:
                 # Re-check just before the first filesystem touch for this item.
-                if _contained_parent(targets[index], root) is None:
+                if _contained_parent(targets[index], root, source) is None:
                     raise AnalysisError("analysis_output_outside_root")
                 targets[index].parent.mkdir(parents=True, exist_ok=True)
                 result = await analyze_to_sidecar(

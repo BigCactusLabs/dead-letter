@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import hashlib
 import json
 import math
 import os
@@ -91,8 +92,31 @@ def _fsync_directory(path: Path) -> None:
             raise
 
 
-def _probe_directory(directory: Path, name: str) -> None:
-    probe = directory / f".{name}.{uuid.uuid4().hex}.tmp"
+def _temporary_path(directory: Path) -> Path:
+    return directory / f".dl-{uuid.uuid4().hex}.tmp"
+
+
+def _attempts_directory(target: Path) -> Path:
+    attempts = target.with_name(target.name + ".attempts")
+    name_bytes = os.fsencode(attempts.name)
+    if len(name_bytes) > 255:
+        # Probe name length on the destination filesystem, including during
+        # directory planning when the final parent might not exist yet.
+        for parent in target.parents:
+            try:
+                if parent.is_dir():
+                    (parent / attempts.name).lstat()
+                    break
+            except OSError as exc:
+                if exc.errno == errno.ENAMETOOLONG or getattr(exc, "winerror", None) == 206:
+                    name_hash = hashlib.sha256(os.fsencode(target.name)).hexdigest()
+                    return target.with_name(f".dl-{name_hash}.attempts")
+                break
+    return attempts
+
+
+def _probe_directory(directory: Path) -> None:
+    probe = _temporary_path(directory)
     fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         os.close(fd)
@@ -103,17 +127,17 @@ def _probe_directory(directory: Path, name: str) -> None:
 def _validate_destination(path: Path) -> bool:
     """Fail before any source read or provider preflight on unusable outputs."""
     exists = _target_exists(path)
-    attempts = path.with_name(path.name + ".attempts")
     try:
+        attempts = _attempts_directory(path)
         try:
             info = attempts.lstat()
         except FileNotFoundError:
             info = None
         if info is not None and not stat.S_ISDIR(info.st_mode):
             raise AnalysisError("analysis_output_invalid")
-        _probe_directory(path.parent, path.name)
+        _probe_directory(path.parent)
         if info is not None:
-            _probe_directory(attempts, path.name)
+            _probe_directory(attempts)
     except OSError:
         raise AnalysisError("analysis_output_invalid") from None
     return exists
@@ -146,7 +170,7 @@ def _write_file(fd: int, data: bytes) -> None:
 def _publish(path: Path, result: dict) -> None:
     """Publish without replacing anything. FileExistsError is a competing winner."""
     data = (canonical_json(result) + "\n").encode("utf-8")
-    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    tmp = _temporary_path(path.parent)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     fd = os.open(tmp, flags, 0o600)
     try:
@@ -378,7 +402,7 @@ async def _off_loop(function, /, *args, **kwargs):
 
 
 def _record_attempt(target: Path, result: dict) -> None:
-    attempts = target.with_name(target.name + ".attempts")
+    attempts = _attempts_directory(target)
     attempts.mkdir(mode=0o700, exist_ok=True)
     if attempts.is_symlink() or not attempts.is_dir():
         raise AnalysisError("analysis_output_invalid")
@@ -404,7 +428,7 @@ async def analyze_to_sidecar(
     """Reuse a validated success offline, or execute and persist one prepared email.
 
     Remote work still requires allow_remote=True. Existing outputs are never
-    replaced. Execution failures/skips go to output + '.attempts/'. New inference
+    replaced. Execution failures/skips go to a sibling attempts directory. New inference
     requires preflight before source reads; reuse needs no SDK/key. A vanished
     reusable output can restart the absent-output flow once, with preflight, and
     then uses the source already prepared for reuse. Source preparation and disk

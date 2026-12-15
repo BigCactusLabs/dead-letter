@@ -88,6 +88,21 @@ class NormalizedMessage:
             raise ValueError("invalid_normalization_version")
 
 
+def _validate_context_limit(max_context_segments: int) -> None:
+    if type(max_context_segments) is not int or not 0 <= max_context_segments <= 100:
+        raise ValueError("invalid_context_limit")
+
+
+def _focus_identity_aliases(focus_identity: tuple[str, ...]) -> list[str]:
+    if not isinstance(focus_identity, (tuple, list)):
+        raise ValueError("invalid_focus_identity")
+    for alias in focus_identity:
+        _text(alias)
+        if not alias.strip():
+            raise ValueError("invalid_focus_identity")
+    return sorted({alias.strip() for alias in focus_identity})
+
+
 def build_state(
     message: NormalizedMessage,
     *,
@@ -100,15 +115,8 @@ def build_state(
     caller should place the most relevant parent first. No date arithmetic,
     ownership inference, signature removal or semantic abstention occurs here.
     """
-    if type(max_context_segments) is not int or not 0 <= max_context_segments <= 100:
-        raise ValueError("invalid_context_limit")
-    if not isinstance(focus_identity, (tuple, list)):
-        raise ValueError("invalid_focus_identity")
-    for alias in focus_identity:
-        _text(alias)
-        if not alias.strip():
-            raise ValueError("invalid_focus_identity")
-    aliases = sorted({alias.strip() for alias in focus_identity})
+    _validate_context_limit(max_context_segments)
+    aliases = _focus_identity_aliases(focus_identity)
     authored = [segment for segment in message.segments if segment.kind in _AUTHORED]
     context = [segment for segment in message.segments if segment.kind in _CONTEXT]
     included = context[:max_context_segments]
