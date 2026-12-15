@@ -13,12 +13,13 @@ from dead_letter.core.types import AttachmentPart
 # name must never select a drive, an NTFS alternate data stream or a device.
 _DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
 # Characters Windows rejects in names, every control character (C0, DEL, C1),
-# line/paragraph separators, and bidirectional controls that can disguise an
-# extension ("a\u202egnp.exe"). Joiners, variation selectors and other format
-# characters stay. Replaced rather than removed so "ab:c.txt" stays apart
+# line/paragraph separators, bidirectional controls that can disguise an
+# extension ("a\u202egnp.exe"), and Unicode Tag characters, which render as
+# nothing and can carry invisible text. Joiners, variation selectors and other
+# format characters stay. Replaced rather than removed so "ab:c.txt" stays apart
 # from "abc.txt".
 _UNSAFE_FILENAME_CHARS_RE = re.compile(
-    r'[<>:"|?*\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]'
+    r'[<>:"|?*\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\U000e0000-\U000e007f]'
 )
 _RESERVED_DEVICE_STEMS = frozenset(
     {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}

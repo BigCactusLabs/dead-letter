@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pathlib import PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
 from hypothesis import given, strategies as st
@@ -103,9 +103,10 @@ def test_collect_attachment_parts_falls_back_for_unknown_charset() -> None:
 
 # Characters Windows rejects in a file name, plus every control character.
 _WINDOWS_FORBIDDEN = set('<>:"|?*') | {chr(c) for c in range(0x20)} | {chr(c) for c in range(0x7F, 0xA0)}
-# Line/paragraph separators and bidirectional controls, which can disguise an extension.
+# Line/paragraph separators and bidirectional controls, which can disguise an
+# extension, and Unicode Tag characters, which can carry invisible text.
 _FORBIDDEN_FORMAT_CHARS = {"\u2028", "\u2029", "\u061c", "\u200e", "\u200f"} | {
-    chr(c) for c in (*range(0x202A, 0x202F), *range(0x2066, 0x206A))
+    chr(c) for c in (*range(0x202A, 0x202F), *range(0x2066, 0x206A), *range(0xE0000, 0xE0080))
 }
 _WINDOWS_FORBIDDEN |= _FORBIDDEN_FORMAT_CHARS
 _RESERVED_STEMS = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
@@ -137,6 +138,9 @@ HOSTILE_NAMES = [
     "para\u2029sep.txt",
     "\u2066isolate\u2069.txt",
     "mark\u200e\u200f\u061c.txt",
+    "invoice\U000e0069\U000e0067\U000e006e.pdf",
+    "\U000e0000\U000e007f.txt",
+    "\U000e0041",
     "trailing.",
     "trailing dots...",
     "trailing space.txt ",
@@ -209,6 +213,9 @@ def test_sanitize_attachment_filename_property_stays_inside_attachments_dir(raw:
         ("a\u202egnp.exe", "a_gnp.exe"),
         ("line\u2028sep.txt", "line_sep.txt"),
         ("\u202aembed\u202c.pdf", "_embed_.pdf"),
+        ("invoice\U000e0069\U000e0067.pdf", "invoice__.pdf"),
+        ("\U000e0000tag\U000e007f.txt", "_tag_.txt"),
+        ("flag\U0001f3f4\U000e0067\U000e007f.png", "flag\U0001f3f4__.png"),
         ("...", "attachment"),
         ("C:", "attachment"),
         # Lookalikes of reserved names are ordinary names.
@@ -266,3 +273,35 @@ def test_sanitized_name_is_shared_by_names_cid_map_and_parts() -> None:
     assert collect_attachment_names(raw) == ["_img1@example.com_"]
     assert collect_inline_cid_map(raw) == {"img1@example.com": "_img1@example.com_"}
     assert [part.filename for part in collect_attachment_parts(raw)] == ["_img1@example.com_"]
+
+
+
+@pytest.mark.parametrize("strip_hidden_text", [True, False])
+def test_tag_characters_in_attachment_name_never_reach_front_matter_or_disk(
+    tmp_path: Path, strip_hidden_text: bool
+) -> None:
+    from email.message import EmailMessage
+
+    import yaml
+
+    from dead_letter.core import ConvertOptions, convert, convert_to_bundle
+
+    message = EmailMessage()
+    message["From"] = "sender@example.test"
+    message["Subject"] = "Invoice"
+    message.set_content("See attached.")
+    message.add_attachment(
+        b"%PDF-1.4", maintype="application", subtype="pdf", filename="invoice\U000e0069\U000e0067.pdf"
+    )
+    source = tmp_path / "invoice.eml"
+    source.write_bytes(bytes(message))
+    options = ConvertOptions(strip_hidden_text=strip_hidden_text)
+
+    result = convert(source, output=tmp_path / "invoice.md", options=options)
+    assert result.success, result.error
+    front = yaml.safe_load((tmp_path / "invoice.md").read_text(encoding="utf-8").split("---", 2)[1])
+    assert front["attachments"] == ["invoice__.pdf"]
+
+    bundle = convert_to_bundle(source, bundle_root=tmp_path / "bundles", source_handling="copy", options=options)
+    assert bundle.success, bundle.error
+    assert [path.name for path in bundle.attachments] == ["invoice__.pdf"]
