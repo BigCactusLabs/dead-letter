@@ -34,7 +34,7 @@ from dead_letter.backend.mbox_jobs import (
     MboxResumeSourceChangedError,
     MboxResumeUnavailableError,
 )
-from dead_letter.backend.settings import SettingsStore
+from dead_letter.backend.settings import SettingsStore, path_is_within
 from dead_letter.backend.schemas import (
     BatchImportStartResponse,
     ErrorItem,
@@ -437,6 +437,7 @@ def create_app(
         return cast(WorkflowSettings | None, app.state.settings.load())
 
     def _sync_job_manager_roots(configured: WorkflowSettings) -> None:
+        watch_jobs.cabinet_root = configured.cabinet_path
         if hasattr(app.state.job_manager, "update_roots"):
             app.state.job_manager.update_roots(
                 inbox_root=configured.inbox_path,
@@ -444,6 +445,8 @@ def create_app(
             )
 
     class _SettingsBackedJobCreator:
+        cabinet_root: Path | None = None
+
         async def create_job(
             self,
             request: JobCreateRequest,
@@ -455,6 +458,8 @@ def create_app(
                 raise RuntimeError("workflow settings are not configured")
             _sync_job_manager_roots(configured)
             return await app.state.job_manager.create_job(request, origin=origin)
+
+    watch_jobs = _SettingsBackedJobCreator()
 
     def _resolve_watch_target(path: str) -> Path:
         raw_path = Path(path).expanduser()
@@ -1096,18 +1101,21 @@ def create_app(
             resolved_watch_path = _resolve_watch_target(watch_path)
         except PermissionError as exc:
             return _error_response(403, code="invalid_request", message=str(exc), path=watch_path)
-        if resolved_watch_path.is_relative_to(configured.cabinet_path):
+        except ValueError as exc:
+            return _error_response(400, code="invalid_request", message=str(exc), path=watch_path)
+        if path_is_within(resolved_watch_path, configured.cabinet_path):
             return _error_response(
                 400,
                 code="invalid_request",
                 message="watch target cannot be inside Cabinet",
                 path=watch_path,
             )
+        _sync_job_manager_roots(configured)
         try:
             await watcher.start(
                 watch_path,
                 request.options.model_dump(),
-                _SettingsBackedJobCreator(),
+                watch_jobs,
             )
         except PermissionError as exc:
             return _error_response(403, code="invalid_request", message=str(exc), path=watch_path)

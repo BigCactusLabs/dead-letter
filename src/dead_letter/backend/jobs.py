@@ -46,6 +46,7 @@ from dead_letter.backend.schemas import (
     QualityDiagnostics,
     Summary,
 )
+from dead_letter.backend.settings import path_is_within
 from dead_letter.core import convert_to_bundle as core_convert_to_bundle
 from dead_letter.core._pipeline import convert_to_bundle_with_diagnostics as core_convert_to_bundle_with_diagnostics
 from dead_letter.core.mime import (
@@ -225,6 +226,10 @@ class JobManager:
         self._tasks: set[asyncio.Task[None]] = set()
         self._mbox_tasks: set[asyncio.Task[None]] = set()
         self._lock = asyncio.Lock()
+
+    @property
+    def cabinet_root(self) -> Path:
+        return self._cabinet_root
 
     def update_roots(self, *, inbox_root: str | Path, cabinet_root: str | Path) -> None:
         self._inbox_root = Path(inbox_root).expanduser().resolve()
@@ -623,7 +628,7 @@ class JobManager:
     @staticmethod
     def _resolve_files(request: JobCreateRequest, *, cabinet_root: Path) -> list[Path]:
         input_path = Path(request.input_path).expanduser().resolve()
-        if input_path.is_relative_to(cabinet_root):
+        if path_is_within(input_path, cabinet_root):
             raise ValueError(f"Cabinet sources are not allowed: {input_path}")
 
         if request.mode == "file":
@@ -643,7 +648,7 @@ class JobManager:
         # pruned before it is read.
         for dirpath, dirnames, filenames in os.walk(input_path):
             current = Path(dirpath)
-            dirnames[:] = [name for name in dirnames if not (current / name).is_relative_to(cabinet_root)]
+            dirnames[:] = [name for name in dirnames if not path_is_within(current / name, cabinet_root)]
             for name in filenames:
                 candidate = current / name
                 if candidate.suffix.lower() != ".eml" or not candidate.is_file():
@@ -652,7 +657,7 @@ class JobManager:
                     resolved_candidate = candidate.resolve()
                     if not resolved_candidate.is_relative_to(input_path):
                         continue
-                    if resolved_candidate.is_relative_to(cabinet_root):
+                    if path_is_within(resolved_candidate, cabinet_root):
                         continue
                     if resolved_candidate in seen_resolved:
                         continue

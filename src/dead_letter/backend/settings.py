@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,13 +24,50 @@ def default_settings_path() -> Path:
     return home / ".config" / "dead-letter" / "settings.json"
 
 
-def validate_workflow_paths(*, inbox_path: str | Path, cabinet_path: str | Path) -> WorkflowSettings:
-    inbox = Path(inbox_path).expanduser().resolve()
-    cabinet = Path(cabinet_path).expanduser().resolve()
+def path_is_within(path: Path, root: Path) -> bool:
+    """Compare resolved paths, including filesystem aliases of existing ancestors.
 
-    if inbox == cabinet or cabinet.is_relative_to(inbox):
+    The remaining components below a missing root's last existing ancestor
+    must match exactly. A volume without inode information still gets the
+    resolved lexical check.
+    """
+    if path.is_relative_to(root):
+        return True
+    anchor = root
+    while True:
+        try:
+            root_stat = anchor.stat()
+            break
+        except (FileNotFoundError, NotADirectoryError):
+            if anchor == anchor.parent:
+                return False
+            anchor = anchor.parent
+    if not root_stat.st_ino:
+        return False
+    tail = root.relative_to(anchor).parts
+    for ancestor in (path, *path.parents):
+        try:
+            if os.path.samestat(ancestor.stat(), root_stat):
+                return path.relative_to(ancestor).parts[:len(tail)] == tail
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+    return False
+
+
+def _absolute_folder(value: str | Path, label: str) -> Path:
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        raise ValueError(f"{label} path must be absolute.")
+    return path.resolve()
+
+
+def validate_workflow_paths(*, inbox_path: str | Path, cabinet_path: str | Path) -> WorkflowSettings:
+    inbox = _absolute_folder(inbox_path, "Inbox")
+    cabinet = _absolute_folder(cabinet_path, "Cabinet")
+
+    if path_is_within(cabinet, inbox):
         raise ValueError("Cabinet must be separate from Inbox and cannot be nested inside it.")
-    if inbox.is_relative_to(cabinet):
+    if path_is_within(inbox, cabinet):
         raise ValueError("Inbox cannot be nested inside Cabinet.")
 
     return WorkflowSettings(inbox_path=inbox, cabinet_path=cabinet)
@@ -72,6 +110,8 @@ class SettingsStore:
         settings = validate_workflow_paths(inbox_path=inbox_path, cabinet_path=cabinet_path)
         settings.inbox_path.mkdir(parents=True, exist_ok=True)
         settings.cabinet_path.mkdir(parents=True, exist_ok=True)
+        # Creating previously missing components reveals their actual filesystem identity.
+        validate_workflow_paths(inbox_path=settings.inbox_path, cabinet_path=settings.cabinet_path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._path.write_text(
             json.dumps(
