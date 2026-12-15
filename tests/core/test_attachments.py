@@ -103,6 +103,11 @@ def test_collect_attachment_parts_falls_back_for_unknown_charset() -> None:
 
 # Characters Windows rejects in a file name, plus every control character.
 _WINDOWS_FORBIDDEN = set('<>:"|?*') | {chr(c) for c in range(0x20)} | {chr(c) for c in range(0x7F, 0xA0)}
+# Line/paragraph separators and bidirectional controls, which can disguise an extension.
+_FORBIDDEN_FORMAT_CHARS = {"\u2028", "\u2029", "\u061c", "\u200e", "\u200f"} | {
+    chr(c) for c in (*range(0x202A, 0x202F), *range(0x2066, 0x206A))
+}
+_WINDOWS_FORBIDDEN |= _FORBIDDEN_FORMAT_CHARS
 _RESERVED_STEMS = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"} | {
     f"{device}{digit}" for device in ("COM", "LPT") for digit in "0123456789\u00b9\u00b2\u00b3"
 }
@@ -127,6 +132,11 @@ HOSTILE_NAMES = [
     "nul\x00byte.txt",
     "del\x7f.txt",
     "c1\x85next.txt",
+    "a\u202egnp.exe",
+    "line\u2028sep.txt",
+    "para\u2029sep.txt",
+    "\u2066isolate\u2069.txt",
+    "mark\u200e\u200f\u061c.txt",
     "trailing.",
     "trailing dots...",
     "trailing space.txt ",
@@ -196,6 +206,9 @@ def test_sanitize_attachment_filename_property_stays_inside_attachments_dir(raw:
         ("NUL.tar.gz", "_NUL.tar.gz"),
         ("COM\u00b9.txt", "_COM\u00b9.txt"),
         ("CONOUT$", "_CONOUT$"),
+        ("a\u202egnp.exe", "a_gnp.exe"),
+        ("line\u2028sep.txt", "line_sep.txt"),
+        ("\u202aembed\u202c.pdf", "_embed_.pdf"),
         ("...", "attachment"),
         ("C:", "attachment"),
         # Lookalikes of reserved names are ordinary names.
@@ -220,6 +233,12 @@ def test_sanitize_attachment_filename_examples(raw: str, expected: str) -> None:
         ".hidden",
         "archive.tar.gz",
         "a&b#c%d.txt",
+        # Zero-width joiner, non-joiner and variation selectors are legal and kept.
+        "family-\U0001f468\u200d\U0001f469\u200d\U0001f467.png",
+        "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645.txt",
+        "heart-\u2764\ufe0f.png",
+        "\u05e9\u05dc\u05d5\u05dd.pdf",
+        "soft\u00adhyphen.txt",
     ],
 )
 def test_sanitize_attachment_filename_keeps_legal_names(raw: str) -> None:

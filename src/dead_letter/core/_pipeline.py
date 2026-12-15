@@ -11,7 +11,7 @@ import stat
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Literal
 
 from dead_letter.core.attribution import annotate_quoted_zones
@@ -1166,6 +1166,22 @@ def _bundle_slug(source: Path) -> str:
     return source.stem or "message"
 
 
+def _is_plain_child_name(name: str) -> bool:
+    """True when ``name`` is one plain component under native and Windows rules.
+
+    Defence in depth behind attachment filename sanitizing: no drive, root or
+    separator, not ``.`` or ``..``, and no ``:`` (an NTFS alternate data stream).
+    """
+    if not name or name in {".", ".."} or ":" in name:
+        return False
+    windows = PureWindowsPath(name)
+    native = Path(name)
+    return (
+        not windows.drive and not windows.root and windows.parts == (name,)
+        and not native.drive and not native.root and native.parts == (name,)
+    )
+
+
 def _write_attachment_parts(parts: list[AttachmentPart], target_dir: Path) -> list[Path]:
     written: list[Path] = []
     if not parts:
@@ -1173,7 +1189,8 @@ def _write_attachment_parts(parts: list[AttachmentPart], target_dir: Path) -> li
 
     target_dir.mkdir(parents=True, exist_ok=True)
     for part in parts:
-        target = _collision_safe_target(target_dir / part.filename)
+        name = part.filename if _is_plain_child_name(part.filename) else "attachment"
+        target = _collision_safe_target(target_dir / name)
         target.write_bytes(part.payload)
         written.append(target)
     return written

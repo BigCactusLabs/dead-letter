@@ -12,9 +12,14 @@ from dead_letter.core.types import AttachmentPart
 # Applied on every platform, following the Windows file naming rules: a MIME
 # name must never select a drive, an NTFS alternate data stream or a device.
 _DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
-# Characters Windows rejects in names, plus every control character (C0, DEL, C1).
-# They are replaced rather than removed so "a:b.txt" stays apart from "ab.txt".
-_UNSAFE_FILENAME_CHARS_RE = re.compile(r'[<>:"|?*\x00-\x1f\x7f-\x9f]')
+# Characters Windows rejects in names, every control character (C0, DEL, C1),
+# line/paragraph separators, and bidirectional controls that can disguise an
+# extension ("a\u202egnp.exe"). Joiners, variation selectors and other format
+# characters stay. Replaced rather than removed so "ab:c.txt" stays apart
+# from "abc.txt".
+_UNSAFE_FILENAME_CHARS_RE = re.compile(
+    r'[<>:"|?*\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]'
+)
 _RESERVED_DEVICE_STEMS = frozenset(
     {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
     | {f"{device}{digit}" for device in ("COM", "LPT") for digit in "0123456789\u00b9\u00b2\u00b3"}
@@ -25,7 +30,8 @@ def _sanitize_attachment_filename(raw_name: object, *, fallback: str = "attachme
     """Return a safe basename for a MIME-supplied name, or "" when there is none.
 
     Keeps the last `/` or `\\` segment, drops a drive prefix, replaces
-    `<>:"|?*` and control characters with `_`, strips leading spaces and
+    `<>:"|?*`, control characters, line/paragraph separators and
+    bidirectional controls with `_`, strips leading spaces and
     trailing dots and spaces, and prefixes `_` to a reserved device stem
     (`CON`, `NUL.txt`, `COM1`, ...). A name with nothing usable left
     becomes `fallback`.

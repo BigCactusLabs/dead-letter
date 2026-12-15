@@ -511,3 +511,51 @@ def test_convert_to_bundle_keeps_attachments_that_sanitize_to_one_name(tmp_path:
     assert result.success is True
     # Existing collision handling suffixes later files; none overwrites another.
     assert [path.name for path in result.attachments] == ["ab_c.txt", "ab_c-2.txt", "ab_c-3.txt"]
+
+
+@pytest.mark.parametrize(
+    "unsafe_name",
+    ["D:payload.exe", "a:b", "name:stream", "../x", "<absolute>", "C:\\abs\\x.txt", "\\\\host\\share\\x", "sub/x", "..", ".", ""],
+)
+def test_write_attachment_parts_contains_names_that_bypass_the_sanitizer(
+    tmp_path: Path, unsafe_name: str
+) -> None:
+    from dead_letter.core._pipeline import _write_attachment_parts
+    from dead_letter.core.types import AttachmentPart
+
+    root = tmp_path / "root"
+    target_dir = root / "bundle" / "attachments"
+    target_dir.mkdir(parents=True)
+    outside = tmp_path / "outside.txt"
+    if unsafe_name == "<absolute>":
+        unsafe_name = str(outside)
+    (target_dir / "attachment").write_bytes(b"existing")
+    parts = [AttachmentPart(filename=unsafe_name, content_type="application/octet-stream", payload=b"x")]
+
+    written = _write_attachment_parts(parts, target_dir)
+
+    # Written under the fallback name with collision suffixing, never skipped.
+    assert [path.name for path in written] == ["attachment-2"]
+    assert written[0].read_bytes() == b"x"
+    assert (target_dir / "attachment").read_bytes() == b"existing"
+    assert sorted(p.relative_to(root).as_posix() for p in root.rglob("*")) == [
+        "bundle",
+        "bundle/attachments",
+        "bundle/attachments/attachment",
+        "bundle/attachments/attachment-2",
+    ]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["root"]
+    assert not outside.exists()
+
+
+def test_write_attachment_parts_keeps_safe_names(tmp_path: Path) -> None:
+    from dead_letter.core._pipeline import _write_attachment_parts
+    from dead_letter.core.types import AttachmentPart
+
+    names = ["report.pdf", "résumé.pdf", "_img1@example.com_"]
+    parts = [AttachmentPart(filename=n, content_type="application/octet-stream", payload=b"x") for n in names]
+
+    written = _write_attachment_parts(parts, tmp_path / "attachments")
+
+    assert [path.name for path in written] == names
+    assert all(path.parent == tmp_path / "attachments" for path in written)
