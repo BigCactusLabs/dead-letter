@@ -38,13 +38,10 @@ _MARKUP_AFTER_LESS_THAN = frozenset(
 _MAX_AUTOLINK_LENGTH = 1024
 # Private-use code points that can stand in for a text "<" during conversion.
 _LESS_THAN_SENTINEL_RANGES = ((0xE000, 0xF900), (0xF0000, 0xFFFFE), (0x100000, 0x10FFFE))
-# A text line break that would start a Markdown line with a code fence, or
-# with quote or list markers that the next text node may continue into one.
-# (The converter folds a line break that ends a text node into a space.)
-_SOFT_BREAK_BLOCK_START_RE = re.compile(
-    r"\n[ \t]*+(?:(?:>|[-+*]|\d{1,9}+[.)])[ \t]*+)*+(?=[`~])"
-    r"|\n[ \t]*+(?:(?:>|[-+*]|\d{1,9}+[.)])[ \t]*+)++\Z"
-)
+# A text line break with the blank lines, spaces, tabs, quote markers and
+# list markers after it: what may stand before a code fence on a new line.
+_LINE_BREAK_RUN_RE = re.compile(r"\n(?:[ \t\n]|>|[-+*]|\d{1,9}+[.)])*+")
+_BLANK_RUN_RE = re.compile(r"[ \t\n]++")
 
 
 def _flatten_deep_html_tree(
@@ -130,6 +127,35 @@ def _text_preserving_fallback(html: str, *, sentinel: str | None = None) -> str:
                 stack.append((node.child, False))
     # Escape the joined text: a "<" and its tag name can sit in two nodes.
     return _escape_less_than("".join(parts).strip(), "<")
+
+
+def _fold_block_start_breaks(text: str) -> str:
+    """Fold each line break of *text* that could start a line with a code fence.
+
+    The converter keeps a text line break as a Markdown line break without
+    escaping what follows. A break followed, after any blank lines, quote
+    markers and list markers, by a backtick or tilde, or one whose markers
+    run to the end of the text node (the next node may start with a fence),
+    would open a fence. Each blank stretch holding such a break, with the
+    spaces and tabs before it, becomes the one space HTML renders it as;
+    every other character stays, in order. (The converter folds a bare line
+    break that ends a text node into a space itself.)
+    """
+    if "\n" not in text:
+        return text
+    parts: list[str] = []
+    start = 0
+    for run in _LINE_BREAK_RUN_RE.finditer(text):
+        end = run.end()
+        if end < len(text) and text[end] not in "`~":
+            continue
+        if end == len(text) and not run.group().strip(" \t\n"):
+            continue
+        parts.append(text[start : run.start()].rstrip(" \t"))
+        parts.append(_BLANK_RUN_RE.sub(lambda blank: " " if "\n" in blank.group() else blank.group(), run.group()))
+        start = end
+    parts.append(text[start:])
+    return "".join(parts)
 
 
 def _text_nodes_to_neutralize(tree: LexborHTMLParser) -> list[tuple[LexborNode, str, bool, bool]]:
@@ -323,9 +349,10 @@ def convert_html_to_markdown(
     keeps a text newline as a Markdown line break without escaping what
     follows, so a newline (or carriage return) outside ``pre`` that would
     start a line with a code fence, possibly behind quote or list markers,
-    becomes the space HTML renders it as. Text is classified in the document
-    the converter parses, after deep nesting is flattened, so text that loses
-    its code or pre element there is treated as any other text.
+    becomes the space HTML renders it as; the markers stay. Text is
+    classified in the document the converter parses, after deep nesting is
+    flattened, so text that loses its code or pre element there is treated
+    as any other text.
     """
     # HTML input preprocessing reads every CR and CRLF as LF; the converter's
     # parser does not, and would carry a raw CR into the Markdown.
@@ -347,7 +374,7 @@ def convert_html_to_markdown(
     for node, text, in_code, in_pre in targets:
         neutral = text
         if not in_pre:
-            neutral = _SOFT_BREAK_BLOCK_START_RE.sub(" ", neutral.replace("\r", " "))
+            neutral = _fold_block_start_breaks(neutral.replace("\r", " "))
         if not in_code and sentinel is not None:
             neutral = neutral.replace("<", sentinel)
         if neutral != text:

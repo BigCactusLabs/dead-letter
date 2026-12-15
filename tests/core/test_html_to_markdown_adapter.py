@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 import re
 from dataclasses import replace
 from html import escape, unescape
@@ -509,6 +510,9 @@ def test_adapter_pre_lines_unwrapped_beyond_the_depth_limit_cannot_open_a_fence(
     assert _spelled_markup(markdown) == []
     # Text backticks may still pair into code spans, as in any paragraph.
     assert _block_code(markdown) == ([] if path == "fallback" else [_REAL_CODE])
+    # Folding a line break keeps every visible character, markers included.
+    visible = "".join(_rendered(markdown).split()).replace("`", "")
+    assert "".join(text.split()).replace("`", "") in visible
 
 
 @pytest.mark.parametrize("element", ["code", "pre"])
@@ -520,3 +524,74 @@ def test_adapter_code_inside_block_quotes_beyond_the_quote_limit_stays_code(elem
 
     assert _spelled_markup(markdown) == []
     assert _code(markdown) == [_PAYLOAD + ("\n" if element == "pre" else "")]
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<p>Days:\n1. <span>Monday</span>\n2. <span>Tuesday</span></p>",
+        "<p>Q:\n&gt; <span>quoted</span>\n- <b>item</b></p>",
+        "<p>a \n\t&gt; - <i>b</i> \n 3) <span>c</span>\n+ </p>",
+        "<p>x\n&gt;\n<span>```</span> y \n\n- ~~~ z</p>",
+    ],
+)
+def test_adapter_folded_line_break_keeps_every_visible_character(html: str) -> None:
+    # Only the line break, with the spaces and tabs around it, becomes a space.
+    spaced = re.sub(r"[ \t]*\n[ \t\n]*", " ", html)
+
+    markdown = convert_html_to_markdown(html)
+
+    assert markdown == convert_html_to_markdown(spaced)
+    kinds = {token.type for token in _tokens(markdown)}
+    assert not kinds & {"bullet_list_open", "ordered_list_open", "blockquote_open", "fence", "code_block"}
+
+
+def test_adapter_folds_the_reported_list_and_quote_markers() -> None:
+    markdown = convert_html_to_markdown(
+        "<p>Days:\n1. <span>Monday</span>\n2. <span>Tuesday</span></p>"
+    )
+
+    assert markdown == "Days: 1. Monday 2. Tuesday"
+
+
+@pytest.mark.parametrize(
+    "separator", ["\n\n", "\n \n", " \n\t\n  ", "\n&gt;\n", "\n- \n", "\n1.\n", "\n&gt; - \n", "\n&gt;\n&gt; "]
+)
+@pytest.mark.parametrize("fence", ["```", "~~~", "<span>```</span>"])
+def test_adapter_line_break_runs_cannot_open_a_code_fence(separator: str, fence: str) -> None:
+    html = f"<p>x{separator}{fence}</p><p>mid</p>{_REAL_PRE}<p>end</p>"
+
+    markdown = convert_html_to_markdown(html)
+
+    assert _spelled_markup(markdown) == []
+    assert _block_code(markdown) == [_REAL_CODE]
+
+
+def _starts_a_fence_line(text: str) -> bool:
+    """Whether a line break in *text* is followed by markers and a fence run."""
+    for index, char in enumerate(text):
+        if char != "\n":
+            continue
+        rest = text[index + 1:]
+        markers = 0
+        while True:
+            rest = rest.lstrip(" \t\n")
+            marker = re.match(r"[>+*-]|[0-9]{1,9}[.)]", rest)
+            if marker is None:
+                break
+            rest = rest[marker.end():]
+            markers += 1
+        if rest[:1] in ("`", "~") or (not rest and markers):
+            return True
+    return False
+
+
+def test_fold_keeps_every_visible_character_and_leaves_no_fence_line() -> None:
+    rng = random.Random(1215)
+    alphabet = ["\n", " ", "\t", ">", "-", "+", "*", "1.", "22)", "1234567890.", "```", "~~~", "`", "~", "a", "\\"]
+    for size in (1, 2, 3, 5, 8, 13, 30):
+        for _ in range(1500):
+            text = "".join(rng.choice(alphabet) for _ in range(size))
+            folded = html_to_markdown_adapter._fold_block_start_breaks(text)
+            assert "".join(folded.split()) == "".join(text.split()), text
+            assert not _starts_a_fence_line(folded), (text, folded)

@@ -116,3 +116,42 @@ def test_inline_image_reference_scan_matches_the_pattern():
             text = "".join(rng.choice(alphabet) for _ in range(size))
             expected = [(m.span(), m.groupdict()) for m in _CID_REFERENCE_RE.finditer(text)]
             assert [(m.span(), m.groupdict()) for m in _cid_reference_matches(text)] == expected, text
+
+
+
+_FOLD_COST_SCRIPT = textwrap.dedent("""\
+    import sys
+
+    from dead_letter.core.html_to_markdown_adapter import _fold_block_start_breaks
+
+    shape = sys.argv[1]
+    text = {
+        'break_run_then_text': '\\n' * 400000 + 'x',
+        'break_run_then_fence': '\\n' * 400000 + '```',
+        'quote_marker_lines': '\\n>' * 200000 + 'x',
+        'space_run_before_fenced_break': 'x' + ' ' * 400000 + '\\n```',
+        'digit_run_after_break': '\\n' + '1' * 400000,
+        'list_marker_lines_then_fence': '\\n1.' * 200000 + '~',
+        'space_runs_between_markers': '\\n' + ' >' * 200000 + ' \\n' * 200000 + '```',
+        'indented_breaks': ('\\n' + ' ' * 50) * 8000 + 'x',
+        'unfolded_list_lines': '\\n- ' + 'a\\n- ' * 200000,
+    }[shape]
+    folded = _fold_block_start_breaks(text)
+    assert ''.join(folded.split()) == ''.join(text.split())
+    print(shape + ': done', flush=True)
+""")
+
+
+@pytest.mark.parametrize("shape", [
+    "break_run_then_text", "break_run_then_fence", "quote_marker_lines", "space_run_before_fenced_break",
+    "digit_run_after_break", "list_marker_lines_then_fence", "space_runs_between_markers",
+    "indented_breaks", "unfolded_list_lines",
+])
+def test_line_break_fold_cost_in_killable_process(shape):
+    # One scan over the text; each input takes milliseconds.
+    result = subprocess.run(
+        [sys.executable, "-c", _FOLD_COST_SCRIPT, shape],
+        capture_output=True, text=True, timeout=20, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert shape + ": done" in result.stdout
