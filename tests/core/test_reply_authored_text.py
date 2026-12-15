@@ -129,3 +129,58 @@ def test_linked_address_sender_loses_doubled_brackets(line: str, sender: str) ->
     assert match is not None
     assert match.metadata.from_ == sender
     assert match.matched_text == f"{line}\n"
+
+
+def test_structured_reply_keeps_quoted_paragraph_breaks(tmp_path: Path) -> None:
+    body = (
+        "Sounds good.\n\nOn Mon, Mar 4, 2024 at 9:00 AM Ivan <ivan@example.test> wrote:\n"
+        "> First paragraph.\n>\n> Second paragraph.\n> > \n> > Nested."
+    )
+
+    assert _markdown(tmp_path, body, thread_mode=ThreadMode.STRUCTURED) == (
+        "Sounds good.\n\n## From Ivan <ivan@example.test> (Mon, Mar 4, 2024 at 9:00 AM)\n\n"
+        "First paragraph.\n\nSecond paragraph.\n\nNested."
+    )
+
+
+def test_attribution_patterns_are_linear_in_killable_process() -> None:
+    script = textwrap.dedent("""\
+        import time
+
+        from dead_letter.core.attribution import _strip_leading_quote_markers, parse_attribution_line
+
+        for name, text in {
+            'gmail_brackets': 'On Mon, Mar 4, 2024 at 9:00 AM ' + '<<a' * 30_000 + ' wrote:',
+            'gmail_closers': 'On Mon, Mar 4, 2024 at 9:00 AM <' + 'a>>' * 30_000 + ' wrote:',
+            'gmail_short_lines': 'On Mon, Mar 4, 2024 <<a>>\\n' * 10_000,
+        }.items():
+            if name == 'gmail_short_lines':
+                assert text.count('\\n') == 10_000
+            started = time.perf_counter()
+            assert parse_attribution_line(text) is None
+            elapsed = time.perf_counter() - started
+            assert elapsed < 2, (name, elapsed)
+        for name, text in {
+            'quote_long_line': '> ' * 50_000 + 'x',
+            'quote_short_lines': '>\\n> \\n> > x\\n' * 10_000,
+        }.items():
+            if name == 'quote_short_lines':
+                assert text.count('\\n') == 30_000
+            started = time.perf_counter()
+            _strip_leading_quote_markers(text)
+            elapsed = time.perf_counter() - started
+            assert elapsed < 2, (name, elapsed)
+        print('attribution bounded')
+    """)
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=20, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "attribution bounded" in result.stdout
+
+
+
+@pytest.mark.parametrize("space", ["\u00a0", "\u3000", "\u2002", "\t"])
+def test_nested_quote_markers_accept_horizontal_space(tmp_path: Path, space: str) -> None:
+    body = f"New.\nOn March 4, Ivan wrote:\n> First\n>\n>{space}> Older."
+    assert _markdown(tmp_path, body, thread_mode="structured").endswith("First\n\nOlder.")

@@ -108,7 +108,7 @@ def test_addressed_attribution_before_a_blockquote_starts_history(
     body, _, section = structured.partition("\n\n## Earlier message\n\n")
     assert body == AUTHORED
     assert "ivan@example.test" in section
-    assert section.endswith("Earlier PX-70 question?\nIvan")
+    assert section.endswith("Earlier PX-70 question?\n\nIvan")
 
 
 def test_plain_text_addressed_attribution_is_one_reply_header() -> None:
