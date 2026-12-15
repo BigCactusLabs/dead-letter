@@ -20,6 +20,7 @@ from dead_letter.core._pipeline import (
     _open_collision_safe_output,
     _write_attachment_parts,
 )
+from dead_letter.core.hidden_text import strip_unicode_tags
 from dead_letter.core.mbox import (
     MboxFormatError, MboxLimits, MboxRecord, UnescapeMode, _raise_if_cancelled, iter_mbox,
 )
@@ -36,12 +37,14 @@ _TAKEOUT_HEADER_FIELDS = (
 )
 
 
-def _first_header_values(path: Path) -> dict[str, str]:
+def _first_header_values(path: Path, *, strip_hidden_text: bool) -> dict[str, str]:
     """Decoded value of the first occurrence of each Takeout header in ``path``.
 
     Takeout writes Gmail's own headers before the message's, so a sender's
     later copy must not be joined into Gmail's value. Only the header block is
     read and parsed, with the same mail-parser decoding as the message itself.
+    With ``strip_hidden_text``, Unicode Tag characters are removed as from
+    every other header value.
     """
     lines: list[bytes] = []
     with path.open("rb") as handle:
@@ -60,7 +63,8 @@ def _first_header_values(path: Path) -> dict[str, str]:
             # mail-parser lists every occurrence of a repeated header in order.
             if isinstance(value, list) and value:
                 value = value[0]
-            values[field] = _normalize_header_value(value)
+            value = _normalize_header_value(value)
+            values[field] = strip_unicode_tags(value) if strip_hidden_text else value
     return values
 
 
@@ -114,7 +118,9 @@ def _convert_record(
         if any(header in headers for header, _field in _TAKEOUT_HEADER_FIELDS):
             # Preserve the entire decoded value of the first occurrence, not a
             # lossy comma split; later copies of the header are dropped.
-            rendered.front_matter.update(_first_header_values(record.path))
+            rendered.front_matter.update(
+                _first_header_values(record.path, strip_hidden_text=options.strip_hidden_text)
+            )
         if options.dry_run:
             return MboxConversion(locator, None, True, provenance, diagnostics)
         if bundles:

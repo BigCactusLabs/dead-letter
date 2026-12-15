@@ -254,6 +254,9 @@ Alongside subject, sender, date and attachments, output contains:
   copy of any of these three headers is dropped from front matter rather than
   joined to Gmail's value. In an MBOX not exported by Gmail, the first copy is
   whatever the sender or another tool wrote.
+- With `strip_hidden_text` on (the default), Unicode Tag characters
+  (U+E0000–U+E007F) are removed from these three values, as from every other
+  header value; with it off they are kept.
 - `source_mbox`: archive basename, one-based index, envelope/message/end byte
   offsets, stored size, full SHA-256 and the selected unescape policy.
 
