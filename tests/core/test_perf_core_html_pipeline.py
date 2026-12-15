@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import contextmanager
 from email.message import EmailMessage
 from pathlib import Path
@@ -531,8 +532,21 @@ class TestHtmlSanitizationSecurityBoundaries:
         assert "<script>" in sanitize_calls[0]
 
 
-def _best_of(run, repeats: int = 3) -> float:
-    return min(run() for _ in range(repeats))
+def _interleaved_best_of(
+    small_run: Callable[[], float],
+    large_run: Callable[[], float],
+    repeats: int = 9,
+) -> tuple[float, float]:
+    small_samples = []
+    large_samples = []
+    for index in range(repeats):
+        if index % 2:
+            large_samples.append(large_run())
+            small_samples.append(small_run())
+        else:
+            small_samples.append(small_run())
+            large_samples.append(large_run())
+    return min(small_samples), min(large_samples)
 
 
 def _best_of_result(run, repeats: int = 3):
@@ -572,7 +586,7 @@ class TestI321DeepNestingHtmlSplit:
             + "</div>"
         )
 
-    def _split_seconds(self, payload: int) -> float:
+    def _split_runner(self, payload: int) -> Callable[[], float]:
         tree = html_parser_mod.parse_html(self._top_level_outlook(self.DEPTH, payload))
         root, boundary = tree.body, tree.css_first("#divRplyFwdMsg")
 
@@ -581,9 +595,9 @@ class TestI321DeepNestingHtmlSplit:
             html_conv_mod._split_node_html(root, boundary)
             return time.perf_counter() - started
 
-        return _best_of(run)
+        return run
 
-    def _scoped_seconds(self, payload: int) -> float:
+    def _scoped_runner(self, payload: int) -> Callable[[], float]:
         html = self._scoped_outlook(self.DEPTH, payload)
 
         def run() -> float:
@@ -594,16 +608,20 @@ class TestI321DeepNestingHtmlSplit:
             html_conv_mod._extract_scoped_history(boundary, scope)
             return time.perf_counter() - started
 
-        return _best_of(run)
+        return run
 
     def test_top_level_split_cost_does_not_multiply_payload_by_depth(self) -> None:
         # Re-wrapping per level made a 100x payload ~40x slower at this depth;
         # a single join keeps it within a small constant of the depth cost.
-        small, large = self._split_seconds(10_000), self._split_seconds(1_000_000)
+        small, large = _interleaved_best_of(
+            self._split_runner(10_000), self._split_runner(1_000_000)
+        )
         assert large < small * 10, (small, large)
 
     def test_scoped_history_cost_does_not_multiply_payload_by_depth(self) -> None:
-        small, large = self._scoped_seconds(10_000), self._scoped_seconds(1_000_000)
+        small, large = _interleaved_best_of(
+            self._scoped_runner(10_000), self._scoped_runner(1_000_000)
+        )
         assert large < small * 10, (small, large)
 
     def test_split_drops_ancestors_whose_half_is_empty(self) -> None:
@@ -731,18 +749,9 @@ class TestI321InlineImageRewrite:
         # Per-CID str.replace and per-CID regex scans grew ~quadratically:
         # 10x the references cost ~100x. One pass stays near 10x.
         # Short data URIs keep payload copying from dominating the CID scan.
-        small_run = self._rewrite_runner(300)
-        large_run = self._rewrite_runner(3000)
-        small_samples = []
-        large_samples = []
-        for index in range(9):
-            if index % 2:
-                large_samples.append(large_run())
-                small_samples.append(small_run())
-            else:
-                small_samples.append(small_run())
-                large_samples.append(large_run())
-        small, large = min(small_samples), min(large_samples)
+        small, large = _interleaved_best_of(
+            self._rewrite_runner(300), self._rewrite_runner(3000)
+        )
         assert large < small * 30, (small, large)
 
 
@@ -917,7 +926,7 @@ class TestI321HotPathCleanups:
     """#321 item 5: scoped-range filtering, CID reference memo, node creation."""
 
     @staticmethod
-    def _plan_seconds(count: int) -> float:
+    def _plan_runner(count: int) -> Callable[[], float]:
         html = "<p>top</p>" + (
             '<div class="gmail_quote"><blockquote>q</blockquote>'
             '<div id="divRplyFwdMsg">From: A</div><p>old</p></div>'
@@ -932,12 +941,14 @@ class TestI321HotPathCleanups:
             assert len(planned[1]) == count and len(planned[4]) == count
             return elapsed
 
-        return _best_of(run)
+        return run
 
     def test_scoped_outlook_filtering_scales_linearly_with_replies(self) -> None:
         # Rebuilding the reply list per scoped boundary was O(S * R): 8x the
         # wrappers cost ~64x. Filtering once with bisect stays near 8x.
-        small, large = self._plan_seconds(500), self._plan_seconds(4000)
+        small, large = _interleaved_best_of(
+            self._plan_runner(500), self._plan_runner(4000)
+        )
         assert large < small * 24, (small, large)
 
     def test_boundary_nodes_are_created_without_parsing_html(
