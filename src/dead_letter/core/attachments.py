@@ -121,23 +121,31 @@ def _sanitize_attachment_filename(raw_name: object, *, fallback: str = "attachme
     if not parts:
         return fallback
     name = _DRIVE_PREFIX_RE.sub("", parts[-1])
-    name = _UNSAFE_FILENAME_CHARS_RE.sub("_", name).lstrip(" ").rstrip(". ")
+    name = _shorten_filename(_UNSAFE_FILENAME_CHARS_RE.sub("_", name).lstrip(" ").rstrip(". "))
     if not name:
         return fallback
-    if len(name.encode("utf-8")) > 240:
-        path = PurePosixPath(name)
-        # Keep at least one complete stem character even if the extension alone
-        # exceeds the component budget. The filesystem still has room for -N.
-        stem = path.stem.encode("utf-8")
-        suffix = path.suffix.encode("utf-8")[:240 - len(path.stem[0].encode("utf-8"))].decode("utf-8", "ignore")
-        name = stem[:240 - len(suffix.encode("utf-8"))].decode("utf-8", "ignore") + suffix
-        # Shortening can leave a dot or space at the end again.
-        name = name.rstrip(". ")
-        if not name:
-            return fallback
     if name.split(".", 1)[0].rstrip(" ").upper() in _RESERVED_DEVICE_STEMS:
-        name = f"_{name}"
+        # The prefix is the first stem character, so shortening keeps it.
+        name = _shorten_filename(f"_{name}")
     return name
+
+
+def _shorten_filename(name: str) -> str:
+    """Cut `name` to at most 240 UTF-8 bytes, keeping its extension where it fits.
+
+    Cuts only at character boundaries; a cut that leaves only dots and spaces
+    returns "".
+    """
+    if len(name.encode("utf-8")) <= 240:
+        return name
+    path = PurePosixPath(name)
+    # Keep at least one complete stem character even if the extension alone
+    # exceeds the component budget. The filesystem still has room for -N.
+    stem = path.stem.encode("utf-8")
+    suffix = path.suffix.encode("utf-8")[:240 - len(path.stem[0].encode("utf-8"))].decode("utf-8", "ignore")
+    name = stem[:240 - len(suffix.encode("utf-8"))].decode("utf-8", "ignore") + suffix
+    # Shortening can leave a dot or space at the end again.
+    return name.rstrip(". ")
 
 
 def collect_attachment_names(raw_attachments: list[dict[str, Any]]) -> list[str]:

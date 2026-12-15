@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
-from hypothesis import given, strategies as st
+from hypothesis import given, settings, strategies as st
 
 from dead_letter.core.attachments import (
     _sanitize_attachment_filename,
@@ -305,3 +305,105 @@ def test_tag_characters_in_attachment_name_never_reach_front_matter_or_disk(
     bundle = convert_to_bundle(source, bundle_root=tmp_path / "bundles", source_handling="copy", options=options)
     assert bundle.success, bundle.error
     assert [path.name for path in bundle.attachments] == ["invoice__.pdf"]
+
+
+def _base_sanitize_attachment_filename(raw_name: object, *, fallback: str = "attachment") -> str:
+    """Copy of the sanitizer before the length bound covered the device prefix."""
+    import re
+
+    from dead_letter.core.attachments import (
+        _DRIVE_PREFIX_RE,
+        _RESERVED_DEVICE_STEMS,
+        _UNSAFE_FILENAME_CHARS_RE,
+    )
+
+    name = str(raw_name or "").strip()
+    if not name:
+        return ""
+    parts = [part for part in re.split(r"[\\/]+", name) if part not in {"", ".", ".."}]
+    if not parts:
+        return fallback
+    name = _DRIVE_PREFIX_RE.sub("", parts[-1])
+    name = _UNSAFE_FILENAME_CHARS_RE.sub("_", name).lstrip(" ").rstrip(". ")
+    if not name:
+        return fallback
+    if len(name.encode("utf-8")) > 240:
+        path = PurePosixPath(name)
+        stem = path.stem.encode("utf-8")
+        suffix = path.suffix.encode("utf-8")[:240 - len(path.stem[0].encode("utf-8"))].decode("utf-8", "ignore")
+        name = stem[:240 - len(suffix.encode("utf-8"))].decode("utf-8", "ignore") + suffix
+        name = name.rstrip(". ")
+        if not name:
+            return fallback
+    if name.split(".", 1)[0].rstrip(" ").upper() in _RESERVED_DEVICE_STEMS:
+        name = f"_{name}"
+    return name
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "NUL." + "a" * 236,
+        "CON." + "\u00e9" * 118,
+        "nul." + "b" * 250,
+        "COM1 ." + "c" * 300,
+        "AUX" + "." + "\u65e5" * 79,
+        "PRN" + " " * 237,
+        "LPT1." + "\U0001f389" * 59,
+    ],
+)
+def test_reserved_long_names_stay_within_the_byte_bound(raw: str) -> None:
+    name = _sanitize_attachment_filename(raw)
+    _assert_safe_name(name)
+    assert len(name.encode("utf-8")) <= 240
+
+
+_LONG_NAME_ALPHABET = st.sampled_from(["a", "Z", "\u00e9", "\u65e5", "\U0001f389", ".", " ", "_", "-", ":"])
+_FILENAME_HEADS = st.sampled_from(
+    ["", "CON", "nul", "Aux ", "COM1", "lpt\u00b9", "CONIN$", "conout$", "report", "C:", "dir/"]
+)
+_FILENAME_TAILS = st.sampled_from(
+    ["", ".", ". ", ".txt", ".tar.gz", ".\u00e9\u00e9", "." + "x" * 238, "." + "y" * 260, "." + "\u65e5" * 90]
+)
+_GENERATED_NAMES = st.one_of(
+    st.text(),
+    st.builds(
+        lambda head, body, tail: head + body + tail,
+        _FILENAME_HEADS,
+        st.text(alphabet=_LONG_NAME_ALPHABET, max_size=300),
+        _FILENAME_TAILS,
+    ),
+    st.builds(
+        lambda head, count, char, tail: head + "." + char * count + tail,
+        _FILENAME_HEADS,
+        st.integers(min_value=50, max_value=260),
+        _LONG_NAME_ALPHABET,
+        _FILENAME_TAILS,
+    ),
+)
+
+
+@settings(max_examples=500)
+@given(_GENERATED_NAMES)
+def test_sanitized_names_keep_every_guarantee_within_240_bytes(raw: str) -> None:
+    name = _sanitize_attachment_filename(raw)
+    base = _base_sanitize_attachment_filename(raw)
+    if not raw.strip():
+        assert name == ""
+        return
+    _assert_safe_name(name)
+    encoded = name.encode("utf-8")
+    assert len(encoded) <= 240
+    # Never half a character: every character is one the input could produce.
+    assert "\ufffd" not in name or "\ufffd" in raw
+    assert encoded.decode("utf-8") == name
+    if len(base.encode("utf-8")) <= 240:
+        # Wherever the earlier result already fit, nothing changes.
+        assert name == base
+    else:
+        # Only a prefixed device stem went over; the extension it kept stays
+        # unless the extension alone leaves no room for the prefix.
+        assert base.startswith("_") and name.startswith("_")
+        suffix = PurePosixPath(base).suffix
+        if len(suffix.encode("utf-8")) <= 238:
+            assert name.endswith(suffix)
