@@ -40,7 +40,7 @@ def _time_conversions(directory: Path, family: str, padding: int) -> None:
             result = convert(source, output=output, options=ConvertOptions(thread_mode="structured"))
             elapsed.append(perf_counter() - started)
             assert result.success, result.error
-            assert "End." in output.read_text()
+            assert result.output is not None and "End." in result.output.read_text()
         times.append(median(elapsed))
     print(f"{family} padding={padding} 2000={times[0]:.6f}s 4000={times[1]:.6f}s", flush=True)
     assert times[1] < 2 and times[1] <= times[0] * 3
