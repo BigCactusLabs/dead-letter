@@ -74,7 +74,7 @@ This summary is intended for operator review. It is not the raw internal convers
 Warning codes emitted by the pipeline:
 
 - `mime_defect` — structural MIME parsing defects (e.g., malformed headers, encoding issues) recovered during parsing, including an attachment whose payload could not be recovered for bundle writing or whose decoded prefix was retained after invalid trailing base64 data
-- `attachment_parser_disagreement` — stdlib MIME parsing found more named attachments than `mailparser`; stdlib extraction was used
+- `attachment_parser_disagreement` — stdlib MIME parsing found more named attachments than `mailparser`; the stdlib attachments are added to mail-parser's list instead of replacing it
 - `attachment_reference_without_attachments` — rendered message body references attached files, but no retained attachments were extracted
 - `attachment_discarded_with_source_deleted` — `source_handling="delete"` removed the source `.eml`, but one or more attachment parts were discarded during conversion (`retained < referenced`), so bytes were permanently lost; severity `warning`. Not emitted on dry runs, which never delete the source or discard bytes.
 - `calendar_summary_skipped` — one or more `text/calendar` or `application/ics` parts exceeded the 2 MiB (2,097,152 decoded bytes) parse cap, so no front matter `calendar` summary was produced for them; the attachment listing is unchanged

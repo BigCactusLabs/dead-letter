@@ -33,7 +33,7 @@ Rules:
 - With `strip_signature_images` or `strip_tracking_pixels`, a stripped inline asset is omitted from rendered Markdown and attachment output only when no remaining body image references its Content-ID. With `embed_inline_images`, rendered data URIs count as references, so embedded images keep their attachment files and metadata.
 - If output path collides, appends incrementing suffix (`-2`, `-3`, ...).
 - The source is opened once without blocking and must be a regular file; the bytes parsed are read through that same descriptor. A FIFO, device or directory named `.eml` returns a failed `ConvertResult` at once instead of blocking.
-- After a successful write, `delete_eml=True` checks that the source name still has the device and nonzero inode of the file that was read. A mismatch or unavailable identity fails conversion before deletion. The check and unlink are separate operations. Another writer can replace the name between them.
+- After a successful write, `delete_eml=True` compares the current source's device, nonzero inode, size and nanosecond modification time with those observed on the descriptor opened for reading. A mismatch or unavailable identity fails conversion before deletion. The check and unlink are separate operations. Another writer can replace the name between them.
 - If source deletion fails or is refused after writing markdown, the written markdown file is removed and conversion returns failure.
 - `delete_eml` is disabled when `dry_run=True`.
 - If the source file is missing at conversion time, conversion returns a failed `ConvertResult` instead of raising.
@@ -76,7 +76,7 @@ Rules:
 - `source_handling="move"` moves the original `.eml` into the bundle root.
 - `source_handling="copy"` writes the bytes that were parsed into the bundle root and leaves the source in place. The copy keeps the access and modification times, permission bits, platform file flags and supported Linux extended attributes (including access ACLs) from that descriptor, skipping Linux extended attributes that exceed the destination filesystem's attribute-size limit (`E2BIG`, `ERANGE`) while still surfacing `ENOSPC`. Because bundle `copy` writes the parsed bytes rather than delegating to Windows `CopyFile2`, Windows NTFS alternate data streams (such as `Zone.Identifier`) are not copied.
 - `source_handling="delete"` removes the source after successful bundle creation and leaves no `.eml` artifact in the bundle.
-- Before a move or deletion, the converter checks the source identity as for `delete_eml`. If the check fails, it removes the bundle and reports failure. A writer can still replace the source after the check, including during a cross-volume move. Use `source_handling="copy"` when writers can change the source name concurrently.
+- Before a move or deletion, the converter verifies the source's device, nonzero inode, size and nanosecond modification time as for `delete_eml`. If the check fails, it removes the bundle and reports failure. A writer can still change or replace the source after the check, including during a cross-volume move. Use `source_handling="copy"` when writers can change the source name concurrently.
 - `source_handling` is the only retained-source control for this API; `ConvertOptions.delete_eml` does not change bundle behavior.
 - In `dry_run=True`, planned bundle paths are returned but no bundle directory, attachments, markdown, or source moves/copies/deletes are performed.
 - If bundle creation fails after filesystem work has started, any partial bundle directory is removed.

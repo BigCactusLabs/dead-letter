@@ -156,6 +156,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   attachment order fix (#372) reads `MailParser.mime_tree`, which first exists
   in 4.12.0.
 
+- Watch waits about two seconds without change before converting a recently
+  modified file, where it used to recheck once after 200 ms. A single new file
+  is picked up about two seconds later than before (#375).
+
 ### Fixed
 
 - An Outlook 2003 HTML reply whose `From:`/`Sent:`/`To:`/`Subject:` block
@@ -219,6 +223,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it, so front matter loads back exactly as converted. A Latin-1 subject with
   byte 0x85 used to reload with a space (#374).
 
+- Inbox, Cabinet, job input and Watch targets are checked through filesystem
+  aliases, such as symlinks and differently cased names on case-insensitive
+  volumes, so an alias cannot be used to nest Cabinet in Inbox, use it as a
+  job source or watch it. If a directory cannot be examined, the checks
+  continue with its nearest readable ancestor, and loading saved settings
+  continues past a folder that cannot be examined. Before, a nested or aliased
+  Cabinet was accepted and Watch could convert and move archived mail (#375).
+
+- Saving an empty or relative Inbox or Cabinet path returns a validation error
+  and keeps the saved settings. Before, an empty Inbox was bound to the
+  server's working directory (#375).
+
+- Watch waits for a file to be quiet before converting it. It polls file
+  identity, size and modification time every 200 ms and needs 11 matching
+  samples, spanning two seconds, or two matching samples when the file's
+  modification time is already at least two seconds old. A change or a missing
+  file resets the count. A writer that pauses briefly no longer has a partly
+  written file converted and moved. On a volume whose clock lags the host by
+  more than two seconds, or whose timestamps are coarser than two seconds, the
+  age rule can pass a file before two seconds have elapsed since its last
+  write (#375).
+
+- Conversion compares the source's size and modification time, as well as its
+  device and inode, with what it read before moving or deleting it, and leaves
+  a changed file in place (#375).
+
+- Watch processes a new file that reuses the path of a recently converted or
+  imported file, while still suppressing repeat events for the same file
+  (#376).
+
+- Watching a folder that contains Cabinet excludes Cabinet from the startup
+  scan and live events, so archived mail is not converted again and does not
+  count as Watch failures (#376).
+
+- Watch processes mail below a user folder named like `_batch-*` that lies
+  above the watch root. Only `_batch-*` folders below the watch root are
+  ignored (#376).
+
 - EML uploads reject filenames containing control characters with a structured
   error, and failed batch setup removes its reserved staging directory (#377).
 
@@ -230,6 +272,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `dead-letter doctor` shell suggestions quote Inbox and Cabinet paths that
   contain spaces or shell metacharacters (#377).
+
+- A running EML job refuses a cancel request once its terminal status is
+  chosen, so the API status and the written report agree. Before, a late
+  cancel could leave the API showing `cancelled` while the report said
+  `succeeded` (#377).
+
+- A Watch request whose path contains a NUL byte returns a `400` validation
+  error. Before, it returned `500` (#377).
 
 - Compressed MBOX imports now fail cleanly with `mbox_archive_unsupported` or
   `mbox_archive_corrupt`, and the CLI still writes its `--report`, when a ZIP

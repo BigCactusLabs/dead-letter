@@ -96,6 +96,7 @@ Rules:
 
 - First run returns `configured=false` with null folder paths.
 - If the persisted settings file is malformed or unreadable, the backend treats settings as unconfigured and returns the same `configured=false` shape. It logs one warning per failed read.
+- If a configured folder cannot be examined, loading the saved settings continues. A saved path that is relative, or that exists and is not a directory, makes the settings unconfigured.
 - Once configured, `inbox_path` and `cabinet_path` are resolved absolute paths.
 - `POST /api/jobs`, `POST /api/import`, `POST /api/import-batch`, and `POST /api/watch` return `409` until workflow folders have been saved.
 - Settings are persisted to a platform-specific local config file:
@@ -128,9 +129,11 @@ Response (`200`):
 
 Rules:
 
+- Both paths must be absolute after home-directory expansion. Empty or relative paths return `400` and leave the saved settings unchanged.
 - Inbox and Cabinet must resolve to separate directories.
 - Cabinet cannot equal Inbox or be nested inside it.
 - Inbox cannot be nested inside Cabinet.
+- The separation checks recognize symlink aliases and filesystem aliases such as differently cased names on case-insensitive volumes. When a directory cannot be examined, the checks use the nearest ancestor they can inspect and compare the remaining components case-exactly. On a volume that reports no inode numbers, only the comparison of resolved paths applies. Saving settings checks separation again once the Inbox exists, so a rejected save can leave a newly created Inbox directory in place.
 - Missing directories are created on save.
 - Settings are persisted to the platform-specific dead-letter settings file.
 
@@ -192,7 +195,7 @@ Output placement is server-owned:
 - Single-file create responses include an expected `bundle_path` derived from the source stem.
 - Directory jobs report `bundle_path=null` because multiple bundles may be written.
 - Terminal status responses update `bundle_path` to the actual resolved bundle directory for successful single-file jobs.
-- Cabinet sources are rejected as job input.
+- Cabinet sources, including filesystem aliases, are rejected as job input. Directory jobs prune the Cabinet subtree before enumerating its files.
 - Successful file jobs move the source `.eml` into the Cabinet bundle by default.
 - `delete_eml=true` changes successful file handling to delete the source instead of retaining a `.eml` artifact in Cabinet.
 - Failed file jobs leave the source at its original path.
@@ -704,8 +707,11 @@ Success response (`202` when accepted):
 
 Other responses:
 
-- `409` when the job is terminal, or MBOX report finalization has sealed
-  cancellation (standard top-level `errors` envelope).
+- `409` when the job is terminal or report finalization has sealed cancellation
+  (standard top-level `errors` envelope). For a running EML job, the backend
+  seals cancellation when it selects the terminal status, before it builds or
+  writes the report. An earlier accepted cancellation is recorded in both the
+  job snapshot and its report.
 - `404` for unknown or evicted job id.
 
 ### `POST /api/jobs/{id}/retry`
@@ -944,14 +950,13 @@ Rules:
 - `path=""` watches the configured Inbox by default.
 - Non-empty `path` may be either an absolute path or a browser-root-relative path.
 - Only one watch session is active at a time.
-- Watch targets inside Cabinet are rejected.
+- Watch rejects Cabinet and any target inside it, including aliases. A target may contain Cabinet. Watch excludes that subtree from both the startup scan and live processing.
 - Live event watching is registered before the start request returns; `.eml` files already present are then snapshotted and auto-submitted once alongside live events, so a file created during startup is not missed.
 - New `.eml` files are auto-submitted as file-mode jobs using the provided options.
-- Paths inside reserved `_batch-*` directories are ignored.
+- Watch ignores paths inside `_batch-*` directories below the watch root. A matching name at or above the watch root is allowed.
 - Watch skips macOS AppleDouble metadata files such as `._hello.eml` (including in-root `._`-named symlinks to AppleDouble targets) after checking the file header; if a `._` candidate disappears during stability polling or before its header is read, Watch ignores it without recording a failure. Email with a literal `._` prefix is still eligible.
 - Symlinked `.eml` files whose resolved targets escape the active watch directory are ignored.
-- Watch processing waits for file stability and suppresses near-duplicate events
-  for a short dedupe window. All paths in a live event batch use the time Watch
+- Watch polls file identity, size and nanosecond modification time every 200 ms by default. Once a file's modification time is at least two seconds in the past according to the host clock, two consecutive matching samples suffice. Otherwise Watch waits for 11 consecutive matching samples spanning two seconds, including for future-dated files. A change or a missing file resets the count. On a volume whose clock lags the host by more than the quiet period, or whose timestamps are coarser than the quiet period, the file's apparent age can qualify it for the two-sample check before two seconds have actually elapsed since the last write. During the five-second dedupe window, repeat events for the observed file at a path are suppressed. A new file at that path remains eligible, including after an upload through `POST /api/import`. All paths in a live event batch use the time Watch
   received the batch, even if resolving the paths or queuing them takes longer
   than the window. Watch applies the same rule when it receives the startup scan.
 - Watch processing failures are counted in `failed_events` and the latest failure is exposed as `last_error`.
@@ -962,7 +967,7 @@ Error responses:
 
 - `403` for traversal/escape attempts
 - `404` for missing paths
-- `400` for non-directory targets
+- `400` for non-directory targets, targets inside Cabinet, or a path containing a NUL byte
 - `409` when workflow settings are missing or a watch session is already active
 
 All non-2xx responses use the standard top-level error envelope.
