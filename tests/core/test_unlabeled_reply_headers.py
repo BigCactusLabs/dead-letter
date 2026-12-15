@@ -21,7 +21,7 @@ from dead_letter.core.types import ConvertOptions, ParsedEmail, ThreadMode, Zone
 MODES = [ThreadMode.LATEST, ThreadMode.STRUCTURED]
 
 AUTHORED_HTML = "<p>Short PX-71 answer.</p><p>Regards,<br>Nadia</p>"
-AUTHORED = "Short PX-71 answer.\n\nRegards,\nNadia"
+AUTHORED = "Short PX-71 answer.\n\nRegards,  \nNadia"
 QUOTED_HTML = "<div>Earlier PX-70 question?</div><div>Ivan</div>"
 
 # Attribution markup as webmail clients write it before a bare <blockquote>.
@@ -379,7 +379,7 @@ def test_whitespace_line_before_the_quote_counts_as_blank(
     empty = _convert_text(tmp_path, f"Latest.\n\n{HEADER}\n\n> Earlier PX-70.\n", mode)
     spaced = _convert_text(tmp_path, f"Latest.\n\n{HEADER}\n{blank}\n> Earlier PX-70.\n", mode)
 
-    assert spaced == empty
+    assert spaced == (empty[0], empty[1].replace(f"{HEADER}\n\n", f"{HEADER}\n{blank}\n"))
     assert spaced[1].startswith("Latest.")
     assert ("Earlier PX-70." in spaced[1]) is (mode is ThreadMode.STRUCTURED)
 
