@@ -42,8 +42,10 @@ def _termination_as_interrupt() -> Iterator[list[int]]:
 
     Python's default action for these signals ends the process without running
     cleanup, which would leave a timed worker and temporary directories behind.
-    The first signal raises KeyboardInterrupt; a repeat during cleanup takes the
-    default action. The received signal numbers are yielded to the caller.
+    Only a signal still at that default is routed: an ignored one (nohup) stays
+    ignored and a caller's handler stays installed. The first routed signal
+    raises KeyboardInterrupt; a repeat during cleanup takes the default action.
+    The received signal numbers are yielded to the caller.
     """
     received: list[int] = []
     if os.name != "posix" or threading.current_thread() is not threading.main_thread():
@@ -58,8 +60,11 @@ def _termination_as_interrupt() -> Iterator[list[int]]:
         received.append(signum)
         raise KeyboardInterrupt
 
-    signals = (signal.SIGTERM, signal.SIGHUP)
-    previous = {signum: signal.signal(signum, interrupt) for signum in signals}
+    signals = [getattr(signal, name, None) for name in ("SIGTERM", "SIGHUP")]
+    previous = {
+        signum: signal.signal(signum, interrupt) for signum in signals
+        if signum is not None and signal.getsignal(signum) is signal.SIG_DFL
+    }
     try:
         yield received
     finally:
@@ -76,19 +81,26 @@ def _terminate_after_cleanup(run: Callable[P, int]) -> Callable[P, int]:
     """
     @functools.wraps(run)
     def wrapper(*args: P.args, **kwargs: P.kwargs) -> int:
-        with _termination_as_interrupt() as received:
-            try:
-                code = run(*args, **kwargs)
-            except KeyboardInterrupt:
-                if not received:
-                    raise
-                code = 130
-        if received:
-            sys.stdout.flush()
-            sys.stderr.flush()
-            signal.signal(received[0], signal.SIG_DFL)
-            os.kill(os.getpid(), received[0])
-        return code
+        received: list[int] = []
+        try:
+            with _termination_as_interrupt() as received:
+                try:
+                    return run(*args, **kwargs)
+                except KeyboardInterrupt:
+                    if not received:
+                        raise
+                    return 130
+        finally:
+            # Also after a failed write: a supervisor may have closed stderr.
+            if received:
+                for stream in (sys.stdout, sys.stderr):
+                    try:
+                        if stream is not None:
+                            stream.flush()
+                    except (OSError, ValueError):
+                        pass
+                signal.signal(received[0], signal.SIG_DFL)
+                os.kill(os.getpid(), received[0])
     return wrapper
 
 
