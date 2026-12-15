@@ -165,16 +165,16 @@ def parse_attribution_line(text: str) -> AttributionMatch | None:
     return None
 
 
-_QUOTE_PREFIX_RE = re.compile(r"^(?:>[^\S\r\n\v\f\x1c-\x1e\x85\u2028\u2029]?)+", re.MULTILINE)
+# Horizontal whitespace here is tab or a Unicode space separator (Zs).
+_QUOTE_PREFIX_RE = re.compile(r"^(?:>[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]?)+", re.MULTILINE)
 
 
 def _strip_leading_quote_markers(text: str) -> str:
     """Remove all consecutive leading ``>`` markers from each line.
 
     mailparser_reply dedents one level per reply, but deeply nested chains
-    still come back with multiple ``> `` prefixes. The horizontal spacing after a marker is optional. The group
-    consumes every consecutive marker in one pass, so a single ``sub`` handles
-    any nesting depth without a fixpoint loop.
+    still come back with multiple ``> `` prefixes. Each marker may have one
+    horizontal space after it. A marker on its own line keeps its newline.
     """
     return _QUOTE_PREFIX_RE.sub("", text)
 

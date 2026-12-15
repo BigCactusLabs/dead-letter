@@ -150,7 +150,6 @@ class _BoundedEmailMessage(EmailMessage):
         return self
 
 
-
 _HEADER_FLAGS = re.MULTILINE | re.IGNORECASE
 _ATTRIBUTION_RE = re.compile(
     "|".join([_WROTE_HEADER, _LOCALIZED_WROTE_HEADER, _ADDRESSED_HEADER, GENERIC_MAIL_SEPARATOR]),
@@ -221,7 +220,7 @@ def _plain_headers(text: str) -> Iterator[tuple[int, str, bool]]:
             if match is None:
                 continue
             english = match[2] is not None
-            if english and not (any(c.isdigit() for c in line) or _QUOTE_BELOW_RE.match(text, match.end())):
+            if english and not (any(c.isdecimal() for c in line) or _QUOTE_BELOW_RE.match(text, match.end())):
                 continue
             addressed = match["addressed"]
             yield (
@@ -285,19 +284,23 @@ class _SourceOffsets:
         return raw + length
 
 
+_POSSIBLE_DIVIDER_RE = re.compile(r"[_-]{32}")
 _DIVIDER_RE = re.compile(r"([^\n])\n{2,} ?[_-]{32,}")
-_SOURCE_SPACING_RE = re.compile(r"[ \t](?:\n|$)|^[\u3000\u00a0]|[_-]{32}", re.MULTILINE)
+_SOURCE_SPACING_RE = re.compile(r"[ \t]$|^[\u3000\u00a0]", re.MULTILINE)
 
 
 class _PlainEmailMessage(_BoundedEmailMessage):
     def _normalize_text(self) -> None:
         self.source = self.text
         self.offsets = None
-        if _SOURCE_SPACING_RE.search(self.source):
-            self.offsets = _SourceOffsets(self.source)
-            self.text = self.offsets.text
-        else:
-            super()._normalize_text()
+        spacing = _SOURCE_SPACING_RE.search(self.source)
+        if spacing or _POSSIBLE_DIVIDER_RE.search(self.source):
+            offsets = _SourceOffsets(self.source)
+            self.text = offsets.text
+            if spacing or offsets.dividers:
+                self.offsets = offsets
+            return
+        super()._normalize_text()
 
     def read(self) -> _PlainEmailMessage:
         current = original = 0
@@ -514,7 +517,7 @@ def _bold_header_field(line: str) -> str | None:
 
 
 def _bold_header_blocks(source: str, *, require_recipient: bool = True) -> Iterator[int]:
-    """Offsets of bold From lines directly followed by a bold Sent/Date line.
+    """Offsets of bold From + Sent/Date blocks with a To or Subject field.
 
     Outlook and Windows Mail HTML replies set the header block apart with a
     border, not a separator line; the Markdown projection keeps only the bold

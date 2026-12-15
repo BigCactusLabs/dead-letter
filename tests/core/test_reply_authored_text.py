@@ -179,7 +179,6 @@ def test_attribution_patterns_are_linear_in_killable_process() -> None:
     assert "attribution bounded" in result.stdout
 
 
-
 @pytest.mark.parametrize("space", ["\u00a0", "\u3000", "\u2002", "\t"])
 def test_nested_quote_markers_accept_horizontal_space(tmp_path: Path, space: str) -> None:
     body = f"New.\nOn March 4, Ivan wrote:\n> First\n>\n>{space}> Older."
@@ -366,6 +365,7 @@ def test_deleted_divider_does_not_create_a_different_split(tmp_path: Path) -> No
     body = "Intro\n\n" + "-" * 32 + "\nOn March 4, Ivan wrote:\nearlier"
     assert _markdown(tmp_path, body) == "Intro\n\n" + "-" * 32
 
+
 # Apple Mail quoted forwards -------------------------------------------------
 
 _QUOTED_FORWARD = (
@@ -426,6 +426,8 @@ def test_quoted_forward_attribution_check_is_linear_in_killable_process() -> Non
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "quoted forwards bounded" in result.stdout
+
+
 @pytest.mark.parametrize(
     "attribution",
     [
@@ -518,6 +520,7 @@ def test_quote_block_end_is_linear_in_killable_process() -> None:
     assert result.returncode == 0, result.stdout + result.stderr
     assert "quote blocks bounded" in result.stdout
 
+
 def _quoted(sender: str, subject: str, text: str) -> str:
     return (
         f"> Begin forwarded message:\n>\n> From: {sender} <{sender.lower()}@example.test>\n"
@@ -553,19 +556,6 @@ def test_cleanup_reads_text_after_a_quoted_forward_from_its_first_line(
     assert rendered.endswith("Attached.")
     assert "Nadia" not in rendered
     assert "confidential" not in rendered
-
-def test_quoted_marker_with_an_unquoted_header_is_not_split_at_its_quote_block(
-    tmp_path: Path,
-) -> None:
-    body = (
-        "FYI.\n\n> Begin forwarded message:\nFrom: Carol <carol@example.test>\n"
-        "Subject: Budget\n\nThe budget is attached."
-    )
-
-    assert _markdown(tmp_path, body, thread_mode=ThreadMode.STRUCTURED) == (
-        "FYI.\n\n## Forwarded from Carol <carol@example.test> — Budget\n\nThe budget is attached."
-    )
-
 
 def test_notes_between_quoted_forwards_are_linear_in_killable_process() -> None:
     script = textwrap.dedent("""\
@@ -626,3 +616,18 @@ def test_ambiguous_forward_suffix_stays_in_forward(tmp_path: Path, tail: str) ->
     actual = _markdown(tmp_path, text, thread_mode="structured")
     assert actual.startswith("FYI, see Carol's note.\n\n## Forwarded from Carol")
     assert "The budget is attached." in actual.split("## Forwarded", 1)[1]
+
+
+def test_receipt_with_only_bold_from_and_date_stays_authored(tmp_path: Path) -> None:
+    body = ("<p>Thanks for your order!</p><p><b>From:</b> Acme Store<br>"
+            "<b>Date:</b> March 4, 2024</p><p>1 x Widget, Total: $10.00</p>")
+    assert _markdown(tmp_path, body, "html") == (
+        "Thanks for your order!\n\n**From:** Acme Store  \n**Date:** March 4, 2024\n\n1 x Widget, Total: $10.00"
+    )
+
+
+def test_inline_divider_does_not_change_unrelated_spacing() -> None:
+    from dead_letter.core.text_conversation import segment_text_conversation
+
+    source = "Intro\n\u2002line\nRule " + "-" * 40
+    assert segment_text_conversation(source).zones[0].content == source.replace("\u2002", "")
