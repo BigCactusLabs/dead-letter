@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 from markdown_it import MarkdownIt
 
-from dead_letter.core import _pipeline
+from dead_letter.core import _pipeline, html_to_markdown_adapter
 from dead_letter.core import convert
 from dead_letter.core.attribution import _strip_leading_quote_markers, parse_attribution_line
-from dead_letter.core.code_fences import CodeFenceVault
+from dead_letter.core.code_fences import CodeFenceVault, _CodeFenceTracker
 from dead_letter.core.forwarding import parse_forward_headers, split_forward_marker
 from dead_letter.core.html import html_to_markdown
 from dead_letter.core.text_conversation import parse_email_replies, segment_text_conversation
@@ -307,3 +307,118 @@ def test_plain_text_bodies_are_never_protected(tmp_path: Path, monkeypatch: pyte
             assert convert(eml, output=tmp_path / f"{mode}-{order}.md", options=options).success
 
     assert calls == []
+
+
+
+# The line tracker behind the converter's own passes follows the same rule:
+# every line the reference parser reads as fenced code is a code line to it.
+def _tracker_lines(markdown: str) -> set[int]:
+    tracker = _CodeFenceTracker()
+    return {number for number, line in enumerate(markdown.split("\n")) if tracker.in_code(line)}
+
+
+def _tracker_inputs(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record every text the adapter's tracker-using passes read."""
+    seen: list[str] = []
+    for name in ("_normalize_list_indentation", "_join_wrapped_header_lines"):
+        original = getattr(html_to_markdown_adapter, name)
+
+        def recording(markdown: str, original=original) -> str:
+            seen.append(markdown)
+            return original(markdown)
+
+        monkeypatch.setattr(html_to_markdown_adapter, name, recording)
+    return seen
+
+
+def _list_nested_pre(levels: int, tag: str, quote: bool, items_before: int) -> str:
+    html = f"<pre>code line\n{_F}\n~~~\n  - y\n&gt; q\n**From:** a\nb</pre>"
+    for level in range(levels):
+        before = "".join(f"<li>before{level}</li>" for _ in range(items_before))
+        html = f"<{tag}>{before}<li>item{level}{html}</li><li>next{level}</li></{tag}>"
+    if quote:
+        html = f"<blockquote>{html}</blockquote>"
+    return html + "<p><b>From:</b> Alice\nAnderson</p>"
+
+
+@pytest.mark.parametrize("levels", [1, 2, 3, 4])
+@pytest.mark.parametrize("tag", ["ul", "ol"])
+@pytest.mark.parametrize("quote", [False, True])
+@pytest.mark.parametrize("items_before", [0, 9])
+def test_tracker_follows_a_pre_nested_in_lists_like_the_reference_parser(
+    monkeypatch: pytest.MonkeyPatch, levels: int, tag: str, quote: bool, items_before: int
+) -> None:
+    seen = _tracker_inputs(monkeypatch)
+
+    html_to_markdown_adapter.convert_html_to_markdown(_list_nested_pre(levels, tag, quote, items_before))
+
+    assert len(seen) == 2
+    for markdown in seen:
+        parsed = _code_lines(markdown, {"fence", "code_block"})
+        assert len(parsed) == 9, markdown
+        # Equal, not only covering: the passes resume after the block.
+        assert _tracker_lines(markdown) == parsed, markdown
+
+
+def test_tracker_covers_all_code_in_converter_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = _tracker_inputs(monkeypatch)
+    rng = random.Random(1216)
+    for _ in range(400):
+        html_to_markdown_adapter.convert_html_to_markdown(_random_html(rng))
+    assert len(seen) == 800
+    for markdown in seen:
+        missing = _code_lines(markdown, {"fence", "code_block"}) - _tracker_lines(markdown)
+        assert not missing, (markdown, sorted(missing))
+
+
+def test_tracker_covers_fences_in_generated_markdown() -> None:
+    # As for the vault, indented code blocks are left out: the converter
+    # writes none, so indentation here only stands for list containers.
+    rng = random.Random(20261216)
+    prefixes = [*_SOUP_PREFIXES, "      ", "  - ", ">     ", "10. ", ">- ", "- >", "    - "]
+    bodies = [*_SOUP_BODIES, "  " + _F, "   " + _F, "    " + _F, "\t" + _F]
+    for _ in range(4000):
+        markdown = "\n".join(rng.choice(prefixes) + rng.choice(bodies) for _ in range(rng.randint(1, 12)))
+        missing = _code_lines(markdown, {"fence"}) - _tracker_lines(markdown)
+        assert not missing, (markdown, sorted(missing))
+
+
+@pytest.mark.parametrize(
+    ("markdown", "code"),
+    [
+        # The fence column, not the container prefix, decides the closer.
+        (f"- a\n  - b\n\n    {_F}\n    x\n    {_F}\n\n**From:** A", {3, 4, 5}),
+        (f"> - a\n>   - b\n>\n>     {_F}\n>     x\n>     {_F}\n\nafter", {3, 4, 5}),
+        # A closer indented past the opener's column within the container's slack.
+        (f"{_F}\nx\n   {_F}\nafter", {0, 1, 2}),
+        (f"- {_F}\n  x\n     {_F}\nafter", {0, 1, 2}),
+        # Doubtful closers and lines that may leave the container: code to the end.
+        (f"    {_F}\n    x\n     {_F}\nafter", {0, 1, 2, 3}),
+        (f"- {_F}\n{_F}\n1. step\n  - detail", {0, 1, 2, 3}),
+        (f"\t{_F}\nafter", {0, 1}),
+        # A quote marker may take one of a closer's spaces as its optional space.
+        (f">{_F}\n>    {_F}\n> {_F}\n> x\n> {_F}\nafter", {0, 1, 2, 3, 4, 5}),
+        (f">- {_F}\n>    {_F}\n>  x\nafter", {0, 1, 2, 3}),
+        # Fewer quote markers end the quote and the block with it.
+        (f"> {_F}\n> x\nafter\n{_F}\ny\n{_F}\nz", {0, 1, 3, 4, 5}),
+    ],
+)
+def test_tracker_closes_at_the_opener_column(markdown: str, code: set[int]) -> None:
+    assert _tracker_lines(markdown) == code
+    assert _code_lines(markdown, {"fence"}) <= code
+
+
+def test_tracker_reads_a_fence_indented_four_columns_outside_a_list_as_a_fence() -> None:
+    # The tracker does not see list items, so it reads a fence run four or
+    # more columns in as a fence opened at that column: lines indented as far
+    # stay inside, a fence at that column closes it, and a less indented line
+    # (which may leave a list item) keeps every later line inside. Without an
+    # enclosing list item the reference parser reads such a line as an
+    # indented code block, which the converter never writes.
+    closed = f"    {_F}\n    a\n    {_F}\nb\n{_F}\nc\n{_F}\nd"
+    unclosed = f"    {_F}\nb\nc"
+
+    assert _tracker_lines(closed) == {0, 1, 2, 4, 5, 6}
+    assert _code_lines(closed, {"code_block"}) == {0, 1, 2}
+    assert _tracker_lines(unclosed) == {0, 1, 2}
+    assert _code_lines(unclosed, {"code_block"}) == {0}

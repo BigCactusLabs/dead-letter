@@ -400,3 +400,37 @@ def test_list_indentation_resumes_after_a_fence() -> None:
     assert html_to_markdown_adapter._normalize_list_indentation(markdown) == (
         "````\n```\n````\n\n1. a\n   - b"
     )
+
+
+# Code as the reference parser reads it. The commonmark preset stops reading
+# below 20 nested blocks; deeply nested bodies need a higher limit.
+_DEEP_PARSER = MarkdownIt("commonmark", {"maxNesting": 1000})
+_DEEP_PARSER.validateLink = lambda _url: True
+
+
+def _tokens(markdown: str) -> list:
+    tokens = []
+    for token in _DEEP_PARSER.parse(markdown):
+        tokens.append(token)
+        tokens.extend(token.children or [])
+    return tokens
+
+
+def _code(markdown: str) -> list[str]:
+    return [token.content for token in _tokens(markdown) if token.type in {"fence", "code_block", "code_inline"}]
+
+
+@pytest.mark.parametrize("levels", [1, 2, 3, 4])
+@pytest.mark.parametrize("tag", ["ul", "ol"])
+@pytest.mark.parametrize("quote", [False, True])
+def test_adapter_rejoins_header_value_after_a_pre_nested_in_lists(levels: int, tag: str, quote: bool) -> None:
+    html = "<pre>code line\n```\n  - y</pre>"
+    for level in range(levels):
+        html = f"<{tag}><li>item{level}{html}</li><li>next{level}</li></{tag}>"
+    if quote:
+        html = f"<blockquote>{html}</blockquote>"
+
+    markdown = convert_html_to_markdown(html + "<p><b>From:</b> Alice\nAnderson</p>")
+
+    assert markdown.endswith("\n\n**From:** Alice Anderson")
+    assert "code line\n```\n  - y\n" in _code(markdown)
