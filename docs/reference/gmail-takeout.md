@@ -182,7 +182,7 @@ dead-letter convert takeout.tar.gz --mbox-member "Takeout/Mail/All mail.mbox" \
 `convert_mbox_archive` accepts the ordinary conversion keywords of
 `convert_mbox`, including `resume=True`, which binds the journal to the archive
 and member rather than the temporary staging path (see the
-[resume contract](mbox-resume.md#cancellation-and-compressed-input-0411)):
+[resume contract](mbox-resume.md#cancellation-and-compressed-input)):
 
 ```python
 from contextlib import closing
