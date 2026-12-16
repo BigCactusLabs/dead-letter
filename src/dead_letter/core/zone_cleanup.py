@@ -65,7 +65,9 @@ def cleanup_zones(zones: list[ConversationZone], options: ConvertOptions) -> lis
     for zone in zones:
         content = zone.content
         if zone.kind is ZoneKind.QUOTED and options.strip_quoted_headers:
-            lines = content.splitlines()
+            # HTML-derived Markdown breaks lines only at CR and LF; splitlines()
+            # would also break at FF, U+2028 and others inside a code line.
+            lines = content.split("\n") if zone.source_kind == "html" else content.splitlines()
             if lines and lines[0].lower().startswith("on ") and lines[0].lower().endswith("wrote:"):
                 content = "\n".join(lines[1:])
 

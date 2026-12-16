@@ -80,8 +80,11 @@ _UNICODE_TAG_RE = re.compile("[\U000e0000-\U000e007f]+")
 # encodings (entities, CSS escapes, CSS comments) that could disguise one.
 # Colour-based hiding is covered by the stage 2 scan below. Possessive
 # quantifiers keep the ``style`` branch linear on unterminated quotes.
+# ``title``, ``noscript``, ``template``: the walk removes their text from
+# ``<head>``, where nh3 would keep it although a mail client never shows it.
 _MAY_CONTAIN_HIDDEN_RE = re.compile(
     r"display\s*:\s*none"
+    r"|<(?:title|noscript|template)\b"
     r"|\bhidden\b"
     r"|visibility\s*:\s*collapse"
     r"|mso-hide"
@@ -101,17 +104,19 @@ _COLOR_DECL_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 
-_STYLE_OPEN_RE = re.compile(r"<style\b[^>]{0,200}>", re.IGNORECASE)
+# The open tag's end is found with ``str.find``, so its attributes have no length cap.
+_STYLE_OPEN_RE = re.compile(r"<style\b", re.IGNORECASE)
 _STYLE_CLOSE_RE = re.compile(r"</style\s*>", re.IGNORECASE)
 # ``&``: a sheet inside <svg>/<math> has its character references decoded by
 # the parser, so its raw text is not what the walk will see.
 _STYLE_BLOCK_UNSAFE_RE = re.compile(r"[<>\"'&]")
 # A font or font-size declaration, then (in its value) a size that could be
-# zero or unreadably small. Scanned declaration by declaration so the value
-# length is unbounded without quadratic rescans.
+# zero or unreadably small: an absolute size up to 2, or any relative size
+# below 1em / 100%, since nested relative sizes compound. Scanned declaration
+# by declaration so the value length is unbounded without quadratic rescans.
 _FONT_DECL_RE = re.compile(r"font(?:-size)?\s*:", re.IGNORECASE)
 _FONT_VALUE_RE = re.compile(r"[^;\"'<>]*+")
-_FONT_SMALL_RE = re.compile(r"(?<![\w.#/])[+-]?(?:0|[12](?!\d)|\.\d|(?:[3-9]|10)(?:\.\d*)?%)")
+_FONT_SMALL_RE = re.compile(r"(?<![\w.#/])[+-]?(?:0|[12](?!\d)|\.\d|\d{1,2}(?:\.\d*)?%)")
 _SHEET_TOKEN_RE = re.compile(r"[{};\"']|/\*")
 _SHEET_BLOCK_END_RE = re.compile(r"[{}\"']|/\*")
 _STRING_END_RES = {'"': re.compile(r'["\n]'), "'": re.compile(r"['\n]")}
@@ -135,18 +140,23 @@ _SHEET_PROPS = frozenset({
 
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/|/\*.*\Z", re.DOTALL)
 _CSS_ESCAPE_RE = re.compile(r"\\([0-9a-fA-F]{1,6})[ \t\n\r\f]?|\\(.)", re.DOTALL)
-_IMPORTANT_RE = re.compile(r"\s*!\s*important\s*$")
+# Tried only where a whitespace run starts, and possessive, so a long run in a
+# value is scanned once rather than from each of its characters.
+_IMPORTANT_RE = re.compile(r"(?<!\s)\s*+!\s*+important\s*+$")
 _ZERO_LENGTH_RE = re.compile(r"^[+-]?(?:0+(?:\.0*)?|\.0+)(?:[a-z]{1,4}|%)?$")
-_NUMBER_UNIT_RE = re.compile(r"^([+-]?(?:\d+\.?\d*|\.\d+))([a-z]{0,4}|%)$")
-_RECT_RE = re.compile(r"rect\(([^)]*)\)")
-_INSET_RE = re.compile(r"inset\(([^)]*)\)")
+# Possessive digit runs: the unit has no digit or dot, so the number must take
+# every digit and dot it can, and trying shorter splits only costs time.
+_NUMBER_UNIT_RE = re.compile(r"^([+-]?(?:\d++(?:\.\d*+)?|\.\d++))([a-z]{0,4}|%)$")
 _FUNC_COLOR_RE = re.compile(r"^(rgba?|hsla?)\(([^)]*)\)$")
 _HEX_RE = re.compile(r"^[0-9a-f]+$")
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 _ASCII_WHITESPACE = " \t\n\f\r"
 _ATTR_VALUE_END = frozenset(("", ">", *_ASCII_WHITESPACE))
 _MAX_NAMED_COLOR_LEN = 20  # "lightgoldenrodyellow"
-_BG_TOKEN_RE = re.compile(r"[a-z-]+\([^)]*\)|[^\s,/]+")
+# Tokens of a background value: ``name(...)`` or a run without separators.
+# ``_background_tokens`` reads them in one pass.
+_BG_FUNCTION_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz-")
+_BG_SEPARATOR_CHARS = frozenset(",/")
 
 _RELATIVE_FONT_UNITS = frozenset({"em", "%", "ex", "ch", "lh", "cap", "ic"})
 _INHERIT_KEYWORDS = frozenset({"inherit", "unset", "revert", "revert-layer"})
@@ -154,8 +164,10 @@ _HIDDEN_OVERFLOW = frozenset({"hidden", "clip"})
 _SIZE_PROPS = ("max-height", "height", "width", "max-width")
 _OVERFLOW_PROPS = ("overflow", "overflow-x", "overflow-y")
 
-# Not rendered as body text; nh3 owns their removal.
+# Not rendered as body text; nh3 owns their removal, except that the walk
+# removes <head> and <title> text nh3 would keep.
 _SKIP_TAGS = frozenset({"head", "style", "script", "title", "template"})
+_HEAD_TEXT_TAGS = frozenset({"title", "noscript", "template"})
 # Replaced/visible-in-their-own-right elements: never pruned as "empty".
 _REPLACED_TAGS = frozenset({
     "img", "hr", "svg", "video", "audio", "picture", "canvas", "iframe",
@@ -238,8 +250,8 @@ class HiddenTextStats:
 class _Style:
     subtree_reason: str | None = None
     visibility: bool | None = None  # True hidden, False visible, None inherit
-    # ("px", size) at or below the tiny limit, ("rel", factor of the parent
-    # size), False readable, None inherit.
+    # ("px", size) in pixels, ("rel", factor of the parent size), False a
+    # size this module cannot compute (keywords, calc()), None inherit.
     font_size: tuple[str, float] | Literal[False] | None = None
     fg: Any = _NOCHANGE
     bg: Any = _NOCHANGE
@@ -256,6 +268,23 @@ def strip_unicode_tags(text: str, stats: HiddenTextStats | None = None) -> str:
     if runs and stats is not None:
         stats.count += runs
         stats.reasons.add(REASON_UNICODE_TAG)
+    return cleaned
+
+
+def strip_unicode_tags_from_headers(
+    headers: dict[str, Any], stats: HiddenTextStats | None = None
+) -> dict[str, Any]:
+    """Strip Unicode Tag characters from header values, keys unchanged.
+
+    Strings and strings inside lists are cleaned; other values are kept as they are.
+    """
+    cleaned: dict[str, Any] = {}
+    for name, value in headers.items():
+        if isinstance(value, str):
+            value = strip_unicode_tags(value, stats)
+        elif isinstance(value, list):
+            value = [strip_unicode_tags(item, stats) if isinstance(item, str) else item for item in value]
+        cleaned[name] = value
     return cleaned
 
 
@@ -296,13 +325,17 @@ def _without_style_sheets(html: str) -> str | None:
     pieces: list[str] = []
     sheets: list[str] = []
     position = 0
-    for opening in _STYLE_OPEN_RE.finditer(html):
-        if opening.start() < position:
-            continue
-        close = _STYLE_CLOSE_RE.search(html, opening.end())
+    while True:
+        opening = _STYLE_OPEN_RE.search(html, position)
+        if opening is None:
+            break
+        tag_end = html.find(">", opening.end())
+        if tag_end < 0:
+            return None
+        close = _STYLE_CLOSE_RE.search(html, tag_end + 1)
         if close is None:
             return None
-        inner = html[opening.end():close.start()].strip()
+        inner = html[tag_end + 1:close.start()].strip()
         if inner.startswith("<!--"):
             inner = inner[4:]
         if inner.endswith("-->"):
@@ -453,6 +486,40 @@ def _colors_match(fg: Color, bg: Color) -> bool:
     ) <= _MAX_COLOR_DISTANCE_SQUARED
 
 
+def _background_tokens(value: str) -> list[str]:
+    r"""Split a background value into tokens in linear time.
+
+    Same result as ``re.findall(r"[a-z-]+\([^)]*\)|[^\s,/]+", value)``. That
+    pattern rescanned to the end of the value from every ``name(`` with no
+    ``)`` after it; here the next ``)`` is looked up once and reused.
+    """
+    tokens: list[str] = []
+    length = len(value)
+    index = 0
+    close: int | None = 0  # next ")" at or after the last lookup; None: no more
+    while index < length:
+        name_end = index
+        while name_end < length and value[name_end] in _BG_FUNCTION_NAME_CHARS:
+            name_end += 1
+        if name_end > index and name_end < length and value[name_end] == "(":
+            if close is not None and close <= name_end:
+                found = value.find(")", name_end + 1)
+                close = None if found == -1 else found
+            if close is not None:
+                tokens.append(value[index:close + 1])
+                index = close + 1
+                continue
+        end = index
+        while end < length and not (value[end].isspace() or value[end] in _BG_SEPARATOR_CHARS):
+            end += 1
+        if end > index:
+            tokens.append(value[index:end])
+            index = end
+        else:
+            index += 1
+    return tokens
+
+
 def _background_color(value: str) -> Any:
     """Resolve a ``background``/``background-color`` value to a colour state."""
     if "url(" in value or "gradient" in value or "image(" in value:
@@ -462,7 +529,7 @@ def _background_color(value: str) -> Any:
     color = _parse_color(value)
     if color is None:
         saw_unknown = False
-        for token in _BG_TOKEN_RE.findall(value):
+        for token in _background_tokens(value):
             color = _parse_color(token)
             if color is not None:
                 break
@@ -508,7 +575,7 @@ def _colors_may_hide(html: str) -> bool:
             return True
         value = _IMPORTANT_RE.sub("", css_value.lower()).strip()
         if bg_prop:
-            for token in _BG_TOKEN_RE.findall(value):
+            for token in _background_tokens(value):
                 color = _parse_color(token)
                 if color is not None and color[3] > 0.0:
                     backgrounds.add(color)
@@ -569,7 +636,7 @@ def _number_unit(token: str) -> tuple[float, str] | None:
 
 
 def _font_size_state(value: str) -> tuple[str, float] | Literal[False] | None:
-    """``("px", n)``: zero or tiny. ``("rel", f)``: f times the parent. False: readable. None: inherits."""
+    """``("px", n)``: n pixels. ``("rel", f)``: f times the parent. False: not computed. None: inherits."""
     if value in _INHERIT_KEYWORDS or value in ("larger", "smaller") or not value:
         return None
     parsed = _number_unit(value)
@@ -586,7 +653,7 @@ def _font_size_state(value: str) -> tuple[str, float] | Literal[False] | None:
     if unit in _RELATIVE_FONT_UNITS:
         return None
     pixels = _ABSOLUTE_FONT_UNIT_PX.get(unit)
-    if pixels is not None and number * pixels <= _MAX_TINY_FONT_PX:
+    if pixels is not None:
         return ("px", number * pixels)
     return False
 
@@ -613,11 +680,26 @@ def _coord_le(a: float, a_unit: str, b: float, b_unit: str) -> bool:
     return a_unit == b_unit and a <= b
 
 
+def _call_arguments(value: str, name: str) -> str | None:
+    r"""Text between the first ``name(`` in ``value`` and the next ``)``.
+
+    Same result as ``re.search(name + r"\(([^)]*)\)", value).group(1)``, but
+    found with two ``str.find`` calls: the pattern rescanned to the end of
+    the value from every unclosed ``name(``.
+    """
+    start = value.find(name + "(")
+    if start == -1:
+        return None
+    start += len(name) + 1
+    end = value.find(")", start)
+    return None if end == -1 else value[start:end]
+
+
 def _clip_rect_hidden(value: str) -> bool:
-    match = _RECT_RE.search(value)
-    if match is None:
+    arguments = _call_arguments(value, "rect")
+    if arguments is None:
         return False
-    tokens = [token for token in re.split(r"[\s,]+", match.group(1).strip()) if token]
+    tokens = [token for token in re.split(r"[\s,]+", arguments.strip()) if token]
     if len(tokens) != 4:
         return False
     coords: list[tuple[float, str]] = []
@@ -631,10 +713,10 @@ def _clip_rect_hidden(value: str) -> bool:
 
 
 def _clip_path_hidden(value: str) -> bool:
-    match = _INSET_RE.search(value)
-    if match is None:
+    arguments = _call_arguments(value, "inset")
+    if arguments is None:
         return False
-    tokens = match.group(1).split(" round", 1)[0].split()
+    tokens = arguments.split(" round", 1)[0].split()
     if not 1 <= len(tokens) <= 4:
         return False
     numbers = []
@@ -1104,14 +1186,26 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
     subtree_remove: list[Any] = []
     prune: list[Any] = []
 
-    # Stack entries: (element, vis_hidden, fs_px, fg, bg) inherited from the
-    # parent. fs_px is the font size when it is at or below the tiny limit,
-    # else None.
-    stack: list[tuple[Any, bool, float | None, Any, Any]] = [(root, False, None, None, None)]
+    # Stack entries: (element, vis_hidden, fs_px, fs_factor, fg, bg) inherited
+    # from the parent. fs_px is the computed font size in pixels, or None when
+    # it is not known; fs_factor is then the product of the relative sizes
+    # declared since the last size that was known or not computable.
+    stack: list[tuple[Any, bool, float | None, float, Any, Any]] = [(root, False, None, 1.0, None, None)]
     while stack:
-        node, vis_hidden, fs_px, fg, bg = stack.pop()
+        node, vis_hidden, fs_px, fs_factor, fg, bg = stack.pop()
         tag = node.tag
         if tag in _SKIP_TAGS:
+            # A mail client never shows <head> or <title> text, but nh3 keeps
+            # title and noscript text: remove them so the output does not
+            # depend on whether this walk ran.
+            if tag == "head":
+                child = node.child
+                while child is not None:
+                    if child.tag in _HEAD_TEXT_TAGS and not _is_blank(child.text(deep=True, separator="")):
+                        subtree_remove.append(child)
+                    child = child.next
+            elif tag == "title" and not _is_blank(node.text(deep=True, separator="")):
+                subtree_remove.append(node)
             continue
         attrs = node.attributes
         sheet_text = sheet_styles.get(node.mem_id) if sheet_styles else None
@@ -1139,17 +1233,21 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
                     vis_hidden = style.visibility
                 size = style.font_size
                 if size is False:
-                    fs_px = None
+                    fs_px, fs_factor = None, 1.0
                 elif size is not None:
                     kind, number = size
-                    if kind == "rel":
-                        if fs_px is not None:
-                            number *= fs_px
-                        elif number <= _MAX_TINY_FONT_FACTOR:
-                            number *= 16.0  # tiny against any parent a client renders
-                        else:
-                            number = math.inf
-                    fs_px = number if number <= _MAX_TINY_FONT_PX else None
+                    if kind == "px":
+                        fs_px, fs_factor = number, 1.0
+                    elif fs_px is not None:
+                        fs_px *= number
+                        if number <= _MAX_TINY_FONT_FACTOR:
+                            fs_px = min(fs_px, number * 16.0)  # tiny for any parent size
+                    else:
+                        fs_factor *= number
+                        if number <= _MAX_TINY_FONT_FACTOR or fs_factor <= _MAX_TINY_FONT_FACTOR:
+                            # Tiny against any parent a client renders, whatever
+                            # the relative sizes declared above it.
+                            fs_px, fs_factor = min(fs_factor, number) * 16.0, 1.0
                 new_fg = style.fg
                 if new_fg is _NOCHANGE:
                     attr_fg = attrs.get("color") if tag == "font" else (
@@ -1192,7 +1290,8 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
                 subtree_remove.append(target)
             continue
 
-        reason = _text_hidden_reason(vis_hidden, fs_px, fg, bg)
+        tiny_px = fs_px if fs_px is not None and fs_px <= _MAX_TINY_FONT_PX else None
+        reason = _text_hidden_reason(vis_hidden, tiny_px, fg, bg)
         if reason is not None:
             if tag in _REPLACED_TAGS:
                 if reason == REASON_VISIBILITY_HIDDEN:
@@ -1210,7 +1309,7 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
                         stats.record(reason)
                         text_remove.append(child)
             elif child_tag and child_tag[0] != "-" and child_tag[0] != "!":
-                stack.append((child, vis_hidden, fs_px, fg, bg))
+                stack.append((child, vis_hidden, fs_px, fs_factor, fg, bg))
             child = child.next
 
     if not text_remove and not subtree_remove:
