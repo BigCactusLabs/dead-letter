@@ -187,9 +187,12 @@ An HTML body that is only one `pre` element of text (no other element beside
 or inside it, enclosing elements only `html`, `body` or `div`, and no other
 text) is a plain-text message in an HTML wrapper and converts exactly as that
 text would in a `text/plain` part.
-Any other text still inside `pre` and `code` after flattening stays verbatim
-in code, in every thread mode and order: history splitting, signature, disclaimer and attribution-line cleanup,
-and forward and quote handling treat each fenced code block as one unit. The
+Any other text still inside `pre` and `code` after flattening stays code (`pre`
+renders as a fenced code block except inside a table cell, where the converter
+renders it as an inline code span with normalized whitespace; `code` outside
+`pre` renders as an inline code span). In every thread mode and order, history
+splitting, signature, disclaimer and attribution-line cleanup, and forward and
+quote handling treat each fenced code block as one unit. The
 block stays in the zone where it opens, its lines are never read as history
 markers, signatures or quote markers, and its fences stay paired; when a pass
 changes the quote depth of the line that opens it, the whole block follows.
