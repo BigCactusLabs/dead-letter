@@ -95,15 +95,17 @@ def _flatten_deep_html_tree(
 def _serialize_tree(tree: LexborHTMLParser, html: str) -> str:
     """Serialize *tree* so that parsing the result gives back the same text.
 
-    The parser drops a line break right after a ``pre`` start tag, and the
-    serializer does not write the extra one that would keep it, so each
-    round trip would take a leading line break from every ``pre``.
+    The parser drops a line break right after a ``pre`` start tag (and a
+    leading ``&#13;`` character reference serializes as a raw CR that the next
+    parse reads as a line break too), and the serializer does not write the
+    extra one that would keep it, so each round trip would take a leading line
+    break from every ``pre``.
     """
     root = tree.root
     if root is not None:
         for node in root.traverse():
             first = node.child if node.tag in _LEADING_NEWLINE_TAGS else None
-            if first is not None and first.tag == "-text" and (first.text_content or "").startswith("\n"):
+            if first is not None and first.tag == "-text" and (first.text_content or "").startswith(("\n", "\r")):
                 first.insert_before("\n")
     serialized = tree.html
     return html if serialized is None else serialized

@@ -627,10 +627,28 @@ def test_adapter_pre_lines_do_not_depend_on_changes_to_other_text(newlines: int,
 
 
 def test_adapter_flattening_keeps_pre_lines() -> None:
-    pre = "<pre>\n\n\nline</pre>"
     deep = "<div>" * 600 + "deep" + "</div>" * 600
+    for pre in ("<pre>\n\n\nline</pre>", "<pre>&#13;line</pre>", "<pre>&#13;\nline</pre>", "<pre>&#13;&#13;line</pre>"):
+        assert _fenced_blocks(convert_html_to_markdown(deep + pre)) == _fenced_blocks(convert_html_to_markdown(pre))
 
-    assert _fenced_blocks(convert_html_to_markdown(deep + pre)) == _fenced_blocks(convert_html_to_markdown(pre))
+
+@pytest.mark.parametrize(
+    "pre",
+    [
+        "<pre>&#13;line</pre>",
+        "<pre>&#13;\nline</pre>",
+        "<pre>&#13;&#10;line</pre>",
+        "<pre>\n&#13;line</pre>",
+        "<pre>&#13;&#13;line</pre>",
+    ],
+)
+@pytest.mark.parametrize("other", ["a &lt; b", "a &lt;<span>b&gt;</span>", "a\n```"])
+def test_adapter_pre_leading_cr_reference_survives_serialization(pre: str, other: str) -> None:
+    unchanged = convert_html_to_markdown(f"<p>a b</p>{pre}")
+    changed = convert_html_to_markdown(f"<p>{other}</p>{pre}")
+
+    assert len(_fenced_blocks(unchanged)) == 1
+    assert _fenced_blocks(changed) == _fenced_blocks(unchanged)
 
 
 def test_adapter_passes_html_without_changed_text_to_the_converter_as_is(monkeypatch) -> None:
