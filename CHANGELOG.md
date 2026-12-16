@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Claude plugin 0.4.16 pins package 0.4.13 (`dead-letter==0.4.13`), moves its
+  persistent launcher environment to `${CLAUDE_PLUGIN_DATA}/venv-0.4.16`, and
+  relocks `plugin/uv.lock`. Plugin users get the 0.4.13 reply/forward and
+  MIME conversion improvements, refreshed dependencies, and Markdown/HTML/MBOX
+  security hardening fixes.
+
 ## [0.4.13] - 2026-12-15
 
 ### Added
