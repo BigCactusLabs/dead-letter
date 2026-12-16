@@ -1007,7 +1007,7 @@ def test_chinese_header_labels_mid_sentence_are_not_headers() -> None:
 
     assert len(zones) == 1
     assert zones[0].kind is ZoneKind.BODY
-    assert zones[0].content == text.replace(f"{'_' * 32}\n", "")
+    assert zones[0].content == text
     assert parse_forward_headers("普通正文提到了主题和发件人: Bob，但不是邮件头。") is None
 
 
@@ -1216,7 +1216,12 @@ def test_output_that_must_not_change_is_byte_identical(key: str, tmp_path: Path)
 
     The gmail_quote fixture was updated for #233: no positive evidence means
     current body. The multilingual_thread entries were updated for #365: its
-    German and French attribution lines now split the reply history. Safe plain-text autolinks such as ``<a@example.com>`` were
+    German and French attribution lines now split the reply history. The
+    structured generic_html_thread, gmail_reply_with_forward and
+    mixed_attribution_thread entries were updated for #373: an empty quoted
+    line now stays a blank line between quoted paragraphs. Apple Mail HTML
+    in latest mode retains the original Markdown hard breaks (#373).
+    Safe plain-text autolinks such as ``<a@example.com>`` were
     later unescaped from ``&lt;...&gt;``; that was the only change to the
     other entries' bytes.
 

@@ -14,6 +14,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   relocks `plugin/uv.lock`. Plugin users get the 0.4.13 reply/forward and
   MIME conversion improvements, refreshed dependencies, and Markdown/HTML/MBOX
   security hardening fixes.
+- A bold Outlook or Windows Mail reply header without a separator now needs a
+  To or Subject field after its From and Sent/Date pair. Receipts with just
+  the pair stay in the current message (#373).
+
+### Fixed
+
+- Bare memo and form labels stay in the body unless a From line is followed
+  by both Sent/Date and To/Subject in the header run (#373).
+- English `On … wrote:` prose stays authored unless the first line has a
+  digit or the next nonblank line is quoted. A later attribution can still
+  start history, including on a wrapped candidate's continuation line (#373).
+- Disclaimer cleanup preserves sentences starting with the label. A standalone
+  label or a label followed by a colon still starts a disclaimer block (#373).
+- A note ending in a colon can introduce a quoted Apple Mail forward outside
+  reply history (#373).
+- Structured reply headings recognize linked sender addresses rendered with
+  doubled angle brackets (#373).
+- Blank quoted lines keep their paragraph breaks in structured replies (#373).
+- Plain-text reply detection preserves divider lines, Markdown hard breaks
+  and full-width or no-break indentation within the body (#373).
+- An authored postscript to a single quoted Apple Mail forward appears with
+  the sender's opening note. Signature and disclaimer cleanup apply separately
+  to the two fragments (#373).
 
 ## [0.4.13] - 2026-12-15
 
