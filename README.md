@@ -193,10 +193,10 @@ Check your runtime environment:
 dead-letter doctor
 ```
 
-Directory conversion scans recursively for `.eml` files, matches the suffix
-case-insensitively, skips symlinked files whose resolved targets escape the
-requested input tree, and deduplicates in-tree symlink aliases that resolve to
-the same message file.
+Directory conversion scans recursively for `.eml` files (case-insensitive) and
+skips symlinks that resolve outside the input tree; see the
+[core contract](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/contracts-core.md)
+for the full rules.
 
 **Web UI** — start the local server:
 
@@ -268,12 +268,10 @@ print(bundle.attachments)  # retained extracted files under cabinet/message/atta
 `convert_to_bundle()` defaults to `source_handling="move"` and moves the source
 message into the bundle.
 
-Retained extracted attachment filenames are normalized to safe basenames before
-they are written under `attachments/`.
-
-Quality diagnostics include referenced/retained attachment counts when a message
-has attachments eligible for retention, so dropped artifacts are
-machine-detectable. See [Quality Diagnostics](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/quality-diagnostics.md).
+Attachment filenames are made safe on every platform before they are written
+under `attachments/`. Quality diagnostics report referenced and retained
+attachment counts, so dropped attachments are machine-detectable; see
+[Quality Diagnostics](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/quality-diagnostics.md).
 
 Batch:
 
