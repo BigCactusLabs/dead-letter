@@ -209,3 +209,108 @@ def test_worker_self_deadline_is_reported_as_a_timeout(tmp_path, monkeypatch):
     assert result.output is None
     assert not (tmp_path / "out").exists()
 
+
+
+def test_worker_arms_its_lifetime_before_a_slow_package_import(tmp_path):
+    # ``-m dead_letter._mbox_worker`` imports the package first. The deadline
+    # and parent watch must be armed before the parser imports, or a slow
+    # import outlives a parent that has already exited (#383).
+    hook = textwrap.dedent("""
+        import importlib.abc, runpy, sys, time
+        class Slow(importlib.abc.MetaPathFinder):
+            def find_spec(self, name, path=None, target=None):
+                if name == "mailparser":
+                    sys.meta_path.remove(self)
+                    time.sleep(8)
+                return None
+        sys.meta_path.insert(0, Slow())
+        sys.argv = ["dead_letter._mbox_worker", "request.json"]
+        runpy.run_module("dead_letter._mbox_worker", run_name="__main__")
+    """)
+    read_end, write_end = os.pipe()
+    process = subprocess.Popen(
+        [sys.executable, "-I", "-c", hook],
+        env={**os.environ, worker.LIFETIME_ENV: "2.0"},
+        stdin=read_end,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    os.close(read_end)
+    try:
+        time.sleep(0.3)
+        os.close(write_end)
+        started = time.monotonic()
+        assert process.wait(timeout=5) == 1
+        assert time.monotonic() - started < 3
+    finally:
+        stop(process)
+
+
+_PARENT_WITH_FORK = textwrap.dedent("""
+    import os, sys, time
+    from pathlib import Path
+    from dead_letter.core import mbox_isolation as isolation
+
+    work = Path(sys.argv[1])
+    WORKER = (
+        "import os, time\\n"
+        "from dead_letter._mbox_worker import _bound_lifetime\\n"
+        "_bound_lifetime()\\n"
+        f"open({str(work / 'worker.pid')!r}, 'w').write(str(os.getpid()))\\n"
+        "time.sleep(120)\\n"
+    )
+    isolation._worker_command = lambda request, *budget: [sys.executable, "-I", "-c", WORKER]
+    forked = []
+
+    def cancel_requested():
+        if not forked and (work / "worker.pid").exists():
+            pid = os.fork()
+            if pid == 0:  # a long-lived helper that inherits the pipe write end
+                time.sleep(60)
+                os._exit(0)
+            forked.append(pid)
+            (work / "child.pid").write_text(str(pid))
+        return False
+
+    request = work / "request.json"
+    request.write_text("{}")
+    isolation._run_worker(request, 20.0, cancel_requested=cancel_requested)
+""")
+
+
+def test_worker_stops_when_a_forked_helper_keeps_the_parent_pipe_open(tmp_path):
+    # A forked helper inherits the parent's pipe write end, so EOF never
+    # arrives; the parent-pid watch must still stop the worker (#383).
+    host_script = tmp_path / "host.py"
+    host_script.write_text(_PARENT_WITH_FORK)
+    host = subprocess.Popen([sys.executable, str(host_script), str(tmp_path)])
+    worker_pid = child_pid = None
+    try:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if (tmp_path / "worker.pid").exists() and (tmp_path / "child.pid").exists():
+                break
+            assert host.poll() is None, (
+                "host exited before the worker and helper started"
+            )
+            time.sleep(0.02)
+        else:
+            pytest.fail("worker and helper did not start")
+        worker_pid = int((tmp_path / "worker.pid").read_text())
+        child_pid = int((tmp_path / "child.pid").read_text())
+        host.kill()
+        host.wait()
+        stopped = gone(worker_pid, seconds=5)
+        if not stopped:
+            kill_session_leader(worker_pid)
+        assert stopped, "worker outlived the host while a forked helper held the pipe"
+    finally:
+        stop(host)
+        if worker_pid is not None and pid_is_live(worker_pid):
+            kill_session_leader(worker_pid)
+        if child_pid is not None and pid_is_live(child_pid):
+            try:
+                os.kill(child_pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
