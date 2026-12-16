@@ -45,7 +45,7 @@ Implementation is not blanket client or catalog acceptance.
 | Official MCP Registry | Publication workflow with package/artifact metadata | Exact registry version after each publication |
 | Claude plugin | BCL marketplace release workflow, exact source and package pins | Code/Cowork update and fixture tests separately |
 | MCPB (#107) | Bundle source, release assets, cross-platform stdio smoke pipeline | Named desktop-client GUI installation/update results |
-| OCI / GHCR (#108) | Multi-platform workflow; first public image recorded as 0.3.1 | Docker Catalog outcome and actual discovery |
+| OCI / GHCR (#108, closed) | Multi-platform workflow; first public image recorded as 0.3.1 | Docker MCP Catalog submission (not submitted; see the [ledger](../reference/mcp-distribution.md)) and actual discovery |
 | Portable skill / ARD (#109) | Portable source, catalog, CI validation; ARD served from `bigcactuslabs.xyz` (#159) | Named-host usability and Agent Finder outcome (#160) |
 | Client-native listings (#104) | Setup and submission guidance | Dated submission, acceptance, and client evidence |
 | MBOX (#103) | Released CLI/Python streaming, resume, workers, bounded MCP ingestion, and web UI jobs with browser upload, compressed input and resume | Real-corpus acceptance (#138) |

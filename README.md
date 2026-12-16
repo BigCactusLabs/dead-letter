@@ -49,7 +49,7 @@ Or install with Homebrew or pip below. Agents and MCP clients can use the client
 ## ✨ Features
 
 - **Full-fidelity conversion** — HTML sanitization, Gmail/Outlook thread segmentation, messages forwarded as attachments rendered as their own sections, inline image handling, and calendar event summaries
-- **Hidden-text stripping** — on by default from 0.4.12: text hidden with inline CSS, HTML attributes or `<style>` sheet rules, text in unreadably small fonts, and Unicode tag characters are removed, so they do not reach a model as invisible instructions; `--no-strip-hidden-text` keeps them
+- **Hidden-text stripping** — on by default from 0.4.12: text hidden with inline CSS, HTML attributes or (from 0.4.13) `<style>` sheet rules and unreadably small fonts, and Unicode tag characters are removed, so they do not reach a model as invisible instructions; `--no-strip-hidden-text` keeps them
 - **CLI** — point it at a file or a directory and go
 - **MBOX and Gmail Takeout** — convert a flat `.mbox` or a Takeout ZIP/TGZ straight to Markdown from the CLI or Python; see the [Takeout guide](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/gmail-takeout.md)
 - **Local web UI** — dark command-center interface with drag-and-drop import, watch mode, conversion grade badges, processing history, and per-job diagnostics
