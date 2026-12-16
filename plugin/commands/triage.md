@@ -18,7 +18,7 @@ Batch-convert a small folder of `.eml` files using the `convert_directory` MCP t
 
 ### 1. Recursive preflight count
 
-Before calling `convert_directory`, count `.eml` files in the target folder recursively. `convert_directory` recurses through subdirectories and matches `.eml` case-insensitively (per `_iter_source_eml_files` in `src/dead_letter/core/_pipeline.py`). A shallow `ls` would undercount nested folders and let runaway batches through. Use one of:
+Before calling `convert_directory`, count `.eml` files in the target folder recursively. `convert_directory` recurses through subdirectories and matches `.eml` case-insensitively (per `_scan_eml_paths` in `src/dead_letter/core/_pipeline.py`, which the MCP tool's bounded walk uses). A shallow `ls` would undercount nested folders and let runaway batches through. Use one of:
 
 - **Bash:** `find <folder> -type f -iname '*.eml' | wc -l`
 - **Glob:** `**/*.eml` matching with case-insensitive flag (so both `.eml` and `.EML` are counted)
