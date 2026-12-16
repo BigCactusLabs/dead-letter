@@ -595,7 +595,7 @@ several docs:
 | Registry | Resolved manifest checksum and actual published version |
 | Plugin | Asset tag/commit, exact package pin, marketplace PR; or explicit deferral |
 | Homebrew | Formula version, tap commit, test result; or explicit deferral |
-| Discovery | Submission/listing URL and status, tested client/version; no inferred acceptance |
+| Discovery | Hosted ARD catalog updated in the site repository ([Agent Discovery](agent-discovery.md#the-ard-catalog)); submission/listing URL and status, tested client/version; no inferred acceptance |
 
 For partial failure, first identify the last successful external write. A red
 job is not proof that nothing was published. Retry a failed downstream job
