@@ -2,7 +2,7 @@
 title: dead-letter Core Conversion Contract
 doc_type: reference
 status: canonical
-last_updated: 2026-12-07
+last_updated: 2026-12-16
 audience:
   - maintainers
   - contributors
@@ -22,7 +22,7 @@ Converts one `.eml` file.
 
 Rules:
 
-- `path` must have `.eml` suffix.
+- `path` must have a `.eml` suffix (any case); any other suffix raises `ValueError` instead of returning a failed result.
 - Writes markdown output unless `dry_run=True`.
 - If `output` is omitted, writes next to source using a slugified subject filename. If the subject slugifies to empty (for example a subject in a non-Latin script with no ASCII decomposition), falls back to the slugified source filename stem, and only then to `email`.
 - A `Subject` with an unsupported or non-text charset decodes as UTF-8 with replacement characters; a malformed RFC 2047 encoded word is kept as its original text. Neither aborts conversion.
@@ -51,7 +51,7 @@ Rules:
 - A `.eml` symlink inside the tree whose resolved target does not end in `.eml`, or an admitted path that encounters a symlink loop (`RuntimeError`) before conversion, is reported as a per-file failure (`success=False`) instead of aborting the rest of the directory (symlink loops already present during directory discovery are skipped).
 - Deduplicates in-tree alias paths that resolve to the same source file. The retained path is the file's own path when it is among the candidates, otherwise the alias path that sorts first, so it does not depend on directory listing order or Python version.
 - Does not follow symlinked directories. Skips unreadable directories; a directory whose listing fails partway keeps the entries read before the failure.
-- Returns one `ConvertResult` per file.
+- Returns one `ConvertResult` per file. A missing `directory` raises `FileNotFoundError`, and a path that is not a directory raises `ValueError`.
 - In directory mode with `output` set, source-relative subdirectories are mirrored under output root.
 - `output` is always a directory, even when a component ends in `.md`; output subdirectories are created only when a file is written, so `dry_run=True` creates nothing.
 
@@ -61,7 +61,7 @@ Converts one `.eml` file into a self-contained bundle directory.
 
 Rules:
 
-- `path` must have `.eml` suffix.
+- `path` must have a `.eml` suffix (any case); any other suffix, or an unsupported `source_handling` value, raises `ValueError`.
 - Bundle directories are created under `<bundle_root>/<source-stem>` with collision-safe numeric suffixes when needed.
 - `message.md` is always the bundle markdown filename.
 - Retained extracted attachments and calendar files are written under `attachments/` when present. Inline signature/tracking assets stripped from the rendered output, or inline CID assets no longer referenced by the retained output, are omitted.
@@ -89,7 +89,7 @@ it under `contextlib.closing`, without collecting the archive in a list. See
 the [Takeout contract](gmail-takeout.md) for source preservation, framing,
 bundle output and reports, and [workers](mbox-workers.md) for process limits.
 
-Non-resumed flat imports and the lower-level `iter_mbox()`
+`convert_mbox()`, `convert_mbox_archive()` and the lower-level `iter_mbox()`
 accept `cancel_requested`, a thread-safe zero-argument callback such as
 `threading.Event.is_set`. A true result raises
 `dead_letter.core.mbox.MboxCancelled`, rather than yielding a failed message.
@@ -100,16 +100,14 @@ and its result is yielded before the next cancellation check, so callers can
 account for completed output. Already yielded results remain valid.
 
 The callback cannot preempt an in-process MIME parser or a blocked filesystem
-call; use timed workers for cancellable parsing. In 0.4.10 and earlier, combining the
-callback with `resume=True` is rejected; from 0.4.11 it is accepted and
+call; use timed workers for cancellable parsing. With `resume=True`,
 [resume](mbox-resume.md#cancellation-and-compressed-input-0411) retries the
-record in progress on the next run. From 0.4.11, `convert_mbox_archive()` also accepts
-`cancel_requested` for staging and conversion and an optional
-`staging_check(path, bytes_written)` callback, called before each 64 KiB copy
-chunk and at the end. The callback owns staging free-space policy when supplied;
-without it, the existing declared-member-size check applies. Omitting
-the callback preserves existing behavior, including the MCP tool's separate
-cancellation limitations.
+record in progress on the next run. For `convert_mbox_archive()` the callback
+also stops staging, and an optional `staging_check(path, bytes_written)`
+callback is called before each 64 KiB copy chunk and at the end. When supplied,
+`staging_check` owns the staging free-space policy; without it, the
+declared-member-size check applies. The MCP tool passes neither callback; see
+its [cancellation limits](contracts-mcp.md#mcp-server-dead_letterbackendmcp_server).
 
 ### `ConvertOptions`
 
@@ -245,8 +243,8 @@ QUOTED zone. Sentinels break runs across indented lines; ordinary short spacing
 and long prose/token lines still parse. The no-split fallback keeps all text. If the
 budget is exceeded before `On … wrote:`, that reply boundary can be missed and
 an enclosed forward can remain current forwarded content instead of history.
-Other dependency slow paths remain for separate follow-up, including long
-`On ` lines and HTML Outlook `<pre>` blank lines; this is not a conversion deadline.
+Other slow paths in the dependency are not budgeted, including long `On `
+lines and HTML Outlook `<pre>` blank lines; the budget is not a conversion deadline.
 
 Forwarded messages are content, not reply history:
 
@@ -255,7 +253,7 @@ Forwarded messages are content, not reply history:
 - **Proton HTML.** The same rules apply to `protonmail_quote` wrappers. A forward separator takes precedence over Proton's direct-child blockquote. A body container can hold a note followed by a separate nested forward.
 - **OWA-prefixed HTML.** Any run of leading `x_` prefixes is ignored on wrapper and `gmail_attr` class tokens (`x_x_gmail_quote`, for example) and on the Outlook `divRplyFwdMsg` id (`x_divRplyFwdMsg`, `x_x_divRplyFwdMsg`), in classification and in quote-pattern detection. A prefixed wrapper or id inside history that is already being extracted, such as an Outlook boundary or a reply blockquote, remains part of that history. Front boundaries keep their existing handling.
 - **Plain text.** A forward starts at an unindented separator line: Gmail's `---------- Forwarded message ---------` (any run of 2+ dashes), Thunderbird/Yahoo `-------- Forwarded Message --------` and its localized labels, or Apple Mail `Begin forwarded message:` and its localized forms (including Japanese `転送されたメッセージ:`, Simplified Chinese `下面是被转发的邮件`, Traditional Chinese `開始轉寄郵件`, and Korean `전달된 메시지 시작`); Apple markers accept ASCII or full-width colons. The next non-blank line must look like a header (`From:`, `Von:`, `De :`, `发件人：`, …: a label, an optional space or no-break space, then an ASCII or full-width colon), and the first separator must not sit inside reply history; otherwise the text keeps its reply handling. A separator is inside reply history when an Outlook separator line (underscores or one of the dashed separators above) followed by a From + Sent/Date header block appears anywhere before it, or a bold From + Sent/Date block without a separator (described above) does (Outlook history is unquoted, so everything after that block is history), or when the last line before it that is neither blank nor `>`-quoted is a recognized reply attribution (`On … wrote:`, its German, French or Spanish form, including one wrapped across lines, or the addressed form; see [Thread history](#thread-history); only checked when that line ends in `:` or `：`). A `>` line, a `… wrote:`-like line, or a bare `From:`/`Sent:` pair in the forwarder's own note, followed by ordinary text, does not make the separator reply history. The separators live in one list in `dead_letter/core/forwarding.py`, drawn from Gmail samples, Thunderbird l10n sources, and the MIT-licensed crisp-oss/email-forward-parser fixtures.
-- **`thread_mode="latest"`** keeps Gmail, Yahoo and Proton HTML forwards and unquoted plain-text forwards (Gmail, Thunderbird, Yahoo, Apple Mail separators) inline: separator line, forwarded header lines, then the forwarded body. Body text that sits after or between top-level HTML forwards is emitted before the forwards; no content is lost. Reply quotes are still dropped, including a reply quote that contains a forward; the exception is a plain-text reply answered inline, whose answered quotes stay in place (see [Thread history](#thread-history)). A text/plain forward inside `>` quoting (Apple Mail's plain-text layout) is kept when its separator opens a quote block with no directly preceding attribution or quoted line, with one `>` level removed from the separator and the forwarded text; a quoted separator under `On … wrote:` stays reply history and is dropped. An authored note ending in a colon (`See below:`) can introduce a quoted Apple Mail forward when there is no earlier accepted reply header or attribution. For a single quoted Apple Mail marker with its qualifying header inside the quote block, an entirely authored postscript follows the opening note in the body, ahead of the forward in both modes. Each fragment is cleaned separately. A later quote, forward marker, reply header, Outlook separator or bold header block keeps the existing forward boundary. HTML-derived `>`-quoted forwards use reply handling in latest mode. Signature and disclaimer stripping run separately on the text between forward separators, `>`-quoted or not, whose next non-blank line is a header line, so a `-- ` line in one forward removes only the rest of that forward, never a later one. Only that header check applies there, not the reply-history rules: a separator right after a signature line ending in `:` (`Contact:`) still starts a new part. Wrappers with no reply or forward evidence stay in the body in both modes. An English separator that appears after reply history or without a following header line is now left to reply handling.
+- **`thread_mode="latest"`** keeps Gmail, Yahoo and Proton HTML forwards and unquoted plain-text forwards (Gmail, Thunderbird, Yahoo, Apple Mail separators) inline: separator line, forwarded header lines, then the forwarded body. Body text that sits after or between top-level HTML forwards is emitted before the forwards; no content is lost. Reply quotes are still dropped, including a reply quote that contains a forward; the exception is a plain-text reply answered inline, whose answered quotes stay in place (see [Thread history](#thread-history)). A text/plain forward inside `>` quoting (Apple Mail's plain-text layout) is kept when its separator opens a quote block with no directly preceding attribution or quoted line, with one `>` level removed from the separator and the forwarded text; a quoted separator under `On … wrote:` stays reply history and is dropped. An authored note ending in a colon (`See below:`) can introduce a quoted Apple Mail forward when there is no earlier accepted reply header or attribution. For a single quoted Apple Mail marker with its qualifying header inside the quote block, an entirely authored postscript follows the opening note in the body, ahead of the forward in both modes. Each fragment is cleaned separately. A later quote, forward marker, reply header, Outlook separator or bold header block keeps the existing forward boundary. HTML-derived `>`-quoted forwards use reply handling in latest mode. Signature and disclaimer stripping run separately on the text between forward separators, `>`-quoted or not, whose next non-blank line is a header line, so a `-- ` line in one forward removes only the rest of that forward, never a later one. Only that header check applies there, not the reply-history rules: a separator right after a signature line ending in `:` (`Contact:`) still starts a new part. Wrappers with no reply or forward evidence stay in the body in both modes. An English separator that appears after reply history or without a following header line is left to reply handling.
 - **`thread_mode="structured"`** uses the same HTML wrapper classifications as latest mode and renders one section per forward, before any reply sections, in document order (outermost first for nested forwards). The separator line is dropped. When a `From:` header parses, the section heading is `## Forwarded from {sender}` with the same optional date / subject ladder, for HTML-derived text, Markdown emphasis pairs that wrap a value (`**Dave**`, `__Budget__`) unwrapped in the sender and subject and doubled angle brackets removed from the sender; plain-text values keep literal `**` and `__`; the first From, Date and Subject lines of the top header block (labels in English and the localized forms listed below, with an ASCII or full-width colon and an optional space or no-break space before it) (up to the first blank line; in Apple Mail's bold-label layout, up to the first line that is not a bold-label header) move into the heading, while `To`, `Cc`, other header lines and the body stay in the section. Otherwise the heading is `## Forwarded message`. `thread_order` reorders reply sections only. A `>`-quoted Apple Mail separator follows the same quote-block and attribution rules in both modes. Latest mode recognizes it only for text/plain bodies. A forward nested one `>` level deeper inside a quoted forward gets its own section once the outer level is removed, up to 64 plain-text forward sections. Each nested search reads the whole body of the enclosing forward, so the characters searched across those searches are capped at four times the length of the body text or 1,000,000 characters, whichever is larger (ordinary chains split fully; only very large deeply nested bodies reach the budget); the search stops at the first forward that would pass that budget. Past either limit, the remaining nested forwards stay in the enclosing section, unchanged and in order, and no content is lost. Zone content, and so the analysis snapshot, keeps the full forwarded header block.
 - **Forwarded-header labels.** One label table in `dead_letter/core/forwarding.py` maps labels to fields. From: `From`, `De`, `Von`, `Da`, `Mittente`, `Van`, `差出人`, `От`, `送信者`, `送信元`, `发件人`, `寄件人`, `寄件者`, `從`. Date: `Date`, `Sent`, `Envoyé`, `Datum`, `Gesendet`, `Fecha`, `Enviado`, `Enviado el`, `Data`, `Inviato`, `Verzonden`, `Отправлено`, `送信日時`, `日時`, `日付`, `发送时间`, `日期`, `寄件日期`. Subject: `Subject`, `Objet`, `Sujet`, `Betreff`, `Asunto`, `Oggetto`, `Assunto`, `Onderwerp`, `件名`, `主题`, `標題`, `主旨`. To, Cc, Bcc and Reply-To labels (`À`, `Pour`, `An`, `Para`, `A`, `Aan`, `宛先`, `送信先`, `收件人`, `Кому`, `到`, `收件者`, `至`, `Copie à`, `Kopie`, `Kopie (CC)`, `抄送`, `副本`, `참조`, `回复给`, `回覆給`, `密送`, `密件副本`) continue the block and stay in the section. Short labels such as `A`, `An`, `Da`, `De` and `至` require a complete label and colon and are only read in the header block right after a forward separator. Sources: crisp-oss/email-forward-parser per-locale fixtures (Gmail, Apple Mail, Thunderbird, Yahoo, New Outlook), Thunderbird l10n `mime.properties`, Proton WebClients locale files, mail-parser-reply Outlook label sets, Microsoft's Exchange `MessageHeaders.xml` (Outlook/OWA labels, via an unofficial mirror; the erroneous Italian OWA `Inizio`/`Fine` row is excluded), a 2024 Gmail zh-CN forward (`发件人：`), talon's Windows Mail Russian reply sample (`От`, `Отправлено`, `Кому`) and a 2019 Apple Mail ja forward (`転送されたメッセージ:`). Existing `送信者`, `日時`, `到` and `Pour` also cover Thunderbird/ReplyWithHeader output; they are not evidence for Outlook history. Gmail ja labels have no sample. Apple Mail zh marker and header labels, and the Korean marker, come from the current macOS MailCore string table; no raw Chinese capture is available.
 - **Outlook HTML.** A top-level `divRplyFwdMsg` boundary takes the rest of the document in order. A boundary nested inside a recognized wrapper (`gmail_quote`, `protonmail_quote`, `yahoo_quoted`) takes only the content from the boundary to the end of the nearest enclosing wrapper, keeping the intervening wrapper markup and no `<body>` markup. Content after that wrapper stays authored and is still classified. This follows talon's sibling-scoped Microsoft split and Proton's rule that an Outlook header inside another quote belongs to that quote. `message/rfc822` attachments are handled as before.
