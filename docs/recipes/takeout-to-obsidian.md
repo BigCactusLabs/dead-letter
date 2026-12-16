@@ -10,7 +10,7 @@ per message: a Markdown note with YAML properties, a copy of the original
 message, and the decoded attachments. Obsidian opens the result as an
 ordinary folder of notes; no plugin is involved. The sample vault below was
 generated with the **released 0.4.10** CLI (its notes, source copies, and
-attachments were also verified byte for byte on **released 0.4.11**). Which
+attachments were also verified byte for byte on released 0.4.11 through 0.4.13). Which
 releases and surfaces (CLI, Python, web,
 MCP) handle MBOX, ZIP input, and resume is kept in the
 [Gmail Takeout guide](../reference/gmail-takeout.md); check it before relying
@@ -76,7 +76,7 @@ vault/Email/Gmail/
 └── 00000005-a53ee1f0d3803c19/
 ```
 
-On released 0.4.10, 0.4.11 and 0.4.12, `diff -r vault ../docs/recipes/takeout-sample/vault`
+On released 0.4.10 through 0.4.13, `diff -r vault ../docs/recipes/takeout-sample/vault`
 (from a checkout) shows differences only in `.dead-letter-report.json`
 (timestamps, duration, the archive's inode and file times, `generator.version`
 from 0.4.11, and an added `options.strip_hidden_text` key from 0.4.12); the notes, source copies, and attachments match byte for byte. Later
@@ -138,8 +138,7 @@ backlink to the file.
 not split at commas, not mapped to Obsidian tags, and not turned into
 folders. Label names can contain spaces and slashes (`Clients/Cedar Works`),
 and rather than guess how a value should split, dead-letter keeps it whole.
-In 0.4.10 a
-folded header (one continued onto a second line) keeps its line break inside
+A folded header (one continued onto a second line) keeps its line break inside
 the string.
 
 Obsidian's property search finds labels anyway. Searching
@@ -193,7 +192,7 @@ The starter defines three views verified against the five-message sample:
   substring matching (`gmail_labels.contains("Open")`) matched all 4 notes
   carrying `Opened`, whereas `gmail_labels.split(",").contains("Open")`
   returned 0. Note that splitting on commas assumes label names contain no
-  commas themselves, and folded `X-Gmail-Labels` headers in 0.4.10 can keep a
+  commas themselves, and a folded `X-Gmail-Labels` header keeps its
   line break inside the string, which can affect exact token matching on real
   exports.
 
@@ -259,7 +258,7 @@ message plus decoded attachments, so allow more free space than the size of
 the `.mbox`. If you prefer uploading or pointing at a local Takeout archive
 from a browser after starting `dead-letter-ui`, follow the
 [Takeout web UI recipe](takeout-web-ui.md) (or read the reference sections for
-[Web: browser upload (0.4.11)](../reference/gmail-takeout.md#web-browser-upload-0411)
+[Web: browser upload](../reference/gmail-takeout.md#web-browser-upload)
 and [Web: local-path import](../reference/gmail-takeout.md#web-local-path-import)).
 
 This page demonstrates a five-message sample. It does not show how dead-letter

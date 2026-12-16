@@ -24,8 +24,8 @@ successful `results[]` entry for `order-update.eml`. The source remains in
 place. A directory run places one report at the output root and records
 source-relative paths, so `clients/` and `ops/` remain distinguishable.
 
-In released 0.4.0, this CLI report does **not** contain the detailed
-`diagnostics` object. For a single message, call MCP `get_diagnostics` with
+This `.eml` CLI report does **not** contain the detailed `diagnostics` object
+(an MBOX `--report` includes it per message). For a single message, call MCP `get_diagnostics` with
 its absolute `eml_path`, or inspect the [file-job API's diagnostics](../reference/contracts-http-api.md#get-apijobsid)
 when using the UI. The real MCP call on this sample reported one referenced
 and one retained attachment. Review `state`, `confidence`, `warnings`, and
