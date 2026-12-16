@@ -23,8 +23,8 @@ Converts one `.eml` file or a directory of `.eml` files. `input_path` may also
 be an `.mbox`, `.zip`, `.tgz` or `.tar.gz` archive; the archive options
 (`--mbox-unescape`, `--max-message-mib`, `--mbox-bundles`, `--mbox-resume`,
 `--mbox-member`, `--mbox-staging-dir`, `--mbox-timeout`, `--mbox-memory-mib`,
-`--mbox-cpu-seconds`, `--mbox-max-output-mib`) are specified in
-[Gmail Takeout / MBOX](gmail-takeout.md), [resumable imports](mbox-resume.md)
+`--mbox-cpu-seconds`, `--mbox-max-output-mib`) are listed with their defaults in
+[Gmail Takeout / MBOX](gmail-takeout.md#cli-options) and specified there, [resumable imports](mbox-resume.md)
 and [MBOX Workers](mbox-workers.md). The separate `dead-letter analyze`
 subcommand is specified in [Experimental analysis](experimental-analysis.md).
 

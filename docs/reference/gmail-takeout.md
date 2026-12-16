@@ -536,7 +536,7 @@ the archive is already on the machine running dead-letter, the local path is
 faster and needs no second copy.
 
 Script clients send the raw bytes to `POST /api/mbox/uploads`; see the
-[upload contract](contracts-http-api.md#post-apimboxuploads-0411) for
+[upload contract](contracts-http-api.md#post-apimboxuploads) for
 headers, limits and error codes.
 
 <a id="web-resume-a-stopped-import-0411"></a>
@@ -562,7 +562,7 @@ as a damaged archive or a report error, cannot be resumed.
 
 Script clients use `GET /api/mbox/resumable` and
 `POST /api/mbox/jobs/{id}/resume`; see the
-[job resume contract](contracts-http-api.md#mbox-job-resume-0411).
+[job resume contract](contracts-http-api.md#mbox-job-resume).
 
 ## MCP: bounded `convert_mbox`
 

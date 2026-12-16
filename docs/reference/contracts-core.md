@@ -101,7 +101,7 @@ account for completed output. Already yielded results remain valid.
 
 The callback cannot preempt an in-process MIME parser or a blocked filesystem
 call; use timed workers for cancellable parsing. With `resume=True`,
-[resume](mbox-resume.md#cancellation-and-compressed-input-0411) retries the
+[resume](mbox-resume.md#cancellation-and-compressed-input) retries the
 record in progress on the next run. For `convert_mbox_archive()` the callback
 also stops staging, and an optional `staging_check(path, bytes_written)`
 callback is called before each 64 KiB copy chunk and at the end. When supplied,
