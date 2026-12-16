@@ -95,7 +95,7 @@ Priority order is fixed:
   - `reportPath`: `string | null`
   - `cancelRequested`
   - `resumable`, `resumableImports`, `resumeError`, `resumeErrorId`, `resumedRun`: see [Resume Stopped Archive Import](#resume-stopped-archive-import)
-  - `upload`: `{name, loaded, total, sent} | null` for an archive upload in flight, with `activeUpload` and `uploadCancelled`
+  - `upload`: `{name, loaded, total, sent} | null` for an archive upload in flight, with `activeUpload` and `uploadCancelled`; **Cancel upload** is disabled once `sent` is true, because the server may already be creating the job
   - `progress`: `{total, completed, failed, current}`
   - `summary`: `{written, skipped, errors}`
   - `errors`
