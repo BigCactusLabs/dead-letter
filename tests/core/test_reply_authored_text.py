@@ -668,3 +668,74 @@ def test_multiple_quoted_forwards_keep_the_base_zones(split: bool) -> None:
     else:
         expected.append(("forwarded_body", f"{a}\n\n{marker}\n{b}"))
     assert [(z.kind.value, z.content) for z in zones] == expected
+
+
+def test_outlook_separator_history_keeps_base_subsplits(tmp_path: Path) -> None:
+    body = (
+        "Disclaimer: this message is confidential.\n\n"
+        "On Sat, Carol wrote:\nthat we should wait.\n\nAgreed.\n\n"
+        "On Sat, Carol wrote:\n> Let's wait.\n\n"
+        "________________________________\n"
+        "From: Ivan <ivan@example.test>\nSent: Monday, March 4, 2024 9:00 AM\n\n"
+        "Old text under a short Outlook block.\n"
+        "-------- Forwarded Message --------\n"
+        "Subject: Venue\nDate: Mon, 4 Mar 2024 09:00:00 +0000\n"
+        "From: Erin <erin@example.test>\nTo: Nadia <nadia@example.test>\n\n"
+        "The venue is booked."
+    )
+    rendered = _markdown(tmp_path, body, thread_mode=ThreadMode.STRUCTURED, strip_quoted_headers=True)
+    assert rendered.startswith("Disclaimer: this message is confidential.\n\nOn Sat, Carol wrote:\nthat we should wait.\n\nAgreed.")
+    assert "## Earlier message\n\nSubject: Venue\nDate: Mon, 4 Mar 2024 09:00:00 +0000" in rendered
+
+
+def test_bold_pair_does_not_borrow_adjacent_unbolded_labels(tmp_path: Path) -> None:
+    receipt_and_memo = (
+        "**From:** Acme Store\n**Date:** March 4, 2024\n"
+        "To: All staff\nSubject: Office closure\n\n"
+        "**From:** Acme Store\n**To:** Nadia"
+    )
+    assert _markdown(tmp_path, receipt_and_memo) == receipt_and_memo
+
+    receipt_above_reply = (
+        "**From:** Acme Store\n**Date:** March 4, 2024\n"
+        "From: Ivan <ivan@example.test>\nDate: Mon, 4 Mar 2024 09:00\n"
+        "To: Nadia <nadia@example.test>\n\nOld text after a dated header."
+    )
+    assert _markdown(tmp_path, receipt_above_reply) == "**From:** Acme Store\n**Date:** March 4, 2024"
+
+
+def test_bold_pair_inside_history_keeps_boundary_under_whitespace_budget(tmp_path: Path) -> None:
+    spaces = " " * 1500
+    body = (
+        "On Mon, Mar 4, 2024 at 9:00 AM Ivan <ivan@example.test> wrote:\n"
+        "> Newer.\n>\u00a0> This is older.\n"
+        f"**From:** Acme{spaces}Store\n**Date:** March 4, 2024"
+    )
+    rendered = _markdown(tmp_path, body, thread_mode=ThreadMode.STRUCTURED)
+    assert "## Earlier message\n\n**From:** Acme" in rendered
+
+
+def test_forward_after_attribution_and_bold_pair_stays_in_reply_history(tmp_path: Path) -> None:
+    body = (
+        "Le lun. 4 mars 2024 à 09:00, Ivan <ivan@example.test> a écrit :\n"
+        "> Earlier question?\n> More detail.\n\n"
+        "**From:** Acme Store\n**Date:** March 4, 2024\n\n"
+        "> Begin forwarded message:\n>\n"
+        "> From: Carol <carol@example.test>\n> Subject: Budget\n"
+        "> Date: March 4, 2024 at 9:00:00 AM GMT\n>\n> The Q2 budget is capped at 10k."
+    )
+    rendered = _markdown(tmp_path, body, thread_mode=ThreadMode.STRUCTURED)
+    assert "## Forwarded" not in rendered
+
+
+def test_quoted_forward_postscript_stops_at_second_quote_block(tmp_path: Path) -> None:
+    body = (
+        "> Begin forwarded message:\n>\n"
+        "> From: Carol <carol@example.test>\n> Subject: Budget\n>\n"
+        "> The budget is attached.\n\n"
+        "> Newer quoted.\n>\u00a0> Older quoted.\n"
+        "FYI, see below:\n\nWe need to ship on Friday."
+    )
+    rendered = _markdown(tmp_path, body, thread_mode=ThreadMode.STRUCTURED)
+    assert rendered.startswith("## Forwarded from Carol <carol@example.test> — Budget\n\nThe budget is attached.")
+    assert "We need to ship on Friday." in rendered

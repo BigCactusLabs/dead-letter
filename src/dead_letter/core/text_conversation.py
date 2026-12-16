@@ -170,9 +170,11 @@ def _qualified_from_lines(lines: list[str]) -> set[int]:
 
     An empty field may put its value on the following line. The base field
     pattern allows up to two whitespace characters before that value.
+    Bold (``**Label:**``) and unbolded lines do not combine across styles.
     Work backwards so even a long form with the same label costs one pass.
     """
     fields = [_FIELD_RE.match(line) for line in lines]
+    bold = [_bold_header_field(line) is not None for line in lines]
     dated: set[int] = set()
     addressed: set[int] = set()
     starts: set[int] = set()
@@ -185,22 +187,31 @@ def _qualified_from_lines(lines: list[str]) -> set[int]:
             if not lines[following] and following + 1 < len(lines) and not fields[following + 1]:
                 following += 1
             following += 1
+        same_style = following < len(lines) and bold[following] == bold[i]
         label = field[1].lower()
-        if label in ("sent", "date") or following in dated:
+        if label in ("sent", "date") or (same_style and following in dated):
             dated.add(i)
-        if label in ("to", "subject") or following in addressed:
+        if label in ("to", "subject") or (same_style and following in addressed):
             addressed.add(i)
         if label == "from" and i in dated and i in addressed:
             starts.add(i)
     return starts
 
 
-def _plain_headers(text: str) -> Iterator[tuple[int, str, bool]]:
+def _plain_headers(text: str, *, in_history: bool = False) -> Iterator[tuple[int, str, bool]]:
     """Yield (offset, header, use matched offset) in base pattern priority.
 
     Only an accepted header consumes later line starts. A rejected attribution
     can wrap over another header; that line gets its own turn in the loop.
+    When ``in_history`` is True, ``text`` is already inside reply history and
+    retains base's reader boundaries from offset zero.
     """
+    if in_history:
+        for older in _LINEAR_HEADER_RE.finditer(text):
+            for group, header in enumerate(older.groups(), start=1):
+                if header:
+                    yield older.start(group), header, group == _ADDRESSED_GROUP
+        return
     lines = text.split("\n")
     starts = _qualified_from_lines(lines)
     offset = 0
@@ -290,6 +301,10 @@ _SOURCE_SPACING_RE = re.compile(r"[ \t]$|^[\u3000\u00a0]", re.MULTILINE)
 
 
 class _PlainEmailMessage(_BoundedEmailMessage):
+    def __init__(self, *args: object, in_history: bool = False, **kwargs: object) -> None:
+        self._in_history = in_history
+        super().__init__(*args, **kwargs)
+
     def _normalize_text(self) -> None:
         self.source = self.text
         self.offsets = None
@@ -305,7 +320,7 @@ class _PlainEmailMessage(_BoundedEmailMessage):
     def read(self) -> _PlainEmailMessage:
         current = original = 0
         previous = ""
-        for position, header, exact in _plain_headers(self.text):
+        for position, header, exact in _plain_headers(self.text, in_history=self._in_history):
             if not exact:
                 position = self.text.find(header, current + bool(current))
             end = self.offsets.original(position) if self.offsets else position
@@ -410,7 +425,7 @@ class _WhitespaceBudget:
 
 
 def _read_email_replies(
-    text: str, *, budget: _WhitespaceBudget | None,
+    text: str, *, budget: _WhitespaceBudget | None, in_history: bool = False,
 ) -> list[EmailReply]:
     sentinel = _indentation_sentinel(text)
     protected_text = _protect_leading_indentation(text, sentinel=sentinel)
@@ -429,10 +444,15 @@ def _read_email_replies(
             message="'count' is passed as positional argument",
             category=DeprecationWarning,
         )
-        reader = _PlainEmailMessage if budget is not None else _BoundedEmailMessage
-        message = reader(
-            text=protected_text, languages=["en"], _header_regex=_LINEAR_HEADER_RE,
-        ).read()
+        if budget is not None:
+            message = _PlainEmailMessage(
+                text=protected_text, languages=["en"], _header_regex=_LINEAR_HEADER_RE,
+                in_history=in_history,
+            ).read()
+        else:
+            message = _BoundedEmailMessage(
+                text=protected_text, languages=["en"], _header_regex=_LINEAR_HEADER_RE,
+            ).read()
 
     replies = list(message.replies)
     for reply in replies:
@@ -441,7 +461,7 @@ def _read_email_replies(
 
 
 def _parse_text_replies(
-    text: str, budget: _WhitespaceBudget | None = None,
+    text: str, budget: _WhitespaceBudget | None = None, *, in_history: bool = False,
 ) -> list[EmailReply]:
     """Bound the plain-text path, whose no-split fallback keeps the full body.
 
@@ -449,7 +469,7 @@ def _parse_text_replies(
     other splitters after no split, which need not retain an arbitrary prefix.
     Pass one budget to every call for a message so slices cannot each spend it.
     """
-    return _read_email_replies(text, budget=budget or _WhitespaceBudget())
+    return _read_email_replies(text, budget=budget or _WhitespaceBudget(), in_history=in_history)
 
 
 def _outlook_block_ends_at(lines: list[str], last: int) -> bool:
@@ -560,6 +580,34 @@ def _bold_header_blocks(source: str, *, require_recipient: bool = True) -> Itera
         offset += len(line) + 1
 
 
+def _history_bold_blocks(
+    source: str, *, first_structural: int | None = None,
+) -> Iterator[int]:
+    """Offsets of bold header blocks that open reply history.
+
+    A 3+-field bold block (From + Sent/Date + To/Subject) always opens history.
+    A 2-field bold From + Sent/Date pair opens history only once an earlier
+    accepted boundary has already started reply history.
+    """
+    qualified = set(_bold_header_blocks(source))
+    earliest = min(qualified, default=len(source))
+    if first_structural is not None:
+        earliest = min(earliest, first_structural)
+    checked = 0
+    in_history = False
+    for start in _bold_header_blocks(source, require_recipient=False):
+        if start in qualified:
+            yield start
+            continue
+        if start > earliest:
+            in_history = True
+        if not in_history:
+            in_history = _has_reply_header(source[checked:start])
+            checked = start
+        if in_history:
+            yield start
+
+
 def _separator_in_reply_history(prefix: str) -> bool:
     """True when a plain-text separator sits inside reply history.
 
@@ -583,7 +631,7 @@ def _separator_in_reply_history(prefix: str) -> bool:
     # history.
     if (
         next(_outlook_history_boundaries(prefix), None) is not None
-        or next(_bold_header_blocks(prefix), None) is not None
+        or next(_history_bold_blocks(prefix), None) is not None
     ):
         return True
     if _OUTLOOK_HEADER_RE.match(lines[last]):
@@ -721,12 +769,18 @@ def _authored_forward_suffix(source: str, marker: re.Match[str]) -> int | None:
     if next(markers).start() != marker.start() or next(markers, None) is not None:
         return None
     start = marker.end()
-    for line in source[start:].split("\n"):
-        stripped = line.lstrip()
-        if stripped and not stripped.startswith(">"):
-            break
-        start += len(line) + 1
-    else:
+    lines_after = source[start:].split("\n")
+    idx = 0
+    if lines_after and not lines_after[0].strip():
+        start += len(lines_after[0]) + 1
+        idx = 1
+    while idx < len(lines_after) and lines_after[idx].startswith(">"):
+        start += len(lines_after[idx]) + 1
+        idx += 1
+    while idx < len(lines_after) and not lines_after[idx].strip():
+        start += len(lines_after[idx]) + 1
+        idx += 1
+    if idx >= len(lines_after):
         return None
     # A quoted marker can qualify at base through an *unquoted* header.
     # Keep that marker with its header and payload.
@@ -952,17 +1006,18 @@ def segment_text_conversation(
     # Check columns before outer whitespace trimming can erase indentation
     # from a separator at the very beginning of the message.
     leading = len(normalized) - len(normalized.lstrip())
+    outlook_raw = list(_outlook_history_boundaries(normalized, column_zero=True))
     boundaries = [
         (separator - leading, header - leading)
-        for separator, header in _outlook_history_boundaries(normalized, column_zero=True)
+        for separator, header in outlook_raw
     ]
     # A bold block right under a separator already starts that boundary.
     headers = {header for _separator, header in boundaries}
-    boundaries.extend(
-        (start - leading, start - leading)
-        for start in _bold_header_blocks(normalized)
-        if start - leading not in headers
-    )
+    first_outlook = min((sep for sep, _hdr in outlook_raw), default=len(normalized))
+    for start in _history_bold_blocks(normalized, first_structural=first_outlook):
+        rel = start - leading
+        if rel not in headers:
+            boundaries.append((rel, rel))
     boundaries.sort()
     authored = source[:boundaries[0][0]].strip() if boundaries else source
     # The latest message spends the shared budget first; history slices that
@@ -971,10 +1026,12 @@ def segment_text_conversation(
     replies = _parse_text_replies(authored, budget) if authored else []
     for index, (_separator_start, header_start) in enumerate(boundaries):
         end = boundaries[index + 1][0] if index + 1 < len(boundaries) else len(source)
-        # Consume each structural separator, then retain existing reply
-        # splitting within its block (On ... wrote: or bare header blocks).
+        # Consume each structural separator, then retain base reply splitting
+        # within its block (already inside reply history).
         quoted = source[header_start:end]
-        history.extend(_parse_text_replies(quoted, budget) or [EmailReply(content=quoted)])
+        history.extend(
+            _parse_text_replies(quoted, budget, in_history=True) or [EmailReply(content=quoted)]
+        )
     source = authored
 
     zones: list[ConversationZone] = _interleaved_zones(source, replies, budget) or []
