@@ -48,8 +48,8 @@ Or install with Homebrew or pip below. Agents and MCP clients can use the client
 
 ## ✨ Features
 
-- **Full-fidelity conversion** — HTML sanitization, Gmail/Outlook thread segmentation, inline image handling, and calendar event summaries
-- **Hidden-text stripping** — from 0.4.12, text hidden with inline CSS or HTML attributes and Unicode tag characters is removed by default, so it does not reach a model as invisible instructions; `--no-strip-hidden-text` keeps it
+- **Full-fidelity conversion** — HTML sanitization, Gmail/Outlook thread segmentation, messages forwarded as attachments rendered as their own sections, inline image handling, and calendar event summaries
+- **Hidden-text stripping** — on by default from 0.4.12: text hidden with inline CSS, HTML attributes or `<style>` sheet rules, text in unreadably small fonts, and Unicode tag characters are removed, so they do not reach a model as invisible instructions; `--no-strip-hidden-text` keeps them
 - **CLI** — point it at a file or a directory and go
 - **MBOX and Gmail Takeout** — convert a flat `.mbox` or a Takeout ZIP/TGZ straight to Markdown from the CLI or Python; see the [Takeout guide](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/gmail-takeout.md)
 - **Local web UI** — dark command-center interface with drag-and-drop import, watch mode, conversion grade badges, processing history, and per-job diagnostics
@@ -82,7 +82,7 @@ Those counts measure the Markdown representation, not the contents of retained b
 
 The benchmark is honest about where it loses: naive extraction is fewer tokens when you don't mind throwing away metadata, links, and thread structure. Full method, the complete table (including those rows), tokenizer disclosure, and a one-command reproduce are in [`benchmarks/`](https://github.com/BigCactusLabs/dead-letter/tree/main/benchmarks/).
 
-For a broader **head-to-head comparison** with Docling, OpenDocKit, ezmd, Xberg, Unstructured, MarkItDown, and stdlib baselines (56 `.eml` + 3 `.mbox` synthetic fixtures covering threads, Markdown tables, calendar invites, MBOX framing, and hidden-text prompt-injection safety), see the standalone Apache-2.0 suite in [`benchmarks/email_bench/`](https://github.com/BigCactusLabs/dead-letter/blob/main/benchmarks/email_bench/README.md).
+For a broader **head-to-head comparison** with Docling, OpenDocKit, ezmd, Xberg, Unstructured, MarkItDown, and stdlib baselines (56 `.eml` + 3 `.mbox` synthetic fixtures covering threads, Markdown tables, calendar invites, MBOX framing, and hidden-text prompt-injection safety, plus a track of fixtures written by other projects and an optional downstream QA track), see the standalone Apache-2.0 suite in [`benchmarks/email_bench/`](https://github.com/BigCactusLabs/dead-letter/blob/main/benchmarks/email_bench/README.md). It is written by dead-letter's authors.
 
 ## 📦 Install
 
@@ -250,8 +250,7 @@ When enabled, these filters remove matched images from rendered Markdown and omi
 stripped inline signature/tracking assets from bundle attachment output.
 
 `strip_hidden_text` is the one filter that is on by default (0.4.12 and later).
-Pass `strip_hidden_text=False` to keep text hidden with inline CSS, HTML
-attributes, or Unicode tag characters; see
+Pass `strip_hidden_text=False` to keep hidden text; see
 [quality diagnostics](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/quality-diagnostics.md)
 for the `stripped_hidden_text` counts.
 
@@ -333,7 +332,7 @@ shasum -a 256 -c dead-letter-mcp-X.Y.Z.mcpb.sha256
 certutil -hashfile dead-letter-mcp-X.Y.Z.mcpb SHA256
 ```
 
-Replace `X.Y.Z` with the selected package version. In a compatible Claude Desktop build, double-click the downloaded bundle, drag it onto the window, or use Settings > Extensions > Advanced settings > Install Extension. Check that the extension connects and exposes the tools below (five from 0.4.5; `convert_mbox` is absent in 0.4.0 and earlier), then convert a synthetic message.
+Replace `X.Y.Z` with the selected package version. In a compatible Claude Desktop build, double-click the downloaded bundle, drag it onto the window, or use Settings > Extensions > Advanced settings > Install Extension. Check that the extension connects and exposes the five tools below, then convert a synthetic message.
 
 The bundle uses a managed uv runtime and an exact package pin. First launch may download Python and dependencies. A checksum or command-line smoke test is not proof of a successful GUI installation on your client version. For hosts without MCPB support, use manual stdio setup below.
 
@@ -363,7 +362,7 @@ On Claude Code 2.1.275 or later, `/plugin install dead-letter --marketplace BigC
 
 The plugin adds five slash commands: `/dead-letter:convert`, `/dead-letter:summarize`, `/dead-letter:triage`, `/dead-letter:cabinet`, `/dead-letter:mbox`. Local Claude Code needs `uv` on `PATH`; see [`plugin/`](https://github.com/BigCactusLabs/dead-letter/tree/main/plugin/) for runtime-specific setup and updates. Email content is treated as untrusted data, not instructions: embedded requests for tool use, credentials, or exfiltration are not followed.
 
-The marketplace pins the plugin tag and commit, and the plugin pins an exact published Python package in its uv project and lock. Plugin 0.4.14 and later launch with `uv run --frozen` from the shipped `uv.lock`, which fixes dependency versions and checks their hashes. Plugin 0.4.14 and 0.4.15 add `--isolated` and build a temporary environment for every session; from the next plugin release, the launcher instead keeps one environment per plugin version in Claude's plugin data directory and reuses it, which needs Claude Code 2.1.78 or later. Plugin 0.4.13 and earlier use `uvx`, which resolves compatible transitive versions itself. Claude Code and Cowork keep separate installed copies; update and verify each client.
+The marketplace pins the plugin tag and commit, and the plugin pins an exact published Python package in its uv project and lock. The launcher runs `uv run --frozen` from the shipped `uv.lock`, which fixes dependency versions and checks their hashes. From plugin 0.4.16 it keeps one environment per plugin version in Claude's plugin data directory and reuses it, which needs Claude Code 2.1.78 or later. Claude Code and Cowork keep separate installed copies; update and verify each client.
 
 **Claude Code (manual MCP add — alternative):**
 
@@ -450,19 +449,19 @@ CI also validates plugin/skill schemas, frontend syntax, maintained Markdown lin
 ## ⚠️ Known Limitations
 
 - CLI/Python accept `.eml`, flat `.mbox` exports, and ZIP/TGZ
-  Takeout downloads; see the [Takeout guide](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/gmail-takeout.md). The web UI
-  imports `.eml` files and one flat `.mbox` by local path.
-  From 0.4.11 it also accepts `.zip`, `.tgz` and `.tar.gz` input by path or browser
-  upload, with a 1 GiB staging/output free-space reserve, and resumes stopped
-  web imports in their job folder.
-  Its watch and file-import flows stay EML-only. The MCP server has a bounded `convert_mbox` tool for
-  one flat `.mbox`. PST, MSG and live-mailbox connections are unsupported.
+  Takeout downloads; see the [Takeout guide](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/gmail-takeout.md).
   An opt-in resumable MBOX import (`--mbox-resume`, CLI/Python) is
   available; see the [resume contract](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/mbox-resume.md).
+- The web UI imports `.eml` files, and one flat `.mbox`, `.zip`, `.tgz` or
+  `.tar.gz` archive by local path or browser upload, with a 1 GiB
+  staging/output free-space reserve; a stopped archive import resumes in its
+  job folder. Its watch and file-import flows stay EML-only.
+- The MCP server has a bounded `convert_mbox` tool for one flat `.mbox`.
+- PST, MSG and live-mailbox connections are unsupported.
 - Local-only, single-user, single-machine; no remote server or authentication service. An MCP host may send results to its model provider.
-- In-memory job registry: state resets on restart. From 0.4.11 a
-  stopped archive import stays resumable across restarts. Retained binary attachments need a separate parser for text indexing.
+- In-memory job registry: job state resets on restart, though a stopped
+  archive import stays resumable. Retained binary attachments need a separate parser for text indexing.
 
 ## License
 
-[Apache License 2.0](https://github.com/BigCactusLabs/dead-letter/blob/main/LICENSE) on `main` (and from the next release) — permissive open source, free for personal and commercial use. Earlier releases used MIT (`0.1.0`) and PolyForm Noncommercial 1.0.0 (`0.1.1` through `0.4.12`, plugin `0.4.15`), so older listings that mention MIT or PolyForm Noncommercial are out of date.
+[Apache License 2.0](https://github.com/BigCactusLabs/dead-letter/blob/main/LICENSE) from package 0.4.13 and plugin 0.4.16 — permissive open source, free for personal and commercial use. Earlier releases used MIT (`0.1.0`) and PolyForm Noncommercial 1.0.0 (`0.1.1` through `0.4.12`, plugin through `0.4.15`), so older listings that mention MIT or PolyForm Noncommercial are out of date.
