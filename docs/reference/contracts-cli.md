@@ -2,7 +2,7 @@
 title: dead-letter CLI Contract
 doc_type: reference
 status: canonical
-last_updated: 2026-12-07
+last_updated: 2026-12-16
 audience:
   - maintainers
   - contributors
@@ -51,12 +51,14 @@ Flags (`store_true`, default `false`, except `--strip-hidden-text`, which defaul
 - `--delete-eml`
 - `--dry-run`
 - `--report` — write `.dead-letter-report.json`
-  - when `--output PATH` is provided, the report is written under that output directory
+  - with `--output PATH`, the report is written to `PATH`, or to its parent directory when `PATH` ends in `.md`
   - without `--output`, file conversions write the report next to the source `.eml`
   - without `--output`, directory conversions write the report to the input directory root
   - report `results[].source` uses the source basename for file mode and source-relative POSIX paths for directory mode
 
 A failed `.eml` conversion prints one line to stderr as `<name>: <code>: <message>` and results in exit status `1`. File mode uses the input basename, and directory mode uses source-relative paths. When the conversion provides no error code, the CLI uses `conversion_error`. An unsupported input file also produces one stderr line and exit status `1`.
+
+Archive options are checked before any conversion. An archive option with `.eml` input, `--mbox-member` or `--mbox-staging-dir` with a flat `.mbox`, or `--delete-eml` with any archive input prints one stderr line and exits `1`. Archive runs report their own exit status; see [Gmail Takeout / MBOX](gmail-takeout.md).
 
 Backward compatibility: bare `dead-letter <path>` (without `convert` subcommand) is treated as `dead-letter convert <path>` when the first argument is not a registered subcommand and does not start with `-`.
 
@@ -69,8 +71,8 @@ Validates runtime environment. Checks:
 3. CLI extras (watchfiles)
 4. UI extras (FastAPI, uvicorn, httpx)
 5. Experimental analysis (`typesafe_analysis`): whether the TypeSafe SDK is installed and `TYPESAFE_API_KEY` is set. Presence only; the provider is never contacted, and the check is `skip` unless both are present
-6. Inbox path readable and traversable (from saved settings)
-7. Cabinet path writable and traversable, confirmed by a temp-file write probe (from saved settings)
+6. Inbox path readable and traversable (from saved settings; `skip` when not configured)
+7. Cabinet path writable and traversable, confirmed by a temp-file write probe (from saved settings; `skip` when not configured)
 
 Suggested `mkdir -p` and `ls -la` commands quote configured path arguments for POSIX shells where needed.
 
@@ -83,8 +85,8 @@ Exit codes:
 
 ```json
 {
-  "version": "0.2.4",
-  "python": "3.14.0",
+  "version": "x.y.z",
+  "python": "3.12.8",
   "platform": "darwin",
   "checks": [
     {"name": "python_version", "status": "ok", "message": "..."},
