@@ -1,18 +1,15 @@
 # MBOX message workers: timeouts and crash containment
 
-**Availability:** shipped as an optional CLI/Python follow-up (#118) to the
-streaming MBOX importer (#103/#115). Install any
-CLI/Python route from the
-[installation and distribution map](distribution.md). The examples below use
-`uv run` for a development checkout; drop that prefix once dead-letter is
-installed.
+Install any CLI/Python route from the
+[installation and distribution map](distribution.md). Flag names and defaults
+for the whole importer are in the [MBOX CLI options](gmail-takeout.md#cli-options).
 
 ## Use
 
 ```bash
-uv run dead-letter convert archive.mbox --output markdown/ --report --mbox-timeout 30
+dead-letter convert archive.mbox --output markdown/ --report --mbox-timeout 30
 
-uv run dead-letter convert archive.mbox --output Cabinet/ --report \
+dead-letter convert archive.mbox --output Cabinet/ --report \
   --mbox-bundles --thread-mode structured --mbox-timeout 30
 ```
 
@@ -91,9 +88,9 @@ codes. An OS-level failure to launch a process is archive-fatal instead of
 repeatedly attempting the unavailable executable for every remaining message.
 
 The report stores the effective setting in `mbox_options.timeout_seconds`, with
-`null` meaning the default in-process path. Existing source-order entries,
-partial-success status, exit code 1 for errors, and Ctrl-C exit code 130 remain.
-No new report schema version or inference/remote-analysis behavior is introduced.
+`null` meaning the default in-process path. Report layout and exit status are
+otherwise the same as for in-process conversion
+([reports and exit status](gmail-takeout.md#large-archives-and-failures)).
 
 **Storage transport:** a failure receipt carries
 `mbox_storage_error` when conversion catches an actual `ENOSPC`/`EDQUOT`.
@@ -108,8 +105,8 @@ worker protocol result, not proof of a particular native failure's cause.
 
 ## Cooperative cancellation
 
-Non-resumed flat `convert_mbox()` imports accept a thread-safe
-`cancel_requested` callback. The framer checks it between bounded reads and
+`convert_mbox()` and `convert_mbox_archive()` accept a thread-safe
+`cancel_requested` callback, with or without `resume=True`. The framer checks it between bounded reads and
 writes; the timed-worker supervisor polls every 100 ms and kills/reaps its
 direct child before raising `dead_letter.core.mbox.MboxCancelled`. Cancellation
 before final publication withholds that message. Once publication starts, the
@@ -119,22 +116,20 @@ any completed output. Close the iterator on every early exit.
 This does not preempt blocked OS calls or an in-process MIME conversion.
 Without a callback, existing CLI/Python callers keep their behavior. The web
 runner always supplies timed workers and the callback; the MCP tool does not
-gain cancellation implicitly. In 0.4.10 and earlier, resume and compressed input do not
-expose this callback; 0.4.11 accepts it for both, and a resume run
-retries the record that was in progress. See the [core runtime contract](contracts-core.md#streaming-mbox-conversion).
+gain cancellation implicitly. A resume run retries the record that was in
+progress. See the [core runtime contract](contracts-core.md#streaming-mbox-conversion).
 
 ## Optional resource budgets
 
-Budgets (#140; Windows CPU and committed-memory budgets, #188) are opt-in
-and apply only in worker mode. Without them, worker conversion is unchanged.
+Budgets are opt-in and apply only in worker mode. Without them, worker conversion is unchanged.
 
 ```bash
 # Linux and macOS: CPU time and per-file output size.
-uv run dead-letter convert archive.mbox --output markdown/ --report \
+dead-letter convert archive.mbox --output markdown/ --report \
   --mbox-timeout 60 --mbox-cpu-seconds 30 --mbox-max-output-mib 256
 
 # Linux: address space. Windows: committed memory, not RSS.
-uv run dead-letter convert archive.mbox --output markdown/ --report \
+dead-letter convert archive.mbox --output markdown/ --report \
   --mbox-timeout 60 --mbox-cpu-seconds 30 --mbox-memory-mib 2048
 ```
 
@@ -182,9 +177,6 @@ unlimited) with `--mbox-cpu-seconds 30` becomes (20 s, 31 s). The receipt is
 capped at 1 MiB and the smallest output budget is 1 MiB, so a valid receipt fits.
 
 ### Windows Job Objects
-
-The clean-exit membership check and CPU accounting fallback described below
-shipped in 0.4.11 (#254, #255).
 
 The parent creates a fresh job named with the per-launch random nonce, sets
 its limits, then queries them back before starting a worker. It refuses an
@@ -499,6 +491,5 @@ archive has not been tested; that remains
 [#138](https://github.com/BigCactusLabs/dead-letter/issues/138). The
 [synthetic worker benchmark](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-09-24-mbox-worker-benchmark.md)
 measures startup/copy overhead and defers reuse. An optional macOS memory
-watchdog is deferred to #220. Durable resume (#139) is
-implemented separately; see
-[resumable MBOX imports](mbox-resume.md). Neither is implied by the timeout option.
+watchdog is deferred to #220. Durable resume is a separate opt-in mode; see
+[resumable MBOX imports](mbox-resume.md).

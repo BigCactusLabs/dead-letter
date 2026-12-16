@@ -33,8 +33,8 @@ source `.eml` remains unchanged. To retain a local bundle, use
 `.eml` files per call. `get_diagnostics` returns quality signals without a permanent output file. 
 `convert_mbox` converts one flat `.mbox` into an explicit
 `output_directory` within fixed bounds (at most 256 MiB and 1,000 messages per
-call; no compressed archives or resume — use the CLI, or the local web UI
-(compressed input from 0.4.11), for larger or compressed Takeout exports; see
+call; no compressed archives or resume — use the CLI or the local web UI for
+larger or compressed Takeout exports; see
 [MCP: bounded `convert_mbox`](../reference/gmail-takeout.md#mcp-bounded-convert_mbox)).
 The four `.eml` calls and their stdio handshake were tested with released
 0.4.0; registration and behavior inside named Claude or Codex clients require

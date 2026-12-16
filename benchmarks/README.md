@@ -65,6 +65,7 @@ Synthetic-corpus results, tokenizer `o200k_base` (tiktoken), medians per categor
 - Command: `uv run python benchmarks/run.py --markdown-only`
 - Run date: 2026-12-06 (`dead-letter 0.4.11` source with Phase 1 hidden-text
   and benchmark-hygiene changes, the tree released as 0.4.12; locked `tiktoken 0.14.0`, `o200k_base`).
+  A rerun on 2026-12-16 at `ae18060`, after 0.4.13, produced identical tables.
 
 <!-- BENCHMARK-TABLE:START (regenerate with: uv run python benchmarks/run.py --markdown-only) -->
 | Category | N | Raw `.eml` | Naive (plain) | Naive (HTML) | dead-letter | vs raw | Attachments kept |
@@ -253,8 +254,8 @@ quality.
 
 [`email_bench/`](email_bench/README.md) is a standalone, **Apache-2.0**
 benchmark suite (zero runtime dependencies outside the Python standard library)
-comparing `dead-letter` (without its opt-in stripping options, with its MCP
-preset, and in latest-message mode) with `ezmd`, `Docling`, `OpenDocKit`, `Xberg`,
+comparing `dead-letter` (library defaults, its MCP preset, and latest-message
+mode) with `ezmd`, `Docling`, `OpenDocKit`, `Xberg`,
 `Unstructured`, `MarkItDown`, `stdlib email`, and `stdlib + html2text` across
 56 synthetic planted-truth `.eml` fixtures and 3 `.mbox` archives. It measures MIME
 cleanliness, content recall, Markdown table/link/attachment/calendar structure,
@@ -264,6 +265,10 @@ efficiency. Every composite carries a 95% bootstrap interval, each engine's raw
 output is committed so any score can be recomputed, and the scorecard lists the
 fixtures on which `dead-letter` loses credit. The suite is written by
 `dead-letter`'s authors; its README says what limits that bias and what does not.
+Two separately reported tracks sit beside the scorecard: an
+[external corpus](email_bench/external/README.md) of 34 fixtures written by
+other projects, and an optional [downstream QA track](email_bench/qa/README.md)
+in which a language model answers fixed questions from each engine's output.
 
 ## Opt-in AI assistant discovery probe
 

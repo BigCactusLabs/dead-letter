@@ -83,6 +83,8 @@ outside the checkout. stdout is JSON; logs go to stderr. Exit 0 means all
 selected checks passed, 1 means a failure, 2 means unable to run without a
 failure. Missing tools are not passes. See [Verification](docs/reference/verification.md)
 for scope and existing-artifact checks that never rebuild the tested bytes.
+Where bare `python` is not the synced Python 3.12+ (common in a fresh
+worktree), run these scripts with `uv run python`.
 
 Run the targeted suite first, then broaden before declaring work done.
 Individual commands remain available:
@@ -98,11 +100,7 @@ gh skill publish --dry-run
 ```
 
 The skill dry run needs `gh` with skill support (2.90+); it publishes nothing.
-It covers the portable and Claude-specific skills. `release-check` validates
-metadata and the stdlib release-helper regressions without app dependencies.
-The docs-link workflow inventories maintained, tracked Markdown, including
-root, plugin, skill, container/bundle, and benchmark guides; it excludes mail
-fixtures rather than relying on a stale directory glob.
+It covers the portable and Claude-specific skills.
 
 The separate `typesafe-contracts` workflow installs the locked optional `typesafe`
 extra and runs the analysis contract tests with fake HTTP only. The default
@@ -158,8 +156,8 @@ Use conventional commits: `<type>: <short summary>` (`feat`, `fix`, `docs`,
 `test`, `refactor`, `chore`, `ci`, `build`). Keep changes scoped, match existing
 patterns, and add regression tests for changed behavior.
 
-Put new plans and audit records in `docs/project/`, not the removed
-`docs/superpowers/` hierarchy. Durable contracts belong in `docs/reference/`.
+Put new plans and audit records in `docs/project/` (not the removed
+`docs/superpowers/`). Durable contracts belong in `docs/reference/`.
 Link to the canonical install/release guide instead of copying a current
 version into another document. Preserve useful old URLs. When a plan or audit record is complete, move it to
 the gitignored `docs/archive/` and link its last tagged copy instead of keeping

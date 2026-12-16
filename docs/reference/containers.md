@@ -11,9 +11,9 @@ The first published image is `0.3.1` (2026-09-19). The `0.3.0` release
 attempted the first container publish and failed in CI on the second platform
 pull: one image store cannot hold two platform variants of the same index
 digest. No `0.3.0` image and no `0.3.0` MCP OCI entry exist, and no image is
-backfilled for `0.2.5` or earlier. The GHCR package is public; the one-time
-visibility step in [publishing.md](publishing.md) is done. A Docker Catalog
-listing is still a separate submission.
+backfilled for `0.2.5` or earlier. The GHCR package is public (see
+[First publish and recovery](#first-publish-and-recovery)). A Docker Catalog
+listing is a separate submission that has not been made.
 
 Published images use `ghcr.io/bigcactuslabs/dead-letter:X.Y.Z`. There is no
 `latest`, major, or minor alias. The release summary also supplies the stronger
@@ -188,8 +188,8 @@ upstream review completes. Docker-built updates can also differ from
 first-party GHCR release timing; review upstream source-update policy before
 accepting automatic updates.
 
-After a tested release includes these files, render an entry with its full
-commit SHA into a checkout of your fork of `docker/mcp-registry`:
+Render an entry for a tested release's full commit SHA into a checkout of your
+fork of `docker/mcp-registry`:
 
 ```bash
 python3 scripts/container_metadata.py catalog \
@@ -210,10 +210,11 @@ introspection failures. Do not reset an existing user's catalog merely to
 perform this test. Once tested, submit `server.yaml` and `readme.md`
 upstream with the release commit, architecture results, and license metadata.
 
-Issue #108 remains open until a public GHCR release is verified, the upstream
-submission has a recorded outcome, and actual Docker Desktop/Catalog discovery
-is checked. A generated entry, imported local catalog, submitted PR, and
-accepted public listing are four different states.
+Issue #108 closed when the image work merged. The upstream submission and
+actual Docker Desktop/Catalog discovery remain open work, tracked in the
+[MCP distribution ledger](mcp-distribution.md). A generated entry, imported
+local catalog, submitted PR, and accepted public listing are four different
+states.
 
 ## Primary references
 

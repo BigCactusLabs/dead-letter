@@ -13,18 +13,18 @@ From the repository root:
 
 ```bash
 # Plan only (default): prompt matrix, arms, request count, cost envelope.
-.venv/bin/python -m benchmarks.discovery_probe --dry-run
+uv run python -m benchmarks.discovery_probe --dry-run
 
 # Live run: needs OPENAI_API_KEY and ANTHROPIC_API_KEY in the environment.
-.venv/bin/python -m benchmarks.discovery_probe --live \
+uv run python -m benchmarks.discovery_probe --live \
   --engines openai,anthropic --runs 5 --include-no-search-control \
   --out "$TMPDIR/probe-2026-12.json"
 
 # Markdown summary of an existing run.
-.venv/bin/python -m benchmarks.discovery_probe --render "$TMPDIR/probe-2026-12.json"
+uv run python -m benchmarks.discovery_probe --render "$TMPDIR/probe-2026-12.json"
 
 # Before/after comparison, for example around a metadata release.
-.venv/bin/python -m benchmarks.discovery_probe --compare before.json after.json
+uv run python -m benchmarks.discovery_probe --compare before.json after.json
 ```
 
 A live run exits with status 2 before any request if a required key is
@@ -90,5 +90,5 @@ provider round-trips, scorer edge cases, Wilson intervals and the CLI with no
 network access:
 
 ```bash
-.venv/bin/pytest -q tests/backend/test_discovery_probe.py
+uv run pytest -q tests/backend/test_discovery_probe.py
 ```

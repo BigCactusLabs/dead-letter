@@ -10,7 +10,7 @@ canonical [installation map](../reference/distribution.md) and
 | Goal | Guide |
 | --- | --- |
 | Move a Gmail Takeout ZIP or flat `.mbox` into an Obsidian vault, with labels and attachments | [Takeout to Obsidian](takeout-to-obsidian.md) |
-| Import a Takeout ZIP or `.mbox` in the local web UI (upload and resume from 0.4.11; local flat `.mbox` from 0.4.10) | [Takeout in the local web UI](takeout-web-ui.md) |
+| Import a Takeout ZIP or `.mbox` in the local web UI, by upload or local path, with resume | [Takeout in the local web UI](takeout-web-ui.md) |
 | Check all CLI, Python, compressed ZIP/TGZ, resume, worker, and MCP MBOX rules | [Gmail Takeout / MBOX reference](../reference/gmail-takeout.md) |
 
 ## `.eml` folders & archival pipelines
@@ -51,7 +51,7 @@ the [demo walkthrough and capture record](demo/README.md).*
   [synthetic Takeout sample](takeout-sample/) (a ZIP downloadable without
   cloning, the vault released `0.4.10` produces from it, and the conversion
   report), checked in Obsidian 1.12.4 and verified byte for byte on released
-  `0.4.11` and `0.4.12`.
+  `0.4.11`, `0.4.12` and `0.4.13`.
 
 See the [docs index](../README.md), [README](../../README.md),
 [runtime contract](../reference/v4-runtime-contracts.md), and

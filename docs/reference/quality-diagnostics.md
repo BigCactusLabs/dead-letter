@@ -2,7 +2,7 @@
 title: Quality Diagnostics
 doc_type: reference
 status: canonical
-last_updated: 2026-12-07
+last_updated: 2026-12-16
 audience:
   - operators
   - maintainers
@@ -14,7 +14,7 @@ scope:
 
 # Quality Diagnostics
 
-`dead-letter` exposes a summary quality signal for the current file job through `GET /api/jobs/{id}` and the frontend diagnostics disclosure in done state.
+`dead-letter` exposes a summary quality signal for the current file job through `GET /api/jobs/{id}` and the frontend diagnostics disclosure in done state. The same summary appears in MCP `convert_eml` and `get_diagnostics` responses and in per-file report entries.
 
 This summary is intended for operator review. It is not the raw internal conversion trace.
 
@@ -29,11 +29,11 @@ This summary is intended for operator review. It is not the raw internal convers
 - `confidence`: `high | medium | low`
 - `fallback_used`: `plain_text_reply_parser | html_failure_plain_text_fallback | html_markdown_panic_repaired | null`
   - `plain_text_reply_parser` means the plain-text conversation parser was used for the final zoning step.
-- `html_failure_plain_text_fallback` means HTML rendering failed and the operator-enabled override allowed the job to continue on the plain-text path.
-- `html_markdown_panic_repaired` means HTML rendering initially panicked, then succeeded on the explicit repair retry path with reduced markup fidelity.
-- Strict-mode HTML failures that do not convert do not emit diagnostics; eligible single-file failures instead expose a retry action through `GET /api/jobs/{id}`.
+  - `html_failure_plain_text_fallback` means HTML rendering failed and the operator-enabled override allowed the job to continue on the plain-text path.
+  - `html_markdown_panic_repaired` means HTML rendering initially panicked, then succeeded on the explicit repair retry path with reduced markup fidelity.
+  - Strict-mode HTML failures that do not convert do not emit diagnostics; eligible single-file failures instead expose a retry action through `GET /api/jobs/{id}`.
 - `warnings`: list of `code`, `message`, `severity`
-- `stripped_images`: list of `{category, reason, reference}` objects (present when `strip_signature_images` or `strip_tracking_pixels` is enabled and images were removed)
+- `stripped_images`: list of `{category, reason, reference}` objects for images removed by `strip_signature_images` or `strip_tracking_pixels`. The job-status API returns `[]` when nothing was stripped; raw MCP diagnostics dicts and per-job reports omit the key.
   - `category`: `signature_image | tracking_pixel`
   - `reason`: detection layer that matched (e.g., `gmail_signature_wrapper`, `front_signature_wrapper`, `thunderbird_signature_wrapper`, `apple_mail_signature_wrapper`, `gmail_mail_sig_url`, `filename_pattern:logo`, `structural_boundary_extension`, `dimension_heuristic`, `hidden_image`). Filename patterns are checked in a fixed order (`logo`, `banner`, `signature`, `spacer`, `pixel`, `separator`, then social-network names, then `icon`, `badge`); when several match, the first one names the reason
   - `reference`: the image `src` or CID that was stripped
@@ -245,7 +245,7 @@ The frontend computes a categorical grade from `state` for glanceable trust sign
 
 The grade badge renders inline in the done workspace header with an SVG icon. Diagnostics auto-expand when grade is Review.
 
-`stripped_hidden_text` likewise does not affect grade or `state`; it is a count and reason labels only. `stripped_images` does not affect grade — stripping is expected behavior when enabled. Stripped images are surfaced as a clickable summary below the done counts.
+`stripped_images` and `stripped_hidden_text` do not affect grade or `state`; stripping is expected behavior when enabled. Stripped images are surfaced as a clickable summary below the done counts.
 Those entries correspond to assets removed from the retained output, so the same
 images may be absent from rendered Markdown and bundle attachment artifacts.
 
@@ -253,8 +253,9 @@ images may be absent from rendered Markdown and bundle attachment artifacts.
 
 - Diagnostics appear only for the current polled file job.
 - Directory jobs return `diagnostics: null`.
-- The frontend can now surface the latest watch-created file job through the same workspace job view, but raw trace inspection remains out of scope in v1.
+- The latest watch-created file job appears in the same workspace job view.
+- Raw conversion traces are not exposed.
 
 ## Thread Mode
 
-- `thread_mode="structured"` adds per-message section headers for prior replies and forwarded messages. Gmail HTML forwards and plain-text forward separators are kept in latest mode as well, including a `>`-quoted text/plain forward that opens a quote block outside reply history. See [Runtime Contracts](v4-runtime-contracts.md) for the exact rules. No new diagnostic codes; attribution-parse failures emit `logging.DEBUG` on logger `dead_letter.core.attribution`.
+- `thread_mode="structured"` adds per-message section headers for prior replies and forwarded messages. Gmail HTML forwards and plain-text forward separators are kept in latest mode as well, including a `>`-quoted text/plain forward that opens a quote block outside reply history. See [Thread history](contracts-core.md#thread-history) for the exact rules. Thread handling adds no diagnostic codes; attribution-parse failures emit `logging.DEBUG` on logger `dead_letter.core.attribution`.

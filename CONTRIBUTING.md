@@ -196,4 +196,4 @@ credentials in an issue.
 
 ## Questions?
 
-Open a discussion or file an issue. We're happy to help.
+[Open an issue](https://github.com/BigCactusLabs/dead-letter/issues). We're happy to help.

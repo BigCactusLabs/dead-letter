@@ -6,8 +6,16 @@ project should change. It combines a live probe of two assistants with a
 review of published research and platform documentation. The probes and
 lookups were read-only. No listing, form or directory was changed. The
 metadata changes recommended in [What this record changes](#what-this-record-changes)
-land in the same PR as this record and reach users with the next package and
-plugin releases.
+landed in the same PR as this record.
+
+**Status, 2026-12-16:** the package metadata, MCP server instructions and
+`context7.json` shipped in 0.4.11, and the skill description changes in
+plugin 0.4.14. The license is Apache-2.0 from 0.4.13, so the license caveats
+recorded below describe the November 10 answers, not the current license. The
+measurement harness is [`benchmarks/discovery_probe`](../../benchmarks/discovery_probe/README.md).
+The ranked actions below are still the open list; the
+[distribution map](../reference/distribution.md) and
+[ledger](../reference/mcp-distribution.md) own current listing state.
 
 ## Summary
 
@@ -119,7 +127,8 @@ with directory policies; query-to-description match is the documented driver
 
 ## Remaining actions, ranked
 
-1. **Claude directory approval.** Submitted 2026-10-29 as a plugin. Anthropic
+1. **Claude directory approval.** Submitted 2026-10-29 as a plugin; see the
+   [distribution map](../reference/distribution.md) for its current state. Anthropic
    documents that directory connectors are automatically eligible for in-chat
    Suggested Connectors, ranked by usage
    ([connectors directory](https://claude.com/docs/connectors/directory)), and
@@ -140,7 +149,7 @@ with directory policies; query-to-description match is the documented driver
      Reddit presence (r = 0.395) predicted discovery and GEO scores did not
      ([Sharma](https://arxiv.org/abs/2601.00912)). Both studies used older
      models and show correlation, not cause.
-   - The [November 5 plan](2026-11-05-discovery-without-social-posting.md)
+   - The [November 5 plan](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.13/docs/project/2026-11-05-discovery-without-social-posting.md)
      already covers PyCoder's Weekly and a tested Thunderbird
      ImportExportTools NG workflow. Add answers to existing Takeout-to-Obsidian
      and `.eml`-to-Markdown questions on the Obsidian forum and Stack Exchange,
@@ -236,8 +245,9 @@ Found and not recommended:
 
 ## Measurement plan
 
-The harness has not been built. Four findings from 2026-11-10 change the
-plan below before anyone builds it:
+The plan below was written before the harness existed; four findings from
+2026-11-10 qualify it. The built harness is described in
+[`benchmarks/discovery_probe`](../../benchmarks/discovery_probe/README.md).
 
 - Google's [Gemini API terms](https://aistudio.google.com/docs/terms) forbid
   analysing grounded results or collecting their links by automated means.

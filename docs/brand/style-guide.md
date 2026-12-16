@@ -2,7 +2,7 @@
 title: dead-letter Style Guide
 doc_type: style_guide
 status: current
-last_updated: 2026-03-31
+last_updated: 2026-12-16
 audience:
   - maintainers
   - frontend contributors
@@ -108,7 +108,7 @@ Usage guidance:
 - Shell width: `min(720px, 92vw)`.
 - Vertical stacking order: header bar, status strip, workspace, read-only paths strip, project footer.
 - Workspace is the primary interaction plane and must preserve minimum height during state transitions.
-- Mobile breakpoint: `600px`; status cards stack vertically and settings grid becomes one column.
+- Mobile breakpoint: `600px`; status cards and meta toggle cards stack vertically, and the paths strip and settings grid become one column.
 
 ---
 
@@ -126,10 +126,10 @@ Usage guidance:
 
 ### Workspace States
 
-- Idle: dashed drop zone with click-to-browse input.
+- Idle: dashed drop zone with click-to-browse input, an archive-import link (`.mbox-launch`) that opens the settings takeover in MBOX mode, and a list of stopped archive imports with resume actions (`.mbox-resume-list`).
 - Converting: progress track, current file, result counts, cancel action.
 - Done: aggregate result counts from history, grade badge (Pass/Review/Fail), status-colored Last Job filename, stable Cabinet output path, stripped images summary, report path, expandable error detail, diagnostics toggle (auto-expanded for Review), history disclosure with scrollable job list and per-row drill-down, next-drop hint.
-- Settings takeover: two-column configuration surface for paths, watch, options, and manual job controls.
+- Settings takeover: two-column configuration surface for paths, watch, options, and manual job controls. The manual job `.mode-toggle` switches between EML input and an MBOX archive; MBOX mode adds a second toggle (`.mbox-source-toggle`) for a local path or a browser upload (`.mbox-file-picker`) and hides EML-only options.
 
 ### Shared Interaction Components
 

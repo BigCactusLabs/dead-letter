@@ -2,7 +2,7 @@
 title: dead-letter v4 Frontend State Model
 doc_type: reference
 status: canonical
-last_updated: 2026-12-07
+last_updated: 2026-12-16
 audience:
   - maintainers
   - frontend contributors
@@ -35,6 +35,7 @@ Priority order is fixed:
   - `loading`
   - `saving`
   - `form`: `{inbox_path, cabinet_path}`
+  - `_savedForm`: the last saved `{inbox_path, cabinet_path}`; `hasDirtyPaths()` compares `form` with it
   - `errors`
   - `needsSetup`
   - `showSetupModal`
@@ -46,7 +47,7 @@ Priority order is fixed:
   - `mode`: `file | directory | mbox`
   - `inputPath`
   - archive import inputs: `mboxSource` (`path | upload`), `mboxFile` (the selected upload), `mboxMember`, `mboxTimeout` (default `30`), `mboxUploadNotice`
-  - `options`: conversion option booleans, persisted to `dead-letter:options` in localStorage. Organized in the UI into six domain sections (Content, Thread history, Images, Safety, Output, Behavior) with two meta toggle cards ("Strip junk", "Verbose output") that bulk-control related options:
+  - `options`: conversion options (booleans plus the `thread_mode` and `thread_order` strings), persisted to `dead-letter:options` in localStorage. Organized in the UI into six domain sections (Content, Thread history, Images, Safety, Output, Behavior) with two meta toggle cards ("Strip junk", "Verbose output") that bulk-control related options:
     - Content (Strip junk): `strip_signatures`, `strip_disclaimers`, `strip_quoted_headers`
     - Images (Strip junk): `strip_signature_images`, `strip_tracking_pixels`
     - Images (Verbose output): `embed_inline_images`
@@ -87,14 +88,14 @@ Priority order is fixed:
   - `kind`: `eml | mbox`
   - `mbox`: the archive job's snapshot block, or `null`
   - `status`
-  - `outputLocation`: `{strategy:"cabinet", cabinet_path, bundle_path|null} | null`
+  - `outputLocation`: `{strategy:"cabinet", cabinet_path, bundle_path|null, job_path?} | null` (archive jobs carry `job_path`)
   - `recoveryActions`: `[{kind, label, message}]`
   - `diagnostics`: `{state, selected_body, segmentation_path, client_hint, confidence, fallback_used, warnings, stripped_images, stripped_hidden_text} | null` (`stripped_hidden_text` is `{count, reasons} | null`) — `normalizeDiagnostics()` drops the backend response's `attachments`, so it is NOT part of frontend diagnostics state
   - `diagnosticsOpen`
   - `reportPath`: `string | null`
   - `cancelRequested`
-  - `resumable`, `resumableImports`, `resumeError`, `resumeErrorId`, `resumedRun`: see [Resume Stopped Archive Import](#resume-stopped-archive-import-0411)
-  - `upload`: `{name, loaded, total, sent} | null` for an archive upload in flight, with `activeUpload` and `uploadCancelled`
+  - `resumable`, `resumableImports`, `resumeError`, `resumeErrorId`, `resumedRun`: see [Resume Stopped Archive Import](#resume-stopped-archive-import)
+  - `upload`: `{name, loaded, total, sent} | null` for an archive upload in flight, with `activeUpload` and `uploadCancelled`; **Cancel upload** is disabled once `sent` is true, because the server may already be creating the job
   - `progress`: `{total, completed, failed, current}`
   - `summary`: `{written, skipped, errors}`
   - `errors`
@@ -116,8 +117,8 @@ Priority order is fixed:
   - `totals`: `{jobs_completed, total_written, total_skipped, total_errors}`
   - `loading`
   - `open`
-- about store (`$store.about`, 0.4.11):
-  - `version`: running package version from `GET /api/about`; empty until it loads or when the request fails, which hides the footer version label
+- about store (`$store.about`):
+  - `version`: running package version from `GET /api/about`; empty until it loads, when the request fails, or when the value is not 1–64 letters, digits, `.`, `+`, `!` or `-`; an empty value hides the footer version label
 - watch handoff state (`$store.job`):
   - `pendingWatchJobId`
   - `pendingWatchJobStatus`
@@ -144,19 +145,13 @@ Priority order is fixed:
 - `toggleStripJunk()`: if `stripJunkState === "all"`, unchecks all 5 strip options; otherwise checks all 5
 - `toggleVerboseOutput()`: if `verboseOutputState === "all"`, unchecks all 3 verbose options; otherwise checks all 3
 
-Removed browser state:
-
-- `browserPath`, `browserEntries`, `browserLoading`, `browseSessionId`, `browserError`
-- `pickerOpen`, `activeBrowseController`, `breadcrumbs`
-- `selectedBrowserName`, `selectedBrowserPath`, `selectedBrowserType`, `selectedBrowserLabel`
-
 ## Request Lifecycle
 
 All mutating `/api/*` requests are sent through `static/lib/api.js`. The helper lazily calls `GET /api/session` on the first mutation, caches the returned per-process token, and injects `X-Dead-Letter-CSRF` into `POST`, `PUT`, and `DELETE` requests. Multipart uploads keep browser-managed `Content-Type` handling; the helper adds only the CSRF header. If a mutation returns `403 csrf_validation_failed` (e.g., the backend restarted and rotated its token), the helper clears the cached token, refetches `/api/session`, and retries the request once with the refreshed token before surfacing the failure.
 
 ### First-Run Setup
 
-- `init()` calls, in order, `_loadOptions()`, `applyDryRunSafety()`, `$store.settings.load()`, `$store.watch.poll()`, and `$store.history.load()`.
+- `init()` calls, in order, `_loadOptions()`, `applyDryRunSafety()`, `$store.settings.load()`, `$store.watch.poll()`, `$store.history.load()`, `$store.job.loadResumable()`, and `$store.about.load()`. It then registers the `visibilitychange` listener and reloads resumable imports whenever `$store.settings.configured` becomes true.
 - `GET /api/settings` with `configured=false` triggers the first-run setup flow.
 - A full-page setup modal appears on first launch when unconfigured. The modal pre-fills `~/letters/Inbox` and `~/letters/Cabinet` as suggested defaults. The modal traps keyboard focus via `@keydown.tab` cycling and applies `inert` to `<main>` while visible.
 - "Create & Get Started" calls `PUT /api/settings`, creates missing directories, dismisses the modal, and enables workflows.
@@ -255,7 +250,9 @@ Terminal statuses:
 4. Preserve the current `$store.job.origin` when the replacement job starts so watched failures stay labeled as watch-origin.
 5. Replacement job polling uses the normal create-job flow and clears the prior snapshot state.
 
-### Resume Stopped Archive Import (0.4.11)
+<a id="resume-stopped-archive-import-0411"></a>
+
+### Resume Stopped Archive Import
 
 1. `$store.job.loadResumable()` reads `GET /api/mbox/resumable` on app init, when settings become configured, and when an archive job reaches terminal. It fills `$store.job.resumableImports`; a failed refresh keeps the previous list.
 2. Polling sets `$store.job.resumable` from the snapshot's `resumable` flag for archive jobs. The done panel shows **Resume import** only while it is true; the idle and done panels list `resumableImports`, leaving out the job the done panel already offers.
@@ -317,9 +314,9 @@ Terminal statuses:
 | Key | Purpose |
 |---|---|
 | `dead-letter:setup-dismissed` | Suppresses setup modal on subsequent launches |
-| `dead-letter:options` | Persists conversion option booleans across page reloads |
+| `dead-letter:options` | Persists conversion options across page reloads |
 
-Options are saved to localStorage when used (job submit, import, batch import, watch start, settings save) and restored during `init()` before `applyDryRunSafety()`. Only boolean values matching current option keys are restored; unknown keys are ignored for forward compatibility.
+Options are saved to localStorage when used (job submit, archive upload, import, batch import, watch start, settings save) and restored during `init()` before `applyDryRunSafety()`. A stored value is restored only for a current option key: a boolean for a boolean option, or a valid value for `thread_mode` and `thread_order`. Unknown keys and invalid values are ignored.
 
 ## Contract Dependencies
 
@@ -331,10 +328,10 @@ Frontend expects:
 - `GET /api/jobs/{id}` response with `status`, `origin`, `cancel_requested`, `output_location`, `progress`, `summary`, `errors`, optional `diagnostics`, and optional `report_path`.
   - when present, `report_path` is a job-specific backend artifact path rather than a shared latest-report alias
 - `GET /api/jobs/history` response with `jobs` array and `totals` aggregate.
-- `GET /api/about` response with a `version` string (0.4.11). Failure is silent; the project footer links still render.
+- `GET /api/about` response with a `version` string. Failure is silent; the project footer links still render.
 - Error envelopes with top-level `errors`.
 - `POST /api/import` success response with `imported_path`, `id`, `status`, and `output_location`.
 - `POST /api/import-batch` success response with `imported_paths`, `id`, `status`, and `output_location`.
 - `GET /api/watch` aggregate response with `active`, absolute `path`, `files_detected`, `jobs_created`, `failed_events`, `last_error`, `latest_job_id`, and `latest_job_status`. Those counters and latest-job fields may reflect startup backlog processing as well as live watch events.
 
-`GET /api/fs/list` is no longer a frontend dependency in Brume.
+The frontend does not call `GET /api/fs/list`.

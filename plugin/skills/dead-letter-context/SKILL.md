@@ -39,14 +39,14 @@ When the user describes intent in natural language without typing a slash comman
 
 The three side-effecting redirects exist because:
 1. `convert_eml_to_bundle` writes files to disk; the user should commit to the destination by typing the command.
-2. `convert_directory` now has a server-side cap and requires `output_directory`, but batch conversion still writes files; the slash command keeps the user's explicit intent and destination choice in the loop.
+2. `convert_directory` has a server-side cap and requires `output_directory`, but batch conversion still writes files; the slash command keeps the user's explicit intent and destination choice in the loop.
 3. `convert_mbox` writes one file per message plus a report into `output_directory`; the slash command picks a controlled output folder and keeps the user's explicit intent in the loop.
 
 ## Presets
 
 The underlying MCP tools accept a `preset` flag that bundles common conversion options:
 
-- `default` — strips signatures, tracking pixels, signature images, and hidden text (text hidden with inline CSS or HTML attributes, and Unicode tag characters). Use for general-purpose conversion.
+- `default` — strips signatures, tracking pixels, signature images, and hidden text (text hidden with CSS or HTML attributes, text in unreadably small fonts, and Unicode tag characters). Use for general-purpose conversion.
 - `clean` — `default` plus strips disclaimers and quoted headers. Use when producing human summaries.
 - `verbose` — includes all headers and raw HTML, and keeps hidden text. Use for forensic / troubleshooting work only.
 - `raw` — no stripping, hidden text included. Use only when the user asks for the email exactly as received.
@@ -67,7 +67,7 @@ The plugin works in two runtimes that share the plugin format:
 
 ## Path-resolution rule
 
-Always pass the user's path to the MCP server **unchanged**. The MCP server checks only that the file exists and ends in `.eml`; a missing file returns an error result whose text contains `File not found: <path>` — no rewriting needed. The error text is all you get; the MCP protocol does not carry an exception class name.
+Always pass the user's path to the MCP server **unchanged**. For `.eml` tools the MCP server checks only that the file exists and ends in `.eml`; a missing file returns an error result whose text contains `File not found: <path>` (a missing folder: `Directory not found: <path>`) — no rewriting needed. The error text is all you get; the MCP protocol does not carry an exception class name.
 
 If you get a `File not found:` error and you're in Cowork:
 

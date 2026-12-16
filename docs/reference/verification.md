@@ -39,9 +39,10 @@ python scripts/verify.py full --suite frontend
 
 `--suite` is repeatable and also accepts `metadata`. Core/backend/plugin/
 frontend run as independent CI jobs, so a Python failure cannot hide the
-JavaScript result. The old `test` status remains as an aggregate requiring
-all four jobs plus packaging. Source-import provenance and the synthetic
-MBOX audit remain in CI; MCPB platform checks are unchanged.
+JavaScript result. The `test` status is an aggregate that requires those four
+jobs plus `packaging` and `email-bench-windows`. CI jobs also run
+[source-import provenance](ci-provenance.md) and a synthetic MBOX audit
+outside `verify.py`.
 
 Individual commands remain listed in [Contributing](../../CONTRIBUTING.md).
 Source Python checks use `uv run --locked --no-sync pytest -n auto`: setup is
@@ -49,8 +50,8 @@ explicit, suites parallelize across available CPU cores via `pytest-xdist`, and
 a verification run does not silently refresh the development environment.
 Schema/skill checks need Node/npm and `gh` with skill support (2.90+).
 Packaging resolves build/runtime dependencies and pinned `twine==7.0.0`, running
-the eight isolated profile probes concurrently while keeping deterministic
-output order; it can require network access for installation. Runtime probes use
+the eight isolated profile probes up to four at a time while keeping
+deterministic output order; it can require network access for installation. Runtime probes use
 synthetic local mail and fake HTTP for analysis; they make no live provider
 requests.
 
@@ -87,7 +88,6 @@ version and hash are adjacent in the workflow and covered by regression tests;
 update them together from the upstream release asset. Zizmor's PyPI version
 is exact. Existing action executables remain SHA-pinned; use exact release
 version comments rather than moving-major comments that become misleading.
-The initial #126 audit corrected comments, not executable action versions.
 
 ### Credential and cache boundaries
 
@@ -101,8 +101,7 @@ and tag, ancestry, version, and PyPI-readiness checks stay in place.
 
 Package release Node setup disables implicit package-manager caching. Package
 release uv setup and the reusable container publishing job disable uv caching.
-Ordinary development CI can still cache dependencies. No repository permissions,
-secret values, environments, tags, or publishing authority are changed here.
+Ordinary development CI can still cache dependencies.
 
 The credential regressions use a synthetic token and only Git's `fill` /
 `approve` protocol operations, never a network push. One runs with a fake CLI;
@@ -118,8 +117,7 @@ to `release.yml`'s `build-container` **job-level** `uses` declaration:
 `self-repository`. GitHub documents that this existing `./.github/workflows/...`
 form resolves from the same commit as the caller, just like the newer `$/`
 form. It is not a local step action loaded from mutable workspace files.
-We retain the documented same-commit call rather than bundle a syntax migration
-into this audit. Do not copy the exception to step-level local actions.
+Do not copy the exception to step-level local actions.
 
 Every future ignore requires a rule-specific YAML comment with a concrete
 reason and review of `test_workflow_security.py`; directory-wide security

@@ -51,12 +51,14 @@ off your machine to the third-party service, and converted message content
 remains untrusted input rather than instructions for a model or tool.
 
 From 0.4.12, conversion removes text hidden with inline CSS or HTML attributes
-and Unicode tag characters by default, which keeps one class of injected
-instructions out of the corpus. It does not catch every concealment technique,
-and the remaining text is still untrusted. MCP `get_diagnostics` and the web
-UI's per-job diagnostics report a `stripped_hidden_text` count and reason
-labels for an affected message; the CLI `--report` does not include
-diagnostics.
+and Unicode tag characters by default; from 0.4.13 it also removes text hidden
+by `<style>` sheet rules or set at an unreadably small font size. This keeps one
+class of injected instructions out of the corpus. It does not catch every
+concealment technique, and the remaining text is still untrusted. MCP
+`get_diagnostics` and the web UI's per-job diagnostics report a
+`stripped_hidden_text` count and reason labels for an affected message; the
+`.eml` CLI `--report` does not include diagnostics (an MBOX `--report` has them
+per message).
 
 See the [thread and CLI contract](../reference/contracts-core.md#thread-history)
 and [quality diagnostics](../reference/quality-diagnostics.md) before trusting

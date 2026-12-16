@@ -29,11 +29,10 @@ environment remains the PyPI boundary. PR checks never receive publication
 credentials. The registry publisher is pinned to a reviewed version and
 archive checksum in the workflow; upgrade both together, not `latest`.
 
-Do not enable a HEAD-tracking community marketplace while merging unreleased
-plugin assets to `main`. The previous review of Anthropic's community updater
-found a HEAD-tracking blocker. Recheck its current policy before submission;
-a separate catalog's automation must not bypass this repo's release-only
-contract. No catalog enrollment or license change is implied by this runbook.
+Do not enroll the plugin in a community marketplace that tracks `main` HEAD:
+plugin assets merge to `main` before their tag. A catalog's automation must
+not bypass this repo's release-only contract, so recheck its update policy
+before submitting.
 
 ## Prepare The Release
 
@@ -68,12 +67,11 @@ tools of the package version the bundle pins, and
 is recorded. The release that first ships a new tool must add it to
 `mcpb/manifest.json`, move it from `UNRELEASED_TOOLS` to that version's
 `SHIPPED_TOOLS` entry, and add it to `PUBLISHED_TOOLS` in
-`scripts/smoke_mcpb.py`. 0.4.5 did this for `convert_mbox` (#145).
+`scripts/smoke_mcpb.py`.
 
 The helper rejects version reuse/rollback. Until a later plugin release adopts
 the new package, the different exact plugin pin is a warning, not a
-package-release failure; record the deferral. (`--keep-plugin` is still
-accepted and changes nothing.)
+package-release failure; record the deferral.
 
 Finalize a dated `## [X.Y.Z] - YYYY-MM-DD` entry in `CHANGELOG.md`. Do not
 fabricate release notes from a version bump. Keep the PyPI ownership marker
@@ -89,17 +87,11 @@ python scripts/verify.py full
 python scripts/verify.py packaging
 ```
 
-The [verification guide](verification.md) defines the modes and JSON outcomes;
-[Contributing](../../CONTRIBUTING.md#test-commands) retains individual commands.
-`full` includes Python/frontend suites, frontend syntax, plugin schema, Agent
-Skill dry run, and offline release metadata. `packaging` checks the distributions
-independently of the editable development environment.
-
-`gh skill publish --dry-run` requires a CLI version with skill support and
-publishes nothing. CI also runs cross-platform local MCPB smoke tests and,
-for container-related paths, native amd64/arm64 container checks. The docs
-link check and the fast `release-check` metadata job must pass. Neither CLI
-validation nor a stdio smoke test proves a GUI client's installation flow.
+[Verification](verification.md) defines what each mode covers and its JSON
+outcomes. CI also runs the three-OS MCPB smoke, native amd64/arm64 container
+checks for container-related paths, the docs link check, and the
+`release-check` metadata job; all must pass. None of them is a GUI client
+installation test.
 
 Merge the reviewed preparation PR, wait for its checks, and record the exact
 main-branch commit to release. Do not replace that recorded SHA with whatever
@@ -119,13 +111,10 @@ records the checksums even when a downstream job fails. Preserve this evidence
 in the completion ledger before the artifact's 30-day retention expires.
 
 `test-package` downloads that artifact and calls `verify.py packaging` with
-`--dist-dir` and `--checksums`; those arguments prohibit rebuilding. It runs
-pinned `twine==7.0.0` with `check --strict` on the actual distribution metadata,
-then installs the wheel core and each documented extra in separate venvs,
-plus the sdist core in another clean venv. Probes run outside the checkout
-with isolated Python and verify import origin/direct-artifact provenance,
-CLI conversion, MCP tool discovery/conversion, UI assets, extra imports, and
-source preservation. Full details and the local command are in [Verification](verification.md).
+`--dist-dir` and `--checksums`, which prohibit rebuilding: pinned
+`twine check --strict` on the real metadata, then isolated wheel and sdist
+installs probed outside the checkout. [Verification](verification.md#packaged-install-boundary)
+lists the profiles and what each probe checks.
 
 `publish` has no checkout, dependency setup, or build step. It downloads the
 same artifact, verifies its checksums again, then passes only the distribution
@@ -194,18 +183,16 @@ also protects the container's comparison against the exact PyPI tool schemas;
 it must not be removed just because a local container build needs no PyPI
 release. Avoid duplicating readiness checks in separate shell loops.
 
-The separate `client-installs` workflow (`published-launcher` on each OS,
-`cline-registration`) runs on PRs and `main` pushes that touch client-install,
-submission, or discovery files (including `server.json`, so every release
-preparation PR and release commit triggers it), as well as on `workflow_dispatch`;
-it launches the latest *public* PyPI package and compares its tools against
-`PUBLISHED_TOOLS`. When a release adds or changes MCP tools, that comparison
-fails on the preparation PR and on `main` after merge until the new version
-reaches PyPI. This workflow is not part of the release gate and does not block
-tagging or publication. Once `wait-pypi` confirms readiness, rerun its failed
-jobs on the release commit to turn `main` green again. Both jobs keep a uv cache
-keyed on the OS and `server.json`; a failed job saves no cache, and the first
-passing run after a release starts from an empty cache.
+The separate `client-installs` workflow is not part of the release gate. Its
+`published-launcher` (each OS) and `cline-registration` jobs launch the latest
+*public* PyPI package and compare its tools against `PUBLISHED_TOOLS`. They run
+on `workflow_dispatch` and on PRs and `main` pushes that touch client-install,
+submission, or discovery files, including `server.json`, so every release
+preparation PR triggers them. When a release adds or changes MCP tools, they
+fail on that PR and on `main` until the version reaches PyPI; after
+`wait-pypi` succeeds, rerun their failed jobs on the release commit. Their uv
+caches are keyed on the OS and `server.json`, so the first passing run after a
+release starts cold.
 
 Use a maintainer-authorized CLI/session for the release event. A release
 created by another workflow's default `GITHUB_TOKEN` generally does not start
@@ -224,12 +211,11 @@ and adds the tested OCI index digest. It archives
 using GitHub OIDC. The archived manifest is the exact input to the publisher,
 not proof that registry publication succeeded; verify the registry's exact version.
 
-The committed `server.json` is a source template. Its `--exclude-newer` value is
-a template for the current release; `prepare` leaves it unchanged and the release
-workflow overwrites it at publish. **Never manually publish it
-with a zero bundle hash or invent an OCI digest.** The resolved manifest
-assets are produced only by releases using this refreshed workflow; do not
-expect them on older releases such as `0.3.1`.
+The committed `server.json` is a source template: `prepare` leaves its
+`--exclude-newer` value alone, and the release workflow overwrites it along
+with the bundle hash. **Never manually publish it with a zero bundle hash or
+invent an OCI digest.** Older releases such as `0.3.1` have no archived
+resolved manifest.
 
 For a registry-only recovery, prefer rerunning the failed registry job with
 its successful upstream outputs. For a maintainer-authorized manual recovery,
@@ -256,18 +242,11 @@ release downloads; their runtime may expose unreleased tools beyond the
 manifest, which the smoke reports but does not fail.
 
 The release attaches the `.mcpb` and `.sha256` sidecar. On retry, a published
-bundle is downloaded, checked against its sidecar, and smoke-tested again
-instead of silently rebuilt and replaced. Asset upload compares existing
-bytes first: identical assets are reused; different bytes fail closed.
-Missing or invalid sidecars need explicit recovery of the original bytes.
-Never repair a published registry hash with `--clobber`.
-
-`build_mcpb.py` runs `uv lock` against PyPI, so `build-mcpb` can hit the same
-propagation lag as the container's `--compare-pypi` check (below): "no version
-of dead-letter[mcp]==X.Y.Z" right after a successful `pypi-ready` job. On
-0.4.8 it failed twice, a few minutes apart, before passing on the third
-attempt. Nothing is uploaded when it fails here, and `publish-mcp` is skipped
-until it passes. Rerun **failed jobs** after a few minutes.
+bundle is downloaded and smoke-tested again instead of rebuilt: a published
+sidecar must match it, and a missing sidecar is regenerated from the published
+bundle. Asset upload (`release.py upload-assets`) compares existing bytes
+first: identical assets are reused; different bytes fail closed. Never repair
+a published registry hash with `--clobber`.
 
 A CLI smoke test is distinct from opening the extension in a named Claude
 Desktop version on macOS/Windows. Record fresh install, restart/update,
@@ -285,27 +264,31 @@ There is no `latest` alias. The registry advertises that digest, not a mutable
 candidate name. See [Containers](containers.md) for mount safety, provenance,
 platform tests, and Docker Catalog submission requirements.
 
-A first GHCR package may need a maintainer to enable public visibility. That
-step is recorded as complete for dead-letter's `0.3.1` image; the workflow
-continues to verify anonymous access on each release. Do not infer Docker
-Catalog acceptance from GHCR publication.
+The GHCR package has been public since `0.3.1`; the workflow still verifies
+anonymous access on each release. GHCR publication is not Docker Catalog
+acceptance.
 
 Rebuilding can change attestation/index digests even with unchanged source.
 Rerun failed jobs, not successful publication jobs. Never overwrite a different
 existing version digest to make a retry pass.
 
-The `publish` job's own `--compare-pypi` check resolves
-`dead-letter[mcp]==X.Y.Z` from PyPI before promoting the tested index digest.
-It has failed with "no version of dead-letter[mcp]==X.Y.Z" immediately after a
-successful `pypi-ready` job, on 0.4.0, 0.4.5 and 0.4.8 — index/CDN propagation
-lag rather than a real publication failure. The image is not promoted to the
-version tag when this happens. Recovery is the same as any other job: rerun
-**failed jobs**; no rebuild is needed once the index catches up.
+## PyPI propagation lag
+
+`build-mcpb` (through `uv lock` in `build_mcpb.py`) and the container
+`publish` job (through `--compare-pypi`) resolve `dead-letter[mcp]==X.Y.Z`
+from PyPI. Either can fail with "no version of dead-letter[mcp]==X.Y.Z" minutes
+after `pypi-ready` passed. This is index/CDN propagation lag, not a
+publication failure; it happened on 0.4.0, 0.4.5, 0.4.8, and 0.4.13 (both jobs).
+Nothing is uploaded or promoted when either fails here, and `publish-mcp`
+waits for both. Wait a few minutes, then rerun **failed jobs**; no rebuild is
+needed.
 
 ## Update The Homebrew Tap
 
-Homebrew remains a manual channel after PyPI succeeds; the preparation policy
-includes the CLI and core MCP server. In a checkout of `BigCactusLabs/homebrew-tap` (installed as `BigCactusLabs/tap`),
+Homebrew is a manual channel updated after PyPI succeeds; the formula ships
+the CLI and core MCP server. Package publication does not touch the tap:
+cross-repository credentials, tests, approval, and rollback would need their
+own design. In a checkout of `BigCactusLabs/homebrew-tap` (installed as `BigCactusLabs/tap`),
 update `Formula/dead-letter.rb` to the exact released pure-Python wheel URL and
 SHA-256 from PyPI (`dead_letter-X.Y.Z-py3-none-any.whl`, matching the original
 build checksums; `release.py status` continues to recognize historical `.tar.gz`
@@ -392,32 +375,31 @@ and watchfiles. `uvicorn` is core through MCP; its `standard`
 extra remains optional. The locked MCP graph uses `httpx2`, while `httpx` is
 still a UI extra.
 
-Homebrew commonly emits source archives. The existing tap deliberately uses
-wheels, including native binaries: blindly replacing them with sdists would
-change its build/toolchain requirements. The helper therefore uses the declared
-Homebrew Python's isolated `pip download --only-binary=:all: --no-deps --platform macosx_15_0_arm64 --python-version <py> --implementation cp`
-to select compatible wheels targeting the tap's declared macOS floor (default
-`sequoia`, macOS 15) for **Homebrew's resolved exact versions**, and validates
-every downloaded wheel's platform tag against that floor so preparing on a newer
-macOS release never silently breaks Sequoia users or `macos-15` bottle builds.
-Downloads are checked against PyPI URLs and hashes; no dependency sdist build
-hooks are run by that pip step. Any prior-version `bottle do ... end` block is
-stripped during preparation so stale bottle checksums cannot carry forward into
-the new version. Missing compatible wheels stop preparation rather than adding
-Rust/build requirements or silently retaining stale resources.
+Homebrew emits source archives, but the tap deliberately uses wheels,
+including native binaries; switching to sdists would change its build and
+toolchain requirements. The helper therefore downloads wheels for
+**Homebrew's resolved exact versions** with the declared Homebrew Python's
+isolated `pip download --only-binary=:all: --no-deps --platform macosx_15_0_arm64 --python-version <py> --implementation cp`,
+checks each against its PyPI URL and hash, and validates its platform tag
+against the tap's macOS floor (default `sequoia`, macOS 15), so preparing on a
+newer macOS cannot break Sequoia users or `macos-15` bottle builds. No
+dependency sdist build hooks run. A missing compatible wheel stops preparation
+rather than adding Rust/build requirements or keeping stale resources. Any
+prior-version `bottle do ... end` block is stripped so stale bottle checksums
+do not carry forward.
 
-A successful run changes only `Formula/dead-letter.rb` and creates three external
-review files: `formula.patch`, `preparation.json`, and `pr-body.md`. The packet
-records the base commit and patch/formula SHA-256. `brew style` runs, but package
-installation, conversion, and `brew test` are **not** claimed. Failure restores
-only the known formula output when it still matches this invocation's recorded
-state, including output a Homebrew command wrote before exiting nonzero; unrelated or concurrent edits are left for inspection. Inspect the tap
-and any partial review packet before rerunning.
-For a failed public `brew` command, the error includes the final nonempty stderr
-line, with known credential values and common token patterns redacted, control
-characters removed, and length limited.
-Empty stderr retains the instruction to inspect locally. Output from other
-commands and authenticated operations remains hidden.
+A successful run changes only `Formula/dead-letter.rb` and writes three review
+files outside the tap: `formula.patch`, `preparation.json` (base commit and
+patch/formula SHA-256), and `pr-body.md`. `brew style` runs; installation,
+conversion, and `brew test` are **not** claimed. On failure the helper restores
+the formula only when it still matches this invocation's recorded output,
+including output a Homebrew command wrote before exiting nonzero; unrelated or
+concurrent edits are left for inspection. Inspect the tap and any partial
+review packet before rerunning. A failed public `brew` command reports its
+last nonempty stderr line, with known credentials and common token patterns
+redacted, control characters removed, and length limited; with empty stderr
+it says to inspect locally. Output from other commands and authenticated
+operations stays hidden.
 
 #### 3. Review, then explicitly open a draft PR
 
@@ -564,8 +546,8 @@ only with a plugin release.
   [anthropics/claude-plugins-official#7024](https://github.com/anthropics/claude-plugins-official/issues/7024).
   The submission stays open and unlisted. The earlier rule to wait for the
   review before the next plugin tag no longer applies.
-- A third finding asks for `--locked` before the script name in a
-  `uv run` launcher. The scanner's locked-launch grammar is otherwise
+- The same re-check also asked for `--locked` before the script name in
+  the `uv run` launcher. The scanner's locked-launch grammar is otherwise
   unpublished; the local stdio smoke says nothing about it.
 - Re-run **Validate** in the portal on the exact `release` commit before
   submitting; results are per commit.
@@ -613,7 +595,7 @@ several docs:
 | Registry | Resolved manifest checksum and actual published version |
 | Plugin | Asset tag/commit, exact package pin, marketplace PR; or explicit deferral |
 | Homebrew | Formula version, tap commit, test result; or explicit deferral |
-| Discovery | Submission/listing URL and status, tested client/version; no inferred acceptance |
+| Discovery | Hosted ARD catalog updated in the site repository ([Agent Discovery](agent-discovery.md#the-ard-catalog)); submission/listing URL and status, tested client/version; no inferred acceptance |
 
 For partial failure, first identify the last successful external write. A red
 job is not proof that nothing was published. Retry a failed downstream job
@@ -683,9 +665,7 @@ consistency, not independent cryptographic attestation of the publisher.
 
 Each channel includes `status`, `detail`, `next_action`, and bounded selected
 `evidence`. JSON also includes `schema_version: 1`, target `version`, UTC
-`checked_at`, counts, and `exit_code`. The exit code is 0 only when every
-channel is `verified` or `deferred`; `missing`, `conflicting`, and
-`unable-to-verify` exit 1. An `unable-to-verify` channel records the failure
+`checked_at`, counts, and `exit_code`. An `unable-to-verify` channel records the failure
 class and message under `evidence` so a parser defect is distinguishable from
 an endpoint outage. GitHub returns HTTP 404 for resources the caller cannot
 access, so `missing` on a GitHub-hosted channel can also mean lost access.
@@ -740,14 +720,7 @@ python -m unittest discover -s tests/plugin -p test_homebrew_prepare.py -v
 
 The tests use synthetic provider responses, real temporary Git repositories,
 and fake Homebrew/pip/remote-write commands. They do not stand in for the native
-macOS acceptance checklist. Both files are also included by the existing plugin
-suite; no new scheduled status crawler or release authority is introduced.
-
-## Do Not Automate The Tap Yet
-
-Do not extend package publication to modify the tap in this pass. Cross-repo
-credentials, tests, approval, and rollback need their own design. Keep the
-manual CLI/MCP formula update visible in the completion ledger.
+macOS acceptance checklist. Both files also run in the plugin suite.
 
 ## Primary references
 
