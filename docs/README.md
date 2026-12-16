@@ -11,7 +11,7 @@ runtime contracts and historical design notes serve different purposes.
 | Follow tested Markdown, RAG, MCP, Cabinet, and audit workflows | [Conversion recipes](recipes/README.md) |
 | Convert a Gmail Takeout `.mbox` export locally | [Gmail Takeout / MBOX](reference/gmail-takeout.md) |
 | Move a Takeout export into an Obsidian vault, starting from a synthetic sample | [Takeout to Obsidian](recipes/takeout-to-obsidian.md) |
-| Import a Gmail Takeout ZIP in the local web UI (0.4.11+) | [Takeout in the local web UI](recipes/takeout-web-ui.md) |
+| Import a Gmail Takeout ZIP in the local web UI | [Takeout in the local web UI](recipes/takeout-web-ui.md) |
 | Contain MBOX parser hangs or crashes with per-message deadlines | [MBOX Workers](reference/mbox-workers.md) |
 | Resume an interrupted MBOX import | [Resumable MBOX imports](reference/mbox-resume.md) |
 | Measure or audit a full MBOX import | [MBOX Validation](reference/mbox-validation.md) |
@@ -30,7 +30,6 @@ runtime contracts and historical design notes serve different purposes.
 | Task | Read |
 | --- | --- |
 | Set up development and run the required checks | [Contributing](../CONTRIBUTING.md) |
-| Pick up an open issue with current code pointers and a first implementation slice | [October 27 development handoff](project/2026-10-27-development-groundwork.md) |
 | Orient a coding agent | [AGENTS.md](../AGENTS.md) |
 | Run quick, full, or packaging checks and read their JSON outcomes | [Verification](reference/verification.md) |
 | Change core, CLI, API, or MCP behavior | [Runtime Contracts](reference/v4-runtime-contracts.md) |
@@ -52,16 +51,17 @@ filename. Machine-readable versions live in package/distribution metadata;
 
 Open plans and current records in `docs/project/`:
 
-- [Reach & Distribution](project/reach.md): product and discovery strategy, with outstanding evidence requirements.
-- [November 5 discovery plan](project/2026-11-05-discovery-without-social-posting.md): distribution experiments without regular social posting, their priorities, and completion evidence.
+- [Reach & Distribution](project/reach.md): product and discovery strategy and its current priorities.
 - [November 30 distribution refresh](project/2026-11-30-distribution-refresh.md): the latest read-only status check of the MCP and agent-discovery channels.
 - [November 10 assistant-recommendation record](project/2026-11-10-agent-recommendation.md): whether ChatGPT and Claude name dead-letter for its tasks, and the ranked remaining discovery work.
-- [Analysis foundation checkpoint](project/2026-09-18-issue-110-analysis-foundation.md): what has landed for issue #110 and what remains.
 - [Issue #166 evaluation design](project/2026-09-28-issue-166-evaluation-design.md): the synthetic triage corpus, split, and scorer.
 - [Immutable sequencing plan](project/immutable-release-sequencing.md): the draft-first release redesign.
 
 Completed plans, earlier distribution refreshes, research spikes, and audit
-records are no longer kept on `main`. Their last published copies are in
+records are no longer kept on `main`. The October 27 development handoff,
+the November 5 discovery plan and the issue #110 analysis checkpoint are in
+[`docs/project/` at tag v0.4.13](https://github.com/BigCactusLabs/dead-letter/tree/v0.4.13/docs/project).
+Older records are in
 [`docs/project/` at tag v0.4.12](https://github.com/BigCactusLabs/dead-letter/tree/v0.4.12/docs/project),
 and the completed html-to-markdown v3 migration is at
 [its v0.4.12 path](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/reference/html-to-markdown-v3-migration.md).

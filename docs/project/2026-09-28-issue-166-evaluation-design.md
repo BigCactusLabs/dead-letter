@@ -1,10 +1,13 @@
 # Issue #166: synthetic profile evaluation design
 
-Design date: September 28, 2026. **Live evaluation not yet run.** Offline corpus,
-baseline, identity staging, scorer and metric regression tests are implemented.
-This document freezes the intended protocol before inference. It contains no model-quality results.
-The [corpus guide](../../benchmarks/analysis_eval/README.md) records current commands.
-Directory execution belongs to #165; this work does not implement it.
+Design date: September 28, 2026. Status (2026-12-16): the offline corpus,
+baseline, identity staging, scorer, review-artifact workflow and metric
+regression tests are implemented. **No human review of the labels has been
+done**, so no held-out quality claim exists; a September 28 live run against
+the model pre-labels is recorded in #196 and #197. This document freezes the
+intended protocol. It contains no model-quality results. The
+[corpus guide](../../benchmarks/analysis_eval/README.md) records current commands.
+Directory execution (#165) shipped in 0.4.9.
 
 ## Scope and review gate
 
