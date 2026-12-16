@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.13] - 2026-12-15
+
 ### Added
 
 - The email benchmark has an independently authored external corpus track in
