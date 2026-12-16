@@ -806,9 +806,11 @@ def test_html_pre_follows_the_quote_depth_of_its_zone() -> None:
         if options["thread_mode"] == "structured":
             assert code in _code_texts(body)
     structured = _converted_html(html_body, thread_mode="structured")
-    # The attribution parser strips every quote level (and the blank quote
-    # lines with them), so the block moves to the top level with its text.
-    assert structured.endswith(f"\n\nOuter.\nInner.\n{_FENCE}\x60\n{code}{_FENCE}\x60\nAfter.")
+    # The attribution parser strips every quote level while keeping blank
+    # quoted lines as paragraph breaks, so the block moves to the top level with its text.
+    assert structured.endswith(
+        f"\n\nOuter.\n\nInner.\n\n{_FENCE}\x60\n{code}{_FENCE}\x60\n\nAfter."
+    )
 
 
 def test_html_pre_left_open_by_the_html_stays_code() -> None:
