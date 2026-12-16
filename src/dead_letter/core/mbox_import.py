@@ -46,18 +46,39 @@ _TAKEOUT_HEADER_NAMES = frozenset(header for header, _field in _TAKEOUT_HEADER_F
 _TAKEOUT_HEADER_NAME_RE = re.compile(
     rb"(x-gmail-labels|message-id|x-gm-thrid)\s*:", re.IGNORECASE
 )
+_HEADER_LINE_BREAK_RE = re.compile(rb"\r\n|\r|\n")
+_HEADER_READ_CHUNK_BYTES = 8192
 
 
 def _header_block(path: Path) -> bytes:
-    """Bytes of ``path`` up to its first empty line; the parser's header
-    section always ends at or before that line."""
-    lines: list[bytes] = []
+    """Bytes of ``path`` up to its first empty physical line (CR, LF, or CRLF);
+    the parser's header section always ends at or before that line."""
+    parts: list[bytes] = []
+    carry = b""
+    line_has_content = False
     with path.open("rb") as handle:
-        for line in handle:
-            if line in (b"\n", b"\r\n"):
+        while True:
+            chunk = handle.read(_HEADER_READ_CHUNK_BYTES)
+            if not chunk:
+                if carry and line_has_content:
+                    parts.append(carry)
                 break
-            lines.append(line)
-    return b"".join(lines)
+            buf = carry + chunk
+            carry = b""
+            if buf.endswith(b"\r"):
+                carry = b"\r"
+                buf = buf[:-1]
+            pos = 0
+            for match in _HEADER_LINE_BREAK_RE.finditer(buf):
+                if match.start() == pos and not line_has_content:
+                    parts.append(buf[:pos])
+                    return b"".join(parts)
+                pos = match.end()
+                line_has_content = False
+            if pos < len(buf):
+                line_has_content = True
+            parts.append(buf)
+    return b"".join(parts)
 
 
 def _takeout_header_counts(block: bytes) -> Counter[bytes]:

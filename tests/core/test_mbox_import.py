@@ -466,3 +466,48 @@ def test_takeout_header_scan_is_linear():
     small, large = run(50_000), run(400_000)
     assert large < 2.0
     assert large < max(small, 0.001) * 40
+
+
+def test_bare_cr_header_boundary_stops_before_body_without_reparsing(tmp_path, monkeypatch):
+    from dead_letter.core.mime import parse_eml_bytes
+
+    for raw, expected_block in (
+        (
+            b"Message-ID: <one@example.org>\r\rNotes\nMessage-ID: earlier conversation\n",
+            b"Message-ID: <one@example.org>\r",
+        ),
+        (
+            b"Message-ID: <one@example.org>\r\n\rNotes\nMessage-ID: earlier conversation\n",
+            b"Message-ID: <one@example.org>\r\n",
+        ),
+        (
+            b"Message-ID: <one@example.org>\n\rNotes\nMessage-ID: earlier conversation\n",
+            b"Message-ID: <one@example.org>\n",
+        ),
+    ):
+        staged = tmp_path / "record.eml"
+        staged.write_bytes(raw)
+        assert mbox_import._header_block(staged) == expected_block
+        parsed_headers = parse_eml_bytes(raw, source="record.eml").headers
+        calls = _count_parses(monkeypatch)
+        values = mbox_import._takeout_header_values(staged, parsed_headers, strip_hidden_text=True)
+        assert values == {"message_id": "<one@example.org>"}
+        assert calls == []
+
+    # A CRLF split across the chunk boundary must not be mistaken for a blank line.
+    pad = b"X-Pad: " + b"a" * (mbox_import._HEADER_READ_CHUNK_BYTES - len(b"X-Pad: ") - 1)
+    split_raw = pad + b"\r\nMessage-ID: <split@example.org>\r\n\r\nBody\r\nMessage-ID: <body@example.org>\r\n"
+    staged = tmp_path / "split.eml"
+    staged.write_bytes(split_raw)
+    assert mbox_import._header_block(staged) == pad + b"\r\nMessage-ID: <split@example.org>\r\n"
+    parsed_headers = parse_eml_bytes(split_raw, source="split.eml").headers
+    calls = _count_parses(monkeypatch)
+    assert mbox_import._takeout_header_values(staged, parsed_headers, strip_hidden_text=True) == {
+        "message_id": "<split@example.org>"
+    }
+    assert calls == []
+
+    # A leading bare CR starts with an empty line (no headers).
+    leading = tmp_path / "leading.eml"
+    leading.write_bytes(b"\rMessage-ID: <body@example.org>\n")
+    assert mbox_import._header_block(leading) == b""
