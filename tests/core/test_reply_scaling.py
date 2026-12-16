@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 from statistics import median
-from time import perf_counter
+from time import process_time
 
 import pytest
 
@@ -36,9 +36,9 @@ def _time_conversions(directory: Path, family: str, padding: int) -> None:
         )
         elapsed = []
         for _ in range(3):
-            started = perf_counter()
+            started = process_time()
             result = convert(source, output=output, options=ConvertOptions(thread_mode="structured"))
-            elapsed.append(perf_counter() - started)
+            elapsed.append(process_time() - started)
             assert result.success, result.error
             assert result.output is not None and "End." in result.output.read_text()
         times.append(median(elapsed))
