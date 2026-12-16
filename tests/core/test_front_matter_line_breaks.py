@@ -187,6 +187,8 @@ def test_convert_unicode_line_breaks_in_subject_and_attachment_names_round_trip(
     block = _front_block(result.output.read_text(encoding="utf-8"))
     loaded = yaml.safe_load(block)
     assert loaded["subject"] == result.subject == "Plan\u2028B"
-    assert loaded["attachments"] == result.attachments == ["q3\x85final.pdf"]
+    # Attachment names are made safe first: a control character such as NEL
+    # becomes "_", so a name never carries a line break into the front matter.
+    assert loaded["attachments"] == result.attachments == ["q3_final.pdf"]
     assert block.splitlines() == block.split("\n")[:-1]
     assert "\u2028" not in block and "\u2029" not in block and "\x85" not in block
