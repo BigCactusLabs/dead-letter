@@ -1,8 +1,9 @@
 """Internal single-message worker. Not a public command or a security sandbox.
 
-A budgeted worker is launched as a script by file path, so this module's top
-level must import only the standard library: resource limits are applied before
-any ``dead_letter`` package, MIME parser or native extension is imported.
+Every worker is launched as a script by file path, so this module's top level
+must import only the standard library: lifetime bounds, core-dump limits, and
+any resource budgets are applied before any ``dead_letter`` package, MIME
+parser or native extension is imported.
 """
 
 from __future__ import annotations
@@ -192,11 +193,14 @@ def _bound_lifetime() -> None:
     * A real-time timer raises SIGALRM at the deadline. SIGALRM keeps its
       default action, so the kernel ends the process even while native code
       holds the GIL; no Python handler has to run.
-    * A daemon thread blocks reading stdin, a pipe whose only write end the
-      parent holds. Every parent exit, SIGKILL included, closes it, and EOF
-      ends the worker. This works on Linux and macOS alike, unlike Linux's
-      PR_SET_PDEATHSIG; it runs once the GIL is free, and the timer bounds
-      the rest.
+    * A daemon thread watches stdin, a pipe whose only write end the parent
+      holds, and the parent pid. Every parent exit, SIGKILL included, closes
+      the pipe or reparents the worker, and the watcher ends the worker. The
+      pid check also covers a process forked by the host that inherits the
+      pipe write end and keeps it open (#383). This works on Linux and macOS
+      alike, unlike Linux's PR_SET_PDEATHSIG; it runs once the GIL is free,
+      and the timer bounds the rest. Note that on macOS attaching a debugger
+      with ptrace can reparent the worker and trigger this exit.
     """
     value = os.environ.get(LIFETIME_ENV)
     if value is None or os.name != "posix":
@@ -204,6 +208,7 @@ def _bound_lifetime() -> None:
     seconds = float(value)
     if not math.isfinite(seconds) or seconds <= 0:
         raise ValueError("Invalid worker lifetime")
+    import select
     import signal
     import threading
 
@@ -214,8 +219,18 @@ def _bound_lifetime() -> None:
     signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
     signal.setitimer(signal.ITIMER_REAL, min(seconds, _MAX_TIMER_SECONDS))
 
+    parent_pid = os.getppid()
+
     def watch_parent() -> None:
         while True:
+            if os.getppid() != parent_pid:
+                os._exit(1)
+            try:
+                ready, _, _ = select.select([0], [], [], 0.1)
+            except (OSError, ValueError):
+                ready = [0]
+            if not ready:
+                continue
             try:
                 data = os.read(0, 1)
             except OSError:

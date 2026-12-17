@@ -173,13 +173,12 @@ def validate_timeout(value: float | None) -> None:
 
 
 def _worker_command(request: Path, *budget_args: str) -> list[str]:
-    # -I excludes CWD/PYTHONPATH shadowing. The package must be installed in this
-    # interpreter (including uv's editable install); do not invoke a shell/uvx.
-    if not budget_args:
-        return [sys.executable, "-I", "-m", "dead_letter._mbox_worker", str(request)]
-    # Budgeted: run the worker file as a script so importing the dead_letter
-    # package (and its parsers) waits until limits are applied. -I keeps the
-    # script directory off sys.path; -B disables bytecode writes.
+    # Run the worker file as a script so lifetime bounds, core-dump limits, and
+    # any resource budgets apply before importing dead_letter and its parsers.
+    # -I excludes CWD/PYTHONPATH and keeps the script directory off sys.path
+    # (the package must be installed in this interpreter, including uv's
+    # editable install; do not invoke a shell/uvx). -B disables bytecode writes
+    # so imports never write files against an output limit.
     script = str(Path(_mbox_worker.__file__).resolve())
     return [sys.executable, "-I", "-B", script, str(request), *budget_args]
 
@@ -466,7 +465,7 @@ def convert_record_isolated(
             "options": asdict(options), "bundles": bundles, "unescape": unescape,
         }, ensure_ascii=True), encoding="utf-8")
         try:
-            # Without budgets, launch exactly as before this option existed.
+            # Without budgets, pass no budget arguments or nonce.
             nonce = secrets.token_hex(16)
             budget_args = (*budgets.worker_args(), f"nonce={nonce}") if budgets.requested() else ()
             if cancel_requested is not None:

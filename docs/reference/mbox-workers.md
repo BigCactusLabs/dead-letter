@@ -141,7 +141,7 @@ convert_mbox("archive.mbox", output="markdown", timeout_seconds=60,
 Each value is a positive integer. A budget without `--mbox-timeout`
 (`timeout_seconds`) is a usage error, reported before any conversion or output.
 The wall-clock timeout remains the universal backstop on every platform.
-On Linux and macOS each worker also enforces its own deadline one second after the timeout (a worker ended by its own `SIGALRM` is reported as `mbox_message_timeout`), and exits when its parent's end of a stdin pipe closes, so a worker does not outlive a stopped or killed CLI. While native code holds the GIL, only that deadline applies.
+On Linux and macOS each worker also enforces its own deadline one second after the timeout (a worker ended by its own `SIGALRM` is reported as `mbox_message_timeout`), and exits when its parent's end of a stdin pipe closes or its parent pid changes (reparenting), so a worker does not outlive a stopped or killed parent even if a forked helper keeps the pipe open. Both bounds are armed before the worker imports `dead_letter` or its parsers. While native code holds the GIL, only that deadline applies.
 
 | Control | CLI / Python | Linux | macOS | Windows | Mechanism and limitation |
 | --- | --- | --- | --- | --- | --- |
@@ -154,18 +154,18 @@ drops a requested control. An unsupported control fails with
 `mbox_budget_unsupported`, including Windows output size combined with otherwise
 supported CPU/memory flags. Other platforms remain unsupported.
 
-A budgeted worker is launched differently from an unbudgeted one. Instead of
-`python -I -m dead_letter._mbox_worker`, the parent runs the installed worker
-file as a script: `python -I -B <path>/_mbox_worker.py`. Importing a module
-with `-m` would first import the `dead_letter` package and its MIME and HTML
-libraries. As a script, the worker imports only the standard library, applies
-its limits, and only then imports `dead_letter`. `-I` keeps the script
-directory off `sys.path`, and `-B` disables `.pyc` writes, so imports never
-write files against the output limit. Unbudgeted launches keep the `-m`
-command unchanged. No `preexec_fn` is used; CPython documents it as unsafe in
-threaded parents. The limits reach the worker as parent-generated arguments;
-email content cannot set them. The interpreter/stdlib bootstrap before limit
-application is not itself a guaranteed bounded allocation phase.
+Every worker is launched by running the installed worker file as a script
+(`python -I -B <path>/_mbox_worker.py`) rather than `python -m`. Importing a
+module with `-m` would first import the `dead_letter` package and its MIME and
+HTML libraries. As a script, the worker imports only the standard library, arms
+its lifetime bounds, disables core dumps, and applies any requested resource
+limits before importing `dead_letter`. `-I` keeps the script directory off
+`sys.path`, and `-B` disables `.pyc` writes, so imports never write files
+against an output limit. No `preexec_fn` is used; CPython documents it as
+unsafe in threaded parents. Resource limits reach the worker as
+parent-generated arguments; email content cannot set them. The
+interpreter/stdlib bootstrap before limit application is not itself a
+guaranteed bounded allocation phase.
 
 ### POSIX limits
 
@@ -337,7 +337,7 @@ Parent publication still uses the existing writers: a file can be visible while
 being copied, and ordinary exceptions trigger cleanup. Output plus report receipt
 are **not one transaction**. Parent SIGKILL/power loss, repeated interruption
 during cleanup, and a machine-wide resource failure remain outside recovery
-guarantees; after a parent SIGKILL the worker still stops (on Linux and macOS), but temporary directories can remain. The CLI handles SIGTERM and SIGHUP like Ctrl-C unless they were already ignored or handled. A worker's own deadline is armed after its interpreter imports the package, and a process forked by the host application while a conversion runs can delay parent-death detection until that deadline. Reruns remain collision-safe, not deduplicated or resumable, unless
+guarantees; after a parent SIGKILL the worker still stops (on Linux and macOS), but temporary directories can remain. If the parent dies during worker interpreter startup while a forked helper holds the pipe open, only the worker's own deadline stops it. The CLI handles SIGTERM and SIGHUP like Ctrl-C unless they were already ignored or handled. Reruns remain collision-safe, not deduplicated or resumable, unless
 you opt into the `--mbox-resume` journal (see
 [resumable MBOX imports](mbox-resume.md)). See the
 [base Takeout contract](gmail-takeout.md) for immutable-source and dialect limits.

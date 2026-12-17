@@ -195,7 +195,7 @@ def test_default_budgets_add_no_worker_arguments():
     assert isolation.WorkerBudgets().requested() == []
     assert isolation.WorkerBudgets().worker_args() == ()
     assert isolation._worker_command(Path("request.json")) == [
-        sys.executable, "-I", "-m", "dead_letter._mbox_worker", "request.json",
+        sys.executable, "-I", "-B", str(Path(worker.__file__).resolve()), "request.json",
     ]
     assert isolation.WorkerBudgets(1, 2, 3).worker_args() == ("memory_mib=1", "cpu_seconds=2", "max_output_mib=3")
 
