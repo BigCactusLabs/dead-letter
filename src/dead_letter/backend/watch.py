@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
+import sys
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
@@ -26,14 +28,158 @@ def _is_appledouble(path: Path) -> bool:
     return is_appledouble_sidecar(path)
 
 
+def _os_canonical_path(path: Path, *, directory_only: bool = False) -> Path:
+    """Return the filesystem's canonical spelling for an existing path."""
+    if sys.platform == "darwin":
+        try:
+            import fcntl
+
+            get_path = fcntl.F_GETPATH  # type: ignore[attr-defined]
+            flags = os.O_RDONLY | (getattr(os, "O_DIRECTORY", 0) if directory_only else 0)
+            fd = os.open(path, flags)
+        except (ImportError, AttributeError, OSError):
+            pass
+        else:
+            try:
+                # F_GETPATH fills a MAXPATHLEN (1024 byte) buffer and NUL-terminates it.
+                raw = fcntl.fcntl(fd, get_path, bytes(1024))
+                if b"\0" in raw:
+                    spelled = os.fsdecode(raw.split(b"\0", 1)[0])
+                    if spelled and Path(spelled).is_absolute():
+                        # RustNotify rejects surrogate-escaped non-UTF-8 strings.
+                        spelled.encode("utf-8")
+                        return Path(spelled)
+            except (OSError, UnicodeEncodeError):
+                pass
+            finally:
+                os.close(fd)
+    try:
+        resolved = os.path.realpath(path, strict=True)
+        resolved.encode("utf-8")
+        return Path(resolved)
+    except (OSError, UnicodeEncodeError):
+        return path
+
+
+def _registration_path(resolved: Path) -> Path:
+    """Return the spelling the OS reports for an existing Watch directory.
+
+    Native watchers report events under the filesystem's own spelling of the
+    watched directory, which can differ from a user-chosen spelling that names
+    the same directory (letter case, Unicode normalization, firmlinks).
+    """
+    return _os_canonical_path(resolved, directory_only=True)
+
+
+class _WatchRoot:
+    """Map paths below one Watch directory, whichever spelling names them."""
+
+    __slots__ = ("registration", "display", "_stat")
+
+    def __init__(self, registration: Path, display: Path | None = None) -> None:
+        self.registration = registration
+        self.display = registration if display is None else display
+        try:
+            root_stat: os.stat_result | None = registration.stat()
+        except OSError:
+            root_stat = None
+        # Volumes without inode information only get the lexical match.
+        self._stat = root_stat if root_stat is not None and root_stat.st_ino else None
+
+    def relative(self, candidate: Path) -> Path | None:
+        """Return the suffix of `candidate` below this root, or None."""
+        if candidate.is_relative_to(self.registration):
+            return candidate.relative_to(self.registration)
+        if candidate.is_relative_to(self.display):
+            return candidate.relative_to(self.display)
+        if self._stat is None:
+            return None
+        for ancestor in (candidate, *candidate.parents):
+            try:
+                if os.path.samestat(ancestor.stat(), self._stat):
+                    return candidate.relative_to(ancestor)
+            except OSError:
+                continue
+        return None
+
+    def key(self, candidate: Path) -> Path | None:
+        """Return the canonical spelling of `candidate` below this root, or None."""
+        relative = self.relative(candidate)
+        if relative is None:
+            return None
+        joined = self.registration / relative
+        if self._stat is None or relative == Path("."):
+            return joined
+        # Canonicalize existing components below the root so case or NFD aliases
+        # of nested folders/files produce the same key as OS events.
+        tail: list[str] = []
+        current = joined
+        while current != self.registration and current != current.parent:
+            if current.exists():
+                canonical = _os_canonical_path(current)
+                if canonical.is_relative_to(self.registration):
+                    return canonical.joinpath(*reversed(tail)) if tail else canonical
+                break
+            tail.append(current.name)
+            current = current.parent
+        return joined
+
+
+try:
+    from watchfiles._rust_notify import WatchfilesRustInternalError as _RustWatcherError
+except ImportError:  # pragma: no cover - depends on the watchfiles build
+    _RustWatcherError = None
+
+_PERMISSION_MARKERS = (
+    "permission denied",
+    "access is denied",
+    "os error 13",
+    "os error 5",
+    "eacces",
+    "operation not permitted",
+)
+
+
+def _leaf_exceptions(exc: BaseException) -> Iterator[BaseException]:
+    if isinstance(exc, BaseExceptionGroup):
+        for inner in exc.exceptions:
+            yield from _leaf_exceptions(inner)
+    else:
+        yield exc
+
+
+def _is_watcher_error(exc: BaseException) -> bool:
+    if _RustWatcherError is not None and isinstance(exc, _RustWatcherError):
+        return True
+    return type(exc).__name__ == "WatchfilesRustInternalError"
+
+
+def _watcher_error_clause(exc: BaseException) -> str:
+    """Isolate the OS/notify diagnostic clause so pathnames cannot spoof classification."""
+    text = str(exc)
+    about_idx = text.rfind(" about [")
+    if about_idx != -1:
+        text = text[:about_idx]
+    return text.rsplit(": ", 1)[-1].lower()
+
+
+def _is_permission_error(exc: BaseException) -> bool:
+    if isinstance(exc, OSError):
+        return isinstance(exc, PermissionError) or exc.errno in {errno.EACCES, errno.EPERM}
+    if _is_watcher_error(exc):
+        clause = _watcher_error_clause(exc)
+        return any(marker in clause for marker in _PERMISSION_MARKERS)
+    return False
+
+
 class _JobCreator(Protocol):
     async def create_job(self, request: JobCreateRequest, *, origin: str = "manual") -> object: ...
 
 
 class _EmlFilter(DefaultFilter):
-    def __init__(self, root: Path | None = None, jobs: _JobCreator | None = None) -> None:
+    def __init__(self, root: Path | _WatchRoot | None = None, jobs: _JobCreator | None = None) -> None:
         super().__init__()
-        self.root = root
+        self.root = root if root is None or isinstance(root, _WatchRoot) else _WatchRoot(root)
         self.jobs = jobs
 
     def in_cabinet(self, path: Path) -> bool:
@@ -45,9 +191,9 @@ class _EmlFilter(DefaultFilter):
             return False
         candidate = Path(path)
         if self.root is not None:
-            if not candidate.is_relative_to(self.root):
+            relative = self.root.relative(candidate)
+            if relative is None:
                 return False
-            relative = candidate.relative_to(self.root)
         else:
             relative = candidate
         if any(part.startswith("_batch-") for part in relative.parts[:-1]):
@@ -117,6 +263,7 @@ class WatchManager:
         self._stop_event: asyncio.Event | None = None
         self._status = WatchStatus()
         self._file_filter = _EmlFilter()
+        self._root: _WatchRoot | None = None
         self._upload_paths: Counter[Path] = Counter()
         self._recent_paths: OrderedDict[Path, tuple[float, _FileSignature | None]] = OrderedDict()
         self._dot_underscore_paths: set[Path] = set()
@@ -146,12 +293,27 @@ class WatchManager:
             # A final change may still be in the filesystem event queue.
             self._remember_recent_path(path)
 
+    def _key(self, path: Path) -> Path:
+        """Spell a path below the active Watch root as the watcher reports it."""
+        if self._root is None:
+            return path
+        key = self._root.key(path)
+        return path if key is None else key
+
+    def _is_reserved_upload(self, key: Path) -> bool:
+        # Reservations keep the spelling they were made with: one made before
+        # start() registered the Watch root is matched by its key here.
+        return key in self._upload_paths or any(self._key(path) == key for path in self._upload_paths)
+
     def suppress_path(self, path: str | Path) -> None:
-        self._remember_recent_path(Path(path).expanduser().resolve())
+        resolved = Path(path).expanduser().resolve()
+        if self._status.active and self._root is not None and self._root.relative(resolved) is None:
+            return
+        self._remember_recent_path(resolved)
 
     def release_suppressed_path(self, path: str | Path) -> None:
         """Withdraw a suppression whose upload did not become a job."""
-        self._recent_paths.pop(Path(path).expanduser().resolve(), None)
+        self._recent_paths.pop(self._key(Path(path).expanduser().resolve()), None)
 
     async def start(self, path: str, options: dict[str, object], job_manager: _JobCreator) -> None:
         # A previous session whose task is still shutting down (an unfinished
@@ -171,14 +333,18 @@ class WatchManager:
             raise ValueError(f"path is not a directory: {path}")
 
         job_options = JobOptions.model_validate(options)
-        self._file_filter = _EmlFilter(resolved, job_manager)
+        # Register and key paths with the spelling the OS reports; status keeps
+        # the user's spelling, which the UI compares with the saved Inbox.
+        watch_dir = _registration_path(resolved)
+        self._root = _WatchRoot(watch_dir, resolved)
+        self._file_filter = _EmlFilter(self._root, job_manager)
         self._recent_paths.clear()
         self._dot_underscore_paths.clear()
         self._snapshot_dot_underscore.clear()
         self._stop_event = asyncio.Event()
         self._status = WatchStatus(active=True, path=str(resolved))
         snapshot_taken = asyncio.Event()
-        task = asyncio.create_task(self._watch_loop(resolved, job_options, job_manager, snapshot_taken))
+        task = asyncio.create_task(self._watch_loop(watch_dir, job_options, job_manager, snapshot_taken))
         self._task = task
         # Return once live monitoring is registered and the startup snapshot has
         # been taken after it, so a file created after start() returns is seen by
@@ -268,6 +434,16 @@ class WatchManager:
             await live_task
         except asyncio.CancelledError:
             cancelled = True
+        except BaseExceptionGroup as exc:
+            cancelled_group, rest = exc.split(asyncio.CancelledError)
+            if cancelled_group is not None:
+                cancelled = True
+            if rest is not None:
+                ordinary, fatal = rest.split(Exception)
+                if ordinary is not None:
+                    self._record_failure(None, ordinary)
+                if fatal is not None:
+                    raise fatal
         except Exception as exc:  # pragma: no cover - defensive watcher guard
             self._record_failure(None, exc)
         finally:
@@ -302,7 +478,7 @@ class WatchManager:
             received: list[Path] = []
             batch_dot_underscore: set[Path] = set()
             for raw_path in raw_paths:
-                resolved = raw_path.resolve()
+                resolved = self._key(raw_path.resolve())
                 received.append(resolved)
                 if raw_path.name.startswith("._"):
                     batch_dot_underscore.add(resolved)
@@ -458,7 +634,14 @@ class WatchManager:
         stable_path = await self._wait_for_stable_file(candidate)
         if stable_path is None:
             return False
-        if not self._is_within_active_watch_root(stable_path) or self._file_filter.in_cabinet(stable_path):
+        stable_path = self._key(stable_path)
+        root = self._active_root()
+        relative = None if root is None else root.relative(stable_path)
+        if (
+            relative is None
+            or any(part.startswith("_batch-") for part in relative.parts[:-1])
+            or self._file_filter.in_cabinet(stable_path)
+        ):
             return True
         if (
             candidate.name.startswith("._")
@@ -477,7 +660,7 @@ class WatchManager:
         self._status.files_detected += 1
         request = JobCreateRequest(
             mode="file",
-            input_path=str(stable_path),
+            input_path=str(self._display_path(stable_path)),
             options=options,
         )
         created_job = await job_manager.create_job(request, origin="watch")
@@ -508,7 +691,7 @@ class WatchManager:
                 candidate = root_path / name
                 if not file_filter(Change.added, str(candidate)):
                     continue
-                resolved = candidate.resolve()
+                resolved = self._key(candidate.resolve())
                 if name.startswith("._"):
                     dot_underscore.add(resolved)
                 startup_paths.append(resolved)
@@ -536,9 +719,10 @@ class WatchManager:
             self._recent_paths.popitem(last=False)
 
     def _is_recent_duplicate(self, path: Path, received_at: float | None = None) -> bool:
-        if path in self._upload_paths:
+        key = self._key(path)
+        if self._is_reserved_upload(key):
             return True
-        entry = self._recent_paths.get(path)
+        entry = self._recent_paths.get(key)
         if entry is None:
             return False
         seen_at, signature = entry
@@ -549,21 +733,54 @@ class WatchManager:
         now = monotonic()
         self._expire_recent_paths(now)
         signature = _file_signature(path)
-        self._recent_paths[path] = (now, signature)
-        self._recent_paths.move_to_end(path)
+        key = self._key(path)
+        self._recent_paths[key] = (now, signature)
+        self._recent_paths.move_to_end(key)
         return signature
 
-    def _is_within_active_watch_root(self, path: Path) -> bool:
+    def _active_root(self) -> _WatchRoot | None:
         if self._status.path is None:
-            return False
-        watch_root = Path(self._status.path).resolve()
-        return path.is_relative_to(watch_root)
+            return None
+        if self._root is None or str(self._root.display) != self._status.path:
+            return _WatchRoot(Path(self._status.path).resolve())
+        return self._root
 
-    def _record_failure(self, path: Path | None, exc: Exception) -> None:
+    def _is_within_active_watch_root(self, path: Path) -> bool:
+        root = self._active_root()
+        return root is not None and root.relative(path) is not None
+
+    def _display_path(self, path: Path) -> Path:
+        """Spell a path below the Watch root with the user's chosen root spelling."""
+        root = self._root
+        relative = None if root is None else root.relative(path)
+        return path if root is None or relative is None else root.display / relative
+
+    def _record_failure(self, path: Path | None, exc: BaseException) -> None:
+        # Watcher failures arrive wrapped in (possibly nested) exception groups
+        # whose own message says nothing; report the leaf that caused them.
+        leaves = list(_leaf_exceptions(exc)) or [exc]
+        leaf = next((item for item in leaves if _is_permission_error(item)), leaves[0])
+        if path is not None:
+            error_path: str | None = str(path.resolve())
+        elif isinstance(leaf, OSError) and leaf.filename:
+            error_path = str(leaf.filename)
+        else:
+            error_path = None
+        detail = str(leaf) or leaf.__class__.__name__
+        if _is_permission_error(leaf):
+            code = "watch_permission_denied"
+            context_path = error_path or self._status.path
+            if context_path and context_path not in detail:
+                message = f"Watch cannot read {context_path}: {detail}"
+            else:
+                message = f"Watch cannot read a path below the watched folder: {detail}"
+        else:
+            code = "watch_processing_error"
+            message = detail
         self._status.failed_events += 1
         self._status.last_error = ErrorItem(
-            path=str(path.resolve()) if path is not None else None,
-            code="watch_processing_error",
-            message=str(exc) or exc.__class__.__name__,
+            path=error_path,
+            code=code,
+            message=message,
             stage="backend",
         )

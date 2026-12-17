@@ -919,10 +919,10 @@ def create_app(
 
         def suppress_if_watched(path: Path) -> None:
             watch_status = watcher.status()
-            if watch_status.active and watch_status.path:
-                watch_path = Path(watch_status.path).expanduser().resolve()
-                if path.is_relative_to(watch_path) and hasattr(watcher, "suppress_path"):
-                    watcher.suppress_path(path)
+            # The watcher decides membership itself: it also recognizes the
+            # upload under another spelling of its root (case, firmlinks).
+            if watch_status.active and watch_status.path and hasattr(watcher, "suppress_path"):
+                watcher.suppress_path(path)
 
         imported: PublishedUpload | None = None
         try:
