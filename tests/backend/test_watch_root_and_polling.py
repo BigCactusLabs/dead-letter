@@ -6,6 +6,7 @@ import asyncio
 import errno
 import os
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -676,3 +677,93 @@ async def test_macos_nfd_and_data_volume_spellings_deliver_live_events(tmp_path:
         finally:
             await manager.stop()
             mail.unlink(missing_ok=True)
+
+
+# --- non-regular files under the Watch root ----------------------------------
+
+
+class _FifoRescue:
+    """Open blocked FIFO readers for writing after a deadline so a hang fails instead of stalling the run."""
+
+    def __init__(self, *fifos: Path, after: float = 5.0) -> None:
+        self.fifos = list(fifos)
+        self.after = after
+        self.rescued = False
+        self._done = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self) -> None:
+        if self._done.wait(self.after):
+            return
+        while not self._done.is_set():
+            for fifo in self.fifos:
+                try:
+                    fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+                except OSError:
+                    continue  # ENXIO: nothing is blocked reading it
+                os.close(fd)
+                self.rescued = True
+            self._done.wait(0.05)
+
+    def __enter__(self) -> _FifoRescue:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self._done.set()
+        self._thread.join()
+
+
+@pytest.mark.anyio
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")
+async def test_fifo_present_at_start_does_not_block_watch(inbox: Path, watch_backend: str) -> None:
+    fifo = inbox / "pipe.eml"
+    os.mkfifo(fifo)
+    (inbox / "sub").mkdir()
+    nested = inbox / "sub" / "pipe.eml"
+    os.mkfifo(nested)
+    jobs = _Jobs()
+    manager = WatchManager(browser=FilesystemBrowser(root=inbox.parent), stable_poll_interval=0.005)
+    with _FifoRescue(fifo, nested) as rescue:
+        await manager.start(str(inbox), {}, jobs)
+        try:
+            (inbox / "real.eml").write_bytes(b"Subject: real\n\n")
+            await _wait_for(lambda: jobs.requests or rescue.rescued)
+            await asyncio.sleep(0.5)
+        finally:
+            await manager.stop()
+    assert not rescue.rescued, "Watch opened a FIFO and blocked the event loop"
+    assert [Path(r.input_path).name for r in jobs.requests] == ["real.eml"]
+
+
+@pytest.mark.anyio
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")
+async def test_fifo_created_while_watch_runs_does_not_block_watch(inbox: Path, watch_backend: str) -> None:
+    fifo = inbox / "pipe.eml"
+    jobs = _Jobs()
+    manager = WatchManager(browser=FilesystemBrowser(root=inbox.parent), stable_poll_interval=0.005)
+    with _FifoRescue(fifo) as rescue:
+        await manager.start(str(inbox), {}, jobs)
+        try:
+            os.mkfifo(fifo)
+            await asyncio.sleep(1.0)  # let the watcher report the FIFO first
+            (inbox / "real.eml").write_bytes(b"Subject: real\n\n")
+            await _wait_for(lambda: jobs.requests or rescue.rescued)
+            await asyncio.sleep(0.5)
+        finally:
+            await manager.stop()
+    assert not rescue.rescued, "Watch opened a FIFO and blocked the event loop"
+    assert [Path(r.input_path).name for r in jobs.requests] == ["real.eml"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or not hasattr(os, "mkfifo"), reason="F_GETPATH open is macOS-only")
+def test_os_canonical_path_open_does_not_block_if_fifo_passes_type_check(
+    inbox: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A path swapped for a FIFO between the stat and the open must not block the open."""
+    fifo = inbox / "pipe.eml"
+    os.mkfifo(fifo)
+    monkeypatch.setattr(watch.stat, "S_ISREG", lambda _mode: True)
+    with _FifoRescue(fifo) as rescue:
+        watch._os_canonical_path(fifo)
+    assert not rescue.rescued, "_os_canonical_path opened a FIFO without O_NONBLOCK"

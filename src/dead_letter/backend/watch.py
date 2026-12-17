@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import os
+import stat
 import sys
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterable, Iterator
@@ -35,7 +36,15 @@ def _os_canonical_path(path: Path, *, directory_only: bool = False) -> Path:
             import fcntl
 
             get_path = fcntl.F_GETPATH  # type: ignore[attr-defined]
-            flags = os.O_RDONLY | (getattr(os, "O_DIRECTORY", 0) if directory_only else 0)
+            # Open only directories and regular files: opening a FIFO or device
+            # can block the event loop (a FIFO with no writer never returns).
+            mode = os.stat(path).st_mode
+            if not (stat.S_ISDIR(mode) or (stat.S_ISREG(mode) and not directory_only)):
+                raise OSError(errno.EINVAL, "not a directory or regular file", str(path))
+            # O_NONBLOCK guards against the path being replaced after the stat.
+            flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOCTTY", 0)
+            if directory_only:
+                flags |= getattr(os, "O_DIRECTORY", 0)
             fd = os.open(path, flags)
         except (ImportError, AttributeError, OSError):
             pass
