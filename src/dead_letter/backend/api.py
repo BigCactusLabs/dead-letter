@@ -52,6 +52,7 @@ from dead_letter.backend.schemas import (
     MboxJobCreateRequest,
     MboxResumableJobsResponse,
     OpenFolderResponse,
+    SettingsLoadError,
     SettingsResponse,
     SettingsUpdateRequest,
     WatchStartRequest,
@@ -747,11 +748,24 @@ def create_app(
         except RuntimeError as exc:
             return _error_response(409, code="invalid_request", message=str(exc), path=job_id)
 
-    @app.get("/api/settings", response_model=SettingsResponse, status_code=200)
+    @app.get(
+        "/api/settings",
+        response_model=SettingsResponse,
+        response_model_exclude_unset=True,
+        status_code=200,
+    )
     async def get_settings() -> SettingsResponse:
-        configured = app.state.settings.load()
+        result = app.state.settings.load_result()
+        configured = result.settings
         if configured is None:
-            return SettingsResponse(configured=False, inbox_path=None, cabinet_path=None)
+            if result.error is None:
+                return SettingsResponse(configured=False, inbox_path=None, cabinet_path=None)
+            return SettingsResponse(
+                configured=False,
+                inbox_path=None,
+                cabinet_path=None,
+                load_error=SettingsLoadError(code=result.error.code, message=result.error.message),
+            )
         return SettingsResponse(
             configured=True,
             inbox_path=str(configured.inbox_path),
@@ -761,6 +775,7 @@ def create_app(
     @app.put(
         "/api/settings",
         response_model=SettingsResponse,
+        response_model_exclude_unset=True,
         status_code=200,
         responses={400: ERROR_RESPONSES[400], 500: ERROR_RESPONSES[500]},
     )

@@ -25,7 +25,13 @@
            ">
         <button class="setup-modal-close" @click="$store.settings.dismissSetup()" aria-label="Close">&times;</button>
 
-        <div class="setup-blurb">
+        <div class="setup-load-error" role="alert"
+             x-show="$store.settings.loadError" x-cloak>
+          <p><strong>Saved workspace settings could not be used.</strong></p>
+          <p x-text="$store.settings.loadError ? $store.settings.loadError.message : ''"></p>
+        </div>
+
+        <div class="setup-blurb" x-show="!$store.settings.loadError">
           <p>dead-letter converts <strong>.eml</strong> files into clean Markdown.</p>
           <p>To get started, set up two folders: an <strong>Inbox</strong> where you drop email files for processing, and a <strong>Cabinet</strong> where converted results are saved.</p>
         </div>
@@ -77,7 +83,7 @@
       <div class="setup-banner"
            x-show="$store.settings.needsSetup && !setupBannerDismissed"
            x-cloak>
-        <span>Workspace not configured</span>
+        <span x-text="$store.settings.loadError ? 'Saved workspace settings could not be used' : 'Workspace not configured'">Workspace not configured</span>
         <button class="setup-banner-action"
                 @click="$store.settings.showSetupModal = true">Set up now</button>
         <button class="setup-banner-close"
