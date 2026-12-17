@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `strip_hidden_text` removes additional invisible CSS and Unicode
+  prompt-injection carriers while keeping visible text and sanctioned scripts
+  intact: low effective opacity (`<= 0.05`, including compounded ancestor
+  opacity), off-screen `position:absolute|fixed` (`left`/`top <= -1000px`),
+  zero-axis `transform:scale(0)` / `scale` on transformable boxes, unsanctioned
+  Unicode variation selectors (using checked-in Unicode 18.0 and IVD 2026-08-03
+  tables), default-ignorable invisible format controls (preserving single
+  valid script/emoji joiners, word-final joiners after a virama or a
+  dual-joining letter, and single `U+200B` in Thai/Lao/Khmer/Myanmar),
+  interlinear annotations, and bidi overrides (downgraded to embeddings in
+  bodies and removed in headers/identifiers) (#389).
+
 ### Changed
 
 - Claude plugin 0.4.16 pins package 0.4.13 (`dead-letter==0.4.13`), moves its
@@ -17,21 +31,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A bold Outlook or Windows Mail reply header without a separator now needs a
   To or Subject field after its From and Sent/Date pair. Receipts with just
   the pair stay in the current message (#373).
+- `idna>=3.10` is now a direct runtime dependency (previously only
+  transitive); the Unicode pass uses it to validate link hosts with UTS #46
+  rules (#389).
 
 ### Fixed
 
-- Extend `strip_hidden_text` to remove additional invisible CSS and Unicode
-  prompt-injection carriers while keeping visible text and sanctioned scripts
-  intact: low effective opacity (`<= 0.05`, including compounded ancestor
-  opacity), off-screen `position:absolute|fixed` (`left`/`top <= -1000px`),
-  zero-axis `transform:scale(0)` / `scale` on transformable boxes, unsanctioned
-  Unicode variation selectors (using checked-in Unicode 18.0 and IVD 2026-08-03
-  tables), default-ignorable invisible format controls (preserving single
-  valid script/emoji joiners, word-final joiners after a virama or a
-  dual-joining letter, and single `U+200B` in Thai/Lao/Khmer/Myanmar),
-  interlinear annotations, and bidi overrides (downgraded to embeddings in
-  bodies and removed in headers/identifiers). RGI emoji subdivision flags
-  (England, Scotland, Wales) are now preserved (#389).
+- `strip_hidden_text` now keeps RGI emoji subdivision flags (England,
+  Scotland, Wales) intact instead of removing their tag characters (#389).
 - Use the shortened analysis attempts directory on Windows extended paths
   when an oversized component reports error 123 (#393).
 - Long analysis output names that fall back to `.dl-<sha256>.attempts` now
