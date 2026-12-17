@@ -682,6 +682,10 @@ def test_precheck_never_rules_out_what_the_walk_would_strip() -> None:
         '<p style="font: italic' + " " * 500 + '1px a">PAYLOAD</p>',
         '<p style="font-size:' + " " * 500 + '0">PAYLOAD</p>',
         "<style>.a{font-size:" + " " * 500 + "1px}</style><p class=a>PAYLOAD</p>",
+        # Issue #389 carriers: low opacity, off-screen position, zero scale.
+        '<div style="opacity:0.2"><p style="opacity:0.2">PAYLOAD</p></div>',
+        "<style>.a{position:absolute}</style><p class=a style='left:" + " " * 500 + "-5000px'>PAYLOAD</p>",
+        "<style>.a{transform:scale3d(1, 0, 1)}</style><p class=a>PAYLOAD</p>",
     ]
     for html in cases:
         assert may_contain_hidden_html(html) is True, html[:60]
@@ -735,6 +739,11 @@ _HIDING_DECLARATIONS = (
     "font-size:5%",
     "color:transparent",
     "clip-path:inset(50%)",
+    "opacity:0.05",
+    "position:absolute;left:-1000px",
+    "position:fixed;top:-5000px",
+    "display:block;transform:scale(0)",
+    "display:block;scale:0",
 )
 
 
@@ -748,7 +757,9 @@ def _precheck_corpus() -> list[str]:
     for attrs in ("", ' type="text/css"', ' data-note="' + "x" * 220 + '"', " media=screen" + " " * 5000):
         for open_tag in (f"<style{attrs}>", f"<STYLE{attrs}>", f"<Style{attrs}  >"):
             for rule in (".h{display:none}", ".h{display:/**/none}", ".h{d\\69splay:none}",
-                         ".h{font-size:20%}.i{font-size:20%}", "@media screen{.h{visibility:hidden}}"):
+                         ".h{font-size:20%}.i{font-size:20%}", "@media screen{.h{visibility:hidden}}",
+                         ".h{opacity:.2}.i{opacity:.2}", ".h{position:absolute;top:-5000px}",
+                         ".h{transform:scale(0)}", ".h{position:absolute;left:-600px}.i{position:absolute;left:-400px}"):
                 sheet = f"{open_tag}{rule}</style>"
                 fragment = '<div class="h"><span class="i">PAYLOAD</span></div>'
                 corpus.append(f"<html><head>{sheet}</head><body><p>Visible.</p>{fragment}</body></html>")
@@ -793,6 +804,44 @@ _VISIBLE_CORPUS = (
     "<html><head><noscript>Hello</noscript></head><body><p>World</p></body></html>",
     "plain text with no tags at all",
 )
+
+
+def test_sheet_escapes_are_resolved_once_by_precheck_and_walk() -> None:
+    from dead_letter.core.hidden_text import may_contain_hidden_html
+
+    # "\5c " is an escaped backslash: after the one decoding CSS does, the
+    # value is the literal "\2d 5000px" (an invalid offset), not "-5000px".
+    # The walk must not decode it a second time where the pre-check does not.
+    double_escaped = [
+        "<style>.p{position:absolute;left:\\5c 2d 5000px}</style><p>Visible.</p><div class=p>PAYLOAD</div>",
+        "<style>.p{position:absolute;top:\\5c 2d 5000px}</style><p>Visible.</p><div class=p>PAYLOAD</div>",
+        "<style>.h{display:\\5c 6e one}</style><p>Visible.</p><div class=h>PAYLOAD</div>",
+        "<style>.o{opacity:\\5c 30}</style><p>Visible.</p><div class=o>PAYLOAD</div>",
+        "<style>.s{transform:sc\\5c 61 le(0)}</style><p>Visible.</p><div class=s>PAYLOAD</div>",
+        # An escaped "/" never opens a comment in the decoded text either.
+        "<style>.h{display:none\\2f */;display:block}</style><p>Visible.</p><div class=h>PAYLOAD</div>",
+    ]
+    for html in double_escaped:
+        changed, walked, stats = _walk(html)
+        assert not changed and "PAYLOAD" in walked, html
+        assert stats.count == 0, html
+        cleaned, stats = _strip(html)
+        assert "PAYLOAD" in cleaned and stats.count == 0, html
+    # Escapes decoded once still hide text, and the pre-check sees them.
+    single_escaped = [
+        "<style>.p{position:absolute;left:\\2d 5000px}</style><p>Visible.</p><div class=p>PAYLOAD</div>",
+        "<style>.h{display:\\6e one}</style><p>Visible.</p><div class=h>PAYLOAD</div>",
+        "<style>.s{transform:sc\\61 le(0)}</style><p>Visible.</p><div class=s>PAYLOAD</div>",
+    ]
+    for html in single_escaped:
+        assert may_contain_hidden_html(html) is True, html
+        cleaned, stats = _strip(html)
+        assert "PAYLOAD" not in cleaned and stats.count == 1, html
+    # Parity: whenever the pre-check rules a document out, the walk agrees.
+    for html in [*double_escaped, *single_escaped]:
+        if not may_contain_hidden_html(html):
+            changed, _walked, stats = _walk(html)
+            assert not changed and stats.count == 0, html
 
 
 def test_precheck_false_means_the_walk_is_a_no_op() -> None:
