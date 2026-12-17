@@ -21,8 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Use the shortened analysis attempts directory on Windows extended paths
-  when an oversized component reports error 123.
-
+  when an oversized component reports error 123 (#393).
 - Long analysis output names that fall back to `.dl-<sha256>.attempts` now
   canonicalize the hashed basename according to the destination volume's case
   and Unicode normalization rules, so alternate spellings of one output file
