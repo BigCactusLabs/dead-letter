@@ -111,6 +111,12 @@ _ZERO = Fraction(0)
 _ONE = Fraction(1)
 _MAX_OPACITY_DENOM_BITS = 2048
 _OPACITY_ROUND_SCALE = 10**100
+# Significant digits read from an opacity number; any further nonzero digit
+# rounds it up, so a hostile digit count costs linear time and never strips.
+_OPACITY_DIGITS = 60
+# Nesting depth of math calls and groups the checker follows; a deeper value
+# is accepted as unresolved (never computed, so it keeps text).
+_MAX_MATH_DEPTH = 32
 # A box offset this far up or left of its containing block is off screen.
 _OFFSCREEN_PX = -1000.0
 # CSS clamps an out-of-range number instead of dropping it; lengths saturate here.
@@ -998,7 +1004,7 @@ def _math_tokens(expr: str) -> list[tuple[str, Any]] | None:
     return tokens
 
 
-def _math_expr_check(expr: str, kind: str | None) -> tuple[bool, bool]:
+def _math_expr_check(expr: str, kind: str | None, depth: int = 0) -> tuple[bool, bool]:
     """Validate one math expression against an expected dimensional ``kind``.
 
     Returns ``(valid, has_target_dimension)``.
@@ -1052,17 +1058,24 @@ def _math_expr_check(expr: str, kind: str | None) -> tuple[bool, bool]:
                     return False, False
         else:
             callee, inner = payload
-            ok, sub_dim = _math_call_check(callee, inner, kind)
+            ok, sub_dim = _math_call_check(callee, inner, kind, depth)
             if not ok:
                 return False, False
             has_dim = has_dim or sub_dim
     return (not expect_operand), has_dim
 
 
-def _math_call_check(callee: str, inner: str, kind: str | None) -> tuple[bool, bool]:
-    """Validate a parenthesised group (``callee == ""``) or math function call."""
+def _math_call_check(callee: str, inner: str, kind: str | None, depth: int = 0) -> tuple[bool, bool]:
+    """Validate a parenthesised group (``callee == ""``) or math function call.
+
+    Past ``_MAX_MATH_DEPTH`` nested calls and groups the value is accepted
+    unchecked: it is never computed, so it can only keep text.
+    """
+    depth += 1
+    if depth > _MAX_MATH_DEPTH:
+        return True, True
     if not callee:
-        return _math_expr_check(inner, kind)
+        return _math_expr_check(inner, kind, depth)
     args = _split_arguments(inner)
     if any(not arg.strip() for arg in args):
         return False, False
@@ -1090,24 +1103,24 @@ def _math_call_check(callee: str, inner: str, kind: str | None) -> tuple[bool, b
         return False, False
 
     if callee in _TRIG_TO_NUMBER:
-        if all(_math_expr_check(arg, "any")[0] for arg in args):
+        if all(_math_expr_check(arg, "any", depth)[0] for arg in args):
             return True, kind in (None, "number", "number-percentage", "any")
         return False, False
     if callee in _INVERSE_TRIG_TO_ANGLE:
         if kind not in (None, "angle", "any"):
             return False, False
-        if all(_math_expr_check(arg, "number")[0] for arg in args):
+        if all(_math_expr_check(arg, "number", depth)[0] for arg in args):
             return True, True
         return False, False
     if callee in _NUMBER_MATH_FUNCTIONS:
         arg_kind = "any" if callee == "sign" else "number"
-        if all(_math_expr_check(arg, arg_kind)[0] for arg in args):
+        if all(_math_expr_check(arg, arg_kind, depth)[0] for arg in args):
             return True, kind in (None, "number", "number-percentage", "any")
         return False, False
 
     any_dim = kind in (None, "number", "number-percentage", "any")
     for arg in args:
-        ok, sub_dim = _math_expr_check(arg, kind)
+        ok, sub_dim = _math_expr_check(arg, kind, depth)
         if not ok:
             return False, False
         any_dim = any_dim or sub_dim
@@ -1141,24 +1154,43 @@ def _valid_unresolved(value: str, *, kind: str | None = None) -> bool:
 
 
 def _exact_opacity_number(number: str, *, percent: bool) -> Fraction:
-    """A CSS opacity number clamped to [0, 1] (or [0, 100] for %) as an exact Fraction."""
+    """A CSS opacity number clamped to [0, 1] (or [0, 100] for %) as a Fraction.
+
+    Exact up to ``_OPACITY_DIGITS`` significant digits; a longer number is
+    rounded up. Work is linear in the length of the text, whatever its digit
+    or exponent length.
+    """
     mantissa, sep, exponent = number.partition("e")
     if _zero_mantissa(mantissa) or mantissa.startswith("-"):
         return _ZERO
     limit = Fraction(100) if percent else _ONE
+    # Strictly positive and far below _MAX_LOW_OPACITY (0.05) without huge denominators.
+    tiny = Fraction(1, 10**50)
+    exp = 0
     if sep:
-        try:
-            exp = int(exponent)
-        except ValueError:
-            return _ZERO
-        if exp > 10:
-            return limit
-        if exp < -50:
-            # Strictly positive and far below _MAX_LOW_OPACITY (0.05) without huge denominators.
-            return Fraction(1, 10**50)
-    value = Fraction(number)
-    if value <= _ZERO:
-        return _ZERO
+        negative = exponent.startswith("-")
+        exp_digits = exponent.lstrip("+-").lstrip("0")
+        if len(exp_digits) > 9:
+            # Beyond any digit count a message can hold: CSS clamps a huge
+            # number to the limit, and a huge negative exponent leaves a tiny one.
+            return tiny if negative else limit
+        exp = -int(exp_digits or "0") if negative else int(exp_digits or "0")
+    whole, _, fraction = mantissa.lstrip("+").partition(".")
+    digits = (whole + fraction).lstrip("0")
+    # value == int(digits) * 10**scale; it has ``magnitude`` digits before the point.
+    scale = exp - len(fraction)
+    magnitude = len(digits) + scale
+    if magnitude > 3:
+        return limit  # at least 1000
+    if magnitude < -50:
+        return tiny
+    if len(digits) > _OPACITY_DIGITS:
+        rest = digits[_OPACITY_DIGITS:]
+        scale += len(rest)
+        significant = int(digits[:_OPACITY_DIGITS]) + (1 if rest.strip("0") else 0)
+    else:
+        significant = int(digits)
+    value = Fraction(significant * 10**scale) if scale >= 0 else Fraction(significant, 10**-scale)
     return limit if value >= limit else value
 
 

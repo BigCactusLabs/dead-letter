@@ -1206,3 +1206,96 @@ def test_clip_and_important_declarations_still_hide_text() -> None:
     assert "visible" in cleaned
     assert "clipped" not in cleaned
     assert "inset" not in cleaned
+
+
+# --- Hostile numbers and math nesting (#389 review) -----------------------
+
+
+def _sheet_or_inline(declaration: str) -> list[str]:
+    return [
+        f'<p>Visible.</p><div style="{declaration}">PAYLOAD</div>',
+        f"<style>.a{{{declaration}}}</style><p>Visible.</p><div class=a>PAYLOAD</div>",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("value", "hidden"),
+    [
+        ("0." + "1" * 5000, False),
+        ("." + "9" * 5000, False),
+        ("9" * 5000 + "%", False),
+        ("0" * 5000 + "1", False),
+        ("0" * 5000 + "1%", True),
+        ("1e" + "1" * 5000, False),  # clamped to 1, as browsers do
+        ("1e+" + "0" * 5000 + "3", False),
+        ("0.05" + "0" * 5000 + "1", False),  # just above the limit: rounded up, never down
+        ("5" + "0" * 5000 + "1e-5001%", False),  # 5.000...01%
+        ("0.0" + "4" * 5000, True),
+        ("0.05" + "0" * 5000, True),
+        ("1e-" + "1" * 5000, True),
+        ("0." + "0" * 5000 + "1", True),
+    ],
+)
+def test_opacity_numbers_of_any_length_are_evaluated_without_failing(value: str, hidden: bool) -> None:
+    for html in _sheet_or_inline(f"opacity:{value}"):
+        cleaned, stats = _strip(html)
+        assert "Visible." in cleaned
+        assert ("PAYLOAD" not in cleaned) is hidden, (value[:20], html[:20])
+        assert stats.count == int(hidden)
+
+
+def test_long_opacity_number_converts_end_to_end(tmp_path: Path) -> None:
+    html = '<p>Visible.</p><p style="opacity:0.' + "1" * 5000 + '">KEEP_LONG_OPACITY</p>'
+    out = tmp_path / "long-opacity.md"
+    res = convert(_write_eml(tmp_path, "long-opacity.eml", html=html), output=out, options=ConvertOptions())
+    assert res.success is True, res.error
+    assert "KEEP_LONG_OPACITY" in out.read_text(encoding="utf-8")
+
+
+def test_opacity_number_parsing_is_linear() -> None:
+    html = '<p style="opacity:0.' + "1" * 1_000_000 + '">PAYLOAD</p>'
+    (cleaned, _stats), elapsed = _best_of_result(lambda: _strip(html))
+    assert "PAYLOAD" in cleaned
+    assert elapsed * 1000 < 3000.0
+
+
+def _nested(name: str, inner: str, depth: int) -> str:
+    return f"{name}(" * depth + inner + ")" * depth
+
+
+@pytest.mark.parametrize("depth", [40, 600, 5000])
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "opacity:{calc0}",
+        "opacity:0;opacity:{calc0}",  # accepted unresolved, so it overrides the zero
+        "opacity:{min0}",
+        "transform:scale({calc0})",
+        "transform:scale(0) translate({calcpx})",
+        "scale:{calc0}",
+        "position:absolute;left:{calcneg}",
+        "position:absolute;top:-5000px;top:{calcneg}",
+        "translate:{calcpx}",
+    ],
+)
+def test_deeply_nested_math_is_unresolved_and_keeps_text(declaration: str, depth: int) -> None:
+    value = declaration.format(
+        calc0=_nested("calc", "0", depth),
+        min0=_nested("min", "0", depth),
+        calcpx=_nested("calc", "0px", depth),
+        calcneg=_nested("calc", "-5000px", depth),
+    )
+    # A deep translate() is valid unresolved, so its list applies and scale(0) still hides.
+    hidden = value.startswith("transform:scale(0) ")
+    for html in _sheet_or_inline(value):
+        cleaned, stats = _strip(html)
+        assert "Visible." in cleaned
+        assert ("PAYLOAD" not in cleaned) is hidden, (declaration, depth)
+
+
+def test_deeply_nested_calc_converts_end_to_end(tmp_path: Path) -> None:
+    html = '<p>Visible.</p><div style="opacity:' + _nested("calc", "0", 600) + '">KEEP_DEEP_CALC</div>'
+    out = tmp_path / "deep-calc.md"
+    res = convert(_write_eml(tmp_path, "deep-calc.eml", html=html), output=out, options=ConvertOptions())
+    assert res.success is True, res.error
+    assert "KEEP_DEEP_CALC" in out.read_text(encoding="utf-8")
