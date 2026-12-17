@@ -22,16 +22,26 @@ import colorsys
 import math
 import re
 from dataclasses import dataclass, field
+from fractions import Fraction
 from typing import Any, Literal
 
 from selectolax.lexbor import SelectolaxError
 
 from dead_letter.core import _html_parser
+from dead_letter.core._unicode_hidden import (
+    REASON_UNICODE_BIDI_CONTROL,
+    REASON_UNICODE_INVISIBLE_FORMAT,
+    REASON_UNICODE_TAG,
+    REASON_UNICODE_VARIATION_SELECTOR,
+)
 
 REASON_DISPLAY_NONE = "css_display_none"
 REASON_HIDDEN_ATTR = "html_hidden_attr"
 REASON_MSO_HIDE = "css_mso_hide"
 REASON_OPACITY_ZERO = "css_opacity_zero"
+REASON_OPACITY_LOW = "css_opacity_low"
+REASON_OFFSCREEN_POSITION = "css_offscreen_position"
+REASON_TRANSFORM_SCALE_ZERO = "css_transform_scale_zero"
 REASON_VISIBILITY_HIDDEN = "css_visibility_hidden"
 REASON_FONT_SIZE_ZERO = "css_font_size_zero"
 REASON_FONT_SIZE_TINY = "css_font_size_tiny"
@@ -40,7 +50,34 @@ REASON_CLIP_HIDDEN = "css_clip_hidden"
 REASON_OFFSCREEN_INDENT = "css_offscreen_indent"
 REASON_COLOR_TRANSPARENT = "css_color_transparent"
 REASON_MATCHING_BG_COLOR = "css_matching_bg_color"
-REASON_UNICODE_TAG = "unicode_tag_smuggling"
+
+__all__ = [
+    "HiddenTextStats",
+    "REASON_CLIP_HIDDEN",
+    "REASON_COLOR_TRANSPARENT",
+    "REASON_DISPLAY_NONE",
+    "REASON_FONT_SIZE_TINY",
+    "REASON_FONT_SIZE_ZERO",
+    "REASON_HIDDEN_ATTR",
+    "REASON_MATCHING_BG_COLOR",
+    "REASON_MSO_HIDE",
+    "REASON_OFFSCREEN_INDENT",
+    "REASON_OFFSCREEN_POSITION",
+    "REASON_OPACITY_LOW",
+    "REASON_OPACITY_ZERO",
+    "REASON_TRANSFORM_SCALE_ZERO",
+    "REASON_UNICODE_BIDI_CONTROL",
+    "REASON_UNICODE_INVISIBLE_FORMAT",
+    "REASON_UNICODE_TAG",
+    "REASON_UNICODE_VARIATION_SELECTOR",
+    "REASON_VISIBILITY_HIDDEN",
+    "REASON_ZERO_SIZE_CLIP",
+    "may_contain_hidden_html",
+    "strip_hidden_from_tree",
+    "strip_hidden_html",
+    "strip_unicode_tags",
+    "strip_unicode_tags_from_headers",
+]
 
 _MAX_COLOR_DISTANCE_SQUARED = 25  # Euclidean RGB distance <= 5
 _MAX_PRECHECK_COLOR_PAIRS = 4096
@@ -64,6 +101,63 @@ _ABSOLUTE_FONT_UNIT_PX = {
 }
 _RELATIVE_FONT_UNIT_FACTOR = {"em": 1.0, "%": 0.01}
 
+# Effective opacity (the product of an element's and its ancestors') at or
+# below this is unreadable. Opacities are exact Fractions, so 0.05 itself
+# (5%, 0.2 * 0.25) and every exact product below it is hidden without rounding
+# drift; only at extreme denominator bit-lengths is the product rounded up so
+# visible text is never stripped and memory stays bounded.
+_MAX_LOW_OPACITY = Fraction(1, 20)
+_ZERO = Fraction(0)
+_ONE = Fraction(1)
+_MAX_OPACITY_DENOM_BITS = 2048
+_OPACITY_ROUND_SCALE = 10**100
+# Significant digits read from an opacity number; any further nonzero digit
+# rounds it up, so a hostile digit count costs linear time and never strips.
+_OPACITY_DIGITS = 60
+# Nesting depth of math calls and groups the checker follows; a deeper value
+# is accepted as unresolved (never computed, so it keeps text).
+_MAX_MATH_DEPTH = 32
+# A box offset this far up or left of its containing block is off screen.
+_OFFSCREEN_PX = -1000.0
+# CSS clamps an out-of-range number instead of dropping it; lengths saturate here.
+_MAX_CSS_LENGTH = 1e30
+# Replaced elements take a transform at any display (CSS Transforms 1).
+_TRANSFORM_REPLACED_TAGS = frozenset({
+    "img", "svg", "video", "canvas", "iframe", "object", "embed", "input",
+    "select", "textarea", "button", "audio", "meter", "progress",
+})
+# Elements whose default display (HTML rendering section) is block-level, a
+# list item, an atomic inline or a table box other than a column. Every other
+# element, unknown and custom tags (``o:p``) included, is ``display: inline``.
+_DEFAULT_TRANSFORMABLE_TAGS = frozenset({
+    "html", "body", "address", "blockquote", "center", "dialog", "div", "figure",
+    "figcaption", "footer", "form", "header", "hr", "legend", "listing", "main",
+    "p", "plaintext", "pre", "search", "xmp", "article", "aside", "h1", "h2",
+    "h3", "h4", "h5", "h6", "hgroup", "nav", "section", "dir", "dd", "dl", "dt",
+    "menu", "ol", "ul", "fieldset", "details", "frameset", "frame",
+    "li", "summary",
+    "table", "caption", "thead", "tbody", "tfoot", "tr", "td", "th",
+    "marquee",
+})
+_TABLE_COLUMN_TAGS = frozenset({"col", "colgroup"})
+_BLOCKIFYING_DISPLAYS = frozenset({
+    "flex", "inline-flex", "grid", "inline-grid",
+    "-webkit-box", "-webkit-inline-box", "-webkit-flex", "-webkit-inline-flex",
+})
+# ``display`` values CSS Display 3 (and MathML Core's ``math``) accepts.
+_DISPLAY_KEYWORDS = frozenset({
+    "block", "inline", "run-in", "flow", "flow-root", "table", "flex", "grid",
+    "ruby", "math", "list-item", "contents", "none", "inline-block",
+    "inline-table", "inline-flex", "inline-grid", "table-row-group",
+    "table-header-group", "table-footer-group", "table-row", "table-cell",
+    "table-column-group", "table-column", "table-caption", "ruby-base",
+    "ruby-text", "ruby-base-container", "ruby-text-container",
+    "-webkit-box", "-webkit-inline-box", "-webkit-flex", "-webkit-inline-flex",
+})
+_DISPLAY_OUTSIDE = frozenset({"block", "inline", "run-in"})
+_DISPLAY_INSIDE = frozenset({"flow", "flow-root", "table", "flex", "grid", "ruby", "math"})
+_FLOAT_SIDES = frozenset({"left", "right", "inline-start", "inline-end"})
+
 # Sheet resolution bounds. Past any of them the sheets are ignored as a whole,
 # so a truncated cascade can never strip text a complete one would keep.
 _MAX_SHEET_SELECTORS = 2000
@@ -73,8 +167,9 @@ _MAX_SELECTOR_LENGTH = 256
 _MAX_SHEET_WORK = 200_000_000
 _SHEET_ELEMENT_COST = 16
 _MAX_SHEET_MATCHES = 100_000
-
-_UNICODE_TAG_RE = re.compile("[\U000e0000-\U000e007f]+")
+# Declaration text copied to (and parsed for) matching elements, summed over
+# every match: one long rule matching many elements must not cost gigabytes.
+_MAX_SHEET_DECL_BYTES = 2_000_000
 
 # Stage 1 pre-check: any inline construct the DOM walk could act on, plus the
 # encodings (entities, CSS escapes, CSS comments) that could disguise one.
@@ -89,6 +184,8 @@ _MAY_CONTAIN_HIDDEN_RE = re.compile(
     r"|visibility\s*:\s*collapse"
     r"|mso-hide"
     r"|opacity\s*:"
+    r"|(?<![\w-])(?:left|top)\s*:\s*-"
+    r"|scale"
     r"|\bclip(?:-path)?\b"
     r"|text-indent\s*:\s*-"
     r"|transparent\b"
@@ -135,7 +232,8 @@ _SHEET_PROPS = frozenset({
     "display", "mso-hide", "opacity", "visibility", "font", "font-size", "color",
     "background", "background-color", "background-image", "clip", "clip-path",
     "position", "text-indent", "white-space", "overflow", "overflow-x",
-    "overflow-y", "max-height", "height", "width", "max-width",
+    "overflow-y", "max-height", "height", "width", "max-width", "left", "top",
+    "transform", "scale", "translate", "rotate", "float",
 })
 
 _CSS_COMMENT_RE = re.compile(r"/\*.*?\*/|/\*.*\Z", re.DOTALL)
@@ -143,6 +241,42 @@ _CSS_ESCAPE_RE = re.compile(r"\\([0-9a-fA-F]{1,6})[ \t\n\r\f]?|\\(.)", re.DOTALL
 # Tried only where a whitespace run starts, and possessive, so a long run in a
 # value is scanned once rather than from each of its characters.
 _IMPORTANT_RE = re.compile(r"(?<!\s)\s*+!\s*+important\s*+$")
+# A CSS <number> (ASCII digits only), then its unit. Possessive: a unit holds
+# no digit or dot, so no shorter split of the number can match instead.
+_CSS_NUMBER = r"[+-]?+(?:[0-9]++(?:\.[0-9]++)?+|\.[0-9]++)(?:e[+-]?+[0-9]++)?+"
+_CSS_DIMENSION_RE = re.compile(rf"^({_CSS_NUMBER})([a-z]*+|%)$")
+# Top-level structure of a declaration value: parentheses and CSS whitespace.
+_VALUE_BREAK_RE = re.compile(r"[()]|[ \t\n\r\f]++")
+_COMMA_OR_PAREN_RE = re.compile(r"[(),]")
+# var() and env() are substituted at computed-value time: a value using one
+# is accepted at parse time whatever else it holds (CSS Variables 1).
+_SUBSTITUTION_RE = re.compile(r"(?<![\w-])(?:var|env)\(")
+# CSS Values 4 math functions; a nested call to anything else is invalid.
+_MATH_FUNCTIONS = frozenset({
+    "calc", "-webkit-calc", "min", "max", "clamp", "round", "mod", "rem",
+    "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt",
+    "hypot", "log", "exp", "abs", "sign",
+})
+_MATH_CONSTANTS = frozenset({"pi", "e", "infinity", "-infinity", "nan"})
+_ROUND_STRATEGIES = frozenset({"nearest", "up", "down", "to-zero"})
+_TRIG_TO_NUMBER = frozenset({"sin", "cos", "tan", "atan2"})
+_INVERSE_TRIG_TO_ANGLE = frozenset({"asin", "acos", "atan"})
+_NUMBER_MATH_FUNCTIONS = frozenset({"pow", "sqrt", "log", "exp", "sign"})
+_MATH_ATOM_RE = re.compile(rf"(?:{_CSS_NUMBER}(?:[a-z]++|%)?|-?infinity\b|[a-z_-][a-z0-9_-]*|[+\-*/])")
+_LENGTH_UNITS = frozenset({
+    "px", "pt", "pc", "in", "cm", "mm", "q", "em", "rem", "ex", "rex", "ch",
+    "rch", "cap", "rcap", "ic", "ric", "lh", "rlh", "vw", "vh", "vi", "vb",
+    "vmin", "vmax", "svw", "svh", "svi", "svb", "svmin", "svmax", "lvw", "lvh",
+    "lvi", "lvb", "lvmin", "lvmax", "dvw", "dvh", "dvi", "dvb", "dvmin",
+    "dvmax", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax",
+})
+_ANGLE_UNITS = frozenset({"deg", "grad", "rad", "turn"})
+_POSITION_KEYWORDS = frozenset({"static", "relative", "absolute", "fixed", "sticky", "-webkit-sticky"})
+_OFFSET_UNIT_PX = {
+    unit: pixels for unit, pixels in _ABSOLUTE_FONT_UNIT_PX.items() if unit
+} | {"em": 16.0}
+_INVALID: Any = object()  # a declaration CSS drops at parse time
+_INHERIT: Any = object()  # ``opacity: inherit``: the parent's own opacity
 _ZERO_LENGTH_RE = re.compile(r"^[+-]?(?:0+(?:\.0*)?|\.0+)(?:[a-z]{1,4}|%)?$")
 # Possessive digit runs: the unit has no digit or dot, so the number must take
 # every digit and dot it can, and trying shorter splits only costs time.
@@ -255,37 +389,48 @@ class _Style:
     font_size: tuple[str, float] | Literal[False] | None = None
     fg: Any = _NOCHANGE
     bg: Any = _NOCHANGE
+    # The element's own opacity, an exact Fraction in [0, 1]; _INHERIT for
+    # ``inherit``; None when it declares none (or one not computed here).
+    opacity: Any = None
+    # "absolute" or "fixed"; None for any other (or no) position.
+    position: str | None = None
+    left: float = 0.0  # px; 0 when not an absolute length
+    top: float = 0.0
+    # A valid display value, space-normalised; _INHERIT for ``inherit``; None for default.
+    display: Any = None
+    floated: bool = False
+    transform: bool = False  # a transform, scale, translate or rotate applies
+    scale_zero: bool = False  # it collapses the x or y axis to zero
 
 
 _EMPTY_STYLE = _Style()
 
 
 def strip_unicode_tags(text: str, stats: HiddenTextStats | None = None) -> str:
-    """Remove Unicode Tag characters (U+E0000..U+E007F); count one per run."""
-    if not text:
-        return text
-    cleaned, runs = _UNICODE_TAG_RE.subn("", text)
-    if runs and stats is not None:
-        stats.count += runs
-        stats.reasons.add(REASON_UNICODE_TAG)
-    return cleaned
+    """Run the Unicode invisible-text pass with header rules; count one per run.
+
+    Kept for callers of the tag-only pass it replaced: Tag characters are
+    removed except in the three RGI subdivision flags, and the other
+    invisible carriers go too (see ``_unicode_hidden``).
+    """
+    from dead_letter.core._unicode_hidden import clean_text
+
+    return clean_text(text, stats, context="header")
 
 
 def strip_unicode_tags_from_headers(
     headers: dict[str, Any], stats: HiddenTextStats | None = None
 ) -> dict[str, Any]:
-    """Strip Unicode Tag characters from header values, keys unchanged.
+    """Run the Unicode invisible-text pass over header values, keys unchanged.
 
-    Strings and strings inside lists are cleaned; other values are kept as they are.
+    The same cleaning the pipeline applies (``_unicode_hidden.clean_headers``):
+    threading keys (``Message-ID``, ``In-Reply-To``, ``References``) get
+    identifier rules, every other value header rules. Strings and strings
+    inside lists are cleaned; other values are kept as they are.
     """
-    cleaned: dict[str, Any] = {}
-    for name, value in headers.items():
-        if isinstance(value, str):
-            value = strip_unicode_tags(value, stats)
-        elif isinstance(value, list):
-            value = [strip_unicode_tags(item, stats) if isinstance(item, str) else item for item in value]
-        cleaned[name] = value
-    return cleaned
+    from dead_letter.core._unicode_hidden import clean_headers
+
+    return clean_headers(headers, stats)
 
 
 def may_contain_hidden_html(html: str) -> bool:
@@ -744,11 +889,612 @@ def _offscreen_indent(value: str) -> bool:
     return False
 
 
-def _parse_style(style: str) -> _Style:
+def _zero_mantissa(number: str) -> bool:
+    """Whether a CSS number is exactly zero: its mantissa holds only zero digits.
+
+    Read from the text, so a tiny nonzero number (``1e-400``) never counts as
+    zero although it underflows a float.
+    """
+    return not number.partition("e")[0].strip("+-.0")
+
+
+def _clamped_length(number: str) -> float:
+    return max(min(float(number), _MAX_CSS_LENGTH), -_MAX_CSS_LENGTH)
+
+
+def _value_components(value: str) -> list[str] | None:
+    """Split a value at top-level CSS whitespace; a function call stays whole.
+
+    A call left open at the end is closed there, as CSS closes it. Returns
+    None for an unmatched ``)``, which no property accepts.
+    """
+    components: list[str] = []
+    depth = 0
+    start = 0
+    for match in _VALUE_BREAK_RE.finditer(value):
+        char = value[match.start()]
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            if not depth:
+                return None
+            depth -= 1
+            if not depth:
+                components.append(value[start:match.end()])
+                start = match.end()
+        elif not depth:
+            if match.start() > start:
+                components.append(value[start:match.start()])
+            start = match.end()
+    if start < len(value):
+        components.append(value[start:] + ")" * depth)
+    return components
+
+
+def _split_arguments(text: str) -> list[str]:
+    """Split function arguments at top-level commas."""
+    if "(" not in text:
+        return text.split(",")
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for match in _COMMA_OR_PAREN_RE.finditer(text):
+        char = match.group()
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            if depth:
+                depth -= 1
+        elif not depth:
+            parts.append(text[start:match.start()])
+            start = match.end()
+    parts.append(text[start:])
+    return parts
+
+
+def _math_tokens(expr: str) -> list[tuple[str, Any]] | None:
+    """Split one math argument into top-level operators, values, and nested calls/groups."""
+    tokens: list[tuple[str, Any]] = []
+    i = 0
+    length = len(expr)
+    while i < length:
+        if expr[i] in _ASCII_WHITESPACE:
+            i += 1
+            continue
+        if expr[i] == "(":
+            depth = 1
+            j = i + 1
+            while j < length and depth:
+                if expr[j] == "(":
+                    depth += 1
+                elif expr[j] == ")":
+                    depth -= 1
+                j += 1
+            if depth:
+                return None
+            tokens.append(("call", ("", expr[i + 1:j - 1])))
+            i = j
+            continue
+        match = _MATH_ATOM_RE.match(expr, i)
+        if match is None:
+            return None
+        atom = match.group()
+        end = match.end()
+        if end < length and expr[end] == "(":
+            if atom not in _MATH_FUNCTIONS:
+                return None
+            depth = 1
+            j = end + 1
+            while j < length and depth:
+                if expr[j] == "(":
+                    depth += 1
+                elif expr[j] == ")":
+                    depth -= 1
+                j += 1
+            if depth:
+                return None
+            tokens.append(("call", (atom, expr[end + 1:j - 1])))
+            i = j
+            continue
+        if atom in ("+", "-", "*", "/"):
+            tokens.append(("op", atom))
+        else:
+            tokens.append(("val", atom))
+        i = end
+    return tokens
+
+
+def _math_expr_check(expr: str, kind: str | None, depth: int = 0) -> tuple[bool, bool]:
+    """Validate one math expression against an expected dimensional ``kind``.
+
+    Returns ``(valid, has_target_dimension)``.
+    """
+    tokens = _math_tokens(expr)
+    if not tokens:
+        return False, False
+    expect_operand = True
+    has_dim = kind in (None, "number", "number-percentage", "any")
+    for tok_kind, payload in tokens:
+        if tok_kind == "op":
+            if expect_operand:
+                if payload in ("+", "-"):
+                    continue  # unary sign before parenthesised group or call
+                return False, False
+            expect_operand = True
+            continue
+        if not expect_operand:
+            return False, False
+        expect_operand = False
+        if tok_kind == "val":
+            if payload in _MATH_CONSTANTS:
+                continue
+            dim = _CSS_DIMENSION_RE.match(payload)
+            if dim is None:
+                return False, False
+            unit = dim.group(2)
+            if kind == "length":
+                if unit and unit not in _LENGTH_UNITS:
+                    return False, False
+                if unit in _LENGTH_UNITS:
+                    has_dim = True
+            elif kind == "length-percentage":
+                if unit and unit != "%" and unit not in _LENGTH_UNITS:
+                    return False, False
+                if unit == "%" or unit in _LENGTH_UNITS:
+                    has_dim = True
+            elif kind == "angle":
+                if unit and unit not in _ANGLE_UNITS:
+                    return False, False
+                if unit in _ANGLE_UNITS:
+                    has_dim = True
+            elif kind == "number":
+                if unit:
+                    return False, False
+            elif kind == "number-percentage":
+                if unit not in ("", "%"):
+                    return False, False
+            elif kind == "any":
+                if unit and unit != "%" and unit not in _LENGTH_UNITS and unit not in _ANGLE_UNITS:
+                    return False, False
+        else:
+            callee, inner = payload
+            ok, sub_dim = _math_call_check(callee, inner, kind, depth)
+            if not ok:
+                return False, False
+            has_dim = has_dim or sub_dim
+    return (not expect_operand), has_dim
+
+
+def _math_call_check(callee: str, inner: str, kind: str | None, depth: int = 0) -> tuple[bool, bool]:
+    """Validate a parenthesised group (``callee == ""``) or math function call.
+
+    Past ``_MAX_MATH_DEPTH`` nested calls and groups the value is accepted
+    unchecked: it is never computed, so it can only keep text.
+    """
+    depth += 1
+    if depth > _MAX_MATH_DEPTH:
+        return True, True
+    if not callee:
+        return _math_expr_check(inner, kind, depth)
+    args = _split_arguments(inner)
+    if any(not arg.strip() for arg in args):
+        return False, False
+    count = len(args)
+    if callee in ("calc", "-webkit-calc", "abs", "sign", "sin", "cos", "tan", "asin", "acos", "atan", "sqrt", "exp"):
+        if count != 1:
+            return False, False
+    elif callee == "clamp":
+        if count != 3:
+            return False, False
+    elif callee in ("pow", "atan2", "mod", "rem"):
+        if count != 2:
+            return False, False
+    elif callee == "log":
+        if count not in (1, 2):
+            return False, False
+    elif callee == "round":
+        if count == 3:
+            if args[0].strip() not in _ROUND_STRATEGIES:
+                return False, False
+            args = args[1:]
+        elif count != 2:
+            return False, False
+    elif callee not in ("min", "max", "hypot"):
+        return False, False
+
+    if callee in _TRIG_TO_NUMBER:
+        if all(_math_expr_check(arg, "any", depth)[0] for arg in args):
+            return True, kind in (None, "number", "number-percentage", "any")
+        return False, False
+    if callee in _INVERSE_TRIG_TO_ANGLE:
+        if kind not in (None, "angle", "any"):
+            return False, False
+        if all(_math_expr_check(arg, "number", depth)[0] for arg in args):
+            return True, True
+        return False, False
+    if callee in _NUMBER_MATH_FUNCTIONS:
+        arg_kind = "any" if callee == "sign" else "number"
+        if all(_math_expr_check(arg, arg_kind, depth)[0] for arg in args):
+            return True, kind in (None, "number", "number-percentage", "any")
+        return False, False
+
+    any_dim = kind in (None, "number", "number-percentage", "any")
+    for arg in args:
+        ok, sub_dim = _math_expr_check(arg, kind, depth)
+        if not ok:
+            return False, False
+        any_dim = any_dim or sub_dim
+    return True, any_dim
+
+
+def _math_call(token: str, *, kind: str | None = None) -> bool:
+    """One math function call (``calc()``, ``min()``, ...) with valid grammar and units."""
+    paren = token.find("(")
+    if paren <= 0 or token[:paren] not in _MATH_FUNCTIONS or not token.endswith(")"):
+        return False
+    ok, has_dim = _math_call_check(token[:paren], token[paren + 1:-1], kind)
+    return ok and has_dim
+
+
+def _substituted(value: str) -> bool:
+    """A balanced value using var()/env(): valid at parse time, its result unknown here."""
+    return _SUBSTITUTION_RE.search(value) is not None and _value_components(value) is not None
+
+
+def _valid_unresolved(value: str, *, kind: str | None = None) -> bool:
+    """A value CSS accepts but this module does not compute: var()/env(), or one math call."""
+    if "(" not in value:
+        return False
+    components = _value_components(value)
+    if components is None:
+        return False
+    if _SUBSTITUTION_RE.search(value) is not None:
+        return True
+    return len(components) == 1 and _math_call(components[0], kind=kind)
+
+
+def _exact_opacity_number(number: str, *, percent: bool) -> Fraction:
+    """A CSS opacity number clamped to [0, 1] (or [0, 100] for %) as a Fraction.
+
+    Exact up to ``_OPACITY_DIGITS`` significant digits; a longer number is
+    rounded up. Work is linear in the length of the text, whatever its digit
+    or exponent length.
+    """
+    mantissa, sep, exponent = number.partition("e")
+    if _zero_mantissa(mantissa) or mantissa.startswith("-"):
+        return _ZERO
+    limit = Fraction(100) if percent else _ONE
+    # Strictly positive and far below _MAX_LOW_OPACITY (0.05) without huge denominators.
+    tiny = Fraction(1, 10**50)
+    exp = 0
+    if sep:
+        negative = exponent.startswith("-")
+        exp_digits = exponent.lstrip("+-").lstrip("0")
+        if len(exp_digits) > 9:
+            # Beyond any digit count a message can hold: CSS clamps a huge
+            # number to the limit, and a huge negative exponent leaves a tiny one.
+            return tiny if negative else limit
+        exp = -int(exp_digits or "0") if negative else int(exp_digits or "0")
+    whole, _, fraction = mantissa.lstrip("+").partition(".")
+    digits = (whole + fraction).lstrip("0")
+    # value == int(digits) * 10**scale; it has ``magnitude`` digits before the point.
+    scale = exp - len(fraction)
+    magnitude = len(digits) + scale
+    if magnitude > 3:
+        return limit  # at least 1000
+    if magnitude < -50:
+        return tiny
+    if len(digits) > _OPACITY_DIGITS:
+        rest = digits[_OPACITY_DIGITS:]
+        scale += len(rest)
+        significant = int(digits[:_OPACITY_DIGITS]) + (1 if rest.strip("0") else 0)
+    else:
+        significant = int(digits)
+    value = Fraction(significant * 10**scale) if scale >= 0 else Fraction(significant, 10**-scale)
+    return limit if value >= limit else value
+
+
+def _opacity_value(value: str) -> Any:
+    """Own opacity as an exact Fraction in [0, 1].
+
+    _INHERIT for ``inherit``; None for other keywords and values not computed
+    here (math functions, var()); _INVALID when CSS drops the declaration.
+    """
+    if value == "inherit":
+        return _INHERIT
+    if value in _INHERIT_KEYWORDS or value == "initial":
+        return None  # unset, revert, initial: opacity is not inherited, so 1
+    match = _CSS_DIMENSION_RE.match(value)
+    if match is None:
+        return None if _valid_unresolved(value, kind="number-percentage") else _INVALID
+    unit = match.group(2)
+    if unit not in ("", "%"):
+        return _INVALID
+    number = _exact_opacity_number(match.group(1), percent=bool(unit))
+    return number / 100 if unit else number
+
+
+def _position_value(value: str) -> Any:
+    if value in _POSITION_KEYWORDS:
+        return value if value in ("absolute", "fixed") else None
+    if value in _INHERIT_KEYWORDS or value == "initial" or _substituted(value):
+        return None
+    return _INVALID
+
+
+def _offset_value(value: str) -> Any:
+    """``left``/``top`` in px; 0.0 for any valid value whose length is not absolute."""
+    if value in _INHERIT_KEYWORDS or value in ("auto", "initial"):
+        return 0.0
+    match = _CSS_DIMENSION_RE.match(value)
+    if match is None:
+        return 0.0 if _valid_unresolved(value, kind="length-percentage") else _INVALID  # calc(), var(): not computed
+    number, unit = match.groups()
+    if not unit:
+        # Only a unitless zero is a <length>; ``left: -1000`` is dropped.
+        return 0.0 if _zero_mantissa(number) else _INVALID
+    pixels = _OFFSET_UNIT_PX.get(unit)
+    if pixels is not None:
+        return _clamped_length(number) * pixels
+    if unit == "%" or unit in _LENGTH_UNITS:
+        return 0.0
+    return _INVALID
+
+
+def _display_value(value: str) -> Any:
+    """A valid display, space-normalised; _INHERIT for inherit; None for default; _INVALID when dropped."""
+    if value == "inherit":
+        return _INHERIT
+    if value in ("initial", "unset"):
+        return "inline"  # display is not inherited: its initial value
+    if value in _INHERIT_KEYWORDS:
+        return None  # revert, revert-layer: approximated by the element's default
+    tokens = value.split()
+    if len(tokens) == 1:
+        if value in _DISPLAY_KEYWORDS:
+            return value
+    elif len(tokens) <= 3 and len(set(tokens)) == len(tokens):
+        outside = [token for token in tokens if token in _DISPLAY_OUTSIDE]
+        inside = [token for token in tokens if token in _DISPLAY_INSIDE]
+        list_item = "list-item" in tokens
+        if len(outside) <= 1 and len(inside) <= 1 and len(outside) + len(inside) + list_item == len(tokens):
+            if list_item:
+                if not inside or inside[0] in ("flow", "flow-root"):
+                    return " ".join(tokens)
+            elif len(tokens) == 2 and outside and inside:
+                return " ".join(tokens)
+    return None if _substituted(value) else _INVALID
+
+
+def _float_value(value: str) -> Any:
+    if value in _FLOAT_SIDES:
+        return True
+    if value in ("none", "initial") or value in _INHERIT_KEYWORDS or _substituted(value):
+        return False
+    return _INVALID
+
+
+def _plain_or_math(token: str) -> bool:
+    """A token that is no call, or a syntactically valid math call."""
+    return "(" not in token or _math_call(token)
+
+
+def _is_number(token: str) -> bool:
+    if "(" in token:
+        return _math_call(token, kind="number")
+    match = _CSS_DIMENSION_RE.match(token)
+    return match is not None and not match.group(2)
+
+
+def _is_length(token: str, *, percentage: bool) -> bool:
+    if "(" in token:
+        return _math_call(token, kind="length-percentage" if percentage else "length")
+    match = _CSS_DIMENSION_RE.match(token)
+    if match is None:
+        return False
+    number, unit = match.groups()
+    return unit in _LENGTH_UNITS or (percentage and unit == "%") or (not unit and _zero_mantissa(number))
+
+
+def _is_angle(token: str, *, unitless_zero: bool = True) -> bool:
+    """An <angle>; transform functions also take a bare 0, the ``rotate`` property does not."""
+    if "(" in token:
+        return _math_call(token, kind="angle")
+    match = _CSS_DIMENSION_RE.match(token)
+    if match is None:
+        return False
+    number, unit = match.groups()
+    return unit in _ANGLE_UNITS or (unitless_zero and not unit and _zero_mantissa(number))
+
+
+def _scale_argument(token: str) -> tuple[bool, bool]:
+    """``(valid, exactly zero)`` for a scale factor: a number or a percentage."""
+    if "(" in token:
+        return _math_call(token, kind="number-percentage"), False
+    match = _CSS_DIMENSION_RE.match(token)
+    if match is None or match.group(2) not in ("", "%"):
+        return False, False
+    return True, _zero_mantissa(match.group(1))
+
+
+def _call_arguments_list(inner: str) -> list[str] | None:
+    """Arguments of one transform function, each a single token or math call."""
+    arguments: list[str] = []
+    for part in _split_arguments(inner):
+        components = _value_components(part)
+        if components is None or len(components) != 1 or not _plain_or_math(components[0]):
+            return None
+        arguments.append(components[0])
+    return arguments
+
+
+def _transform_function(name: str, args: list[str]) -> tuple[bool, bool]:
+    """``(valid, collapses x or y to zero)`` for one transform function."""
+    count = len(args)
+    if name in ("scale", "scalex", "scaley", "scalez", "scale3d"):
+        parsed = [_scale_argument(arg) for arg in args]
+        if not all(valid for valid, _zero in parsed):
+            return False, False
+        zeros = [zero for _valid, zero in parsed]
+        if name == "scale" and count in (1, 2):
+            return True, zeros[0] or zeros[-1]
+        if name == "scale3d" and count == 3:
+            return True, zeros[0] or zeros[1]
+        if name in ("scalex", "scaley", "scalez") and count == 1:
+            return True, name != "scalez" and zeros[0]
+        return False, False
+    if name == "translate":
+        valid = count in (1, 2) and all(_is_length(arg, percentage=True) for arg in args)
+    elif name in ("translatex", "translatey"):
+        valid = count == 1 and _is_length(args[0], percentage=True)
+    elif name == "translatez":
+        valid = count == 1 and _is_length(args[0], percentage=False)
+    elif name == "translate3d":
+        valid = (
+            count == 3
+            and _is_length(args[0], percentage=True)
+            and _is_length(args[1], percentage=True)
+            and _is_length(args[2], percentage=False)
+        )
+    elif name in ("rotate", "rotatex", "rotatey", "rotatez", "skewx", "skewy"):
+        valid = count == 1 and _is_angle(args[0])
+    elif name == "skew":
+        valid = count in (1, 2) and all(_is_angle(arg) for arg in args)
+    elif name == "rotate3d":
+        valid = count == 4 and all(_is_number(arg) for arg in args[:3]) and _is_angle(args[3])
+    elif name in ("matrix", "matrix3d"):
+        valid = count == (6 if name == "matrix" else 16) and all(_is_number(arg) for arg in args)
+    elif name == "perspective":
+        valid = count == 1 and (args[0] == "none" or (
+            _is_length(args[0], percentage=False) and not args[0].startswith("-")
+        ))
+    else:
+        valid = False
+    return valid, False
+
+
+def _transform_value(value: str) -> Any:
+    """``(applies, scale_zero)``; None for ``none`` or unresolved var()/env(); _INVALID for a dropped list.
+
+    The whole list is tokenized with balanced parentheses and every function
+    is checked, so one invalid function drops the list even after a nested
+    call, and an exact zero scale is kept beside a valid ``calc()``.
+    A declaration using ``var()``/``env()`` is accepted at parse time (so it
+    overrides earlier declarations), but its computed value is unknown (it may
+    compute to ``none`` if a variable is undefined), so it never triggers
+    removal or fixed-child containment.
+    """
+    if value in ("none", "initial") or value in _INHERIT_KEYWORDS:
+        return None
+    components = _value_components(value)
+    if not components:
+        return _INVALID
+    if _SUBSTITUTION_RE.search(value) is not None:
+        return None
+    collapses = False
+    for component in components:
+        paren = component.find("(")
+        name = component[:paren] if paren > 0 else ""
+        args = _call_arguments_list(component[paren + 1:-1]) if name else None
+        valid, zero = _transform_function(name, args) if args is not None else (False, False)
+        if not valid:
+            return _INVALID
+        collapses = collapses or zero
+    return True, collapses
+
+
+def _scale_value(value: str) -> Any:
+    """The standalone ``scale`` property, as ``_transform_value``."""
+    if value in ("none", "initial") or value in _INHERIT_KEYWORDS:
+        return None
+    components = _value_components(value)
+    if not components:
+        return _INVALID
+    if _SUBSTITUTION_RE.search(value) is not None:
+        return None
+    if len(components) > 3:
+        return _INVALID
+    parsed = [_scale_argument(component) for component in components]
+    if not all(valid for valid, _zero in parsed):
+        return _INVALID
+    return True, parsed[0][1] or parsed[1 if len(parsed) > 1 else 0][1]
+
+
+def _rotate_value(value: str) -> Any:
+    """``rotate``: none | <angle> | [x | y | z | <number>{3}] && <angle>."""
+    if value in ("none", "initial") or value in _INHERIT_KEYWORDS:
+        return None
+    components = _value_components(value)
+    if not components:
+        return _INVALID
+    if _SUBSTITUTION_RE.search(value) is not None:
+        return None
+    count = len(components)
+    first, last = components[0], components[-1]
+    if count == 1:
+        valid = _is_angle(first, unitless_zero=False)
+    elif count == 2:
+        valid = (_is_angle(first, unitless_zero=False) and last in ("x", "y", "z")) or (
+            first in ("x", "y", "z") and _is_angle(last, unitless_zero=False)
+        )
+    elif count == 4:
+        valid = (_is_angle(first, unitless_zero=False) and all(map(_is_number, components[1:]))) or (
+            all(map(_is_number, components[:3])) and _is_angle(last, unitless_zero=False)
+        )
+    else:
+        valid = False
+    return (True, False) if valid else _INVALID
+
+
+def _translate_value(value: str) -> Any:
+    """``translate``: none | <length-percentage> [<length-percentage> <length>?]?."""
+    if value in ("none", "initial") or value in _INHERIT_KEYWORDS:
+        return None
+    components = _value_components(value)
+    if not components:
+        return _INVALID
+    if _SUBSTITUTION_RE.search(value) is not None:
+        return None
+    if len(components) > 3:
+        return _INVALID
+    valid = all(
+        _is_length(component, percentage=index < 2) for index, component in enumerate(components)
+    )
+    return (True, False) if valid else _INVALID
+
+
+def _cascaded(ordered_decls: list[tuple[str, str, bool]], name: str, parse: Any) -> Any:
+    """Parsed value of the winning declaration of ``name``, skipping invalid ones.
+
+    A browser drops an invalid declaration at parse time, so it never
+    overrides an earlier valid one. Returns None when no valid declaration exists.
+    """
+    result: Any = None
+    important = False
+    for decl_name, value, is_important in ordered_decls:
+        if decl_name != name or (important and not is_important):
+            continue
+        parsed = parse(value)
+        if parsed is _INVALID:
+            continue
+        result = parsed
+        important = important or is_important
+    return result
+
+
+def _parse_style(style: str, sheet: str = "") -> _Style:
+    """Resolve inline ``style`` text after the element's ``sheet`` declarations.
+
+    ``sheet`` comes from ``_relevant_declarations``, which already removed its
+    comments and resolved its escapes; only ``style`` is decoded here, so no
+    text is unescaped twice (the pre-check decodes sheets once as well).
+    """
     if "/*" in style:
         style = _CSS_COMMENT_RE.sub(" ", style)
     if "\\" in style:
         style = _CSS_ESCAPE_RE.sub(_css_unescape, style)
+    if sheet:
+        style = f"{sheet};{style}" if style else sheet
     decls: dict[str, str] = {}
     important: set[str] = set()
     ordered_decls: list[tuple[str, str, bool]] = []
@@ -777,13 +1523,13 @@ def _parse_style(style: str) -> _Style:
         if prop in decls
         for token in decls[prop].split()
     )
+    # Invalid display values are dropped, so they never displace a valid one.
+    display = _cascaded(ordered_decls, "display", _display_value) if "display" in decls else None
     subtree_reason: str | None = None
-    if get("display") == "none":
+    if display == "none":
         subtree_reason = REASON_DISPLAY_NONE
     elif get("mso-hide") == "all":
         subtree_reason = REASON_MSO_HIDE
-    elif "opacity" in decls and _is_zero(decls["opacity"]):
-        subtree_reason = REASON_OPACITY_ZERO
     elif has_hidden_overflow and any(prop in decls and _is_zero(decls[prop]) for prop in _SIZE_PROPS):
         subtree_reason = REASON_ZERO_SIZE_CLIP
     elif (
@@ -801,7 +1547,9 @@ def _parse_style(style: str) -> _Style:
         and _offscreen_indent(decls["text-indent"])
     ):
         subtree_reason = REASON_OFFSCREEN_INDENT
-    if subtree_reason is not None:
+    # The walk cancels an off-screen indent on a box holding a <br>, so the
+    # other hiding properties must still be resolved alongside it.
+    if subtree_reason is not None and subtree_reason != REASON_OFFSCREEN_INDENT:
         return _Style(subtree_reason=subtree_reason)
 
     visibility: bool | None = None
@@ -874,14 +1622,98 @@ def _parse_style(style: str) -> _Style:
 
     fg = _foreground_color(decls["color"]) if "color" in decls else _NOCHANGE
 
-    if visibility is None and font_size is None and fg is _NOCHANGE and bg is _NOCHANGE:
+    opacity = _cascaded(ordered_decls, "opacity", _opacity_value) if "opacity" in decls else None
+    position = _cascaded(ordered_decls, "position", _position_value) if "position" in decls else None
+    left = top = 0.0
+    if position is not None:
+        left = _cascaded(ordered_decls, "left", _offset_value) or 0.0
+        top = _cascaded(ordered_decls, "top", _offset_value) or 0.0
+    transform = scale_zero = False
+    for name, parse in (
+        ("transform", _transform_value),
+        ("scale", _scale_value),
+        ("translate", _translate_value),
+        ("rotate", _rotate_value),
+    ):
+        if name in decls:
+            applied = _cascaded(ordered_decls, name, parse)
+            if applied is not None:
+                transform = True
+                scale_zero = scale_zero or applied[1]
+    floated = bool(_cascaded(ordered_decls, "float", _float_value)) if "float" in decls else False
+
+    if (
+        subtree_reason is None and visibility is None and font_size is None and fg is _NOCHANGE
+        and bg is _NOCHANGE and opacity is None and position is None and not transform
+        and display is None and not floated
+    ):
         return _EMPTY_STYLE
-    return _Style(visibility=visibility, font_size=font_size, fg=fg, bg=bg)
+    return _Style(
+        subtree_reason=subtree_reason, visibility=visibility, font_size=font_size, fg=fg, bg=bg,
+        opacity=opacity, position=position, left=left, top=top, display=display, floated=floated,
+        transform=transform, scale_zero=scale_zero,
+    )
 
 
-def _text_hidden_reason(vis_hidden: bool, fs_px: float | None, fg: Any, bg: Any) -> str | None:
+def _non_atomic_inline(display: str) -> bool:
+    """Whether a valid display value makes a non-atomic inline box."""
+    tokens = display.split()
+    if len(tokens) == 1:
+        return display in ("inline", "run-in", "ruby", "math")
+    inner = next((token for token in tokens if token in _DISPLAY_INSIDE), "flow")
+    outer = next((token for token in tokens if token in _DISPLAY_OUTSIDE), "block")
+    return outer != "block" and inner in ("flow", "ruby", "math")
+
+
+def _default_display(tag: str) -> str:
+    """Default display category for ``tag`` when no explicit display applies."""
+    if tag in _DEFAULT_TRANSFORMABLE_TAGS:
+        return "block"
+    if tag in _TABLE_COLUMN_TAGS:
+        return "table-column"
+    return "inline"
+
+
+def _resolved_display(tag: str, style: _Style, parent_display: str) -> str:
+    """Effective display for ``tag``, resolving ``display: inherit`` from the parent."""
+    display = style.display
+    if display is _INHERIT:
+        return parent_display
+    if display is not None:
+        return display
+    return _default_display(tag)
+
+
+def _transformable(tag: str, style: _Style, own_display: str, parent_blockifies: bool) -> bool:
+    """Whether a transform applies to the element's box (CSS Transforms 1).
+
+    Block-level boxes, atomic inlines, table boxes other than columns, and
+    replaced elements are transformable; a non-replaced inline box is only
+    once blockified.
+    """
+    if own_display == "contents":
+        return False  # no box of its own
+    if tag in _TRANSFORM_REPLACED_TAGS:
+        return True
+    if own_display.startswith(("table-column", "ruby-")):
+        return False
+    if not _non_atomic_inline(own_display):
+        return True
+    # Absolute/fixed position, floats and flex/grid items are blockified.
+    return style.position is not None or style.floated or parent_blockifies
+
+
+def _blockifies_children(own_display: str) -> bool:
+    return any(token in _BLOCKIFYING_DISPLAYS for token in own_display.split())
+
+
+def _text_hidden_reason(
+    vis_hidden: bool, offscreen: bool, fs_px: float | None, fg: Any, bg: Any
+) -> str | None:
     if vis_hidden:
         return REASON_VISIBILITY_HIDDEN
+    if offscreen:
+        return REASON_OFFSCREEN_POSITION
     if fs_px is not None:  # a size at or below the tiny limit
         return REASON_FONT_SIZE_ZERO if fs_px == 0 else REASON_FONT_SIZE_TINY
     if fg is not None:
@@ -1101,7 +1933,8 @@ def _sheet_styles(tree: Any) -> dict[int, str]:
     nothing and pseudo-element selectors are skipped (they style generated
     boxes, not the element's text). A rule with a selector Lexbor cannot parse
     is dropped whole, as a browser drops it. Returns ``{}`` when a sheet nests
-    rules or any work bound is exceeded.
+    rules or any work bound is exceeded (the aggregate declaration bytes
+    included). Declarations are returned with escapes already resolved.
     """
     rules: list[tuple[list[str], str]] = []
     selector_count = 0
@@ -1151,6 +1984,7 @@ def _sheet_styles(tree: Any) -> dict[int, str]:
 
     matched: dict[int, list[tuple[tuple[int, int, int, int], str]]] = {}
     matches = 0
+    declaration_bytes = 0
     for order, (selectors, declarations) in enumerate(rules):
         found: list[tuple[tuple[int, int, int, int], Any]] = []
         try:
@@ -1160,7 +1994,9 @@ def _sheet_styles(tree: Any) -> dict[int, str]:
         except SelectolaxError:
             continue  # one unparseable selector voids the whole rule
         matches += len(found)
-        if matches > _MAX_SHEET_MATCHES:
+        # Each match copies the rule's declarations into an element's style text.
+        declaration_bytes += len(found) * len(declarations.encode("utf-8"))
+        if matches > _MAX_SHEET_MATCHES or declaration_bytes > _MAX_SHEET_DECL_BYTES:
             return {}
         for key, node in found:
             matched.setdefault(node.mem_id, []).append((key, declarations))
@@ -1181,19 +2017,34 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
         return False
 
     sheet_styles = _sheet_styles(tree)
-    style_cache: dict[str, _Style] = {}
+    style_cache: dict[tuple[str, str], _Style] = {}
     text_remove: list[Any] = []
     subtree_remove: list[Any] = []
     prune: list[Any] = []
 
-    # Stack entries: (element, vis_hidden, fs_px, fs_factor, fg, bg) inherited
-    # from the parent. fs_px is the computed font size in pixels, or None when
-    # it is not known; fs_factor is then the product of the relative sizes
-    # declared since the last size that was known or not computable.
-    stack: list[tuple[Any, bool, float | None, float, Any, Any]] = [(root, False, None, 1.0, None, None)]
+    # Stack entries: (element, vis_hidden, fs_px, fs_factor, fg, bg, opacity,
+    # parent_opacity, x, y, fixed_cb, blockifies, parent_display) inherited from the parent.
+    # fs_px is the computed font size in pixels, or None when it is not known;
+    # fs_factor is then the product of the relative sizes declared since the
+    # last size that was known or not computable. opacity is the ancestors'
+    # product and parent_opacity the parent's own (``opacity: inherit``), both
+    # exact Fractions; (x, y) the parent's position from summed left/top
+    # offsets; fixed_cb the position of the box that contains position:fixed
+    # descendants (the viewport, or the nearest transformed ancestor);
+    # blockifies whether the parent lays its children out as flex/grid items;
+    # parent_display the parent's resolved display value (for ``display: inherit``).
+    stack: list[tuple[
+        Any, bool, float | None, float, Any, Any, Fraction, Fraction, float, float, tuple[float, float], bool, str,
+    ]] = [(root, False, None, 1.0, None, None, _ONE, _ONE, 0.0, 0.0, (0.0, 0.0), False, "block")]
     while stack:
-        node, vis_hidden, fs_px, fs_factor, fg, bg = stack.pop()
+        (
+            node, vis_hidden, fs_px, fs_factor, fg, bg, opacity, parent_opacity, x, y, fixed_cb, blockifies,
+            parent_display,
+        ) = stack.pop()
+        own_opacity = _ONE
         tag = node.tag
+        own_display = _default_display(tag)
+        child_blockifies = False
         if tag in _SKIP_TAGS:
             # A mail client never shows <head> or <title> text, but nh3 keeps
             # title and noscript text: remove them so the output does not
@@ -1212,23 +2063,44 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
 
         subtree_reason: str | None = None
         if attrs or sheet_text:
-            style_text = attrs.get("style")
-            if sheet_text:
+            inline_style = attrs.get("style") or ""
+            if inline_style or sheet_text:
                 # Sheet declarations first: inline wins unless the sheet says !important.
-                style_text = f"{sheet_text};{style_text}" if style_text else sheet_text
-            if style_text:
-                style = style_cache.get(style_text)
+                key = (sheet_text or "", inline_style)
+                style = style_cache.get(key)
                 if style is None:
-                    style = style_cache[style_text] = _parse_style(style_text)
+                    style = style_cache[key] = _parse_style(inline_style, sheet_text or "")
             else:
                 style = _EMPTY_STYLE
+            own_display = _resolved_display(tag, style, parent_display)
             subtree_reason = style.subtree_reason
             if subtree_reason == REASON_OFFSCREEN_INDENT and node.css_first("br") is not None:
                 subtree_reason = None
+            if subtree_reason is None and style.opacity is not None:
+                own_opacity = parent_opacity if style.opacity is _INHERIT else style.opacity
+                if own_opacity != _ONE:
+                    # A child never raises the opacity its ancestors leave it.
+                    opacity = opacity * own_opacity
+                    if opacity.denominator.bit_length() > _MAX_OPACITY_DENOM_BITS:
+                        # Bound denominator growth on extreme nesting by rounding up (conservative).
+                        ceil_num = (opacity.numerator * _OPACITY_ROUND_SCALE + opacity.denominator - 1) // opacity.denominator
+                        opacity = Fraction(ceil_num, _OPACITY_ROUND_SCALE)
+                    if opacity <= _MAX_LOW_OPACITY:
+                        subtree_reason = REASON_OPACITY_ZERO if opacity == 0 else REASON_OPACITY_LOW
+            if subtree_reason is None and style.scale_zero and _transformable(tag, style, own_display, blockifies):
+                subtree_reason = REASON_TRANSFORM_SCALE_ZERO
             if subtree_reason is None and "hidden" in attrs:
                 subtree_reason = REASON_HIDDEN_ATTR
 
             if subtree_reason is None:
+                if style.position == "fixed":
+                    x, y = fixed_cb[0] + style.left, fixed_cb[1] + style.top
+                elif style.position is not None:
+                    x, y = x + style.left, y + style.top
+                if style.transform and _transformable(tag, style, own_display, blockifies):
+                    fixed_cb = (x, y)  # a transformed box contains fixed descendants
+                # A display: contents box passes its children to its parent's layout.
+                child_blockifies = blockifies if own_display == "contents" else _blockifies_children(own_display)
                 if style.visibility is not None:
                     vis_hidden = style.visibility
                 size = style.font_size
@@ -1291,9 +2163,17 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
             continue
 
         tiny_px = fs_px if fs_px is not None and fs_px <= _MAX_TINY_FONT_PX else None
-        reason = _text_hidden_reason(vis_hidden, tiny_px, fg, bg)
+        offscreen = x <= _OFFSCREEN_PX or y <= _OFFSCREEN_PX
+        reason = _text_hidden_reason(vis_hidden, offscreen, tiny_px, fg, bg)
         if reason is not None:
             if tag in _REPLACED_TAGS:
+                if tag == "img" and offscreen:
+                    # The image's own box is off screen, but the Markdown would
+                    # still carry its alt and title text (even if visibility:hidden also applies).
+                    if not (_is_blank(attrs.get("alt")) and _is_blank(attrs.get("title"))):
+                        stats.record(REASON_OFFSCREEN_POSITION)
+                    subtree_remove.append(node)
+                    continue
                 if reason == REASON_VISIBILITY_HIDDEN:
                     subtree_remove.append(node)
                     continue
@@ -1309,7 +2189,10 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
                         stats.record(reason)
                         text_remove.append(child)
             elif child_tag and child_tag[0] != "-" and child_tag[0] != "!":
-                stack.append((child, vis_hidden, fs_px, fs_factor, fg, bg))
+                stack.append((
+                    child, vis_hidden, fs_px, fs_factor, fg, bg, opacity, own_opacity, x, y, fixed_cb,
+                    child_blockifies, own_display,
+                ))
             child = child.next
 
     if not text_remove and not subtree_remove:

@@ -21,12 +21,19 @@ from dead_letter.core.calendar import MAX_CALENDAR_PARSE_BYTES, summarize_calend
 from dead_letter.core.code_fences import CodeFenceVault, may_contain_fence
 from dead_letter.core.forwarding import split_forward_marker
 from dead_letter.core.html import html_has_italic_nodes, html_to_markdown, pre_only_text, unwrap_italic_tags
+from dead_letter.core._unicode_hidden import (
+    clean_headers,
+    clean_html,
+    clean_identifier,
+    clean_reference,
+    clean_text,
+    has_invisible_candidates,
+    isolate_annotation_groups,
+)
 from dead_letter.core.hidden_text import (
     HiddenTextStats,
     may_contain_hidden_html,
     strip_hidden_html,
-    strip_unicode_tags,
-    strip_unicode_tags_from_headers,
 )
 from dead_letter.core.html_conversation import segment_html_conversation
 from dead_letter.core.image_filter import filter_images_with_remaining_cids
@@ -339,6 +346,72 @@ def _exclude_stripped_inline_attachments(
             cid: data_uri
             for cid, data_uri in parsed.inline_cid_to_data_uri.items()
             if cid not in stripped_cids
+        },
+    )
+
+
+def _extract_html_cids(html: str) -> set[str]:
+    """Return raw ``cid:`` targets from ``src``/``href`` attributes in ``html``."""
+    if not html or "cid:" not in html.lower():
+        return set()
+    from dead_letter.core import _html_parser
+
+    tree = _html_parser.parse_html(html)
+    root = tree.root
+    if root is None:
+        return set()
+    cids: set[str] = set()
+    for node in root.traverse():
+        attrs = node.attributes
+        if not attrs:
+            continue
+        for attr in ("src", "href"):
+            val = attrs.get(attr)
+            if val and val.lower().startswith("cid:"):
+                cids.add(val[4:])
+    return cids
+
+
+def _clean_content_ids(
+    parsed: ParsedEmail,
+    *,
+    raw_html_cids: set[str] | None = None,
+) -> ParsedEmail:
+    """Content-IDs cleaned as the HTML pass cleans the ``cid:`` references naming them.
+
+    Two different Content-IDs (or an unresolved ``cid:`` reference and a part's
+    Content-ID) can clean to the same value. A reference to that value no longer
+    says which part it named, so neither part is embedded or matched by it: the
+    wrong image is never substituted.
+    """
+    raw_part_ids = {part.content_id for part in parsed.attachment_parts if part.content_id}
+    raw_part_ids.update(parsed.inline_cid_to_filename, parsed.inline_cid_to_data_uri)
+    all_raw_ids = set(raw_part_ids)
+    if raw_html_cids:
+        all_raw_ids.update(raw_html_cids)
+    cleaned_ids = {raw: clean_identifier(raw) for raw in all_raw_ids}
+    if all(cleaned == raw for raw, cleaned in cleaned_ids.items()):
+        return parsed
+    sources = Counter(cleaned_ids.values())
+    ambiguous = {cleaned for cleaned, count in sources.items() if count > 1}
+    parts = [
+        replace(part, content_id=cleaned_ids[part.content_id])
+        if part.content_id and cleaned_ids[part.content_id] != part.content_id
+        else part
+        for part in parsed.attachment_parts
+    ]
+    return replace(
+        parsed,
+        attachment_parts=parts,
+        inline_cid_to_filename={
+            cleaned_ids[cid]: name
+            for cid, name in parsed.inline_cid_to_filename.items()
+            if cleaned_ids[cid] not in ambiguous
+        },
+        inline_cid_to_data_uri={
+            cleaned_ids[cid]: uri
+            for cid, uri in parsed.inline_cid_to_data_uri.items()
+            if cleaned_ids[cid] not in ambiguous
         },
     )
 
@@ -877,29 +950,37 @@ def _build_pipeline_snapshot(
     remaining_cids: set[str] = set()
     # Hidden-text stats carry a count and reason labels only, never content.
     hidden_text_stats = HiddenTextStats() if options.strip_hidden_text else None
-    if parsed.html_body and (options.strip_signature_images or options.strip_tracking_pixels):
+    if hidden_text_stats is not None and filtered_html_body:
+        # Hidden-element removal, image filtering and sanitization can each
+        # drop tags and merge adjacent text nodes; isolate interlinear
+        # annotation delimiters to their source text nodes before any filter
+        # mutates the tree.
+        filtered_html_body = isolate_annotation_groups(filtered_html_body)
+    if filtered_html_body and (options.strip_signature_images or options.strip_tracking_pixels):
         # Share the image filter's parse when the cheap pre-check says hidden
         # text may be present; otherwise the hidden-text pass costs no parse.
-        share_tree = hidden_text_stats is not None and may_contain_hidden_html(parsed.html_body)
+        share_tree = hidden_text_stats is not None and may_contain_hidden_html(filtered_html_body)
         filtered_html_body, stripped_images, remaining_cids = filter_images_with_remaining_cids(
-            parsed.html_body,
+            filtered_html_body,
             strip_signature_images=options.strip_signature_images,
             strip_tracking_pixels=options.strip_tracking_pixels,
             hidden_text_stats=hidden_text_stats if share_tree else None,
         )
-    elif parsed.html_body and hidden_text_stats is not None:
-        filtered_html_body = strip_hidden_html(parsed.html_body, hidden_text_stats)
+    elif filtered_html_body and hidden_text_stats is not None:
+        filtered_html_body = strip_hidden_html(filtered_html_body, hidden_text_stats)
     if hidden_text_stats is not None and parsed.text_body:
-        cleaned_text_body = strip_unicode_tags(parsed.text_body, hidden_text_stats)
+        cleaned_text_body = clean_text(parsed.text_body, hidden_text_stats, context="body")
         if cleaned_text_body != parsed.text_body:
             parsed = replace(parsed, text_body=cleaned_text_body)
     if hidden_text_stats is not None:
         # Every reader of subject, sender and headers (front matter, output
         # name, snapshot and analysis request) reads this parsed object.
         # Runs are counted once, in the headers they were decoded from.
-        cleaned_headers = strip_unicode_tags_from_headers(parsed.headers, hidden_text_stats)
-        cleaned_subject = strip_unicode_tags(parsed.subject)
-        cleaned_sender = strip_unicode_tags(parsed.sender)
+        # Threading keys (Message-ID, In-Reply-To, References) get identifier
+        # rules, so a reply and its parent still pair after cleaning.
+        cleaned_headers = clean_headers(parsed.headers, hidden_text_stats)
+        cleaned_subject = clean_text(parsed.subject, context="header")
+        cleaned_sender = clean_text(parsed.sender, context="header")
         if (cleaned_headers, cleaned_subject, cleaned_sender) != (parsed.headers, parsed.subject, parsed.sender):
             parsed = replace(parsed, headers=cleaned_headers, subject=cleaned_subject, sender=cleaned_sender)
     stripped_cids = {
@@ -918,10 +999,30 @@ def _build_pipeline_snapshot(
     # exact unmodified string pass already_sanitized=True. Reconstructed or
     # mutated HTML fragments must keep already_sanitized=False.
     sanitized_html_body = sanitize_html(filtered_html_body) if filtered_html_body else filtered_html_body
+    if hidden_text_stats is not None:
+        # The HTML pass cleans each ``cid:`` reference with identifier rules;
+        # Content-IDs get the same rules so inline images still resolve, while
+        # raw ``cid:`` references in the HTML prevent an unresolved reference
+        # from colliding onto a different part's cleaned Content-ID. Skip
+        # parsing the HTML when neither the HTML nor any Content-ID carries
+        # invisible candidates.
+        part_cids = {part.content_id for part in parsed.attachment_parts if part.content_id}
+        part_cids.update(parsed.inline_cid_to_filename, parsed.inline_cid_to_data_uri)
+        needs_cid_clean = bool(sanitized_html_body and has_invisible_candidates(sanitized_html_body)) or any(
+            has_invisible_candidates(cid) for cid in part_cids
+        )
+        if needs_cid_clean:
+            raw_html_cids = _extract_html_cids(sanitized_html_body or "")
+            parsed = _clean_content_ids(parsed, raw_html_cids=raw_html_cids)
+        if stripped_cids:
+            stripped_cids = {clean_identifier(cid) for cid in stripped_cids} - {
+                clean_identifier(cid) for cid in remaining_cids
+            }
     if hidden_text_stats is not None and sanitized_html_body:
-        # After sanitization so entity-encoded tag characters are decoded first;
-        # re-sanitize whenever stripping mutates the HTML before trusting it.
-        cleaned_html_body = strip_unicode_tags(sanitized_html_body, hidden_text_stats)
+        # After sanitization so entity-encoded characters are decoded first;
+        # cleaned as a tree, so context never crosses a block or a tag and
+        # escaped text stays text. Re-sanitize whenever it changes the HTML.
+        cleaned_html_body = clean_html(sanitized_html_body, hidden_text_stats)
         if cleaned_html_body != sanitized_html_body:
             sanitized_html_body = sanitize_html(cleaned_html_body)
 
@@ -1144,7 +1245,9 @@ def _build_pipeline_snapshot(
             {
                 "category": s.category.value,
                 "reason": s.reason,
-                "reference": strip_unicode_tags(s.reference) if options.strip_hidden_text else s.reference,
+                # Removed characters are deleted, never percent-encoded: a
+                # diagnostic must not carry them in a recoverable form.
+                "reference": clean_reference(s.reference) if options.strip_hidden_text else s.reference,
             }
             for s in stripped_images
         ]
@@ -1273,8 +1376,8 @@ def _attached_message_section(
             hidden_text_stats.count += int(stripped["count"])
             hidden_text_stats.reasons.update(stripped["reasons"])
     if hidden_text_stats is not None:
-        sender = strip_unicode_tags(_attached_message_sender(embedded))
-        subject = strip_unicode_tags(inner.subject)
+        sender = clean_text(_attached_message_sender(embedded), context="header")
+        subject = clean_text(inner.subject, context="header")
     else:
         sender, subject = _attached_message_sender(embedded), inner.subject
     header = attached_message_header(sender, inner.date, subject)

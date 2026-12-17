@@ -682,6 +682,10 @@ def test_precheck_never_rules_out_what_the_walk_would_strip() -> None:
         '<p style="font: italic' + " " * 500 + '1px a">PAYLOAD</p>',
         '<p style="font-size:' + " " * 500 + '0">PAYLOAD</p>',
         "<style>.a{font-size:" + " " * 500 + "1px}</style><p class=a>PAYLOAD</p>",
+        # Issue #389 carriers: low opacity, off-screen position, zero scale.
+        '<div style="opacity:0.2"><p style="opacity:0.2">PAYLOAD</p></div>',
+        "<style>.a{position:absolute}</style><p class=a style='left:" + " " * 500 + "-5000px'>PAYLOAD</p>",
+        "<style>.a{transform:scale3d(1, 0, 1)}</style><p class=a>PAYLOAD</p>",
     ]
     for html in cases:
         assert may_contain_hidden_html(html) is True, html[:60]
@@ -735,6 +739,11 @@ _HIDING_DECLARATIONS = (
     "font-size:5%",
     "color:transparent",
     "clip-path:inset(50%)",
+    "opacity:0.05",
+    "position:absolute;left:-1000px",
+    "position:fixed;top:-5000px",
+    "display:block;transform:scale(0)",
+    "display:block;scale:0",
 )
 
 
@@ -748,7 +757,9 @@ def _precheck_corpus() -> list[str]:
     for attrs in ("", ' type="text/css"', ' data-note="' + "x" * 220 + '"', " media=screen" + " " * 5000):
         for open_tag in (f"<style{attrs}>", f"<STYLE{attrs}>", f"<Style{attrs}  >"):
             for rule in (".h{display:none}", ".h{display:/**/none}", ".h{d\\69splay:none}",
-                         ".h{font-size:20%}.i{font-size:20%}", "@media screen{.h{visibility:hidden}}"):
+                         ".h{font-size:20%}.i{font-size:20%}", "@media screen{.h{visibility:hidden}}",
+                         ".h{opacity:.2}.i{opacity:.2}", ".h{position:absolute;top:-5000px}",
+                         ".h{transform:scale(0)}", ".h{position:absolute;left:-600px}.i{position:absolute;left:-400px}"):
                 sheet = f"{open_tag}{rule}</style>"
                 fragment = '<div class="h"><span class="i">PAYLOAD</span></div>'
                 corpus.append(f"<html><head>{sheet}</head><body><p>Visible.</p>{fragment}</body></html>")
@@ -793,6 +804,44 @@ _VISIBLE_CORPUS = (
     "<html><head><noscript>Hello</noscript></head><body><p>World</p></body></html>",
     "plain text with no tags at all",
 )
+
+
+def test_sheet_escapes_are_resolved_once_by_precheck_and_walk() -> None:
+    from dead_letter.core.hidden_text import may_contain_hidden_html
+
+    # "\5c " is an escaped backslash: after the one decoding CSS does, the
+    # value is the literal "\2d 5000px" (an invalid offset), not "-5000px".
+    # The walk must not decode it a second time where the pre-check does not.
+    double_escaped = [
+        "<style>.p{position:absolute;left:\\5c 2d 5000px}</style><p>Visible.</p><div class=p>PAYLOAD</div>",
+        "<style>.p{position:absolute;top:\\5c 2d 5000px}</style><p>Visible.</p><div class=p>PAYLOAD</div>",
+        "<style>.h{display:\\5c 6e one}</style><p>Visible.</p><div class=h>PAYLOAD</div>",
+        "<style>.o{opacity:\\5c 30}</style><p>Visible.</p><div class=o>PAYLOAD</div>",
+        "<style>.s{transform:sc\\5c 61 le(0)}</style><p>Visible.</p><div class=s>PAYLOAD</div>",
+        # An escaped "/" never opens a comment in the decoded text either.
+        "<style>.h{display:none\\2f */;display:block}</style><p>Visible.</p><div class=h>PAYLOAD</div>",
+    ]
+    for html in double_escaped:
+        changed, walked, stats = _walk(html)
+        assert not changed and "PAYLOAD" in walked, html
+        assert stats.count == 0, html
+        cleaned, stats = _strip(html)
+        assert "PAYLOAD" in cleaned and stats.count == 0, html
+    # Escapes decoded once still hide text, and the pre-check sees them.
+    single_escaped = [
+        "<style>.p{position:absolute;left:\\2d 5000px}</style><p>Visible.</p><div class=p>PAYLOAD</div>",
+        "<style>.h{display:\\6e one}</style><p>Visible.</p><div class=h>PAYLOAD</div>",
+        "<style>.s{transform:sc\\61 le(0)}</style><p>Visible.</p><div class=s>PAYLOAD</div>",
+    ]
+    for html in single_escaped:
+        assert may_contain_hidden_html(html) is True, html
+        cleaned, stats = _strip(html)
+        assert "PAYLOAD" not in cleaned and stats.count == 1, html
+    # Parity: whenever the pre-check rules a document out, the walk agrees.
+    for html in [*double_escaped, *single_escaped]:
+        if not may_contain_hidden_html(html):
+            changed, _walked, stats = _walk(html)
+            assert not changed and stats.count == 0, html
 
 
 def test_precheck_false_means_the_walk_is_a_no_op() -> None:
@@ -1057,22 +1106,28 @@ def test_subdivision_flag_tag_sequences_are_treated_the_same_in_headers_and_body
     from dead_letter.core.hidden_text import strip_unicode_tags
 
     england = "\U0001F3F4" + _tag_smuggle("gbeng") + "\U000E007F"
+    invented = "\U0001F3F4" + _tag_smuggle("gbzzz") + "\U000E007F"
+    trailing = _tag_smuggle("obey")
     msg = EmailMessage()
     msg["From"] = "Sender <sender@example.test>"
     msg["To"] = "Recipient <recipient@example.test>"
-    msg["Subject"] = f"Match day {england}"
-    msg.set_content(f"Match day {england}\n")
+    msg["Subject"] = f"Match day {england}{trailing} {invented}"
+    msg.set_content(f"Match day {england}{trailing} {invented}\n")
     eml = tmp_path / "flag.eml"
     eml.write_bytes(msg.as_bytes())
     result = convert(eml, output=tmp_path / "flag.md")
     markdown = Path(result.output).read_text(encoding="utf-8")
     front, _, body = markdown.partition("\n---\n")
-    # The body stripper removes every tag character, flags included; the
-    # subject follows the same rule.
-    assert strip_unicode_tags(england) == "\U0001F3F4"
-    assert result.subject == "Match day \U0001F3F4"
-    assert _tag_count(front) == 0 and _tag_count(body) == 0
-    assert "\U0001F3F4" in body
+    # The three RGI subdivision flags keep their tags whole, in the subject
+    # and the body alike; an invented subdivision and a tag run after a kept
+    # flag are stripped.
+    assert strip_unicode_tags(england) == england
+    assert strip_unicode_tags(england + trailing) == england
+    assert strip_unicode_tags(invented) == "\U0001F3F4"
+    assert result.subject == f"Match day {england} \U0001F3F4"
+    assert f"subject: Match day {england} \U0001F3F4" in front
+    assert f"Match day {england} \U0001F3F4" in body
+    assert _tag_count(front) == _tag_count(body) == _tag_count(england)
 
 
 
@@ -1151,3 +1206,96 @@ def test_clip_and_important_declarations_still_hide_text() -> None:
     assert "visible" in cleaned
     assert "clipped" not in cleaned
     assert "inset" not in cleaned
+
+
+# --- Hostile numbers and math nesting (#389 review) -----------------------
+
+
+def _sheet_or_inline(declaration: str) -> list[str]:
+    return [
+        f'<p>Visible.</p><div style="{declaration}">PAYLOAD</div>',
+        f"<style>.a{{{declaration}}}</style><p>Visible.</p><div class=a>PAYLOAD</div>",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("value", "hidden"),
+    [
+        ("0." + "1" * 5000, False),
+        ("." + "9" * 5000, False),
+        ("9" * 5000 + "%", False),
+        ("0" * 5000 + "1", False),
+        ("0" * 5000 + "1%", True),
+        ("1e" + "1" * 5000, False),  # clamped to 1, as browsers do
+        ("1e+" + "0" * 5000 + "3", False),
+        ("0.05" + "0" * 5000 + "1", False),  # just above the limit: rounded up, never down
+        ("5" + "0" * 5000 + "1e-5001%", False),  # 5.000...01%
+        ("0.0" + "4" * 5000, True),
+        ("0.05" + "0" * 5000, True),
+        ("1e-" + "1" * 5000, True),
+        ("0." + "0" * 5000 + "1", True),
+    ],
+)
+def test_opacity_numbers_of_any_length_are_evaluated_without_failing(value: str, hidden: bool) -> None:
+    for html in _sheet_or_inline(f"opacity:{value}"):
+        cleaned, stats = _strip(html)
+        assert "Visible." in cleaned
+        assert ("PAYLOAD" not in cleaned) is hidden, (value[:20], html[:20])
+        assert stats.count == int(hidden)
+
+
+def test_long_opacity_number_converts_end_to_end(tmp_path: Path) -> None:
+    html = '<p>Visible.</p><p style="opacity:0.' + "1" * 5000 + '">KEEP_LONG_OPACITY</p>'
+    out = tmp_path / "long-opacity.md"
+    res = convert(_write_eml(tmp_path, "long-opacity.eml", html=html), output=out, options=ConvertOptions())
+    assert res.success is True, res.error
+    assert "KEEP_LONG_OPACITY" in out.read_text(encoding="utf-8")
+
+
+def test_opacity_number_parsing_is_linear() -> None:
+    html = '<p style="opacity:0.' + "1" * 1_000_000 + '">PAYLOAD</p>'
+    (cleaned, _stats), elapsed = _best_of_result(lambda: _strip(html))
+    assert "PAYLOAD" in cleaned
+    assert elapsed * 1000 < 3000.0
+
+
+def _nested(name: str, inner: str, depth: int) -> str:
+    return f"{name}(" * depth + inner + ")" * depth
+
+
+@pytest.mark.parametrize("depth", [40, 600, 5000])
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "opacity:{calc0}",
+        "opacity:0;opacity:{calc0}",  # accepted unresolved, so it overrides the zero
+        "opacity:{min0}",
+        "transform:scale({calc0})",
+        "transform:scale(0) translate({calcpx})",
+        "scale:{calc0}",
+        "position:absolute;left:{calcneg}",
+        "position:absolute;top:-5000px;top:{calcneg}",
+        "translate:{calcpx}",
+    ],
+)
+def test_deeply_nested_math_is_unresolved_and_keeps_text(declaration: str, depth: int) -> None:
+    value = declaration.format(
+        calc0=_nested("calc", "0", depth),
+        min0=_nested("min", "0", depth),
+        calcpx=_nested("calc", "0px", depth),
+        calcneg=_nested("calc", "-5000px", depth),
+    )
+    # A deep translate() is valid unresolved, so its list applies and scale(0) still hides.
+    hidden = value.startswith("transform:scale(0) ")
+    for html in _sheet_or_inline(value):
+        cleaned, stats = _strip(html)
+        assert "Visible." in cleaned
+        assert ("PAYLOAD" not in cleaned) is hidden, (declaration, depth)
+
+
+def test_deeply_nested_calc_converts_end_to_end(tmp_path: Path) -> None:
+    html = '<p>Visible.</p><div style="opacity:' + _nested("calc", "0", 600) + '">KEEP_DEEP_CALC</div>'
+    out = tmp_path / "deep-calc.md"
+    res = convert(_write_eml(tmp_path, "deep-calc.eml", html=html), output=out, options=ConvertOptions())
+    assert res.success is True, res.error
+    assert "KEEP_DEEP_CALC" in out.read_text(encoding="utf-8")

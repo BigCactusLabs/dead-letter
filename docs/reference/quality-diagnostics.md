@@ -2,7 +2,7 @@
 title: Quality Diagnostics
 doc_type: reference
 status: canonical
-last_updated: 2026-12-16
+last_updated: 2026-12-17
 audience:
   - operators
   - maintainers
@@ -38,8 +38,8 @@ This summary is intended for operator review. It is not the raw internal convers
   - `reason`: detection layer that matched (e.g., `gmail_signature_wrapper`, `front_signature_wrapper`, `thunderbird_signature_wrapper`, `apple_mail_signature_wrapper`, `gmail_mail_sig_url`, `filename_pattern:logo`, `structural_boundary_extension`, `dimension_heuristic`, `hidden_image`). Filename patterns are checked in a fixed order (`logo`, `banner`, `signature`, `spacer`, `pixel`, `separator`, then social-network names, then `icon`, `badge`); when several match, the first one names the reason
   - `reference`: the image `src` or CID that was stripped
 - `stripped_hidden_text`: `{count, reasons}` populated when `strip_hidden_text` is enabled (the default) and hidden text was removed. The job-status API returns `null` when nothing was stripped (same convention as `attachments` and `client_hint`); raw MCP diagnostics dicts and per-job reports omit the key entirely.
-  - `count`: number of hidden-text blocks or Unicode tag runs removed
-  - `reasons`: sorted, de-duplicated labels such as `css_display_none`, `html_hidden_attr`, `css_mso_hide`, `css_opacity_zero`, `css_visibility_hidden`, `css_font_size_zero`, `css_font_size_tiny`, `css_zero_size_clip`, `css_clip_hidden`, `css_offscreen_indent`, `css_color_transparent`, `css_matching_bg_color`, `unicode_tag_smuggling`
+  - `count`: number of hidden-text blocks/runs or invisible-Unicode runs removed or rewritten (one per contiguous run per reason)
+  - `reasons`: sorted, de-duplicated labels such as `css_display_none`, `html_hidden_attr`, `css_mso_hide`, `css_opacity_zero`, `css_opacity_low`, `css_offscreen_position`, `css_transform_scale_zero`, `css_visibility_hidden`, `css_font_size_zero`, `css_font_size_tiny`, `css_zero_size_clip`, `css_clip_hidden`, `css_offscreen_indent`, `css_color_transparent`, `css_matching_bg_color`, `unicode_tag_smuggling`, `unicode_variation_selector`, `unicode_invisible_format`, `unicode_bidi_control`
   - No-payload-echo guarantee: only the count and reason labels are reported. The stripped text is never placed in diagnostics, warnings, logs, or errors.
 - `attachments`: `{referenced, retained}` counts, populated when the message has attachments eligible for retention. The job-status API returns `null` when there are none (same convention as `client_hint`); the raw MCP diagnostics dict and per-job report omit the key entirely.
   - `referenced`: attachment count before any filtering pass — this includes both `filter_images` exclusions (signature-image/tracking-pixel layers) and the unreferenced-inline-asset pass, so an image removed by either path is still counted

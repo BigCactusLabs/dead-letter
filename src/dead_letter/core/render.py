@@ -10,6 +10,7 @@ from collections.abc import Iterator
 import yaml
 
 from dead_letter.core.forwarding import parse_forward_headers
+from dead_letter.core._unicode_hidden import clean_text
 from dead_letter.core.hidden_text import REASON_UNICODE_TAG, HiddenTextStats
 from dead_letter.core.types import (
     ConvertOptions,
@@ -427,7 +428,8 @@ class _ReportValue:
     """A field value unfolded, cleaned and collapsed, kept to ``MAX_REPORT_FIELD_VALUE`` characters.
 
     Control characters are dropped, Unicode Tag runs removed (and counted
-    with ``stats``), then every whitespace run collapses to one space. Text is
+    with ``stats``), then every whitespace run collapses to one space. The
+    caller runs the rest of the Unicode pass over the finished value. Text is
     added a chunk at a time and nothing is read once the value is full.
     """
 
@@ -487,7 +489,14 @@ def _report_field_line(
                 break
         if value.full:
             break
-    return f"{name}: {value.text}" if value.text else f"{name}:"
+    text = value.text
+    if stats is not None and text:
+        # The other invisible carriers of the Unicode pass, with header rules
+        # (no bidi control survives); the value is already bounded.
+        cleaned = clean_text(text, stats, context="header")
+        if cleaned is not text:
+            text = " ".join(cleaned.split())
+    return f"{name}: {text}" if text else f"{name}:"
 
 
 def _code_span(text: str) -> str:

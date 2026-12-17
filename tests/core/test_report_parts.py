@@ -1143,6 +1143,37 @@ def test_unicode_tags_follow_strip_hidden_text(tmp_path):
     assert "stripped_hidden_text" not in (kept_diagnostics or {})
 
 
+def test_invisible_unicode_carriers_follow_strip_hidden_text(tmp_path):
+    # Zero-width run, bidi override and an unsanctioned variation selector (#389).
+    hidden = "\u200b\u200b\u2060\u202e\ufe01"
+    payload = f"Diagnostic-Code: smtp; 550{hidden} unknown user\r\n".encode()
+    raw = _multipart(_COVER, _part("message/delivery-status", payload, cte="8bit"))
+
+    body, _, diagnostics = _render(tmp_path, raw)
+    (fence,) = _fences(body)
+    assert fence.content == "Diagnostic-Code: smtp; 550 unknown user\n"
+    assert diagnostics is not None
+    assert diagnostics["stripped_hidden_text"]["count"] >= 1
+
+    kept, _, kept_diagnostics = _render(tmp_path, raw, strip_hidden_text=False)
+    (fence,) = _fences(kept)
+    assert fence.content == f"Diagnostic-Code: smtp; 550{hidden} unknown user\n"
+    assert "stripped_hidden_text" not in (kept_diagnostics or {})
+
+
+def test_attached_message_header_gets_the_unicode_pass(tmp_path):
+    inner = (
+        b"From: Ali\xc2\xadce <alice@example.org>\r\nSubject: Hel\xe2\x80\x8b\xe2\x80\x8blo\r\n"
+        b"Date: Mon, 2 Mar 2026 10:00:00 +0000\r\nMIME-Version: 1.0\r\n"
+        b"Content-Type: text/plain; charset=utf-8\r\n\r\nInner text.\r\n"
+    )
+    raw = _multipart(_COVER, _part("message/rfc822", inner, cte="8bit"))
+    body, _, _ = _render(tmp_path, raw)
+    (heading,) = [line for line in body.splitlines() if line.startswith("## Attached message")]
+    assert "\u00ad" not in heading and "\u200b" not in heading
+    assert "Hello" in heading
+
+
 # --- every output path places report sections alike --------------------------
 
 
