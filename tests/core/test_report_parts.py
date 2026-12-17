@@ -1180,3 +1180,20 @@ def test_report_text_is_not_in_the_analysis_snapshot_zones(tmp_path):
     assert "Final-Recipient" not in text
     assert "Reporting-MTA" not in text
     assert "Delivery report" not in text
+
+
+def test_report_limits_match_the_documented_contract():
+    # docs/reference/contracts-core.md restates these numbers; change both together.
+    assert (
+        MAX_REPORT_SECTIONS,
+        MAX_REPORT_TEXT_BYTES,
+        MAX_REPORT_BLOCKS,
+        MAX_REPORT_FIELDS_PER_BLOCK,
+        MAX_REPORT_FIELD_NAME,
+        MAX_REPORT_FIELD_VALUE,
+    ) == (10, 64 * 1024, 100, 50, 100, 1_000)
+    contract = (Path(__file__).resolve().parents[2] / "docs/reference/contracts-core.md").read_text(encoding="utf-8")
+    assert (
+        "at most 10 sections, 64 KiB of report text total, 100 blocks per report, 50 fields per block, "
+        "100-character field names and 1,000-character values"
+    ) in contract
