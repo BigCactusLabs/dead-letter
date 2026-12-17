@@ -110,7 +110,7 @@ async def test_get_settings_treats_malformed_persisted_file_as_unconfigured(tmp_
         "cabinet_path": None,
         "load_error": {
             "code": "settings_malformed",
-            "message": response.json()["load_error"]["message"],
+            "message": "Saved workflow settings are malformed. Choose Inbox and Cabinet folders again.",
         },
     }
 
@@ -147,7 +147,9 @@ async def test_get_settings_treats_file_backed_paths_as_unconfigured(tmp_path: P
         "cabinet_path": None,
         "load_error": {
             "code": "settings_folder_missing",
-            "message": response.json()["load_error"]["message"],
+            "message": (
+                "A saved Inbox or Cabinet folder is not a usable folder. Choose Inbox and Cabinet folders again."
+            ),
         },
     }
 
