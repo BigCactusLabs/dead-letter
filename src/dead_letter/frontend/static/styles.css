@@ -1913,6 +1913,22 @@ input[type="checkbox"]:checked {
   color: var(--ink);
 }
 
+.setup-load-error {
+  font-size: var(--font-size-sm);
+  color: var(--err);
+  line-height: 1.5;
+  border-left: 2px solid var(--err);
+  padding-left: var(--space-2);
+}
+
+.setup-load-error p {
+  margin: 0 0 var(--space-2) 0;
+}
+
+.setup-load-error p:last-child {
+  margin-bottom: 0;
+}
+
 .setup-fields {
   display: flex;
   flex-direction: column;

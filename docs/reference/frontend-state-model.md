@@ -155,7 +155,8 @@ All mutating `/api/*` requests are sent through `static/lib/api.js`. The helper 
 - `GET /api/settings` with `configured=false` triggers the first-run setup flow.
 - A full-page setup modal appears on first launch when unconfigured. The modal pre-fills `~/letters/Inbox` and `~/letters/Cabinet` as suggested defaults. The modal traps keyboard focus via `@keydown.tab` cycling and applies `inert` to `<main>` while visible.
 - "Create & Get Started" calls `PUT /api/settings`, creates missing directories, dismisses the modal, and enables workflows.
-- "Skip for now" or the close button dismisses the modal and persists `dead-letter:setup-dismissed` to localStorage. The modal does not reappear on subsequent launches.
+- "Skip for now" or the close button dismisses the modal and persists `dead-letter:setup-dismissed` to localStorage. The modal does not reappear on subsequent launches unless `GET /api/settings` returns a `load_error` indicating that a saved settings file could not be used.
+- When `GET /api/settings` includes `load_error`, the setup modal opens with the fixed `load_error.message` shown in place of the first-run blurb, and the unconfigured banner notes that saved workspace settings could not be used. Saving valid folders through either the setup modal or the regular Settings panel clears `loadError` and `needsSetup`.
 - When the user skips setup, the UI enters a degraded state:
   - Watch card is disabled with a tooltip ("Configure inbox & cabinet to enable watch mode").
   - Import and manual job actions are gated by `ensureSettingsConfigured()`.

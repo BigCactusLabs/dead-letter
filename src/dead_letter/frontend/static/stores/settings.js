@@ -26,6 +26,7 @@ export function registerSettingsStore(Alpine) {
     setupInboxPath: DEFAULT_SETTINGS.inbox_path,
     setupCabinetPath: DEFAULT_SETTINGS.cabinet_path,
     setupErrors: [],
+    loadError: null,
 
     applyResponse(payload) {
       if (
@@ -44,11 +45,16 @@ export function registerSettingsStore(Alpine) {
           cabinet_path: payload.cabinet_path,
         };
         this.errors = [];
+        this.loadError = null;
         return;
       }
 
       this.configured = false;
       this.form = cloneDefaults();
+      const loadError = payload && payload.load_error;
+      this.loadError = loadError && typeof loadError.message === "string"
+        ? { code: typeof loadError.code === "string" ? loadError.code : "", message: loadError.message }
+        : null;
     },
 
     async load() {
@@ -84,7 +90,10 @@ export function registerSettingsStore(Alpine) {
         return;
       }
       this.needsSetup = true;
-      const dismissed = typeof localStorage !== "undefined"
+      // Saved settings that could not be used must explain why, even to a
+      // user who dismissed first-run setup earlier.
+      const dismissed = !this.loadError
+        && typeof localStorage !== "undefined"
         && localStorage.getItem("dead-letter:setup-dismissed") === "1";
       this.showSetupModal = !dismissed;
     },
@@ -161,6 +170,7 @@ export function registerSettingsStore(Alpine) {
         }
 
         this.applyResponse(payload);
+        this._updateSetupState();
         if (watchStore?.active && !watchStore.pathOverride.trim() && watchStore.path !== payload.inbox_path) {
           jobStore?.setOpInfo?.("Workflow folders saved. Restart watch to switch to the new Inbox path.");
         } else {

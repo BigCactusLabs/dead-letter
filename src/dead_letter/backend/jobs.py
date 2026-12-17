@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import os
 import stat
-from contextlib import asynccontextmanager
+import threading
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import copy_context
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -107,9 +110,13 @@ class _JobRecord:
     finished_at: datetime | None = None
     origin: str = "manual"
     cancel_requested: bool = False
+    cancel_event: threading.Event = field(default_factory=threading.Event)
     eml_cancellation_sealed: bool = False
     mbox_runner: MboxJobRunner | None = None
     mbox_slot_held: bool = False
+
+
+_CONVERSION_SKIPPED = object()
 
 
 @dataclass(slots=True)
@@ -201,6 +208,28 @@ def run_bundle_conversion(
     )
 
 
+async def _await_through_cancel[T](future: asyncio.Future[T], on_cancel: Callable[[], None]) -> T:
+    """Wait for an executor future even if the awaiting Task is cancelled, repeatedly.
+
+    A started executor thread cannot be stopped and may still move, delete or
+    write files, so its result must not be dropped. An executor Future is not
+    a Task, so loop shutdown cannot cancel it; shielding it keeps the handle
+    while each cancellation goes to ``on_cancel``.
+    """
+    while True:
+        try:
+            return await asyncio.shield(future)
+        except asyncio.CancelledError as exc:
+            if future.cancelled() or (future.done() and isinstance(future.exception(), asyncio.CancelledError)):
+                # The call itself ended cancelled: the executor dropped it, or it
+                # raised CancelledError. Awaiting again would repeat this forever.
+                task = asyncio.current_task()
+                if task is not None and task.cancelling():
+                    on_cancel()
+                raise RuntimeError("background call ended cancelled instead of returning") from exc
+            on_cancel()
+
+
 class JobManager:
     """Coordinates asynchronous conversion jobs with poll/cancel semantics."""
 
@@ -257,7 +286,7 @@ class JobManager:
             self._jobs[job_id] = record
 
         task = asyncio.create_task(self._run_job(job_id))
-        self._track_task(task, job_id)
+        self._track_task(task, job_id, eml_record=record)
         return JobCreateResponse(
             id=job_id,
             status=record.status,
@@ -467,7 +496,12 @@ class JobManager:
         )
 
     def _track_task(
-        self, task: asyncio.Task[None], job_id: str, *, mbox_record: _JobRecord | None = None,
+        self,
+        task: asyncio.Task[None],
+        job_id: str,
+        *,
+        mbox_record: _JobRecord | None = None,
+        eml_record: _JobRecord | None = None,
     ) -> None:
         self._tasks.add(task)
         if mbox_record is not None:
@@ -476,11 +510,13 @@ class JobManager:
         def _on_task_done(done_task: asyncio.Task[None]) -> None:
             self._tasks.discard(done_task)
             self._mbox_tasks.discard(done_task)
+            cancelled = done_task.cancelled()
+            exc = None if cancelled else done_task.exception()
             if mbox_record is not None:
-                self._settle_mbox_job(mbox_record, cancelled=done_task.cancelled())
-            if done_task.cancelled():
-                return
-            if (exc := done_task.exception()) is not None:
+                self._settle_mbox_job(mbox_record, cancelled=cancelled)
+            if eml_record is not None:
+                self._settle_eml_job(eml_record, cancelled=cancelled, exc=exc)
+            if exc is not None:
                 logger.error(
                     "Background job %s failed unexpectedly",
                     job_id,
@@ -516,6 +552,60 @@ class JobManager:
         if record.status == "queued":
             self._transition(record, "running")
         self._transition(record, "failed")
+
+    @staticmethod
+    def _cleanup_empty_batch_dir(input_path: Path) -> None:
+        if input_path.name.startswith("_batch-") and input_path.is_dir():
+            try:
+                input_path.rmdir()
+            except OSError:
+                pass
+
+    def _settle_eml_job(self, record: _JobRecord, *, cancelled: bool, exc: BaseException | None) -> None:
+        """End an EML job if its task exited without committing a terminal status.
+
+        A Task cancelled before its first step never runs ``_run_job``. Any other
+        such exit is unexpected and fails the job, so it is never left queued or
+        running. Like ``_settle_mbox_job`` this runs synchronously on the loop;
+        after a normal commit it finds nothing left to do.
+        """
+        if record.status in TERMINAL_STATUSES:
+            return
+        if cancelled and record.status == "queued":
+            # No worker started, so no source was touched and no report exists.
+            record.cancel_requested = True
+            record.cancel_event.set()
+            self._transition(record, "cancelled")
+            self._cleanup_empty_batch_dir(Path(record.request.input_path))
+            return
+        if exc is None:
+            message = "job ended before reaching a final status"
+        else:
+            message = str(exc) or type(exc).__name__
+        self._record_run_failure_locked(record, RuntimeError(message), transition=False)
+        if record.status == "queued":
+            self._transition(record, "running")
+        self._transition(record, "failed")
+        self._cleanup_empty_batch_dir(Path(record.request.input_path))
+
+    @asynccontextmanager
+    async def _locked_through_cancel(self, on_cancel: Callable[[], None]) -> AsyncIterator[None]:
+        """Hold the manager lock even if the caller's Task is cancelled while waiting for it.
+
+        Each cancellation delivered during the wait goes to ``on_cancel`` and the
+        wait resumes, so a critical commit cannot be skipped. The caller decides
+        whether to re-raise once its commit is done.
+        """
+        while True:
+            try:
+                await self._lock.acquire()
+                break
+            except asyncio.CancelledError:
+                on_cancel()
+        try:
+            yield
+        finally:
+            self._lock.release()
 
     async def shutdown_mbox_jobs(self) -> None:
         """Stop admission, signal cancellation and wait for archive workers/reports."""
@@ -581,8 +671,10 @@ class JobManager:
                 return JobCancelResponse(id=job_id, status=record.status, accepted=accepted)
 
             record.cancel_requested = True
+            record.cancel_event.set()
             if record.status == "queued":
                 self._transition(record, "cancelled")
+                self._cleanup_empty_batch_dir(Path(record.request.input_path))
 
             return JobCancelResponse(id=job_id, status=record.status, accepted=True)
 
@@ -821,179 +913,314 @@ class JobManager:
     async def _record_run_failure(
         self,
         job_id: str,
-        exc: Exception,
+        exc: BaseException,
         *,
         transition: bool = True,
     ) -> None:
         async with self._lock:
-            record = self._jobs[job_id]
-            if isinstance(exc, ExceptionGroup):
-                for sub_exc in exc.exceptions:
-                    record.errors.append(
-                        ErrorItem(
-                            path=None,
-                            code="job_failure",
-                            message=str(sub_exc),
-                            stage="backend",
-                        )
-                    )
-                error_count = len(exc.exceptions)
-                record.summary.errors += error_count
-                record.progress.failed += error_count
+            self._record_run_failure_locked(self._jobs[job_id], exc, transition=transition)
+
+    def _record_run_failure_locked(
+        self, record: _JobRecord, exc: BaseException, *, transition: bool = True,
+    ) -> None:
+        failures = exc.exceptions if isinstance(exc, BaseExceptionGroup) else (exc,)
+        for failure in failures:
+            record.errors.append(
+                ErrorItem(path=None, code="job_failure", message=str(failure), stage="backend")
+            )
+        record.summary.errors += len(failures)
+        record.progress.failed += len(failures)
+        if transition and record.status == "running":
+            self._transition(record, "failed")
+
+    @staticmethod
+    def _safe_report_source(record: _JobRecord, item: Path) -> str:
+        try:
+            return report_source_for_path(
+                item,
+                input_path=record.request.input_path,
+                mode=record.request.mode,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Falling back to filename for report source %s in job %s: %s",
+                item,
+                record.id,
+                exc,
+            )
+            record.errors.append(
+                ErrorItem(path=None, code="job_failure", message=str(exc), stage="backend")
+            )
+            record.summary.errors += 1
+            return item.name
+
+    @staticmethod
+    def _record_conversion_exception_locked(record: _JobRecord, item: Path, exc: Exception) -> None:
+        record.progress.failed += 1
+        record.summary.errors += 1
+        record.errors.append(
+            ErrorItem(
+                path=str(item),
+                code="backend_exception",
+                message=str(exc),
+                stage="backend",
+            )
+        )
+        if record.request.options.report:
+            from dead_letter.core.report import ReportEntry
+            record.report_entries.append(ReportEntry(
+                source=JobManager._safe_report_source(record, item),
+                output=None,
+                success=False,
+                error={"code": "backend_exception", "message": str(exc), "stage": "backend"},
+            ))
+
+    @staticmethod
+    def _record_conversion_result_locked(
+        record: _JobRecord, item: Path, result: BundleResult, diagnostics: dict[str, object] | None,
+    ) -> None:
+        if record.request.mode == "file":
+            record.diagnostics = None if diagnostics is None else QualityDiagnostics.model_validate(diagnostics)
+
+        if result.success:
+            record.progress.completed += 1
+            if result.dry_run:
+                record.summary.skipped += 1
             else:
-                record.errors.append(
-                    ErrorItem(path=None, code="job_failure", message=str(exc), stage="backend")
-                )
-                record.summary.errors += 1
-                record.progress.failed += 1
-            if transition and record.status == "running":
-                self._transition(record, "failed")
+                record.summary.written += 1
+            if record.request.mode == "file" and result.bundle is not None:
+                record.output_location.bundle_path = str(result.bundle)
+            if record.request.options.report:
+                from dead_letter.core.report import ReportEntry
+                diag_dict = diagnostics if isinstance(diagnostics, dict) else None
+                record.report_entries.append(ReportEntry(
+                    source=JobManager._safe_report_source(record, item),
+                    output=(
+                        None
+                        if result.dry_run or result.bundle is None
+                        else str(result.bundle.relative_to(record.cabinet_root))
+                    ),
+                    success=True,
+                    diagnostics=diag_dict,
+                ))
+        else:
+            record.progress.failed += 1
+            record.summary.errors += 1
+            record.errors.append(bundle_result_to_error(result))
+            if record.request.options.report:
+                from dead_letter.core.report import ReportEntry
+                record.report_entries.append(ReportEntry(
+                    source=JobManager._safe_report_source(record, item),
+                    output=None,
+                    success=False,
+                    error={"code": result.error_code or "unknown", "message": result.error or "", "stage": "core"},
+                ))
+            if record.request.mode == "file" and result.error_code == "html_markdown_failed":
+                if (
+                    result.html_repair_available is True
+                    and not record.request.options.allow_html_repair_on_panic
+                ):
+                    record.recovery_actions = [dict(_HTML_REPAIR_ACTION)]
+                elif (
+                    result.plain_text_fallback_available is True
+                    and not record.request.options.allow_fallback_on_html_error
+                ):
+                    record.recovery_actions = [dict(_HTML_FALLBACK_ACTION)]
+                else:
+                    record.recovery_actions = []
+            else:
+                record.recovery_actions = []
 
     async def _run_job(self, job_id: str) -> None:
-        async with self._lock:
-            record = self._jobs.get(job_id)
-            if record is None or record.status != "queued":
-                return
-            if record.cancel_requested:
-                self._transition(record, "cancelled")
-                return
-            self._transition(record, "running")
+        """Run an EML job to a terminal status, even when its Task is cancelled.
 
-        async with self._lock:
-            # Workers share one iterator over the admitted list rather than a
-            # queue holding a second copy of it.
-            pending = iter(self._jobs[job_id].files)
+        A cancellation before the seal becomes the job's cancel request: no new
+        file starts, every started conversion finishes and is recorded, and the
+        job ends cancelled. A cancellation after the seal keeps the sealed status
+        its report records. Either way the terminal status is committed and the
+        ``_batch-*`` cleanup attempted before the CancelledError is re-raised.
+        """
+        record = self._jobs.get(job_id)
+        if record is None:
+            return
+        runner = asyncio.current_task()
+        assert runner is not None
+        loop = asyncio.get_running_loop()
+        runner_cancelled = False
+
+        def request_cancel() -> None:
+            # Once sealed, the report already carries the final status (#377).
+            if not record.eml_cancellation_sealed and record.status not in TERMINAL_STATUSES:
+                record.cancel_requested = True
+                record.cancel_event.set()
+
+        def runner_cancel() -> None:
+            nonlocal runner_cancelled
+            runner_cancelled = True
+            request_cancel()
+
+        def locked() -> AbstractAsyncContextManager[None]:
+            return self._locked_through_cancel(runner_cancel)
+
+        async with locked():
+            start = record.status == "queued" and not record.cancel_requested
+            if start:
+                self._transition(record, "running")
+            elif record.status == "queued":
+                self._transition(record, "cancelled")
+            queued_input_path = Path(record.request.input_path)
+        if not start:
+            self._cleanup_empty_batch_dir(queued_input_path)
+            if runner_cancelled:
+                raise asyncio.CancelledError
+            return
+
+        # Workers share one iterator over the admitted list rather than a
+        # queue holding a second copy of it.
+        pending = iter(record.files)
+        abort = False
+        stop_event = threading.Event()
+
+        def run_if_active(
+            item: Path,
+            *,
+            bundle_root: Path,
+            options: ConvertOptions,
+            source_handling: Literal["move", "copy", "delete"],
+        ) -> object:
+            # A call that waited in the executor queue until after cancellation
+            # or worker abort must not start touching its source file.
+            if record.cancel_event.is_set() or stop_event.is_set():
+                return _CONVERSION_SKIPPED
+            return run_bundle_conversion(
+                item,
+                bundle_root=bundle_root,
+                options=options,
+                source_handling=source_handling,
+            )
 
         async def worker() -> None:
-            while True:
-                item = next(pending, None)
-                if item is None:
-                    return
+            nonlocal abort
+            this_worker = asyncio.current_task()
+            worker_cancelled = False
 
-                async with self._lock:
-                    record = self._jobs[job_id]
-                    if record.cancel_requested:
-                        return
-                    record.progress.current = str(item)
-                    request = record.request
+            def worker_cancel() -> None:
+                nonlocal worker_cancelled
+                worker_cancelled = True
+                request_cancel()
 
-                core_options = ConvertOptions(**request.options.model_dump())
-                source_handling: Literal["move", "copy", "delete"] = (
-                    "delete" if request.options.delete_eml else "move"
-                )
+            try:
+                while True:
+                    try:
+                        async with self._lock:
+                            # A cancellation counts from when it is requested, not
+                            # when it is delivered, so no file starts after it.
+                            if runner.cancelling() or (this_worker is not None and this_worker.cancelling()):
+                                request_cancel()
+                            item = None if abort or record.cancel_requested else next(pending, None)
+                            if item is None:
+                                return
+                            record.progress.current = str(item)
+                            request = record.request
+                    except asyncio.CancelledError:
+                        # Cancelled before taking a file, so none was started.
+                        request_cancel()
+                        raise
 
-                try:
-                    result, diagnostics = await asyncio.to_thread(
-                        run_bundle_conversion,
-                        item,
-                        bundle_root=record.cabinet_root,
-                        options=core_options,
-                        source_handling=source_handling,
+                    core_options = ConvertOptions(**request.options.model_dump())
+                    source_handling: Literal["move", "copy", "delete"] = (
+                        "delete" if request.options.delete_eml else "move"
                     )
-                except Exception as exc:
-                    async with self._lock:
-                        record = self._jobs[job_id]
-                        record.progress.failed += 1
-                        record.summary.errors += 1
-                        record.errors.append(
-                            ErrorItem(
-                                path=str(item),
-                                code="backend_exception",
-                                message=str(exc),
-                                stage="backend",
-                            )
+
+                    try:
+                        conversion = loop.run_in_executor(
+                            None,
+                            copy_context().run,
+                            functools.partial(
+                                run_if_active,
+                                item,
+                                bundle_root=record.cabinet_root,
+                                options=core_options,
+                                source_handling=source_handling,
+                            ),
                         )
-                        if record.request.options.report:
-                            from dead_letter.core.report import ReportEntry
-                            record.report_entries.append(ReportEntry(
-                                source=report_source_for_path(
-                                    item,
-                                    input_path=record.request.input_path,
-                                    mode=record.request.mode,
-                                ),
-                                output=None,
-                                success=False,
-                                error={"code": "backend_exception", "message": str(exc), "stage": "backend"},
-                            ))
-                    continue
-
-                async with self._lock:
-                    record = self._jobs[job_id]
-                    if record.request.mode == "file":
-                        record.diagnostics = None if diagnostics is None else QualityDiagnostics.model_validate(diagnostics)
-
-                    if result.success:
-                        record.progress.completed += 1
-                        if result.dry_run:
-                            record.summary.skipped += 1
-                        else:
-                            record.summary.written += 1
-                        if record.request.mode == "file" and result.bundle is not None:
-                            record.output_location.bundle_path = str(result.bundle)
-                        if record.request.options.report:
-                            from dead_letter.core.report import ReportEntry
-                            diag_dict = diagnostics if isinstance(diagnostics, dict) else None
-                            record.report_entries.append(ReportEntry(
-                                source=report_source_for_path(
-                                    item,
-                                    input_path=record.request.input_path,
-                                    mode=record.request.mode,
-                                ),
-                                output=(
-                                    None
-                                    if result.dry_run or result.bundle is None
-                                    else str(result.bundle.relative_to(record.cabinet_root))
-                                ),
-                                success=True,
-                                diagnostics=diag_dict,
-                            ))
-                    else:
-                        record.progress.failed += 1
-                        record.summary.errors += 1
-                        record.errors.append(bundle_result_to_error(result))
-                        if record.request.options.report:
-                            from dead_letter.core.report import ReportEntry
-                            record.report_entries.append(ReportEntry(
-                                source=report_source_for_path(
-                                    item,
-                                    input_path=record.request.input_path,
-                                    mode=record.request.mode,
-                                ),
-                                output=None,
-                                success=False,
-                                error={"code": result.error_code or "unknown", "message": result.error or "", "stage": "core"},
-                            ))
-                        if record.request.mode == "file" and result.error_code == "html_markdown_failed":
-                            if (
-                                result.html_repair_available is True
-                                and not record.request.options.allow_html_repair_on_panic
-                            ):
-                                record.recovery_actions = [dict(_HTML_REPAIR_ACTION)]
-                            elif (
-                                result.plain_text_fallback_available is True
-                                and not record.request.options.allow_fallback_on_html_error
-                            ):
-                                record.recovery_actions = [dict(_HTML_FALLBACK_ACTION)]
-                            else:
-                                record.recovery_actions = []
-                        else:
-                            record.recovery_actions = []
-                    if record.cancel_requested:
+                        # A started conversion cannot be stopped and may move or
+                        # delete its source, so its result is always recorded.
+                        outcome = await _await_through_cancel(conversion, worker_cancel)
+                        if outcome is _CONVERSION_SKIPPED:
+                            if worker_cancelled:
+                                raise asyncio.CancelledError
+                            return
+                        result, diagnostics = outcome  # type: ignore[misc]
+                    except Exception as exc:
+                        async with self._locked_through_cancel(worker_cancel):
+                            self._record_conversion_exception_locked(record, item, exc)
+                    except BaseException as exc:
+                        if isinstance(exc, asyncio.CancelledError):
+                            raise
+                        # Non-Exception BaseException (e.g., GeneratorExit) from the
+                        # converter stops sibling admission while keeping item identity.
+                        abort = True
+                        stop_event.set()
+                        async with self._locked_through_cancel(worker_cancel):
+                            self._record_conversion_exception_locked(
+                                record, item, RuntimeError(str(exc) or type(exc).__name__),
+                            )
+                        if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                            raise
                         return
+                    else:
+                        async with self._locked_through_cancel(worker_cancel):
+                            self._record_conversion_result_locked(record, item, result, diagnostics)
+                    if worker_cancelled:
+                        raise asyncio.CancelledError
+            except BaseException as exc:
+                if not isinstance(exc, asyncio.CancelledError):
+                    # As in a TaskGroup, an unexpected failure stops the other workers,
+                    # but each first finishes and records the file it already started.
+                    abort = True
+                    stop_event.set()
+                raise
 
+        workers: list[asyncio.Task[None]] = []
+        creation_error: BaseException | None = None
         try:
-            async with asyncio.TaskGroup() as group:
-                for _ in range(self._worker_count):
-                    group.create_task(worker())
-        except Exception as exc:
-            await self._record_run_failure(job_id, exc, transition=False)
+            for _ in range(self._worker_count):
+                workers.append(asyncio.create_task(worker()))
+        except asyncio.CancelledError:
+            runner_cancel()
+        except BaseException as exc:
+            abort = True
+            stop_event.set()
+            creation_error = exc
+        if workers:
+            while True:
+                try:
+                    # asyncio.wait never cancels the workers, so every started
+                    # conversion is recorded before the seal or any terminal status.
+                    await asyncio.wait(workers)
+                    break
+                except asyncio.CancelledError:
+                    runner_cancel()
+        if any(task.cancelled() for task in workers):
+            request_cancel()
+        failures: list[BaseException] = [
+            exc for task in workers if not task.cancelled() and (exc := task.exception()) is not None
+        ]
+        if creation_error is not None:
+            failures.append(creation_error)
+        if failures:
+            group = BaseExceptionGroup("unhandled errors in EML job workers", failures)
+            logger.error(
+                "EML job %s workers failed unexpectedly", job_id, exc_info=(type(group), group, group.__traceback__),
+            )
+            async with locked():
+                self._record_run_failure_locked(record, group, transition=False)
 
         # Seal the cancel decision and capture report inputs in one critical
         # section. Keep the job running until its report has been published.
         report_inputs: dict[str, object] | None = None
-        report_file = None
-        async with self._lock:
-            record = self._jobs[job_id]
+        async with locked():
             if record.status in TERMINAL_STATUSES:
                 final_status: JobStatus | None = None
             elif record.cancel_requested:
@@ -1019,18 +1246,30 @@ class JobManager:
                     "cabinet_root": Path(record.cabinet_root),
                 }
 
-        if report_inputs is not None:
-            report_file = await asyncio.to_thread(_build_and_write_report, job_id, **report_inputs)
-
-        async with self._lock:
-            record = self._jobs.get(job_id)
-            if record is not None and report_file is not None:
-                record.report_path = str(report_file)
-            if record is not None and final_status is not None and record.status not in TERMINAL_STATUSES:
-                self._transition(record, final_status)
-            input_path = None if record is None else Path(record.request.input_path)
-        if input_path is not None and input_path.name.startswith("_batch-") and input_path.is_dir():
-            try:
-                input_path.rmdir()
-            except OSError:
-                pass
+        report_file = None
+        try:
+            if report_inputs is not None:
+                try:
+                    writing = loop.run_in_executor(
+                        None,
+                        copy_context().run,
+                        functools.partial(_build_and_write_report, job_id, **report_inputs),
+                    )
+                    report_file = await _await_through_cancel(writing, runner_cancel)
+                except Exception as exc:
+                    # The job keeps its sealed status; it just has no report, as when
+                    # the writer itself gives up and returns None.
+                    logger.error(
+                        "Report for job %s failed unexpectedly", job_id, exc_info=(type(exc), exc, exc.__traceback__),
+                    )
+        finally:
+            async with locked():
+                if report_file is not None:
+                    record.report_path = str(report_file)
+                if final_status is not None and record.status not in TERMINAL_STATUSES:
+                    self._transition(record, final_status)
+                input_path = Path(record.request.input_path)
+            self._cleanup_empty_batch_dir(input_path)
+        if runner_cancelled:
+            # The terminal status is committed; now honour the Task's cancellation.
+            raise asyncio.CancelledError

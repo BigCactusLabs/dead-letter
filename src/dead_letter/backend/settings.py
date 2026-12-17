@@ -9,12 +9,48 @@ import stat
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 
 @dataclass(frozen=True, slots=True)
 class WorkflowSettings:
     inbox_path: Path
     cabinet_path: Path
+
+
+SettingsLoadErrorCode = Literal[
+    "settings_unreadable",
+    "settings_malformed",
+    "settings_rejected",
+    "settings_folder_missing",
+]
+
+_LOAD_ERROR_MESSAGES: dict[SettingsLoadErrorCode, str] = {
+    "settings_unreadable": "Saved workflow settings could not be read. Choose Inbox and Cabinet folders again.",
+    "settings_malformed": "Saved workflow settings are malformed. Choose Inbox and Cabinet folders again.",
+    "settings_rejected": (
+        "Saved workflow settings nest Inbox and Cabinet inside each other. Choose separate folders again."
+    ),
+    "settings_folder_missing": (
+        "A saved Inbox or Cabinet folder is not a usable folder. Choose Inbox and Cabinet folders again."
+    ),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class SettingsLoadError:
+    code: SettingsLoadErrorCode
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
+class SettingsLoadResult:
+    settings: WorkflowSettings | None
+    error: SettingsLoadError | None
+
+
+def _load_error(code: SettingsLoadErrorCode) -> SettingsLoadError:
+    return SettingsLoadError(code=code, message=_LOAD_ERROR_MESSAGES[code])
 
 
 def default_settings_path() -> Path:
@@ -84,33 +120,71 @@ class SettingsStore:
         return self._path
 
     def load(self) -> WorkflowSettings | None:
+        return self.load_result().settings
+
+    def load_result(self) -> SettingsLoadResult:
+        """Read the saved settings once and classify why they cannot be used.
+
+        Warnings for rejected files name only the settings file and a fixed
+        code, never its content, the saved folders, or exception text.
+        """
+        logger = logging.getLogger(__name__)
         try:
-            if not self._path.exists():
-                return None
-            payload = json.loads(self._path.read_text(encoding="utf-8"))
+            text = self._path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return SettingsLoadResult(settings=None, error=None)
+        except UnicodeDecodeError:
+            return self._failed("settings_malformed")
         except OSError as exc:
-            logging.getLogger(__name__).warning("Cannot read workflow settings at %s: %s", self._path, exc)
-            return None
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            return None
-
-        if not isinstance(payload, dict):
-            return None
+            logger.warning("Cannot read workflow settings at %s: %s", self._path, exc)
+            return SettingsLoadResult(settings=None, error=_load_error("settings_unreadable"))
 
         try:
-            settings = validate_workflow_paths(
-                inbox_path=payload["inbox_path"],
-                cabinet_path=payload["cabinet_path"],
-            )
-        except (KeyError, TypeError, ValueError):
-            return None
-        for folder in (settings.inbox_path, settings.cabinet_path):
+            payload = json.loads(text)
+        except (json.JSONDecodeError, ValueError):
+            return self._failed("settings_malformed")
+        if not isinstance(payload, dict):
+            return self._failed("settings_malformed")
+        raw_inbox = payload.get("inbox_path")
+        raw_cabinet = payload.get("cabinet_path")
+        if not isinstance(raw_inbox, str) or not isinstance(raw_cabinet, str):
+            return self._failed("settings_malformed")
+        try:
+            raw_inbox.encode("utf-8")
+            raw_cabinet.encode("utf-8")
+        except UnicodeEncodeError:
+            return self._failed("settings_malformed")
+
+        try:
+            if "\x00" in raw_inbox or "\x00" in raw_cabinet:
+                raise ValueError("embedded null character")
+            inbox = _absolute_folder(raw_inbox, "Inbox")
+            cabinet = _absolute_folder(raw_cabinet, "Cabinet")
+        except (OSError, RuntimeError, ValueError):
+            return self._failed("settings_folder_missing")
+
+        try:
+            nested = path_is_within(cabinet, inbox) or path_is_within(inbox, cabinet)
+        except (OSError, ValueError):
+            return self._failed("settings_folder_missing")
+        if nested:
+            return self._failed("settings_rejected")
+
+        for folder in (inbox, cabinet):
             try:
                 if not stat.S_ISDIR(folder.stat().st_mode):
-                    return None
-            except OSError:
+                    return self._failed("settings_folder_missing")
+            except (FileNotFoundError, PermissionError):
+                # A deleted folder is recreated on use; an unsearchable
+                # ancestor does not make the saved settings unusable.
                 continue
-        return settings
+            except (OSError, ValueError):
+                return self._failed("settings_folder_missing")
+        return SettingsLoadResult(settings=WorkflowSettings(inbox_path=inbox, cabinet_path=cabinet), error=None)
+
+    def _failed(self, code: SettingsLoadErrorCode) -> SettingsLoadResult:
+        logging.getLogger(__name__).warning("Ignoring workflow settings at %s (%s)", self._path, code)
+        return SettingsLoadResult(settings=None, error=_load_error(code))
 
     def save(self, *, inbox_path: str | Path, cabinet_path: str | Path) -> WorkflowSettings:
         settings = validate_workflow_paths(inbox_path=inbox_path, cabinet_path=cabinet_path)

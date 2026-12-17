@@ -653,3 +653,20 @@ test("collapsed detail lists and the inactive panel's stopped imports are not re
   // The toggles sit outside the rendered content, so toggling keeps focus on them.
   assert.match(html, /<button class="diag-trigger"\s+@click="\$store\.history\.open = !\$store\.history\.open">/);
 });
+
+test("setup modal renders the saved-settings load error above the fields", () => {
+  const html = readHtml();
+  const modal = html.slice(html.indexOf('class="setup-modal-overlay"'), html.indexOf('class="setup-fields"'));
+
+  assert.match(modal, /class="setup-load-error"[^>]*role="alert"/);
+  assert.match(modal, /x-show="\$store\.settings\.loadError"/);
+  assert.match(modal, /x-text="\$store\.settings\.loadError \? \$store\.settings\.loadError\.message : ''"/);
+  assert.match(modal, /class="setup-blurb" x-show="!\$store\.settings\.loadError"/);
+  assert.match(readStyles(), /\.setup-load-error \{/);
+});
+
+test("unconfigured banner mentions unusable saved settings", () => {
+  const html = readHtml();
+  const banner = html.slice(html.indexOf('class="setup-banner"'), html.indexOf("Set up now"));
+  assert.match(banner, /\$store\.settings\.loadError \? 'Saved workspace settings could not be used' : 'Workspace not configured'/);
+});

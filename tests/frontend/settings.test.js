@@ -308,3 +308,123 @@ test("dismissSetup() hides modal and persists to localStorage", async () => {
   assert.equal(settings.needsSetup, true);
   assert.equal(storage.getItem("dead-letter:setup-dismissed"), "1");
 });
+
+const LOAD_ERROR = Object.freeze({
+  code: "settings_rejected",
+  message: "Saved workflow settings nest Inbox and Cabinet inside each other. Choose separate folders again.",
+});
+
+test("load() stores load_error and opens setup even when previously dismissed", async () => {
+  globalThis.localStorage = createMockLocalStorage({
+    "dead-letter:setup-dismissed": "1",
+  });
+
+  const { settings } = await createSettingsStore(() =>
+    Promise.resolve(
+      makeResponse({
+        jsonData: {
+          configured: false,
+          inbox_path: null,
+          cabinet_path: null,
+          load_error: { ...LOAD_ERROR },
+        },
+      })
+    )
+  );
+
+  await settings.load();
+
+  assert.equal(settings.configured, false);
+  assert.deepEqual(settings.loadError, LOAD_ERROR);
+  assert.equal(settings.needsSetup, true);
+  assert.equal(settings.showSetupModal, true);
+
+  settings.dismissSetup();
+  assert.equal(settings.showSetupModal, false);
+});
+
+test("load() ignores a load_error without a string message", async () => {
+  globalThis.localStorage = createMockLocalStorage({
+    "dead-letter:setup-dismissed": "1",
+  });
+
+  const { settings } = await createSettingsStore(() =>
+    Promise.resolve(
+      makeResponse({
+        jsonData: { configured: false, inbox_path: null, cabinet_path: null, load_error: { code: "x" } },
+      })
+    )
+  );
+
+  await settings.load();
+
+  assert.equal(settings.loadError, null);
+  assert.equal(settings.showSetupModal, false);
+});
+
+test("submitSetup() clears loadError after saving valid settings", async () => {
+  globalThis.localStorage = createMockLocalStorage();
+  let saved = false;
+  const { settings } = await createSettingsStore((url, options = {}) => {
+    if (options.method === "PUT") {
+      saved = true;
+      return Promise.resolve(
+        makeResponse({ jsonData: { configured: true, inbox_path: "/tmp/Inbox", cabinet_path: "/tmp/Cabinet" } })
+      );
+    }
+    return Promise.resolve(
+      makeResponse({
+        jsonData: saved
+          ? { configured: true, inbox_path: "/tmp/Inbox", cabinet_path: "/tmp/Cabinet" }
+          : { configured: false, inbox_path: null, cabinet_path: null, load_error: { ...LOAD_ERROR } },
+      })
+    );
+  });
+
+  await settings.load();
+  assert.deepEqual(settings.loadError, LOAD_ERROR);
+
+  settings.setupInboxPath = "/tmp/Inbox";
+  settings.setupCabinetPath = "/tmp/Cabinet";
+  await settings.submitSetup();
+
+  assert.equal(settings.loadError, null);
+  assert.equal(settings.configured, true);
+  assert.equal(settings.showSetupModal, false);
+
+  await settings.load();
+  assert.equal(settings.loadError, null);
+});
+
+test("save() clears loadError and needsSetup after dismissing rejected setup dialog", async () => {
+  globalThis.localStorage = createMockLocalStorage();
+  const { settings } = await createSettingsStore((url, options = {}) => {
+    if (options.method === "PUT") {
+      return Promise.resolve(
+        makeResponse({ jsonData: { configured: true, inbox_path: "/tmp/Inbox", cabinet_path: "/tmp/Cabinet" } })
+      );
+    }
+    return Promise.resolve(
+      makeResponse({
+        jsonData: { configured: false, inbox_path: null, cabinet_path: null, load_error: { ...LOAD_ERROR } },
+      })
+    );
+  });
+
+  await settings.load();
+  assert.equal(settings.needsSetup, true);
+  assert.equal(settings.showSetupModal, true);
+
+  settings.dismissSetup();
+  assert.equal(settings.showSetupModal, false);
+  assert.equal(settings.needsSetup, true);
+
+  settings.form.inbox_path = "/tmp/Inbox";
+  settings.form.cabinet_path = "/tmp/Cabinet";
+  await settings.save();
+
+  assert.equal(settings.configured, true);
+  assert.equal(settings.loadError, null);
+  assert.equal(settings.needsSetup, false);
+  assert.equal(settings.showSetupModal, false);
+});
