@@ -3,6 +3,8 @@
 import asyncio
 import hashlib
 import json
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -74,3 +76,24 @@ def test_directory_plans_long_attempt_path_before_creating_directories(
         assert summary["items"][0]["error_code"] == "no_authored_text"
         [record] = (output / nested.name / attempts).iterdir()
         assert json.loads(record.read_bytes())["execution_status"] == "skipped"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows extended-length paths")
+def test_windows_long_attempts_use_existing_output_spelling(tmp_path):
+    # Avoid the legacy total path limit while testing the component limit.
+    root = tmp_path.resolve()
+    if not str(root).startswith("\\\\"):
+        root = Path("\\\\?\\" + str(root))
+    target = root / ("A" * 246 + ".json")
+    alias = target.with_name(target.name.lower())
+    target.write_bytes(b"{}")
+    try:
+        if not alias.exists():
+            pytest.skip("case-sensitive directory")
+        for path in (target, alias):
+            sidecar._record_attempt(path, {"execution_status": "failed"})
+        [attempts] = [entry for entry in root.iterdir() if entry.is_dir()]
+        assert attempts.name == f".dl-{hashlib.sha256(target.name.encode()).hexdigest()}.attempts"
+        assert len(list(attempts.glob("*.json"))) == 2
+    finally:
+        target.unlink()

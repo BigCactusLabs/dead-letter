@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On Windows, long analysis output names can now record attempts when the
+  filesystem reports error 123 for an oversized directory name. Case variants
+  of an existing regular file share the same hashed attempts directory.
+
 - Reject negative and non-finite `--alias-max-age` values in analysis dry runs
   and stdout mode, consistent with sidecar and directory analysis.
 - Timeout-only MBOX workers now launch as a script like budgeted workers, so

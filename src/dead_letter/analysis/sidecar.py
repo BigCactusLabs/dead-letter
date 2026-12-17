@@ -108,8 +108,19 @@ def _attempts_directory(target: Path) -> Path:
                     (parent / attempts.name).lstat()
                     break
             except OSError as exc:
-                if exc.errno == errno.ENAMETOOLONG or getattr(exc, "winerror", None) == 206:
-                    name_hash = hashlib.sha256(os.fsencode(target.name)).hexdigest()
+                winerror = getattr(exc, "winerror", None)
+                # Extended Windows paths may report ERROR_INVALID_NAME for a
+                # component over 255 UTF-16 code units, despite the extended path prefix.
+                oversized = winerror == 123 and len(attempts.name.encode("utf-16-le", "surrogatepass")) > 255 * 2
+                if exc.errno == errno.ENAMETOOLONG or winerror == 206 or oversized:
+                    name = target.name
+                    if sys.platform == "win32":
+                        try:
+                            if stat.S_ISREG(target.lstat().st_mode):
+                                name = target.resolve(strict=True).name
+                        except OSError:
+                            pass  # Output may not exist yet.
+                    name_hash = hashlib.sha256(os.fsencode(name)).hexdigest()
                     return target.with_name(f".dl-{name_hash}.attempts")
                 break
     return attempts
