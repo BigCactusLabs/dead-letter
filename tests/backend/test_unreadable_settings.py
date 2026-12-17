@@ -25,6 +25,14 @@ def test_unreadable_settings_are_unconfigured(tmp_path, caplog, unreadable_at_st
             response = client.get("/api/settings")
 
     assert response.status_code == 200
-    assert response.json() == {"configured": False, "inbox_path": None, "cabinet_path": None}
+    assert response.json() == {
+        "configured": False,
+        "inbox_path": None,
+        "cabinet_path": None,
+        "load_error": {
+            "code": "settings_unreadable",
+            "message": "Saved workflow settings could not be read. Choose Inbox and Cabinet folders again.",
+        },
+    }
     assert len(caplog.records) == 1
     assert str(path) in caplog.records[0].message

@@ -303,10 +303,16 @@ class WatchStatusResponse(BaseModel):
     latest_job_status: JobStatus | None = None
 
 
+class SettingsLoadError(BaseModel):
+    code: Literal["settings_unreadable", "settings_malformed", "settings_rejected", "settings_folder_missing"]
+    message: str
+
+
 class SettingsResponse(BaseModel):
     configured: bool
     inbox_path: str | None = None
     cabinet_path: str | None = None
+    load_error: SettingsLoadError | None = None
 
 
 class SettingsUpdateRequest(BaseModel):

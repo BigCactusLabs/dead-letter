@@ -52,6 +52,7 @@ from dead_letter.backend.schemas import (
     MboxJobCreateRequest,
     MboxResumableJobsResponse,
     OpenFolderResponse,
+    SettingsLoadError,
     SettingsResponse,
     SettingsUpdateRequest,
     WatchStartRequest,
@@ -747,11 +748,24 @@ def create_app(
         except RuntimeError as exc:
             return _error_response(409, code="invalid_request", message=str(exc), path=job_id)
 
-    @app.get("/api/settings", response_model=SettingsResponse, status_code=200)
+    @app.get(
+        "/api/settings",
+        response_model=SettingsResponse,
+        response_model_exclude_unset=True,
+        status_code=200,
+    )
     async def get_settings() -> SettingsResponse:
-        configured = app.state.settings.load()
+        result = app.state.settings.load_result()
+        configured = result.settings
         if configured is None:
-            return SettingsResponse(configured=False, inbox_path=None, cabinet_path=None)
+            if result.error is None:
+                return SettingsResponse(configured=False, inbox_path=None, cabinet_path=None)
+            return SettingsResponse(
+                configured=False,
+                inbox_path=None,
+                cabinet_path=None,
+                load_error=SettingsLoadError(code=result.error.code, message=result.error.message),
+            )
         return SettingsResponse(
             configured=True,
             inbox_path=str(configured.inbox_path),
@@ -761,6 +775,7 @@ def create_app(
     @app.put(
         "/api/settings",
         response_model=SettingsResponse,
+        response_model_exclude_unset=True,
         status_code=200,
         responses={400: ERROR_RESPONSES[400], 500: ERROR_RESPONSES[500]},
     )
@@ -919,10 +934,10 @@ def create_app(
 
         def suppress_if_watched(path: Path) -> None:
             watch_status = watcher.status()
-            if watch_status.active and watch_status.path:
-                watch_path = Path(watch_status.path).expanduser().resolve()
-                if path.is_relative_to(watch_path) and hasattr(watcher, "suppress_path"):
-                    watcher.suppress_path(path)
+            # The watcher decides membership itself: it also recognizes the
+            # upload under another spelling of its root (case, firmlinks).
+            if watch_status.active and watch_status.path and hasattr(watcher, "suppress_path"):
+                watcher.suppress_path(path)
 
         imported: PublishedUpload | None = None
         try:
