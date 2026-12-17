@@ -4,7 +4,9 @@ import asyncio
 import hashlib
 import json
 import os
+import sys
 import unicodedata
+from pathlib import Path
 
 import pytest
 
@@ -246,3 +248,42 @@ def test_hardlinked_case_siblings_are_skipped_by_case_probe(tmp_path):
     except OSError:
         pytest.skip("cannot create distinct case-variant hard link on this filesystem")
     assert sidecar._same_non_symlink_entry(first, second) is None
+
+
+@pytest.mark.parametrize(
+    ("winerror", "name", "expected"),
+    [
+        (123, "a" * 256, True),
+        (123, "a" * 255, False),
+        (123, "\U0001f600" * 128, True),  # 256 UTF-16 code units
+        (123, "\U0001f600" * 127 + "a", False),  # 255 UTF-16 code units
+        (206, "short.attempts", True),
+        (5, "a" * 260, False),
+    ],
+)
+def test_is_name_too_long_classifies_windows_error_123_by_utf16_units(
+    tmp_path, monkeypatch, winerror, name, expected,
+):
+    class _WinOSError(OSError):
+        def __init__(self, code: int) -> None:
+            super().__init__(f"WinError {code}")
+            self.winerror = code
+
+    def fake_lstat(self):
+        raise _WinOSError(winerror)
+
+    monkeypatch.setattr(Path, "lstat", fake_lstat)
+    assert sidecar._is_name_too_long(tmp_path, name) is expected
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows extended-length paths")
+def test_windows_extended_path_records_long_name_attempts(tmp_path):
+    # Avoid the legacy total path limit while testing the component limit.
+    root = tmp_path.resolve()
+    if not str(root).startswith("\\\\"):
+        root = Path("\\\\?\\" + str(root))
+    target = root / ("a" * 246 + ".json")
+    sidecar._record_attempt(target, {"execution_status": "failed"})
+    [attempts] = root.iterdir()
+    assert attempts.name == f".dl-{hashlib.sha256(target.name.encode()).hexdigest()}.attempts"
+    assert len(list(attempts.glob("*.json"))) == 1

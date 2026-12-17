@@ -199,7 +199,10 @@ def _is_name_too_long(parent: Path, name: str) -> bool:
     try:
         (parent / name).lstat()
     except OSError as exc:
-        return exc.errno == errno.ENAMETOOLONG or getattr(exc, "winerror", None) == 206
+        winerror = getattr(exc, "winerror", None)
+        if winerror == 123:  # Extended paths can report ERROR_INVALID_NAME.
+            return len(name.encode("utf-16-le", "surrogatepass")) > 255 * 2
+        return exc.errno == errno.ENAMETOOLONG or winerror == 206
     return False
 
 
