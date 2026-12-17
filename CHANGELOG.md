@@ -37,6 +37,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Isolate delivery, disposition and feedback reports (`message/delivery-status`,
+  `message/global-delivery-status`, `message/disposition-notification`,
+  `message/global-disposition-notification`, `message/feedback-report`),
+  returned headers (`text/rfc822-headers`, `message/global-headers`),
+  `message/partial`, `message/external-body` and other `message/*` parts from
+  the outer body text. Preserve their decoded wire bytes as attachments with
+  descriptive `.txt` default names, and render delivery, disposition and
+  feedback reports as bounded fenced field sections in MIME order alongside
+  attached messages (#381).
 - `strip_hidden_text` now keeps RGI emoji subdivision flags (England,
   Scotland, Wales) intact instead of removing their tag characters (#389).
 - Use the shortened analysis attempts directory on Windows extended paths

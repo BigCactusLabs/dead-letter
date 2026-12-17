@@ -248,17 +248,22 @@ def test_no_disposition_forward_is_inserted_in_mime_order(tmp_path, ctype):
         "x-example",
     ],
 )
-def test_other_message_types_still_use_their_existing_body_and_attachment_handling(
+def test_other_message_types_are_attachments_only_under_their_declared_name(
     subtype,
 ):
+    # Issue #381: no message/* part contributes to the outer body. The part
+    # keeps its declared filename and its exact bytes as an attachment.
+    payload = b"Subject: Part\r\n\r\nInner text"
     part = (
         f"Content-Type: message/{subtype}\r\n"
         'Content-Disposition: attachment; filename="original.msg"\r\n\r\n'
-        "Subject: Part\r\n\r\nInner text"
-    ).encode()
+    ).encode() + payload
     parsed = parse_eml_bytes(_multipart(_COVER, part), source="report.eml")
-    assert parsed.text_body.splitlines() == ["Cover note.", "Inner text"]
+    assert parsed.text_body.splitlines() == ["Cover note."]
     assert parsed.attachments == ["original.msg"]
+    assert [(p.filename, p.content_type, p.payload) for p in parsed.attachment_parts] == [
+        ("original.msg", f"message/{subtype}", payload)
+    ]
     assert parsed.embedded_messages == []
 
 
