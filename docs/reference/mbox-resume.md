@@ -234,7 +234,7 @@ is "Output filesystem does not support hard links required for resume". Other
 messages name only a known errno or SQLite result code, such as `ENOSPC`, never
 paths or OS-provided text. Fatal resume errors, including an unreadable source,
 are yielded with `mbox is None`, not raised and not given a fabricated message
-identity. CLI success remains 0, errors 1, and an interrupted run ends with the signal: Ctrl-C 130, SIGTERM 143, SIGHUP 129 on Linux and macOS ([details](gmail-takeout.md#large-archives-and-failures)). Unsupported input
+identity. CLI success remains 0, errors 1, and Ctrl-C 130; on Linux and macOS, SIGTERM and SIGHUP end the CLI with that signal (shell status 143 or 129) unless already ignored or handled ([details](gmail-takeout.md#large-archives-and-failures)). Unsupported input
 combinations are rejected before conversion. The bundle-publication probe runs
 before the journal records its layout, so a failed probe leaves only the state
 directory and its lock file, no converted message output, and the same output
