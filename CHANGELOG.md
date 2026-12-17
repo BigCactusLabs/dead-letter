@@ -27,7 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   zero-axis `transform:scale(0)` / `scale` on transformable boxes, unsanctioned
   Unicode variation selectors (using checked-in Unicode 18.0 and IVD 2026-08-03
   tables), default-ignorable invisible format controls (preserving single
-  valid script/emoji joiners and single `U+200B` in Thai/Lao/Khmer/Myanmar),
+  valid script/emoji joiners, word-final joiners after a virama or a
+  dual-joining letter, and single `U+200B` in Thai/Lao/Khmer/Myanmar),
   interlinear annotations, and bidi overrides (downgraded to embeddings in
   bodies and removed in headers/identifiers). RGI emoji subdivision flags
   (England, Scotland, Wales) are now preserved (#389).

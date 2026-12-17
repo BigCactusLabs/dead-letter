@@ -561,6 +561,75 @@ def test_joiners_outside_letters_marks_and_emoji_are_stripped(text: str) -> None
     assert stats.reasons == {REASON_UNICODE_INVISIBLE_FORMAT}
 
 
+MALAYALAM_CHILLU = "\u0d05\u0d35\u0d28\u0d4d\u200d \u0d35\u0d28\u0d4d\u0d28\u0d41. \u0d0e\u0d28\u0d4d\u200d\u0d31\u0d46 \u0d2a\u0d47\u0d30\u0d4d\u200d."
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        MALAYALAM_CHILLU,  # old-style chillu: consonant, virama, ZWJ, at word end
+        "\u0930\u094d" + ZWJ + " x",  # Devanagari eyelash ra before a space
+        "\u0915\u094d" + ZWNJ,  # Devanagari explicit virama at the end of text
+        "\u09b0\u09cd" + ZWJ + ".",  # Bengali, before punctuation
+        "\u0647" + ZWJ + " 1447",  # Arabic Hijri abbreviation: forced initial form
+        "\u0628" + ZWJ + ".",  # forced medial/initial form before punctuation
+        "\u0645" + ZWJ,  # dual-joining letter at the end of text
+    ],
+)
+def test_single_joiner_after_virama_or_dual_joining_letter_is_kept_at_word_end(text: str) -> None:
+    cleaned, stats = _clean(text)
+    assert cleaned == text and stats.count == 0
+    assert _assert_stable(text, "header") == text
+
+
+def test_malayalam_chillu_joiners_survive_conversion(tmp_path: Path) -> None:
+    source = _eml(tmp_path / "ml.eml", plain=MALAYALAM_CHILLU)
+    result = convert(source, output=tmp_path / "ml.md")
+    assert result.success is True
+    body = Path(result.output).read_text(encoding="utf-8").split("---", 2)[2]
+    assert body.count(ZWJ) == 3
+    assert MALAYALAM_CHILLU in body
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("\u0647" + ZWNJ + " x", "\u0647 x"),  # ZWNJ after a letter alone: only ZWJ forces a form
+        ("\u0627" + ZWJ + " x", "\u0627 x"),  # right-joining alef has no form to force
+        ("\u094d" + "\u2060" + ZWJ + " x", "\u094d x"),  # not directly after the virama
+        ("\u0d28\u0d4d" + ZWJ + ZWJ + " x", "\u0d28\u0d4d x"),  # a run keeps the between rule
+        ("\u0d28\u0d4d" + ZWJ + ZWNJ + ".", "\u0d28\u0d4d."),
+        ("\u0628" + ZWJ + ZWJ + " x", "\u0628 x"),
+        ("\u0d28\u0d4d" + ZWJ + ZWNJ + "\u0d31", "\u0d28\u0d4d" + ZWJ + "\u0d31"),
+        ("\u0d28\u0d4d" + ZWJ + "\u2060" + ZWJ + " x", "\u0d28\u0d4d" + ZWJ + " x"),
+    ],
+)
+def test_word_end_joiner_rule_is_limited_to_single_joiners_after_its_bases(text: str, expected: str) -> None:
+    cleaned, stats = _clean(text)
+    assert cleaned == expected
+    assert stats.reasons == {REASON_UNICODE_INVISIBLE_FORMAT}
+    assert _assert_stable(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("char", "flag", "expected"),
+    [
+        ("\u094d", "VIRAMA", True),
+        ("\u0d4d", "VIRAMA", True),
+        ("\u09cd", "VIRAMA", True),
+        ("\u0915", "VIRAMA", False),
+        ("a", "VIRAMA", False),
+        ("\u0647", "DUAL_JOINING", True),
+        ("\u0628", "DUAL_JOINING", True),
+        ("\u0627", "DUAL_JOINING", False),  # Joining_Type R
+        ("\u200d", "DUAL_JOINING", False),  # Join_Causing, not a letter
+        ("a", "DUAL_JOINING", False),
+    ],
+)
+def test_joiner_base_flags_come_from_the_tables(char: str, flag: str, expected: bool) -> None:
+    assert bool(uh._flags(char) & getattr(tables, flag)) is expected
+
+
 # --- Interlinear annotations ------------------------------------------------
 
 

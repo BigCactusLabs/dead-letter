@@ -17,6 +17,7 @@ match the SHA-256 pinned in ``SOURCES``; a different release is an error, not
 a silent table change. Canonical locations:
 
     https://www.unicode.org/Public/18.0.0/ucd/UnicodeData.txt
+    https://www.unicode.org/Public/18.0.0/ucd/ArabicShaping.txt
     https://www.unicode.org/Public/18.0.0/ucd/Scripts.txt
     https://www.unicode.org/Public/18.0.0/ucd/PropList.txt
     https://www.unicode.org/Public/18.0.0/ucd/DerivedCoreProperties.txt
@@ -48,6 +49,10 @@ IVD_VERSION = "2026-08-03"
 _UCD = f"https://www.unicode.org/Public/{UNICODE_VERSION}"
 # file name -> (canonical URL, SHA-256 of that release's file)
 SOURCES: dict[str, tuple[str, str]] = {
+    "ArabicShaping.txt": (
+        f"{_UCD}/ucd/ArabicShaping.txt",
+        "8ccde4ebd070500a68e8bcb9d5514522fb0bebe57b9ebad3ff925b8e1e669f83",
+    ),
     "DerivedCoreProperties.txt": (
         f"{_UCD}/ucd/DerivedCoreProperties.txt",
         "09c928886a178fcafd93c29e4bd59073a058e5a100b716d425cb563ab50f68c9",
@@ -96,6 +101,8 @@ MONGOLIAN_LETTER = 0x08
 HANGUL = 0x10
 MUSICAL_SYMBOL = 0x20
 DUPLOYAN = 0x40
+VIRAMA = 0x80
+DUAL_JOINING = 0x100
 
 SOUTHEAST_ASIAN_SCRIPTS = frozenset({"Thai", "Lao", "Khmer", "Myanmar"})
 MUSICAL_SYMBOLS_BLOCK = (0x1D100, 0x1D1FF)
@@ -171,6 +178,22 @@ def _general_categories(text: str) -> dict[int, str]:
     return categories
 
 
+def _viramas(text: str) -> set[int]:
+    """Canonical_Combining_Class 9 (Virama), UnicodeData.txt field 3."""
+    points = {int(fields[0], 16) for fields in _rows(text) if fields[3] == "9"}
+    if not points:
+        raise DataError("UnicodeData.txt: no code point with combining class 9")
+    return points
+
+
+def _dual_joining(text: str) -> set[int]:
+    """Joining_Type D (ArabicShaping.txt field 2)."""
+    points = {int(fields[0], 16) for fields in _rows(text) if fields[2] == "D"}
+    if not points:
+        raise DataError("ArabicShaping.txt: no dual-joining code point")
+    return points
+
+
 def _scripts(text: str) -> dict[int, str]:
     scripts: dict[int, str] = {}
     for fields in _rows(text):
@@ -213,7 +236,10 @@ class Tables:
 
 def build_tables(data_dir: Path) -> Tables:
     """Every table the generated module holds, checked against the expected shapes."""
-    categories = _general_categories(_read(data_dir, "UnicodeData.txt"))
+    unicode_data = _read(data_dir, "UnicodeData.txt")
+    categories = _general_categories(unicode_data)
+    viramas = _viramas(unicode_data)
+    dual_joining = _dual_joining(_read(data_dir, "ArabicShaping.txt"))
     scripts = _scripts(_read(data_dir, "Scripts.txt"))
     emoji = _property(_read(data_dir, "emoji-data.txt"), "Emoji")
     ignorable = _property(_read(data_dir, "DerivedCoreProperties.txt"), "Default_Ignorable_Code_Point")
@@ -225,7 +251,7 @@ def build_tables(data_dir: Path) -> Tables:
     if fillers != EXPECTED_HANGUL_FILLERS:
         raise DataError(f"Default_Ignorable Hangul characters changed: {fillers}")
 
-    flags = bytearray(MAX_CODE_POINT + 1)
+    flags = [0] * (MAX_CODE_POINT + 1)
     for point, category in categories.items():
         if category[0] in "LM":
             flags[point] |= LETTER_OR_MARK
@@ -242,6 +268,11 @@ def build_tables(data_dir: Path) -> Tables:
             flags[point] |= DUPLOYAN
     for point in emoji:
         flags[point] |= EMOJI
+    for point in viramas:
+        flags[point] |= VIRAMA
+    for point in dual_joining:
+        if categories.get(point, "")[:1] == "L":
+            flags[point] |= DUAL_JOINING
     for point, script in scripts.items():
         if script == "Hangul" and point not in fillers:
             flags[point] |= HANGUL
@@ -367,6 +398,8 @@ MONGOLIAN_LETTER = 0x{MONGOLIAN_LETTER:02X}  # L* with Script Mongolian
 HANGUL = 0x{HANGUL:02X}  # Script Hangul, the Default_Ignorable fillers excluded
 MUSICAL_SYMBOL = 0x{MUSICAL_SYMBOL:02X}  # assigned in U+1D100..U+1D1FF except U+1D173..U+1D17A
 DUPLOYAN = 0x{DUPLOYAN:02X}  # assigned in U+1BC00..U+1BC9F
+VIRAMA = 0x{VIRAMA:02X}  # Canonical_Combining_Class 9 (UnicodeData.txt)
+DUAL_JOINING = 0x{DUAL_JOINING:03X}  # L* with Joining_Type D (ArabicShaping.txt)
 
 PROPERTY_STARTS = (
 {_wrap([f"0x{start:X}" for start in tables.starts])}

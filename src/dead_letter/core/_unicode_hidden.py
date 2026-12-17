@@ -140,6 +140,8 @@ _MONGOLIAN_LETTER = _tables.MONGOLIAN_LETTER
 _HANGUL = _tables.HANGUL
 _MUSICAL_SYMBOL = _tables.MUSICAL_SYMBOL
 _DUPLOYAN = _tables.DUPLOYAN
+_VIRAMA = _tables.VIRAMA
+_DUAL_JOINING = _tables.DUAL_JOINING
 _MAX_FLAG_CACHE = 1 << 16
 _flag_cache: dict[str, int] = {"": 0}
 
@@ -179,6 +181,10 @@ _TAG_TAILS = _tag_tails()
 
 # A joiner is kept alone between two letters, marks or emoji: every other
 # joiner of a run, mixed or not, is removed (decision of the #389 plan).
+# A single joiner that is not part of a run is also kept directly after a
+# virama (ZWJ or ZWNJ: Malayalam chillu, Devanagari eyelash ra, half forms)
+# or a dual-joining letter (ZWJ only: a forced joining form, as in Arabic
+# abbreviations), whatever follows it, because it ends a word there.
 _JOINER_SEQUENCES = frozenset({"\u200d", "\u200c"})
 
 # The one filler pair of a conjoining syllable, kept as one unit: choseong
@@ -194,9 +200,19 @@ def _next_to(flag: int) -> Callable[[str, str], int]:
     return lambda before, after: _flags(before) & flag or _flags(after) & flag
 
 
+_JOINER_BETWEEN = _between(_JOINABLE)
+
+
+def _ends_after(joiner: str, before: str) -> int:
+    """Whether a single ``joiner`` directly after ``before`` is kept whatever follows."""
+    return _flags(before) & (_VIRAMA if joiner == "\u200c" else _VIRAMA | _DUAL_JOINING)
+
+
 # Context-kept characters: action -> rule over (last kept, next kept).
 _CONTEXT_RULES: dict[int, Callable[[str, str], int]] = {
-    _JOINER: _between(_JOINABLE),
+    # What a kept joiner's neighbours satisfy; the scan also requires that one
+    # kept for its left neighbour alone directly follows it, outside a run.
+    _JOINER: lambda before, after: _flags(before) & (_VIRAMA | _DUAL_JOINING) or _JOINER_BETWEEN(before, after),
     _ZWSP: _between(_SOUTHEAST_ASIAN),
     _CGJ: _between(_LETTER_OR_MARK),
     _MVS: lambda _before, after: _flags(after) & _MONGOLIAN_LETTER,
@@ -376,8 +392,17 @@ def _scan(
                                 while probe < length and _ACTIONS.get(text[probe]) == _TAG:
                                     probe += 1
                             strict_ok = probe == length or text[probe] not in _ACTIONS
-                    if strict_ok and _CONTEXT_RULES[action](last, lookahead(after)):
-                        stop = after
+                    if strict_ok:
+                        if action == _JOINER:
+                            keep = (
+                                adjacent
+                                and _ends_after(char, last)
+                                and text[after:after + 1] not in _JOINER_SEQUENCES
+                            ) or _JOINER_BETWEEN(last, lookahead(after))
+                        else:
+                            keep = _CONTEXT_RULES[action](last, lookahead(after))
+                        if keep:
+                            stop = after
             if stop:
                 if kept and kept[-1] == index:
                     kept[-1] = stop
