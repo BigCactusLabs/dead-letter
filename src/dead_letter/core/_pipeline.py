@@ -25,6 +25,7 @@ from dead_letter.core._unicode_hidden import (
     clean_identifier,
     clean_reference,
     clean_text,
+    has_invisible_candidates,
     isolate_annotation_groups,
 )
 from dead_letter.core.hidden_text import (
@@ -990,9 +991,17 @@ def _build_pipeline_snapshot(
         # The HTML pass cleans each ``cid:`` reference with identifier rules;
         # Content-IDs get the same rules so inline images still resolve, while
         # raw ``cid:`` references in the HTML prevent an unresolved reference
-        # from colliding onto a different part's cleaned Content-ID.
-        raw_html_cids = _extract_html_cids(sanitized_html_body or "")
-        parsed = _clean_content_ids(parsed, raw_html_cids=raw_html_cids)
+        # from colliding onto a different part's cleaned Content-ID. Skip
+        # parsing the HTML when neither the HTML nor any Content-ID carries
+        # invisible candidates.
+        part_cids = {part.content_id for part in parsed.attachment_parts if part.content_id}
+        part_cids.update(parsed.inline_cid_to_filename, parsed.inline_cid_to_data_uri)
+        needs_cid_clean = bool(sanitized_html_body and has_invisible_candidates(sanitized_html_body)) or any(
+            has_invisible_candidates(cid) for cid in part_cids
+        )
+        if needs_cid_clean:
+            raw_html_cids = _extract_html_cids(sanitized_html_body or "")
+            parsed = _clean_content_ids(parsed, raw_html_cids=raw_html_cids)
         if stripped_cids:
             stripped_cids = {clean_identifier(cid) for cid in stripped_cids} - {
                 clean_identifier(cid) for cid in remaining_cids

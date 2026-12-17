@@ -32,7 +32,8 @@ def _render(tmp_path, html, mode, *, strip_hidden_text=True):
         options=ConvertOptions(thread_mode=mode, strip_hidden_text=strip_hidden_text),
     )
     assert result.success, result.error
-    _, meta, body = output.read_text().split("---\n", 2)
+    assert result.output is not None
+    _, meta, body = result.output.read_text().split("---\n", 2)
     return meta, body.strip()
 
 

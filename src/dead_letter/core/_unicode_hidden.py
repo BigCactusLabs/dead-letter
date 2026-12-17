@@ -426,6 +426,11 @@ def _clean(text: str, header: bool, drop_annotations: bool, counts: dict[str, in
     return _join(*_scan(text, header, spans, counts))
 
 
+def has_invisible_candidates(text: str) -> bool:
+    """Fast pre-check: whether ``text`` contains any code point the Unicode pass inspects."""
+    return bool(text) and _HEADER_RUN_RE.search(text) is not None
+
+
 def clean_text(text: str, stats: _Stats | None = None, *, context: Context = "body") -> str:
     """Run the pass over one text (a plain-text body, a header value, a subject).
 
