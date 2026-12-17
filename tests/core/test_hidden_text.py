@@ -1106,22 +1106,28 @@ def test_subdivision_flag_tag_sequences_are_treated_the_same_in_headers_and_body
     from dead_letter.core.hidden_text import strip_unicode_tags
 
     england = "\U0001F3F4" + _tag_smuggle("gbeng") + "\U000E007F"
+    invented = "\U0001F3F4" + _tag_smuggle("gbzzz") + "\U000E007F"
+    trailing = _tag_smuggle("obey")
     msg = EmailMessage()
     msg["From"] = "Sender <sender@example.test>"
     msg["To"] = "Recipient <recipient@example.test>"
-    msg["Subject"] = f"Match day {england}"
-    msg.set_content(f"Match day {england}\n")
+    msg["Subject"] = f"Match day {england}{trailing} {invented}"
+    msg.set_content(f"Match day {england}{trailing} {invented}\n")
     eml = tmp_path / "flag.eml"
     eml.write_bytes(msg.as_bytes())
     result = convert(eml, output=tmp_path / "flag.md")
     markdown = Path(result.output).read_text(encoding="utf-8")
     front, _, body = markdown.partition("\n---\n")
-    # The body stripper removes every tag character, flags included; the
-    # subject follows the same rule.
-    assert strip_unicode_tags(england) == "\U0001F3F4"
-    assert result.subject == "Match day \U0001F3F4"
-    assert _tag_count(front) == 0 and _tag_count(body) == 0
-    assert "\U0001F3F4" in body
+    # The three RGI subdivision flags keep their tags whole, in the subject
+    # and the body alike; an invented subdivision and a tag run after a kept
+    # flag are stripped.
+    assert strip_unicode_tags(england) == england
+    assert strip_unicode_tags(england + trailing) == england
+    assert strip_unicode_tags(invented) == "\U0001F3F4"
+    assert result.subject == f"Match day {england} \U0001F3F4"
+    assert f"subject: Match day {england} \U0001F3F4" in front
+    assert f"Match day {england} \U0001F3F4" in body
+    assert _tag_count(front) == _tag_count(body) == _tag_count(england)
 
 
 

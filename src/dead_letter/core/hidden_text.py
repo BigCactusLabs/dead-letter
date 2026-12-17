@@ -370,31 +370,30 @@ _EMPTY_STYLE = _Style()
 
 
 def strip_unicode_tags(text: str, stats: HiddenTextStats | None = None) -> str:
-    """Remove Unicode Tag characters (U+E0000..U+E007F); count one per run."""
-    if not text:
-        return text
-    cleaned, runs = _UNICODE_TAG_RE.subn("", text)
-    if runs and stats is not None:
-        stats.count += runs
-        stats.reasons.add(REASON_UNICODE_TAG)
-    return cleaned
+    """Run the Unicode invisible-text pass with header rules; count one per run.
+
+    Kept for callers of the tag-only pass it replaced: Tag characters are
+    removed except in the three RGI subdivision flags, and the other
+    invisible carriers go too (see ``_unicode_hidden``).
+    """
+    from dead_letter.core._unicode_hidden import clean_text
+
+    return clean_text(text, stats, context="header")
 
 
 def strip_unicode_tags_from_headers(
     headers: dict[str, Any], stats: HiddenTextStats | None = None
 ) -> dict[str, Any]:
-    """Strip Unicode Tag characters from header values, keys unchanged.
+    """Run the Unicode invisible-text pass over header values, keys unchanged.
 
-    Strings and strings inside lists are cleaned; other values are kept as they are.
+    The same cleaning the pipeline applies (``_unicode_hidden.clean_headers``):
+    threading keys (``Message-ID``, ``In-Reply-To``, ``References``) get
+    identifier rules, every other value header rules. Strings and strings
+    inside lists are cleaned; other values are kept as they are.
     """
-    cleaned: dict[str, Any] = {}
-    for name, value in headers.items():
-        if isinstance(value, str):
-            value = strip_unicode_tags(value, stats)
-        elif isinstance(value, list):
-            value = [strip_unicode_tags(item, stats) if isinstance(item, str) else item for item in value]
-        cleaned[name] = value
-    return cleaned
+    from dead_letter.core._unicode_hidden import clean_headers
+
+    return clean_headers(headers, stats)
 
 
 def may_contain_hidden_html(html: str) -> bool:

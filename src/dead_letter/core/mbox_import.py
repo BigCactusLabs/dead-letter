@@ -22,7 +22,7 @@ from dead_letter.core._pipeline import (
     _open_collision_safe_output,
     _write_attachment_parts,
 )
-from dead_letter.core.hidden_text import strip_unicode_tags
+from dead_letter.core._unicode_hidden import clean_header_value
 from dead_letter.core.mbox import (
     MboxFormatError, MboxLimits, MboxRecord, UnescapeMode, _raise_if_cancelled, iter_mbox,
 )
@@ -110,7 +110,7 @@ def _takeout_header_values(
     if any(counts[name.encode("ascii")] != 1 for name in present):
         return _first_header_values(block, strip_hidden_text=strip_hidden_text)
     return {
-        field: strip_unicode_tags(present[header]) if strip_hidden_text else present[header]
+        field: clean_header_value(header, present[header]) if strip_hidden_text else present[header]
         for header, field in _TAKEOUT_HEADER_FIELDS
         if header in present
     }
@@ -120,8 +120,9 @@ def _first_header_values(block: bytes, *, strip_hidden_text: bool) -> dict[str, 
     """Parse ``block`` with the same mail-parser decoding as the message itself
     and return the first occurrence of each Takeout header in it.
 
-    With ``strip_hidden_text``, Unicode Tag characters are removed as from
-    every other header value.
+    With ``strip_hidden_text``, invisible characters are removed as from every
+    other header value; ``message-id`` gets the identifier rules of the
+    message's own Message-ID header, so both clean to the same key.
     """
     headers = {
         key.lower(): value
@@ -135,7 +136,7 @@ def _first_header_values(block: bytes, *, strip_hidden_text: bool) -> dict[str, 
             if isinstance(value, list) and value:
                 value = value[0]
             value = _normalize_header_value(value)
-            values[field] = strip_unicode_tags(value) if strip_hidden_text else value
+            values[field] = clean_header_value(header, value) if strip_hidden_text else value
     return values
 
 
