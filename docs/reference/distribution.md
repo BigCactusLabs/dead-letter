@@ -10,7 +10,7 @@ second email converter.
 | You need | Route | What it includes | Instructions |
 | --- | --- | --- | --- |
 | Convert a file or folder | `uvx`, pip, or pipx | Core converter and CLI | [README](../../README.md#-install) |
-| A Homebrew-managed CLI and MCP server | `BigCactusLabs/tap` | CLI and MCP server; no UI/watch extras | [README](../../README.md#-install) |
+| A Homebrew-managed CLI and MCP server | `BigCactusLabs/tap` | CLI and MCP server; no UI/watch extras; Apple silicon, macOS 15 or later | [README](../../README.md#-install) |
 | Drag-and-drop and Inbox/Cabinet | `dead-letter[ui]` | Local UI, API, and watch dependencies | [Quick Start](../../README.md#-quick-start) |
 | Tools in an MCP client | `dead-letter[mcp]` via `uvx` or pipx | Local stdio server and its MCP tools | [Agent install guide](../../llms-install.md) |
 | Claude Desktop extension | Release `.mcpb` plus its checksum | Managed uv launcher with an exact package pin | [MCP setup](../../README.md#-mcp-server) |
@@ -18,9 +18,7 @@ second email converter.
 | Container-isolated MCP | GHCR version or digest | Non-root stdio server; explicit input/output mounts | [Containers](containers.md) |
 | A portable task skill | `skills/dead-letter/` | Instructions for an existing MCP server or CLI | [Agent Discovery](agent-discovery.md) |
 
-Normal installs do not require Docker. The Homebrew formula
-includes the MCP server; optional UI/watch dependencies are not included.
-Installing a skill does not install the Claude plugin; installing the plugin
+Normal installs do not require Docker. Installing a skill does not install the Claude plugin; installing the plugin
 does not install the portable skill.
 
 The CLI and Python API routes above can also convert a Gmail Takeout `.mbox`
@@ -28,16 +26,17 @@ export, not only `.eml` files or folders; see
 [Gmail Takeout / MBOX](gmail-takeout.md) and
 [MBOX Workers](mbox-workers.md). Resumable MBOX imports (`--mbox-resume`) are
 opt-in; see [resume contract](mbox-resume.md). The web UI imports
-`.eml` files and one flat `.mbox` by local path; from 0.4.11 it also
-accepts Takeout archives and browser upload, and resumes stopped imports. The MCP server accepts `.eml` and one bounded flat
-`.mbox` through `convert_mbox`; it does not resume imports.
+`.eml` files and one flat `.mbox` by local path, Takeout archives, and
+browser uploads, and resumes stopped imports. The MCP server accepts `.eml`
+and one bounded flat `.mbox` through `convert_mbox`; it does not resume
+imports.
 
 ## Artifacts are not listings
 
 | Surface | Role | Release authority |
 | --- | --- | --- |
 | PyPI | Python distributions, including optional extras | Stable `vX.Y.Z` GitHub release |
-| GitHub release assets | MCPB, checksum, and (for releases using the refreshed workflow) resolved registry manifest | Same package release |
+| GitHub release assets | MCPB bundle and resolved registry manifest, each with a `.sha256` sidecar | Same package release |
 | GHCR | Tested multi-platform OCI image | Same package release; version and digest, no `latest` alias |
 | Homebrew tap | Separate CLI/MCP formula | Maintainer update after PyPI |
 | BCL plugin marketplace | Versioned plugin source pointer | Separate `plugin-vX.Y.Z` tag and marketplace PR |
@@ -57,8 +56,7 @@ was **submitted** on 2026-10-29 and **refused by directory policy** on
 from Verified organizations. It is not listed
 ([runbook](publishing.md#claude-directory-listing)).
 
-The first public GHCR image is recorded as `0.3.1`; the failed `0.3.0` attempt
-must not be advertised as an available container. See the dated
+The first public GHCR image is `0.3.1`; see the
 [container availability record](containers.md#availability). The repository's
 [reach plan](../project/reach.md) tracks unfinished discovery work, not an
 alternate source of current installation instructions.
@@ -70,13 +68,9 @@ legitimately differ. Consult the selected release or plugin manifest, not
 `main`, to identify a published version. `main` can contain the next release's
 metadata before its artifacts exist.
 
-`gh skill install` chooses the latest GitHub release by default; the
-release-less `plugin-v*` tags do not affect it. For a reviewed package
-snapshot, use
-`gh skill install BigCactusLabs/dead-letter dead-letter@vX.Y.Z --agent codex`,
-replacing `X.Y.Z` with a published package release that contains the skill.
-A full commit pin is also supported. The pin attaches to the **skill name**.
-See the [official CLI manual](https://cli.github.com/manual/gh_skill_install).
+`gh skill install` chooses the latest GitHub release by default. For a reviewed
+snapshot, pin the **skill name** to a package release or full commit
+(`dead-letter@vX.Y.Z`); see [Agent Discovery](agent-discovery.md#install).
 
 An exact `dead-letter[mcp]==X.Y.Z` pin freezes the top-level package, not all
 transitive dependencies. For a pinned stdio launcher, use the absolute UTC

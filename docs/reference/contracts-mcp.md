@@ -2,7 +2,7 @@
 title: dead-letter MCP Server Contract
 doc_type: reference
 status: canonical
-last_updated: 2026-12-07
+last_updated: 2026-12-16
 audience:
   - maintainers
   - contributors
@@ -16,15 +16,16 @@ Canonical contract for the stdio MCP server: tools, presets, limits, and error t
 
 ## MCP Server (`dead_letter.backend.mcp_server`)
 
-Published as the `dead-letter-mcp` console script (`dead-letter[mcp]`, MCP Python
-SDK 2.x) and described by `server.json` for the MCP Registry.
+Published as the `dead-letter-mcp` console script of the base package (the MCP
+Python SDK 2.x is a core dependency; `dead-letter[mcp]` remains as a
+compatibility alias) and described by `server.json` for the MCP Registry.
 
 `serverInfo` also carries a `title`, `description`,
 `websiteUrl`, the package `version`, and a 64×64 PNG icon embedded as a
 `data:` URI (no network fetch), and each tool has a human-readable `title`.
 Clients decide whether and where to display these fields.
 
-From 0.4.11 the server also returns `instructions` in the `initialize` result:
+The server also returns `instructions` in the `initialize` result:
 one plain-text paragraph, under 1,000 characters, that names the task (local
 `.eml` files, `.eml` folders and flat `.mbox` archives such as a Gmail
 Takeout export, converted to Markdown with YAML front matter), states that
@@ -105,7 +106,7 @@ These differ from the CLI and the Python API:
   before opening it and continues with the other files. The identity check
   cannot detect inode reuse after deletion, hard links to the admitted file,
   in-place edits, or a replacement during the admission walk itself.
-- **`convert_mbox` is bounded (#145).** It reuses the CLI's MBOX
+- **`convert_mbox` is bounded.** It reuses the CLI's MBOX
   importer with the default `preserve` unescape mode and default per-message
   limits. It exposes only `bundles` plus the conversion options above
   (including `dry_run`); unescape modes, worker timeouts and the per-message
@@ -138,31 +139,23 @@ These differ from the CLI and the Python API:
     nothing and returns `report_path: null`.
   - The source archive is opened read-only and never modified, moved or
     deleted.
-  - MCP request cancellation is **not supported**. In real-stdio tests, the
-    locked Python client sends `notifications/cancelled` when its waiting
-    scope is cancelled; conversion continues while the session stays open and
-    publishes a complete report. The client stops waiting, the source stays
-    unchanged, and the same session accepts another conversion, which can
-    finish first. Closing the session ends the server process: a conversion
-    still running stops, leaves the Markdown already written, and publishes
-    no report. Byte/message caps are not a wall-clock
-    deadline; parsing and filesystem I/O have no MCP time limit.
-  - Real-stdio tests cover missing paths, directories, other suffixes, and
-    (on non-root POSIX) unreadable sources and unwritable output directories,
-    with privacy checks and a successful call in the same session after each
-    error. An unwritable output directory can fail during message writes and
-    report publication rather than before conversion; no output is left in
-    that tested case.
+  - MCP request cancellation is **not supported**. When a client sends
+    `notifications/cancelled`, conversion continues while the session stays
+    open and publishes a complete report; the client stops waiting, and the
+    same session accepts another conversion, which can finish first. Closing
+    the session ends the server process: a conversion still running stops,
+    leaves the Markdown already written, and publishes no report. Byte and
+    message caps are not a wall-clock deadline; parsing and filesystem I/O
+    have no MCP time limit.
+  - An unwritable output directory can fail during message writes and report
+    publication rather than before conversion.
 
 ### Directory success-JSON contract
 
-**Changed in #186:** `convert_directory` replaces each `errors[].error`
-(raw exception text) with `errors[].error_code`. This is an intentional change
-to the successful tool response, not just the tool-error envelope. The legacy
-`error` key is not retained; callers must read `error_code` instead.
-
-For example, a mixed batch returns this JSON in a successful `CallToolResult`
-(`is_error=False`), even though one file failed:
+`convert_directory` reports per-file failures inside a successful
+`CallToolResult` (`is_error=False`). Each `errors[]` entry carries a stable
+`error_code`, never raw exception text; there is no `error` key. A mixed
+batch returns:
 
 ```json
 {
@@ -213,8 +206,7 @@ check that the text contains one of these messages:
   `convert_directory` uses the per-file codes in the success-JSON contract
   above rather than raising for per-file failures.
 - `MCP directory conversion supports at most 50 .eml files; found more than 50.`
-  (before #318 the message ended `found <n>.` with the full count; the walk
-  now stops at the first file past the cap, so the total is not known)
+  (the walk stops at the first file past the cap, so the total is not known)
 - `MCP convert_eml_to_bundle only supports source_handling='copy'; use the CLI/API for move/delete.`
 - `output_directory is required for MCP directory conversion`
 
@@ -250,7 +242,7 @@ tool convert_mbox: `:
   completed but report publication failed. Existing message outputs remain;
   a failed report reservation is removed where filesystem cleanup succeeds.
 
-**Hardening (#187):** MBOX conversion/report failure reasons use
+**Failure reasons.** MBOX conversion/report failure reasons use
 `mbox_io_error` (optionally followed by a known errno name and the OS-generated
 reason), `mbox_invalid_input`, or `mbox_conversion_error`. The fixed core output
 validation message and MCP-owned archive-limit/change messages above remain
@@ -260,7 +252,7 @@ paths in validation errors and the requested output/report paths remain part
 of the response. Exception details are logged locally, not erased.
 
 Per-message failures are not tool errors; they appear in `failures` and the
-report. In this hardening, summary codes are allowlisted:
+report. Summary codes are allowlisted:
 `mbox_empty_message`, `mbox_message_too_large`, `mbox_line_too_long`,
 `mbox_invalid_message`, `mbox_archive_error`, `html_markdown_failed` and
 `conversion_error`. Each has a fixed message; an unknown code becomes
@@ -269,7 +261,7 @@ of the importer's error text. The report retains the original error details
 and provenance. Local reports and logs can contain private metadata and must
 not be treated as sanitized, model-safe summaries.
 
-**Cleanup ordering (#145):** the importer is closed before final
+**Cleanup ordering.** The importer is closed before final
 source verification and report publication. A failure during early-stop
 iterator cleanup is inside the same failure boundary as iteration: the
 partial report is marked failed, never successful. This is not durable resume,
@@ -277,9 +269,7 @@ transactional output/report publication or a power-loss recovery guarantee.
 
 ### Distribution
 
-The same MCP server ships three ways: as `dead-letter[mcp]` from PyPI (run
-with `uvx` or `uv run`), inside the Claude Code plugin under `plugin/`, and as
-a one-click MCP Bundle (`.mcpb`) for Claude Desktop and other MCPB-aware
-clients, built from `mcpb/`. None of these change the tool contract above —
-the bundle runs the same `dead-letter-mcp` entry point via `uv run` against a
-pinned PyPI version.
+Every MCP channel (PyPI, the Claude plugin, the MCPB bundle, the GHCR image and
+the Homebrew formula) runs this same server; see the
+[distribution map](distribution.md). Packaging does not change the tool
+contract above.

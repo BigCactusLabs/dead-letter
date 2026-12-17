@@ -13,7 +13,7 @@ measures those operations through the real importer, then audits their output.
 
 The normal `pytest` run includes `tests/core/test_mbox_properties.py` and
 `test_mbox_fuzz.py`. The `ci` Hypothesis profile is the default: 30 deterministic,
-shrinking examples per property with a 500 ms example deadline. Mutation tests
+shrinking examples per property with a 5-second example deadline. Mutation tests
 run 24 numbered seeds by default. Inputs are synthetic and at most 4 KiB per
 mutation case. The generators cover delimiter-framed `preserve`, `mboxrd`, and
 `mboxo` quoting, LF/CRLF, fake postmarks, malformed and folded headers,
@@ -383,11 +383,9 @@ Reviewed September 19, 2026.
 
 ## Next decisions
 
-Complete an authorized real-corpus run and inspect sample quality before claiming
-broad Takeout compatibility. The bounded synthetic worker-cost matrix supports
-retaining fresh-worker isolation; see the
-[reuse decision](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-09-24-mbox-worker-benchmark.md) before reopening it.
-Opt-in durable resume (see
-[resumable MBOX imports](mbox-resume.md)) reconciles completed-but-unreceipted
-output and preserves user-edited files; matching hashes in this audit does not
-implement that protocol. These experiments do not block the released importer.
+Broad Takeout compatibility still needs an authorized real-corpus run with
+sample quality review ([#138](https://github.com/BigCactusLabs/dead-letter/issues/138)).
+The bounded synthetic worker-cost matrix supports keeping fresh-worker
+isolation; see the
+[reuse decision](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-09-24-mbox-worker-benchmark.md)
+before reopening it.

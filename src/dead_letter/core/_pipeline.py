@@ -11,18 +11,20 @@ import stat
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Literal
 
 from dead_letter.core.attribution import annotate_quoted_zones
 from dead_letter.core.calendar import MAX_CALENDAR_PARSE_BYTES, summarize_calendar_parts_within_cap
+from dead_letter.core.code_fences import CodeFenceVault, may_contain_fence
 from dead_letter.core.forwarding import split_forward_marker
-from dead_letter.core.html import html_has_italic_nodes, html_to_markdown, unwrap_italic_tags
+from dead_letter.core.html import html_has_italic_nodes, html_to_markdown, pre_only_text, unwrap_italic_tags
 from dead_letter.core.hidden_text import (
     HiddenTextStats,
     may_contain_hidden_html,
     strip_hidden_html,
     strip_unicode_tags,
+    strip_unicode_tags_from_headers,
 )
 from dead_letter.core.html_conversation import segment_html_conversation
 from dead_letter.core.image_filter import filter_images_with_remaining_cids
@@ -186,6 +188,62 @@ _CID_TARGET_RE = re.compile(r"\(cid:(?P<cid>[^()\s]*)\)")
 _CID_REFERENCE_RE = re.compile(
     r"(?P<image>!\[[^\]]*\]\(cid:(?P<image_cid>[^()\s]*)\)\s*)|\(cid:(?P<cid>[^()\s]*)\)"
 )
+# The places where a _CID_REFERENCE_RE match can start, and the "]" that
+# decides whether an image match does.
+_CID_REFERENCE_START_RE = re.compile(r"!\[|\]|\(cid:")
+
+
+def _cid_reference_matches(markdown: str) -> Iterator[re.Match[str]]:
+    """The matches ``_CID_REFERENCE_RE.finditer`` yields, in linear time.
+
+    The pattern alone retries its image branch from every ``![`` up to the
+    next ``]``, which is quadratic for a run of openers. An image match from
+    an opener depends only on that next ``]``, so every opener before the
+    same ``]`` succeeds or fails with the earliest one: the pattern is
+    applied once per ``]``, at that earliest opener, and once at each
+    ``(cid:`` that no earlier match covers. Each application reads text that
+    no other one reads.
+    """
+    position = 0
+    opener: int | None = None
+    pending: list[int] = []
+
+    def flush() -> Iterator[re.Match[str]]:
+        nonlocal position
+        for start in pending:
+            if start >= position:
+                match = _CID_REFERENCE_RE.match(markdown, start)
+                if match is not None:
+                    position = match.end()
+                    yield match
+        pending.clear()
+
+    for token in _CID_REFERENCE_START_RE.finditer(markdown):
+        start = token.start()
+        if start < position:
+            continue
+        kind = token.group()
+        if kind == "![":
+            if opener is None:
+                opener = start
+        elif kind == "]":
+            if opener is None:
+                continue
+            match = _CID_REFERENCE_RE.match(markdown, opener)
+            opener = None
+            if match is not None:
+                position = match.end()
+                pending.clear()
+                yield match
+            else:
+                yield from flush()
+        elif opener is None:
+            pending.append(start)
+            yield from flush()
+        else:
+            # An image match from the open "![" would start earlier.
+            pending.append(start)
+    yield from flush()
 
 
 def _rewrite_inline_image_refs(
@@ -223,7 +281,13 @@ def _rewrite_inline_image_refs(
 
     # One pass over the original text with dict lookups: a spliced data URI is
     # never searched again, so a value containing ``(cid:`` cannot cascade.
-    return _CID_REFERENCE_RE.sub(substitute, markdown)
+    parts: list[str] = []
+    copied = 0
+    for match in _cid_reference_matches(markdown):
+        parts += (markdown[copied:match.start()], substitute(match))
+        copied = match.end()
+    parts.append(markdown[copied:])
+    return "".join(parts)
 
 
 def _exclude_stripped_inline_attachments(
@@ -403,8 +467,8 @@ def _threaded_content_from_conversation(
 
     # Convert HTML zones to markdown text before cleanup so that
     # plaintext-based strip patterns (signatures, disclaimers, etc.) can match.
-    text_zones: list[ConversationZone] = []
     render_warnings: list[dict[str, str]] = []
+    converted: list[tuple[ConversationZone, str]] = []
     for zone in conversation.zones:
         content = zone.content
         if zone.source_kind == "html":
@@ -420,6 +484,28 @@ def _threaded_content_from_conversation(
             )
             content = html_result.markdown
             render_warnings.extend(html_result.warnings)
+        converted.append((zone, content))
+
+    # Fenced code in converted zones is hidden from every splitting and
+    # cleanup pass below and restored afterwards. A message whose code cannot
+    # be hidden safely goes to the whole-body path instead.
+    vault: CodeFenceVault | None = None
+    if any(zone.source_kind == "html" and may_contain_fence(content) for zone, content in converted):
+        vault = CodeFenceVault.for_texts([
+            *(content for _zone, content in converted),
+            *(value for zone, _content in converted for value in zone.metadata.values() if isinstance(value, str)),
+        ])
+        if vault is None:
+            return None, None, None
+
+    text_zones: list[ConversationZone] = []
+    for zone, content in converted:
+        if zone.source_kind == "html":
+            if vault is not None:
+                protected = vault.protect(content)
+                if protected is None:
+                    return None, None, None
+                content = protected
             content = _rewrite_inline_image_refs(
                 content,
                 parsed,
@@ -470,6 +556,11 @@ def _threaded_content_from_conversation(
 
     annotated = annotate_quoted_zones(text_zones, options)
     cleaned = cleanup_zones(annotated, options)
+    if vault is not None:
+        restored = vault.restore_zones(cleaned)
+        if restored is None:
+            return None, None, None
+        cleaned = restored
 
     zones: list[Zone] = []
     for zone in cleaned:
@@ -603,6 +694,45 @@ def _split_path_b_quoted_zone(zones: list[ConversationZone]) -> list[Conversatio
         return [*zones[:idx], _make_quoted(reply_blocks[0]), *zones[idx + 1:]]
 
     return [*zones[:idx], _tag_degenerate(), *zones[idx + 1:]]
+
+
+def _html_markdown_zones(
+    markdown: str,
+    parsed: ParsedEmail,
+    options: ConvertOptions,
+    *,
+    quote_patterns: set[str],
+    stripped_cids: set[str],
+) -> ThreadedContent:
+    """Zones of a whole HTML-derived body, with its fenced code kept whole.
+
+    Each fenced block is hidden behind a placeholder line while history
+    splitting and cleanup run, then restored where its placeholder ended up.
+    When the code cannot be hidden or restored safely, the body is one zone
+    and no history is split.
+    """
+
+    def rewrite(text: str) -> str:
+        return _rewrite_inline_image_refs(
+            text,
+            parsed,
+            embed_inline_images=options.embed_inline_images,
+            stripped_cids=stripped_cids,
+        )
+
+    if not may_contain_fence(markdown):
+        return build_zones(rewrite(markdown), quote_patterns=quote_patterns, options=options, source_kind="html")
+    vault = CodeFenceVault.for_texts([markdown])
+    protected = vault.protect(markdown) if vault is not None else None
+    if vault is not None and protected is not None:
+        threaded = build_zones(rewrite(protected), quote_patterns=quote_patterns, options=options, source_kind="html")
+        zones = vault.restore_zones(threaded.zones)
+        if zones is not None:
+            return ThreadedContent(zones=zones)
+    metadata = {"quote_patterns": ",".join(sorted(quote_patterns))} if quote_patterns else {}
+    return ThreadedContent(
+        zones=[Zone(kind=ZoneKind.BODY, content=rewrite(markdown).strip(), source_kind="html", metadata=metadata)]
+    )
 
 
 def _defect_warnings(parsed: ParsedEmail) -> list[dict[str, str]]:
@@ -751,6 +881,15 @@ def _build_pipeline_snapshot(
         cleaned_text_body = strip_unicode_tags(parsed.text_body, hidden_text_stats)
         if cleaned_text_body != parsed.text_body:
             parsed = replace(parsed, text_body=cleaned_text_body)
+    if hidden_text_stats is not None:
+        # Every reader of subject, sender and headers (front matter, output
+        # name, snapshot and analysis request) reads this parsed object.
+        # Runs are counted once, in the headers they were decoded from.
+        cleaned_headers = strip_unicode_tags_from_headers(parsed.headers, hidden_text_stats)
+        cleaned_subject = strip_unicode_tags(parsed.subject)
+        cleaned_sender = strip_unicode_tags(parsed.sender)
+        if (cleaned_headers, cleaned_subject, cleaned_sender) != (parsed.headers, parsed.subject, parsed.sender):
+            parsed = replace(parsed, headers=cleaned_headers, subject=cleaned_subject, sender=cleaned_sender)
     stripped_cids = {
         s.reference.removeprefix("cid:")
         for s in stripped_images
@@ -780,7 +919,11 @@ def _build_pipeline_snapshot(
     html_failure_message: str | None = None
     html_warnings: list[dict[str, str]] = []
 
-    if parsed.selected_body_kind == "html":
+    # A body that is only one pre of text is a plain-text message in an HTML
+    # wrapper: it takes the plain-text path below, given the pre text.
+    pre_text = pre_only_text(sanitized_html_body or "") if parsed.selected_body_kind == "html" else None
+
+    if parsed.selected_body_kind == "html" and pre_text is None:
         try:
             threaded, raw_html, html_context = _threaded_content_from_conversation(
                 parsed,
@@ -814,7 +957,10 @@ def _build_pipeline_snapshot(
         html_repair_available = False
         repaired_html_after_panic = False
 
-        if filtered_html_body:
+        if pre_text is not None:
+            text_for_threading = pre_text
+            raw_html = sanitized_html_body if options.include_raw_html else None
+        elif filtered_html_body:
             html_result = None
             sanitized_for_fallback = sanitized_html_body or ""
             if html_failure_message is None:
@@ -880,12 +1026,6 @@ def _build_pipeline_snapshot(
                     threading_source_kind = "html"
                     quote_patterns = html_result.quote_patterns
                     raw_html = html_result.raw_html
-                    text_for_threading = _rewrite_inline_image_refs(
-                        text_for_threading,
-                        parsed,
-                        embed_inline_images=options.embed_inline_images,
-                        stripped_cids=stripped_cids,
-                    )
                     if quote_patterns:
                         segmentation_path = "plain_fallback"
                         client_hint = _client_hint_from_quote_patterns(quote_patterns)
@@ -899,12 +1039,21 @@ def _build_pipeline_snapshot(
                         confidence = "medium"
                         fallback_used = "html_markdown_panic_repaired" if repaired_html_after_panic else None
 
-        threaded = build_zones(
-            text_for_threading,
-            quote_patterns=quote_patterns,
-            options=options,
-            source_kind=threading_source_kind,
-        )
+        if threading_source_kind == "html":
+            threaded = _html_markdown_zones(
+                text_for_threading,
+                parsed,
+                options,
+                quote_patterns=quote_patterns,
+                stripped_cids=stripped_cids,
+            )
+        else:
+            threaded = build_zones(
+                text_for_threading,
+                quote_patterns=quote_patterns,
+                options=options,
+                source_kind=threading_source_kind,
+            )
         if diagnostics is None:
             diagnostics = _build_diagnostics_summary(
                 parsed,
@@ -1175,6 +1324,22 @@ def _bundle_slug(source: Path) -> str:
     return source.stem or "message"
 
 
+def _is_plain_child_name(name: str) -> bool:
+    """True when ``name`` is one plain component under native and Windows rules.
+
+    Defence in depth behind attachment filename sanitizing: no drive, root or
+    separator, not ``.`` or ``..``, and no ``:`` (an NTFS alternate data stream).
+    """
+    if not name or name in {".", ".."} or ":" in name:
+        return False
+    windows = PureWindowsPath(name)
+    native = Path(name)
+    return (
+        not windows.drive and not windows.root and windows.parts == (name,)
+        and not native.drive and not native.root and native.parts == (name,)
+    )
+
+
 def _write_attachment_parts(parts: list[AttachmentPart], target_dir: Path) -> list[Path]:
     written: list[Path] = []
     if not parts:
@@ -1182,7 +1347,8 @@ def _write_attachment_parts(parts: list[AttachmentPart], target_dir: Path) -> li
 
     target_dir.mkdir(parents=True, exist_ok=True)
     for part in parts:
-        target = _collision_safe_target(target_dir / part.filename)
+        name = part.filename if _is_plain_child_name(part.filename) else "attachment"
+        target = _collision_safe_target(target_dir / name)
         target.write_bytes(part.payload)
         written.append(target)
     return written

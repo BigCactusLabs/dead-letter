@@ -31,7 +31,7 @@ each had the maintainer's go-ahead.
 
 | Surface | Current state | Last checked | Next step |
 | --- | --- | --- | --- |
-| Official MCP Registry | **Present.** `io.github.BigCactusLabs/dead-letter` is active with 0.4.12 as latest, verified with `release.py status --version 0.4.12`. | 2026-12-07 | Recheck after the next release; do not advertise unreleased artifacts as published. |
+| Official MCP Registry | **Present.** `io.github.BigCactusLabs/dead-letter` is active with 0.4.13 as latest; `release.py status --version 0.4.13` reports the registry channel verified. | 2026-12-16 | Recheck after the next release; do not advertise unreleased artifacts as published. |
 | Glama | **Present, claimed** by the owner. The [listing](https://glama.ai/mcp/servers/BigCactusLabs/dead-letter) re-indexes on its own. | 2026-09-30 | None. Request a re-sync from the admin page if the listing lags a release. |
 | GitHub MCP Registry / VS Code gallery | **Not listed** among 922 entries. In VS Code stable 1.147.0 the gallery is GitHub's registry and is off by default, so a by-name link would not resolve in a default install even after a listing. | 2026-11-30 (VS Code: 2026-11-18) | The partnerships email is the only owner-documented route, and sending it is the maintainer's decision; see [GitHub MCP Registry and Agent Finder](#github-mcp-registry-and-agent-finder). Keep the direct install links as the primary VS Code path. |
 | PulseMCP | **Present.** The [listing](https://www.pulsemcp.com/servers/bigcactuslabs-dead-letter) shows the registry name; the site has paused submissions and listing changes. | 2026-09-30 | None. Recheck when the listing copy matters. |
@@ -42,6 +42,7 @@ each had the maintainer's go-ahead.
 | mcp.so | **Not listed.** Signed out, the site shows a $39 paid flow and mentions a free queued review. | 2026-09-30 | Deferred ([#154](https://github.com/BigCactusLabs/dead-letter/issues/154)): no payment. The free review may be used after owner sign-in. |
 | mcpservers.org | **Present** under Communication at `https://mcpservers.org/servers/bigcactuslabs/dead-letter`. The site answers 403 to non-browser clients, so the URL is not linked. | 2026-11-18 | None. Recheck when the listing copy matters. |
 | mcp.directory | **Submitted 2026-11-18, no listing visible.** | 2026-11-30 | None. |
+| Docker MCP Catalog | **Not submitted.** `docker/mcp-registry` has no `servers/dead-letter` entry and no dead-letter PR. | 2026-12-16 | Render and test the entry as described in [Containers](containers.md#docker-mcp-catalog-submission) if the maintainer decides to submit. |
 | cursor.directory | **Unknown.** Lookups returned 429. | 2026-09-30 | Deferred with Cursor Marketplace ([#155](https://github.com/BigCactusLabs/dead-letter/issues/155)); see [Cursor](#cursor-deferred). |
 | Agent Finder / ARD | **Not listed** among 2,046 entries at `efd4ac2`. The prepared skill entry last passed the catalog generator at `abb4a13`, and the owner holds the fork PR. The ARD catalog is served from `bigcactuslabs.xyz/.well-known/ard.json`. | 2026-11-30 | A GitHub MCP Registry listing is the primary route for the MCP entry. Re-run the generator at the current pin before any PR; see [below](#github-mcp-registry-and-agent-finder) and [Agent Discovery](agent-discovery.md). |
 | Cursor skill runtime | **Untested.** The November 30 check was blocked by an out-of-date desktop app and a signed-out CLI; Cursor's documentation now redirects to docs.grok.com. | 2026-11-30 | None planned; [#315](https://github.com/BigCactusLabs/dead-letter/issues/315) invites results. |
@@ -79,32 +80,17 @@ not that every directory accepted the project. Read each result and its scope.
 
 ## Glama: claim, don't duplicate
 
-The claim page distinguishes repository-owner sign-in from organization
-maintainer delegation. Owner sign-in is the direct route. `glama.json` declares
-delegated maintainers when needed; do not add it to imitate a completed claim.
-After sign-in, verify admin access and request a re-sync. Do not enable hosted
-email processing as a side effect. As of September 23 the listing shows a Claim
-button but no explicit claimed/unclaimed label, so the claim state is not
-confirmed. On September 30 the owner signed in with the repository-owner
-GitHub account and claimed it; the signed-out listing then no longer showed a
-Claim button. GitHub sign-in requested `read:user user:email read:org`.
+The owner claimed the listing on 2026-09-30 by signing in with the
+repository-owner GitHub account (scopes `read:user user:email read:org`).
+`glama.json` is only for delegating maintainers; do not add it to imitate a
+claim. Use the admin page to request a re-sync, and do not enable hosted email
+processing as a side effect.
 
-Observed September 18: the overview said `convert_directory` has an optional
-output directory. On September 23 the listing shows this `convert_directory`
-description, which is the tool's own docstring verbatim:
-
-> Batch convert all .eml files in a directory to Markdown. Recursively finds all
-> .eml files and converts them. Returns a JSON summary with total, successes,
-> failures, output_paths, and errors. Use convert_eml to retrieve individual
-> converted file content.
-
-The root cause is in the server, not Glama: the 0.4.0 MCP input schema marked
-`output_directory` optional, although the tool rejected a call without it and
-permitted at most 50 `.eml` files per call. The schema fix (requiring
-`output_directory` and documenting the 50-file limit) shipped in the 0.4.5
-release (2026-09-28). Glama re-indexed without a claim: on September 30 its
-schema tab reads "at most 50 per call … output_directory is required". No
-upstream listing edit was made here.
+Glama shows each tool's own description and schema, so listing errors are
+fixed in the server, not on Glama. The 0.4.0 schema marked `convert_directory`'s
+`output_directory` optional although the tool required it; the 0.4.5 fix
+(required output directory, 50-file limit) appeared on Glama after its own
+re-index.
 
 ## Cline submission package and tested path
 
@@ -119,17 +105,15 @@ reviewers may grant those statuses.
 `e59b03e4f8904073b43b40e93d975f639d1fa694`, refuses to overwrite an entry, and
 runs Cline's own dependency-free validator. Refresh that pin in a reviewed PR
 when the schema/process changes. Validator success is not reviewer approval.
-On September 23 the pin was still schema-current at upstream HEAD `6969aa8`.
-The upstream repository had 111 open PRs, and no PR from a fork had ever been
-merged.
 
-The new `cline-registration` job passed using **`@cline/cli-linux-x64@3.0.62`**
+The `cline-registration` job passed using **`@cline/cli-linux-x64@3.0.62`**
 on Linux x64. It registers the candidate through Cline's real CLI in a
 throwaway profile, checks that unrelated settings and approvals survive,
 executes the exact saved transport for MCP initialization/tool discovery and
 synthetic conversion, then uninstalls and checks the original settings remain.
 No model request, private email, or user's real configuration is involved.
-Inherited credentials and execution hooks are excluded from that profile.
+Inherited credentials and execution hooks are excluded from that profile, and
+its noninteractive `--yes` applies only there.
 
 Reproduce on Linux x64 with Node/npm and uv available:
 
@@ -194,10 +178,9 @@ only as a public directory, now part of Arcade. Do not use the
 `smithery mcp publish` route or a remote URL entry for the local server. The
 owner page does not say whether the curated directory takes nominations.
 
-History: before the shutdown the route was already blocked. `@smithery/cli`
-4.11.1 and its renamed successor `smithery` 1.2.0 (2026-05-31; `src/lib/mcpb.ts`
-at `407ac3b`) rejected bundles with `server.type: "uv"`, which our manifest
-declares. See the [September 30 refresh](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-09-30-distribution-refresh.md#smithery-cli-rejects-uv-bundles),
+Before the shutdown the route was already blocked: `@smithery/cli` 4.11.1 and
+its successor `smithery` 1.2.0 rejected bundles with `server.type: "uv"`, which
+our manifest declares. See the [September 30 refresh](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-09-30-distribution-refresh.md#smithery-cli-rejects-uv-bundles),
 the [November 4 refresh](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-11-04-distribution-refresh.md#smithery-renamed-cli-keeps-the-uv-rejection)
 and the [November 10 refresh](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-11-10-distribution-refresh.md#smithery-152).
 
@@ -216,11 +199,12 @@ no payment. The free queued review may be used later after owner sign-in.
 ## Cursor (deferred)
 
 Owner decision, September 23
-([#155](https://github.com/BigCactusLabs/dead-letter/issues/155)): deferred
-(at that time dead-letter used PolyForm Noncommercial 1.0.0, whereas the
-[Cursor plugin docs](https://cursor.com/docs/plugins) state "All plugins
-must be open source"; the repository has since moved to Apache-2.0, so this
-can be reconsidered if a Cursor plugin manifest is wanted).
+([#155](https://github.com/BigCactusLabs/dead-letter/issues/155)): deferred.
+The reason then was the license: dead-letter was under PolyForm Noncommercial
+1.0.0, and the [Cursor plugin docs](https://cursor.com/docs/plugins) state "All
+plugins must be open source". Apache-2.0 is the released license since 0.4.13,
+so that reason no longer applies; reconsider if a Cursor plugin manifest is
+wanted.
 cursor.directory's parser (`parse.ts` at `9120ca2`) would detect only the root
 portable skill, `skills/dead-letter/SKILL.md`, because the repository has no
 Cursor plugin manifest. No plugin manifest is added. Cursor's first-party
@@ -242,21 +226,15 @@ implies no inclusion or ETA; since 2026-11-13 the same account answers
 per-server onboarding discussions by pointing to the 2025 post. Sending the
 email is the maintainer's decision.
 
-Agent Finder's `ai-catalog.json` automatically adds MCP entries from GitHub's
-MCP catalog (`github/agentfinder-catalog` PR #20, August 24, 2026). A GitHub
-MCP Registry listing is therefore the primary route for the MCP server there
-as well. Direct catalog PRs remain possible for the skill entry described in
-[Agent Discovery](agent-discovery.md); on September 23, none of 16 merged PRs
-came from forks, and 28 of 32 open PRs were from forks. On September 30 the
-only merge since then was the repository's own catalog regeneration (#18).
-
-On 2026-10-08 Agent Finder began refreshing the MCP import hourly (`d13c305`),
-so a GitHub-registry listing would appear in a refresh PR within about an
-hour, though that PR still needs merging. Its `CONTRIBUTING.md` (2026-10-13)
-says to prefer the registry-imported MCP entry and not to add a contributor MCP
-entry with raw GitHub descriptor URLs. Among 22 merge commits since `abb4a13`,
-none visibly came from a fork (squash and rebase merges cannot be told apart
-without the API).
+Agent Finder's `ai-catalog.json` imports MCP entries from GitHub's MCP catalog
+(`github/agentfinder-catalog` PR #20, August 24, 2026), hourly since 2026-10-08
+(`d13c305`), through refresh PRs that still need merging. Its
+`CONTRIBUTING.md` (2026-10-13) says to prefer that imported entry over a
+contributor MCP entry with raw GitHub descriptor URLs, so a GitHub MCP Registry
+listing is the primary route for the MCP server there too. Direct catalog PRs
+remain possible for the skill entry described in
+[Agent Discovery](agent-discovery.md), but fork PRs are rarely merged: none
+visibly came from a fork among 22 merge commits after `abb4a13`.
 
 ## Remaining observed-client acceptance
 
@@ -274,8 +252,8 @@ since 2026-11-10 (see [Agent Discovery](agent-discovery.md)); hosting it or
 installing a skill does not prove task-level public discovery.
 
 Keep #104 open for remaining account claims, submissions, and named-client
-observations. [Container issue #108](https://github.com/BigCactusLabs/dead-letter/issues/108)
-and MCPB publication retain their separate release gates.
+observations. The Docker MCP Catalog submission is described in
+[Containers](containers.md#docker-mcp-catalog-submission); it has not been made.
 
 ## Primary process references
 
@@ -321,15 +299,8 @@ the generated executable configuration,
 **not** browser deep-link handling, a named GUI release, or Cline's autonomous
 README installation. Record those client/version/OS observations separately.
 
-The additional `scripts/smoke_cline_registration.py` harness tests actual
-registration, the persisted transport, and removal in a disposable profile.
-It passed on Linux x64 with the official native
-`@cline/cli-linux-x64@3.0.62` package. It excludes inherited credentials and
-execution hooks, never calls a model, and never modifies a real user profile.
-Its noninteractive `--yes` is confined to that test; it does not change normal
-user approval guidance. The `cline@3.0.62` npm wrapper probe failed to expose
-an executable, so native-package success does not establish wrapper-install
-success. 
+`scripts/smoke_cline_registration.py` covers Cline registration separately; see
+[Cline submission package and tested path](#cline-submission-package-and-tested-path).
 
 Primary references reviewed September 18, 2026:
 [VS Code MCP developer guide](https://code.visualstudio.com/api/extension-guides/ai/mcp),

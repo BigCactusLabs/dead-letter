@@ -5,10 +5,8 @@
 conversion report, and resume support if an import is cancelled or
 interrupted—without uploading your mail to a third-party service.
 
-This walkthrough uses the local web UI shipped in **released 0.4.11** (browser
-upload, compressed Takeout archive support, and stopped-import resume all
-require 0.4.11 or later; 0.4.10 supports local-path import of a flat `.mbox`
-only). Install or run the `ui` extra once from a terminal, then run the import
+This walkthrough uses the local web UI; it was checked against released 0.4.11
+(see [Scope and reference links](#scope-and-reference-links)). Install or run the `ui` extra once from a terminal, then run the import
 in your browser. For CLI or Python workflows, see
 [Takeout to Obsidian](takeout-to-obsidian.md) and the
 [Gmail Takeout / MBOX reference](../reference/gmail-takeout.md).
@@ -130,11 +128,12 @@ An interrupted **upload** and a stopped **import** behave differently:
   the browser connection drops before the transfer finishes, start the upload
   again from the beginning.
 - **Stopped import:** once the import job has started, cancelling with
-  **Cancel**, stopping on the 1 GiB free-space reserve, or losing the server
+  **Cancel**, stopping because the disk filled or fell below the 1 GiB
+  free-space reserve, or losing the server
   process leaves completed bundles in `Cabinet/mbox-<job-id>/` and marks the
   job resumable when the Cabinet filesystem supports no-replace bundle
   publication (otherwise the job runs without resume; see the
-  [job resume contract](../reference/contracts-http-api.md#mbox-job-resume-0411)).
+  [job resume contract](../reference/contracts-http-api.md#mbox-job-resume)).
 
 To continue a stopped import (after freeing disk space, if needed), click
 **Resume import** on the done panel or **Resume** under **Stopped archive
@@ -159,11 +158,11 @@ multi-gigabyte real-export behavior (tracked in
 [#138](https://github.com/BigCactusLabs/dead-letter/issues/138)) or per-browser
 file-upload limits across every browser.
 
-See [Web: browser upload (0.4.11)](../reference/gmail-takeout.md#web-browser-upload-0411),
+See [Web: browser upload](../reference/gmail-takeout.md#web-browser-upload),
 [Web: local-path import](../reference/gmail-takeout.md#web-local-path-import),
-[Web: resume a stopped import (0.4.11)](../reference/gmail-takeout.md#web-resume-a-stopped-import-0411),
+[Web: resume a stopped import](../reference/gmail-takeout.md#web-resume-a-stopped-import),
 and the full HTTP contracts in
-[Runtime Contracts](../reference/contracts-http-api.md#post-apimboxuploads-0411)
+[Runtime Contracts](../reference/contracts-http-api.md#post-apimboxuploads)
 for script clients and error codes.
 
 ---

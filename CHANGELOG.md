@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Claude plugin 0.4.16 pins package 0.4.13 (`dead-letter==0.4.13`), moves its
+  persistent launcher environment to `${CLAUDE_PLUGIN_DATA}/venv-0.4.16`, and
+  relocks `plugin/uv.lock`. Plugin users get the 0.4.13 reply/forward and
+  MIME conversion improvements, refreshed dependencies, and Markdown/HTML/MBOX
+  security hardening fixes.
+- A bold Outlook or Windows Mail reply header without a separator now needs a
+  To or Subject field after its From and Sent/Date pair. Receipts with just
+  the pair stay in the current message (#373).
+
+### Fixed
+
+- Bare memo and form labels stay in the body unless a From line is followed
+  by both Sent/Date and To/Subject in the header run (#373).
+- English `On … wrote:` prose stays authored unless the first line has a
+  digit or the next nonblank line is quoted. A later attribution can still
+  start history, including on a wrapped candidate's continuation line (#373).
+- Disclaimer cleanup preserves sentences starting with the label. A standalone
+  label or a label followed by a colon still starts a disclaimer block (#373).
+- A note ending in a colon can introduce a quoted Apple Mail forward outside
+  reply history (#373).
+- Structured reply headings recognize linked sender addresses rendered with
+  doubled angle brackets (#373).
+- Blank quoted lines keep their paragraph breaks in structured replies (#373).
+- Plain-text reply detection preserves divider lines, Markdown hard breaks
+  and full-width or no-break indentation within the body (#373).
+- An authored postscript to a single quoted Apple Mail forward appears with
+  the sender's opening note. Signature and disclaimer cleanup apply separately
+  to the two fragments (#373).
+
+## [0.4.13] - 2026-12-15
+
 ### Added
 
 - The email benchmark has an independently authored external corpus track in
@@ -155,6 +188,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `mail-parser` is now required at 4.12.0 or later, up from 4.10.0. The
   attachment order fix (#372) reads `MailParser.mime_tree`, which first exists
   in 4.12.0.
+
+- An HTML body that is only one `<pre>` element of text (a plain-text message
+  in an HTML wrapper) now converts exactly as the same text in a `text/plain`
+  part: it is threaded, quoted and escaped as plain text, where it used to
+  render as a code block. Code inside any other HTML body is unchanged.
 
 - Watch waits about two seconds without change before converting a recently
   modified file, where it used to recheck once after 200 ms. A single new file
@@ -321,6 +359,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Analysis removes NUL characters from parsed email evidence before building
   its state, so a message with NUL bytes in its text can still be analyzed
   (#379).
+
+- A `<pre>` block in HTML that has to be flattened for depth keeps its leading
+  blank lines.
+
+### Security
+
+- Text in an HTML body can no longer become raw HTML or a `javascript:` or
+  `data:` autolink in the Markdown. A `<` separated from its tag name by an
+  inline element, a comment or a character reference used to pass through
+  unescaped, and so did text spelling `<javascript:...>`. Every text `<`
+  that could start a tag, comment or autolink is now written as `\<`;
+  `<name@example.com>` stays a link, as in plain text. The reduced-formatting
+  fallback for HTML that reaches a content limit escapes `<` the same way,
+  and so does text whose `<code>` or `<pre>` element is removed when deeply
+  nested HTML is flattened.
+- Code blocks from `<pre>` stay verbatim and closed. A line break in HTML
+  text can no longer start a code fence that re-pairs later fences and
+  exposes their content, and nested-list re-indentation and reply-header
+  joining skip every line inside a fence. Fences are tracked by character and
+  length, so a `~~~` or four-backtick block is no longer ended by a shorter
+  or different fence line inside it.
+- `embed_inline_images` builds each data URI from the decoded image bytes,
+  re-encoded as base64, with a parameter-free `type/subtype`. An inline part
+  whose declared type has other characters, or whose payload does not decode,
+  is not embedded and keeps its `cid:` reference. Before, the transfer-encoded
+  text of the part was copied into the Markdown.
+- Hidden-text stripping (`strip_hidden_text`, on by default) no longer misses
+  a `<style>` tag with long attributes, character references in `color`,
+  `bgcolor` and `text` attributes, or nested relative font sizes that
+  compound to 2px or less, and `<title>` text is dropped whether or not other
+  hidden text is present.
+- With `strip_hidden_text` on, Unicode Tag characters (U+E0000–U+E007F) are
+  removed from the subject, the sender and other header values, including
+  the MBOX `gmail_labels`, `message_id` and `gmail_thread_id` values, so they
+  no longer reach front matter, output file names, the analysis snapshot or
+  an analysis request.
+- Attachment filenames are made safe on every platform. A drive prefix is
+  removed; `<>:"|?*`, control characters, line and paragraph separators,
+  bidirectional controls and Unicode Tag characters become `_`; trailing dots
+  and spaces are stripped; and reserved Windows device names such as `CON` or
+  `NUL.txt` get a `_` prefix. A sender-chosen name can no longer point a
+  bundle write on Windows at another drive, a device or an NTFS alternate
+  data stream, or hide its extension behind a right-to-left override. A name
+  that is still not a single plain path component is written as `attachment`.
+- MBOX import takes `gmail_labels`, `gmail_thread_id` and `message_id` from
+  the first occurrence of each header. Google Takeout writes its own headers
+  first, so a sender's extra `X-Gmail-Labels` or `X-GM-THRID` header is no
+  longer merged into Gmail's values.
+- Fenced code blocks (from `<pre>` outside table cells) stay one unit through
+  history splitting, signature and disclaimer removal, attribution-line
+  cleanup, and forward and quote rendering, in every thread mode and order. A
+  reply header, forwarded marker or signature line inside the block used to
+  split it, which left the rest of its text outside the fence as live Markdown
+  or HTML.
+- Conversion time stays linear on crafted input in `On ... wrote:` detection,
+  forwarded-header emphasis and hard-break unwrapping, inline image reference
+  lookup, and the inline style values read by hidden-text stripping
+  (`!important`, `rect(`, `inset(`, background functions and long digit
+  runs), which were quadratic.
 
 ## [0.4.12] - 2026-12-06
 

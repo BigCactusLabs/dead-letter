@@ -116,12 +116,13 @@ def test_forty_level_gmail_chain_matches_base_without_depth_warning(tmp_path):
 
     result, _, _ = _render(tmp_path, html, "structured")
 
-    # Captured from public convert at 66a534dd89f7d73299571bbd26204af8b84fce61.
+    # Captured from public convert at 66a534dd89f7d73299571bbd26204af8b84fce61;
+    # since #373 the quoted paragraphs keep their blank lines.
     expected = (
         "---\nsource: synthetic.eml\nsubject: HTML text preservation\n"
         "sender: sender@example.com\ndate: null\nattachments: []\n"
         "thread_messages: 1\n---\n\nCURRENT\n\n## Earlier message\n\n"
-        + "\n".join(f"**Reply level {i:02d}**" for i in range(40)) + "\nPAYLOAD\n"
+        + "\n\n".join(f"**Reply level {i:02d}**" for i in range(40)) + "\n\nPAYLOAD\n"
     ).encode()
     assert result.output.read_bytes() == expected
     _, _, _, diagnostics = _build_rendered_markdown(
@@ -138,12 +139,13 @@ def test_sixty_level_gmail_chain_matches_base_without_depth_warning(tmp_path):
 
     result, _, _ = _render(tmp_path, html, "structured")
 
-    # Captured from public convert at 66a534dd89f7d73299571bbd26204af8b84fce61.
+    # Captured from public convert at 66a534dd89f7d73299571bbd26204af8b84fce61;
+    # since #373 the quoted paragraphs keep their blank lines.
     expected = (
         "---\nsource: synthetic.eml\nsubject: HTML text preservation\n"
         "sender: sender@example.com\ndate: null\nattachments: []\n"
         "thread_messages: 1\n---\n\nCURRENT\n\n## Earlier message\n\n"
-        + "\n".join(f"**Reply level {i:02d}**" for i in range(60)) + "\nPAYLOAD\n"
+        + "\n\n".join(f"**Reply level {i:02d}**" for i in range(60)) + "\n\nPAYLOAD\n"
     ).encode()
     assert result.output.read_bytes() == expected
     _, _, _, diagnostics = _build_rendered_markdown(

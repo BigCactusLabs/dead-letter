@@ -1,18 +1,16 @@
 # Experimental BYOK semantic analysis
 
 Tracking: [issue #110](https://github.com/BigCactusLabs/dead-letter/issues/110).
-Implementation: [PR #117](https://github.com/BigCactusLabs/dead-letter/pull/117),
-merged to `main` on September 21, 2026.
 
 **Status: experimental single-message and directory (#165) analysis.**
-Local EML preparation now connects to an explicitly enabled TypeSafe SDK adapter.
+Local EML preparation connects to an explicitly enabled TypeSafe SDK adapter.
 CLI and async Python consumers receive versioned JSON results. Neither candidate
 profile has empirical email-triage quality results. Ordinary conversion, bundles,
 MCP tools and UI remain local and do not enable analysis when a key is present.
 
 The package includes an optional `typesafe` extra, pinned to
-`typesafe-sdk==0.7.6` from 0.4.12 (released packages through 0.4.11 pin 0.7.5).
-Base and normal development installs remain SDK-free.
+`typesafe-sdk==0.7.6` from 0.4.12. Base and normal development installs remain
+SDK-free.
 The commands below run from a development
 checkout. With an installed package, drop the `uv run` prefix and its options;
 remote execution needs the package installed with the `typesafe` extra.
@@ -434,8 +432,8 @@ use the shared snapshot rather than build another MIME parser.
 
 ## Provider, credentials and privacy
 
-The adapter lazily imports exactly the pinned SDK version (0.7.6 from 0.4.12,
-0.7.5 in releases through 0.4.11). Missing or different versions fail
+The adapter lazily imports exactly the pinned SDK version (0.7.6 from 0.4.12).
+Missing or different versions fail
 preflight rather than silently using an untested API. Normal conversion, previews,
 help and imports do not load the SDK. `dead-letter doctor` reports only installed
 and configured booleans and does not contact TypeSafe or validate a real key.
@@ -563,9 +561,10 @@ Tests exercise core/SDK contracts with synthetic EML and fake HTTP; they are not
 empirical JEV inference, accuracy, calibration or latency benchmarks. Reviewed
 held-out evaluation (#166) still requires human annotations and captured results
 from both profiles before freezing semantics. The offline tooling makes no
-provider calls. See the [development handoff](../project/2026-10-27-development-groundwork.md)
-for implementation boundaries and the
-[original checkpoint](../project/2026-09-18-issue-110-analysis-foundation.md) for history.
+provider calls. The [evaluation design](../project/2026-09-28-issue-166-evaluation-design.md)
+freezes the protocol. For history, see the
+[October 27 development handoff](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.13/docs/project/2026-10-27-development-groundwork.md)
+and the [original #110 checkpoint](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.13/docs/project/2026-09-18-issue-110-analysis-foundation.md).
 
 ## First-party implementation references
 

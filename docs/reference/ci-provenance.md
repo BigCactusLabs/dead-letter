@@ -9,8 +9,7 @@ or memory thresholds. A passing job for a different commit is not validation.
 The `Checkout and import provenance` step runs after dependency setup and before
 pytest, using the same uv environment. The `core`, `backend` and `plugin` jobs and the
 Linux, macOS and Windows `mcpb` matrix jobs each print a JSON report from
-`scripts/ci_provenance.py`. No new action, dependency, permission or release
-operation is introduced.
+`scripts/ci_provenance.py`.
 
 The report contains:
 

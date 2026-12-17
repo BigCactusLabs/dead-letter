@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import random
+import re
 import time
 from email.message import EmailMessage
 from pathlib import Path
@@ -13,6 +15,8 @@ from dead_letter.core import convert, text_conversation
 from dead_letter.core.forwarding import (
     FORWARD_MARKER_PATTERNS,
     FORWARD_MARKER_RE,
+    _HARD_BREAK_RE,
+    _unwrap_emphasis,
     is_forward_marker_line,
     parse_forward_headers,
 )
@@ -1003,7 +1007,7 @@ def test_chinese_header_labels_mid_sentence_are_not_headers() -> None:
 
     assert len(zones) == 1
     assert zones[0].kind is ZoneKind.BODY
-    assert zones[0].content == text.replace(f"{'_' * 32}\n", "")
+    assert zones[0].content == text
     assert parse_forward_headers("普通正文提到了主题和发件人: Bob，但不是邮件头。") is None
 
 
@@ -1212,7 +1216,12 @@ def test_output_that_must_not_change_is_byte_identical(key: str, tmp_path: Path)
 
     The gmail_quote fixture was updated for #233: no positive evidence means
     current body. The multilingual_thread entries were updated for #365: its
-    German and French attribution lines now split the reply history. Safe plain-text autolinks such as ``<a@example.com>`` were
+    German and French attribution lines now split the reply history. The
+    structured generic_html_thread, gmail_reply_with_forward and
+    mixed_attribution_thread entries were updated for #373: an empty quoted
+    line now stays a blank line between quoted paragraphs. Apple Mail HTML
+    in latest mode retains the original Markdown hard breaks (#373).
+    Safe plain-text autolinks such as ``<a@example.com>`` were
     later unescaped from ``&lt;...&gt;``; that was the only change to the
     other entries' bytes.
 
@@ -1264,3 +1273,79 @@ def test_single_character_forward_label_requires_complete_header_label(line: str
     parsed = parse_forward_headers(text, markdown=False)
     assert parsed == ({"from": "Bob"}, f"{line}\nSubject: authored body text\n\nBODY")
     assert parse_forward_headers(f"{line}\nSubject: text\n\nBODY", markdown=False) is None
+
+
+_REFERENCE_HARD_BREAK_RE = re.compile(r"(?:\s|\\)+$")
+_REFERENCE_EMPHASIS_RE = re.compile(r"(?<![\w*])(\*\*|__)(?=\S)(.+?)(?<=\S)\1(?![\w*])")
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("**Dave** <dave@example.com>", "Dave <dave@example.com>"),
+        ("__Budget__", "Budget"),
+        ("**Q3** and __Q4__ plans", "Q3 and Q4 plans"),
+        ("deploy__prod **now", "deploy__prod **now"),
+        ("**a **b** c**", "a **b c**"),
+        ("***x***", "*x*"),
+        ("** x**", "** x**"),
+        ("**x\ny**", "**x\ny**"),
+        (" **a" * 50_000 + "**", " a" + " **a" * 49_999),
+    ],
+)
+def test_unwrap_emphasis_examples(value: str, expected: str) -> None:
+    assert _unwrap_emphasis(value) == expected
+    assert _REFERENCE_EMPHASIS_RE.sub(r"\2", value) == expected
+
+
+def test_unwrap_emphasis_matches_reference_pattern_on_generated_corpus() -> None:
+    tokens = [
+        "**", "__", "*", "_", "***", " ", "a", "é", "1", "\n", "\t", "\r", "\u00a0", "\u2028",
+        "x y", "<", ">", ":", "**a", "a**", "__b", "b__",
+    ]
+    rng = random.Random(372)
+    for _ in range(20_000):
+        value = "".join(rng.choice(tokens) for _ in range(rng.randint(0, 16)))
+        assert _unwrap_emphasis(value) == _REFERENCE_EMPHASIS_RE.sub(r"\2", value), repr(value)
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("From: A <a@example.com>  ", "From: A <a@example.com>"),
+        ("From: A <a@example.com>\\", "From: A <a@example.com>"),
+        ("Subject: a \\ b  \\\n", "Subject: a \\ b"),
+        ("Subject: a" + " " * 1000 + "b", "Subject: a" + " " * 1000 + "b"),
+        ("  \\  ", ""),
+    ],
+)
+def test_hard_break_strip_examples(line: str, expected: str) -> None:
+    assert _HARD_BREAK_RE.sub("", line) == expected
+    assert _REFERENCE_HARD_BREAK_RE.sub("", line) == expected
+
+
+def test_hard_break_strip_matches_reference_pattern_on_generated_corpus() -> None:
+    tokens = [" ", "\t", "\n", "\r", "\\", "a", "x y", "\u00a0", "\u2028", "\x1c", "-", "\\\n"]
+    rng = random.Random(372)
+    for _ in range(20_000):
+        line = "".join(rng.choice(tokens) for _ in range(rng.randint(0, 14)))
+        assert _HARD_BREAK_RE.sub("", line) == _REFERENCE_HARD_BREAK_RE.sub("", line), repr(line)
+
+
+def test_bold_forward_header_values_unwrap_in_structured_heading(tmp_path: Path) -> None:
+    message = EmailMessage()
+    message["From"] = "me@example.com"
+    message["Subject"] = "Fwd: budget"
+    message.set_content(
+        "<p>FYI</p><div>---------- Forwarded message ---------<br>"
+        "<b>From:</b> <b>Dave</b> &lt;dave@example.com&gt;<br>"
+        "<b>Subject:</b> <b>Budget</b> review<br><br>Numbers attached.</div>",
+        subtype="html",
+    )
+    source = tmp_path / "fwd.eml"
+    source.write_bytes(bytes(message))
+    output = tmp_path / "out.md"
+    result = convert(source, output=output, options=ConvertOptions(thread_mode="structured"))
+    assert result.success, result.error
+    rendered = output.read_text(encoding="utf-8")
+    assert "## Forwarded from Dave <dave@example.com> — Budget review" in rendered, rendered

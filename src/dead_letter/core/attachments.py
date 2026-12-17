@@ -85,23 +85,67 @@ def decode_mime_base64(
     return bytes(decoded)
 
 
+# Applied on every platform, following the Windows file naming rules: a MIME
+# name must never select a drive, an NTFS alternate data stream or a device.
+_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
+# Characters Windows rejects in names, every control character (C0, DEL, C1),
+# line/paragraph separators, bidirectional controls that can disguise an
+# extension ("a\u202egnp.exe"), and Unicode Tag characters, which render as
+# nothing and can carry invisible text. Joiners, variation selectors and other
+# format characters stay. Replaced rather than removed so "ab:c.txt" stays apart
+# from "abc.txt".
+_UNSAFE_FILENAME_CHARS_RE = re.compile(
+    r'[<>:"|?*\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\U000e0000-\U000e007f]'
+)
+_RESERVED_DEVICE_STEMS = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    | {f"{device}{digit}" for device in ("COM", "LPT") for digit in "0123456789\u00b9\u00b2\u00b3"}
+)
+
+
 def _sanitize_attachment_filename(raw_name: object, *, fallback: str = "attachment") -> str:
-    name = str(raw_name or "").strip().replace("\x00", "")
+    """Return a safe basename for a MIME-supplied name, or "" when there is none.
+
+    Keeps the last `/` or `\\` segment, drops a drive prefix, replaces
+    `<>:"|?*`, control characters, line/paragraph separators and
+    bidirectional controls with `_`, strips leading spaces and
+    trailing dots and spaces, and prefixes `_` to a reserved device stem
+    (`CON`, `NUL.txt`, `COM1`, ...). A name with nothing usable left
+    becomes `fallback`.
+    """
+    name = str(raw_name or "").strip()
     if not name:
         return ""
 
     parts = [part for part in re.split(r"[\\/]+", name) if part not in {"", ".", ".."}]
     if not parts:
         return fallback
-    basename = parts[-1]
-    if len(basename.encode("utf-8")) <= 240:
-        return basename
-    path = PurePosixPath(basename)
+    name = _DRIVE_PREFIX_RE.sub("", parts[-1])
+    name = _shorten_filename(_UNSAFE_FILENAME_CHARS_RE.sub("_", name).lstrip(" ").rstrip(". "))
+    if not name:
+        return fallback
+    if name.split(".", 1)[0].rstrip(" ").upper() in _RESERVED_DEVICE_STEMS:
+        # The prefix is the first stem character, so shortening keeps it.
+        name = _shorten_filename(f"_{name}")
+    return name
+
+
+def _shorten_filename(name: str) -> str:
+    """Cut `name` to at most 240 UTF-8 bytes, keeping its extension where it fits.
+
+    Cuts only at character boundaries; a cut that leaves only dots and spaces
+    returns "".
+    """
+    if len(name.encode("utf-8")) <= 240:
+        return name
+    path = PurePosixPath(name)
     # Keep at least one complete stem character even if the extension alone
     # exceeds the component budget. The filesystem still has room for -N.
     stem = path.stem.encode("utf-8")
     suffix = path.suffix.encode("utf-8")[:240 - len(path.stem[0].encode("utf-8"))].decode("utf-8", "ignore")
-    return stem[:240 - len(suffix.encode("utf-8"))].decode("utf-8", "ignore") + suffix
+    name = stem[:240 - len(suffix.encode("utf-8"))].decode("utf-8", "ignore") + suffix
+    # Shortening can leave a dot or space at the end again.
+    return name.rstrip(". ")
 
 
 def collect_attachment_names(raw_attachments: list[dict[str, Any]]) -> list[str]:
@@ -125,28 +169,39 @@ def collect_inline_cid_map(raw_attachments: list[dict[str, Any]]) -> dict[str, s
     return mapping
 
 
+# RFC 2045 token characters: US-ASCII except SPACE, CTLs and tspecials.
+_MIME_TOKEN = r"[!#$%&'*+\-.^_`{|}~0-9A-Za-z]+"
+_INLINE_MEDIA_TYPE_RE = re.compile(rf"{_MIME_TOKEN}/{_MIME_TOKEN}")
+
+
 def collect_inline_cid_data_uris(raw_attachments: list[dict[str, Any]]) -> dict[str, str]:
-    """Build CID -> data URI mapping for inline attachments with base64 payloads."""
+    """Build CID -> data URI mapping for inline attachments with base64 payloads.
+
+    The URI is written from the decoded bytes, re-encoded as canonical base64,
+    and a bare ``type/subtype`` of RFC 2045 token characters: nothing of the
+    part's transfer-encoded text reaches the Markdown. A part whose type has
+    other characters or whose payload does not decode is not embedded.
+    """
     mapping: dict[str, str] = {}
     for part in raw_attachments:
         content_id = str(part.get("content-id") or "").strip().strip("<>")
         content_type = str(part.get("mail_content_type") or "").strip().lower()
-        # MIME folds base64 across lines; Markdown destinations cannot contain
-        # that whitespace. Encode the same bytes the bundle would write.
-        payload = "".join(str(part.get("payload") or "").split())
         transfer_encoding = str(part.get("content_transfer_encoding") or "").strip().lower()
 
-        if not content_id or not content_type or not payload:
+        if not content_id or _INLINE_MEDIA_TYPE_RE.fullmatch(content_type) is None:
             continue
         if transfer_encoding != "base64":
             continue
-
+        # Decode as collect_attachment_parts does, so the embedded image holds
+        # the same bytes a bundle would write.
         try:
-            decoded = decode_mime_base64(payload)
-        except binascii.Error:
+            decoded = decode_mime_base64(str(part.get("payload") or ""))
+        except ValueError:
             continue
-        canonical = base64.b64encode(decoded).decode("ascii")
-        mapping[content_id] = f"data:{content_type};base64,{canonical}"
+        if not decoded:
+            continue
+
+        mapping[content_id] = f"data:{content_type};base64,{base64.b64encode(decoded).decode('ascii')}"
 
     return mapping
 

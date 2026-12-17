@@ -104,7 +104,9 @@ _HEADER_LIKE_LINE_RE = re.compile(
 _QUOTE_PREFIX_RE = re.compile(r"^(?:>[ \t]?)+")
 
 # Trailing Markdown hard-break syntax that html_to_markdown emits for ``<br>``.
-_HARD_BREAK_RE = re.compile(r"(?:\s|\\)+$")
+# Tried only where a run starts, and possessive, so a long run of whitespace
+# or backslashes inside a line is scanned once, not once per character.
+_HARD_BREAK_RE = re.compile(r"(?<![\s\\])(?:\s|\\)++$")
 
 # Outlook desktop/OWA labels supported by the Exchange MessageHeaders.xml
 # resource and independent mail artifacts/reports: en, de, fr, es, nl, it, ja,
@@ -161,8 +163,8 @@ _LABEL_FIELDS = {
 # the forwarded content.
 _HEADING_FIELDS = frozenset({"from", "date", "subject"})
 # A ``**text**`` / ``__text__`` wrapper, not a delimiter inside a word such as
-# ``deploy__prod``.
-_EMPHASIS_RE = re.compile(r"(?<![\w*])(\*\*|__)(?=\S)(.+?)(?<=\S)\1(?![\w*])")
+# ``deploy__prod``. ``_unwrap_emphasis`` applies it without a regex.
+_EMPHASIS_DELIMITERS = ("**", "__")
 _DOUBLE_ANGLE_RE = re.compile(r"<<([^<>]*)>>")
 
 # A label, optionally bold, then an ASCII or full-width colon; French
@@ -227,6 +229,74 @@ def followed_by_header_line(text: str, end: int, *, quoted: bool) -> bool:
     return False
 
 
+def _is_word_char(char: str) -> bool:
+    return char.isalnum() or char == "_"
+
+
+def _unwrap_emphasis(value: str) -> str:
+    r"""Replace each emphasis wrapper in ``value`` with the text inside it.
+
+    Same result as ``re.sub(r"(?<![\w*])(\*\*|__)(?=\S)(.+?)(?<=\S)\1(?![\w*])",
+    r"\2", value)``, but linear in the length of ``value``: that pattern scans
+    to the end of the line from every unclosed opener, so a long value of
+    unclosed ``**`` runs took quadratic time. An opener is closed by the
+    nearest closing delimiter on its line, as the lazy group chose.
+    """
+    if "**" not in value and "__" not in value:
+        return value
+    length = len(value)
+
+    def boundary(index: int) -> bool:
+        return index < 0 or index >= length or not (
+            _is_word_char(value[index]) or value[index] == "*"
+        )
+
+    # Closing delimiter positions: a non-space character before, no word
+    # character or ``*`` after. Each list is read once, front to back.
+    closers = {
+        delimiter: [
+            index
+            for index in range(1, length - 1)
+            if value.startswith(delimiter, index)
+            and not value[index - 1].isspace()
+            and boundary(index + 2)
+        ]
+        for delimiter in _EMPHASIS_DELIMITERS
+    }
+    next_closer = dict.fromkeys(_EMPHASIS_DELIMITERS, 0)
+    parts: list[str] = []
+    copied = 0
+    index = 0
+    line_end = -1
+    while index < length - 2:
+        delimiter = value[index:index + 2]
+        if (
+            delimiter not in closers
+            or not boundary(index - 1)
+            or value[index + 2].isspace()
+        ):
+            index += 1
+            continue
+        if line_end < index + 2:
+            line_end = value.find("\n", index + 2)
+            if line_end == -1:
+                line_end = length
+        positions = closers[delimiter]
+        cursor = next_closer[delimiter]
+        while cursor < len(positions) and positions[cursor] < index + 3:
+            cursor += 1
+        next_closer[delimiter] = cursor
+        if cursor == len(positions) or positions[cursor] >= line_end:
+            index += 1
+            continue
+        close = positions[cursor]
+        parts.append(value[copied:index])
+        parts.append(value[index + 2:close])
+        index = copied = close + 2
+    parts.append(value[copied:])
+    return "".join(parts)
+
+
 def _clean_text(value: str, *, markdown: bool) -> str:
     """Unwrap Markdown emphasis from a parsed heading field.
 
@@ -234,7 +304,7 @@ def _clean_text(value: str, *, markdown: bool) -> str:
     from the section body, so the heading is the only copy of the value.
     """
     if markdown:
-        value = _EMPHASIS_RE.sub(r"\2", value)
+        value = _unwrap_emphasis(value)
     return _WHITESPACE_RE.sub(" ", value).strip()
 
 

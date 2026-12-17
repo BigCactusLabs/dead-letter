@@ -2,20 +2,20 @@
 
 > **Looking for a step-by-step recipe instead of the full MBOX reference?**
 > - Guided Obsidian vault import with a 5-message synthetic sample: [Takeout to Obsidian](../recipes/takeout-to-obsidian.md)
-> - Local web UI walkthrough (browser upload and resume from 0.4.11): [Takeout in the local web UI](../recipes/takeout-web-ui.md) (reference: [browser upload (0.4.11)](#web-browser-upload-0411), [local-path import](#web-local-path-import))
+> - Local web UI walkthrough (browser upload and resume): [Takeout in the local web UI](../recipes/takeout-web-ui.md) (reference: [browser upload](#web-browser-upload), [local-path import](#web-local-path-import))
 > - All email conversion workflows (`.eml` folders, Cabinet, MCP, diagnostics): [Conversion recipes](../recipes/README.md)
 
 Install any CLI/Python route from the
 [installation and distribution map](distribution.md); once dead-letter is
 installed, run the commands below without a `uv run` prefix. Keep `uv run` only
-when working from a development checkout. The local web UI has a
-[local-path workflow](#web-local-path-import)
-([#146](https://github.com/BigCactusLabs/dead-letter/issues/146)).
-Version 0.4.11 adds compressed Takeout archive support, [browser upload](#web-browser-upload-0411),
-and [stopped-import resume](#web-resume-a-stopped-import-0411) in the local web UI.
-The MCP server has a bounded
-[`convert_mbox` MCP tool](#mcp-bounded-convert_mbox) (#145). Watch
-mode and recursive EML directory conversion also remain EML-only. No Google
+when working from a development checkout.
+
+The CLI and Python read a flat `.mbox` or a compressed Takeout ZIP/TGZ. The
+local web UI imports the same files by [local path](#web-local-path-import) or
+[browser upload](#web-browser-upload) and can
+[resume a stopped import](#web-resume-a-stopped-import). The MCP server has a
+bounded [`convert_mbox` tool](#mcp-bounded-convert_mbox) for one small flat
+`.mbox`. Watch mode and recursive directory conversion are EML-only. No Google
 login, API key, or hosted email processing is needed.
 
 ## Convert an export
@@ -48,10 +48,35 @@ Attachments are listed as metadata in this mode; they are not extracted.
 Conversion does not embed/index messages, group separate archive records into
 conversations, interpret historical messages as current tasks, or upload data.
 
+## CLI options
+
+These flags apply when `dead-letter convert` gets a `.mbox`, `.zip`, `.tgz` or
+`.tar.gz` file. This table is the reference for MBOX flag names and defaults;
+the linked sections and pages own the details.
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--output DIR` | `<archive-stem>.markdown/` beside the archive | Destination directory. |
+| `--report` | off | Write `.dead-letter-report.json` in the destination ([reports](#large-archives-and-failures)). |
+| `--mbox-bundles` | off | One Cabinet-style bundle per message ([bundles](#preserve-source-messages-and-attachment-bytes)). |
+| `--mbox-unescape MODE` | `preserve` | `preserve`, `mboxrd`, `mboxo`, `mboxcl` or `mboxcl2` ([dialects](#dialects-do-not-guess-away-quoting)). |
+| `--max-message-mib N` | `64` | Stored-byte limit per message; the 1 MiB line limit is fixed ([limits](#large-archives-and-failures)). |
+| `--mbox-resume` | off | Journal the import so a rerun continues it; flat `.mbox` only, not with `--dry-run` ([resume](#resume-an-interrupted-flat-export)). |
+| `--mbox-member NAME` | automatic | ZIP/TGZ only: the exact `.mbox` member to import ([compressed input](#compressed-input)). |
+| `--mbox-staging-dir DIR` | system temporary directory | ZIP/TGZ only: existing parent directory for private member staging. |
+| `--mbox-timeout SECONDS` | none (in-process) | Convert each message in a fresh worker process with this time budget ([workers](#optional-timed-message-workers)). |
+| `--mbox-cpu-seconds N`, `--mbox-memory-mib N`, `--mbox-max-output-mib N` | none | Worker resource budgets; each requires `--mbox-timeout` and is platform-dependent ([budgets](mbox-workers.md#optional-resource-budgets)). |
+
+The ordinary conversion flags (`--thread-mode`, `--strip-*`, `--dry-run` and
+the rest of the [CLI contract](contracts-cli.md)) apply to every message.
+`--delete-eml` is rejected for MBOX input. MBOX flags given with an `.eml` input,
+or `--mbox-member`/`--mbox-staging-dir` given with a flat `.mbox`, fail with
+exit status 1 before conversion.
+
 ## Resume an interrupted flat export
 
-Start with a fresh output directory
-and enable the journal on the first run, then rerun the same command:
+Enable the journal on the first run, into a fresh output directory, then rerun
+the same command after an interruption:
 
 ```bash
 dead-letter convert "Takeout/Mail/All mail.mbox" --output markdown/ --mbox-resume --report
@@ -61,26 +86,21 @@ dead-letter convert "Takeout/Mail/All mail.mbox" --output Cabinet/ \
   --mbox-resume --mbox-bundles --report
 ```
 
-This verifies completed output hashes, reconciles published-but-unreceipted
-files or bundles, retries missing/failed records, and refuses modified/conflicting
-outputs. Reports distinguish `new`, `reused`, `recovered` and `retried` records
-and use collision-safe filenames. Python uses `convert_mbox(..., resume=True)`;
-add `bundles=True` for Cabinet output.
-Timed workers and bundles are supported; dry runs and MCP resume are not. The
-CLI resumes a flat `.mbox` only. Version 0.4.11 adds Python resume for
-compressed Takeout archives (`convert_mbox_archive(..., resume=True)`) and
-resumable web jobs ([below](#web-resume-a-stopped-import-0411)). Bundle reuse verifies Markdown, source bytes and every
-retained attachment together; edited or missing individual members are conflicts.
-For the CLI, extract the actual `.mbox` before choosing this mode. Keep the same converter,
-options and output layout across runs. See the [resume contract](mbox-resume.md)
-for source binding, no-replace filesystem requirements, locking and durability
-limits. The rest of this guide describes default conversion unless noted.
+A rerun verifies completed outputs, finishes or retries incomplete records, and
+stops on modified or conflicting outputs instead of overwriting them. Timed
+workers and bundles are supported. The CLI resumes a flat `.mbox` only, so
+extract it from a ZIP/TGZ first; Python resumes compressed input with
+`convert_mbox_archive(..., resume=True)`, and web jobs resume in their job
+folder ([below](#web-resume-a-stopped-import)). Dry runs and MCP have no resume.
+Keep the same converter, options and output layout across runs. The
+[resume contract](mbox-resume.md) covers source binding, recovery statuses,
+filesystem requirements, locking and durability limits. The rest of this guide
+describes default conversion unless noted.
 
 ## Compressed input
 
-Compressed input shipped first for CLI and Python. Web/API from 0.4.11
-also accepts these containers by local path or browser upload; MCP still
-requires a flat `.mbox`.
+The CLI, Python and the web UI/API accept these containers; MCP requires a
+flat `.mbox`.
 
 ```bash
 dead-letter convert takeout.zip --output markdown/ --report
@@ -159,10 +179,10 @@ dead-letter convert takeout.tar.gz --mbox-member "Takeout/Mail/All mail.mbox" \
   on failure, normal completion, Ctrl-C, CLI SIGTERM/SIGHUP (Linux and macOS) or explicit iterator close. Hard kills
   cannot guarantee cleanup. `--dry-run` still stages and validates the whole member.
 
-Python exposes the ordinary conversion keywords of `convert_mbox`; from 0.4.11
-it also accepts `resume=True`, which binds the journal to the archive and
-member rather than the temporary staging path (see the
-[resume contract](mbox-resume.md#cancellation-and-compressed-input-0411)):
+`convert_mbox_archive` accepts the ordinary conversion keywords of
+`convert_mbox`, including `resume=True`, which binds the journal to the archive
+and member rather than the temporary staging path (see the
+[resume contract](mbox-resume.md#cancellation-and-compressed-input)):
 
 ```python
 from contextlib import closing
@@ -244,11 +264,20 @@ including during a dry run. Preserve the original archive for lossless recovery.
 
 Alongside subject, sender, date and attachments, output contains:
 
-- `gmail_labels`: the entire normalized `X-Gmail-Labels` value, when present.
-  It is a string, not a guessed comma-split taxonomy; the original header bytes
-  remain in the archive and, with default quoting, the source EML.
-- `message_id` and `gmail_thread_id`, when present. Missing or duplicate IDs
-  never cause messages to be dropped.
+- `gmail_labels`: the entire normalized value of the first `X-Gmail-Labels`
+  header, when present. It is a string, not a guessed comma-split taxonomy; the
+  original header bytes remain in the archive and, with default quoting, the
+  source EML.
+- `message_id` and `gmail_thread_id`, from the first `Message-ID` and
+  `X-GM-THRID` header, when present. Missing or duplicate IDs never cause
+  messages to be dropped.
+- Takeout writes Gmail's own headers before the message's headers, so a later
+  copy of any of these three headers is dropped from front matter rather than
+  joined to Gmail's value. In an MBOX not exported by Gmail, the first copy is
+  whatever the sender or another tool wrote.
+- With `strip_hidden_text` on (the default), Unicode Tag characters
+  (U+E0000–U+E007F) are removed from these three values, as from every other
+  header value; with it off they are kept.
 - `source_mbox`: archive basename, one-based index, envelope/message/end byte
   offsets, stored size, full SHA-256 and the selected unescape policy.
 
@@ -328,8 +357,7 @@ Resume reports instead use collision-safe names and resume writers share a lock.
 ## Optional timed message workers
 
 Byte limits do not stop a stuck parser or a native-library crash.
-`--mbox-timeout` opts into a per-message
-budget (#118, follow-up to #103):
+`--mbox-timeout` opts into a per-message budget:
 
 ```bash
 dead-letter convert archive.mbox --output markdown/ --report --mbox-timeout 30
@@ -343,21 +371,12 @@ recorded in `mbox_options.timeout_seconds`, including `null` when disabled.
 
 This is **not a memory cap or an OS security sandbox**. It adds process startup
 and temporary-copy overhead and does not time-limit framing or final publication.
-Default worker conversion does not journal progress. The
-[flat-or-bundle resume mode](mbox-resume.md) supports workers too; it does not add
-process-tree cleanup after a hard-killed parent. See the
-[worker contract and practitioner sources](mbox-workers.md) for error codes,
-Python usage, tests, and precise limits.
-
-Worker mode also accepts opt-in resource budgets:
-`--mbox-cpu-seconds` and `--mbox-max-output-mib` (Linux and macOS) and
-`--mbox-memory-mib` (Linux). Windows supports
-`--mbox-cpu-seconds` and `--mbox-memory-mib` (committed memory) (#188).
-Windows output size stays unsupported. An unsupported
-control is refused before conversion. Budgets apply to ZIP/TGZ input as well
-(Python `convert_mbox_archive` accepts the same `memory_limit_mib`,
-`cpu_seconds` and `max_output_mib`). These are resource limits, not filesystem
-or network isolation; see [optional resource budgets](mbox-workers.md#optional-resource-budgets).
+Worker mode also accepts opt-in CPU, memory and per-file output budgets, for
+flat and ZIP/TGZ input; which ones are available depends on the platform, and
+an unsupported control is refused before conversion. The
+[worker contract](mbox-workers.md) covers error codes, the
+[budget matrix](mbox-workers.md#optional-resource-budgets), Python usage and
+precise limits.
 
 ## Dialects: do not guess away quoting
 
@@ -457,7 +476,7 @@ Configure
 Inbox/Cabinet, choose **Import a local MBOX archive**, and enter the archive's
 path relative to the server's filesystem-browser root (your home directory by
 default), for example `Downloads/Takeout/Mail/All mail.mbox`. The file must be
-on that server already. From 0.4.11 it also accepts the Takeout `.zip`,
+on that server already. It also accepts the Takeout `.zip`,
 `.tgz` or `.tar.gz` directly; extraction is not needed. The 16 GiB cap applies
 to the selected file, including a compressed container. Use **Archive member**
 only to select an exact `.mbox` member name; it is required when more than one
@@ -472,8 +491,8 @@ the total message count. Cancelling waits for the active worker to stop and
 the partial report to finish; completed bundles stay available. The default
 server allows one queued/running archive job at a time.
 
-Allow disk space for temporary data, output bundles and the report. From 0.4.11,
-web jobs enforce a 1 GiB free-space reserve on Cabinet and, for compressed
+Allow disk space for temporary data, output bundles and the report. Web jobs
+enforce a 1 GiB free-space reserve on Cabinet and, for compressed
 input, the staging volume. Checks run before conversion, during staging at
 least every 64 MiB, and after each message result. A low reading or a failed
 measurement stops the job with `mbox_disk_reserve`; completed bundles and a
@@ -485,20 +504,21 @@ reserve, not a total byte quota or process-memory limit. Compressed member stagi
 Admission creates that parent folder, including the Inbox if missing, and
 validates it before reserving a slot or creating Cabinet output. A symlink or
 non-folder is refused with a clear request error. Tasks cancelled before
-starting create no private member-staging directory. From 0.4.11 a stopped job
-can resume; see [Web: resume a stopped import](#web-resume-a-stopped-import-0411).
-Browser upload is available from 0.4.11; see the next section.
-The EML file upload and watch flows still accept only EML.
+starting create no private member-staging directory. A stopped job can resume;
+see [Web: resume a stopped import](#web-resume-a-stopped-import). To send the
+file from the browser instead, see the next section. The EML file upload and
+watch flows accept only EML.
 
 For script clients, use `POST /api/mbox/jobs` with a root-relative `input_path`
 and the local CSRF session header, then reuse the existing status/history/cancel
 routes. See the [complete API contract](contracts-http-api.md#post-apimboxjobs)
 for option validation, path confinement, limits, partial reports and failures.
 
-## Web: browser upload (0.4.11)
+<a id="web-browser-upload-0411"></a>
 
-Version 0.4.11 adds **Upload archive** beside the path field in the same
-form. Choose one `.mbox`, `.zip`, `.tgz` or `.tar.gz` file of up to 16 GiB;
+## Web: browser upload
+
+**Upload archive** sits beside the path field in the same form. Choose one `.mbox`, `.zip`, `.tgz` or `.tar.gz` file of up to 16 GiB;
 Takeout archives can be uploaded directly. The browser sends it
 to the server, which saves a copy in `<Inbox>/mbox-uploads/` and then imports
 that copy exactly like a local-path archive. The copy stays there after the
@@ -516,15 +536,17 @@ the archive is already on the machine running dead-letter, the local path is
 faster and needs no second copy.
 
 Script clients send the raw bytes to `POST /api/mbox/uploads`; see the
-[upload contract](contracts-http-api.md#post-apimboxuploads-0411) for
+[upload contract](contracts-http-api.md#post-apimboxuploads) for
 headers, limits and error codes.
 
-## Web: resume a stopped import (0.4.11)
+<a id="web-resume-a-stopped-import-0411"></a>
 
-Version 0.4.11 lets an archive import continue where it stopped, in the same
+## Web: resume a stopped import
+
+An archive import can continue where it stopped, in the same
 `<Cabinet>/mbox-<job-id>/` folder. This works when the import was cancelled,
-stopped by the 1 GiB free-space reserve, or cut off because the server stopped
-or crashed. The done panel then shows **Resume import**, and the idle and done
+stopped because the disk filled or fell below the 1 GiB free-space reserve, or
+cut off because the server stopped or crashed. The done panel then shows **Resume import**, and the idle and done
 panels list stopped imports from the Cabinet, including ones from an earlier
 server run. Free some space first after a disk-space stop.
 
@@ -540,7 +562,7 @@ as a damaged archive or a report error, cannot be resumed.
 
 Script clients use `GET /api/mbox/resumable` and
 `POST /api/mbox/jobs/{id}/resume`; see the
-[job resume contract](contracts-http-api.md#mbox-job-resume-0411).
+[job resume contract](contracts-http-api.md#mbox-job-resume).
 
 ## MCP: bounded `convert_mbox`
 
@@ -569,13 +591,12 @@ copy its path before advancing the iterator, and close it when stopping early.
 Python callers can set both resource limits through `MboxLimits`; byte counts
 must be integers, not floats or booleans.
 
-For non-resumed flat imports, pass
-`cancel_requested=event.is_set` with a `threading.Event`. Catch
+To cancel from another thread, pass `cancel_requested=event.is_set` with a
+`threading.Event` to `convert_mbox()` or `convert_mbox_archive()` (which also
+checks it during staging), with or without `resume=True`. Catch
 `dead_letter.core.mbox.MboxCancelled` outside the `closing` context. Framing
 checks between bounded reads; use `timeout_seconds` to also stop/reap an active
-parser worker. Already completed results remain valid. Cancellation cannot
-preempt blocked filesystem I/O or an in-process parser. In 0.4.10 and earlier it is not
-supported with `resume=True`; 0.4.11 supports it, and the next resume
-run retries the record that was in progress. From 0.4.11, `convert_mbox_archive()`
-supports the same callback during staging and conversion. See the
+parser worker. Already completed results remain valid, and a resume run retries
+the record that was in progress. Cancellation cannot preempt blocked filesystem
+I/O or an in-process parser. See the
 [core contract](contracts-core.md#streaming-mbox-conversion).

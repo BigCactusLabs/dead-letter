@@ -33,4 +33,4 @@ __all__ = [
     "convert_dir",
     "convert_to_bundle",
 ]
-__version__ = "0.4.12"
+__version__ = "0.4.13"

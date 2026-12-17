@@ -77,7 +77,7 @@ not a fresh Claude Code or Cowork install test.
 2. Type `/dead-letter:mbox <uploaded-filename>`.
 3. Expect: Markdown files and a `.dead-letter-report.json` under `outputs/mbox/<run-id>/`, and a reply with the `processed`, `converted`, `skipped`, and `failed` counts. Nothing is written next to the upload.
 4. Type `/dead-letter:mbox <a .zip file>`.
-5. Expect: the MCP error about flat `.mbox` files and a pointer to the dead-letter CLI; no workaround is attempted.
+5. Expect: the MCP error `MCP convert_mbox accepts only a flat .mbox file; extract compressed archives first.` shown unchanged, and Claude pointing to the dead-letter CLI; no extraction, renaming, or other workaround is attempted.
 
 ### 8. Host-path remediation
 

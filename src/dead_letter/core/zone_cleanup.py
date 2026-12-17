@@ -14,7 +14,11 @@ from dead_letter.core.types import ConversationZone, ConvertOptions, ZoneKind
 # html-to-markdown 3.17+ escapes a leading "--" as "\--", and a <br> after the
 # delimiter renders as a Markdown hard break (two trailing spaces).
 _SIGNATURE_RE = re.compile(r"\n\\?--[ \t]*\n.*$", re.DOTALL)
-_DISCLAIMER_RE = re.compile(r"\n(?:confidentiality notice|disclaimer):?.*$", re.DOTALL | re.IGNORECASE)
+# A disclaimer block opens with its label alone on a line or followed by a
+# colon; a sentence that starts with the word is not one.
+_DISCLAIMER_RE = re.compile(
+    r"\n(?:confidentiality notice|disclaimer)[ \t]*(?::|(?=\n)|\Z).*$", re.DOTALL | re.IGNORECASE
+)
 
 
 def _forward_segments(content: str) -> list[str]:
@@ -65,7 +69,9 @@ def cleanup_zones(zones: list[ConversationZone], options: ConvertOptions) -> lis
     for zone in zones:
         content = zone.content
         if zone.kind is ZoneKind.QUOTED and options.strip_quoted_headers:
-            lines = content.splitlines()
+            # HTML-derived Markdown breaks lines only at CR and LF; splitlines()
+            # would also break at FF, U+2028 and others inside a code line.
+            lines = content.split("\n") if zone.source_kind == "html" else content.splitlines()
             if lines and lines[0].lower().startswith("on ") and lines[0].lower().endswith("wrote:"):
                 content = "\n".join(lines[1:])
 

@@ -2,7 +2,7 @@
 title: dead-letter HTTP API Contract
 doc_type: reference
 status: canonical
-last_updated: 2026-12-07
+last_updated: 2026-12-16
 audience:
   - maintainers
   - contributors
@@ -22,7 +22,8 @@ Canonical contract for the local web UI's HTTP API: jobs, MBOX imports, uploads,
 
 ### Error Envelope
 
-Non-2xx API responses use:
+Non-2xx API responses use the following envelope; the only exception is the
+body-limit backstop's plain `413` (see [HTTP Status Mapping](#http-status-mapping)):
 
 ```json
 {
@@ -59,7 +60,9 @@ Rules:
 - A response sent before the request body was read to the end (Host/CSRF rejections, body-limit `413`s, MBOX upload rejections) carries `Connection: close`, so the client stops sending and the server never drains the unread bytes.
 - No CORS support is provided; the same-origin local UI is the only browser client. Script clients must call `/api/session` and include the CSRF header before using mutating endpoints.
 
-#### `GET /api/about` (0.4.11)
+<a id="get-apiabout-0411"></a>
+
+#### `GET /api/about`
 
 Returns the running package version for the local UI's project footer.
 
@@ -95,10 +98,10 @@ Response (`200`):
 Rules:
 
 - First run returns `configured=false` with null folder paths.
-- If the persisted settings file is malformed or unreadable, the backend treats settings as unconfigured and returns the same `configured=false` shape. It logs one warning per failed read.
+- If the persisted settings file is malformed or unreadable, the backend treats settings as unconfigured and returns the same `configured=false` shape. A file that cannot be read logs one warning per failed read; malformed content is not logged.
 - If a configured folder cannot be examined, loading the saved settings continues. A saved path that is relative, or that exists and is not a directory, makes the settings unconfigured.
 - Once configured, `inbox_path` and `cabinet_path` are resolved absolute paths.
-- `POST /api/jobs`, `POST /api/import`, `POST /api/import-batch`, and `POST /api/watch` return `409` until workflow folders have been saved.
+- Until workflow folders have been saved, `POST /api/jobs`, `POST /api/mbox/jobs`, `POST /api/mbox/uploads`, `POST /api/mbox/jobs/{id}/resume`, `POST /api/import`, `POST /api/import-batch`, `POST /api/watch` and `POST /api/open-folder` return `409 invalid_request` with `path="settings"`, and `GET /api/mbox/resumable` returns an empty list.
 - Settings are persisted to a platform-specific local config file:
   - macOS: `~/Library/Application Support/dead-letter/settings.json`
   - Windows: `~/AppData/Roaming/dead-letter/settings.json`
@@ -130,12 +133,10 @@ Response (`200`):
 Rules:
 
 - Both paths must be absolute after home-directory expansion. Empty or relative paths return `400` and leave the saved settings unchanged.
-- Inbox and Cabinet must resolve to separate directories.
-- Cabinet cannot equal Inbox or be nested inside it.
-- Inbox cannot be nested inside Cabinet.
+- Inbox and Cabinet must resolve to separate directories, and neither may be nested inside the other.
 - The separation checks recognize symlink aliases and filesystem aliases such as differently cased names on case-insensitive volumes. When a directory cannot be examined, the checks use the nearest ancestor they can inspect and compare the remaining components case-exactly. On a volume that reports no inode numbers, only the comparison of resolved paths applies. Saving settings checks separation again once the Inbox exists, so a rejected save can leave a newly created Inbox directory in place.
 - Missing directories are created on save.
-- Settings are persisted to the platform-specific dead-letter settings file.
+- A filesystem error while creating folders or writing the file returns `500 backend_error`.
 
 ### `POST /api/jobs`
 
@@ -183,6 +184,8 @@ Success response (`202`):
 }
 ```
 
+Unknown keys inside `options` are ignored; unknown top-level fields fail validation.
+
 Error responses:
 
 - `400` for schema validation and semantic validation failures.
@@ -204,9 +207,7 @@ Output placement is server-owned:
 
 ### `POST /api/mbox/jobs`
 
-Starts an explicit local-path archive import. Configure Inbox/Cabinet first,
-then use the same loopback Host, same-origin and CSRF protections as other
-mutating API routes.
+Starts an archive import from a file that is already on the server.
 
 ```json
 {
@@ -218,13 +219,13 @@ mutating API routes.
 Admission and output rules:
 
 - `input_path` is relative to the server's filesystem-browser root (the OS
-  user's home directory by default). It selects one regular `.mbox` file or,
-  from 0.4.11, a `.zip`, `.tgz` or `.tar.gz` archive (case-insensitive).
+  user's home directory by default). It selects one regular `.mbox` file or
+  a `.zip`, `.tgz` or `.tar.gz` archive (case-insensitive).
   Absolute paths, root escapes, symlinks escaping the root, Cabinet sources
   and directories are rejected.
   The file must already be present on the server; this endpoint is not an upload.
   To send an archive from the browser, use
-  [`POST /api/mbox/uploads`](#post-apimboxuploads-0411).
+  [`POST /api/mbox/uploads`](#post-apimboxuploads).
 - Archives larger than 16 GiB are rejected before staging; for compressed
   input this is the container file size. The admitted
   device/inode, size and modification/change timestamps are rechecked before
@@ -239,17 +240,16 @@ Admission and output rules:
   always preserved; each completed message becomes a bundle with Markdown,
   retained attachments and `source.eml`. The create response uses the usual
   `id`/`status` fields and adds `output_location.job_path`; `bundle_path` is null.
-  Completed bundles survive cancellation and later failures. From 0.4.11
-  the job also writes the core resume journal and a job descriptor
-  there, so a stopped job can continue in the same folder
-  ([MBOX job resume](#mbox-job-resume-0411)).
+  Completed bundles survive cancellation and later failures. The job also
+  writes the core resume journal and a job descriptor there, so a stopped job
+  can continue in the same folder ([MBOX job resume](#mbox-job-resume)).
 - Options accept the conversion flags `strip_signatures`, `strip_disclaimers`,
   `strip_quoted_headers`, `strip_signature_images`, `strip_tracking_pixels`, `strip_hidden_text`,
   `embed_inline_images`, `include_all_headers`, `include_raw_html`,
   `no_calendar_summary`, `allow_fallback_on_html_error`,
   `allow_html_repair_on_panic`, `thread_mode` and `thread_order`, with their
   existing defaults. `timeout_seconds` is a finite JSON number in `(0, 300]`,
-  default 30. From 0.4.11 the route also accepts optional `member`: the exact
+  default 30. Optional `member` is the exact
   `.mbox` member name, as with CLI `--mbox-member`. Web member names are
   limited to 1024 characters and cannot contain NUL or control characters;
   violations return `422` on both the job and upload routes. One eligible member
@@ -258,7 +258,7 @@ Admission and output rules:
   their core `mbox_archive_*` codes. `member` on a flat `.mbox` returns `422`.
   Unknown request/option fields are rejected, including `delete_eml`,
   `dry_run`, `report`, `output`, `source_handling` and `resume`.
-- Compressed jobs (0.4.11) use the core archive importer and default
+- Compressed jobs use the core archive importer and default
   `ArchiveLimits`. They stage one member in a private, job-owned directory
   under `<Inbox>/mbox-uploads/`, separate from the selected source and Cabinet
   output. Admission creates this parent folder (and the Inbox if needed) when
@@ -268,16 +268,12 @@ Admission and output rules:
   only when the worker starts and removed before completion, failure or
   cancellation becomes terminal. Tasks cancelled before their first step create
   no private staging directory. Only job-owned temporary data is removed; the source archive is always kept.
-- Jobs enforce a 1 GiB **free-space reserve**, not a total byte quota
-  (0.4.11). Cabinet free space is checked before conversion and after each
+- Jobs enforce a 1 GiB **free-space reserve**, not a total byte quota.
+  Cabinet free space is checked before conversion and after each
   message result. Compressed jobs also check staging-volume free space before
   staging and at least every 64 MiB written. A low reading or inability to
   measure free space stops the job with fatal `mbox_disk_reserve`. Completed
-  bundles and a partial report are kept, and staging is removed. Cancellation
-  takes precedence only if it was requested before the reserve failure was
-  detected. A later cancel, including during report publication, leaves the
-  reserve failure as `failed`. Report errors always take precedence over
-  cancellation, including after a reserve stop. Concurrent disk use and writes
+  bundles and a partial report are kept, and staging is removed. Concurrent disk use and writes
   within a message/check interval can still exhaust storage; space is not reserved
   from other processes.
 - The runner uses timed, sequential message workers, default `preserve`
@@ -305,7 +301,9 @@ Poll the existing `GET /api/jobs/{id}` route. MBOX snapshots have `kind="mbox"`,
   "bytes_total": 1048576,
   "bytes_processed": 524288,
   "failures_omitted": 0,
-  "phase": "converting"
+  "phase": "converting",
+  "resumed": false,
+  "records_reused": 0
 }
 ```
 
@@ -316,7 +314,7 @@ hashes refer to decompressed bytes. Byte progress is
 the last processed record's end offset, not a live read counter or a count of
 successful messages. It can stay still while a message is framed/converted,
 and reach the archive size before report publication finishes. Use `mbox` for
-archive progress; legacy EML `progress.total` remains zero. `summary` counts
+archive progress; the EML-style `progress.total` stays zero for archive jobs. `summary` counts
 actual written/skipped results and errors, including archive-level failures.
 
 Ordinary message failures, timeouts and generic worker crashes permit later
@@ -327,7 +325,7 @@ The [worker contract](mbox-workers.md#errors-and-reports) explains the reserved
 storage-exhaustion outcome, including failure to write a receipt.
 
 The runner spools report rows to disk and publishes
-`<job_path>/.dead-letter-report.json`. A resumed run (0.4.11) publishes
+`<job_path>/.dead-letter-report.json`. A resumed run publishes
 the next free name, `.dead-letter-report-2.json` and so on, and never replaces
 an earlier report. Its schema remains 1, with MBOX provenance,
 `mbox_options` and terminal status. After the first compressed message result,
@@ -345,31 +343,30 @@ while an accepted cancellation still requires a rewritten report.
 acknowledges the request; the job remains queued/running while the runner stops
 the framer/worker, waits for direct-child termination and iterator cleanup, and
 publishes the partial report before terminal `cancelled` is visible. A
-fatal source/report error always takes precedence over cancellation. A cancel
-requested before a disk-reserve failure was detected takes precedence over
-that reserve stop; a later cancel does not change its failed status. Report
+fatal source or report error always takes precedence over cancellation,
+including after a reserve stop. A cancel requested before a disk-reserve
+failure was detected takes precedence over that reserve stop; a later cancel,
+including one during report publication, leaves the job `failed`. Report
 finalization eventually seals cancellation; a request after that point returns `409`, even if the
 terminal snapshot has not yet been installed. Graceful server shutdown stops
 new archive admission, signals active jobs and waits for this same cleanup.
 
-The UI's **Import a local MBOX archive** action opens this path/timeout form
-and displays byte progress, processed messages, cancellation state, retained
-output and omitted errors. Its EML drag-and-drop/upload flow remains separate.
+The UI's **Import a local MBOX archive** action uses this route; its client
+state is described in the [frontend state model](frontend-state-model.md).
 Archive jobs use the existing bounded, in-memory history and have no automatic
-retry. From 0.4.11 a stopped job offers **Resume import**, and the idle
-and done panels list stopped imports from the Cabinet, including ones from an
-earlier server process ([MBOX job resume](#mbox-job-resume-0411)). The free-space reserve is not a total
-output/temp-disk byte quota or worker-memory cap: allow space for staging,
+retry; a stopped job can be resumed ([MBOX job resume](#mbox-job-resume)).
+The free-space reserve is not a total output/temp-disk byte quota or
+worker-memory cap: allow space for staging,
 bundles and the disk-backed report. Cancellation/timeouts cannot bound
 blocked OS I/O, and a hard process kill cannot guarantee a final report or cleanup.
 
 <a id="post-apimboxuploads-unreleased"></a>
+<a id="post-apimboxuploads-0411"></a>
 
-### `POST /api/mbox/uploads` (0.4.11)
+### `POST /api/mbox/uploads`
 
 Sends one `.mbox`, `.zip`, `.tgz` or `.tar.gz` archive from the browser, stages
-it under the Inbox and starts the same archive job as `POST /api/mbox/jobs`. Configure Inbox/Cabinet
-first; the loopback Host, same-origin and CSRF rules apply. For an archive that
+it under the Inbox and starts the same archive job as `POST /api/mbox/jobs`. For an archive that
 is already on the machine running dead-letter, the local-path route is faster
 and needs no second copy.
 
@@ -389,7 +386,7 @@ X-Dead-Letter-CSRF: <csrf_token>
 - `X-Dead-Letter-Filename` is the percent-encoded UTF-8 file name. The server
   keeps the part after the last `/` or `\`, requires a case-insensitive `.mbox`,
   `.zip`, `.tgz` or `.tar.gz` suffix, replaces `<>:"|?*` with `_`, drops leading
-  dots and spaces, caps the stem at 200 UTF-8 bytes and uses `upload` for an empty stem. Invalid UTF-8
+  dots and spaces and trailing spaces, caps the stem at 200 UTF-8 bytes and uses `upload` for an empty stem. Invalid UTF-8
   and control characters are rejected.
 - The optional `options` query parameter is one JSON object with the same
   fields, defaults and validation as `options` on `POST /api/mbox/jobs`.
@@ -405,9 +402,10 @@ closes the connection; a client that sent `Expect: 100-continue` never receives
 3. `400 mbox_upload_length_mismatch`: the declared length is missing, either
    length header is not a decimal byte count of at most 20 digits, or the
    declared length differs from `Content-Length`. Longer headers are refused
-   before they are converted to a number. A `Content-Length` whose value is
-   above 16 GiB + 1 MiB gets the body-limit backstop's plain `413` instead
-   (see [HTTP Status Mapping](#http-status-mapping)).
+   before they are converted to a number. The app-wide body-limit backstop is
+   raised to 16 GiB + 1 MiB on this route, so these checks answer every request
+   near the cap; a `Content-Length` above that gets the backstop's plain `413`
+   instead (see [HTTP Status Mapping](#http-status-mapping)).
 4. `413 mbox_too_large`: the declared length is above 16 GiB.
 5. `400 invalid_request`: the file name or `options` is invalid. A `member`
    option for a flat `.mbox`, a member longer than 1024 characters, or a member
@@ -436,12 +434,12 @@ bytes it actually receives:
 - no data for 60 seconds: `408 mbox_upload_timeout`;
 - free space rechecked every 256 MiB against the bytes still to come (and again
   before and during a fallback copy, which transiently needs roughly twice the
-  archive size), and `ENOSPC`/`EDQUOT` while creating the staging folder or
+  archive size), or `ENOSPC`/`EDQUOT` while creating the staging folder or
   `.part` file, writing, flushing or publishing: `507 mbox_upload_insufficient_storage`
-  (a verified partial copy created in `mbox-uploads/` is removed on space
-  exhaustion so the disk is not left full; `message` names a retained artifact
-  only if cleanup could not remove it, and never names another writer's
-  replacement file as a partial);
+  (a partial copy is removed as described in
+  [Staged upload publication](#staged-upload-publication); `message` names a
+  retained artifact only if cleanup could not remove it, and never names
+  another writer's replacement file as a partial);
 - staging filesystem reporting inode `0` (cannot verify archive identity):
   rejected before streaming the body with `500 backend_error`;
 - uncertain fallback-copy publication failure or mid-copy destination swap:
@@ -449,36 +447,11 @@ bytes it actually receives:
 - any other staging failure: `500 backend_error`.
 
 After the last byte the file is flushed to disk and published as `<stem><suffix>`,
-or `<stem>-2<suffix>`, `<stem>-3<suffix>`, and so on when the name is taken
-(capped at 10,000 attempts).
+or `<stem>-2<suffix>`, `<stem>-3<suffix>`, and so on when the name is taken.
 Compressed suffixes are preserved, including `.tar.gz` as a double suffix;
-flat uploads retain the normalized `.mbox` suffix. Publication gives the name
-to the complete `.part` file with a hard link (`os.link`) or, where hard links
-are unavailable or refused (`EPERM`, `ENOTSUP`, `EOPNOTSUPP`, `ENOSYS`,
-`EMLINK`, `EXDEV`, `EACCES` on POSIX, or any non-exists, non-space error on Windows), with
-an atomic no-replace rename (`renameat2` `RENAME_NOREPLACE` on Linux,
-`renamex_np` `RENAME_EXCL` on macOS, `rename` on Windows), so the final name
-never holds a placeholder or partial archive and existing files are preserved.
-Note that Samba SMB servers implement no-replace rename as an existence check
-followed by a replacing rename, so two concurrent clients writing to the same
-SMB share can still race. Where the filesystem supports neither hard links nor
-no-replace rename (such as FAT or exFAT on macOS), the server claims the name
-exclusively (`xb`), checks free space for the duplicate copy, copies and
-`fsync`s the archive in a worker thread, verifies the destination inode still
-matches before returning, and removes the `.part` file afterward; other
-processes can see a partial file while the copy runs, and a crash during the
-copy can leave a partial archive. If a fallback copy fails or is cancelled, the
-server checks the claimed inode and renames an unchanged partial file aside to
-a short hidden `.upload-partial-*.partial` name (re-checking the claimed inode
-before removing that quarantined partial on `507`/space exhaustion, including
-when overlapped by cancellation, and reporting any retained path on other
-failures; if quarantine fails, the partial can remain at the original name). The `.part`
-file is removed when created and not consumed by rename, and if job admission
-fails or is cancelled after publication, the server checks the published device
-and nonzero inode before removing the staged archive. As with `delete_eml` and
-bundle `move`/`delete`, those identity checks and pathname operations are
-separate calls, so a narrow check-then-act window remains against concurrent
-local writers. Every failure releases the archive slot.
+flat uploads retain the normalized `.mbox` suffix. Publication, its fallback
+copy and its cleanup follow [Staged upload publication](#staged-upload-publication).
+Every failure releases the archive slot.
 
 Success is `202` with the same body as `POST /api/mbox/jobs`. The job snapshot
 has `origin="upload"`, and `mbox.source_path` is the staged archive. That
@@ -492,27 +465,21 @@ per-job member staging under the same upload area, with the cleanup and
 
 Limits: an interrupted upload cannot be resumed and starts again from byte
 zero. Once the upload has started its job, that job can be resumed like a
-local-path job (0.4.11); resume reuses the kept copy in `mbox-uploads/` and
+local-path job; resume reuses the kept copy in `mbox-uploads/` and
 is refused if that copy was changed or removed. The upload's 507 check covers the
 source copy only; the job then enforces its own staging and output reserve
 with `mbox_disk_reserve`. Allow space for the decompressed member and bundles.
-The reserve is not a total output/temp-disk byte quota. Browsers
-can report an early rejection as a network error, because the server closes the
+Browsers can report an early rejection as a network error, because the server closes the
 connection while the browser is still sending.
 
-The app-wide request-body limit (see [HTTP Status Mapping](#http-status-mapping))
-is raised to 16 GiB + 1 MiB on this route, so the endpoint's own checks answer
-every request near the cap. A declared length above that limit gets the
-middleware's plain `413` instead of `mbox_too_large`.
+The archive form's **Upload archive** choice uses this route; see the
+[frontend state model](frontend-state-model.md) for its client state.
 
-The archive form's **Upload archive** choice sends the chosen file to this
-route with upload progress and a cancel button, then shows the job's progress
-like a local-path import. Cancel is disabled once every byte is sent, because
-the server may already be creating the job.
+<a id="mbox-job-resume-0411"></a>
 
-### MBOX job resume (0.4.11)
+### MBOX job resume
 
-Web archive jobs (#272) run through the [core resume journal](mbox-resume.md)
+Web archive jobs run through the [core resume journal](mbox-resume.md)
 from their first run. Before conversion the runner probes the Cabinet for
 no-replace bundle publication; where it is unavailable, the job runs without
 resume, as before, and can never be resumed.
@@ -569,8 +536,7 @@ an empty list before settings are configured.
 `records_processed` is null for an interrupted job, because the killed run never
 wrote its final count.
 
-`POST /api/mbox/jobs/{id}/resume` takes no body and applies the loopback Host,
-same-origin and CSRF rules of other mutating routes. It re-admits the source
+`POST /api/mbox/jobs/{id}/resume` takes no body. It re-admits the source
 with the checks a new job gets: local-path jobs through the browser-root path
 rules, upload jobs through the kept copy in `<Inbox>/mbox-uploads/`. The
 resolved path and the device, nonzero inode, size and modification time must equal the
@@ -591,8 +557,8 @@ or replaced; the record in progress when the job stopped is converted again.
 
 Admission errors from the upload area keep their own status and code.
 
-While a job runs, the `mbox` object adds `resumed` (true for a resumed run) and
-`records_reused` (completed records verified and reused). `GET /api/jobs/{id}`
+In the `mbox` object, `resumed` is true for a resumed run and `records_reused`
+counts completed records verified and reused (both `false`/`0` otherwise). `GET /api/jobs/{id}`
 adds top-level `resumable`, true for a terminal archive job that can be resumed.
 `summary.written` counts reused bundles too, as in the core resume report, and
 the report's `mbox_options` add `resume: true` and `recovery_counts`.
@@ -669,18 +635,13 @@ defined above. The following diagnostics/report rules describe EML jobs:
 
 - `diagnostics` is populated for `mode="file"` jobs only.
 - Directory jobs return `"diagnostics": null`.
-- `diagnostics.attachments` is an object when the message has attachments eligible for retention, and `null` otherwise. `referenced` counts attachments before any filtering pass — `filter_images` exclusions and the unreferenced-inline-asset pass alike; `retained` counts those written to the output. A `retained < referenced` gap signals dropped attachments and is machine-detectable; see [quality-diagnostics.md](quality-diagnostics.md) for the associated warning codes.
+- Field meanings, states, warning codes and `stripped_images`/`stripped_hidden_text` reason labels are defined in [Quality diagnostics](quality-diagnostics.md). `diagnostics` is an operator-safe summary, not the raw internal conversion trace.
+- In this API, `diagnostics.stripped_images` is `[]` when nothing was stripped, and `diagnostics.stripped_hidden_text` and `diagnostics.attachments` are `null` when absent. Raw MCP diagnostics dicts and per-job reports omit those keys instead.
 - When `report=true` and report generation succeeds, `report_path` points to a per-job JSON artifact under Cabinet named `.dead-letter-report-<job_id>.json`.
 - Report generation still occurs for successful zero-file jobs; those reports contain `total=0` and an empty `results` array.
 - `recovery_actions` is empty by default.
 - Eligible strict HTML panic failures expose `retry_with_html_repair` first when the backend detects the targeted repair path.
 - If a repaired retry later fails and plain text exists, the replacement failed job can expose `retry_with_html_fallback`.
-- `state="normal"` means conversion completed without low-confidence or warning flags.
-- `state="degraded"` means conversion succeeded with recoverable quality warnings.
-- `state="review_recommended"` means conversion succeeded, but the operator should inspect the Markdown before relying on it.
-- `diagnostics` is an operator-safe summary, not the raw internal conversion trace.
-- `diagnostics.stripped_images[].reason` is a detector label such as `gmail_signature_wrapper`, `front_signature_wrapper`, `dimension_heuristic`, or `hidden_image`.
-- `diagnostics.stripped_hidden_text` is populated only when `strip_hidden_text` is enabled and at least one hidden-text block or Unicode tag character run was removed (returned as `null` by the job-status API when absent, matching `attachments`, and omitted from raw MCP diagnostics dicts and per-job reports). `reasons` is a sorted, de-duplicated list of labels such as `css_display_none`, `html_hidden_attr`, `css_mso_hide`, `css_opacity_zero`, `css_visibility_hidden`, `css_font_size_zero`, `css_zero_size_clip`, `css_clip_hidden`, `css_offscreen_indent`, `css_color_transparent`, `css_matching_bg_color`, `unicode_tag_smuggling`. It never contains the stripped text and does not affect `state`.
 
 `404` means unknown job id or a previously terminal job that has been evicted from retention.
 
@@ -689,11 +650,6 @@ Cabinet bundle layout for successful conversions:
 - `message.md`
 - `<original filename>.eml` when the source was retained
 - `attachments/` when retained extracted files were written
-
-Failure behavior:
-
-- Failed imported files remain in Inbox.
-- Failed manual file jobs leave the source at its original path.
 
 ### `POST /api/jobs/{id}/cancel`
 
@@ -747,13 +703,13 @@ Notes:
 - Returns `409` when the retry action is not currently available for the referenced job.
 - MBOX jobs do not expose retry actions; starting an archive again creates a new
   job and output directory. A stopped archive job can instead be resumed in its
-  folder ([MBOX job resume](#mbox-job-resume-0411), from 0.4.11).
+  folder ([MBOX job resume](#mbox-job-resume)).
 
 ### `GET /api/jobs/history`
 
 Returns terminal jobs and aggregate counters.
 
-Query: `limit` (int, default 50, max 200)
+Query: `limit` (int, default 50; values outside 1–200 are clamped to that range)
 
 Response (`200`):
 
@@ -809,7 +765,7 @@ Rules:
 - `path` and entry `path` values are root-relative.
 - `path` preserves the logical browser path the user clicked, including in-root symlink paths.
 - `input_path` is an absolute resolved local path safe to submit to `POST /api/jobs`.
-- Hidden entries whose names start with `.` are excluded.
+- Hidden entries whose names start with `.` are excluded, as are entries whose resolved path is outside the root.
 - Directories are always included even when `filter` is present.
 - Entries are sorted with directories first, then files, alphabetically within each group.
 - The Brume frontend does not depend on this endpoint; it remains part of the backend contract for API/tooling clients.
@@ -819,8 +775,6 @@ Error responses:
 - `403` for traversal/escape attempts
 - `404` for missing paths
 - `400` for non-directory targets
-
-All non-2xx responses use the standard top-level error envelope.
 
 ### `POST /api/import`
 
@@ -849,21 +803,16 @@ Success response (`202`):
 
 Rules:
 
-- Workflow folders must already be configured, otherwise the endpoint returns `409`.
 - Only `.eml` filenames are accepted. Filenames containing ASCII control characters (including NUL and DEL) are rejected before staging with `400 invalid_request` and `path="file"`.
 - Invalid `options` payloads return `400` with the standard error envelope and `path="options"`.
 - Uploaded files larger than 100 MB are rejected with `413`.
-- The upload is streamed into a hidden `.upload-<id>.part` file in Inbox, which neither Watch nor directory scans pick up, then published under a collision-safe filename (`name.eml`, `name-2.eml`, ...) without replacing an existing file, capped at 10,000 attempts. Exceeding the cap returns `500` with `backend_error`. The `.eml` name is given to the complete upload with a hard link or, where hard links are unavailable or refused (`EPERM`, `ENOTSUP`, `EOPNOTSUPP`, `ENOSYS`, `EMLINK`, `EXDEV`, `EACCES` on POSIX, or any non-exists, non-space error on Windows), with an atomic rename that fails if the name exists (`renameat2` `RENAME_NOREPLACE` on Linux, `renamex_np` `RENAME_EXCL` on macOS, `rename` on Windows), so it never holds a partial file. Note that Samba SMB servers implement no-replace rename as an existence check followed by a replacing rename, so two concurrent clients writing to the same SMB share can still race.
-- Where the filesystem supports neither operation (FAT and exFAT on macOS), the server claims the name exclusively and copies the upload in a worker thread. Watch suppresses the name for the entire copy and final close. Other processes can see a partial file. When the filesystem provides a nonzero inode, the server checks after a successful copy that the destination still has the claimed inode before publishing (failing with `500` rather than submitting another writer's replacement file); on filesystems reporting inode `0`, EML fallback copy skips mid-copy swap verification and still proceeds (unlike MBOX uploads, which reject zero-inode staging filesystems before streaming). If writing, closing, or request cancellation interrupts the fallback copy, the server waits for the worker to finish, checks the claimed inode, and renames an unchanged partial file aside to a short hidden `.upload-partial-*.partial` name (which Watch and directory scans ignore). If quarantine itself fails or the inode is unavailable, the file can remain visible at the original `.eml` name and Watch can discover it after a restart or dedupe-window expiry. On write or close failure, the server returns the outcome (and any retained path) in a `500 backend_error` and creates no import job. A process crash during the copy can still leave a partial `.eml` file.
-- A cancelled or failed upload removes its `.part` file when created and not consumed by rename. A server crash during an upload can leave a stale `.upload-*.part` file in Inbox; nothing removes it automatically.
+- The upload is streamed into a hidden `.upload-<id>.part` file in Inbox and published as `name.eml`, `name-2.eml`, … as described in [Staged upload publication](#staged-upload-publication).
 - Import immediately creates a file-mode job using the imported Inbox path and the provided options.
 - If an active watcher already covers the imported path and supports suppression, that path is suppressed in the same step that publishes it, before the import job is created, so Watch does not also submit it. If no job is created, the suppression is withdrawn.
-- Cancellation during the fallback copy waits for the writer to finish, renames an unchanged partial file aside to `.upload-partial-*.partial` before releasing Watch suppression, and propagates cancellation (even if the worker also raises an `OSError`) rather than returning `500`. If the request fails or is cancelled after the file is published but before the job is created, the server checks the published device and nonzero inode before removing the file and withdraws Watch suppression afterward. As with `delete_eml` and bundle `move`/`delete`, identity checks before rollback `unlink` and quarantine `rename` are best-effort against concurrent local writers and a narrow check-then-act window remains.
+- Cancellation during the fallback copy quarantines an unchanged partial file before releasing Watch suppression, and propagates cancellation (even if the worker also raises an `OSError`) rather than returning `500`. If the request fails or is cancelled after the file is published but before the job is created, Watch suppression is withdrawn after the identity-checked removal.
 - With the default backend source-handling mode, the imported Inbox copy is moved into the resulting Cabinet bundle after successful conversion.
 - If the import job fails, the copied Inbox file remains in Inbox.
-- If job creation raises a backend error after successful publication, the unchanged copied Inbox file is removed (subject to the best-effort identity check above; a file without a nonzero inode or detected as replaced is left in place) and no watch suppression remains.
-
-All non-2xx responses use the standard top-level error envelope.
+- If job creation raises a backend error after successful publication, the unchanged copied Inbox file is removed (a file without a nonzero inode or detected as replaced is left in place) and no watch suppression remains.
 
 ### `POST /api/import-batch`
 
@@ -894,20 +843,73 @@ Success response (`202`):
 
 Rules:
 
-- Workflow folders must already be configured, otherwise the endpoint returns `409`.
 - At least one uploaded file is required.
 - Batch uploads accept at most 100 files. Larger batches are rejected with `413` before any batch directory is staged.
 - Filenames containing ASCII control characters (including NUL and DEL) are rejected before staging with `400 invalid_request` and `path="files"`.
 - Every uploaded filename must end with `.eml`; any non-`.eml` filename is rejected with `422`.
 - Uploaded files larger than 100 MB are rejected with `413`.
 - The aggregate staged batch payload is capped at 100 MB. If the total exceeds the cap after staging a file, the reserved `_batch-*` directory is removed and the endpoint returns `413`.
-- Uploaded files are streamed through hidden part files into `Inbox/_batch-<uuid>/` and published under collision-safe filenames (`name.eml`, `name-2.eml`, ...) the same way as single imports, capped at 10,000 attempts. Exceeding the cap returns `500` with `backend_error`.
-- Import immediately creates one directory-mode job using the reserved batch directory and the provided options. Directory-mode discovery skips confirmed macOS AppleDouble metadata sidecars (`._*.eml` starting with the AppleDouble magic) while keeping literal `._`-prefixed mail and unreadable or zero-inode `._*.eml` files eligible for conversion/per-file error reporting (entries that vanish, become non-regular, or change/escape while probing are dropped without reopening).
+- Uploaded files are streamed through hidden part files into `Inbox/_batch-<uuid>/` and published as in [Staged upload publication](#staged-upload-publication).
+- Import immediately creates one directory-mode job using the reserved batch directory and the provided options. File discovery follows the [`convert_dir`](contracts-core.md#convert_dirdirectory--outputnone-optionsnone---listconvertresult) rules, including the AppleDouble sidecar skip.
 - Active watch sessions ignore `_batch-*` directories, so batch imports do not create duplicate watch-origin jobs.
 - If batch import setup fails or is cancelled before the job is created, the server removes the `_batch-*` directory reserved by that request and its contents. If the generated directory name already exists, the server returns `500 backend_error` and leaves that directory untouched. A fallback-copy failure reports whether staging was removed and omits a deleted `.partial` path.
 - After the batch job reaches a terminal state, the reserved `_batch-*` directory is removed only when it is empty. If retained source `.eml` files remain, the directory is preserved.
 
-All non-2xx responses use the standard top-level error envelope.
+### Staged upload publication
+
+`POST /api/import`, `POST /api/import-batch` and `POST /api/mbox/uploads`
+stream each body into a hidden `.upload-*.part` file, created exclusively in
+the target folder, which neither Watch nor directory scans pick up. When the
+body is complete, the server publishes it under the first free name
+(`<stem><suffix>`, `<stem>-2<suffix>`, `<stem>-3<suffix>`, …) without
+replacing an existing file. After 10,000 taken names the request fails with
+`500 backend_error`.
+
+- The name is given to the complete `.part` file with a hard link
+  (`os.link`). Where hard links are unavailable or refused (`EPERM`,
+  `ENOTSUP`, `EOPNOTSUPP`, `ENOSYS`, `EMLINK`, `EXDEV`, `EACCES` on POSIX,
+  or any error other than an existing name or no space on Windows), the server
+  uses an atomic rename that fails if the name exists (`renameat2`
+  `RENAME_NOREPLACE` on Linux, `renamex_np` `RENAME_EXCL` on macOS, `rename`
+  on Windows). Either way the final name never holds a placeholder or partial
+  file. Samba SMB servers implement no-replace rename as an existence check
+  followed by a replacing rename, so two clients writing to the same SMB share
+  can still race.
+- Where the filesystem supports neither (such as FAT or exFAT on macOS), the
+  server claims the name exclusively (`xb`), copies the file in a worker
+  thread, and checks that the destination still has the claimed inode before
+  using it; a replaced destination fails with `500 backend_error` instead of
+  submitting another writer's file. Other processes can see a partial file
+  while the copy runs, and a crash during the copy can leave one.
+- If writing, closing or cancellation interrupts the fallback copy, the server
+  waits for the worker, checks the claimed inode, and renames an unchanged
+  partial file aside to a short hidden `.upload-partial-*.partial` name, which
+  Watch and directory scans ignore. If that rename fails or the inode is
+  unavailable, the partial file can remain at the final name. Failures other
+  than MBOX space exhaustion return `500 backend_error` naming any retained
+  path, and no job is created.
+- The `.part` file is removed when it was created and not consumed by rename.
+  A server crash during an upload can leave a stale `.upload-*.part` file;
+  nothing removes it automatically.
+- If the request fails or is cancelled after publication but before its job is
+  created, the server removes the published file only if its device and
+  nonzero inode are unchanged.
+
+As with `delete_eml` and bundle `move`/`delete`, these identity checks and
+the `unlink` or `rename` that follows them are separate calls, so a narrow
+check-then-act window remains against concurrent local writers.
+
+The routes differ in these points:
+
+- EML imports: Watch suppresses the name for the whole fallback copy and final
+  close. A partial file left at a `.eml` name can be discovered by Watch after
+  a restart or after the dedupe window. On a filesystem reporting inode `0`,
+  the fallback copy skips the replaced-destination check and proceeds.
+- MBOX uploads: the fallback copy is `fsync`ed. Free space is checked before
+  and during it, because it transiently needs about twice the archive size. On
+  space exhaustion (`507`), including when cancellation overlaps it, the
+  quarantined partial copy is removed after its inode is checked again. A
+  staging filesystem reporting inode `0` is refused before the body is read.
 
 ### Watch API
 
@@ -946,7 +948,6 @@ Response (`200`):
 
 Rules:
 
-- Workflow folders must already be configured, otherwise the endpoint returns `409`.
 - `path=""` watches the configured Inbox by default.
 - Non-empty `path` may be either an absolute path or a browser-root-relative path.
 - Only one watch session is active at a time.
@@ -956,7 +957,7 @@ Rules:
 - Watch ignores paths inside `_batch-*` directories below the watch root. A matching name at or above the watch root is allowed.
 - Watch skips macOS AppleDouble metadata files such as `._hello.eml` (including in-root `._`-named symlinks to AppleDouble targets) after checking the file header; if a `._` candidate disappears during stability polling or before its header is read, Watch ignores it without recording a failure. Email with a literal `._` prefix is still eligible.
 - Symlinked `.eml` files whose resolved targets escape the active watch directory are ignored.
-- Watch polls file identity, size and nanosecond modification time every 200 ms by default. Once a file's modification time is at least two seconds in the past according to the host clock, two consecutive matching samples suffice. Otherwise Watch waits for 11 consecutive matching samples spanning two seconds, including for future-dated files. A change or a missing file resets the count. On a volume whose clock lags the host by more than the quiet period, or whose timestamps are coarser than the quiet period, the file's apparent age can qualify it for the two-sample check before two seconds have actually elapsed since the last write. During the five-second dedupe window, repeat events for the observed file at a path are suppressed. A new file at that path remains eligible, including after an upload through `POST /api/import`. All paths in a live event batch use the time Watch
+- Watch polls file identity, size and nanosecond modification time every 200 ms by default. Once a file's modification time is at least two seconds in the past according to the host clock, two consecutive matching samples suffice. Otherwise Watch waits for 11 consecutive matching samples spanning two seconds, including for future-dated files. A change or a missing file resets the count. On a volume whose clock lags the host by more than the quiet period, or whose timestamps are coarser than the quiet period, the file's apparent age can qualify it for the two-sample check before two seconds have actually elapsed since the last write. A stability check gives up after five seconds and runs again only if another event for the file arrived during it. During the five-second dedupe window, repeat events for the observed file at a path are suppressed. A new file at that path remains eligible, including after an upload through `POST /api/import`. All paths in a live event batch use the time Watch
   received the batch, even if resolving the paths or queuing them takes longer
   than the window. Watch applies the same rule when it receives the startup scan.
 - Watch processing failures are counted in `failed_events` and the latest failure is exposed as `last_error`.
@@ -969,8 +970,6 @@ Error responses:
 - `404` for missing paths
 - `400` for non-directory targets, targets inside Cabinet, or a path containing a NUL byte
 - `409` when workflow settings are missing or a watch session is already active
-
-All non-2xx responses use the standard top-level error envelope.
 
 #### `GET /api/watch`
 
@@ -1009,12 +1008,9 @@ Response (`200`):
 
 Rules:
 
-- Workflow folders must already be configured, otherwise the endpoint returns `409`.
 - The Cabinet directory is created if it does not already exist.
 - This endpoint has a local OS side effect: macOS launches `open`, Windows launches `explorer`, and Linux/other Unix launches `xdg-open`.
 - If Cabinet creation or file-manager launch fails, the endpoint returns `500` with `backend_error`.
-
-All non-2xx responses use the standard top-level error envelope.
 
 ## Error Taxonomy
 
@@ -1047,16 +1043,16 @@ Common error codes:
 
 ## HTTP Status Mapping
 
-- `200`: settings get/put, filesystem list, watch get/start/stop, job snapshot, open Cabinet folder
-- `202`: job create accepted, import accepted, cancel accepted
+- `200`: session, about, settings get/put, job snapshot, job history, resumable archive list, filesystem list, watch get/start/stop, open Cabinet folder
+- `202`: job create (`POST /api/jobs`, `POST /api/mbox/jobs`), MBOX upload, MBOX resume, retry, import and batch import accepted, cancel accepted
 - `400`: request rejected (schema or semantic validation), or an MBOX upload whose declared lengths disagree or whose body ended early
 - `403`: untrusted API `Host`, CSRF validation failure, hostile browser-origin signal, filesystem/watch path escaping the configured browser root, or an `<Inbox>/mbox-uploads` entry that is a symlink, not a folder, or outside the Inbox
 - `404`: unknown or evicted job id, or missing browse/watch target
 - `408`: an MBOX upload sent no data for 60 seconds (`mbox_upload_timeout`)
-- `409`: workflow settings missing, or invalid lifecycle/watch conflict, including an occupied archive slot (`mbox_busy`)
+- `409`: workflow settings missing, or invalid lifecycle/watch conflict, including an occupied archive slot (`mbox_busy`) and an archive job that cannot be resumed (`mbox_resume_unavailable`, `mbox_source_changed`)
 - `411`: an MBOX upload without `Content-Length` or with a chunked body
 - `413`: import payload exceeds the 100 MB per-file limit, the 100-file batch limit, or the 100 MB aggregate batch limit; an MBOX archive or upload exceeds 16 GiB (`mbox_too_large`) or sends more than it declared (`mbox_upload_too_long`); or any API request body exceeds the app-wide 110 MiB backstop (16 GiB + 1 MiB on `POST /api/mbox/uploads`). The backstop answers before the route reads the rest of the body, with Starlette's plain `Content Too Large` (`{"detail": "Content Too Large"}` for a body without `Content-Length`) rather than the error envelope
 - `415`: an MBOX upload that is not `application/octet-stream`
-- `422`: batch import contains non-`.eml` files (`POST /api/import-batch` rejects any upload whose filename does not end in `.eml`; clients are expected to filter or confirm-and-skip before upload)
-- `500`: unexpected backend failure
+- `422`: batch import contains non-`.eml` files (`POST /api/import-batch` rejects any upload whose filename does not end in `.eml`; clients are expected to filter or confirm-and-skip before upload), or an invalid MBOX `member` on the archive job or upload route (given for flat input, too long, or containing control characters)
+- `500`: unexpected backend failure, including a filesystem error while saving settings
 - `507`: not enough free space to stage an MBOX upload and keep 1 GiB free, or the disk or quota filled while staging it (`mbox_upload_insufficient_storage`)

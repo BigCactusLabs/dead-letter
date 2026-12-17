@@ -27,8 +27,9 @@ include:
   downstream.
 - **Destructive local operations** — Unintended overwrite, move, delete, or
   watch-mode behavior affecting user files.
-- **Malicious input resource exhaustion** — Specially crafted `.eml` input that
-  triggers severe crashes, hangs, or resource exhaustion.
+- **Malicious input resource exhaustion** — Specially crafted `.eml`, `.mbox`,
+  or Takeout archive input that triggers severe crashes, hangs, or resource
+  exhaustion.
 
 ## Out of Scope
 
