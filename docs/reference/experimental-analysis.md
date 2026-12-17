@@ -87,10 +87,7 @@ uv run --locked --extra typesafe dead-letter analyze message.eml \
 
 The parent directory must already exist. Before source reads or provider
 preflight, an exclusive `.dl-<uuid>.tmp` probe is created and removed to
-check that the parent is writable. For output `PATH`, attempts use the sibling directory `PATH.attempts`. If that directory name is too long for the filesystem, attempts use `.dl-<sha256>.attempts` in the same parent, where the hash is the SHA-256 of the filesystem-encoded basename of `PATH`.
-On Windows, existing regular files use the stored filename spelling when
-available. Before the output exists, the supplied spelling is used.
-The attempts directory must be absent or a real,
+check that the parent is writable. For output `PATH`, attempts use the sibling directory `PATH.attempts`. If that directory name is too long for the filesystem, attempts use `.dl-<sha256>.attempts` in the same parent (or the canonical `NAME.attempts` if only a decomposed spelling exceeded the limit), where the hash is the SHA-256 of the filesystem-encoded basename of `PATH` (casefolded on case-insensitive volumes and NFC-normalized on macOS so alternate spellings of one output share a single attempts directory). On Windows, this fallback also applies to extended paths with directory names over 255 UTF-16 code units. The attempts directory must be absent or a real,
 non-symlink directory. An existing attempts directory is also probed for writes.
 A directory, symlink (including a broken link), other non-regular output target,
 or unusable destination is refused with `analysis_output_invalid` (exit 2).
