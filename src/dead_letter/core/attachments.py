@@ -30,6 +30,44 @@ def generated_attachment_name(index: int, content_type: str, disposition: str, c
     return f"{prefix}-{index}{extension}"
 
 
+# Attached messages: rendered as their own sections, named from their Subject.
+FORWARDED_TYPES = frozenset({"message/rfc822", "message/global"})
+# Machine-readable reports, kept as attachments and rendered as report sections.
+REPORT_TYPES = frozenset({
+    "message/delivery-status", "message/global-delivery-status",
+    "message/disposition-notification", "message/global-disposition-notification",
+    "message/feedback-report",
+})
+# Names for message/* parts (other than attached messages) and returned headers
+# that declare no filename. Every other message/* subtype is a message-part.txt.
+_ISOLATED_PART_NAMES = {
+    "message/delivery-status": "delivery-status.txt",
+    "message/global-delivery-status": "delivery-status.txt",
+    "message/disposition-notification": "disposition-notification.txt",
+    "message/global-disposition-notification": "disposition-notification.txt",
+    "message/feedback-report": "feedback-report.txt",
+    "text/rfc822-headers": "original-headers.txt",
+    "message/global-headers": "original-headers.txt",
+    "message/partial": "message-fragment.txt",
+    "message/external-body": "external-body.txt",
+}
+
+
+def is_isolated_type(content_type: str) -> bool:
+    """True for a part that never contributes to the body of the message holding it."""
+    return content_type.startswith("message/") or content_type == "text/rfc822-headers"
+
+
+def is_opaque_type(content_type: str) -> bool:
+    """True for an isolated part kept only as decoded bytes, never parsed as a message."""
+    return is_isolated_type(content_type) and content_type not in FORWARDED_TYPES
+
+
+def isolated_part_name(content_type: str) -> str:
+    """Descriptive name for an opaque part that declares no filename."""
+    return _ISOLATED_PART_NAMES.get(content_type, "message-part.txt")
+
+
 _BASE64_NOISE = re.compile(rb"[^A-Za-z0-9+/]+")
 _BASE64_PADDING = re.compile(rb"=+")
 

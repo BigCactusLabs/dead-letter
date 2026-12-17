@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -126,6 +127,41 @@ class BodyCandidate:
         self.quality_hints = dict(self.quality_hints)
 
 
+@dataclass(slots=True, frozen=True)
+class AttachmentRef:
+    """One entry of a message's attachments: its type, its name and its decoded bytes' SHA-256.
+
+    Lets a rendered section name the file a bundle writes for that entry, even
+    after attachments are filtered or renamed to avoid a collision.
+    """
+
+    content_type: str
+    filename: str
+    digest: bytes
+
+
+@dataclass(slots=True)
+class ReportPart:
+    """A delivery, disposition or feedback report part, rendered as its own section.
+
+    ``payload`` is the complete decoded part, also kept as the attachment named
+    ``filename``. ``position`` is the number of ``embedded_messages`` entries that
+    precede the part in MIME order, so sections can interleave in document order.
+    """
+
+    content_type: str
+    filename: str
+    payload: bytes
+    position: int = 0
+
+    def __post_init__(self) -> None:
+        self.payload = bytes(self.payload)
+
+    def attachment_ref(self) -> AttachmentRef:
+        """The attachment that holds this report."""
+        return AttachmentRef(self.content_type, self.filename, hashlib.sha256(self.payload).digest())
+
+
 @dataclass(slots=True)
 class PartDefect:
     """A defect detected while parsing or selecting MIME content."""
@@ -158,6 +194,12 @@ class ParsedEmail:
     # Parsed ``message/rfc822`` parts in MIME order, for rendering as delimited
     # sections. Bounded in count and nesting depth; each is also an attachment.
     embedded_messages: list[ParsedEmail] = field(default_factory=list)
+    # Report parts (``message/delivery-status`` and the like) in MIME order. Each
+    # is also an attachment; none contributes to the body text.
+    report_parts: list[ReportPart] = field(default_factory=list)
+    # For an attached message (an entry of ``embedded_messages``): the attachment
+    # of the enclosing message that holds it.
+    attachment_ref: AttachmentRef | None = None
 
     def __post_init__(self) -> None:
         self.source = self.source.resolve()
@@ -170,6 +212,7 @@ class ParsedEmail:
         self.body_candidates = list(self.body_candidates)
         self.defects = list(self.defects)
         self.embedded_messages = list(self.embedded_messages)
+        self.report_parts = list(self.report_parts)
 
 
 @dataclass(slots=True)

@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import errno
+import hashlib
 import inspect
 import os
 import re
+import sys
 import shutil
 import stat
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any, Literal
 
 from dead_letter.core.attribution import annotate_quoted_zones
@@ -36,19 +38,27 @@ from dead_letter.core.mime import (
     parse_eml,
     parse_eml_bytes,
 )
-from dead_letter.core.render import attached_message_header, render_markdown, serialize_markdown
+from dead_letter.core.render import (
+    ReportBudget,
+    attached_message_header,
+    render_markdown,
+    render_report_section,
+    serialize_markdown,
+)
 from dead_letter.core.sanitize import sanitize_html
 from dead_letter.core.slugs import slugify_subject
 from dead_letter.core.text_conversation import parse_email_replies
 from dead_letter.core.threads import build_zones
 from dead_letter.core.types import (
     AttachmentPart,
+    AttachmentRef,
     BundleResult,
     ConversationZone,
     ConvertOptions,
     ConvertResult,
     ParsedEmail,
     RenderedMarkdown,
+    ReportPart,
     StrippedImage,
     ThreadedContent,
     ThreadMode,
@@ -846,11 +856,13 @@ def _build_pipeline_snapshot(
     *,
     include_attachment_payloads: bool = True,
     parsed: ParsedEmail | None = None,
+    _reports: _ReportContext | None = None,
 ) -> tuple[ConvertResult, ParsedEmail, RenderedMarkdown, dict[str, Any] | None, ThreadedContent]:
     """Run normalization once, retaining the pre-render zones for local readers.
 
     A supplied ParsedEmail comes from the shared MIME parser. Conversion callers
     still use the four-value compatibility wrapper below. Neither path writes.
+    ``_reports`` is set only for an attached message rendered inside another.
     """
     if parsed is None:
         parsed = parse_eml(source, **_parse_options(options, include_attachment_payloads))
@@ -1106,10 +1118,13 @@ def _build_pipeline_snapshot(
             warnings=summary_warnings,
         )
 
-    # Attached messages render after everything derived from the outer body, so
-    # their text never takes part in the outer message's attachment retention
-    # or reference checks.
-    attached_sections = _attached_message_sections(source, options, parsed, hidden_text_stats)
+    # Attached messages and report parts render after everything derived from
+    # the outer body, so their text never takes part in the outer message's
+    # attachment retention or reference checks. The attachments are final here.
+    if _reports is None:
+        names = _AttachmentNames(parsed.attachment_parts if include_attachment_payloads else None)
+        _reports = _ReportContext(ReportBudget(), names)
+    attached_sections = _attached_message_sections(source, options, parsed, hidden_text_stats, _reports)
     if attached_sections:
         rendered.body = "\n\n".join([rendered.body, *attached_sections]).strip()
 
@@ -1146,43 +1161,125 @@ def _build_pipeline_snapshot(
     return result, parsed, rendered, diagnostics, threaded
 
 
+class _AttachmentNames:
+    """The name under which each attachment of the outer message is kept.
+
+    In a bundle (``parts`` given) that is the file ``_write_attachment_parts``
+    writes for the part, collision suffix included; otherwise the listed name.
+    An entry is matched by type, name and content, each one used once.
+    """
+
+    def __init__(self, parts: list[AttachmentPart] | None) -> None:
+        self._parts = parts
+        self._files = _planned_attachment_names([part.filename for part in parts]) if parts else []
+        self._unused: dict[tuple[str, str], dict[bytes, deque[int]]] = {}
+
+    def __call__(self, ref: AttachmentRef) -> str:
+        if not self._parts:
+            return ref.filename
+        key = (ref.content_type, ref.filename)
+        unused = self._unused.get(key)
+        if unused is None:
+            unused = self._unused[key] = {}
+            for index, part in enumerate(self._parts):
+                if (part.content_type, part.filename) == key:
+                    unused.setdefault(hashlib.sha256(part.payload).digest(), deque()).append(index)
+        indexes = unused.get(ref.digest)
+        return self._files[indexes.popleft()] if indexes else ref.filename
+
+
+@dataclass(slots=True)
+class _ReportContext:
+    """Shared by the outer message and every attached message rendered inside it.
+
+    ``enclosing`` is set inside an attached message: its own attachments are
+    not written, so a report there points to the outer attachment holding it.
+    """
+
+    budget: ReportBudget
+    names: _AttachmentNames
+    enclosing: str | None = None
+
+
 def _attached_message_sections(
     source: Path,
     options: ConvertOptions,
     parsed: ParsedEmail,
     hidden_text_stats: HiddenTextStats | None,
+    reports: _ReportContext,
 ) -> list[str]:
-    """One delimited section per attached message, nested ones following their parent.
+    """One delimited section per attached message or report part, in MIME order.
 
-    Each attached message goes through the same pipeline as an outer message
-    (image filtering, hidden-text stripping, sanitization, threading). One that
-    fails to convert is skipped and stays an attachment only.
+    Nested attached messages follow their parent. Each attached message goes
+    through the same pipeline as an outer message (image filtering,
+    hidden-text stripping, sanitization, threading). One that fails to convert
+    is skipped and stays an attachment only. Report parts render as fenced
+    field listings; every one of them, at any depth, draws on the single
+    ``reports.budget``, in the order the sections appear.
     """
+    embedded_messages = parsed.embedded_messages
+    by_position: dict[int, list[ReportPart]] = {}
+    for part in parsed.report_parts:
+        by_position.setdefault(min(part.position, len(embedded_messages)), []).append(part)
     sections: list[str] = []
-    for embedded in parsed.embedded_messages:
-        try:
-            _result, inner, rendered, diagnostics, _threaded = _build_pipeline_snapshot(
-                source,
-                replace(options, include_raw_html=False, include_all_headers=False),
-                include_attachment_payloads=False,
-                parsed=embedded,
+    for position in range(len(embedded_messages) + 1):
+        for part in by_position.get(position, ()):
+            if not reports.budget.has_room():
+                break
+            name = reports.enclosing or reports.names(part.attachment_ref())
+            report = render_report_section(
+                part, reports.budget, hidden_text_stats=hidden_text_stats, attachment_name=name,
             )
-        except (RuntimeError, ValueError):
-            continue
-        if hidden_text_stats is not None and diagnostics is not None:
-            stripped = diagnostics.get("stripped_hidden_text")
-            if stripped:
-                hidden_text_stats.count += int(stripped["count"])
-                hidden_text_stats.reasons.update(stripped["reasons"])
-        if hidden_text_stats is not None:
-            sender = strip_unicode_tags(_attached_message_sender(embedded))
-            subject = strip_unicode_tags(inner.subject)
-        else:
-            sender, subject = _attached_message_sender(embedded), inner.subject
-        header = attached_message_header(sender, inner.date, subject)
-        body = rendered.body.strip()
-        sections.append(f"{header}\n\n{body}" if body else header)
+            if report is not None:
+                sections.append(report)
+        if position == len(embedded_messages):
+            break
+        embedded = embedded_messages[position]
+        enclosing = reports.enclosing
+        if enclosing is None:
+            enclosing = reports.names(embedded.attachment_ref) if embedded.attachment_ref else ""
+        section = _attached_message_section(
+            source, options, embedded, hidden_text_stats, replace(reports, enclosing=enclosing or None),
+        )
+        if section is not None:
+            sections.append(section)
     return sections
+
+
+def _attached_message_section(
+    source: Path,
+    options: ConvertOptions,
+    embedded: ParsedEmail,
+    hidden_text_stats: HiddenTextStats | None,
+    reports: _ReportContext,
+) -> str | None:
+    budget = reports.budget
+    left = budget.sections, budget.text_bytes
+    try:
+        _result, inner, rendered, diagnostics, _threaded = _build_pipeline_snapshot(
+            source,
+            replace(options, include_raw_html=False, include_all_headers=False),
+            include_attachment_payloads=False,
+            parsed=embedded,
+            _reports=reports,
+        )
+    except (RuntimeError, ValueError):
+        # Report text of a message that is not shown is not charged.
+        budget.sections, budget.text_bytes = left
+        return None
+    if hidden_text_stats is not None and diagnostics is not None:
+        stripped = diagnostics.get("stripped_hidden_text")
+        if stripped:
+            hidden_text_stats.count += int(stripped["count"])
+            hidden_text_stats.reasons.update(stripped["reasons"])
+    if hidden_text_stats is not None:
+        sender = strip_unicode_tags(_attached_message_sender(embedded))
+        subject = strip_unicode_tags(inner.subject)
+    else:
+        sender, subject = _attached_message_sender(embedded), inner.subject
+    header = attached_message_header(sender, inner.date, subject)
+    body = rendered.body.strip()
+    return f"{header}\n\n{body}" if body else header
 
 
 def _attached_message_sender(parsed: ParsedEmail) -> str:
@@ -1338,6 +1435,40 @@ def _is_plain_child_name(name: str) -> bool:
         not windows.drive and not windows.root and windows.parts == (name,)
         and not native.drive and not native.root and native.parts == (name,)
     )
+
+
+def _planned_attachment_names(
+    filenames: list[str],
+    *,
+    case_insensitive: bool | None = None,
+) -> list[str]:
+    """The name ``_write_attachment_parts`` gives each file in a new, empty directory.
+
+    Mirrors its fallback for a name that is not one plain component and the
+    ``-2``, ``-3`` ... suffixes of ``_collision_safe_target``, so a rendered
+    note can name a bundle file before the bundle is written.
+    """
+    if case_insensitive is None:
+        case_insensitive = sys.platform in {"darwin", "win32"}
+    taken: set[str] = set()
+    next_suffix: dict[str, int] = {}
+    planned: list[str] = []
+    for filename in filenames:
+        name = filename if _is_plain_child_name(filename) else "attachment"
+        candidate = name
+        key = candidate.casefold() if case_insensitive else candidate
+        stem_key = name.casefold() if case_insensitive else name
+        if key in taken:
+            path = PurePath(name)
+            index = next_suffix.get(stem_key, 2)
+            while key in taken and index <= _MAX_COLLISION_INDEX:
+                candidate = f"{path.stem}-{index}{path.suffix}"
+                key = candidate.casefold() if case_insensitive else candidate
+                index += 1
+            next_suffix[stem_key] = index
+        taken.add(key)
+        planned.append(candidate)
+    return planned
 
 
 def _write_attachment_parts(parts: list[AttachmentPart], target_dir: Path) -> list[Path]:
