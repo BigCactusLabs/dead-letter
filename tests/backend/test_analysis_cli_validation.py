@@ -39,6 +39,10 @@ def test_top_level_parser_returns_usage_for_blank_analysis_option(capsys, option
 
 @pytest.mark.parametrize("mode", ["preview", "stdout", "sidecar", "directory"])
 @pytest.mark.parametrize(("option", "value", "code"), [
+    ("--alias-max-age", "-1", "invalid_alias_max_age"),
+    ("--alias-max-age", "nan", "invalid_alias_max_age"),
+    ("--alias-max-age", "inf", "invalid_alias_max_age"),
+    ("--alias-max-age", "", "invalid_alias_max_age"),
     ("--max-retries", "4", "invalid_provider_retries"),
     ("--max-retries", "", "invalid_provider_retries"),
     ("--timeout-seconds", "0", "invalid_provider_timeout"),

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import os
 import sys
 from functools import partial
@@ -51,7 +52,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--output", help="Write or reuse a validated no-clobber analysis sidecar")
     parser.add_argument("--output-dir", help="Required destination for directory analysis")
     parser.add_argument("--jobs", default=None, help="Directory workers (1-16; default: 4)")
-    parser.add_argument("--alias-max-age", type=float, default=86400,
+    parser.add_argument("--alias-max-age", type=number_type(float, "invalid_alias_max_age"), default=86400,
                         help="Maximum reused alias age in seconds (default: 86400)")
     parser.add_argument("--timeout-seconds", type=number_type(float, "invalid_provider_timeout"), default=15.0,
                         help="Per-operation HTTP timeout (default: 15 seconds)")
@@ -80,6 +81,9 @@ def main(argv: list[str] | None = None) -> int:
         args = parser.parse_args(argv)
     except _ArgumentError as exc:
         _error(exc.code, hint="Use dead-letter analyze --help.")
+        return 2
+    if not math.isfinite(args.alias_max_age) or args.alias_max_age < 0:
+        _error("invalid_alias_max_age")
         return 2
     try:
         is_directory = Path(args.input_path).expanduser().is_dir()

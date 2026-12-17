@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reject negative and non-finite `--alias-max-age` values in analysis dry runs
+  and stdout mode, consistent with sidecar and directory analysis.
 - Timeout-only MBOX workers now launch as a script like budgeted workers, so
   POSIX lifetime bounds and core-dump limits are armed before importing
   `dead_letter` or its parsers, and the parent watcher also checks for

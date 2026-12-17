@@ -154,7 +154,8 @@ leave PATH untouched, and tell the user to choose another path or remove the
 existing file. Unknown extra fields are rejected, not passed through.
 
 If returned model differs from requested model, `--alias-max-age SECONDS`
-(default 86400; finite and nonnegative) limits reuse age. An older result is
+(default 86400; finite and nonnegative) limits reuse age. All modes, including
+dry runs and stdout, validate this option before analysis. An older result is
 refused with `analysis_output_stale_alias` (exit 1). A missing returned model
 also uses this conservative age limit; it cannot prove an exact model pin.
 Exact matches have no age limit. To tolerate clock skew, a creation time up to
