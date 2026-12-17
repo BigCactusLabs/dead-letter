@@ -32,14 +32,14 @@ _CLI = textwrap.dedent("""
     pid_file, mode, hup = sys.argv[1:4]
     if hup == "ignore":
         signal.signal(signal.SIGHUP, signal.SIG_IGN)  # as nohup(1) leaves it
+    real = mbox_isolation._worker_command
     program = "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); "
     if mode == "sleep":
         program += "time.sleep(10)"
     else:
-        program += ("time.sleep(1); os.execv(sys.executable, "
-                    "[sys.executable, '-I', '-m', 'dead_letter._mbox_worker', sys.argv[2]])")
+        program += "time.sleep(1); os.execv(sys.argv[2], sys.argv[2:])"
     mbox_isolation._worker_command = lambda request, *args: [
-        sys.executable, "-c", program, pid_file, str(request)]
+        sys.executable, "-c", program, pid_file, *real(request, *args)]
     raise SystemExit(cli.main(sys.argv[4:]))
 """)
 

@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Reject negative and non-finite `--alias-max-age` values in analysis dry runs
   and stdout mode, consistent with sidecar and directory analysis.
+- Timeout-only MBOX workers now launch as a script like budgeted workers, so
+  POSIX lifetime bounds and core-dump limits are armed before importing
+  `dead_letter` or its parsers, and the parent watcher also checks for
+  reparenting when a forked helper keeps the parent pipe open (#383).
 - Bare memo and form labels stay in the body unless a From line is followed
   by both Sent/Date and To/Subject in the header run (#373).
 - English `On … wrote:` prose stays authored unless the first line has a
