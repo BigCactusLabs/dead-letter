@@ -28,6 +28,12 @@ from typing import Any, Literal
 from selectolax.lexbor import SelectolaxError
 
 from dead_letter.core import _html_parser
+from dead_letter.core._unicode_hidden import (
+    REASON_UNICODE_BIDI_CONTROL,
+    REASON_UNICODE_INVISIBLE_FORMAT,
+    REASON_UNICODE_TAG,
+    REASON_UNICODE_VARIATION_SELECTOR,
+)
 
 REASON_DISPLAY_NONE = "css_display_none"
 REASON_HIDDEN_ATTR = "html_hidden_attr"
@@ -44,7 +50,34 @@ REASON_CLIP_HIDDEN = "css_clip_hidden"
 REASON_OFFSCREEN_INDENT = "css_offscreen_indent"
 REASON_COLOR_TRANSPARENT = "css_color_transparent"
 REASON_MATCHING_BG_COLOR = "css_matching_bg_color"
-REASON_UNICODE_TAG = "unicode_tag_smuggling"
+
+__all__ = [
+    "HiddenTextStats",
+    "REASON_CLIP_HIDDEN",
+    "REASON_COLOR_TRANSPARENT",
+    "REASON_DISPLAY_NONE",
+    "REASON_FONT_SIZE_TINY",
+    "REASON_FONT_SIZE_ZERO",
+    "REASON_HIDDEN_ATTR",
+    "REASON_MATCHING_BG_COLOR",
+    "REASON_MSO_HIDE",
+    "REASON_OFFSCREEN_INDENT",
+    "REASON_OFFSCREEN_POSITION",
+    "REASON_OPACITY_LOW",
+    "REASON_OPACITY_ZERO",
+    "REASON_TRANSFORM_SCALE_ZERO",
+    "REASON_UNICODE_BIDI_CONTROL",
+    "REASON_UNICODE_INVISIBLE_FORMAT",
+    "REASON_UNICODE_TAG",
+    "REASON_UNICODE_VARIATION_SELECTOR",
+    "REASON_VISIBILITY_HIDDEN",
+    "REASON_ZERO_SIZE_CLIP",
+    "may_contain_hidden_html",
+    "strip_hidden_from_tree",
+    "strip_hidden_html",
+    "strip_unicode_tags",
+    "strip_unicode_tags_from_headers",
+]
 
 _MAX_COLOR_DISTANCE_SQUARED = 25  # Euclidean RGB distance <= 5
 _MAX_PRECHECK_COLOR_PAIRS = 4096
@@ -131,8 +164,6 @@ _MAX_SHEET_MATCHES = 100_000
 # Declaration text copied to (and parsed for) matching elements, summed over
 # every match: one long rule matching many elements must not cost gigabytes.
 _MAX_SHEET_DECL_BYTES = 2_000_000
-
-_UNICODE_TAG_RE = re.compile("[\U000e0000-\U000e007f]+")
 
 # Stage 1 pre-check: any inline construct the DOM walk could act on, plus the
 # encodings (entities, CSS escapes, CSS comments) that could disguise one.

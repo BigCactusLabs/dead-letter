@@ -18,7 +18,7 @@ CAROL = "On Sun, Mar 1, 2026 at 9:00 AM Carol wrote:"
 CLASSES = ["gmail_quote", "protonmail_quote", "yahoo_quoted"]
 
 
-def _render(tmp_path, html, mode):
+def _render(tmp_path, html, mode, *, strip_hidden_text=True):
     source = tmp_path / "synthetic.eml"
     output = tmp_path / "out.md"
     message = EmailMessage()
@@ -26,7 +26,11 @@ def _render(tmp_path, html, mode):
     message["Subject"] = "Synthetic wrapper"
     message.set_content(html, subtype="html")
     source.write_bytes(bytes(message))
-    result = convert(source, output=output, options=ConvertOptions(thread_mode=mode))
+    result = convert(
+        source,
+        output=output,
+        options=ConvertOptions(thread_mode=mode, strip_hidden_text=strip_hidden_text),
+    )
     assert result.success, result.error
     _, meta, body = output.read_text().split("---\n", 2)
     return meta, body.strip()
@@ -927,9 +931,14 @@ def test_r4_n5_attribution_links_move_with_history(tmp_path):
 
 def test_r4_n9_attribution_original_characters_are_preserved(tmp_path):
     html = '<div>TOP</div><div class="gmail_quote">On Mon, Mar 2, 2026 at 9:00 AM Ste\u00adphen 👩\u200d💻 &lt;s@x&gt; wrote:<br><blockquote>QQ</blockquote></div>'
+    # With hidden-text stripping off, soft hyphen and ZWJ emoji both survive verbatim.
+    structured_raw = _render(tmp_path, html, 'structured', strip_hidden_text=False)[1]
+    heading_raw = next(line for line in structured_raw.splitlines() if line.startswith('## '))
+    assert heading_raw == '## From Ste\u00adphen 👩\u200d💻 <s@x> (Mon, Mar 2, 2026 at 9:00 AM)'
+    # With default hidden-text stripping on (#389), U+00AD soft hyphen is stripped while ZWJ emoji stays intact.
     structured = _render(tmp_path, html, 'structured')[1]
     heading = next(line for line in structured.splitlines() if line.startswith('## '))
-    assert heading == '## From Ste\u00adphen 👩\u200d💻 <s@x> (Mon, Mar 2, 2026 at 9:00 AM)'
+    assert heading == '## From Stephen 👩\u200d💻 <s@x> (Mon, Mar 2, 2026 at 9:00 AM)'
 
 
 @pytest.mark.parametrize('cls', ['gmail_quote', 'yahoo_quoted'])
