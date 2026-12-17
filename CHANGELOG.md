@@ -20,8 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Long analysis output names that fall back to `.dl-<sha256>.attempts` now
+  canonicalize the hashed basename according to the destination volume's case
+  and Unicode normalization rules, so alternate spellings of one output file
+  share one attempts directory (#384). Existing `.dl-<sha256>.attempts`
+  directories from 0.4.13 for affected uppercase or decomposed names are left
+  untouched on disk and are not merged.
 - Reject negative and non-finite `--alias-max-age` values in analysis dry runs
-  and stdout mode, consistent with sidecar and directory analysis.
+  and stdout mode, consistent with sidecar and directory analysis (#384).
 - Timeout-only MBOX workers now launch as a script like budgeted workers, so
   POSIX lifetime bounds and core-dump limits are armed before importing
   `dead_letter` or its parsers, and the parent watcher also checks for

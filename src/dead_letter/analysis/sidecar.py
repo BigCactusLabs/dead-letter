@@ -11,6 +11,7 @@ import os
 import re
 import stat
 import sys
+import unicodedata
 import uuid
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -96,22 +97,146 @@ def _temporary_path(directory: Path) -> Path:
     return directory / f".dl-{uuid.uuid4().hex}.tmp"
 
 
+_DARWIN_PC_CASE_SENSITIVE = 11
+
+
+def _swap_ascii_case(name: str) -> str:
+    return "".join(
+        ch.lower() if "A" <= ch <= "Z" else ch.upper() if "a" <= ch <= "z" else ch
+        for ch in name
+    )
+
+
+def _same_non_symlink_entry(path: Path, candidate: Path) -> bool | None:
+    """Compare two spellings of an entry; return None if the probe is inconclusive."""
+    try:
+        cand_stat = os.lstat(candidate)
+    except FileNotFoundError:
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return None  # Vanished concurrently (e.g. a sibling write probe).
+        return False
+    except OSError:
+        return None
+    if stat.S_ISLNK(cand_stat.st_mode):
+        return None
+    try:
+        path_stat = os.lstat(path)
+    except OSError:
+        return None
+    if stat.S_ISLNK(path_stat.st_mode):
+        return None
+    if not stat.S_ISDIR(path_stat.st_mode) and path_stat.st_nlink > 1:
+        return None
+    return os.path.samestat(path_stat, cand_stat)
+
+
+def _is_case_insensitive(parent: Path) -> bool:
+    if sys.platform == "darwin":
+        try:
+            sensitive = os.pathconf(parent, _DARWIN_PC_CASE_SENSITIVE)
+        except OSError:
+            pass
+        else:
+            if sensitive in (0, 1):
+                return sensitive == 0
+    try:
+        resolved = parent.resolve()
+        parent_dev = resolved.stat().st_dev
+    except OSError:
+        return os.name == "nt"
+    # Prefer an existing entry inside parent so per-directory case sensitivity applies.
+    try:
+        with os.scandir(resolved) as entries:
+            for entry in entries:
+                swapped = _swap_ascii_case(entry.name)
+                if swapped == entry.name:
+                    continue
+                result = _same_non_symlink_entry(resolved / entry.name, resolved / swapped)
+                if result is not None:
+                    return result
+    except OSError:
+        pass
+    # Empty directory (or no ASCII-letter entries): check ancestors whose parent
+    # lives on the same device so mount boundaries cannot mislead the probe.
+    for ancestor in (resolved, *resolved.parents):
+        anc_parent = ancestor.parent
+        if ancestor == anc_parent:
+            break
+        try:
+            if anc_parent.stat().st_dev != parent_dev:
+                break
+        except OSError:
+            break
+        swapped = _swap_ascii_case(ancestor.name)
+        if swapped == ancestor.name:
+            continue
+        result = _same_non_symlink_entry(ancestor, anc_parent / swapped)
+        if result is not None:
+            return result
+    return os.name == "nt"
+
+
+def _filesystem_name_semantics(parent: Path) -> tuple[bool, bool]:
+    """Return (case_insensitive, normalization_insensitive) for an existing directory."""
+    return _is_case_insensitive(parent), sys.platform == "darwin"
+
+
+def _canonical_attempts_name(
+    name: str, *, case_insensitive: bool, normalization_insensitive: bool,
+) -> str:
+    if normalization_insensitive:
+        if case_insensitive:
+            return unicodedata.normalize("NFC", unicodedata.normalize("NFD", name).casefold())
+        return unicodedata.normalize("NFC", name)
+    if case_insensitive:
+        return name.casefold()
+    return name
+
+
+def _is_name_too_long(parent: Path, name: str) -> bool:
+    try:
+        (parent / name).lstat()
+    except OSError as exc:
+        return exc.errno == errno.ENAMETOOLONG or getattr(exc, "winerror", None) == 206
+    return False
+
+
+def _may_exceed_name_limit(name: str) -> bool:
+    name_bytes = os.fsencode(name)
+    if len(name_bytes) > 255:
+        return True
+    if not name.isascii() and len(name_bytes) > 85:
+        folded = unicodedata.normalize("NFD", name).casefold()
+        return len(os.fsencode(folded)) > 255
+    return False
+
+
 def _attempts_directory(target: Path) -> Path:
     attempts = target.with_name(target.name + ".attempts")
-    name_bytes = os.fsencode(attempts.name)
-    if len(name_bytes) > 255:
+    if _may_exceed_name_limit(attempts.name):
         # Probe name length on the destination filesystem, including during
         # directory planning when the final parent might not exist yet.
         for parent in target.parents:
             try:
-                if parent.is_dir():
-                    (parent / attempts.name).lstat()
-                    break
-            except OSError as exc:
-                if exc.errno == errno.ENAMETOOLONG or getattr(exc, "winerror", None) == 206:
-                    name_hash = hashlib.sha256(os.fsencode(target.name)).hexdigest()
-                    return target.with_name(f".dl-{name_hash}.attempts")
+                if not parent.is_dir():
+                    continue
+            except OSError:
                 break
+            case_insensitive, norm_insensitive = _filesystem_name_semantics(parent)
+            canonical_name = _canonical_attempts_name(
+                target.name,
+                case_insensitive=case_insensitive,
+                normalization_insensitive=norm_insensitive,
+            )
+            canonical_attempts = canonical_name + ".attempts"
+            if _is_name_too_long(parent, canonical_attempts):
+                name_hash = hashlib.sha256(os.fsencode(canonical_name)).hexdigest()
+                return target.with_name(f".dl-{name_hash}.attempts")
+            if canonical_attempts != attempts.name and _is_name_too_long(parent, attempts.name):
+                return target.with_name(canonical_attempts)
+            break
     return attempts
 
 
