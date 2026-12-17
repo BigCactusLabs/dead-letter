@@ -20,6 +20,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Register Watch directories under their OS-canonical spelling (`F_GETPATH` on
+  macOS, `realpath` elsewhere) while keeping the user-chosen spelling in
+  `WatchStatus.path`, and key Watch filters, upload reservations, and dedupe
+  entries by canonical identity so case, NFD, and `/System/Volumes/Data` root
+  aliases receive live events and suppress `/api/import` uploads without
+  duplicate jobs (#382).
+- Unwrap watcher `ExceptionGroup` failures to their leaf exception in Watch
+  status and report permission errors (including forced-polling scan failures)
+  with `code="watch_permission_denied"` naming the unreadable path (#382).
+- Classify unusable saved workflow settings files with fixed codes
+  (`settings_unreadable`, `settings_malformed`, `settings_rejected`,
+  `settings_folder_missing`), log one non-leaking warning per failed load,
+  expose optional `load_error` on `GET /api/settings`, and show the reason in
+  the setup dialog (#382).
+- Guarantee terminal status, `#377` report/status agreement, in-flight
+  conversion draining, `_batch-*` cleanup, and cancellation re-raise when an
+  EML job runner task is cancelled, and settle EML tasks that exit without
+  committing (#382).
 - Use the shortened analysis attempts directory on Windows extended paths
   when an oversized component reports error 123 (#393).
 - Long analysis output names that fall back to `.dl-<sha256>.attempts` now

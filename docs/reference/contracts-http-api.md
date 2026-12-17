@@ -97,9 +97,14 @@ Response (`200`):
 
 Rules:
 
-- First run returns `configured=false` with null folder paths.
-- If the persisted settings file is malformed or unreadable, the backend treats settings as unconfigured and returns the same `configured=false` shape. A file that cannot be read logs one warning per failed read; malformed content is not logged.
-- If a configured folder cannot be examined, loading the saved settings continues. A saved path that is relative, or that exists and is not a directory, makes the settings unconfigured.
+- First run (no saved settings file) returns `configured=false` with null folder paths and omits `load_error`.
+- If a saved settings file exists but cannot be used, the backend treats settings as unconfigured (`configured=false`, null folder paths) and includes an optional `load_error` object (`{"code": "...", "message": "..."}`) with one of four fixed codes and fixed messages:
+  - `settings_unreadable` — the file exists but cannot be read (`OSError`); logs `"Cannot read workflow settings at %s: %s"`.
+  - `settings_malformed` — invalid UTF-8, invalid JSON, non-object payload, missing keys, non-string values, or unpaired surrogates.
+  - `settings_rejected` — saved Inbox and Cabinet overlap or nest inside each other (including filesystem aliases).
+  - `settings_folder_missing` — a saved path is relative, contains an embedded NUL, uses an unknown `~user`, exists as a non-directory, or hits an unrecoverable stat error.
+- For `settings_malformed`, `settings_rejected`, and `settings_folder_missing`, the backend logs one warning per failed load naming only the settings file path and the fixed code — never file content, saved folder paths, or raw exception text. `load_error` is omitted (not `null`) whenever `configured=true` or when no saved file exists.
+- If a configured folder does not yet exist (`FileNotFoundError`) or sits under an unsearchable ancestor (`PermissionError`), loading the saved settings continues.
 - Once configured, `inbox_path` and `cabinet_path` are resolved absolute paths.
 - Until workflow folders have been saved, `POST /api/jobs`, `POST /api/mbox/jobs`, `POST /api/mbox/uploads`, `POST /api/mbox/jobs/{id}/resume`, `POST /api/import`, `POST /api/import-batch`, `POST /api/watch` and `POST /api/open-folder` return `409 invalid_request` with `path="settings"`, and `GET /api/mbox/resumable` returns an empty list.
 - Settings are persisted to a platform-specific local config file:
@@ -667,7 +672,11 @@ Other responses:
   (standard top-level `errors` envelope). For a running EML job, the backend
   seals cancellation when it selects the terminal status, before it builds or
   writes the report. An earlier accepted cancellation is recorded in both the
-  job snapshot and its report.
+  job snapshot and its report. Cancelling an EML runner task before the seal
+  waits for already-started conversion threads to finish and record their
+  results before sealing `cancelled`; cancelling after the seal finishes report
+  publication and commits the sealed terminal status before re-raising. Any EML
+  task that exits without committing is settled to a terminal status.
 - `404` for unknown or evicted job id.
 
 ### `POST /api/jobs/{id}/retry`
@@ -952,15 +961,15 @@ Rules:
 - Non-empty `path` may be either an absolute path or a browser-root-relative path.
 - Only one watch session is active at a time.
 - Watch rejects Cabinet and any target inside it, including aliases. A target may contain Cabinet. Watch excludes that subtree from both the startup scan and live processing.
-- Live event watching is registered before the start request returns; `.eml` files already present are then snapshotted and auto-submitted once alongside live events, so a file created during startup is not missed.
+- Live event watching is registered using the filesystem's canonical directory spelling (`F_GETPATH` on macOS, `realpath` elsewhere) before the start request returns, while `WatchStatus.path` preserves the user-chosen resolved spelling. Root membership, `_batch-*` exclusion, upload reservations, and dedupe keys match across case, Unicode normalization, and firmlink aliases via lexical and file-identity checks. `.eml` files already present are snapshotted and auto-submitted once alongside live events, so a file created during startup is not missed.
 - New `.eml` files are auto-submitted as file-mode jobs using the provided options.
-- Watch ignores paths inside `_batch-*` directories below the watch root. A matching name at or above the watch root is allowed.
+- Watch ignores paths inside `_batch-*` directories below the watch root (including symlinks whose resolved targets point inside `_batch-*`). A matching name at or above the watch root is allowed.
 - Watch skips macOS AppleDouble metadata files such as `._hello.eml` (including in-root `._`-named symlinks to AppleDouble targets) after checking the file header; if a `._` candidate disappears during stability polling or before its header is read, Watch ignores it without recording a failure. Email with a literal `._` prefix is still eligible.
 - Symlinked `.eml` files whose resolved targets escape the active watch directory are ignored.
 - Watch polls file identity, size and nanosecond modification time every 200 ms by default. Once a file's modification time is at least two seconds in the past according to the host clock, two consecutive matching samples suffice. Otherwise Watch waits for 11 consecutive matching samples spanning two seconds, including for future-dated files. A change or a missing file resets the count. On a volume whose clock lags the host by more than the quiet period, or whose timestamps are coarser than the quiet period, the file's apparent age can qualify it for the two-sample check before two seconds have actually elapsed since the last write. A stability check gives up after five seconds and runs again only if another event for the file arrived during it. During the five-second dedupe window, repeat events for the observed file at a path are suppressed. A new file at that path remains eligible, including after an upload through `POST /api/import`. All paths in a live event batch use the time Watch
   received the batch, even if resolving the paths or queuing them takes longer
   than the window. Watch applies the same rule when it receives the startup scan.
-- Watch processing failures are counted in `failed_events` and the latest failure is exposed as `last_error`.
+- Watch processing failures are counted in `failed_events` and the latest failure is exposed as `last_error`. Watcher `ExceptionGroup` wrappers are unwrapped to their underlying leaf exception; permission failures (including forced-polling scan permission errors) use `code="watch_permission_denied"` with the inaccessible path in the message, and other failures use `code="watch_processing_error"`.
 - `files_detected`, `jobs_created`, and `latest_job_id` / `latest_job_status` include both the startup backlog sweep and later live watch events.
 - `latest_job_id` / `latest_job_status` identify the most recently created watch job so clients can inspect its full snapshot through `GET /api/jobs/{id}`.
 
