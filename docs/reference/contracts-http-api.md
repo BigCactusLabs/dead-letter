@@ -36,14 +36,16 @@ body-limit backstop's plain `413` (see [HTTP Status Mapping](#http-status-mappin
 A JSON request string that contains a lone surrogate escape (any code point in
 U+D800–U+DFFF, such as `"\ud800"` or `"\udcff"`) fails schema validation with
 `400 validation_error`, naming the field in `path` and never echoing the
-string. A caller path that begins with `~user` for an unknown user (or `~`
-when no home directory can be determined) returns `400 invalid_request` on
-`POST /api/jobs`, `POST /api/watch` and `PUT /api/settings`.
+string. A caller path that begins with a `~` or `~user` whose home directory
+cannot be determined returns `400 invalid_request` on `POST /api/jobs`,
+`POST /api/watch` and `PUT /api/settings`. On Windows, a `~user` for another user name expands to a sibling of the current user's profile directory (when that directory is named after the current user) instead of failing.
 `GET /api/fs/list` and the MBOX routes do not expand `~`; they treat it as
 part of a path below the browse root. A caller path that the operating system
-refuses (a symlink loop, or a name too long for the filesystem) is an invalid
-path on every route: `400 invalid_request`, or `404` where the route already
-reports a missing path that way, never `500`. Error envelope `path` and
+refuses when it is examined or created (such as a symlink loop, a name too
+long for the filesystem, or a file where a folder is needed) is an invalid path
+on every route: `400 invalid_request`, or `404` where the route already
+reports a missing path that way, never `500`. A permission error keeps its
+existing `403` on the browse and Watch routes. Error envelope `path` and
 `message` values show any surrogate code point, such as one from a filename
 that is not valid UTF-8, as the six characters `\udcff`, so the response stays
 valid UTF-8 JSON.
@@ -152,7 +154,7 @@ Response (`200`):
 
 Rules:
 
-- Both paths must be absolute after home-directory expansion. Empty or relative paths, and paths whose `~user` home directory cannot be determined, return `400` and leave the saved settings unchanged.
+- Both paths must be absolute after home-directory expansion. Empty or relative paths, paths that begin with a `~` or `~user` whose home directory cannot be determined, and paths the operating system refuses as a folder (a symlink loop, a name too long, a file in the way) return `400 invalid_request` naming the field, and leave the saved settings unchanged. Both paths are checked before either folder is created. Other filesystem errors while saving return `500 backend_error`.
 - Inbox and Cabinet must resolve to separate directories, and neither may be nested inside the other.
 - The separation checks recognize symlink aliases and filesystem aliases such as differently cased names on case-insensitive volumes. When a directory cannot be examined, the checks use the nearest ancestor they can inspect and compare the remaining components case-exactly. On a volume that reports no inode numbers, only the comparison of resolved paths applies. Saving settings checks separation again once the Inbox exists, so a rejected save can leave a newly created Inbox directory in place.
 - Missing directories are created on save.
@@ -879,7 +881,7 @@ Rules:
 - Import immediately creates one directory-mode job using the reserved batch directory and the provided options. File discovery follows the [`convert_dir`](contracts-core.md#convert_dirdirectory--outputnone-optionsnone---listconvertresult) rules, including the AppleDouble sidecar skip.
 - Active watch sessions ignore `_batch-*` directories, so batch imports do not create duplicate watch-origin jobs.
 - If batch import setup fails or is cancelled before the job is created, the server removes the `_batch-*` directory reserved by that request and its contents. If the generated directory name already exists, the server returns `500 backend_error` and leaves that directory untouched. A fallback-copy failure reports whether staging was removed and omits a deleted `.partial` path.
-- After the batch job reaches a terminal state, the reserved `_batch-*` directory is removed only when it is empty. If retained source `.eml` files remain, or the job was a dry run, the directory is preserved. Only the directory this endpoint reserved is ever removed: a directory chosen by the caller (`POST /api/jobs`, Watch) is never removed, whatever its name or location.
+- After the batch job reaches a terminal state, the reserved `_batch-*` directory is removed only when it is empty. If retained source `.eml` files remain, or the job was a dry run, the directory is preserved. Only the directory this endpoint reserved is ever removed: the job records that directory's path and identity when it is created, and leaves it in place if the path no longer names that same real directory (replaced, turned into a link, or moved). A directory chosen by the caller (`POST /api/jobs`, Watch) is never removed, whatever its name or location.
 
 ### Staged upload publication
 
@@ -994,7 +996,7 @@ Error responses:
 
 - `403` for traversal/escape attempts
 - `404` for missing paths
-- `400` for non-directory targets, targets inside Cabinet, a path containing a NUL byte, or a `~user` whose home directory cannot be determined
+- `400` for non-directory targets, targets inside Cabinet, a path containing a NUL byte, or a `~` or `~user` whose home directory cannot be determined
 - `409` when workflow settings are missing or a watch session is already active
 
 #### `GET /api/watch`
