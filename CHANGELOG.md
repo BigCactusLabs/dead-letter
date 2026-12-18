@@ -97,6 +97,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An authored postscript to a single quoted Apple Mail forward appears with
   the sender's opening note. Signature and disclaimer cleanup apply separately
   to the two fragments (#373).
+- A calendar `DTSTART` or `DTEND` that cannot be read as a date no longer
+  fails the conversion. The event is summarized without that date, and
+  diagnostics add a `calendar_date_unreadable` warning (#400).
+- Non-text parts (images, PDFs, audio and other binary types) with no filename
+  and no Content-ID are kept as `inline-N.ext` or `attachment-N.ext`
+  attachments, as the core contract describes, instead of being dropped
+  silently (#400).
+- Text written below an Apple Mail quote whose `On … wrote:` attribution sits
+  inside the quote stays in the body in `latest` mode and is no longer
+  credited to the quoted sender in `structured` mode (#401).
 
 ## [0.4.13] - 2026-12-15
 
