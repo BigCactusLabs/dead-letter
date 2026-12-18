@@ -194,6 +194,8 @@ def _invite_eml(ics: str) -> bytes:
         (("DTSTART:notadate",), "Standup"),
         (("DTSTART:2024-01-01",), "Standup"),
         (("DTSTART:20240101T100000Z", "DTEND:tomorrow"), "Standup (2024-01-01T10:00:00+00:00)"),
+        # An unreadable start drops the event's dates; the end is not shown alone.
+        (("DTSTART:notadate", "DTEND:20240101T110000Z"), "Standup"),
     ],
 )
 def test_conversion_with_unreadable_calendar_date_succeeds_and_warns(
@@ -228,5 +230,27 @@ def test_conversion_with_unreadable_calendar_date_succeeds_and_warns(
         source, ConvertOptions(no_calendar_summary=True)
     )
     assert "calendar" not in rendered.front_matter
+    assert diagnostics is not None
+    assert "calendar_date_unreadable" not in [warning["code"] for warning in diagnostics["warnings"]]
+
+
+def test_repeated_valid_dtstart_is_omitted_without_unreadable_warning(tmp_path) -> None:
+    # icalendar returns a repeated DTSTART as a list; that is not a failed read,
+    # so it keeps the earlier behaviour: dates omitted, no warning.
+    from dead_letter.core import ConvertOptions, _pipeline
+    from dead_letter.core import calendar as calendar_module
+
+    ics = _ics_event(
+        "DTSTART:20240101T100000Z", "DTSTART:20240102T100000Z", "DTEND:20240101T110000Z"
+    )
+
+    assert calendar_module.summarize_calendar_parts_with_skips([ics]) == (["Standup"], 0, 0)
+
+    source = tmp_path / "invite.eml"
+    source.write_bytes(_invite_eml(ics))
+    _result, _parsed, rendered, diagnostics = _pipeline._build_rendered_markdown(
+        source, ConvertOptions()
+    )
+    assert rendered.front_matter["calendar"] == ["Standup"]
     assert diagnostics is not None
     assert "calendar_date_unreadable" not in [warning["code"] for warning in diagnostics["warnings"]]

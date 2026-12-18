@@ -913,8 +913,9 @@ def _calendar_date_unreadable_warning(count: int) -> dict[str, str]:
     return {
         "code": "calendar_date_unreadable",
         "message": (
-            f"{count} calendar DTSTART/DTEND value(s) could not be read as dates "
-            "and were left out of the calendar summary"
+            f"{count} calendar DTSTART/DTEND value(s) could not be read as dates; "
+            "an unreadable DTSTART leaves its event summarized without dates, "
+            "an unreadable DTEND drops only the end"
         ),
         "severity": "warning",
     }

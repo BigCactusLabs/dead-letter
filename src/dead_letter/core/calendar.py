@@ -15,17 +15,22 @@ def _to_iso(value: object) -> str | None:
     if isinstance(value, date):
         return value.isoformat()
 
-    try:
-        dt = getattr(value, "dt", None)
-    except ValueError:
-        # icalendar 7 keeps an unparseable date as a broken property, and
-        # reading .dt from it raises BrokenCalendarProperty (a ValueError).
-        return None
+    dt = getattr(value, "dt", None)
     if isinstance(dt, datetime):
         return dt.isoformat()
     if isinstance(dt, date):
         return dt.isoformat()
     return None
+
+
+def _read_date(value: object) -> tuple[str | None, bool]:
+    """Return the ISO date and whether reading the property failed."""
+    try:
+        return _to_iso(value), False
+    except ValueError:
+        # icalendar 7 keeps an unparseable date as a broken property, and
+        # reading .dt from it raises BrokenCalendarProperty (a ValueError).
+        return None, True
 
 
 # Calendar parts are untrusted mail. icalendar parses in Python, so a part over
@@ -47,8 +52,10 @@ def summarize_calendar_parts_within_cap(parts: list[str]) -> tuple[list[str], in
 def summarize_calendar_parts_with_skips(parts: list[str]) -> tuple[list[str], int, int]:
     """Summarize VEVENT items; count parts over the byte cap and omitted dates.
 
-    A DTSTART or DTEND that is present but cannot be read as a date is left out
-    of its event's summary and counted as an unreadable date.
+    A DTSTART or DTEND whose value cannot be parsed is counted as an unreadable
+    date. An unreadable DTSTART leaves the event summarized without dates (a
+    readable DTEND is not shown on its own); an unreadable DTEND drops only the
+    end. Other values that are not single dates are omitted without counting.
     """
     summaries: list[str] = []
     oversized = 0
@@ -68,13 +75,9 @@ def summarize_calendar_parts_with_skips(parts: list[str]) -> tuple[list[str], in
 
         for component in cal.walk("VEVENT"):
             summary = str(component.get("SUMMARY") or "(no summary)").strip()
-            raw_start = component.get("DTSTART")
-            raw_end = component.get("DTEND")
-            start = _to_iso(raw_start)
-            end = _to_iso(raw_end)
-            unreadable_dates += (raw_start is not None and start is None) + (
-                raw_end is not None and end is None
-            )
+            start, start_failed = _read_date(component.get("DTSTART"))
+            end, end_failed = _read_date(component.get("DTEND"))
+            unreadable_dates += start_failed + end_failed
 
             if start and end:
                 summaries.append(f"{summary} ({start} -> {end})")
