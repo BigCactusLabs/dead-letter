@@ -161,7 +161,9 @@ is served from `https://bigcactuslabs.xyz/.well-known/ard.json` (#159, live
 since 2026-11-10) and is maintained in the site repository, not here. It
 references released artifacts, the tag-pinned `SKILL.md` and the resolved
 `dead-letter-server-X.Y.Z.json` release asset, not this source template, so
-it needs a site change after each package release. The host rejects the
+it needs a site change after each package release. `scripts/release.py status`
+checks that hosted catalog (`hosted-ard`), verifying both dead-letter entries
+and reporting an older valid release as `deferred`. The host rejects the
 default `Python-urllib` user agent with HTTP 403 (Cloudflare error 1010);
 other clients tested receive the catalog. Do not enable GitHub Pages or claim crawler discovery as
 part of publishing this source file.

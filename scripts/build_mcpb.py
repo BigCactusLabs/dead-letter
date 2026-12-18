@@ -12,6 +12,7 @@ import json
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -76,6 +77,69 @@ def run(command: list[str], *, cwd: Path | None = None) -> None:
     subprocess.run([executable, *command[1:]], cwd=cwd, check=True)
 
 
+def is_pypi_lag_error(output: str) -> bool:
+    """Return True when `uv` output indicates the new release is not yet on PyPI."""
+    lowered = output.lower()
+    return "no version of dead-letter" in lowered or "no solution found" in lowered
+
+
+def lock_staged_bundle(
+    stage_dir: Path,
+    *,
+    local_source: Path | None,
+    attempts: int = 8,
+    interval: float = 15.0,
+) -> None:
+    """Lock dependencies for the staged bundle, retrying transient PyPI lag."""
+    if attempts < 1 or interval < 0:
+        raise ValueError("attempts must be >= 1 and interval >= 0")
+    executable = shutil.which("uv")
+    if executable is None:
+        raise SystemExit("error: 'uv' is not on PATH")
+
+    command = ["uv", "lock", "--directory", str(stage_dir)]
+    max_attempts = 1 if local_source is not None else attempts
+    for attempt in range(1, max_attempts + 1):
+        print(f"$ {' '.join(command)}", flush=True)
+        try:
+            result = subprocess.run(
+                [executable, *command[1:]],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            returncode = result.returncode
+            stdout = result.stdout or ""
+            stderr = result.stderr or ""
+        except subprocess.CalledProcessError as error:
+            returncode = error.returncode
+            stdout = error.stdout or ""
+            stderr = error.stderr or ""
+
+        if stdout:
+            print(stdout, end="", flush=True)
+        if stderr:
+            print(stderr, end="", file=sys.stderr, flush=True)
+        if returncode == 0:
+            return
+
+        if (
+            local_source is None
+            and attempt < max_attempts
+            and is_pypi_lag_error(f"{stdout}\n{stderr}")
+        ):
+            print(
+                f"uv lock did not see dead-letter on PyPI yet "
+                f"(attempt {attempt}/{max_attempts}); retrying in {interval:g}s...",
+                file=sys.stderr,
+                flush=True,
+            )
+            time.sleep(interval)
+            continue
+        raise subprocess.CalledProcessError(returncode, command, output=stdout, stderr=stderr)
+
+
 def stage_bundle(local_source: Path | None) -> None:
     """Copy `mcpb/` into `build/mcpb/`, add the icon, and lock dependencies."""
     if STAGE_DIR.exists():
@@ -101,7 +165,7 @@ def stage_bundle(local_source: Path | None) -> None:
             encoding="utf-8",
         )
 
-    run(["uv", "lock", "--directory", str(STAGE_DIR)])
+    lock_staged_bundle(STAGE_DIR, local_source=local_source)
 
 
 def write_checksum(archive: Path) -> str:

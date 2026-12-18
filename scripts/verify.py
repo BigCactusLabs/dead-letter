@@ -149,6 +149,34 @@ def packaging_checks(directory: Path, manifest: Path, *, build: bool, version: s
     return results
 
 
+def workflow_checks() -> list[dict]:
+    actionlint_cmd = ["actionlint", "-color"]
+    results: list[dict] = []
+    if not shutil.which("actionlint"):
+        results.append({
+            "name": "actionlint",
+            "command": actionlint_cmd,
+            "status": "could-not-run",
+            "reason": "missing executable: actionlint",
+        })
+    elif not shutil.which("shellcheck"):
+        results.append({
+            "name": "actionlint",
+            "command": actionlint_cmd,
+            "status": "could-not-run",
+            "reason": "missing executable: shellcheck (required for actionlint shell checks)",
+        })
+    else:
+        results.append(run_check("actionlint", actionlint_cmd))
+    results.append(
+        run_check("zizmor", ["uv", "tool", "run", "--from", "zizmor==1.30.1", "zizmor", "--no-progress", "--persona=regular", ".github/workflows"])
+    )
+    results.append(
+        run_check("workflow-security", ["uv", "run", "--locked", "--no-sync", "pytest", "-q", "tests/plugin/test_workflow_security.py"])
+    )
+    return results
+
+
 def summarize(mode: str, results: list[dict]) -> int:
     counts = {status: sum(item["status"] == status for item in results) for status in ("passed", "failed", "could-not-run")}
     code = 1 if counts["failed"] else 2 if counts["could-not-run"] else 0
@@ -158,17 +186,19 @@ def summarize(mode: str, results: list[dict]) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("quick", "full", "packaging"))
+    parser.add_argument("mode", choices=("quick", "full", "packaging", "workflows"))
     parser.add_argument("--suite", action="append", choices=SUITES, help="select an independent source suite (repeatable)")
     parser.add_argument("--dist-dir", type=Path, help="test these existing distributions; never rebuild them")
     parser.add_argument("--checksums", type=Path, help="required recorded build checksums with --dist-dir")
     args = parser.parse_args(argv)
     if bool(args.dist_dir) != bool(args.checksums):
         parser.error("--dist-dir and --checksums must be supplied together")
-    if args.mode == "packaging" and args.suite:
+    if args.mode in ("packaging", "workflows") and args.suite:
         parser.error("--suite applies only to source checks")
     if args.mode != "packaging" and args.dist_dir:
         parser.error("--dist-dir applies only to packaging")
+    if args.mode == "workflows":
+        return summarize(args.mode, workflow_checks())
     if args.mode != "packaging":
         return summarize(args.mode, source_checks(args.mode, args.suite))
     try:

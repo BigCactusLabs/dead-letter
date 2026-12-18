@@ -1,6 +1,8 @@
 """Structural tests for the dead-letter MCPB bundle source."""
 
 import json
+import re
+import subprocess
 import sys
 import tomllib
 from pathlib import Path
@@ -9,87 +11,65 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MCPB_ROOT = REPO_ROOT / "mcpb"
-# MCP tools each published package exposes, keyed by the exact version the
-# bundle pins. The manifest must list exactly the pinned runtime's tools.
-SHIPPED_TOOLS = {
-    "0.4.0": [
-        "convert_eml",
-        "convert_eml_to_bundle",
-        "convert_directory",
-        "get_diagnostics",
-    ],
+VERSION_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+# MCP tools each published package exposes, recorded at the versions where the
+# tool list changes. Routine releases inherit the latest breakpoint <= version;
+# any new tool still requires updating TOOL_HISTORY and mcpb/manifest.json.
+TOOL_HISTORY: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "0.4.0",
+        (
+            "convert_eml",
+            "convert_eml_to_bundle",
+            "convert_directory",
+            "get_diagnostics",
+        ),
+    ),
     # convert_mbox (#145) first ships in 0.4.5.
-    "0.4.5": [
-        "convert_eml",
-        "convert_eml_to_bundle",
-        "convert_directory",
-        "convert_mbox",
-        "get_diagnostics",
-    ],
-    "0.4.6": [
-        "convert_eml",
-        "convert_eml_to_bundle",
-        "convert_directory",
-        "convert_mbox",
-        "get_diagnostics",
-    ],
-    "0.4.7": [
-        "convert_eml",
-        "convert_eml_to_bundle",
-        "convert_directory",
-        "convert_mbox",
-        "get_diagnostics",
-    ],
-    "0.4.8": [
-        "convert_eml",
-        "convert_eml_to_bundle",
-        "convert_directory",
-        "convert_mbox",
-        "get_diagnostics",
-    ],
-    "0.4.9": [
-        "convert_eml",
-        "convert_eml_to_bundle",
-        "convert_directory",
-        "convert_mbox",
-        "get_diagnostics",
-    ],
-    "0.4.10": [
-        "convert_eml",
-        "convert_eml_to_bundle",
-        "convert_directory",
-        "convert_mbox",
-        "get_diagnostics",
-    ],
-    "0.4.11": [
-        "convert_eml",
-        "convert_eml_to_bundle",
-        "convert_directory",
-        "convert_mbox",
-        "get_diagnostics",
-    ],
-    "0.4.12": [
-        "convert_eml",
-        "convert_eml_to_bundle",
-        "convert_directory",
-        "convert_mbox",
-        "get_diagnostics",
-    ],
-    "0.4.13": [
-        "convert_eml",
-        "convert_eml_to_bundle",
-        "convert_directory",
-        "convert_mbox",
-        "get_diagnostics",
-    ],
-}
+    (
+        "0.4.5",
+        (
+            "convert_eml",
+            "convert_eml_to_bundle",
+            "convert_directory",
+            "convert_mbox",
+            "get_diagnostics",
+        ),
+    ),
+)
 # Tools on main but not yet in any release. A new tool is listed here until
-# the release that ships it moves it into SHIPPED_TOOLS and mcpb/manifest.json.
+# the release that ships it moves it into TOOL_HISTORY and mcpb/manifest.json.
 UNRELEASED_TOOLS: set[str] = set()
 
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
+import build_mcpb  # noqa: E402
 from build_mcpb import VersionMismatch, check_versions  # noqa: E402
+
+
+def _parse_version(version: str) -> tuple[int, int, int]:
+    match = VERSION_RE.fullmatch(version)
+    if match is None:
+        raise ValueError(f"expected X.Y.Z version, got {version!r}")
+    return tuple(int(part) for part in match.groups())  # type: ignore[return-value]
+
+
+def shipped_tools_for(version: str) -> list[str]:
+    """Return the MCP tools shipped in `version` from the latest breakpoint <= version."""
+    target = _parse_version(version)
+    matched: tuple[str, ...] | None = None
+    previous: tuple[int, int, int] | None = None
+    for breakpoint_version, tools in TOOL_HISTORY:
+        parsed = _parse_version(breakpoint_version)
+        if previous is not None and parsed <= previous:
+            raise ValueError(f"TOOL_HISTORY is not strictly increasing at {breakpoint_version!r}")
+        previous = parsed
+        if parsed <= target:
+            matched = tools
+    if matched is None:
+        earliest = TOOL_HISTORY[0][0] if TOOL_HISTORY else "0.4.0"
+        raise ValueError(f"no MCP tool history for version {version!r} (< {earliest})")
+    return list(matched)
 
 
 def load_manifest() -> dict:
@@ -154,15 +134,20 @@ def pinned_package_version() -> str:
 def test_manifest_tools_match_the_pinned_runtime():
     """The default bundle installs the pinned PyPI package; list its tools only.
 
-    Releasing a version not in SHIPPED_TOOLS fails here until its tool list is
-    recorded, so a new tool reaches the manifest in the release that ships it.
+    Routine patch/minor releases inherit the latest breakpoint in TOOL_HISTORY;
+    any new tool must still be added to TOOL_HISTORY and mcpb/manifest.json in
+    the release that ships it.
     """
     pinned = pinned_package_version()
-    assert pinned in SHIPPED_TOOLS, (
-        f"record the MCP tools shipped in {pinned} in SHIPPED_TOOLS and mcpb/manifest.json"
-    )
+    expected_tools = shipped_tools_for(pinned)
     manifest_tools = [tool["name"] for tool in load_manifest()["tools"]]
-    assert manifest_tools == SHIPPED_TOOLS[pinned]
+    assert manifest_tools == expected_tools
+    assert not (UNRELEASED_TOOLS & set(expected_tools)), (
+        "UNRELEASED_TOOLS must not overlap tools already recorded in TOOL_HISTORY"
+    )
+    assert not (UNRELEASED_TOOLS & set(manifest_tools)), (
+        "UNRELEASED_TOOLS must not be listed in mcpb/manifest.json until released"
+    )
     assert all(tool["description"].strip() for tool in load_manifest()["tools"])
 
 
@@ -183,7 +168,7 @@ def test_checkout_tools_cover_the_manifest_with_only_unreleased_extras():
 def test_bundle_smoke_compares_runtime_with_manifest():
     import smoke_mcpb
 
-    published = set(SHIPPED_TOOLS[pinned_package_version()])
+    published = set(shipped_tools_for(pinned_package_version()))
     # With no unreleased tools, a placeholder keeps the ahead/behind cases real.
     ahead = UNRELEASED_TOOLS or {"unreleased_placeholder_tool"}
     checkout = published | ahead
@@ -240,3 +225,80 @@ def test_check_versions_rejects_a_loose_dependency_pin():
         check_versions(package_version(), load_manifest(), bundle_project)
 
     assert "must pin" in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("version", "expected"),
+    [
+        ("0.4.0", ["convert_eml", "convert_eml_to_bundle", "convert_directory", "get_diagnostics"]),
+        ("0.4.4", ["convert_eml", "convert_eml_to_bundle", "convert_directory", "get_diagnostics"]),
+        ("0.4.5", ["convert_eml", "convert_eml_to_bundle", "convert_directory", "convert_mbox", "get_diagnostics"]),
+        ("0.4.13", ["convert_eml", "convert_eml_to_bundle", "convert_directory", "convert_mbox", "get_diagnostics"]),
+        ("0.4.14", ["convert_eml", "convert_eml_to_bundle", "convert_directory", "convert_mbox", "get_diagnostics"]),
+    ],
+)
+def test_shipped_tools_for_resolves_breakpoints(version, expected):
+    assert shipped_tools_for(version) == expected
+
+
+@pytest.mark.parametrize("version", ["0.3.9", "0.0.1", "v0.4.5", "0.4"])
+def test_shipped_tools_for_rejects_pre_history_or_invalid_versions(version):
+    with pytest.raises(ValueError):
+        shipped_tools_for(version)
+
+
+def test_lock_staged_bundle_retries_transient_pypi_lag(tmp_path, monkeypatch, capsys):
+    calls: list[list[str]] = []
+    sleeps: list[float] = []
+    lag_stderr = (
+        "× No solution found when resolving dependencies:\n"
+        "  ╰─▶ Because there is no version of dead-letter[mcp]==0.4.14...\n"
+    )
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        if len(calls) < 3:
+            return subprocess.CompletedProcess(command, 1, stdout="", stderr=lag_stderr)
+        return subprocess.CompletedProcess(command, 0, stdout="Resolved 10 packages\n", stderr="")
+
+    monkeypatch.setattr(build_mcpb.shutil, "which", lambda name: "/usr/bin/uv")
+    monkeypatch.setattr(build_mcpb.subprocess, "run", fake_run)
+    monkeypatch.setattr(build_mcpb.time, "sleep", sleeps.append)
+
+    build_mcpb.lock_staged_bundle(tmp_path, local_source=None, attempts=4, interval=5.0)
+
+    assert len(calls) == 3
+    assert sleeps == [5.0, 5.0]
+    captured = capsys.readouterr()
+    assert "retrying in 5s" in captured.err
+
+
+def test_lock_staged_bundle_does_not_retry_local_source_or_non_lag_errors(tmp_path, monkeypatch):
+    calls: list[list[str]] = []
+    sleeps: list[float] = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        if len(calls) == 1:
+            return subprocess.CompletedProcess(
+                command, 1, stdout="", stderr="no version of dead-letter[mcp]==0.4.14\n"
+            )
+        return subprocess.CompletedProcess(
+            command, 2, stdout="", stderr="error: Failed to parse: `pyproject.toml`\n"
+        )
+
+    monkeypatch.setattr(build_mcpb.shutil, "which", lambda name: "/usr/bin/uv")
+    monkeypatch.setattr(build_mcpb.subprocess, "run", fake_run)
+    monkeypatch.setattr(build_mcpb.time, "sleep", sleeps.append)
+
+    with pytest.raises(subprocess.CalledProcessError) as local_err:
+        build_mcpb.lock_staged_bundle(tmp_path, local_source=tmp_path, attempts=4, interval=5.0)
+    assert local_err.value.returncode == 1
+    assert len(calls) == 1
+    assert sleeps == []
+
+    with pytest.raises(subprocess.CalledProcessError) as syntax_err:
+        build_mcpb.lock_staged_bundle(tmp_path, local_source=None, attempts=4, interval=5.0)
+    assert syntax_err.value.returncode == 2
+    assert len(calls) == 2
+    assert sleeps == []

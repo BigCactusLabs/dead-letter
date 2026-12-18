@@ -399,6 +399,8 @@ is retained. Existing architecture, Python, and test logic remain.
 
 ## Maintainer acceptance (not performed by preparation)
 
+Run `python scripts/release.py homebrew-verify --version {packet["version"]} --markdown` on native Apple silicon to execute and check off the install/runtime items below:
+
 - [ ] Review the formula diff and all regenerated resource versions/checksums.
 - [ ] `brew audit --strict BigCactusLabs/tap/dead-letter`.
 - [ ] `brew install --build-from-source BigCactusLabs/tap/dead-letter` (or reinstall).
@@ -406,7 +408,7 @@ is retained. Existing architecture, Python, and test logic remain.
 - [ ] Convert a synthetic `.eml` on native Apple silicon; check Markdown and source preservation.
 - [ ] Verify `dead-letter-mcp` is installed and responds to MCP `initialize` and `tools/list`.
 - [ ] Verify `dead-letter-ui` was not installed by this formula.
-- [ ] Rerun `release.py status` with original build evidence after a manual merge.
+- [ ] Rerun `release.py status --version {packet["version"]} --from-run` after a manual merge.
 
 Preparation is not install validation. Merge remains manual; no release, tag,
 marketplace update, bottle publication, or auto-merge is requested.

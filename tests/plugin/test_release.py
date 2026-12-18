@@ -2,14 +2,19 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import release_cut
+
 SPEC = importlib.util.spec_from_file_location("release_tools", ROOT / "scripts/release.py")
 release = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(release)
@@ -255,6 +260,35 @@ class ReleaseMetadataTests(unittest.TestCase):
                 (root / "CHANGELOG.md").write_text("## [0.3.1] - 2026-09-19\n", encoding="utf-8")
                 self.assertEqual(release.main(["--root", directory, "check", "--tag", "v0.3.1"]), 0)
 
+    def test_promote_changelog_and_prepare_cli_patch_include_dated_section(self):
+        sample = "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- New feature.\n\n## [0.3.1] - 2026-09-19\n\n- Old.\n"
+        promoted = release.promote_changelog(sample, "0.4.0", "2026-10-01")
+        self.assertIn("## [Unreleased]\n\n## [0.4.0] - 2026-10-01\n\n### Added\n\n- New feature.\n", promoted)
+        for bad_changelog, ver, dt, pattern in (
+            ("## [Unreleased]\n\n### Added\n\n## [0.3.1] - 2026-09-19\n", "0.4.0", "2026-10-01", "no release entries"),
+            (sample, "0.3.1", "2026-10-01", "already has a section"),
+            (sample, "0.4.0", "2026-02-30", "YYYY-MM-DD"),
+            ("# Changelog\n\n## [0.3.1] - 2026-09-19\n", "0.4.0", "2026-10-01", "exactly one"),
+        ):
+            with self.subTest(pattern=pattern), self.assertRaisesRegex(ValueError, pattern):
+                release.promote_changelog(bad_changelog, ver, dt)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, content in sources().items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(content, encoding="utf-8")
+            (root / "CHANGELOG.md").write_text(sample, encoding="utf-8")
+            stdout = io.StringIO()
+            with patch("sys.stdout", stdout), patch("sys.stderr"):
+                self.assertEqual(release.main(["--root", directory, "prepare", "0.4.0", "--date", "2026-10-01"]), 0)
+            diff = stdout.getvalue()
+            self.assertIn("+++ b/CHANGELOG.md", diff)
+            self.assertIn("+## [0.4.0] - 2026-10-01", diff)
+            stdout_no_cl = io.StringIO()
+            with patch("sys.stdout", stdout_no_cl), patch("sys.stderr"):
+                self.assertEqual(release.main(["--root", directory, "prepare", "0.4.0", "--no-changelog"]), 0)
+            self.assertNotIn("CHANGELOG.md", stdout_no_cl.getvalue())
+
 
 class RegistryCutoffTests(unittest.TestCase):
     def test_latest_upload_is_rounded_up_to_utc_minute(self):
@@ -296,6 +330,17 @@ class PyPIReadinessTests(unittest.TestCase):
         with patch.object(release, "pypi_ready", side_effect=[False, True]) as probe, patch.object(release.time, "sleep"), patch("sys.stdout"):
             release.wait_pypi("0.3.1", attempts=3, interval=0)
             self.assertEqual(probe.call_count, 2)
+
+    def test_check_uv_requires_uv_resolution_after_index_readiness(self):
+        with patch.object(release, "fetch_json", side_effect=[{"info": {"version": "0.3.1"}, "urls": [{"yanked": False}]}, {"versions": ["0.3.1"]}]), \
+             patch.object(release, "uv_resolves", return_value=False) as uv_probe:
+            self.assertFalse(release.pypi_ready("0.3.1", check_uv=True))
+            uv_probe.assert_called_once_with("0.3.1")
+        with patch.object(release, "fetch_json", side_effect=[{"info": {"version": "0.3.1"}, "urls": [{"yanked": False}]}, {"versions": ["0.3.1"]}]), \
+             patch.object(release, "uv_resolves", return_value=True):
+            self.assertTrue(release.pypi_ready("0.3.1", check_uv=True))
+        with patch.object(release.shutil, "which", return_value=None), self.assertRaisesRegex(ValueError, "uv is required"):
+            release.wait_pypi("0.3.1", attempts=1, interval=0, check_uv=True)
 
 
 class ReleaseAssetTests(unittest.TestCase):
@@ -346,6 +391,378 @@ class ReleaseAssetTests(unittest.TestCase):
         with patch.object(release.subprocess, "run", side_effect=run), self.assertRaises(ValueError):
             release.upload_assets("plugin-v0.3.1", [path])
         self.assertEqual(calls, [])
+
+
+class ReleaseNotesTests(unittest.TestCase):
+    def test_extracts_section_and_rewrites_only_repo_relative_links(self):
+        changelog = (
+            "# Changelog\n\n"
+            "## [Unreleased]\n\n"
+            "- Pending note with [doc](docs/unreleased.md).\n\n"
+            "## [0.3.1] - 2026-09-19\n\n"
+            "### Added\n\n"
+            "- See [contract](docs/reference/contracts-core.md#section) and [guide](./README.md \"Read me\").\n"
+            "- Check [the plugin\n"
+            "  directory](plugin/) and [bracket](<docs/a.md>).\n"
+            "- Keep [site](https://example.com/docs/a.md), [mail](mailto:a@example.com), and [local](#added).\n"
+            "- Keep inline code `[code](docs/ignored.md)` and `` `[nested](docs/ignored2.md)` ``.\n"
+            "- Ref link [r][ref].\n\n"
+            "```markdown\n"
+            "## [0.3.1] - 2026-09-19\n"
+            "Keep [fenced](docs/fenced.md)\n"
+            "```\n\n"
+            "[ref]: docs/ref.md#top\n\n"
+            "## [0.3.0] - 2026-09-01\n\n"
+            "- Older [doc](docs/old.md).\n"
+        )
+        existing = {"docs/reference/contracts-core.md", "README.md", "plugin", "docs/a.md", "docs/ref.md"}
+        rel_date, notes, rewritten = release_cut.extract_release_notes(
+            changelog, "0.3.1", stable_check=release.stable, path_exists=existing.__contains__
+        )
+        self.assertEqual(rel_date, "2026-09-19")
+        self.assertEqual(
+            rewritten,
+            ["docs/reference/contracts-core.md", "README.md", "plugin/", "docs/a.md", "docs/ref.md"],
+        )
+        blob = "https://github.com/BigCactusLabs/dead-letter/blob/v0.3.1"
+        self.assertIn(f"[contract]({blob}/docs/reference/contracts-core.md#section)", notes)
+        self.assertIn(f'[guide]({blob}/README.md "Read me")', notes)
+        self.assertIn(f"directory]({blob}/plugin/)", notes)
+        self.assertIn(f"[bracket](<{blob}/docs/a.md>)", notes)
+        self.assertIn(f"[ref]: {blob}/docs/ref.md#top", notes)
+        self.assertIn("[site](https://example.com/docs/a.md)", notes)
+        self.assertIn("[mail](mailto:a@example.com)", notes)
+        self.assertIn("[local](#added)", notes)
+        self.assertIn("`[code](docs/ignored.md)`", notes)
+        self.assertIn("`` `[nested](docs/ignored2.md)` ``", notes)
+        self.assertIn("Keep [fenced](docs/fenced.md)", notes)
+        self.assertNotIn("docs/unreleased.md", notes)
+        self.assertNotIn("docs/old.md", notes)
+        self.assertTrue(notes.endswith("\n"))
+
+    def test_rejects_missing_duplicate_empty_or_invalid_date_sections(self):
+        cases = (
+            ("## [Unreleased]\n\n- Only unreleased.\n", "missing dated"),
+            ("## [0.3.1] - 2026-09-19\n\n- One.\n\n## [0.3.1] - 2026-09-20\n\n- Two.\n", "duplicate"),
+            ("## [0.3.1] - 2026-02-30\n\n- Bad date.\n", "invalid release date"),
+            ("## [0.3.1] - 2026-09-19\n\n## [0.3.0] - 2026-09-01\n\n- Prev.\n", "is empty"),
+        )
+        for changelog, pattern in cases:
+            with self.subTest(pattern=pattern), self.assertRaisesRegex(ValueError, pattern):
+                release_cut.extract_release_notes(changelog, "0.3.1", stable_check=release.stable)
+
+    def test_rejects_unsafe_or_missing_relative_links(self):
+        for bad_link in ("../escape.md", "/etc/passwd", "docs/file.md?raw=1", "docs/missing.md"):
+            with self.subTest(bad_link=bad_link):
+                changelog = f"## [0.3.1] - 2026-09-19\n\n- [bad]({bad_link})\n"
+                with self.assertRaises(ValueError):
+                    release_cut.extract_release_notes(
+                        changelog, "0.3.1", stable_check=release.stable, path_exists=lambda p: p == "README.md"
+                    )
+
+    def test_cli_release_notes_output_must_be_outside_repo(self):
+        with tempfile.TemporaryDirectory() as repo_dir, tempfile.TemporaryDirectory() as out_dir:
+            root = Path(repo_dir)
+            (root / "README.md").write_text("# hi\n", encoding="utf-8")
+            (root / "CHANGELOG.md").write_text(
+                "## [0.3.1] - 2026-09-19\n\n- See [readme](README.md).\n", encoding="utf-8"
+            )
+            inside = root / "release-notes.md"
+            stderr = io.StringIO()
+            with patch("sys.stderr", stderr):
+                self.assertEqual(
+                    release.main(["--root", str(root), "release-notes", "0.3.1", "--output", str(inside)]), 1
+                )
+            self.assertIn("outside the repository", stderr.getvalue())
+            self.assertFalse(inside.exists())
+
+            outside = Path(out_dir) / "notes.md"
+            self.assertEqual(
+                release.main(["--root", str(root), "release-notes", "0.3.1", "--verify-links", "--output", str(outside)]),
+                0,
+            )
+            self.assertEqual(
+                outside.read_text(encoding="utf-8"),
+                "- See [readme](https://github.com/BigCactusLabs/dead-letter/blob/v0.3.1/README.md).\n",
+            )
+
+
+class ReleaseCutTests(unittest.TestCase):
+    def make_repo(
+        self,
+        *,
+        data: dict[str, str] | None = None,
+        changelog: str | None = None,
+        extra_files: dict[str, str] | None = None,
+    ) -> tuple[Path, Path, str]:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        bare = base / "origin.git"
+        repo = base / "repo"
+        subprocess.run(["git", "init", "--bare", "-q", "-b", "main", str(bare)], check=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "user.email", "test@example.invalid"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "tag.gpgSign", "false"], cwd=repo, check=True)
+        subprocess.run(["git", "config", "commit.gpgSign", "false"], cwd=repo, check=True)
+
+        files = data if data is not None else sources()
+        for name, content in files.items():
+            target = repo / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        (repo / "README.md").write_text("# dead-letter\n", encoding="utf-8")
+        (repo / "CHANGELOG.md").write_text(
+            changelog
+            if changelog is not None
+            else "## [0.3.1] - 2026-09-19\n\n### Added\n\n- Added release guide in [README](README.md).\n",
+            encoding="utf-8",
+        )
+        for name, content in (extra_files or {}).items():
+            target = repo / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+
+        subprocess.run(["git", "add", "."], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "chore: prepare 0.3.1"], cwd=repo, check=True)
+        subprocess.run(["git", "remote", "add", "origin", str(bare)], cwd=repo, check=True)
+        subprocess.run(["git", "push", "-q", "-u", "origin", "main"], cwd=repo, check=True)
+        sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, text=True, capture_output=True).stdout.strip()
+        return repo, bare, sha
+
+    def test_cut_dry_run_reads_exact_commit_and_writes_nothing(self):
+        repo, bare, sha = self.make_repo()
+        # Dirty the working tree with drifted metadata to prove cut reads from --commit, not disk.
+        (repo / "pyproject.toml").write_text("[project]\nname='broken'\n", encoding="utf-8")
+        stdout = io.StringIO()
+        with patch.object(release_cut, "ALLOWED_REMOTES", frozenset({str(bare)})), patch("sys.stdout", stdout):
+            code = release.main(["--root", str(repo), "cut", "0.3.1", "--commit", sha, "--json"])
+        self.assertEqual(code, 0)
+        report = json.loads(stdout.getvalue())
+        self.assertFalse(report["published"])
+        self.assertEqual(report["tag"], "v0.3.1")
+        self.assertEqual(report["title"], "dead-letter 0.3.1")
+        self.assertEqual(report["commit"], sha)
+        self.assertEqual(report["rewritten_links"], ["README.md"])
+        # No local or remote tags were created.
+        tags = subprocess.run(["git", "tag", "-l"], cwd=repo, check=True, text=True, capture_output=True).stdout.strip()
+        self.assertEqual(tags, "")
+
+    def test_cut_rejects_bad_sha_origin_ancestry_existing_tag_and_no_fetch_publish(self):
+        repo, bare, sha = self.make_repo()
+        # Bad SHA
+        with self.assertRaisesRegex(ValueError, "40-character"):
+            release_cut.cut_package(
+                repo, "0.3.1", sha[:12], files=release.FILES,
+                stable_check=release.stable, check_sources=release.check, check_tag=release.check_tag,
+            )
+        # --no-fetch + --publish
+        with self.assertRaisesRegex(ValueError, "--no-fetch"):
+            release_cut.cut_package(
+                repo, "0.3.1", sha, files=release.FILES,
+                stable_check=release.stable, check_sources=release.check, check_tag=release.check_tag,
+                publish=True, no_fetch=True,
+            )
+        # Disallowed origin remote (using default ALLOWED_REMOTES against local bare path)
+        with self.assertRaisesRegex(ValueError, "BigCactusLabs/dead-letter"):
+            release_cut.cut_package(
+                repo, "0.3.1", sha, files=release.FILES,
+                stable_check=release.stable, check_sources=release.check, check_tag=release.check_tag,
+            )
+        # Commit not on origin/main
+        subprocess.run(["git", "checkout", "-q", "-b", "side"], cwd=repo, check=True)
+        (repo / "README.md").write_text("# unpushed\n", encoding="utf-8")
+        subprocess.run(["git", "commit", "-q", "-am", "side commit"], cwd=repo, check=True)
+        side_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, text=True, capture_output=True).stdout.strip()
+        with patch.object(release_cut, "ALLOWED_REMOTES", frozenset({str(bare)})), self.assertRaisesRegex(ValueError, "ancestor of origin/main"):
+            release_cut.cut_package(
+                repo, "0.3.1", side_sha, files=release.FILES,
+                stable_check=release.stable, check_sources=release.check, check_tag=release.check_tag,
+            )
+        # Existing tag on origin
+        subprocess.run(["git", "tag", "-a", "v0.3.1", sha, "-m", "existing"], cwd=repo, check=True)
+        subprocess.run(["git", "push", "-q", "origin", "refs/tags/v0.3.1"], cwd=repo, check=True)
+        subprocess.run(["git", "tag", "-d", "v0.3.1"], cwd=repo, check=True, capture_output=True)
+        with patch.object(release_cut, "ALLOWED_REMOTES", frozenset({str(bare)})), self.assertRaisesRegex(ValueError, "already exists"):
+            release_cut.cut_package(
+                repo, "0.3.1", sha, files=release.FILES,
+                stable_check=release.stable, check_sources=release.check, check_tag=release.check_tag,
+            )
+        # Disallowed origin pushurl even when fetch URL matches
+        subprocess.run(["git", "remote", "set-url", "--push", "origin", "https://example.invalid/other.git"], cwd=repo, check=True)
+        with patch.object(release_cut, "ALLOWED_REMOTES", frozenset({str(bare)})), self.assertRaisesRegex(ValueError, "BigCactusLabs/dead-letter"):
+            release_cut.cut_package(
+                repo, "0.3.1", sha, files=release.FILES,
+                stable_check=release.stable, check_sources=release.check, check_tag=release.check_tag,
+            )
+
+    def test_cut_rejects_broken_changelog_link_at_commit(self):
+        repo, bare, sha = self.make_repo(
+            changelog="## [0.3.1] - 2026-09-19\n\n- Broken [link](docs/does-not-exist.md).\n"
+        )
+        with patch.object(release_cut, "ALLOWED_REMOTES", frozenset({str(bare)})), \
+             self.assertRaisesRegex(ValueError, "does not exist in target tree"):
+            release_cut.cut_package(
+                repo, "0.3.1", sha, files=release.FILES,
+                stable_check=release.stable, check_sources=release.check, check_tag=release.check_tag,
+            )
+
+    def test_format_cut_report_text_covers_package_and_plugin_modes(self):
+        pkg_dry = release_cut.format_cut_report({
+            "kind": "package", "published": False, "version": "0.3.1", "tag": "v0.3.1",
+            "title": "dead-letter 0.3.1", "commit": "a" * 40, "changelog_date": "2026-09-19",
+            "notes_sha256": "b" * 64, "rewritten_links": ["README.md"], "commands": [["git", "tag"]],
+        })
+        self.assertIn("DRY-RUN PLAN", pkg_dry)
+        self.assertIn("1 rewritten", pkg_dry)
+        self.assertIn("Re-run with --publish", pkg_dry)
+        plug_dry = release_cut.format_cut_report({
+            "kind": "plugin", "published": False, "version": "0.4.0", "tag": "plugin-v0.4.0",
+            "commit": "a" * 40, "plugin_pin": "0.3.1", "commands": [["git", "tag"]],
+        })
+        self.assertIn("dead-letter==0.3.1", plug_dry)
+        self.assertIn("wait-pypi" if "wait-pypi" in plug_dry else "PyPI readiness", plug_dry)
+
+    def test_cut_publish_tags_pushes_and_creates_release_with_outside_notes(self):
+        repo, bare, sha = self.make_repo()
+        gh_calls: list[list[str]] = []
+        captured_notes: dict[str, str] = {}
+        real_run = release_cut.subprocess.run
+
+        def fake_run(command, **kwargs):
+            if command[0] == "gh":
+                gh_calls.append(command)
+                if command[1:3] == ["auth", "status"]:
+                    return subprocess.CompletedProcess(command, 0, "Logged in", "")
+                if command[1:3] == ["release", "view"]:
+                    return subprocess.CompletedProcess(command, 1, "", "release not found")
+                if command[1:3] == ["release", "create"]:
+                    notes_file = Path(command[command.index("--notes-file") + 1])
+                    self.assertFalse(notes_file.resolve().is_relative_to(repo.resolve()))
+                    captured_notes["body"] = notes_file.read_text(encoding="utf-8")
+                    return subprocess.CompletedProcess(command, 0, "https://github.com/BigCactusLabs/dead-letter/releases/tag/v0.3.1\n", "")
+            return real_run(command, **kwargs)
+
+        with patch.object(release_cut, "ALLOWED_REMOTES", frozenset({str(bare)})), \
+             patch.object(release_cut.subprocess, "run", side_effect=fake_run):
+            report = release_cut.cut_package(
+                repo, "0.3.1", sha, files=release.FILES,
+                stable_check=release.stable, check_sources=release.check, check_tag=release.check_tag,
+                publish=True,
+            )
+
+        self.assertTrue(report["published"])
+        self.assertEqual(report["release_url"], "https://github.com/BigCactusLabs/dead-letter/releases/tag/v0.3.1")
+        self.assertEqual([c[1:3] for c in gh_calls], [["auth", "status"], ["release", "view"], ["release", "create"]])
+        create_cmd = gh_calls[-1]
+        self.assertIn("--verify-tag", create_cmd)
+        self.assertIn("--latest", create_cmd)
+        self.assertIn("dead-letter 0.3.1", create_cmd)
+        self.assertEqual(
+            captured_notes["body"],
+            "### Added\n\n- Added release guide in [README](https://github.com/BigCactusLabs/dead-letter/blob/v0.3.1/README.md).\n",
+        )
+        remote_peeled = subprocess.run(
+            ["git", "rev-parse", "refs/tags/v0.3.1^{commit}"], cwd=bare, check=True, text=True, capture_output=True
+        ).stdout.strip()
+        self.assertEqual(remote_peeled, sha)
+
+    def test_cut_publish_fails_before_tagging_if_release_view_errors_or_exists(self):
+        for view_result in (
+            subprocess.CompletedProcess(["gh"], 0, '{"tagName":"v0.3.1"}', ""),
+            subprocess.CompletedProcess(["gh"], 1, "", "HTTP 500: server error"),
+        ):
+            with self.subTest(rc=view_result.returncode):
+                repo, bare, sha = self.make_repo()
+                real_run = release_cut.subprocess.run
+
+                def fake_run(command, **kwargs):
+                    if command[0] == "gh":
+                        if command[1:3] == ["auth", "status"]:
+                            return subprocess.CompletedProcess(command, 0, "ok", "")
+                        if command[1:3] == ["release", "view"]:
+                            return view_result
+                    return real_run(command, **kwargs)
+
+                with patch.object(release_cut, "ALLOWED_REMOTES", frozenset({str(bare)})), \
+                     patch.object(release_cut.subprocess, "run", side_effect=fake_run), \
+                     self.assertRaises(ValueError):
+                    release_cut.cut_package(
+                        repo, "0.3.1", sha, files=release.FILES,
+                        stable_check=release.stable, check_sources=release.check, check_tag=release.check_tag,
+                        publish=True,
+                    )
+                tags = subprocess.run(["git", "tag", "-l"], cwd=repo, check=True, text=True, capture_output=True).stdout.strip()
+                self.assertEqual(tags, "")
+
+    def test_cut_publish_reports_recovery_if_release_create_fails_after_push(self):
+        repo, bare, sha = self.make_repo()
+        real_run = release_cut.subprocess.run
+
+        def fake_run(command, **kwargs):
+            if command[0] == "gh":
+                if command[1:3] == ["auth", "status"]:
+                    return subprocess.CompletedProcess(command, 0, "ok", "")
+                if command[1:3] == ["release", "view"]:
+                    return subprocess.CompletedProcess(command, 1, "", "release not found")
+                if command[1:3] == ["release", "create"]:
+                    return subprocess.CompletedProcess(command, 1, "", "API timeout")
+            return real_run(command, **kwargs)
+
+        with patch.object(release_cut, "ALLOWED_REMOTES", frozenset({str(bare)})), \
+             patch.object(release_cut.subprocess, "run", side_effect=fake_run), \
+             self.assertRaisesRegex(ValueError, "Do not re-tag"):
+            release_cut.cut_package(
+                repo, "0.3.1", sha, files=release.FILES,
+                stable_check=release.stable, check_sources=release.check, check_tag=release.check_tag,
+                publish=True,
+            )
+
+    def test_cut_plugin_dry_run_and_publish_wait_for_pypi_before_tagging(self):
+        data = sources()
+        for name in ("plugin/.claude-plugin/plugin.json", "plugin/.mcp.json"):
+            data[name] = data[name].replace("0.3.1", "0.4.0")
+        data = with_pin(data, "0.3.0")
+        repo, bare, sha = self.make_repo(data=data)
+
+        # Dry-run makes zero writes and never calls wait_pypi.
+        wait_calls: list[str] = []
+        with patch.object(release_cut, "ALLOWED_REMOTES", frozenset({str(bare)})):
+            dry = release_cut.cut_plugin(
+                repo, "0.4.0", sha, files=release.FILES,
+                stable_check=release.stable, check_sources=release.check, check_tag=release.check_tag,
+                wait_pypi=wait_calls.append, publish=False,
+            )
+        self.assertFalse(dry["published"])
+        self.assertEqual(dry["tag"], "plugin-v0.4.0")
+        self.assertEqual(dry["plugin_pin"], "0.3.0")
+        self.assertEqual(wait_calls, [])
+
+        # If wait_pypi fails, no tag is created.
+        with patch.object(release_cut, "ALLOWED_REMOTES", frozenset({str(bare)})), \
+             self.assertRaisesRegex(ValueError, "not ready"):
+            release_cut.cut_plugin(
+                repo, "0.4.0", sha, files=release.FILES,
+                stable_check=release.stable, check_sources=release.check, check_tag=release.check_tag,
+                wait_pypi=lambda v: (_ for _ in ()).throw(ValueError("not ready")), publish=True,
+            )
+        tags = subprocess.run(["git", "tag", "-l"], cwd=repo, check=True, text=True, capture_output=True).stdout.strip()
+        self.assertEqual(tags, "")
+
+        # When wait_pypi succeeds, plugin tag is created and pushed without invoking gh.
+        with patch.object(release_cut, "ALLOWED_REMOTES", frozenset({str(bare)})):
+            pub = release_cut.cut_plugin(
+                repo, "0.4.0", sha, files=release.FILES,
+                stable_check=release.stable, check_sources=release.check, check_tag=release.check_tag,
+                wait_pypi=wait_calls.append, publish=True,
+            )
+        self.assertTrue(pub["published"])
+        self.assertEqual(wait_calls, ["0.3.0"])
+        remote_peeled = subprocess.run(
+            ["git", "rev-parse", "refs/tags/plugin-v0.4.0^{commit}"], cwd=bare, check=True, text=True, capture_output=True
+        ).stdout.strip()
+        self.assertEqual(remote_peeled, sha)
 
 
 if __name__ == "__main__":

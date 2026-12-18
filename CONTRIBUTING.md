@@ -32,14 +32,17 @@ Use the shared runner after setup:
 python scripts/verify.py quick
 python scripts/verify.py full
 python scripts/verify.py packaging
+python scripts/verify.py workflows
 ```
 
 `full` covers the source suites and validators; `packaging` separately builds
-and tests installed artifacts outside the checkout. Independent checks keep
-running after failures. JSON goes to stdout, logs to stderr; exit 0 is all
-passed, 1 is a failure, and 2 is unable to run without a test failure. Missing
-`gh`/Node is never silently skipped. CI reuses `--suite` selections from this
-runner. See [Verification](docs/reference/verification.md) for exact coverage,
+and tests installed artifacts outside the checkout; `workflows` runs
+`actionlint` (requiring `shellcheck`), pinned `zizmor`, and workflow security
+tests. Independent checks keep running after failures. JSON goes to stdout,
+logs to stderr; exit 0 is all passed, 1 is a failure, and 2 is unable to run
+without a test failure. Missing `gh`/Node or `actionlint`/`shellcheck` is never
+silently skipped. CI reuses `--suite` selections from this runner. See
+[Verification](docs/reference/verification.md) for exact coverage,
 prerequisites, JSON fields, and testing existing artifacts without rebuilding.
 
 Individual commands remain useful for focused debugging:

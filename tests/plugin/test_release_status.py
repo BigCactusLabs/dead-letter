@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -79,7 +80,41 @@ class MemoryClient(e.Client):
             "type": "file", "encoding": "base64", "sha": blob, "size": len(body), "content": base64.b64encode(body).decode()}
 
 
-def fixture(pin=VERSION, tap_version=VERSION, launcher="dead-letter"):
+def hosted_ard_payload(version=VERSION, *, include_extra=False):
+    entries = [
+        {
+            "identifier": s.ARD_MCP_ID,
+            "displayName": "dead-letter MCP server",
+            "type": "application/mcp-server-card+json",
+            "url": f"https://github.com/{e.REPO}/releases/download/v{version}/dead-letter-server-{version}.json",
+            "version": version,
+            "metadata": {
+                "registry": f"https://registry.modelcontextprotocol.io/v0.1/servers/io.github.BigCactusLabs%2Fdead-letter/versions/{version}",
+                "package": f"https://pypi.org/project/dead-letter/{version}/",
+            },
+        },
+        {
+            "identifier": s.ARD_SKILL_ID,
+            "displayName": "dead-letter Agent Skill",
+            "type": "application/agent-skills+md",
+            "url": f"https://raw.githubusercontent.com/{e.REPO}/v{version}/skills/dead-letter/SKILL.md",
+            "version": version,
+            "metadata": {
+                "install": f"gh skill install {e.REPO} dead-letter@v{version}",
+            },
+        },
+    ]
+    if include_extra:
+        entries.insert(0, {
+            "identifier": "urn:air:bigcactuslabs.xyz:field-notes:correspondence",
+            "type": "text/html",
+            "url": "https://bigcactuslabs.xyz/field-notes/",
+            "version": "1.0.0",
+        })
+    return {"entries": entries}
+
+
+def fixture(pin=VERSION, tap_version=VERSION, launcher="dead-letter", ard_version=VERSION):
     client = MemoryClient()
     r = client.responses
     r[PYPI] = python_release()
@@ -117,6 +152,7 @@ def fixture(pin=VERSION, tap_version=VERSION, launcher="dead-letter"):
     client.add_file(e.REPO, "plugin/.claude-plugin/plugin.json", json.dumps({"version": "9.0.0"}))
     client.add_file(e.REPO, "plugin/.mcp.json", json.dumps({"mcpServers": {"dead-letter": {"command": "uvx", "args": ["--from", f"{launcher}=={pin}"]}}}))
     client.add_file(e.TAP, "Formula/dead-letter.rb", formula_text(tap_version))
+    r[e.HOSTED_ARD] = hosted_ard_payload(ard_version)
     return client, checksums, image_digest
 
 
@@ -129,7 +165,7 @@ class StatusTests(unittest.TestCase):
 
     def test_all_channels_verified_and_no_latest(self):
         report = self.report()
-        self.assertEqual(report["counts"]["verified"], 6)
+        self.assertEqual(report["counts"]["verified"], 7)
         self.assertEqual(report["exit_code"], 0)
         self.assertTrue(all("latest" not in url for url in self.client.calls))
         self.assertNotIn("SYNTHETIC_TOKEN", json.dumps(report))
@@ -145,7 +181,7 @@ class StatusTests(unittest.TestCase):
         report = self.report()
         self.assertEqual(report["channels"]["pypi"]["status"], "unable-to-verify")
         self.assertEqual(report["channels"]["github-release"]["status"], "verified")
-        self.assertEqual(len(report["channels"]), 6)
+        self.assertEqual(len(report["channels"]), 7)
 
     def test_pypi_checksum_conflict(self):
         self.client.responses[PYPI]["urls"][0]["digests"]["sha256"] = "d" * 64
@@ -358,6 +394,71 @@ class StatusTests(unittest.TestCase):
             self.assertEqual(release.main(["--root", "/missing-checkout", "status", "--version", VERSION, "--json"]), 0)
             self.assertEqual(json.loads(out.getvalue()), report)
 
+    def test_hosted_ard_verified_ignores_extra_site_entries(self):
+        self.client.responses[e.HOSTED_ARD] = hosted_ard_payload(VERSION, include_extra=True)
+        row = self.report()["channels"]["hosted-ard"]
+        self.assertEqual(row["status"], "verified")
+        self.assertEqual(row["evidence"]["hosted_version"], VERSION)
+        self.assertEqual(row["evidence"]["url"], e.HOSTED_ARD)
+
+    def test_hosted_ard_deferred_when_valid_other_version(self):
+        self.client.responses[e.HOSTED_ARD] = hosted_ard_payload("1.2.2", include_extra=True)
+        report = self.report()
+        row = report["channels"]["hosted-ard"]
+        self.assertEqual(row["status"], "deferred")
+        self.assertEqual(row["evidence"]["hosted_version"], "1.2.2")
+        self.assertEqual(report["exit_code"], 0)
+
+    def test_hosted_ard_conflicts_on_missing_duplicate_type_version_or_url(self):
+        base = hosted_ard_payload(VERSION)
+
+        def mutate_and_check(fn, label):
+            with self.subTest(case=label):
+                payload = deepcopy(base)
+                fn(payload)
+                self.client.responses[e.HOSTED_ARD] = payload
+                self.assertEqual(self.report()["channels"]["hosted-ard"]["status"], "conflicting")
+
+        mutate_and_check(lambda d: d["entries"].pop(), "missing-skill")
+        mutate_and_check(lambda d: d["entries"].pop(0), "missing-mcp")
+        mutate_and_check(lambda d: d["entries"].append(deepcopy(d["entries"][0])), "duplicate-mcp")
+        mutate_and_check(lambda d: d["entries"][0].update(type="application/json"), "bad-mcp-type")
+        mutate_and_check(lambda d: d["entries"][1].update(type="text/markdown"), "bad-skill-type")
+        mutate_and_check(lambda d: d["entries"][0].update(version="1.2.3-rc1"), "prerelease-version")
+        mutate_and_check(lambda d: d["entries"][1].update(version="1.2.2"), "disagreeing-versions")
+        mutate_and_check(lambda d: d["entries"][0].update(url="https://example.test/server.json"), "bad-mcp-url")
+        mutate_and_check(lambda d: d["entries"][0]["metadata"].update(registry="https://example.test/reg"), "bad-registry-url")
+        mutate_and_check(lambda d: d["entries"][0]["metadata"].update(package="https://pypi.org/project/dead-letter/9.9.9/"), "bad-package-url")
+        mutate_and_check(lambda d: d["entries"][1].update(url="https://example.test/SKILL.md"), "bad-skill-url")
+        mutate_and_check(lambda d: d["entries"][1]["metadata"].update(install="gh skill install other/repo dead-letter@v1.2.3"), "bad-install")
+        mutate_and_check(lambda d: d["entries"][0].update(metadata=None), "non-dict-metadata")
+
+    def test_hosted_ard_403_is_unable_to_verify_and_never_sends_gh_token(self):
+        client = e.Client(token="SECRET")
+        client.opener = Mock()
+        client.opener.open.side_effect = HTTPError(e.HOSTED_ARD, 403, "Forbidden", {}, None)
+        row = s.guarded(s.hosted_ard, client, VERSION)
+        self.assertEqual(row["status"], "unable-to-verify")
+        request = client.opener.open.call_args.args[0]
+        self.assertFalse(request.has_header("Authorization"))
+        self.assertEqual(request.get_header("User-agent"), "dead-letter-release-status/1")
+
+        client_ok = e.Client(token="SECRET")
+        response = Mock()
+        response.status, response.headers = 200, {}
+        response.read.return_value = json.dumps(hosted_ard_payload(VERSION)).encode()
+        client_ok.opener = Mock()
+        client_ok.opener.open.return_value.__enter__ = Mock(return_value=response)
+        client_ok.opener.open.return_value.__exit__ = Mock(return_value=False)
+        self.assertEqual(s.hosted_ard(client_ok, VERSION)["status"], "verified")
+        request_ok = client_ok.opener.open.call_args.args[0]
+        self.assertFalse(request_ok.has_header("Authorization"))
+        self.assertEqual(request_ok.get_header("User-agent"), "dead-letter-release-status/1")
+
+    def test_hosted_ard_malformed_entries_is_unable_to_verify(self):
+        self.client.responses[e.HOSTED_ARD] = {"entries": "not-a-list"}
+        self.assertEqual(self.report()["channels"]["hosted-ard"]["status"], "unable-to-verify")
+
 
 class EvidenceTests(unittest.TestCase):
     def test_checksums_are_version_bound_and_reject_unsafe_duplicate_zero(self):
@@ -540,6 +641,131 @@ class GuardedEvidenceTests(unittest.TestCase):
         self.assertEqual(outcome["status"], "unable-to-verify")
         self.assertEqual(outcome["evidence"]["error_type"], "AttributeError")
         self.assertIn("no attribute", outcome["evidence"]["error"])
+
+
+class RunChecksumsAndLedgerTests(unittest.TestCase):
+    def _sums_text(self, version=VERSION):
+        return (
+            f"{'b' * 64}  dead_letter-{version}.tar.gz\n"
+            f"{'c' * 64}  dead_letter-{version}-py3-none-any.whl\n"
+        )
+
+    def test_fetch_run_checksums_auto_discovers_matching_tag_run(self):
+        head_sha = "1" * 40
+        runs = [
+            {"databaseId": 999, "headSha": "2" * 40, "headBranch": "v9.9.9", "status": "completed", "conclusion": "success", "url": "https://github.com/x/y/runs/999"},
+            {"databaseId": 12345, "headSha": head_sha, "headBranch": f"v{VERSION}", "status": "completed", "conclusion": "success", "url": f"https://github.com/{e.REPO}/actions/runs/12345"},
+        ]
+        commands = []
+
+        def fake_run(cmd, **kwargs):
+            commands.append(cmd)
+            if cmd[:3] == ["gh", "run", "list"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(runs), stderr="")
+            if cmd[:3] == ["gh", "run", "download"]:
+                dest = Path(cmd[cmd.index("-D") + 1])
+                (dest / "SHA256SUMS").write_text(self._sums_text(), encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            raise AssertionError(f"unexpected command: {cmd}")
+
+        for run_id_arg in (None, "auto"):
+            commands.clear()
+            with self.subTest(run_id=run_id_arg), patch.object(s.subprocess, "run", side_effect=fake_run):
+                sums, info = s.fetch_run_checksums(VERSION, run_id_arg)
+            self.assertEqual(sums[f"dead_letter-{VERSION}.tar.gz"], "b" * 64)
+            self.assertEqual(sums[f"dead_letter-{VERSION}-py3-none-any.whl"], "c" * 64)
+            self.assertEqual(info, {
+                "run_id": "12345",
+                "head_sha": head_sha,
+                "run_url": f"https://github.com/{e.REPO}/actions/runs/12345",
+                "artifact": f"python-package-{head_sha}",
+            })
+            self.assertEqual(commands[0][:5], ["gh", "run", "list", "--repo", e.REPO])
+            self.assertIn(f"python-package-{head_sha}", commands[1])
+
+    def test_fetch_run_checksums_explicit_run_id_and_rejections(self):
+        head_sha = "3" * 40
+        run_view = {
+            "databaseId": 54321,
+            "headSha": head_sha,
+            "headBranch": f"v{VERSION}",
+            "status": "completed",
+            "conclusion": "success",
+            "url": f"https://github.com/{e.REPO}/actions/runs/54321",
+        }
+
+        def fake_run(cmd, **kwargs):
+            if cmd[:3] == ["gh", "run", "view"]:
+                return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(run_view), stderr="")
+            if cmd[:3] == ["gh", "run", "download"]:
+                dest = Path(cmd[cmd.index("-D") + 1])
+                (dest / "SHA256SUMS").write_text(self._sums_text(), encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+            raise AssertionError(f"unexpected command: {cmd}")
+
+        with patch.object(s.subprocess, "run", side_effect=fake_run):
+            sums, info = s.fetch_run_checksums(VERSION, "54321")
+        self.assertEqual(info["run_id"], "54321")
+        self.assertEqual(len(sums), 2)
+
+        # Reject non-digit run_id before invoking subprocess.
+        with patch.object(s.subprocess, "run", side_effect=AssertionError("should not invoke gh")):
+            with self.assertRaises(e.Unavailable):
+                s.fetch_run_checksums(VERSION, "54321;rm")
+
+        # Reject wrong-version run.
+        wrong_view = {**run_view, "headBranch": "v9.9.9"}
+        with patch.object(s.subprocess, "run", return_value=subprocess.CompletedProcess(["gh"], 0, stdout=json.dumps(wrong_view), stderr="")):
+            with self.assertRaises(e.Conflict):
+                s.fetch_run_checksums(VERSION, "54321")
+
+        # Reject gh failure or missing matching run.
+        with patch.object(s.subprocess, "run", return_value=subprocess.CompletedProcess(["gh"], 1, stdout="", stderr="err")):
+            with self.assertRaises(e.Unavailable):
+                s.fetch_run_checksums(VERSION, None)
+        with patch.object(s.subprocess, "run", return_value=subprocess.CompletedProcess(["gh"], 0, stdout="[]", stderr="")):
+            with self.assertRaises(e.Unavailable):
+                s.fetch_run_checksums(VERSION, None)
+
+        # Reject invalid headSha.
+        bad_sha_view = {**run_view, "headSha": "not-a-sha"}
+        with patch.object(s.subprocess, "run", return_value=subprocess.CompletedProcess(["gh"], 0, stdout=json.dumps(bad_sha_view), stderr="")):
+            with self.assertRaises(e.Unavailable):
+                s.fetch_run_checksums(VERSION, "54321")
+
+    def test_render_ledger_includes_all_nine_rows_statuses_and_evidence(self):
+        client, checksums, image_digest = fixture(pin="1.2.2", ard_version="1.2.2")
+        report = s.collect(VERSION, client=client, now=NOW, checksums=checksums)
+        run_info = {
+            "run_id": "12345",
+            "head_sha": SHA,
+            "run_url": f"https://github.com/{e.REPO}/actions/runs/12345",
+            "artifact": f"python-package-{SHA}",
+        }
+        ledger = s.render_ledger(report, run_info=run_info)
+        for row_name in ("Source", "Python build", "PyPI", "MCPB", "OCI", "Registry", "Plugin", "Homebrew", "Discovery"):
+            self.assertIn(f"| {row_name} |", ledger)
+        self.assertIn("`verified`", ledger)
+        self.assertIn("`deferred`", ledger)
+        self.assertIn(image_digest, ledger)
+        self.assertIn(f"python-package-{SHA}", ledger)
+        self.assertIn("Manual GUI/host testing still required", ledger)
+
+        # print_report supports as_markdown=True and rejects conflicting output flags.
+        with patch("sys.stdout", new_callable=io.StringIO) as out:
+            s.print_report(report, as_markdown=True, run_info=run_info)
+        self.assertEqual(out.getvalue().strip(), ledger)
+        with self.assertRaises(ValueError):
+            s.print_report(report, as_json=True, as_markdown=True)
+
+        # Without run_info and with a missing channel, ledger records manual/attention items.
+        client_missing, _, _ = fixture()
+        client_missing.responses.pop(GITHUB)
+        report_missing = s.collect(VERSION, client=client_missing, now=NOW)
+        ledger_missing = s.render_ledger(report_missing)
+        self.assertIn("| Source | `manual` |", ledger_missing)
+        self.assertIn("| Python build | `unable-to-verify` |", ledger_missing)
+        self.assertIn("**Needs attention:**", ledger_missing)
 
 
 if __name__ == "__main__":

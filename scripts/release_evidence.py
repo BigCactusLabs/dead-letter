@@ -18,7 +18,9 @@ API = "https://api.github.com/repos/"
 SERVER = "io.github.BigCactusLabs/dead-letter"
 IMAGE = "ghcr.io/bigcactuslabs/dead-letter"
 HOSTS = frozenset({"api.github.com", "github.com", "release-assets.githubusercontent.com",
-                   "pypi.org", "files.pythonhosted.org", "ghcr.io", "registry.modelcontextprotocol.io"})
+                   "pypi.org", "files.pythonhosted.org", "ghcr.io", "registry.modelcontextprotocol.io",
+                   "bigcactuslabs.xyz"})
+HOSTED_ARD = "https://bigcactuslabs.xyz/.well-known/ard.json"
 MAX_BYTES = 64 * 1024 * 1024
 HEX = re.compile(r"[0-9a-f]{64}")
 SEMVER = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")

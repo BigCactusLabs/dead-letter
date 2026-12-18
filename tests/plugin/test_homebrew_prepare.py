@@ -1,20 +1,26 @@
 """Exercise tap preparation with real local Git and fake brew/pip/remote writes."""
 from __future__ import annotations
 
+import contextlib
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import hashlib
+import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import homebrew_prepare as h
+import homebrew_verify as hv
 from release_evidence import Conflict, Unavailable, formula
+from smoke_mcpb import PUBLISHED_TOOLS
 
 VERSION = "1.2.3"
 BODY = b"synthetic wheel; never imported or installed"
@@ -516,6 +522,200 @@ class HomebrewTests(unittest.TestCase):
             h.open_pr(self.tap, self.output, self.recipe, packet["diff_sha256"])
         self.assertIn("macosx_15_0_arm64", captured_body[0])
         self.assertNotIn("macosx_99_0_arm64", captured_body[0])
+
+
+class HomebrewVerifyTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name).resolve()
+        self.fake_bin = self.root / "fake-bin"
+        self.fake_bin.mkdir()
+        self.prefix = self.root / "brew-prefix"
+        self.prefix_bin = self.prefix / "bin"
+        self.prefix_bin.mkdir(parents=True)
+        self.state_path = self.root / "state.json"
+        self.log_path = self.root / "calls.jsonl"
+        self.state = {
+            "prefix": str(self.prefix),
+            "installed_versions": "",
+            "fail_brew": [],
+            "doctor_exit": 1,
+            "doctor_stdout": json.dumps({
+                "version": VERSION,
+                "checks": [{"name": "ui_extras", "status": "err"}],
+            }),
+            "mcp_tools": sorted(PUBLISHED_TOOLS),
+        }
+        self._write_state()
+        self._install_fake_executables()
+
+    def _write_state(self):
+        self.state_path.write_text(json.dumps(self.state), encoding="utf-8")
+
+    def _install_fake_executables(self):
+        brew_script = f"""#!{sys.executable}
+import json, os, pathlib, sys
+state = json.loads(pathlib.Path({str(self.state_path)!r}).read_text(encoding="utf-8"))
+with pathlib.Path({str(self.log_path)!r}).open("a", encoding="utf-8") as log:
+    log.write(json.dumps({{
+        "argv": sys.argv[1:],
+        "gh_token": os.environ.get("GH_TOKEN"),
+        "github_token": os.environ.get("GITHUB_TOKEN"),
+        "hb_token": os.environ.get("HOMEBREW_GITHUB_API_TOKEN"),
+        "no_auto_update": os.environ.get("HOMEBREW_NO_AUTO_UPDATE"),
+        "no_analytics": os.environ.get("HOMEBREW_NO_ANALYTICS"),
+    }}) + "\\n")
+sub = sys.argv[1] if len(sys.argv) > 1 else ""
+if sub in state.get("fail_brew", []):
+    sys.stderr.write(f"Error: brew {{sub}} failed\\n")
+    raise SystemExit(1)
+if sub == "list":
+    out = state.get("installed_versions", "")
+    if out:
+        sys.stdout.write(out + "\\n")
+    raise SystemExit(0 if out else 1)
+if sub == "--prefix":
+    sys.stdout.write(state["prefix"] + "\\n")
+    raise SystemExit(0)
+raise SystemExit(0)
+"""
+        dead_letter_script = f"""#!{sys.executable}
+import json, pathlib, sys
+state = json.loads(pathlib.Path({str(self.state_path)!r}).read_text(encoding="utf-8"))
+cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+if cmd == "doctor":
+    sys.stdout.write(state["doctor_stdout"])
+    raise SystemExit(state["doctor_exit"])
+if cmd == "convert":
+    out_idx = sys.argv.index("--output") + 1
+    out_path = pathlib.Path(sys.argv[out_idx])
+    out_path.write_text("---\\nsubject: Synthetic\\n---\\n\\nBody\\n", encoding="utf-8")
+    raise SystemExit(0)
+raise SystemExit(2)
+"""
+        mcp_script = f"""#!{sys.executable}
+import json, pathlib, sys
+state = json.loads(pathlib.Path({str(self.state_path)!r}).read_text(encoding="utf-8"))
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    method = msg.get("method")
+    if method == "initialize":
+        result = {{"protocolVersion": "2025-03-26", "capabilities": {{}}, "serverInfo": {{"name": "fake", "version": "1"}}}}
+    elif method == "tools/list":
+        result = {{"tools": [{{"name": name}} for name in state["mcp_tools"]]}}
+    else:
+        result = {{}}
+    sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": result}}) + "\\n")
+    sys.stdout.flush()
+"""
+        for path, content in (
+            (self.fake_bin / "brew", brew_script),
+            (self.prefix_bin / "dead-letter", dead_letter_script),
+            (self.prefix_bin / "dead-letter-mcp", mcp_script),
+        ):
+            path.write_text(content, encoding="utf-8")
+            path.chmod(0o755)
+
+    def _run_verify(self, **kwargs):
+        env_patch = {
+            "PATH": f"{self.fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+            "GH_TOKEN": "secret-gh",
+            "GITHUB_TOKEN": "secret-github",
+            "HOMEBREW_GITHUB_API_TOKEN": "secret-hb",
+        }
+        with patch.dict(os.environ, env_patch, clear=False):
+            return hv.verify_homebrew(**kwargs)
+
+    def _recorded_calls(self):
+        return [json.loads(line) for line in self.log_path.read_text(encoding="utf-8").splitlines() if line]
+
+    def test_full_passing_run_and_env_hygiene(self):
+        report = self._run_verify(version=VERSION)
+        self.assertEqual(report["exit_code"], 0)
+        self.assertEqual(report["formula"], hv.BREW_NAME)
+        self.assertEqual(report["version"], VERSION)
+        self.assertEqual(report["counts"], {"passed": 10, "failed": 0, "skipped": 0, "could-not-run": 0})
+        self.assertEqual([c["status"] for c in report["checks"]], ["passed"] * 10)
+        install_check = next(c for c in report["checks"] if c["name"] == "brew-install")
+        self.assertEqual(install_check["command"], ["brew", "install", "--build-from-source", hv.BREW_NAME])
+        for call in self._recorded_calls():
+            self.assertIsNone(call["gh_token"])
+            self.assertIsNone(call["github_token"])
+            self.assertIsNone(call["hb_token"])
+            self.assertEqual(call["no_auto_update"], "1")
+            self.assertEqual(call["no_analytics"], "1")
+
+    def test_doctor_nonzero_exit_with_valid_json_passes_and_reinstall_selected(self):
+        self.state["installed_versions"] = f"dead-letter {VERSION}"
+        self.state["doctor_exit"] = 1
+        self._write_state()
+        report = self._run_verify(version=VERSION)
+        self.assertEqual(report["exit_code"], 0)
+        by_name = {c["name"]: c for c in report["checks"]}
+        self.assertEqual(by_name["doctor-json"]["status"], "passed")
+        self.assertEqual(by_name["brew-install"]["command"], ["brew", "reinstall", "--build-from-source", hv.BREW_NAME])
+
+    def test_ui_present_fails_ui_absent(self):
+        ui_bin = self.prefix_bin / "dead-letter-ui"
+        ui_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        ui_bin.chmod(0o755)
+        report = self._run_verify(version=VERSION)
+        self.assertEqual(report["exit_code"], 1)
+        by_name = {c["name"]: c for c in report["checks"]}
+        self.assertEqual(by_name["ui-absent"]["status"], "failed")
+
+    def test_mcp_missing_tool_fails_mcp_stdio(self):
+        self.state["mcp_tools"] = sorted(PUBLISHED_TOOLS - {"convert_mbox"})
+        self._write_state()
+        report = self._run_verify(version=VERSION)
+        self.assertEqual(report["exit_code"], 1)
+        by_name = {c["name"]: c for c in report["checks"]}
+        self.assertEqual(by_name["mcp-stdio"]["status"], "failed")
+        self.assertIn("convert_mbox", by_name["mcp-stdio"]["detail"])
+
+    def test_missing_brew_returns_exit_2_could_not_run(self):
+        empty_dir = self.root / "empty-path"
+        empty_dir.mkdir()
+        with patch.dict(os.environ, {"PATH": str(empty_dir)}, clear=False):
+            report = hv.verify_homebrew(version=VERSION)
+        self.assertEqual(report["exit_code"], 2)
+        self.assertIsNone(report["version"])
+        self.assertEqual(report["counts"]["could-not-run"], 1)
+        self.assertEqual(report["checks"][0]["status"], "could-not-run")
+
+    def test_markdown_and_execute_rendering(self):
+        report = self._run_verify(version=VERSION)
+        markdown = hv.format_report(report, as_markdown=True)
+        self.assertIn("- [ ] Review the formula diff", markdown)
+        self.assertIn(f"- [x] `brew audit --strict {hv.BREW_NAME}`.", markdown)
+        self.assertIn(f"- [x] `brew install --build-from-source {hv.BREW_NAME}` (or reinstall).", markdown)
+        self.assertIn(
+            f"- [x] `brew test {hv.BREW_NAME}` and `brew linkage --test {hv.BREW_NAME}`.",
+            markdown,
+        )
+        self.assertIn("- [x] Convert a synthetic `.eml` on native Apple silicon", markdown)
+        self.assertIn("- [x] Verify `dead-letter-mcp` is installed", markdown)
+        self.assertIn("- [x] Verify `dead-letter-ui` was not installed", markdown)
+        self.assertIn("- [ ] Rerun `release.py status`", markdown)
+
+        self.state["fail_brew"] = ["audit"]
+        self._write_state()
+        stdout = io.StringIO()
+        args = SimpleNamespace(version=VERSION, reinstall=False, skip_install=True, fixture=None, json=False, markdown=True)
+        with patch.dict(os.environ, {"PATH": f"{self.fake_bin}{os.pathsep}{os.environ.get('PATH', '')}"}, clear=False), \
+                contextlib.redirect_stdout(stdout):
+            code = hv.execute(args)
+        self.assertEqual(code, 1)
+        failed_md = stdout.getvalue()
+        self.assertIn(f"- [ ] `brew audit --strict {hv.BREW_NAME}`.", failed_md)
+        self.assertIn(f"- [ ] `brew install --build-from-source {hv.BREW_NAME}` (or reinstall).", failed_md)
+        self.assertIn("- [x] Verify `dead-letter-ui` was not installed", failed_md)
 
 
 if __name__ == "__main__":

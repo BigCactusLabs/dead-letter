@@ -12,6 +12,7 @@ After `uv sync --extra dev --locked`:
 python scripts/verify.py quick
 python scripts/verify.py full
 python scripts/verify.py packaging
+python scripts/verify.py workflows
 ```
 
 | Mode | Checks |
@@ -19,13 +20,15 @@ python scripts/verify.py packaging
 | `quick` | Core, backend, frontend entrypoint syntax |
 | `full` | Core, backend, plugin contracts, pinned plugin schema validator, Agent Skill dry run, frontend tests/syntax, offline release metadata |
 | `packaging` | Build wheel/sdist once, check embedded README metadata and checksums, `twine check --strict`, eight isolated installed-package probes |
+| `workflows` | `actionlint -color` (requires `shellcheck`), pinned `zizmor==1.30.1`, and `tests/plugin/test_workflow_security.py` |
 
 For a shared-interface or release-preparation change, run `full` **and**
 `packaging`. `full` is not an assertion that every possible distribution or
 client was tested. MCPB's three-OS matrix, native Docker architectures, docs
-links, workflow lint, the optional-SDK
+links, the optional-SDK
 [analysis contract workflow](../../.github/workflows/typesafe-contracts.yml),
-and fresh GUI-client installation remain separate checks.
+and fresh GUI-client installation remain separate checks; workflow lint and
+security tests run through `workflows` rather than `full`.
 Missing a Docker daemon is not a passing container test; record it as unverified.
 
 CI calls the same command definitions rather than copying them into shell:
@@ -64,20 +67,20 @@ syntax, expressions, action inputs, and embedded shell checks, plus
 **zizmor 1.30.1** with its intended CI **regular** persona. These tools
 complement the repository-specific workflow tests; they do not replace them.
 
-From the repository root, with actionlint 1.7.12 and ShellCheck installed:
+From the repository root, with actionlint 1.7.12 and ShellCheck installed, run
+the three checks through the shared runner:
 
 ```bash
-actionlint -version
-command -v shellcheck
-shellcheck --version
-actionlint -color
-uv tool run --from zizmor==1.30.1 zizmor --no-progress --persona=regular .github/workflows
-uv run --locked --no-sync pytest -q tests/plugin/test_workflow_security.py
+python scripts/verify.py workflows
 ```
 
-Run both linters even when the first fails. CI enforces their exit codes and
-checks that ShellCheck is installed, because actionlint otherwise skips that
-integration. A local missing tool is **not tested**, not a clean audit.
+The runner checks that both `actionlint` and `shellcheck` are on `PATH` before
+executing `actionlint -color` (marking `actionlint` as `could-not-run` if
+either is absent, since `actionlint` otherwise skips ShellCheck integration),
+then runs pinned `zizmor==1.30.1 --persona=regular` and
+`tests/plugin/test_workflow_security.py` even if an earlier check fails.
+
+A local missing tool is **not tested**, not a clean audit.
 Zizmor's online checks use `GH_TOKEN` for GitHub metadata; keep it read-only.
 An offline/unauthenticated audit is not equivalent to the authenticated CI
 check of pinned action refs. Do not use `--no-exit-codes` or SARIF output as

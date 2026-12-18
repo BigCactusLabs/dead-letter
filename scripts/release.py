@@ -1,20 +1,23 @@
-"""Release metadata checks, dry-run preparation, and immutable asset uploads.
+"""Release metadata checks, dry-run preparation, guarded cutting, and asset uploads.
 
-Use Python 3.12+. `check` and `prepare` are offline; preparation prints a patch
-for review and `git apply`. `wait-pypi` reads the network; `upload-assets` can
-write GitHub release assets. No command tags or publishes a Python package.
-`status` is GET-only. `homebrew-prepare` prints a plan unless --write or
---open-pr is explicitly selected; it never merges. See docs/reference/publishing.md.
+Use Python 3.12+. `check`, `prepare`, `prepare-plugin`, and `release-notes` are
+offline; preparation prints a patch for review and `git apply`. `wait-pypi` reads
+the network; `upload-assets` writes immutable GitHub release assets. `cut` and
+`cut-plugin` print a verified dry-run plan by default and only tag, push, or
+create a GitHub release when `--publish` is explicitly passed. `status` is
+GET-only. `homebrew-prepare` prints a plan unless --write or --open-pr is
+explicitly selected; it never merges. See docs/reference/publishing.md.
 """
 from __future__ import annotations
 
 import argparse
 import ast
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import difflib
 import hashlib
 import json
 import re
+import shutil
 import sys
 import subprocess
 import tempfile
@@ -263,10 +266,35 @@ def prepare_plugin(sources: dict[str, str], plugin_version: str, pin: str | None
     return result
 
 
-def patch(before: dict[str, str], after: dict[str, str]) -> str:
+def promote_changelog(changelog: str, version: str, release_date: str) -> str:
+    """Promote non-empty `## [Unreleased]` notes into a dated `## [X.Y.Z] - YYYY-MM-DD` section."""
+    stable(version)
+    try:
+        parsed = date.fromisoformat(release_date)
+    except ValueError:
+        raise ValueError(f"expected YYYY-MM-DD release date, got {release_date!r}") from None
+    if parsed.isoformat() != release_date:
+        raise ValueError(f"expected YYYY-MM-DD release date, got {release_date!r}")
+    if re.search(rf"^## \[{re.escape(version)}\](?:\s|$)", changelog, re.MULTILINE):
+        raise ValueError(f"CHANGELOG.md already has a section for {version}")
+    matches = list(re.finditer(r"^## \[Unreleased\][ \t]*\n", changelog, re.MULTILINE))
+    if len(matches) != 1:
+        raise ValueError(f"expected exactly one `## [Unreleased]` section in CHANGELOG.md, found {len(matches)}")
+    unreleased = matches[0]
+    next_section = re.search(r"^## \[", changelog[unreleased.end():], re.MULTILINE)
+    body = changelog[unreleased.end(): unreleased.end() + next_section.start()] if next_section else changelog[unreleased.end():]
+    meaningful = [line for line in body.splitlines() if line.strip() and not line.strip().startswith("### ")]
+    if not meaningful:
+        raise ValueError("CHANGELOG.md `## [Unreleased]` has no release entries to promote")
+    replacement = f"## [Unreleased]\n\n## [{version}] - {release_date}\n"
+    return changelog[:unreleased.start()] + replacement + changelog[unreleased.end():]
+
+
+def patch(before: dict[str, str], after: dict[str, str], extra: tuple[str, ...] = ()) -> str:
+    names = (*FILES, *(name for name in extra if name not in FILES))
     return "".join("".join(difflib.unified_diff(before[name].splitlines(keepends=True),
                    after[name].splitlines(keepends=True), fromfile=f"a/{name}", tofile=f"b/{name}"))
-                   for name in FILES if before[name] != after[name])
+                   for name in names if before[name] != after[name])
 
 
 def fetch_json(url: str, accept: str = "application/json") -> dict:
@@ -275,25 +303,48 @@ def fetch_json(url: str, accept: str = "application/json") -> dict:
         return json.load(response)
 
 
-def pypi_ready(version: str) -> bool:
+def uv_resolves(version: str) -> bool:
+    """Confirm uv's resolver sees dead-letter[mcp]==<version> without cache."""
+    stable(version)
+    uv = shutil.which("uv")
+    if uv is None:
+        raise ValueError("uv is required for --check-uv PyPI readiness verification")
+    completed = subprocess.run(
+        [uv, "pip", "compile", "--no-cache", "--refresh", "--python-version", "3.12", "-"],
+        input=f"dead-letter[mcp]=={version}\n",
+        text=True,
+        capture_output=True,
+        timeout=120,
+        check=False,
+    )
+    return completed.returncode == 0
+
+
+def pypi_ready(version: str, *, check_uv: bool = False) -> bool:
     stable(version)
     release = fetch_json(f"https://pypi.org/pypi/dead-letter/{version}/json")
     index = fetch_json("https://pypi.org/simple/dead-letter/", "application/vnd.pypi.simple.v1+json")
-    return (release.get("info", {}).get("version") == version
-            and any(not item.get("yanked", False) for item in release.get("urls", []))
-            and version in index.get("versions", []))
+    indexed = (release.get("info", {}).get("version") == version
+               and any(not item.get("yanked", False) for item in release.get("urls", []))
+               and version in index.get("versions", []))
+    if not indexed:
+        return False
+    return uv_resolves(version) if check_uv else True
 
 
-def wait_pypi(version: str, attempts: int = 60, interval: float = 10) -> None:
+def wait_pypi(version: str, attempts: int = 60, interval: float = 10, *, check_uv: bool = False) -> None:
     stable(version)
     if not 1 <= attempts <= 60 or not 0 <= interval <= 60:
         raise ValueError("attempts must be 1..60 and interval 0..60 seconds")
+    if check_uv and shutil.which("uv") is None:
+        raise ValueError("uv is required for --check-uv PyPI readiness verification")
     for attempt in range(attempts):
         try:
-            if pypi_ready(version):
-                print(f"PyPI JSON API and simple index serve dead-letter {version}")
+            if pypi_ready(version, check_uv=check_uv):
+                suffix = " and uv resolves dead-letter[mcp]" if check_uv else ""
+                print(f"PyPI JSON API and simple index serve dead-letter {version}{suffix}")
                 return
-        except (urllib.error.URLError, OSError, ValueError, TypeError, AttributeError):
+        except (urllib.error.URLError, OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError):
             pass
         if attempt + 1 < attempts:
             time.sleep(interval)
@@ -332,6 +383,13 @@ def upload_assets(tag: str, paths: list[Path]) -> None:
                         *[str(path.resolve()) for path in missing]], check=True, timeout=120)
 
 
+def _enable_script_imports() -> None:
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    sys.dont_write_bytecode = True
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
@@ -340,22 +398,51 @@ def main(argv: list[str] | None = None) -> int:
     tag = verify.add_mutually_exclusive_group()
     tag.add_argument("--tag")
     tag.add_argument("--plugin-tag")
-    prep = commands.add_parser("prepare", help="print a proposed version-sync patch; write nothing")
+    prep = commands.add_parser("prepare", help="print a proposed version-sync and changelog patch; write nothing")
     prep.add_argument("version")
-    # Plugin adoption is always a later, separate step; kept for old runbooks.
-    prep.add_argument("--keep-plugin", action="store_true", help=argparse.SUPPRESS)
+    prep_cl = prep.add_mutually_exclusive_group()
+    prep_cl.add_argument("--date", help="YYYY-MM-DD release date for promoting CHANGELOG.md ## [Unreleased] (default: today)")
+    prep_cl.add_argument("--no-changelog", action="store_true", help="omit CHANGELOG.md promotion from the patch")
     prep_plugin = commands.add_parser("prepare-plugin", help="print a proposed plugin version/pin patch; write nothing")
     prep_plugin.add_argument("version")
     prep_plugin.add_argument("--pin", help="exact published package version (default: current package)")
+    notes = commands.add_parser("release-notes", help="extract a dated CHANGELOG.md section with absolute release links")
+    notes.add_argument("version")
+    notes.add_argument("--commit", help="read CHANGELOG.md and verify link targets at this 40-char commit SHA")
+    notes.add_argument("--output", type=Path, help="write notes to this path outside the repository instead of stdout")
+    notes.add_argument("--verify-links", action="store_true", help="verify rewritten repo-relative link targets exist in --root")
+    cut = commands.add_parser("cut", help="verify a reviewed main commit and cut vX.Y.Z (dry-run unless --publish)")
+    cut.add_argument("version")
+    cut.add_argument("--commit", required=True, help="exact 40-character lowercase hex commit SHA on origin/main")
+    cut.add_argument("--publish", action="store_true", help="tag, push refs/tags/vX.Y.Z, and create the GitHub release")
+    cut.add_argument("--no-fetch", action="store_true", help="skip git fetch and remote tag check (dry-run only)")
+    cut.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    cut_plug = commands.add_parser("cut-plugin", help="verify a reviewed main commit and cut plugin-vA.B.C (dry-run unless --publish)")
+    cut_plug.add_argument("version")
+    cut_plug.add_argument("--commit", required=True, help="exact 40-character lowercase hex commit SHA on origin/main")
+    cut_plug.add_argument("--publish", action="store_true", help="wait for PyPI pin, tag, and push refs/tags/plugin-vA.B.C")
+    cut_plug.add_argument("--no-fetch", action="store_true", help="skip git fetch and remote tag check (dry-run only)")
+    cut_plug.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     wait = commands.add_parser("wait-pypi", help="bounded, read-only live availability check")
     wait.add_argument("version")
+    wait.add_argument("--check-uv", action="store_true", help="also verify uv resolves dead-letter[mcp]==<version> without cache")
     assets = commands.add_parser("upload-assets", help="publish missing assets; reject replacement with different bytes")
     assets.add_argument("tag")
     assets.add_argument("paths", type=Path, nargs="+")
     status = commands.add_parser("status", help="read-only cross-channel release evidence; never repair or retry")
     status.add_argument("--version", required=True)
-    status.add_argument("--json", action="store_true")
-    status.add_argument("--checksums", type=Path, help="original build SHA256SUMS, not regenerated from PyPI")
+    status_fmt = status.add_mutually_exclusive_group()
+    status_fmt.add_argument("--json", action="store_true")
+    status_fmt.add_argument("--markdown", action="store_true", help="render the 9-row release completion ledger as Markdown")
+    status_evidence = status.add_mutually_exclusive_group()
+    status_evidence.add_argument("--checksums", type=Path, help="original build SHA256SUMS, not regenerated from PyPI")
+    status_evidence.add_argument(
+        "--from-run",
+        nargs="?",
+        const="auto",
+        metavar="RUN_ID",
+        help="download original python-package-<sha>/SHA256SUMS from the release.yml Actions run (default: auto-discover)",
+    )
     status.add_argument("--oci-digest", help="expected sha256 index digest from the release ledger")
     brew = commands.add_parser("homebrew-prepare", help="print a reviewed tap preparation plan; no unattended publish")
     brew.add_argument("--version", required=True)
@@ -366,32 +453,105 @@ def main(argv: list[str] | None = None) -> int:
     operations.add_argument("--write", action="store_true", help="edit only the formula in a clean preparation branch")
     operations.add_argument("--open-pr", action="store_true", help="commit/push reviewed formula and open a draft PR; never merge")
     brew.add_argument("--reviewed-diff-sha256", help="explicit approval of an existing preparation packet's patch")
+    brew_verify = commands.add_parser("homebrew-verify", help="run the native macOS Homebrew install and acceptance checklist")
+    brew_verify.add_argument("--version", help="expected dead-letter version reported by doctor --json")
+    brew_verify.add_argument("--reinstall", action="store_true", help="force brew reinstall --build-from-source")
+    brew_verify.add_argument("--skip-install", action="store_true", help="skip brew fetch and brew install/reinstall")
+    brew_verify.add_argument("--fixture", type=Path, help="optional .eml fixture path for synthetic conversion")
+    brew_verify_fmt = brew_verify.add_mutually_exclusive_group()
+    brew_verify_fmt.add_argument("--json", action="store_true", help="emit JSON report")
+    brew_verify_fmt.add_argument("--markdown", action="store_true", help="emit GitHub PR checklist Markdown")
     args = parser.parse_args(argv)
     try:
-        if args.command in {"status", "homebrew-prepare"}:
+        if args.command in {"release-notes", "cut", "cut-plugin"}:
+            _enable_script_imports()
+            import release_cut
+            if args.command == "release-notes":
+                _, rendered, _ = release_cut.render_release_notes(
+                    args.root,
+                    args.version,
+                    stable_check=stable,
+                    commit=args.commit,
+                    output=args.output,
+                    verify_links=args.verify_links,
+                )
+                if args.output is None:
+                    print(rendered, end="")
+                return 0
+            if args.command == "cut":
+                report = release_cut.cut_package(
+                    args.root,
+                    args.version,
+                    args.commit,
+                    files=FILES,
+                    stable_check=stable,
+                    check_sources=check,
+                    check_tag=check_tag,
+                    publish=args.publish,
+                    no_fetch=args.no_fetch,
+                )
+            else:
+                report = release_cut.cut_plugin(
+                    args.root,
+                    args.version,
+                    args.commit,
+                    files=FILES,
+                    stable_check=stable,
+                    check_sources=check,
+                    check_tag=check_tag,
+                    wait_pypi=wait_pypi,
+                    publish=args.publish,
+                    no_fetch=args.no_fetch,
+                )
+            print(release_cut.format_cut_report(report, as_json=args.json), end="")
+            return 0
+        if args.command in {"status", "homebrew-prepare", "homebrew-verify"}:
+            _enable_script_imports()
+            if args.command == "homebrew-verify":
+                if args.version is not None:
+                    stable(args.version)
+                from homebrew_verify import execute
+                return execute(args)
             stable(args.version)
-            sys.dont_write_bytecode = True
             if args.command == "homebrew-prepare":
                 from homebrew_prepare import execute
                 return execute(args)
             from release_evidence import read_checksums
-            from release_status import collect, print_report
-            recorded = read_checksums(args.checksums, args.version) if args.checksums else None
+            from release_status import collect, fetch_run_checksums, print_report
+            run_info = None
+            if args.from_run is not None:
+                recorded, run_info = fetch_run_checksums(args.version, args.from_run)
+            elif args.checksums:
+                recorded = read_checksums(args.checksums, args.version)
+            else:
+                recorded = None
             report = collect(args.version, checksums=recorded, expected_oci=args.oci_digest)
-            print_report(report, as_json=args.json)
+            print_report(report, as_json=args.json, as_markdown=args.markdown, run_info=run_info)
             return report["exit_code"]
         if args.command == "upload-assets":
             upload_assets(args.tag, args.paths)
             return 0
         if args.command == "wait-pypi":
-            wait_pypi(args.version)
+            wait_pypi(args.version, check_uv=args.check_uv)
             return 0
         sources = read_sources(args.root)
         versions = check(sources)
         if args.command == "prepare":
             proposed = prepare(sources, args.version)
-            print(patch(sources, proposed), end="")
-            print("Review/apply this patch, finalize CHANGELOG.md, then run uv lock --check and release.py check --tag.", file=sys.stderr)
+            extra: tuple[str, ...] = ()
+            before_files = dict(sources)
+            after_files = dict(proposed)
+            if not args.no_changelog:
+                changelog_before = (args.root / "CHANGELOG.md").read_text(encoding="utf-8")
+                release_date = args.date or date.today().isoformat()
+                before_files["CHANGELOG.md"] = changelog_before
+                after_files["CHANGELOG.md"] = promote_changelog(changelog_before, args.version, release_date)
+                extra = ("CHANGELOG.md",)
+            print(patch(before_files, after_files, extra=extra), end="")
+            note = ("Review/apply this patch, finalize CHANGELOG.md, then run uv lock --check and release.py check --tag."
+                    if args.no_changelog
+                    else "Review/apply this patch, verify the promoted CHANGELOG.md entry, then run uv lock --check and release.py check --tag.")
+            print(note, file=sys.stderr)
             return 0
         if args.command == "prepare-plugin":
             proposed = prepare_plugin(sources, args.version, args.pin)

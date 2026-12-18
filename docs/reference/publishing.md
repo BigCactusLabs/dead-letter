@@ -56,27 +56,33 @@ uv lock --check
 `prepare` prints a patch and changes **no files**. `git apply` applies it only
 after review. It updates the project and import versions, the editable root
 lock record, PyPI/MCPB registry metadata, bundle metadata and exact dependency,
-and ARD entries. It never changes the plugin: the plugin's `uv.lock` can only
+ARD entries, and promotes non-empty `## [Unreleased]` notes in `CHANGELOG.md`
+to `## [X.Y.Z] - YYYY-MM-DD` (use `--date YYYY-MM-DD` for an explicit planned
+date, or `--no-changelog` to omit the changelog hunk). It fails closed if
+`## [Unreleased]` has no entries so release notes are never fabricated from a
+version bump. It never changes the plugin: the plugin's `uv.lock` can only
 resolve a package that is already on PyPI (see [Plugin Release](#plugin-release)).
 Dependency versions and checksums in `uv.lock` are not refreshed by this
 operation. Dependency changes require their own reviewed lock update.
 
 `prepare` does not edit MCP tool lists. `mcpb/manifest.json` lists exactly the
 tools of the package version the bundle pins, and
-`tests/plugin/test_mcpb_bundle.py` (`SHIPPED_TOOLS`) fails until the new version
-is recorded. The release that first ships a new tool must add it to
-`mcpb/manifest.json`, move it from `UNRELEASED_TOOLS` to that version's
-`SHIPPED_TOOLS` entry, and add it to `PUBLISHED_TOOLS` in
-`scripts/smoke_mcpb.py`.
+`tests/plugin/test_mcpb_bundle.py` (`TOOL_HISTORY` / `shipped_tools_for`)
+resolves the shipped tool set from version breakpoints, so routine releases
+that do not add or remove MCP tools need no test edit. The release that first
+ships a new tool must add it to `mcpb/manifest.json`, move it from
+`UNRELEASED_TOOLS` to a new version breakpoint in `TOOL_HISTORY`, and add it
+to `PUBLISHED_TOOLS` in `scripts/smoke_mcpb.py`.
 
 The helper rejects version reuse/rollback. Until a later plugin release adopts
 the new package, the different exact plugin pin is a warning, not a
 package-release failure; record the deferral.
 
-Finalize a dated `## [X.Y.Z] - YYYY-MM-DD` entry in `CHANGELOG.md`. Do not
-fabricate release notes from a version bump. Keep the PyPI ownership marker
-in README. The source `server.json` retains a zero MCPB hash and no OCI entry:
-those values are **build-time placeholders**, not publishable metadata.
+Review the promoted `## [X.Y.Z] - YYYY-MM-DD` entry in `CHANGELOG.md` before
+merging; do not fabricate release notes from a version bump. Keep the PyPI
+ownership marker in README. The source `server.json` retains a zero MCPB hash
+and no OCI entry: those values are **build-time placeholders**, not
+publishable metadata.
 
 Run the source and packaged-install checks before merging:
 
@@ -130,31 +136,43 @@ channels directly embed the tested wheel or constitute fresh GUI tests.
 
 ## Publish To PyPI
 
-From the recorded, reviewed release checkout, replace the placeholders below:
+Use `scripts/release.py cut` with the exact 40-character commit SHA from the
+merged preparation PR. By default it prints a verified dry-run plan and makes
+no local or remote writes; `--publish` executes the tag, push, and GitHub
+release creation:
 
 ```bash
 VERSION=X.Y.Z
 RELEASE_SHA=FULL_40_CHARACTER_REVIEWED_MAIN_COMMIT
 
-git fetch origin main --tags
-git switch --detach "$RELEASE_SHA"
-python scripts/release.py check --tag "v$VERSION"
-git merge-base --is-ancestor HEAD origin/main
-# No local changes may be left in the release checkout.
-test -z "$(git status --porcelain)"
-git tag -a "v$VERSION" "$RELEASE_SHA" -m "dead-letter $VERSION"
-git push origin "refs/tags/v$VERSION"
-gh release create "v$VERSION" --verify-tag --latest \
-  --notes-file /absolute/path/outside-the-repo/release-notes.md
+# Dry-run plan (fetches origin main/--tags, verifies metadata, ancestry, and changelog links):
+python scripts/release.py cut "$VERSION" --commit "$RELEASE_SHA"
+
+# Execute tag, push, and GitHub release creation:
+python scripts/release.py cut "$VERSION" --commit "$RELEASE_SHA" --publish
 ```
 
-Build `release-notes.md` from the dated `## [X.Y.Z] - YYYY-MM-DD` section of
-`CHANGELOG.md`; do not draft new release prose. Rewrite that section's
-repo-relative links (`](docs/...)`, `](README.md)`, `](plugin/...)`) to
-absolute `https://github.com/BigCactusLabs/dead-letter/blob/vX.Y.Z/...` links,
-since relative links do not resolve on the GitHub release page. Title the
-release `dead-letter X.Y.Z`. Keep the notes file itself outside the repository,
-as the path above shows.
+`cut` reads all synchronized metadata files and `CHANGELOG.md` directly from
+`"$RELEASE_SHA"` via `git show` (so local working-tree state cannot leak into
+the release), verifies `origin` fetch/push URLs and `origin/main` ancestry,
+rejects existing local or remote tags, extracts the dated
+`## [X.Y.Z] - YYYY-MM-DD` changelog section without drafting new prose,
+rewrites its repo-relative links (`](docs/...)`, `](README.md)`, `](plugin/...)`)
+to absolute `https://github.com/BigCactusLabs/dead-letter/blob/vX.Y.Z/...` URLs
+after confirming each target exists in `"$RELEASE_SHA"`, writes the notes to a
+temporary file outside the repository, creates and pushes the annotated
+`vX.Y.Z` tag, and publishes the GitHub release titled `dead-letter X.Y.Z` with
+`--verify-tag --latest`.
+
+To inspect or regenerate the rewritten release notes standalone (for example,
+to recover if `gh release create` failed after `vX.Y.Z` was already pushed):
+
+```bash
+python scripts/release.py release-notes "$VERSION" --commit "$RELEASE_SHA" \
+  --output /absolute/path/outside-the-repo/release-notes.md
+```
+
+`--output` refuses any path inside the repository checkout.
 
 Do not reuse or move an existing release tag. The workflow checks the tag
 namespace, every version relationship, dated changelog, tag-to-commit
@@ -275,13 +293,16 @@ existing version digest to make a retry pass.
 ## PyPI propagation lag
 
 `build-mcpb` (through `uv lock` in `build_mcpb.py`) and the container
-`publish` job (through `--compare-pypi`) resolve `dead-letter[mcp]==X.Y.Z`
-from PyPI. Either can fail with "no version of dead-letter[mcp]==X.Y.Z" minutes
-after `pypi-ready` passed. This is index/CDN propagation lag, not a
-publication failure; it happened on 0.4.0, 0.4.5, 0.4.8, and 0.4.13 (both jobs).
-Nothing is uploaded or promoted when either fails here, and `publish-mcp`
-waits for both. Wait a few minutes, then rerun **failed jobs**; no rebuild is
-needed.
+`publish` job (through `--compare-pypi` in `smoke_container.py`) resolve
+`dead-letter[mcp]==X.Y.Z` from PyPI. Both can encounter transient
+`"no version of dead-letter[mcp]==X.Y.Z"` CDN propagation lag right after
+`pypi-ready` passes (observed on 0.4.0, 0.4.5, 0.4.8, and 0.4.13). Both
+scripts now retry bounded transient PyPI resolution lag automatically (never
+retrying `--local-source` builds, syntax errors, or post-MCP schema/tool
+mismatches); `release.py wait-pypi --check-uv` also lets local checks verify
+uncached `uv` resolution. If lag outlasts the built-in retries, nothing is
+uploaded or promoted and `publish-mcp` waits for both — wait a few minutes,
+then rerun **failed jobs** without rebuilding.
 
 ## Update The Homebrew Tap
 
@@ -427,23 +448,24 @@ as deferred until its main-branch formula adopts the requested package.
 
 ### Manual install and test
 
+On a native Apple-silicon Mac, run the acceptance checklist through
+`homebrew-verify`:
+
 ```bash
-# In the tap checkout, after editing and reviewing the formula:
-brew fetch --build-from-source dead-letter
-brew style BigCactusLabs/tap/dead-letter
-brew audit --strict BigCactusLabs/tap/dead-letter
-brew install --build-from-source BigCactusLabs/tap/dead-letter
-brew test BigCactusLabs/tap/dead-letter
-brew linkage --test BigCactusLabs/tap/dead-letter
-dead-letter doctor
+python scripts/release.py homebrew-verify --version "$VERSION" --markdown
 ```
 
-Use `brew reinstall --build-from-source` instead of `install` on a test machine
-where the formula is already installed. Verify `dead-letter-mcp` responds to MCP
-`initialize` and `tools/list`, and `dead-letter-ui` is absent. Convert a
-synthetic fixture, then commit/push the reviewed formula. Record the tap commit
-and version in the release checklist. A successful Python release does not
-update the tap.
+`homebrew-verify` runs `brew fetch --build-from-source`, `brew style`,
+`brew audit --strict`, `brew install` (or `brew reinstall` automatically when
+already installed), `brew test`, `brew linkage --test`, `dead-letter doctor --json`
+(accepting nonzero exit when optional UI/inbox checks report errors, while
+verifying the JSON version), confirms `dead-letter-ui` is absent, verifies
+`dead-letter-mcp` responds to MCP `initialize` and `tools/list` with the
+published tools, and converts a synthetic `.eml` fixture while asserting
+source preservation. `--markdown` emits a checked checklist ready to paste
+into the tap PR (use `--skip-install` to re-verify an already-installed formula
+without rebuilding). Record the tap commit and version in the release
+checklist. A successful Python release does not update the tap.
 
 ### Optional arm64 bottle publication (two-PR manual flow)
 
@@ -497,14 +519,17 @@ and smoke-test the selected dependencies as above.
 PLUGIN_VERSION=A.B.C
 PLUGIN_SHA=FULL_40_CHARACTER_REVIEWED_MAIN_COMMIT
 
-git switch --detach "$PLUGIN_SHA"
-python scripts/release.py check --plugin-tag "plugin-v$PLUGIN_VERSION"
-# Check the exact package version in plugin/pyproject.toml before tagging:
-MCP_VERSION=$(python scripts/release.py check | python -c 'import json,sys; print(json.load(sys.stdin)["plugin_pin"])')
-python scripts/release.py wait-pypi "$MCP_VERSION"
-git tag -a "plugin-v$PLUGIN_VERSION" "$PLUGIN_SHA" -m "dead-letter plugin $PLUGIN_VERSION"
-git push origin "refs/tags/plugin-v$PLUGIN_VERSION"
+# Dry-run plan (verifies plugin metadata, lock pin, origin/main ancestry, and absent tag):
+python scripts/release.py cut-plugin "$PLUGIN_VERSION" --commit "$PLUGIN_SHA"
+
+# Verify PyPI readiness for the pinned package, then tag and push plugin-vA.B.C:
+python scripts/release.py cut-plugin "$PLUGIN_VERSION" --commit "$PLUGIN_SHA" --publish
 ```
+
+`cut-plugin` reads all plugin metadata directly from `"$PLUGIN_SHA"` via
+`git show`, checks `origin/main` ancestry and tag absence, and on `--publish`
+runs `wait-pypi` against the commit's exact `plugin/pyproject.toml` pin before
+creating and pushing the annotated `plugin-vA.B.C` tag.
 
 The workflow serializes pointer changes, validates the tag and peeled commit,
 and rejects a commit behind the compatibility `release` branch **before**
@@ -616,6 +641,7 @@ them from the reviewed source checkout.
 
 ```bash
 python scripts/release.py status --version X.Y.Z
+python scripts/release.py status --version X.Y.Z --from-run --markdown
 python scripts/release.py status --version X.Y.Z --json \
   --checksums /absolute/path/to/original-build/SHA256SUMS \
   --oci-digest sha256:REPLACE_WITH_RECORDED_64_CHARACTER_INDEX_DIGEST
@@ -627,15 +653,12 @@ It must contain the target version's wheel and sdist with their original SHA-256
 values. **Do not regenerate it from the current checkout or from PyPI**: comparing
 PyPI to itself would not establish that the tested build was published.
 
-Recover it from the release workflow's run-scoped `python-package-<commit>`
-Actions artifact:
-
-```bash
-gh run download RELEASE_RUN_ID -n "python-package-$RELEASE_SHA" \
-  -D "python-package-$RELEASE_SHA"
-python scripts/release.py status --version X.Y.Z \
-  --checksums "python-package-$RELEASE_SHA/SHA256SUMS"
-```
+`--from-run [RUN_ID]` downloads the run-scoped
+`python-package-<commit>/SHA256SUMS` artifact from the `release.yml` workflow
+run (auto-discovering the run for `vX.Y.Z` when `RUN_ID` is omitted) into a
+temporary directory; `--checksums` remains available when passing a local
+`SHA256SUMS` file directly. `--markdown` renders the 9-row completion ledger
+table above populated from the verified/deferred channel evidence.
 
 Without that evidence, available PyPI files and a matching tap cannot become
 `verified`. Older releases, including ones that predate the build-once gate,
@@ -656,6 +679,7 @@ archived manifest is a conflict.
 | MCP Registry | Exact version endpoint, active record, complete package records versus the checksummed archived manifest; never `latest` |
 | Plugin marketplace | Snapshot of marketplace `main`, plugin manifest, exact runtime pin, peeled plugin tag, and compatibility `release` branch; runtime package exists on PyPI |
 | Homebrew | Snapshot of tap `main`, literal CLI/MCP formula metadata, wheel/sdist URL/hash versus PyPI and original build evidence, plus GitHub Release bottle asset SHA-256 verification when bottled |
+| Hosted ARD (`hosted-ard`) | `https://bigcactuslabs.xyz/.well-known/ard.json` dead-letter MCP server and portable skill entries (ignoring unrelated site entries): matching version, tag-pinned `SKILL.md`, resolved `dead-letter-server-X.Y.Z.json`, registry/PyPI/install metadata; reports a valid older hosted version as `deferred` |
 
 Status is a metadata and checksum reconciliation, **not** a fresh installation,
 GUI test, image-layer pull, or replay of release CI. Sidecars establish internal

@@ -37,9 +37,15 @@ capability in user-facing docs.
 - `scripts/{build_mcpb,smoke_mcpb}.py` — bundle construction and real stdio checks
 - `scripts/{container_metadata,smoke_container}.py` — image metadata, catalog
   generation, mounted-path and tool checks
-- `scripts/release.py` — offline metadata checks and dry-run version patch;
-  explicit network commands check PyPI or upload immutable release assets
-- `scripts/verify.py` — shared quick/full/packaging checks with JSON outcomes
+- `scripts/release.py` (with `release_cut.py`, `release_evidence.py`,
+  `release_status.py`, `homebrew_prepare.py`, `homebrew_verify.py`) — offline
+  metadata checks, dry-run version + changelog patches, and changelog
+  release-note rendering; explicit network commands check PyPI, reconcile
+  channels/ledgers (`status --from-run --markdown`), upload immutable release
+  assets, verify native Homebrew installs (`homebrew-verify`), or cut verified
+  package/plugin releases (`cut` / `cut-plugin`, dry-run unless `--publish` is
+  explicitly passed)
+- `scripts/verify.py` — shared `quick`/`full`/`packaging`/`workflows` checks with JSON outcomes
 - `scripts/{package_artifacts,smoke_package,package_probe}.py` — built metadata,
   checksum evidence, and isolated noneditable wheel/sdist probes
 - `scripts/render_demo.py` — regenerates the `docs/recipes/demo/` capture from

@@ -44,6 +44,7 @@ class StdioClient:
         self.process = process
         self.timeout = timeout
         self.next_id = 0
+        self.received_jsonrpc = False
         self.lines: queue.Queue[str | None] = queue.Queue()
         threading.Thread(target=self._pump, daemon=True).start()
 
@@ -87,6 +88,7 @@ class StdioClient:
                 raise SmokeFailure("server emitted non-JSON data on stdout") from error
             if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
                 raise SmokeFailure("server emitted an invalid JSON-RPC envelope")
+            self.received_jsonrpc = True
             if "id" not in message and "method" in message:
                 continue  # A notification cannot extend the request deadline.
             if message.get("id") != request_id or "method" in message:
@@ -147,11 +149,26 @@ def result_text(result: dict) -> str:
 
 
 @contextlib.contextmanager
-def session(command: list[str], timeout: float):
+def session(command: list[str], timeout: float, *, stderr_lines: list[str] | None = None):
     process = subprocess.Popen(
         command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=None, text=True, encoding="utf-8",
+        stderr=subprocess.PIPE if stderr_lines is not None else None,
+        text=True, encoding="utf-8", errors="replace",
     )
+    stderr_thread: threading.Thread | None = None
+    if stderr_lines is not None:
+        def _drain_stderr() -> None:
+            assert process.stderr is not None
+            try:
+                for line in process.stderr:
+                    stderr_lines.append(line)
+                    sys.stderr.write(line)
+                    sys.stderr.flush()
+            except (OSError, ValueError):
+                pass  # The subprocess may be closed while the reader is unwinding.
+
+        stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
+        stderr_thread.start()
     try:
         yield StdioClient(process, timeout)
     finally:
@@ -167,6 +184,10 @@ def session(command: list[str], timeout: float):
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait(timeout=5)
+        if stderr_thread is not None:
+            stderr_thread.join(timeout=1)
+        if process.stderr is not None:
+            process.stderr.close()
         if process.stdout is not None:
             process.stdout.close()
 
@@ -292,6 +313,58 @@ def exercise(client: StdioClient, source: Path, output: Path) -> dict[str, dict]
     return tools
 
 
+def is_pypi_lag_error(output: str) -> bool:
+    """Return True when `uvx` output indicates the new release is not yet on PyPI."""
+    lowered = output.lower()
+    return "no version of dead-letter" in lowered or "no solution found" in lowered
+
+
+def verify_pypi_reference(
+    compare_pypi: str,
+    tools: dict[str, dict],
+    eml_path: Path,
+    timeout: float,
+    *,
+    attempts: int = 8,
+    interval: float = 15.0,
+) -> None:
+    """Compare container tool schemas and behavior against the released PyPI package."""
+    if attempts < 1 or interval < 0:
+        raise ValueError("attempts must be >= 1 and interval >= 0")
+    command = [
+        "uvx", "--python", "3.12", "--from",
+        f"dead-letter[mcp]=={compare_pypi}", "dead-letter-mcp",
+    ]
+    session_timeout = max(timeout, 120)
+    for attempt in range(1, attempts + 1):
+        stderr_lines: list[str] = []
+        spoke_mcp = False
+        try:
+            with session(command, session_timeout, stderr_lines=stderr_lines) as reference:
+                try:
+                    reference_tools = reference.initialize()
+                finally:
+                    spoke_mcp = reference.received_jsonrpc
+                spoke_mcp = True
+                if tool_contract(reference_tools) != tool_contract(tools):
+                    raise SmokeFailure("container tool schemas differ from the released PyPI package")
+                text = result_text(reference.call("convert_eml", {"eml_path": str(eml_path)}))
+                if MARKER not in text:
+                    raise SmokeFailure("PyPI reference conversion failed")
+                return
+        except SmokeFailure:
+            if attempt < attempts and not spoke_mcp and is_pypi_lag_error("".join(stderr_lines)):
+                print(
+                    f"uvx did not see dead-letter=={compare_pypi} on PyPI yet "
+                    f"(attempt {attempt}/{attempts}); retrying in {interval:g}s...",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                time.sleep(interval)
+                continue
+            raise
+
+
 def check(image: str, platform: str, timeout: float, compare_pypi: str | None) -> None:
     name = f"dead-letter-smoke-{uuid.uuid4().hex}"
     with tempfile.TemporaryDirectory(prefix="dead-letter-container-") as temporary:
@@ -305,15 +378,7 @@ def check(image: str, platform: str, timeout: float, compare_pypi: str | None) -
             with session(docker_command(image, platform, name, source, output), timeout) as client:
                 tools = exercise(client, source, output)
             if compare_pypi:
-                with session([
-                    "uvx", "--python", "3.12", "--from",
-                    f"dead-letter[mcp]=={compare_pypi}", "dead-letter-mcp",
-                ], max(timeout, 120)) as reference:
-                    if tool_contract(reference.initialize()) != tool_contract(tools):
-                        raise SmokeFailure("container tool schemas differ from the released PyPI package")
-                    text = result_text(reference.call("convert_eml", {"eml_path": str(source / "message.eml")}))
-                    if MARKER not in text:
-                        raise SmokeFailure("PyPI reference conversion failed")
+                verify_pypi_reference(compare_pypi, tools, source / "message.eml", timeout)
         finally:
             # Closing/killing the Docker CLI alone can leave its server alive.
             with contextlib.suppress(OSError, subprocess.SubprocessError):

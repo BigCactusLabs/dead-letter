@@ -4,17 +4,22 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+from pathlib import Path
 import re
+import subprocess
+import tempfile
 import tomllib
 from urllib.parse import quote
 
-from release_evidence import (API, IMAGE, MARKETPLACE, REPO, SERVER, TAP, Client, Conflict,
-                              Missing, Unavailable, digest, formula, object_json, pypi_files, stable)
+from release_evidence import (API, HOSTED_ARD, IMAGE, MARKETPLACE, REPO, SERVER, TAP, Client, Conflict,
+                              Missing, Unavailable, digest, formula, object_json, pypi_files, read_checksums, stable)
 from release import ISOLATED_PLUGIN_ARGS, PLUGIN_LAUNCHER, launcher_pin, plugin_environment
 
 STATES = ("verified", "missing", "deferred", "conflicting", "unable-to-verify")
 REGISTRY = "https://registry.modelcontextprotocol.io/v0.1/servers/" + quote(SERVER, safe="") + "/versions/"
 MANIFEST_ACCEPT = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json"
+ARD_MCP_ID = "urn:air:github.com:bigcactuslabs:dead-letter:mcp-server"
+ARD_SKILL_ID = "urn:air:github.com:bigcactuslabs:dead-letter:skill"
 
 
 def result(status: str, detail: str, action: str = "None.", **evidence) -> dict:
@@ -54,7 +59,7 @@ def pypi(client: Client, version: str, recorded: dict | None, now: datetime) -> 
                       missing_files=missing, needs_new_version=old, upload_window_known=bool(times))
     if not recorded:
         return result("unable-to-verify", "PyPI files exist, but original build checksums were not supplied.",
-                      "Recover SHA256SUMS from the original build artifact/ledger; rerun with --checksums. Do not derive it from PyPI.",
+                      "Rerun with --from-run or supply --checksums from the original build artifact/ledger. Do not derive it from PyPI.",
                       files={n: f["digests"]["sha256"] for n, f in by_name.items()})
     return result("verified", "PyPI file set and advertised SHA-256 match the recorded build.",
                   files=dict(recorded), scope="metadata/checksum reconciliation, not a fresh install")
@@ -318,7 +323,7 @@ def homebrew(client: Client, version: str, recorded: dict | None) -> dict:
                       formula_version=current, packagetype=data["packagetype"], bottle=bottle_evidence, tap_commit=sha)
     if not recorded:
         return result("unable-to-verify", "Tap matches PyPI but original build checksums are unavailable.",
-                      "Supply --checksums to verify the formula against original build evidence.",
+                      "Rerun with --from-run or supply --checksums to verify the formula against original build evidence.",
                       formula_version=current, packagetype=data["packagetype"], bottle=bottle_evidence, tap_commit=sha)
     bottled = bottle_evidence["status"] == "verified"
     detail = (
@@ -333,6 +338,123 @@ def homebrew(client: Client, version: str, recorded: dict | None) -> dict:
     )
     return result("verified", detail, formula_version=current, packagetype=data["packagetype"],
                   bottle=bottle_evidence, tap_commit=sha, scope=scope)
+
+
+def hosted_ard(client: Client, version: str) -> dict:
+    data = client.json(HOSTED_ARD)
+    entries = data.get("entries")
+    if not isinstance(entries, list) or any(not isinstance(item, dict) for item in entries):
+        raise Unavailable("invalid hosted ARD entries")
+    by_id: dict[str, dict] = {}
+    for item in entries:
+        identifier = item.get("identifier")
+        if identifier in (ARD_MCP_ID, ARD_SKILL_ID):
+            if identifier in by_id:
+                raise Conflict("duplicate dead-letter entry in hosted ARD catalog")
+            by_id[identifier] = item
+    if len(by_id) != 2:
+        raise Conflict("hosted ARD catalog is missing a dead-letter entry")
+    mcp = by_id[ARD_MCP_ID]
+    skill = by_id[ARD_SKILL_ID]
+    if mcp.get("type") != "application/mcp-server-card+json" or skill.get("type") != "application/agent-skills+md":
+        raise Conflict("hosted ARD entry media type mismatch")
+    try:
+        v = stable(mcp.get("version"))
+        v_skill = stable(skill.get("version"))
+    except ValueError:
+        raise Conflict("hosted ARD entry version is not a valid stable semver") from None
+    if v != v_skill:
+        raise Conflict("hosted ARD MCP and skill entry versions disagree")
+    mcp_meta = mcp.get("metadata")
+    skill_meta = skill.get("metadata")
+    if not isinstance(mcp_meta, dict) or not isinstance(skill_meta, dict):
+        raise Conflict("hosted ARD entry metadata is missing or malformed")
+    expected_mcp_url = f"https://github.com/{REPO}/releases/download/v{v}/dead-letter-server-{v}.json"
+    expected_registry = f"https://registry.modelcontextprotocol.io/v0.1/servers/{quote(SERVER, safe='')}/versions/{v}"
+    expected_package = f"https://pypi.org/project/dead-letter/{v}/"
+    expected_skill_url = f"https://raw.githubusercontent.com/{REPO}/v{v}/skills/dead-letter/SKILL.md"
+    expected_install = f"gh skill install {REPO} dead-letter@v{v}"
+    if (mcp.get("url") != expected_mcp_url
+            or mcp_meta.get("registry") != expected_registry
+            or mcp_meta.get("package") != expected_package
+            or skill.get("url") != expected_skill_url
+            or skill_meta.get("install") != expected_install):
+        raise Conflict("hosted ARD entry URLs or metadata disagree with declared version")
+    if v != version:
+        return result(
+            "deferred",
+            "Hosted ARD catalog serves a different valid release; site updates are separate.",
+            "Update https://bigcactuslabs.xyz/.well-known/ard.json in the site repository for this release.",
+            hosted_version=v,
+            url=HOSTED_ARD,
+        )
+    return result(
+        "verified",
+        "Hosted ARD catalog MCP and skill entries match this release.",
+        hosted_version=v,
+        url=HOSTED_ARD,
+        scope="hosted ARD JSON metadata; live client discovery not tested",
+    )
+
+
+def _run_gh(args: list[str]) -> subprocess.CompletedProcess[str]:
+    try:
+        proc = subprocess.run(
+            ["gh", *args],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise Unavailable("failed to invoke gh CLI") from None
+    if proc.returncode != 0:
+        raise Unavailable(f"gh {args[0]} {args[1]} failed with exit {proc.returncode}")
+    return proc
+
+
+def fetch_run_checksums(version: str, run_id: str | None = None, *, repo: str = REPO) -> tuple[dict[str, str], dict]:
+    stable(version)
+    if not isinstance(repo, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        raise Unavailable("invalid GitHub repository")
+    fields = "databaseId,headSha,headBranch,status,conclusion,url"
+    target_branch = f"v{version}"
+    if run_id is None or run_id == "auto":
+        proc = _run_gh(["run", "list", "--repo", repo, "--workflow", "release.yml", "--limit", "30", "--json", fields])
+        try:
+            runs = json.loads(proc.stdout)
+        except (ValueError, TypeError):
+            raise Unavailable("invalid JSON from gh run list") from None
+        if not isinstance(runs, list) or any(not isinstance(item, dict) for item in runs):
+            raise Unavailable("unexpected gh run list response")
+        run = next((item for item in runs if item.get("headBranch") == target_branch), None)
+        if run is None:
+            raise Unavailable(f"no release.yml workflow run found for {target_branch}")
+    else:
+        if not isinstance(run_id, str) or not re.fullmatch(r"\d+", run_id):
+            raise Unavailable("run_id must be digits or 'auto'")
+        proc = _run_gh(["run", "view", run_id, "--repo", repo, "--json", fields])
+        run = object_json(proc.stdout)
+        if run.get("headBranch") != target_branch:
+            raise Conflict(f"workflow run {run_id} targets {run.get('headBranch')!r}, expected {target_branch!r}")
+    head_sha = run.get("headSha")
+    if not isinstance(head_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", head_sha):
+        raise Unavailable("workflow run has invalid headSha")
+    resolved_id = run.get("databaseId")
+    if isinstance(resolved_id, bool) or not re.fullmatch(r"\d+", str(resolved_id)):
+        raise Unavailable("workflow run has invalid databaseId")
+    resolved_id_str = str(resolved_id)
+    run_url = run.get("url") if isinstance(run.get("url"), str) else ""
+    artifact = f"python-package-{head_sha}"
+    with tempfile.TemporaryDirectory(prefix="dead-letter-run-evidence-") as tmpdir:
+        _run_gh(["run", "download", resolved_id_str, "--repo", repo, "-n", artifact, "-D", tmpdir])
+        checksums = read_checksums(Path(tmpdir) / "SHA256SUMS", version)
+    return checksums, {
+        "run_id": resolved_id_str,
+        "head_sha": head_sha,
+        "run_url": run_url,
+        "artifact": artifact,
+    }
 
 
 def guarded(function, *args) -> dict:
@@ -373,15 +495,220 @@ def collect(version: str, *, checksums: dict | None = None, expected_oci: str | 
     channels["mcp-registry"] = guarded(registry, client, version, archived)
     channels["plugin-marketplace"] = guarded(plugin, client, version)
     channels["homebrew"] = guarded(homebrew, client, version, checksums)
+    channels["hosted-ard"] = guarded(hosted_ard, client, version)
     counts = {state: sum(c["status"] == state for c in channels.values()) for state in STATES}
     return {"schema_version": 1, "version": version, "checked_at": now.isoformat(), "channels": channels,
             "counts": counts,
             "exit_code": 0 if counts["verified"] + counts["deferred"] == len(channels) else 1}
 
 
-def print_report(report: dict, *, as_json: bool) -> None:
+def _md_cell(text: str) -> str:
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def _with_next(text: str, row: dict) -> str:
+    next_action = row.get("next_action")
+    if next_action and next_action != "None.":
+        return f"{text} Next: {next_action}"
+    return text
+
+
+def render_ledger(report: dict, *, run_info: dict | None = None) -> str:
+    version = report["version"]
+    channels = report["channels"]
+    counts = report["counts"]
+    lines = [
+        f"# Release Completion Ledger: `dead-letter` {version}",
+        "",
+        f"- Checked at: `{report['checked_at']}`",
+        (
+            f"- Summary: `exit_code={report['exit_code']}` "
+            f"(verified: {counts.get('verified', 0)}, deferred: {counts.get('deferred', 0)}, "
+            f"missing: {counts.get('missing', 0)}, conflicting: {counts.get('conflicting', 0)}, "
+            f"unable-to-verify: {counts.get('unable-to-verify', 0)})"
+        ),
+    ]
+    if run_info:
+        run_id = run_info.get("run_id", "")
+        head_sha = run_info.get("head_sha", "")
+        artifact = run_info.get("artifact", "")
+        run_url = run_info.get("run_url", "")
+        run_ref = f"[{run_id}]({run_url})" if run_url else f"`{run_id}`"
+        lines.append(f"- Workflow run: {run_ref} (commit `{head_sha}`, artifact `{artifact}`)")
+
+    lines.extend(["", "| Check | Status | Record |", "| --- | --- | --- |"])
+
+    pypi_row = channels.get("pypi", {})
+    pypi_ev = pypi_row.get("evidence", {})
+    gh_row = channels.get("github-release", {})
+    gh_ev = gh_row.get("evidence", {})
+    ghcr_row = channels.get("ghcr", {})
+    ghcr_ev = ghcr_row.get("evidence", {})
+    reg_row = channels.get("mcp-registry", {})
+    reg_ev = reg_row.get("evidence", {})
+    plug_row = channels.get("plugin-marketplace", {})
+    plug_ev = plug_row.get("evidence", {})
+    brew_row = channels.get("homebrew", {})
+    brew_ev = brew_row.get("evidence", {})
+    ard_row = channels.get("hosted-ard", {})
+    ard_ev = ard_row.get("evidence", {})
+
+    if run_info:
+        run_id = run_info.get("run_id", "")
+        run_url = run_info.get("run_url", "")
+        run_ref = f"run [{run_id}]({run_url})" if run_url else f"run `{run_id}`"
+        source_status = "recorded"
+        source_record = (
+            f"Tag `v{version}`, commit `{run_info.get('head_sha', '')}`, CI {run_ref}; "
+            "dated `CHANGELOG.md` and CI checks require confirmation."
+        )
+    else:
+        source_status = "manual"
+        source_record = f"Record tag `v{version}`, exact commit SHA, CI run URL, and dated `CHANGELOG.md`."
+
+    recorded_files = pypi_ev.get("files") if pypi_row.get("status") == "verified" else None
+    if recorded_files:
+        file_summary = ", ".join(f"`{name}` (`{sha}`)" for name, sha in sorted(recorded_files.items()))
+        build_status = "verified" if run_info else "recorded"
+        if run_info:
+            build_record = (
+                f"Artifact `{run_info.get('artifact', '')}` (run `{run_info.get('run_id', '')}`): "
+                f"{file_summary}; packaged-install and README gate outcomes require CI confirmation."
+            )
+        else:
+            build_record = (
+                f"Recorded `SHA256SUMS`: {file_summary}; "
+                "build run/artifact and packaged-install outcomes require manual recording."
+            )
+    else:
+        build_status = "unable-to-verify"
+        build_record = (
+            "Original `SHA256SUMS` not verified; recover `python-package-<commit>` artifact, "
+            "wheel/sdist SHA-256, and packaged-install outcomes."
+        )
+
+    pypi_files_ev = pypi_ev.get("files")
+    if pypi_files_ev:
+        pypi_hashes = ", ".join(f"`{name}` (`{sha}`)" for name, sha in sorted(pypi_files_ev.items()))
+        pypi_record = f"{pypi_row.get('detail', '')} Files: {pypi_hashes}. Simple index, attestation, and synthetic fixture install require separate confirmation."
+    else:
+        pypi_record = pypi_row.get("detail", "No PyPI evidence.")
+    pypi_record = _with_next(pypi_record, pypi_row)
+
+    bundle_name = f"dead-letter-mcp-{version}.mcpb"
+    manifest_name = f"dead-letter-server-{version}.json"
+    assets = gh_ev.get("assets", {})
+    if bundle_name in assets:
+        mcpb_record = (
+            f"{gh_row.get('detail', '')} `{bundle_name}` (`{assets[bundle_name]}`); "
+            "stdio smoke and GUI client/OS results (Claude Desktop macOS/Windows) require separate confirmation."
+        )
+    else:
+        mcpb_record = gh_row.get("detail", "No GitHub release evidence.")
+    mcpb_record = _with_next(mcpb_record, gh_row)
+
+    oci_digest_val = ghcr_ev.get("digest") or gh_ev.get("oci_digest")
+    if oci_digest_val:
+        oci_record = (
+            f"{ghcr_row.get('detail', '')} Digest: `{oci_digest_val}` (`linux/amd64`, `linux/arm64`). "
+            "Image layers, provenance, and container runtime require separate confirmation."
+        )
+    else:
+        oci_record = ghcr_row.get("detail", "No GHCR evidence.")
+    oci_record = _with_next(oci_record, ghcr_row)
+
+    manifest_sha = assets.get(manifest_name)
+    reg_parts = [reg_row.get("detail", "No MCP Registry evidence.")]
+    if reg_ev.get("version"):
+        reg_parts.append(f"Version: `{reg_ev['version']}`.")
+    if manifest_sha:
+        reg_parts.append(f"Resolved `{manifest_name}` SHA-256: `{manifest_sha}`.")
+    reg_record = _with_next(" ".join(reg_parts), reg_row)
+
+    plug_parts = [plug_row.get("detail", "No plugin evidence.")]
+    if plug_ev.get("plugin_version"):
+        plug_parts.append(
+            f"Plugin `plugin-v{plug_ev['plugin_version']}` (commit `{plug_ev.get('commit', '')}`, "
+            f"pin `{plug_ev.get('runtime_pin', '')}`, marketplace `{plug_ev.get('marketplace_commit', '')}`)."
+        )
+    if plug_row.get("status") in {"verified", "deferred"}:
+        plug_parts.append("Manual Claude Code and Cowork client tests still required.")
+    plug_record = _with_next(" ".join(plug_parts), plug_row)
+
+    brew_parts = [brew_row.get("detail", "No Homebrew evidence.")]
+    if brew_ev.get("formula_version"):
+        bottle = brew_ev.get("bottle", {})
+        bottle_status = bottle.get("status", "unknown")
+        bottle_note = (
+            f"bottle `{bottle.get('release_tag', '')}`"
+            if bottle_status == "verified"
+            else f"bottle: `{bottle_status}`"
+        )
+        brew_parts.append(
+            f"Formula `{brew_ev['formula_version']}` (`{brew_ev.get('packagetype', '')}`, "
+            f"tap `{brew_ev.get('tap_commit', '')}`, {bottle_note})."
+        )
+    if brew_row.get("status") in {"verified", "deferred", "unable-to-verify"}:
+        brew_parts.append("Native `brew install` and `brew test` not rerun by status.")
+    brew_record = _with_next(" ".join(brew_parts), brew_row)
+
+    ard_parts = [ard_row.get("detail", "No discovery evidence.")]
+    if ard_ev.get("hosted_version"):
+        ard_parts.append(f"Hosted ARD `{ard_ev['hosted_version']}` at `{ard_ev.get('url', HOSTED_ARD)}`.")
+    ard_parts.append("Live client discovery, Agent Finder/directory status, and tested client/version require manual recording.")
+    ard_record = _with_next(" ".join(ard_parts), ard_row)
+
+    rows = [
+        ("Source", source_status, source_record),
+        ("Python build", build_status, build_record),
+        ("PyPI", pypi_row.get("status", "unable-to-verify"), pypi_record),
+        ("MCPB", gh_row.get("status", "unable-to-verify"), mcpb_record),
+        ("OCI", ghcr_row.get("status", "unable-to-verify"), oci_record),
+        ("Registry", reg_row.get("status", "unable-to-verify"), reg_record),
+        ("Plugin", plug_row.get("status", "unable-to-verify"), plug_record),
+        ("Homebrew", brew_row.get("status", "unable-to-verify"), brew_record),
+        ("Discovery", ard_row.get("status", "unable-to-verify"), ard_record),
+    ]
+    for check_name, row_status, record in rows:
+        lines.append(f"| {_md_cell(check_name)} | `{_md_cell(row_status)}` | {_md_cell(record)} |")
+
+    verified = [name for name, row in channels.items() if row["status"] == "verified"]
+    deferred = [name for name, row in channels.items() if row["status"] == "deferred"]
+    attention = [
+        (name, row)
+        for name, row in channels.items()
+        if row["status"] in {"missing", "conflicting", "unable-to-verify"}
+    ]
+    lines.extend(["", "## Notes", ""])
+    lines.append(
+        "- **Verified (metadata/checksums only):** "
+        + (", ".join(f"`{name}`" for name in verified) if verified else "none")
+    )
+    lines.append(
+        "- **Deferred (separate adoption cadence):** "
+        + (", ".join(f"`{name}`" for name in deferred) if deferred else "none")
+    )
+    if attention:
+        lines.append(
+            "- **Needs attention:** "
+            + "; ".join(f"`{name}` ({row['status']}): {row['next_action']}" for name, row in attention)
+        )
+    lines.append(
+        "- **Manual GUI/host testing still required:** Claude Desktop MCPB install (macOS/Windows), "
+        "Claude Code and Cowork plugin checks, native Homebrew install/test, synthetic PyPI/container smoke, "
+        "and live agent discovery."
+    )
+    return "\n".join(lines)
+
+
+def print_report(report: dict, *, as_json: bool = False, as_markdown: bool = False, run_info: dict | None = None) -> None:
+    if as_json and as_markdown:
+        raise ValueError("choose at most one output format (--json or --markdown)")
     if as_json:
         print(json.dumps(report, indent=2))
+        return
+    if as_markdown:
+        print(render_ledger(report, run_info=run_info))
         return
     print(f"dead-letter {report['version']} — {report['checked_at']}")
     for name, row in report["channels"].items():
