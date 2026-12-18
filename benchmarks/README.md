@@ -148,6 +148,7 @@ From a source checkout, use the project's committed dependency context:
 ```bash
 uv sync --extra benchmark --locked
 uv run python benchmarks/fixtures/generate.py         # optional regeneration
+uv run python benchmarks/fixtures/generate.py --check # verify tracked bytes
 uv run python benchmarks/run.py                       # full report
 uv run python benchmarks/run.py --encoding cl100k_base # compare a tokenizer
 uv run python benchmarks/run.py --markdown-only       # generated tables
