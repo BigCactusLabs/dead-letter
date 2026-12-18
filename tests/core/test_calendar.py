@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import pytest
+
 from dead_letter.core.calendar import summarize_calendar_parts
 
 
@@ -113,3 +115,118 @@ def test_calendar_cap_counts_encoded_bytes_not_characters() -> None:
     )
     assert len(wide) < calendar_module.MAX_CALENDAR_PARSE_BYTES
     assert calendar_module.summarize_calendar_parts_within_cap([wide]) == ([], 1)
+
+
+def _ics_event(*lines: str, component: str = "VEVENT") -> str:
+    body = "".join(f"{line}\r\n" for line in lines)
+    return (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\n"
+        f"BEGIN:{component}\r\nUID:1\r\nSUMMARY:Standup\r\n{body}"
+        f"END:{component}\r\nEND:VCALENDAR\r\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected", "unreadable"),
+    [
+        (("DTSTART:notadate",), "Standup", 1),
+        (("DTSTART:2024-01-01",), "Standup", 1),
+        (
+            ("DTSTART:20240101T100000Z", "DTEND:tomorrow"),
+            "Standup (2024-01-01T10:00:00+00:00)",
+            1,
+        ),
+        (("DTSTART:notadate", "DTEND:20240101T110000Z"), "Standup", 1),
+        (("DTSTART:notadate", "DTEND:tomorrow"), "Standup", 2),
+    ],
+)
+def test_unreadable_event_dates_are_omitted_and_counted(lines, expected, unreadable) -> None:
+    from dead_letter.core import calendar as calendar_module
+
+    result = calendar_module.summarize_calendar_parts_with_skips([_ics_event(*lines)])
+
+    assert result == ([expected], 0, unreadable)
+    assert summarize_calendar_parts([_ics_event(*lines)]) == [expected]
+
+
+def test_readable_and_absent_dates_are_not_counted_as_unreadable() -> None:
+    from dead_letter.core import calendar as calendar_module
+
+    parts = [
+        _ics_event("DTSTART:20240101T100000Z", "DTEND:20240101T110000Z"),
+        _ics_event(),
+    ]
+
+    assert calendar_module.summarize_calendar_parts_with_skips(parts) == (
+        ["Standup (2024-01-01T10:00:00+00:00 -> 2024-01-01T11:00:00+00:00)", "Standup"],
+        0,
+        0,
+    )
+
+
+def test_unreadable_date_in_one_event_keeps_other_events() -> None:
+    from dead_letter.core import calendar as calendar_module
+
+    broken = _ics_event("DTSTART:notadate")
+    good = _ics_event("DTSTART:20240101T100000Z")
+
+    assert calendar_module.summarize_calendar_parts_with_skips([broken, good]) == (
+        ["Standup", "Standup (2024-01-01T10:00:00+00:00)"],
+        0,
+        1,
+    )
+
+
+def _invite_eml(ics: str) -> bytes:
+    return (
+        "From: alice@example.com\r\nTo: bob@example.com\r\nSubject: Standup\r\n"
+        "MIME-Version: 1.0\r\n"
+        'Content-Type: multipart/mixed; boundary="B"\r\n\r\n'
+        "--B\r\nContent-Type: text/plain\r\n\r\nSee the invite.\r\n"
+        "--B\r\nContent-Type: text/calendar; method=REQUEST; charset=utf-8\r\n\r\n"
+        f"{ics}--B--\r\n"
+    ).encode()
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        (("DTSTART:notadate",), "Standup"),
+        (("DTSTART:2024-01-01",), "Standup"),
+        (("DTSTART:20240101T100000Z", "DTEND:tomorrow"), "Standup (2024-01-01T10:00:00+00:00)"),
+    ],
+)
+def test_conversion_with_unreadable_calendar_date_succeeds_and_warns(
+    tmp_path, lines, expected
+) -> None:
+    import yaml
+
+    from dead_letter.core import ConvertOptions, _pipeline, convert, convert_to_bundle
+
+    source = tmp_path / "invite.eml"
+    source.write_bytes(_invite_eml(_ics_event(*lines)))
+
+    result = convert(source, output=tmp_path / "invite.md")
+    bundle = convert_to_bundle(source, bundle_root=tmp_path / "cabinet", source_handling="copy")
+
+    assert result.success, result.error
+    assert bundle.success, bundle.error
+    markdown = (tmp_path / "invite.md").read_text(encoding="utf-8")
+    front_matter = yaml.safe_load(markdown.split("---", 2)[1])
+    assert front_matter["calendar"] == [expected]
+
+    _result, _parsed, _rendered, diagnostics = _pipeline._build_rendered_markdown(
+        source, ConvertOptions()
+    )
+    assert diagnostics is not None
+    codes = [warning["code"] for warning in diagnostics["warnings"]]
+    assert codes.count("calendar_date_unreadable") == 1
+    assert "calendar_summary_skipped" not in codes
+    assert diagnostics["state"] == "degraded"
+
+    _result, _parsed, rendered, diagnostics = _pipeline._build_rendered_markdown(
+        source, ConvertOptions(no_calendar_summary=True)
+    )
+    assert "calendar" not in rendered.front_matter
+    assert diagnostics is not None
+    assert "calendar_date_unreadable" not in [warning["code"] for warning in diagnostics["warnings"]]

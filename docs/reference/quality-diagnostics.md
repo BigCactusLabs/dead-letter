@@ -78,6 +78,7 @@ Warning codes emitted by the pipeline:
 - `attachment_reference_without_attachments` — rendered message body references attached files, but no retained attachments were extracted
 - `attachment_discarded_with_source_deleted` — `source_handling="delete"` removed the source `.eml`, but one or more attachment parts were discarded during conversion (`retained < referenced`), so bytes were permanently lost; severity `warning`. Not emitted on dry runs, which never delete the source or discard bytes.
 - `calendar_summary_skipped` — one or more `text/calendar` or `application/ics` parts exceeded the 2 MiB (2,097,152 decoded bytes) parse cap, so no front matter `calendar` summary was produced for them; the attachment listing is unchanged
+- `calendar_date_unreadable` — one or more calendar `DTSTART` or `DTEND` values could not be read as dates, so they were left out of the front matter `calendar` summary; the event's summary text and any readable date are kept
 - `html_depth_flattened` — HTML nested deeper than 512 elements or 64 blockquotes was flattened; text is kept and formatting is reduced
 - `html_depth_limit` — the renderer hit its traversal-depth limit, so block-separated text was used
 - `html_content_skipped` — the renderer reported truncated input, so block-separated text was used

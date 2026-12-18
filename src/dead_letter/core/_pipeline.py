@@ -17,7 +17,7 @@ from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any, Literal
 
 from dead_letter.core.attribution import annotate_quoted_zones
-from dead_letter.core.calendar import MAX_CALENDAR_PARSE_BYTES, summarize_calendar_parts_within_cap
+from dead_letter.core.calendar import MAX_CALENDAR_PARSE_BYTES, summarize_calendar_parts_with_skips
 from dead_letter.core.code_fences import CodeFenceVault, may_contain_fence
 from dead_letter.core.forwarding import split_forward_marker
 from dead_letter.core.html import html_has_italic_nodes, html_to_markdown, pre_only_text, unwrap_italic_tags
@@ -909,6 +909,17 @@ def _calendar_summary_skipped_warning(count: int) -> dict[str, str]:
     }
 
 
+def _calendar_date_unreadable_warning(count: int) -> dict[str, str]:
+    return {
+        "code": "calendar_date_unreadable",
+        "message": (
+            f"{count} calendar DTSTART/DTEND value(s) could not be read as dates "
+            "and were left out of the calendar summary"
+        ),
+        "severity": "warning",
+    }
+
+
 def _attachment_discarded_with_source_deleted_warning() -> dict[str, str]:
     return {
         "code": "attachment_discarded_with_source_deleted",
@@ -1179,9 +1190,10 @@ def _build_pipeline_snapshot(
 
     calendar_summaries: list[str] = []
     oversized_calendar_parts = 0
+    unreadable_calendar_dates = 0
     if not options.no_calendar_summary:
-        calendar_summaries, oversized_calendar_parts = summarize_calendar_parts_within_cap(
-            parsed.calendar_parts
+        calendar_summaries, oversized_calendar_parts, unreadable_calendar_dates = (
+            summarize_calendar_parts_with_skips(parsed.calendar_parts)
         )
 
     rendered = render_markdown(
@@ -1206,6 +1218,8 @@ def _build_pipeline_snapshot(
     added_warnings: list[dict[str, str]] = []
     if oversized_calendar_parts:
         added_warnings.append(_calendar_summary_skipped_warning(oversized_calendar_parts))
+    if unreadable_calendar_dates:
+        added_warnings.append(_calendar_date_unreadable_warning(unreadable_calendar_dates))
     if not parsed.attachments:
         attachment_reference_warning = _attachment_reference_without_attachments_warning(rendered.body)
         if attachment_reference_warning is not None:
