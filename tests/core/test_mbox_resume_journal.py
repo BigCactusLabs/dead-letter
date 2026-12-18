@@ -5,11 +5,14 @@ import json
 import os
 import subprocess
 import sys
+import time
+import warnings
 from pathlib import Path
 
 import pytest
 
-# Deliberately test the persistence layer without loading the MIME stack.
+# Load the persistence layer by path. Its _rename import still runs
+# dead_letter/core/__init__.py, so this loads the conversion pipeline too.
 MODULE = Path(__file__).resolve().parents[2] / "src/dead_letter/core/mbox_resume.py"
 spec = importlib.util.spec_from_file_location("resume_journal_test", MODULE)
 resume = importlib.util.module_from_spec(spec)
@@ -215,44 +218,81 @@ def test_links_are_rejected_without_touching_target(tmp_path, target):
     assert outside.read_bytes() == PAYLOAD
 
 
+# Child timing (#399). The parent kills the child at CHILD_LIMIT seconds after
+# spawn. The child dumps every thread's stack and exits at CHILD_DUMP seconds
+# after spawn, measured from the parent's clock so a slow interpreter start
+# cannot push the dump past the kill. Each phase mark goes to stderr.
+CHILD_LIMIT = 15
+CHILD_DUMP = 12
+CHILD_SLOW = 5
+
 BOOTSTRAP = """
-import importlib.util, json, os, sys, time
+import faulthandler, sys, time
+spawned = float(sys.argv[6])
+faulthandler.dump_traceback_later(max(0.5, spawned + float(sys.argv[7]) - time.time()), exit=True)
+def mark(label):
+    print(f'{time.time() - spawned:7.3f}s {label}', file=sys.stderr, flush=True)
+mark('interpreter started')
+import importlib.util, json, os
 from pathlib import Path
 spec = importlib.util.spec_from_file_location('resume_child', sys.argv[1])
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+mark('module loaded')
 root = Path(sys.argv[2]); point = sys.argv[3]
 i = json.loads(sys.argv[4]); contract = json.loads(sys.argv[5])
 with m.ResumeJournal(root, contract) as j:
+    mark('journal opened')
     if point == 'lock':
         (root / 'ready').touch()
         time.sleep(60)
     j.start(i)
+    mark('started')
     p = j.stage(i) / j.name(i)
     if point == 'started': os._exit(77)
     p.write_bytes(b'Synthetic complete markdown\\n')
+    mark('staged')
     if point == 'staged': os._exit(77)
     j.prepare(i, {'state': 'normal'})
+    mark('prepared')
     if point == 'prepared': os._exit(77)
     original = m.os.link
     def crash_after_link(src, dst):
         original(src, dst)
         os._exit(77)
     if point == 'published': m.os.link = crash_after_link
-    if point == 'committed': j._cleanup = lambda identity: os._exit(77)
+    def exit_committed(identity):
+        mark('committed')
+        os._exit(77)
+    if point == 'committed': j._cleanup = exit_committed
     j.recover(i)
+    mark('recovered')
     os._exit(77)
 """
 
 
 def command(root, point):
     return [sys.executable, "-c", BOOTSTRAP, str(MODULE), str(root), point,
-            json.dumps(IDENTITY), json.dumps(CONTRACT)]
+            json.dumps(IDENTITY), json.dumps(CONTRACT), repr(time.time()), str(CHILD_DUMP)]
+
+
+def run_child(root, point):
+    started = time.monotonic()
+    try:
+        result = subprocess.run(command(root, point), timeout=CHILD_LIMIT, capture_output=True)
+    except subprocess.TimeoutExpired as exc:
+        stderr = (exc.stderr or b"").decode(errors="replace")
+        pytest.fail(f"{point} child still running after {CHILD_LIMIT}s; its stderr:\n{stderr}")
+    stderr = result.stderr.decode(errors="replace")
+    assert result.returncode == 77, stderr
+    elapsed = time.monotonic() - started
+    if elapsed > CHILD_SLOW:
+        # Passing but slow: keep the phase times in the CI log (#399).
+        warnings.warn(f"{point} child took {elapsed:.1f}s (#399):\n{stderr}", stacklevel=2)
 
 
 @pytest.mark.parametrize("point", ["started", "staged", "prepared", "published", "committed"])
 def test_process_death_reconciles_every_publication_boundary(tmp_path, point):
-    result = subprocess.run(command(tmp_path, point), timeout=15, capture_output=True)
-    assert result.returncode == 77, result.stderr.decode()
+    run_child(tmp_path, point)
     with resume.ResumeJournal(tmp_path, CONTRACT) as journal:
         recovered = journal.recover(IDENTITY)
         if point in {"started", "staged"}:
