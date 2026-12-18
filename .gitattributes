@@ -1,3 +1,6 @@
+# The token-cost benchmark compares generated messages byte for byte.
+benchmarks/fixtures/*.eml -text
+
 # Byte-exact benchmark artifacts. `email-bench generate --check`, `rescore --check`,
 # `render --check`, `external check`, and `qa check` compare raw bytes (and fixture
 # SHA-256 digests), so Git must not convert line endings on checkout: fixtures,
