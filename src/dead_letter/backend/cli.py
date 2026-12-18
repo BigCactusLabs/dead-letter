@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from time import monotonic
 
-from dead_letter.backend.filesystem import expand_user_path
+from dead_letter.backend.filesystem import path_exists, path_is_file, resolve_user_path
 from dead_letter.core import ConvertOptions
 from dead_letter.core import convert as core_convert
 from dead_letter.core import convert_dir as core_convert_dir
@@ -216,11 +216,11 @@ def _print_conversion_error(name: str, message: str, code: str = "conversion_err
 
 def _run_convert(args: argparse.Namespace) -> int:
     try:
-        input_path = expand_user_path(args.input_path, label="input path").resolve()
-        # Later steps expand these again; check them before any conversion starts.
+        input_path = resolve_user_path(args.input_path, label="input path")
+        # Later steps expand and resolve these again; check them before any conversion starts.
         for value, label in ((args.output, "--output"), (args.mbox_staging_dir, "--mbox-staging-dir")):
             if value is not None:
-                expand_user_path(value, label=label)
+                resolve_user_path(value, label=label)
     except ValueError as exc:
         _print_conversion_error(Path(args.input_path).name or args.input_path, str(exc))
         return 1
@@ -230,7 +230,7 @@ def _run_convert(args: argparse.Namespace) -> int:
     archive_suffix = input_path.suffix.lower() in {".zip", ".tgz", ".gz", ".tar", ".bz2", ".xz", ".7z", ".rar"}
     # Existing directories keep EML-directory conversion. Missing archive paths
     # use the archive error/report path, just as missing plain MBOX paths do.
-    archive_input = archive_suffix and (input_path.is_file() or not input_path.exists())
+    archive_input = archive_suffix and (path_is_file(input_path) or not path_exists(input_path))
     if input_path.suffix.lower() == ".mbox" or archive_input:
         if not archive_input and (args.mbox_member is not None or args.mbox_staging_dir is not None):
             print("Archive-specific options require a ZIP/TGZ input", file=sys.stderr)

@@ -24,6 +24,8 @@ def _reject_lone_surrogates(value: str) -> str:
     # A JSON body may escape a lone surrogate (\ud800). Pydantic passes it through
     # an unconstrained ``str``, where it later breaks a path or the response;
     # length-constrained strings, Literals and enums already reject it like this.
+    # Strict UTF-8 refuses every code point in U+D800..U+DFFF, including the
+    # surrogate escapes (\udcff) that os.fsencode would accept.
     try:
         value.encode("utf-8")
     except UnicodeEncodeError:
@@ -37,6 +39,16 @@ def _reject_lone_surrogates(value: str) -> str:
 RequestText = Annotated[str, AfterValidator(_reject_lone_surrogates)]
 """Caller text that can reach the filesystem or a response: valid Unicode only."""
 
+
+def _escape_surrogates(value: str) -> str:
+    # Exception text and names read from disk can carry surrogate escapes
+    # (U+D800..U+DFFF), which no JSON response can encode. Show each one as
+    # the six characters \udcff instead, so the error stays visible.
+    return value.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+ErrorText = Annotated[str, AfterValidator(_escape_surrogates)]
+
 ErrorStage = Literal["validation", "backend", "core"]
 DiagnosticState = Literal["normal", "degraded", "review_recommended"]
 SelectedBody = Literal["html", "plain"]
@@ -47,9 +59,9 @@ WarningSeverity = Literal["warning"]
 
 
 class ErrorItem(BaseModel):
-    path: str | None = None
+    path: ErrorText | None = None
     code: str
-    message: str
+    message: ErrorText
     stage: ErrorStage
 
 

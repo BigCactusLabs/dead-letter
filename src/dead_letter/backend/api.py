@@ -25,7 +25,7 @@ from starlette.routing import Route
 
 from dead_letter import __version__
 from dead_letter.backend import _upload_publish, mbox_jobs
-from dead_letter.backend.filesystem import FilesystemBrowser, expand_user_path
+from dead_letter.backend.filesystem import FilesystemBrowser, expand_user_path, resolve_path
 from dead_letter.backend.jobs import JobManager
 from dead_letter.backend.mbox_jobs import (
     MboxArchiveTooLargeError,
@@ -483,7 +483,7 @@ def create_app(
             raise ValueError("watch path contains a NUL byte")
         raw_path = expand_user_path(path)
         if raw_path.is_absolute():
-            return raw_path.resolve()
+            return resolve_path(raw_path)
         normalized_path = fs_browser.normalize_relative(path)
         return fs_browser.resolve_relative(normalized_path)
 

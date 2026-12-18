@@ -17,7 +17,13 @@ from typing import Protocol
 
 from watchfiles import Change, DefaultFilter, awatch
 
-from dead_letter.backend.filesystem import FilesystemBrowser, expand_user_path
+from dead_letter.backend.filesystem import (
+    FilesystemBrowser,
+    expand_user_path,
+    path_exists,
+    path_is_dir,
+    resolve_path,
+)
 from dead_letter.backend.schemas import ErrorItem
 from dead_letter.backend.schemas import JobCreateRequest, JobOptions
 from dead_letter.backend.settings import path_is_within
@@ -332,13 +338,13 @@ class WatchManager:
 
         raw_path = expand_user_path(path)
         if raw_path.is_absolute():
-            resolved = raw_path.resolve()
+            resolved = resolve_path(raw_path)
         else:
             normalized_path = self._browser.normalize_relative(path)
             resolved = self._browser.resolve_relative(normalized_path)
-        if not resolved.exists():
+        if not path_exists(resolved):
             raise FileNotFoundError(f"path does not exist: {path}")
-        if not resolved.is_dir():
+        if not path_is_dir(resolved):
             raise ValueError(f"path is not a directory: {path}")
 
         job_options = JobOptions.model_validate(options)

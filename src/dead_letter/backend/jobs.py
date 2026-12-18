@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from dead_letter.backend.filesystem import expand_user_path
+from dead_letter.backend.filesystem import path_is_dir, path_is_file, resolve_user_path
 from dead_letter.backend.mbox_jobs import (
     MboxAdmission,
     MboxBusyError,
@@ -146,7 +146,7 @@ def bundle_result_to_error(result: BundleResult) -> ErrorItem:
 def report_source_for_path(path: Path, *, input_path: str, mode: str) -> str:
     if mode == "directory":
         try:
-            return path.relative_to(expand_user_path(input_path).resolve()).as_posix()
+            return path.relative_to(resolve_user_path(input_path)).as_posix()
         except ValueError:
             pass
     return path.name
@@ -741,18 +741,18 @@ class JobManager:
 
     @staticmethod
     def _resolve_files(request: JobCreateRequest, *, cabinet_root: Path) -> list[Path]:
-        input_path = expand_user_path(request.input_path).resolve()
+        input_path = resolve_user_path(request.input_path)
         if path_is_within(input_path, cabinet_root):
             raise ValueError(f"Cabinet sources are not allowed: {input_path}")
 
         if request.mode == "file":
-            if not input_path.exists() or not input_path.is_file():
+            if not path_is_file(input_path):
                 raise ValueError(f"Input file does not exist: {input_path}")
             if input_path.suffix.lower() != ".eml":
                 raise ValueError(f"Input must be a .eml file: {input_path}")
             return [input_path]
 
-        if not input_path.exists() or not input_path.is_dir():
+        if not path_is_dir(input_path):
             raise ValueError(f"Input directory does not exist: {input_path}")
 
         files: list[Path] = []
@@ -807,7 +807,7 @@ class JobManager:
     def _output_location_for_request(
         self, request: JobCreateRequest, *, cabinet_root: Path
     ) -> OutputLocation:
-        input_path = expand_user_path(request.input_path).resolve()
+        input_path = resolve_user_path(request.input_path)
         bundle_path = None
         if request.mode == "file":
             bundle_path = str((cabinet_root / (input_path.stem or "message")).resolve())

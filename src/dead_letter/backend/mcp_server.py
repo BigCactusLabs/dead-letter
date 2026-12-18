@@ -19,7 +19,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import Icon, ToolAnnotations
 
 from dead_letter import __version__
-from dead_letter.backend.filesystem import expand_user_path
+from dead_letter.backend.filesystem import expand_user_path, path_exists, path_is_dir, path_is_file, resolve_path
 from dead_letter.core import convert
 from dead_letter.core._pipeline import (
     _convert_admitted_eml_files,
@@ -135,10 +135,11 @@ def _build_options(local_vars: dict) -> ConvertOptions:
     )
 
 
-def _expand_tool_path(value: str, name: str) -> Path:
-    """Expand ``~`` in a tool path; an unknown ``~user`` is a ToolError."""
+def _expand_tool_path(value: str, name: str, *, resolve: bool = False) -> Path:
+    """Expand ``~`` in a tool path; an unknown ``~user`` or a symlink loop is a ToolError."""
     try:
-        return expand_user_path(value, label=name)
+        path = expand_user_path(value, label=name)
+        return resolve_path(path, label=name) if resolve else path
     except ValueError as exc:
         raise ToolError(f"{exc}: {value}") from exc
 
@@ -146,7 +147,7 @@ def _expand_tool_path(value: str, name: str) -> Path:
 def _check_eml_source(eml_path: str) -> Path:
     """Return the source path, or raise ToolError if it is missing or not .eml."""
     source = _expand_tool_path(eml_path, "eml_path")
-    if not source.exists():
+    if not path_exists(source):
         raise ToolError(f"File not found: {eml_path}")
     if source.resolve().suffix.lower() != ".eml":
         raise ToolError(f"Expected a .eml file: {eml_path}")
@@ -328,8 +329,8 @@ def convert_directory(
     Use convert_eml to retrieve individual converted file content.
     """
     options = _build_options(locals())
-    dir_path = _expand_tool_path(directory, "directory").resolve()
-    if not dir_path.is_dir():
+    dir_path = _expand_tool_path(directory, "directory", resolve=True)
+    if not path_is_dir(dir_path):
         raise ToolError(f"Directory not found: {directory}")
     if not output_directory:
         raise ToolError("output_directory is required for MCP directory conversion")
@@ -406,15 +407,15 @@ def convert_mbox(
     options = _build_options(locals())
     if not output_directory:
         raise ToolError("output_directory is required for MCP MBOX conversion")
-    source = _expand_tool_path(path, "path").resolve()
+    source = _expand_tool_path(path, "path", resolve=True)
     if source.suffix.lower() != ".mbox":
         raise ToolError(
             "MCP convert_mbox accepts only a flat .mbox file; "
             "extract compressed archives first."
         )
-    if not source.exists():
+    if not path_exists(source):
         raise ToolError(f"File not found: {path}")
-    if not source.is_file():
+    if not path_is_file(source):
         raise ToolError(f"MBOX path is not a regular file: {path}")
     if not os.access(source, os.R_OK):
         raise ToolError(f"File not readable: {path}")
@@ -426,7 +427,7 @@ def convert_mbox(
             f"found {size} bytes. Use the dead-letter CLI for larger archives."
         )
 
-    root = _expand_tool_path(output_directory, "output_directory").resolve()
+    root = _expand_tool_path(output_directory, "output_directory", resolve=True)
     try:
         return _run_mcp_mbox(source, admitted, root, options, bundles=bundles)
     except ToolError:

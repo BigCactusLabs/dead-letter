@@ -33,13 +33,20 @@ body-limit backstop's plain `413` (see [HTTP Status Mapping](#http-status-mappin
 }
 ```
 
-A JSON request string that contains a lone surrogate escape (such as `"\ud800"`)
-fails schema validation with `400 validation_error`, naming the field in `path`
-and never echoing the string. A caller path that begins with `~user` for an
-unknown user (or `~` when no home directory can be determined) returns
-`400 invalid_request` on `POST /api/jobs`, `POST /api/watch` and
-`PUT /api/settings`. `GET /api/fs/list` and the MBOX routes do not expand `~`;
-they treat it as part of a path below the browse root.
+A JSON request string that contains a lone surrogate escape (any code point in
+U+D800–U+DFFF, such as `"\ud800"` or `"\udcff"`) fails schema validation with
+`400 validation_error`, naming the field in `path` and never echoing the
+string. A caller path that begins with `~user` for an unknown user (or `~`
+when no home directory can be determined) returns `400 invalid_request` on
+`POST /api/jobs`, `POST /api/watch` and `PUT /api/settings`.
+`GET /api/fs/list` and the MBOX routes do not expand `~`; they treat it as
+part of a path below the browse root. A caller path that the operating system
+refuses (a symlink loop, or a name too long for the filesystem) is an invalid
+path on every route: `400 invalid_request`, or `404` where the route already
+reports a missing path that way, never `500`. Error envelope `path` and
+`message` values show any surrogate code point, such as one from a filename
+that is not valid UTF-8, as the six characters `\udcff`, so the response stays
+valid UTF-8 JSON.
 
 ### Local API Session and CSRF
 

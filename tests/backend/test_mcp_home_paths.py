@@ -57,3 +57,28 @@ async def test_unknown_home_reaches_the_client_as_the_tool_error_text(sources: P
             result = await client.call_tool(tool, arguments)
             assert result.is_error is True
             assert f"{name} names a home directory that cannot be determined" in result.content[0].text
+
+
+@pytest.mark.parametrize("call", ["directory", "mbox_path", "mbox_output"])
+def test_symlink_loop_on_python_3_12_is_a_tool_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call: str,
+) -> None:
+    # Python 3.12 raises RuntimeError from resolve() on a symlink loop.
+    original = Path.resolve
+
+    def resolve(self: Path, strict: bool = False) -> Path:
+        if "loop-402" in str(self):
+            raise RuntimeError("Symlink loop")
+        return original(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    loop = str(tmp_path / "loop-402")
+    mbox = tmp_path / "a.mbox"
+    mbox.write_bytes(b"")
+    with pytest.raises(ToolError, match=r"contains a symlink loop: "):
+        if call == "directory":
+            mcp_server.convert_directory(loop, output_directory=str(tmp_path / "out"))
+        elif call == "mbox_path":
+            mcp_server.convert_mbox(loop + ".mbox", output_directory=str(tmp_path / "out"))
+        else:
+            mcp_server.convert_mbox(str(mbox), output_directory=loop)

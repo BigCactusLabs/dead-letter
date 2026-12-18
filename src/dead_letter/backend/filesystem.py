@@ -22,6 +22,50 @@ def expand_user_path(path: str | Path, *, label: str = "path") -> Path:
         raise ValueError(f"{label} names a home directory that cannot be determined") from exc
 
 
+def resolve_path(path: Path, *, label: str = "path") -> Path:
+    """Resolve a caller path; a symlink loop is a ValueError on every Python.
+
+    Python 3.12 raises RuntimeError for a loop where 3.13+ returns a path.
+    NUL bytes and lone surrogates already raise ValueError (UnicodeEncodeError).
+    """
+    try:
+        return path.resolve()
+    except RuntimeError as exc:
+        raise ValueError(f"{label} contains a symlink loop") from exc
+
+
+def resolve_user_path(path: str | Path, *, label: str = "path") -> Path:
+    """Expand ``~`` and resolve a caller path, raising ValueError for any path the OS cannot take."""
+    return resolve_path(expand_user_path(path, label=label), label=label)
+
+
+def path_exists(path: Path) -> bool:
+    """``Path.exists()`` as Python 3.14 behaves: False instead of an OSError.
+
+    Python 3.12 and 3.13 raise some OSErrors here, such as ENAMETOOLONG.
+    """
+    try:
+        return path.exists()
+    except (OSError, ValueError):
+        return False
+
+
+def path_is_dir(path: Path) -> bool:
+    """``Path.is_dir()`` without the OSError Python 3.12 and 3.13 can raise."""
+    try:
+        return path.is_dir()
+    except (OSError, ValueError):
+        return False
+
+
+def path_is_file(path: Path) -> bool:
+    """``Path.is_file()`` without the OSError Python 3.12 and 3.13 can raise."""
+    try:
+        return path.is_file()
+    except (OSError, ValueError):
+        return False
+
+
 @dataclass(slots=True)
 class FsEntry:
     name: str
@@ -63,7 +107,7 @@ class FilesystemBrowser:
         if normalized == "":
             return self._root
 
-        resolved = (self._root / Path(normalized)).resolve()
+        resolved = resolve_path(self._root / Path(normalized))
         if not resolved.is_relative_to(self._root):
             raise PermissionError(f"path escapes configured root: {relative_path}")
         return resolved
@@ -79,9 +123,9 @@ class FilesystemBrowser:
     def list_dir(self, relative_path: str | None, *, filter_ext: str | None = None) -> list[FsEntry]:
         normalized_path = self.normalize_relative(relative_path)
         target = self.resolve_relative(normalized_path)
-        if not target.exists():
+        if not path_exists(target):
             raise FileNotFoundError(f"path does not exist: {relative_path}")
-        if not target.is_dir():
+        if not path_is_dir(target):
             raise ValueError(f"path is not a directory: {relative_path}")
 
         entries: list[FsEntry] = []

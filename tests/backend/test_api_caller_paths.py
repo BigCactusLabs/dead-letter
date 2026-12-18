@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import errno
 import json
 from pathlib import Path
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from dead_letter.backend import cli
 from dead_letter.backend.api import create_app
 from dead_letter.backend.filesystem import FilesystemBrowser
 from dead_letter.backend.watch import WatchManager
@@ -44,7 +46,9 @@ SURROGATE_CASES = [
     ("POST", "/api/jobs", {"mode": "file", "input_path": "/nonexistent/\ud800.eml", "options": {"dry_run": True}},
      "input_path"),
     ("POST", "/api/jobs", {"mode": "directory", "input_path": "a\ud800"}, "input_path"),
+    ("POST", "/api/jobs", {"mode": "file", "input_path": "/nonexistent/\udcff.eml"}, "input_path"),
     ("POST", "/api/watch", {"path": "a\ud800", "options": {"dry_run": True}}, "path"),
+    ("POST", "/api/watch", {"path": "/tmp/\udcff"}, "path"),
     ("PUT", "/api/settings", {"inbox_path": "/tmp/\ud800", "cabinet_path": "/tmp/c"}, "inbox_path"),
     ("PUT", "/api/settings", {"inbox_path": "/tmp/i", "cabinet_path": "/tmp/\udfff"}, "cabinet_path"),
     ("POST", "/api/mbox/jobs", {"input_path": "\ud800.mbox"}, "input_path"),
@@ -160,3 +164,152 @@ def test_expand_user_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     assert expand_user_path("rel/x") == Path("rel/x")
     with pytest.raises(ValueError, match="^Inbox path names a home directory that cannot be determined$"):
         expand_user_path(f"{UNKNOWN_USER}/x", label="Inbox path")
+
+
+@pytest.mark.anyio
+async def test_validation_error_does_not_echo_the_rejected_input(tmp_path: Path) -> None:
+    marker = "rejected-value-402"
+    status, _content_type, content = await _send(
+        _app(tmp_path), "POST", "/api/jobs", {"mode": marker, "input_path": f"/{marker}.eml"},
+    )
+
+    assert status == 400
+    assert _envelope(content)["path"] == "mode"
+    assert marker not in content.decode("utf-8")
+
+
+@pytest.mark.anyio
+async def test_error_envelope_escapes_surrogates_from_exception_text(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+
+    async def create_job(_request, **_kwargs):
+        # A name read from disk keeps its undecodable byte as a surrogate escape.
+        raise ValueError("Input file does not exist: /mail/\udcff.eml")
+
+    app.state.job_manager.create_job = create_job
+
+    status, content_type, content = await _send(app, "POST", "/api/jobs", {"mode": "file", "input_path": "/mail/a.eml"})
+
+    assert (status, content_type) == (400, "application/json")
+    assert _envelope(content)["message"] == "Input file does not exist: /mail/\\udcff.eml"
+
+
+def test_error_item_shows_surrogates_as_escapes() -> None:
+    from dead_letter.backend.schemas import ErrorItem
+
+    item = ErrorItem(path="/x/\udcff", code="invalid_request", message="bad \ud800", stage="validation")
+
+    assert (item.path, item.message) == ("/x/\\udcff", "bad \\ud800")
+    assert item.model_dump_json().encode("utf-8")
+
+
+# --- paths the OS refuses (Python 3.12/3.13 raise where 3.14 does not) -----
+
+LOOP = "loop-402"
+LONG = "long-402"
+
+
+@pytest.fixture
+def older_python_path_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Python 3.12 resolve() raises RuntimeError on a symlink loop; 3.12/3.13
+    exists()/is_dir()/is_file() raise ENAMETOOLONG. Simulate both for marked paths."""
+    original_resolve = Path.resolve
+
+    def resolve(self: Path, strict: bool = False) -> Path:
+        if LOOP in str(self):
+            raise RuntimeError(f"Symlink loop from {str(self)!r}")
+        return original_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", resolve)
+    for name in ("exists", "is_dir", "is_file"):
+        original = getattr(Path, name)
+
+        def predicate(self: Path, *args, _original=original, **kwargs) -> bool:
+            if LONG in str(self):
+                raise OSError(errno.ENAMETOOLONG, "File name too long", str(self))
+            return _original(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, name, predicate)
+
+
+def _refused_cases(root: Path) -> list[tuple[str, str, dict, set[int]]]:
+    cases = []
+    for marker in (LOOP, LONG):
+        absolute = str(root / marker / "x")
+        cases += [
+            ("POST", "/api/jobs", {"mode": "file", "input_path": absolute + ".eml"}, {400}),
+            ("POST", "/api/jobs", {"mode": "directory", "input_path": absolute}, {400}),
+            ("POST", "/api/watch", {"path": absolute}, {400, 404}),
+            ("POST", "/api/watch", {"path": f"{marker}/x"}, {400, 404}),
+            ("POST", "/api/mbox/jobs", {"input_path": f"{marker}/x.mbox"}, {400}),
+        ]
+    cases.append(("PUT", "/api/settings", {"inbox_path": str(root / LOOP), "cabinet_path": str(root / "C")}, {400}))
+    return cases
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("index", range(11))
+async def test_paths_older_pythons_refuse_are_never_a_500(
+    tmp_path: Path, older_python_path_errors: None, index: int,
+) -> None:
+    method, url, body, expected = _refused_cases(tmp_path)[index]
+
+    status, content_type, content = await _send(_app(tmp_path), method, url, body)
+
+    assert status in expected
+    assert content_type == "application/json"
+    assert _envelope(content)["code"] == "invalid_request"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("marker", "status"), [(LOOP, 400), (LONG, 404)])
+async def test_filesystem_browse_refused_paths_keep_their_mapping(
+    tmp_path: Path, older_python_path_errors: None, marker: str, status: int,
+) -> None:
+    async with AsyncClient(transport=ASGITransport(app=_app(tmp_path)), base_url="http://127.0.0.1:8765") as client:
+        response = await client.get("/api/fs/list", params={"path": f"{marker}/x"})
+
+    assert (response.status_code, response.headers["content-type"]) == (status, "application/json")
+
+
+@pytest.mark.anyio
+async def test_real_symlink_loop_and_overlong_name_are_not_a_500(tmp_path: Path) -> None:
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    overlong = str(tmp_path / ("x" * 5000))
+    app = _app(tmp_path)
+    for body in (
+        {"mode": "file", "input_path": str(loop / "a.eml")},
+        {"mode": "directory", "input_path": str(loop)},
+        {"mode": "directory", "input_path": overlong},
+    ):
+        status, content_type, _content = await _send(app, "POST", "/api/jobs", body)
+        assert (status, content_type) == (400, "application/json")
+    for path in (str(loop), overlong):
+        status, content_type, _content = await _send(app, "POST", "/api/watch", {"path": path})
+        assert status in (400, 404) and content_type == "application/json"
+
+
+@pytest.mark.parametrize("marker", [LOOP, LONG])
+def test_cli_refused_input_path_is_one_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    older_python_path_errors: None, marker: str,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    assert cli.main(["convert", f"{marker}/x.eml"]) == 1
+
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line.startswith("x.eml: conversion_error: ")
+
+
+def test_cli_symlink_loop_in_output_is_one_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    older_python_path_errors: None,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "a.eml").write_bytes(EML)
+
+    assert cli.main(["convert", "a.eml", "--output", f"{LOOP}/out"]) == 1
+
+    assert capsys.readouterr().err.splitlines() == ["a.eml: conversion_error: --output contains a symlink loop"]
