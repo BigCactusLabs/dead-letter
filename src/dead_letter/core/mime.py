@@ -269,6 +269,17 @@ def _tree_shadowed_indexes(tree: object) -> set[int]:
     return _shadowed_indexes(nodes)
 
 
+def _is_unlisted_leaf(candidate: _StdlibAttachmentCandidate) -> bool:
+    """An unnamed non-text part with no Content-ID that mail-parser does not list.
+
+    Such a part (an image or PDF marked inline or with no disposition) is
+    never read as body, so only the stdlib walk keeps it as an attachment.
+    """
+    return not (
+        candidate.filename or candidate.content_id or candidate.disposition == "attachment"
+    ) and candidate.part.get_content_maintype() not in {"text", "multipart"}
+
+
 def _collect_stdlib_attachment_candidates(message: Message) -> list[_StdlibAttachmentCandidate]:
     candidates: list[_StdlibAttachmentCandidate] = []
     nodes, shadowed = _message_nodes(message)
@@ -281,7 +292,13 @@ def _collect_stdlib_attachment_candidates(message: Message) -> list[_StdlibAttac
         content_id = str(part.get("Content-ID") or "").strip().strip("<>")
         disposition = str(part.get_content_disposition() or "").strip().lower()
 
-        if not (disposition == "attachment" or filename or content_id or part.get_content_type() in CALENDAR_TYPES):
+        if not (
+            disposition == "attachment"
+            or filename
+            or content_id
+            or part.get_content_type() in CALENDAR_TYPES
+            or part.get_content_maintype() not in {"text", "multipart"}
+        ):
             continue
 
         candidates.append(
@@ -1078,7 +1095,10 @@ def _fallback_attachments(
     retained.extend(part for part in pool if id(part) not in paired)
     # The parser that exposes the extra calendar or named file can differ in
     # either direction. Match retained content, never a slot in the other tree.
-    stdlib_extras = [c for c in candidates if prefer_stdlib or c.part.get_content_type() in CALENDAR_TYPES]
+    stdlib_extras = [
+        c for c in candidates
+        if prefer_stdlib or c.part.get_content_type() in CALENDAR_TYPES or _is_unlisted_leaf(c)
+    ]
     for supplement in (parser_calendars, stdlib_extras):
         parts = _materialize_stdlib_attachments(supplement, **options)
         for candidate, part in zip(supplement, parts, strict=True):
@@ -1151,7 +1171,9 @@ def _ordered_attachments(
             by_index[index] = attachment
 
     missing = [
-        c for c in candidates if c.index not in by_index and (prefer_stdlib or c.part.get_content_type() in CALENDAR_TYPES)
+        c for c in candidates
+        if c.index not in by_index
+        and (prefer_stdlib or c.part.get_content_type() in CALENDAR_TYPES or _is_unlisted_leaf(c))
     ]
     by_index.update(zip((c.index for c in missing), _materialize_stdlib_attachments(missing, **options), strict=True))
     return [by_index[index] for index in sorted(by_index)]
