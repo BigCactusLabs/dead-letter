@@ -98,8 +98,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the sender's opening note. Signature and disclaimer cleanup apply separately
   to the two fragments (#373).
 - A calendar `DTSTART` or `DTEND` that cannot be read as a date no longer
-  fails the conversion. The event is summarized without that date, and
-  diagnostics add a `calendar_date_unreadable` warning (#400).
+  fails the conversion. The event is still summarized: an unreadable
+  `DTSTART` leaves it without dates, an unreadable `DTEND` drops only the
+  end, and diagnostics add a `calendar_date_unreadable` warning (#400).
 - Non-text parts (images, PDFs, audio and other binary types) with no filename
   and no Content-ID are kept as `inline-N.ext` or `attachment-N.ext`
   attachments, as the core contract describes, instead of being dropped
