@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -288,19 +289,107 @@ def test_top_posted_apple_reply_with_a_signature_below_the_quote_is_unchanged(tm
     assert structured == f"Top line.\n\n{APPLE_HEADING}\n\nCan you send the numbers?\n\n-- \nAlice"
 
 
+def _apple_html_above(below: str) -> str:
+    attribution = APPLE_ATTRIBUTION.replace("<", "&lt;").replace(">", "&gt;")
+    return (
+        f'<div>Top line.</div><div><br><div>{attribution}</div><blockquote type="cite">'
+        f"<div>Can you send the numbers?</div></blockquote></div>{below}"
+    )
+
+
+FOOTER = "_" * 47
+
+
+@pytest.mark.parametrize("strip_signatures", [False, True])
+@pytest.mark.parametrize("layout", [_apple_html, _apple_html_above], ids=["inside", "above"])
 @pytest.mark.parametrize(
-    ("quote", "latest"),
+    ("below", "structured_tail"),
     [
-        (f">> {APPLE_ATTRIBUTION}\n>> Can you send the numbers?", "Top line."),
-        (f"> earlier text\n> {APPLE_ATTRIBUTION}\n>> Can you send the numbers?", "Top line.\n\n&gt; earlier text"),
+        ("<div>-- </div><div>Alice</div>", "\n\n\\--\n\nAlice"),
+        (f"<div>{FOOTER}</div><div>list footer</div>", f"\n\n\\{FOOTER}\n\nlist footer"),
+    ],
+    ids=["signature", "list-footer"],
+)
+def test_escaped_html_signature_or_footer_below_the_quote_is_not_an_answer(
+    tmp_path: Path, layout, below: str, structured_tail: str, strip_signatures: bool
+) -> None:
+    html = layout(below)
+
+    def run(mode: ThreadMode) -> str:
+        source = tmp_path / "trailer.eml"
+        source.write_bytes(
+            (
+                "From: alice@example.com\r\nSubject: Re: numbers\r\nMIME-Version: 1.0\r\n"
+                f"Content-Type: text/html; charset=utf-8\r\n\r\n{html}"
+            ).encode()
+        )
+        options = ConvertOptions(thread_mode=mode, strip_signatures=strip_signatures)
+        result = convert(source, output=tmp_path / f"trailer-{mode.value}.md", options=options)
+        assert result.success
+        return result.output.read_text(encoding="utf-8").split("---\n", 2)[2].strip()
+
+    assert run(ThreadMode.LATEST) == "Top line."
+    if strip_signatures and "Alice" in below:
+        structured_tail = ""
+    assert run(ThreadMode.STRUCTURED) == (
+        f"Top line.\n\n{APPLE_HEADING}\n\nCan you send the numbers?{structured_tail}"
+    )
+
+
+@pytest.mark.parametrize(
+    "attribution",
+    [
+        "> On Jan 1, 2024, at 9:00 AM, Bob Example\n> <bob@example.com> wrote:",
+        "> On Jan 1, 2024, at 9:00 AM, Bob Example <bob@example.com>\n> wrote:",
+    ],
+    ids=["wrapped-address", "wrapped-verb"],
+)
+def test_wrapped_quoted_attribution_loses_its_marker_on_every_line(attribution: str) -> None:
+    unquoted = re.sub(r"(?m)^> ", "", attribution)
+
+    def zones_for(attribution_lines: str) -> list:
+        text = f"Top line.\n\n{attribution_lines}\n> Q?\n\nMY ANSWER.\n\n> more quote\n"
+        zones, _body, _front_matter = _render(text, ThreadMode.STRUCTURED)
+        return [zone for zone in zones if zone.kind is ZoneKind.QUOTED]
+
+    inline, history = zones_for(attribution)
+    above_inline, above_history = zones_for(unquoted)
+
+    assert inline.metadata["inline_attribution"] == unquoted
+    assert inline.content == f"{unquoted}\nQ?"
+    # The rebuilt history reads the same as when the attribution sits above the quote.
+    assert history.content == above_history.content
+    assert history.metadata == above_history.metadata
+    for key in ("attribution_from", "attribution_date"):
+        assert inline.metadata.get(key) == above_inline.metadata.get(key)
+
+
+@pytest.mark.xfail(
+    strict=True, reason="attribution not the first quoted line / nested deeper: follow-up to #401"
+)
+@pytest.mark.parametrize(
+    "quote",
+    [
+        f">> {APPLE_ATTRIBUTION}\n>> Can you send the numbers?",
+        f"> earlier text\n> {APPLE_ATTRIBUTION}\n>> Can you send the numbers?",
     ],
     ids=["nested-attribution", "attribution-not-first-quoted-line"],
 )
-def test_quoted_attribution_rule_covers_only_the_first_quoted_line(
-    tmp_path: Path, quote: str, latest: str
+def test_answer_below_a_quoted_attribution_that_is_not_the_first_quoted_line(
+    tmp_path: Path, quote: str
 ) -> None:
     text = f"Top line.\n\n{quote}\n\nMY ANSWER.\n"
 
-    assert _convert(tmp_path, "text/plain", text, ThreadMode.LATEST) == latest
+    assert _convert(tmp_path, "text/plain", text, ThreadMode.LATEST).endswith("\n\nMY ANSWER.")
     structured = _convert(tmp_path, "text/plain", text, ThreadMode.STRUCTURED)
-    assert structured.endswith(f"{APPLE_HEADING}\n\nCan you send the numbers?\n\nMY ANSWER.")
+    assert structured.endswith("\n\nMY ANSWER.")
+    assert APPLE_HEADING not in structured
+
+
+def test_nested_quoted_attribution_without_an_answer_keeps_its_history(tmp_path: Path) -> None:
+    text = f"Top line.\n\n>> {APPLE_ATTRIBUTION}\n>> Can you send the numbers?\n"
+
+    assert _convert(tmp_path, "text/plain", text, ThreadMode.LATEST) == "Top line."
+    assert _convert(tmp_path, "text/plain", text, ThreadMode.STRUCTURED) == (
+        f"Top line.\n\n{APPLE_HEADING}\n\nCan you send the numbers?"
+    )

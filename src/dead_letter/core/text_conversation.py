@@ -859,8 +859,10 @@ def _segment_forwarded_message(
 
 
 # A line that starts a signature or footer rather than a reply paragraph.
-_TRAILER_START_RE = re.compile(r"^(?:--[ \t]*|[_\-=*~]{3,}[ \t]*)$")
+# HTML-derived text has its leading marker Markdown-escaped (``\--``, ``\___``).
+_TRAILER_START_RE = re.compile(r"^\\?(?:--[ \t]*|[_\-=*~]{3,}[ \t]*)$")
 _ONE_QUOTE_LEVEL_RE = re.compile(r"^>[ \t]?")
+_LINE_QUOTE_LEVEL_RE = re.compile(r"(?m)^>[ \t]?")
 
 
 def _interleaved_runs(
@@ -947,7 +949,7 @@ def _interleaved_runs(
         return None
     before = source[:start].strip()
     if attribution_quoted:
-        attribution = _ONE_QUOTE_LEVEL_RE.sub("", attribution)
+        attribution = _LINE_QUOTE_LEVEL_RE.sub("", attribution)
     runs_text = [(is_quoted, "\n".join(run).strip()) for is_quoted, run in runs]
     return before, attribution, runs_text, attribution_quoted
 
