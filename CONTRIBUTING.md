@@ -96,6 +96,10 @@ The shared `.pre-commit-config.yaml` checks staged Python with the locked
 `.venv/bin/ruff` and checks config syntax and conflict markers. Only Python
 code under `src/`, `scripts/`, and `tests/` gets whitespace/EOF fixes; fixtures,
 mail files, docs, plugin manifests, and build outputs are not rewritten.
+`.gitattributes` keeps `.eml` and `.mbox` files byte-exact and shell scripts LF on
+every checkout, including Windows with `core.autocrlf=true`, and
+`tests/plugin/test_checkout_attributes.py` enforces it. Add a rule there when you
+commit another file that a test compares byte for byte.
 Ruff lint does not auto-fix. Formatting is a separate opt-in check:
 
 ```bash

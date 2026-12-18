@@ -259,7 +259,6 @@ def test_gitattributes_covers_byte_exact_benchmark_artifacts() -> None:
         "benchmarks/email_bench/charts/*.svg",
         "benchmarks/email_bench/external/**",
         "benchmarks/email_bench/qa/**",
-        "benchmarks/fixtures/*.eml",
     ):
         assert rules.get(pattern) == ["-text"], pattern
     assert rules.get("benchmarks/email_bench/README.md") == ["text", "eol=lf"]
