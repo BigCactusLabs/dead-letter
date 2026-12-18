@@ -33,6 +33,14 @@ body-limit backstop's plain `413` (see [HTTP Status Mapping](#http-status-mappin
 }
 ```
 
+A JSON request string that contains a lone surrogate escape (such as `"\ud800"`)
+fails schema validation with `400 validation_error`, naming the field in `path`
+and never echoing the string. A caller path that begins with `~user` for an
+unknown user (or `~` when no home directory can be determined) returns
+`400 invalid_request` on `POST /api/jobs`, `POST /api/watch` and
+`PUT /api/settings`. `GET /api/fs/list` and the MBOX routes do not expand `~`;
+they treat it as part of a path below the browse root.
+
 ### Local API Session and CSRF
 
 #### `GET /api/session`
@@ -137,7 +145,7 @@ Response (`200`):
 
 Rules:
 
-- Both paths must be absolute after home-directory expansion. Empty or relative paths return `400` and leave the saved settings unchanged.
+- Both paths must be absolute after home-directory expansion. Empty or relative paths, and paths whose `~user` home directory cannot be determined, return `400` and leave the saved settings unchanged.
 - Inbox and Cabinet must resolve to separate directories, and neither may be nested inside the other.
 - The separation checks recognize symlink aliases and filesystem aliases such as differently cased names on case-insensitive volumes. When a directory cannot be examined, the checks use the nearest ancestor they can inspect and compare the remaining components case-exactly. On a volume that reports no inode numbers, only the comparison of resolved paths applies. Saving settings checks separation again once the Inbox exists, so a rejected save can leave a newly created Inbox directory in place.
 - Missing directories are created on save.
@@ -502,8 +510,10 @@ modification time at admission, the validated options, the last state and stop
 code, whether the job can be resumed, the count of processed records and the
 number of runs. The server reads it only from a real file (not a link) of at most
 64 KiB whose job id matches its folder, checked with `lstat` and a same-file
-check so links are refused even where the platform has no `O_NOFOLLOW`. Do not edit it; a descriptor that fails
-these checks makes the job unknown to resume.
+check so links are refused even where the platform has no `O_NOFOLLOW`. Its `updated_at` must carry a
+time zone. Do not edit it; a descriptor that fails these checks makes the job
+unknown to resume, and `GET /api/mbox/resumable` leaves it out while listing
+the others.
 
 | Outcome of the last run | Can be resumed |
 | --- | --- |
@@ -862,7 +872,7 @@ Rules:
 - Import immediately creates one directory-mode job using the reserved batch directory and the provided options. File discovery follows the [`convert_dir`](contracts-core.md#convert_dirdirectory--outputnone-optionsnone---listconvertresult) rules, including the AppleDouble sidecar skip.
 - Active watch sessions ignore `_batch-*` directories, so batch imports do not create duplicate watch-origin jobs.
 - If batch import setup fails or is cancelled before the job is created, the server removes the `_batch-*` directory reserved by that request and its contents. If the generated directory name already exists, the server returns `500 backend_error` and leaves that directory untouched. A fallback-copy failure reports whether staging was removed and omits a deleted `.partial` path.
-- After the batch job reaches a terminal state, the reserved `_batch-*` directory is removed only when it is empty. If retained source `.eml` files remain, the directory is preserved.
+- After the batch job reaches a terminal state, the reserved `_batch-*` directory is removed only when it is empty. If retained source `.eml` files remain, or the job was a dry run, the directory is preserved. Only the directory this endpoint reserved is ever removed: a directory chosen by the caller (`POST /api/jobs`, Watch) is never removed, whatever its name or location.
 
 ### Staged upload publication
 
@@ -977,7 +987,7 @@ Error responses:
 
 - `403` for traversal/escape attempts
 - `404` for missing paths
-- `400` for non-directory targets, targets inside Cabinet, or a path containing a NUL byte
+- `400` for non-directory targets, targets inside Cabinet, a path containing a NUL byte, or a `~user` whose home directory cannot be determined
 - `409` when workflow settings are missing or a watch session is already active
 
 #### `GET /api/watch`

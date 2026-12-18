@@ -112,6 +112,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a top-posted reply is recognized after HTML conversion escapes it, so
   `latest` mode drops the quote and footer as it already did for plain-text
   replies (#401).
+- A directory job removes its input directory only when `POST /api/import-batch`
+  reserved it, and never on a dry run. A folder chosen through `POST /api/jobs`
+  or Watch is kept even when it is named `_batch-*` and ends up empty (#402).
+- `GET /api/mbox/resumable` leaves out a damaged job descriptor, such as one
+  whose `updated_at` has no time zone or whose source the OS refuses, and lists
+  the other jobs instead of failing with `500` (#402).
+- A lone surrogate in a JSON request path (`POST /api/jobs`, `POST /api/watch`,
+  `PUT /api/settings`) returns `400 validation_error`, and a `~user` whose home
+  directory cannot be determined returns `400 invalid_request`, instead of a
+  plain-text `500` or `500 backend_error` (#402).
+- `dead-letter convert` reports an unknown `~user` in the input, `--output` or
+  `--mbox-staging-dir` path as one `conversion_error` line with exit status `1`
+  instead of a traceback, and the MCP tools report it as an ordinary tool error
+  (#402).
 
 ## [0.4.13] - 2026-12-15
 

@@ -196,6 +196,10 @@ check that the text contains one of these messages:
 - `Directory not found: <path>` — missing directory
 - `Cannot create bundle_root <path>: <reason>` — `convert_eml_to_bundle` could
   not create `bundle_root`
+- `<parameter> names a home directory that cannot be determined: <path>` — a
+  path argument (`eml_path`, `bundle_root`, `directory`, `output_directory`
+  or `path`) starts with `~user` for an unknown user, or `~` when the server
+  has no home directory
 - `Conversion failed: <error_code>` — pipeline failure in `convert_eml`,
   `convert_eml_to_bundle` or `get_diagnostics`, where `<error_code>` is
   `html_markdown_failed` or `conversion_error` (any other failure the core
