@@ -107,6 +107,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Text written below an Apple Mail quote whose `On … wrote:` attribution sits
   inside the quote stays in the body in `latest` mode and is no longer
   credited to the quoted sender in `structured` mode (#401).
+- An HTML signature (`-- `) or list footer (`___`) below the quoted history of
+  a top-posted reply is recognized after HTML conversion escapes it, so
+  `latest` mode drops the quote and footer as it already did for plain-text
+  replies (#401).
 
 ## [0.4.13] - 2026-12-15
 
