@@ -1,3 +1,12 @@
+# Mail files are byte data: tests, benchmarks and recipe samples parse or compare
+# them as raw bytes, and MBOX framing counts CR bytes. Git never converts their line
+# endings, so LF and CRLF samples stay exactly as committed on every platform.
+*.eml -text
+*.mbox -text
+# Shell scripts run under bash or zsh, which reject CRLF line endings.
+*.sh text eol=lf
+*.command text eol=lf
+
 # Byte-exact benchmark artifacts. `email-bench generate --check`, `rescore --check`,
 # `render --check`, `external check`, and `qa check` compare raw bytes (and fixture
 # SHA-256 digests), so Git must not convert line endings on checkout: fixtures,

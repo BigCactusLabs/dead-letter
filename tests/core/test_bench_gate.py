@@ -91,6 +91,26 @@ def test_bench_generate_is_deterministic_and_matches_tracked(
         assert data == (_BENCH_FIXTURES / name).read_bytes(), f"{name} drifted from generator"
 
 
+def test_bench_generate_check_reports_drift(
+    tmp_path: Path, _bench_gen: ModuleType, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _bench_gen.main(["--check"]) == 0
+    _bench_gen.generate_all(tmp_path)
+    assert _bench_gen.main(["--check", "--out-dir", str(tmp_path)]) == 0
+    crlf = tmp_path / "plaintext__parking-notice.eml"
+    crlf.write_bytes(crlf.read_bytes().replace(b"\n", b"\r\n"))
+    (tmp_path / "plaintext__standup-thread.eml").unlink()
+    (tmp_path / "stray.eml").write_bytes(b"x")
+    capsys.readouterr()
+    assert _bench_gen.main(["--check", "--out-dir", str(tmp_path)]) == 1
+    out = capsys.readouterr().out
+    assert "plaintext__parking-notice.eml: differs (CRLF line endings" in out
+    assert "plaintext__standup-thread.eml: missing" in out
+    assert "stray.eml: extra" in out
+    assert "3 of 12 fixtures differ" in out
+    assert _bench_gen.main(["--check", "--out-dir", str(tmp_path / "absent")]) == 2
+
+
 def test_bench_fixtures_have_no_random_ids(_bench_gen: ModuleType) -> None:
     assert _bench_gen._det_id("x", "y") == _bench_gen._det_id("x", "y")
     assert _bench_gen._det_id("x", "y") != _bench_gen._det_id("x", "z")

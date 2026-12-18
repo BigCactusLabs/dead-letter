@@ -78,6 +78,10 @@ def test_email_bench_windows_job_checks_byte_exact_artifacts_offline():
         "python -m benchmarks.email_bench qa check",
     ]
     assert "benchmarks/email_bench/external/" in attrs["run"]
+    assert '"benchmarks/fixtures"' in attrs["run"] and "token_checked" in attrs["run"], (
+        "token-cost fixtures must be checked as byte-exact"
+    )
+    assert "python benchmarks/fixtures/generate.py --check" in scripts
 
 
 def test_email_bench_windows_job_is_a_required_gate():

@@ -18,7 +18,8 @@ Token cost driven by MIME/HTML/base64 structure is deterministic and content
 independent, which is why synthetic fixtures are honest for the *cost* axis.
 We do NOT use them to claim anything about parse quality on real-world mess.
 
-Run:  python benchmarks/fixtures/generate.py
+Run:    python benchmarks/fixtures/generate.py
+Check:  python benchmarks/fixtures/generate.py --check
 """
 
 from __future__ import annotations
@@ -31,6 +32,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import argparse
 import hashlib
+import sys
+import tempfile
 
 HERE = Path(__file__).resolve().parent
 
@@ -472,17 +475,52 @@ def generate_all(out_dir: Path = HERE) -> list[Path]:
     return paths
 
 
-def main(argv: list[str] | None = None) -> None:
+def check_fixtures(out_dir: Path) -> int:
+    """Regenerate into a temporary directory and compare names and raw bytes with ``out_dir``."""
+    if not out_dir.is_dir():
+        print(f"{out_dir}: fixtures directory does not exist", file=sys.stderr)
+        return 2
+    with tempfile.TemporaryDirectory(prefix="bench-fixtures-") as td:
+        expected = {p.name: p.read_bytes() for p in generate_all(Path(td))}
+    actual = {p.name: p.read_bytes() for p in out_dir.glob("*.eml")}
+    names = sorted(expected.keys() | actual.keys())
+    problems = 0
+    for name in names:
+        if name not in actual:
+            print(f"{name}: missing")
+        elif name not in expected:
+            print(f"{name}: extra")
+        elif actual[name] != expected[name]:
+            hint = ""
+            if actual[name].replace(b"\r\n", b"\n") == expected[name]:
+                hint = " (CRLF line endings: check .gitattributes and core.autocrlf)"
+            print(f"{name}: differs{hint}")
+        else:
+            continue
+        problems += 1
+    if problems:
+        print(f"{problems} of {len(names)} fixtures differ from a fresh generate in {out_dir}")
+        return 1
+    print(f"{len(expected)} fixtures in {out_dir} are byte-identical to a fresh generate")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Generate the benchmark .eml corpus.")
     ap.add_argument("--out-dir", type=Path, default=HERE,
                     help="output directory (default: this fixtures directory)")
+    ap.add_argument("--check", action="store_true",
+                    help="write nothing; exit 1 if any fixture is missing, extra, or not byte-identical")
     args = ap.parse_args(argv)
+    if args.check:
+        return check_fixtures(args.out_dir)
     written = [(p.name, p.stat().st_size) for p in generate_all(args.out_dir)]
     width = max(len(n) for n, _ in written)
     print(f"Wrote {len(written)} fixtures to {args.out_dir}:")
     for name, size in written:
         print(f"  {name.ljust(width)}  {size:>8,} bytes")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
