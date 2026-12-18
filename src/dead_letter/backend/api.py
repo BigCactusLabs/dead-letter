@@ -26,7 +26,7 @@ from starlette.routing import Route
 from dead_letter import __version__
 from dead_letter.backend import _upload_publish, mbox_jobs
 from dead_letter.backend.filesystem import FilesystemBrowser, expand_user_path, resolve_path
-from dead_letter.backend.jobs import JobManager
+from dead_letter.backend.jobs import JobManager, ReservedDir
 from dead_letter.backend.mbox_jobs import (
     MboxArchiveTooLargeError,
     MboxBusyError,
@@ -281,11 +281,12 @@ async def _write_batch_import_file(batch_dir: Path, filename: str, content: _Upl
 
 
 @contextmanager
-def _reserve_batch_import_dir(batch_dir: Path) -> Iterator[None]:
+def _reserve_batch_import_dir(batch_dir: Path) -> Iterator[ReservedDir]:
     batch_dir.parent.mkdir(parents=True, exist_ok=True)
     batch_dir.mkdir()
     try:
-        yield
+        # Identify the directory just created, so cleanup can tell if it is replaced.
+        yield ReservedDir.capture(batch_dir, batch_dir.parent)
     except BaseException:
         shutil.rmtree(batch_dir, ignore_errors=True)
         raise
@@ -1059,7 +1060,7 @@ def create_app(
         imported_paths: list[str] = []
         total_import_bytes = 0
         try:
-            with _reserve_batch_import_dir(batch_dir):
+            with _reserve_batch_import_dir(batch_dir) as reserved_dir:
                 for upload in files:
                     written = await _write_batch_import_file(
                         batch_dir,
@@ -1080,7 +1081,7 @@ def create_app(
                         options=parsed_options,
                     ),
                     origin="import",
-                    owns_input_dir=True,
+                    reserved_dir=reserved_dir,
                 )
         except UploadTooLargeError as exc:
             return _error_response(

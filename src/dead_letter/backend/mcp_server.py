@@ -19,7 +19,14 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import Icon, ToolAnnotations
 
 from dead_letter import __version__
-from dead_letter.backend.filesystem import expand_user_path, path_exists, path_is_dir, path_is_file, resolve_path
+from dead_letter.backend.filesystem import (
+    check_directory_destination,
+    expand_user_path,
+    path_exists,
+    path_is_dir,
+    path_is_file,
+    resolve_path,
+)
 from dead_letter.core import convert
 from dead_letter.core._pipeline import (
     _convert_admitted_eml_files,
@@ -334,6 +341,13 @@ def convert_directory(
         raise ToolError(f"Directory not found: {directory}")
     if not output_directory:
         raise ToolError("output_directory is required for MCP directory conversion")
+    out = _expand_tool_path(output_directory, "output_directory")
+    # Check the shared destination once, without creating it, before any source is read.
+    try:
+        check_directory_destination(out)
+    except (OSError, ValueError) as exc:
+        reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else type(exc).__name__
+        raise ToolError(f"Cannot create output_directory {output_directory}: {reason}") from exc
 
     # One walk admits the snapshot that is converted; it stops at the first
     # file past the cap, so the total of an oversized tree is not known.
@@ -344,7 +358,6 @@ def convert_directory(
             f"{MCP_MAX_DIRECTORY_FILES} .eml files; found more than {MCP_MAX_DIRECTORY_FILES}."
         )
 
-    out = _expand_tool_path(output_directory, "output_directory")
     results = _convert_admitted_eml_files(dir_path, files, output=out, options=options)
 
     successes = [r for r in results if r.success]

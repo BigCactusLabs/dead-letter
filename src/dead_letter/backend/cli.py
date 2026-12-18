@@ -254,6 +254,15 @@ def _run_convert(args: argparse.Namespace) -> int:
         print("MBOX-specific options require a .mbox or ZIP/TGZ input file", file=sys.stderr)
         return 1
 
+    if options.report and args.output is not None:
+        # The report goes to the output directory; create it now so an unusable
+        # destination is one error line before conversion, not after it.
+        try:
+            _report_directory(input_path, args.output).resolve().mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            _print_conversion_error(input_path.name, f"--output cannot be used as a directory: {exc.strerror or exc}")
+            return 1
+
     try:
         if input_path.is_dir():
             mode = "directory"
@@ -275,14 +284,18 @@ def _run_convert(args: argparse.Namespace) -> int:
                 result.error_code or "conversion_error",
             )
     if options.report:
-        _write_cli_report(
-            input_path=input_path,
-            mode=mode,
-            output=args.output,
-            options=options,
-            results=results,
-            duration_ms=int((monotonic() - started_at) * 1000),
-        )
+        try:
+            _write_cli_report(
+                input_path=input_path,
+                mode=mode,
+                output=args.output,
+                options=options,
+                results=results,
+                duration_ms=int((monotonic() - started_at) * 1000),
+            )
+        except OSError as exc:
+            _print_conversion_error(input_path.name, f"cannot write report: {exc.strerror or exc}")
+            return 1
     return 1 if failed else 0
 
 

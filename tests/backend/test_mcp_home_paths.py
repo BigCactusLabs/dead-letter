@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -9,13 +10,16 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from dead_letter.backend import mcp_server
 
-UNKNOWN_USER = "~dead_letter_no_such_user_402"
+from .helpers import UNKNOWN_USER, make_home_indeterminate
+
+REAL_UNKNOWN_USER = "~dead_letter_real_unknown_user_402"
 EML = b"From: alice@example.com\r\nTo: bob@example.com\r\nSubject: hi\r\nMessage-ID: <1@example.com>\r\n\r\nhello\r\n"
 MBOX = b"From x Mon Jan  1 00:00:00 2024\nSubject: s\n\nbody\n"
 
 
 @pytest.fixture
-def sources(tmp_path: Path) -> Path:
+def sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    make_home_indeterminate(monkeypatch)
     (tmp_path / "a.eml").write_bytes(EML)
     (tmp_path / "d").mkdir()
     (tmp_path / "d" / "b.eml").write_bytes(EML)
@@ -46,6 +50,12 @@ def test_unknown_home_in_tool_path_raises_tool_error(sources: Path, index: int) 
         getattr(mcp_server, tool)(**arguments)
 
     assert not (sources / "o").exists() and not (sources / "b").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows guesses a sibling profile for any ~user")
+def test_real_unknown_user_lookup_raises_tool_error(sources: Path) -> None:
+    with pytest.raises(ToolError, match="^directory names a home directory that cannot be determined: "):
+        mcp_server.convert_directory(f"{REAL_UNKNOWN_USER}/d", output_directory=str(sources / "o"))
 
 
 @pytest.mark.anyio

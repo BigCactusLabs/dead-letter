@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import errno
+import os
 import posixpath
+import stat
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,35 +38,70 @@ def resolve_path(path: Path, *, label: str = "path") -> Path:
 
 
 def resolve_user_path(path: str | Path, *, label: str = "path") -> Path:
-    """Expand ``~`` and resolve a caller path, raising ValueError for any path the OS cannot take."""
+    """Expand ``~`` and resolve a caller path.
+
+    Raises ValueError for an indeterminate home, a NUL byte or surrogate, and
+    a symlink loop on Python 3.12. On Python 3.13+ a loop or an overlong name
+    resolves without error and is refused only when the path is used.
+    """
     return resolve_path(expand_user_path(path, label=label), label=label)
 
 
-def path_exists(path: Path) -> bool:
-    """``Path.exists()`` as Python 3.14 behaves: False instead of an OSError.
+# Errors that mean "no such usable path". Anything else, such as
+# PermissionError, propagates as the bare pathlib predicate would raise it.
+_MISSING_PATH_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG})
 
-    Python 3.12 and 3.13 raise some OSErrors here, such as ENAMETOOLONG.
-    """
+
+def _probe(path: Path, predicate: str) -> bool:
     try:
-        return path.exists()
-    except (OSError, ValueError):
+        return getattr(path, predicate)()
+    except ValueError:
         return False
+    except OSError as exc:
+        if exc.errno in _MISSING_PATH_ERRNOS:
+            return False
+        raise
+
+
+def path_exists(path: Path) -> bool:
+    """``Path.exists()``, but False for a path too long or looping to name a file.
+
+    Python 3.12 and 3.13 raise ENAMETOOLONG or ELOOP here where 3.14 returns False.
+    """
+    return _probe(path, "exists")
 
 
 def path_is_dir(path: Path) -> bool:
-    """``Path.is_dir()`` without the OSError Python 3.12 and 3.13 can raise."""
-    try:
-        return path.is_dir()
-    except (OSError, ValueError):
-        return False
+    """``Path.is_dir()`` with the same handling as ``path_exists``."""
+    return _probe(path, "is_dir")
 
 
 def path_is_file(path: Path) -> bool:
-    """``Path.is_file()`` without the OSError Python 3.12 and 3.13 can raise."""
-    try:
-        return path.is_file()
-    except (OSError, ValueError):
-        return False
+    """``Path.is_file()`` with the same handling as ``path_exists``."""
+    return _probe(path, "is_file")
+
+
+def check_directory_destination(path: Path) -> None:
+    """Raise OSError if ``path`` cannot be an existing or creatable directory.
+
+    Changes nothing on disk. A missing directory is fine as long as its
+    nearest existing ancestor is a directory; a symlink loop, an overlong
+    name or a non-directory along the way raises the OSError the later
+    ``mkdir`` or write would have raised. Permission is not checked.
+    """
+    current = path
+    while True:
+        try:
+            info = os.stat(current)
+        except FileNotFoundError:
+            if current.parent == current:
+                raise
+            current = current.parent
+            continue
+        if not stat.S_ISDIR(info.st_mode):
+            code = errno.EEXIST if current == path else errno.ENOTDIR
+            raise OSError(code, os.strerror(code), str(path))
+        return
 
 
 @dataclass(slots=True)

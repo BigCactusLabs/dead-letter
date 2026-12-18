@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import zipfile
 from pathlib import Path
 
@@ -11,7 +12,9 @@ import pytest
 
 from dead_letter.backend import cli
 
-UNKNOWN_USER = "~dead_letter_no_such_user_402"
+from .helpers import UNKNOWN_USER, make_home_indeterminate
+
+REAL_UNKNOWN_USER = "~dead_letter_real_unknown_user_402"
 EML = b"From: alice@example.com\r\nTo: bob@example.com\r\nSubject: hi\r\nMessage-ID: <1@example.com>\r\n\r\nhello\r\n"
 MBOX = b"From x Mon Jan  1 00:00:00 2024\nSubject: s\n\nbody\n"
 
@@ -25,6 +28,7 @@ def workdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     with zipfile.ZipFile(tmp_path / "a.zip", "w") as archive:
         archive.writestr("x.mbox", MBOX)
     monkeypatch.chdir(tmp_path)
+    make_home_indeterminate(monkeypatch)
     return tmp_path
 
 
@@ -60,6 +64,17 @@ def test_convert_unknown_home_prints_one_error_line(
     assert captured.out == ""
     # Checked before any conversion: nothing was written or moved.
     assert sorted(path.relative_to(workdir) for path in workdir.rglob("*")) == before
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows guesses a sibling profile for any ~user")
+def test_convert_real_unknown_user_lookup_prints_one_error_line(
+    workdir: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(["convert", "a.eml", "--output", f"{REAL_UNKNOWN_USER}/out"]) == 1
+
+    assert capsys.readouterr().err.splitlines() == [
+        "a.eml: conversion_error: --output names a home directory that cannot be determined",
+    ]
 
 
 ANALYZE_CASES = [

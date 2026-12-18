@@ -8,7 +8,7 @@ from httpx import ASGITransport, AsyncClient
 
 from dead_letter.backend.api import create_app
 from dead_letter.backend.filesystem import FilesystemBrowser
-from dead_letter.backend.jobs import JobManager
+from dead_letter.backend.jobs import JobManager, ReservedDir
 from dead_letter.backend.schemas import JobCreateRequest, JobOptions
 from dead_letter.core.types import BundleResult
 
@@ -62,7 +62,7 @@ async def test_batch_dir_removed_after_job_succeeds_with_delete_eml(
             options=JobOptions(delete_eml=True),
         ),
         origin="import",
-        owns_input_dir=True,
+        reserved_dir=ReservedDir.capture(batch_dir, inbox),
     )
 
     final = await manager.wait_for_terminal(job.id, timeout=5.0)
@@ -98,7 +98,7 @@ async def test_batch_dir_preserved_when_not_empty(
             options=JobOptions(delete_eml=False),
         ),
         origin="import",
-        owns_input_dir=True,
+        reserved_dir=ReservedDir.capture(batch_dir, inbox),
     )
 
     final = await manager.wait_for_terminal(job.id, timeout=5.0)
@@ -220,7 +220,7 @@ async def test_owned_batch_dir_is_kept_after_dry_run(tmp_path: Path) -> None:
 
     job = await manager.create_job(
         JobCreateRequest(mode="directory", input_path=str(folder), options=JobOptions(dry_run=True)),
-        origin="import", owns_input_dir=True,
+        origin="import", reserved_dir=ReservedDir.capture(folder, folder.parent),
     )
 
     assert (await manager.wait_for_terminal(job.id, timeout=5.0)).status == "succeeded"
@@ -260,3 +260,97 @@ async def test_import_batch_reserved_dir_kept_after_dry_run(tmp_path: Path) -> N
     assert final["status"] == "succeeded"
     (batch_dir,) = [path for path in (tmp_path / "Inbox").iterdir() if path.name.startswith("_batch-")]
     assert [path.name for path in batch_dir.iterdir()] == ["a.eml"]
+
+
+# --- the recorded reservation, not the input path, decides cleanup ---------
+
+
+def _reserved(tmp_path: Path) -> tuple[Path, ReservedDir, JobManager]:
+    inbox = tmp_path / "Inbox"
+    folder = inbox / "_batch-reserved"
+    folder.mkdir(parents=True)
+    (tmp_path / "Cabinet").mkdir()
+    reserved = ReservedDir.capture(folder, inbox)
+    return folder, reserved, JobManager(worker_count=1, inbox_root=inbox, cabinet_root=tmp_path / "Cabinet")
+
+
+async def _run_reserved_job(manager: JobManager, input_path: Path, reserved: ReservedDir) -> None:
+    job = await manager.create_job(
+        JobCreateRequest(mode="directory", input_path=str(input_path)), origin="import", reserved_dir=reserved,
+    )
+    assert (await manager.wait_for_terminal(job.id, timeout=5.0)).status == "succeeded"
+
+
+@pytest.mark.anyio
+async def test_reserved_dir_replaced_by_another_empty_dir_is_kept(tmp_path: Path) -> None:
+    folder, reserved, manager = _reserved(tmp_path)
+    folder.rmdir()
+    folder.mkdir()  # a different directory now has the reserved name
+
+    await _run_reserved_job(manager, folder, reserved)
+
+    assert folder.is_dir()
+
+
+@pytest.mark.anyio
+async def test_reserved_dir_replaced_by_symlink_keeps_link_and_target(tmp_path: Path) -> None:
+    folder, reserved, manager = _reserved(tmp_path)
+    user_dir = tmp_path / "UserEmpty"
+    user_dir.mkdir()
+    folder.rmdir()
+    folder.symlink_to(user_dir, target_is_directory=True)
+
+    await _run_reserved_job(manager, folder, reserved)
+
+    assert folder.is_symlink()
+    assert user_dir.is_dir()
+
+
+@pytest.mark.anyio
+async def test_reserved_dir_moved_away_leaves_user_directory_alone(tmp_path: Path) -> None:
+    folder, reserved, manager = _reserved(tmp_path)
+    moved = tmp_path / "Projects"
+    folder.rename(moved)  # the job's input path now names the user's directory
+
+    await _run_reserved_job(manager, moved, reserved)
+
+    assert moved.is_dir()
+    assert not folder.exists()
+
+
+@pytest.mark.anyio
+async def test_cleanup_removes_only_the_recorded_path_not_the_input_path(tmp_path: Path) -> None:
+    folder, reserved, manager = _reserved(tmp_path)
+    other = tmp_path / "Inbox" / "_batch-other"
+    other.mkdir()
+
+    await _run_reserved_job(manager, other, reserved)
+
+    assert other.is_dir()
+    assert not folder.exists()
+
+
+def test_reserved_dir_without_inode_numbers_falls_back_to_name_and_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    import types
+
+    import dead_letter.backend.jobs as jobs_mod
+
+    inbox = tmp_path / "Inbox"
+    good = inbox / "_batch-x"
+    good.mkdir(parents=True)
+    elsewhere = tmp_path / "_batch-y"
+    elsewhere.mkdir()
+    real_lstat = os.lstat
+
+    def lstat_without_inode(path):
+        info = real_lstat(path)
+        return types.SimpleNamespace(st_mode=info.st_mode, st_dev=info.st_dev, st_ino=0)
+
+    monkeypatch.setattr(jobs_mod.os, "lstat", lstat_without_inode)
+
+    assert ReservedDir.capture(good, inbox).still_identifies()
+    assert not ReservedDir.capture(elsewhere, inbox).still_identifies()
+    assert not ReservedDir(path=inbox / "plain", inbox_root=inbox, st_dev=0, st_ino=0).still_identifies()

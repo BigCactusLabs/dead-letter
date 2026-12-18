@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -14,9 +15,15 @@ from dead_letter.backend.api import create_app
 from dead_letter.backend.filesystem import FilesystemBrowser
 from dead_letter.backend.watch import WatchManager
 
-from .helpers import csrf_headers
+from .helpers import UNKNOWN_USER, csrf_headers, make_home_indeterminate
 
-UNKNOWN_USER = "~dead_letter_no_such_user_402"
+# A name no POSIX system has; only the POSIX-only test looks it up for real.
+REAL_UNKNOWN_USER = "~dead_letter_real_unknown_user_402"
+
+
+@pytest.fixture(autouse=True)
+def _indeterminate_home(monkeypatch: pytest.MonkeyPatch) -> None:
+    make_home_indeterminate(monkeypatch)
 EML = b"From: alice@example.com\r\nTo: bob@example.com\r\nSubject: hi\r\nMessage-ID: <1@example.com>\r\n\r\nhello\r\n"
 
 
@@ -86,8 +93,8 @@ UNKNOWN_USER_CASES = [
      f"{UNKNOWN_USER}/x.eml"),
     ("POST", "/api/jobs", {"mode": "directory", "input_path": f"{UNKNOWN_USER}/mail"}, f"{UNKNOWN_USER}/mail"),
     ("POST", "/api/watch", {"path": f"{UNKNOWN_USER}/x", "options": {"dry_run": True}}, f"{UNKNOWN_USER}/x"),
-    ("PUT", "/api/settings", {"inbox_path": f"{UNKNOWN_USER}/x", "cabinet_path": "/tmp/c"}, "inbox_path"),
-    ("PUT", "/api/settings", {"inbox_path": "/tmp/i", "cabinet_path": f"{UNKNOWN_USER}/x"}, "cabinet_path"),
+    ("PUT", "/api/settings", {"inbox_path": f"{UNKNOWN_USER}/x", "cabinet_path": "<tmp>/c"}, "inbox_path"),
+    ("PUT", "/api/settings", {"inbox_path": "<tmp>/i", "cabinet_path": f"{UNKNOWN_USER}/x"}, "cabinet_path"),
     ("POST", "/api/mbox/jobs", {"input_path": f"{UNKNOWN_USER}/x.mbox"}, f"{UNKNOWN_USER}/x.mbox"),
 ]
 
@@ -97,6 +104,8 @@ UNKNOWN_USER_CASES = [
 async def test_unknown_home_directory_is_a_400_envelope(
     tmp_path: Path, method: str, url: str, body: dict, path: str,
 ) -> None:
+    body = {key: value.replace("<tmp>", str(tmp_path)) if isinstance(value, str) else value
+            for key, value in body.items()}
     status, content_type, content = await _send(_app(tmp_path), method, url, body)
 
     assert (status, content_type) == (400, "application/json")
@@ -104,6 +113,17 @@ async def test_unknown_home_directory_is_a_400_envelope(
     assert error["code"] == "invalid_request"
     assert error["path"] == path
     assert error["stage"] == "validation"
+
+
+@pytest.mark.anyio
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows guesses a sibling profile for any ~user")
+async def test_real_unknown_user_lookup_is_a_400_envelope(tmp_path: Path) -> None:
+    status, _content_type, content = await _send(
+        _app(tmp_path), "POST", "/api/jobs", {"mode": "directory", "input_path": f"{REAL_UNKNOWN_USER}/mail"},
+    )
+
+    assert status == 400
+    assert _envelope(content)["message"] == "path names a home directory that cannot be determined"
 
 
 @pytest.mark.anyio
@@ -143,6 +163,7 @@ async def test_valid_tilde_path_still_expands(tmp_path: Path, monkeypatch: pytes
     home.mkdir()
     (home / "a.eml").write_bytes(EML)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     app = _app(tmp_path)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
@@ -159,6 +180,7 @@ def test_expand_user_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     from dead_letter.backend.filesystem import expand_user_path
 
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     assert expand_user_path("~/x") == tmp_path / "x"
     assert expand_user_path("/abs/x") == Path("/abs/x")
     assert expand_user_path("rel/x") == Path("rel/x")

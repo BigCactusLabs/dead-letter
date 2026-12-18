@@ -112,7 +112,7 @@ class _JobRecord:
     origin: str = "manual"
     # Set only for the Inbox/_batch-* directory POST /api/import-batch reserved;
     # a caller-chosen input directory is never removed.
-    owns_input_dir: bool = False
+    reserved_dir: ReservedDir | None = None
     cancel_requested: bool = False
     cancel_event: threading.Event = field(default_factory=threading.Event)
     eml_cancellation_sealed: bool = False
@@ -121,6 +121,37 @@ class _JobRecord:
 
 
 _CONVERSION_SKIPPED = object()
+
+
+@dataclass(frozen=True, slots=True)
+class ReservedDir:
+    """A directory the server created for one job, identified as it was then."""
+
+    path: Path
+    inbox_root: Path
+    st_dev: int
+    st_ino: int
+
+    @classmethod
+    def capture(cls, path: Path, inbox_root: Path) -> ReservedDir:
+        """Record ``path`` (just created by the caller) with its lstat identity."""
+        info = os.lstat(path)
+        if not stat.S_ISDIR(info.st_mode):
+            raise NotADirectoryError(f"reserved directory is not a directory: {path}")
+        return cls(path=path, inbox_root=inbox_root, st_dev=info.st_dev, st_ino=info.st_ino)
+
+    def still_identifies(self) -> bool:
+        """True only if ``path`` is still the real directory that was reserved."""
+        try:
+            info = os.lstat(self.path)
+        except (OSError, ValueError):
+            return False
+        if not stat.S_ISDIR(info.st_mode):
+            return False
+        if info.st_ino:
+            return (info.st_dev, info.st_ino) == (self.st_dev, self.st_ino)
+        # No inode numbers on this volume: settle for the reserved name and place.
+        return self.path.name.startswith("_batch-") and self.path.parent == self.inbox_root
 
 
 @dataclass(slots=True)
@@ -270,12 +301,13 @@ class JobManager:
         self._cabinet_root = Path(cabinet_root).expanduser().resolve()
 
     async def create_job(
-        self, request: JobCreateRequest, *, origin: str = "manual", owns_input_dir: bool = False,
+        self, request: JobCreateRequest, *, origin: str = "manual", reserved_dir: ReservedDir | None = None,
     ) -> JobCreateResponse:
         """Queue an EML job.
 
-        ``owns_input_dir`` marks an input directory the server reserved for this
-        job (POST /api/import-batch); it is removed when empty after a real run.
+        ``reserved_dir`` is the directory the server created for this job
+        (POST /api/import-batch); it is removed when empty after a real run,
+        and only while it is still that same directory.
         """
         # Capture the root before the scan leaves the loop, so a settings change
         # during the scan cannot give one job two different Cabinets.
@@ -291,7 +323,7 @@ class JobManager:
             output_location=output_location,
             progress=Progress(total=len(files), completed=0, failed=0, current=None),
             origin=origin,
-            owns_input_dir=owns_input_dir,
+            reserved_dir=reserved_dir,
         )
 
         async with self._lock:
@@ -569,18 +601,20 @@ class JobManager:
     def _cleanup_empty_batch_dir(record: _JobRecord) -> None:
         """Remove the server-reserved batch directory once it is empty.
 
-        Only a directory the job owns (see ``create_job``) is a candidate, and a
-        dry run never changes the filesystem.
+        Only the recorded reserved path is a candidate, never ``input_path``;
+        it is left alone if it no longer identifies the reserved directory, and
+        a dry run never changes the filesystem.
         """
         request = record.request
-        if not record.owns_input_dir or not isinstance(request, JobCreateRequest) or request.options.dry_run:
+        reserved = record.reserved_dir
+        if reserved is None or not isinstance(request, JobCreateRequest) or request.options.dry_run:
             return
-        input_path = Path(request.input_path)
-        if input_path.is_dir():
-            try:
-                input_path.rmdir()
-            except OSError:
-                pass
+        if not reserved.still_identifies():
+            return
+        try:
+            reserved.path.rmdir()
+        except OSError:
+            pass
 
     def _settle_eml_job(self, record: _JobRecord, *, cancelled: bool, exc: BaseException | None) -> None:
         """End an EML job if its task exited without committing a terminal status.

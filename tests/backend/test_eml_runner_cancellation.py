@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 import dead_letter.backend.jobs as jobs
-from dead_letter.backend.jobs import TERMINAL_STATUSES, JobManager
+from dead_letter.backend.jobs import TERMINAL_STATUSES, JobManager, ReservedDir
 from dead_letter.backend.schemas import JobCreateRequest, JobOptions
 from dead_letter.core.types import BundleResult
 
@@ -144,7 +144,7 @@ async def _start(manager: JobManager, mode: str, path: Path, **options: bool):
     # which the job owns and removes once empty.
     created = await manager.create_job(
         JobCreateRequest(mode=mode, input_path=str(path), options=JobOptions(**options)),
-        owns_input_dir=path.name.startswith("_batch-"),
+        reserved_dir=ReservedDir.capture(path, path.parent) if path.name.startswith("_batch-") else None,
     )
     # create_job does not yield after creating the Task, so it has not run yet.
     (task,) = manager._tasks
