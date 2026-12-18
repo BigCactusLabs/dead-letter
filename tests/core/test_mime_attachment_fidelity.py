@@ -431,3 +431,73 @@ def test_recovered_container_can_hold_an_unlisted_calendar_and_forward(
     assert sorted(p.read_bytes() for p in result.attachments) == sorted([inner, _ICS])
     assert front["calendar"] == ["Planning"]
     assert diag["attachments"] == {"referenced": 2, "retained": 2}
+
+
+_PNG = b"\x89PNG\r\n\x1a\n" + bytes(64)
+
+
+def _base64_part(headers: bytes, payload: bytes) -> bytes:
+    return headers + b"Content-Transfer-Encoding: base64\r\n\r\n" + base64.b64encode(payload)
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected_name"),
+    [
+        (b"Content-Type: image/png\r\nContent-Disposition: inline\r\n", "inline-3.png"),
+        (b"Content-Type: image/png\r\n", "attachment-3.png"),
+        (b"Content-Type: application/pdf\r\n", "attachment-3.pdf"),
+        (b"Content-Type: application/pdf\r\nContent-Disposition: inline\r\n", "inline-3.pdf"),
+        (b"Content-Type: application/octet-stream\r\n", "attachment-3.bin"),
+        (b"Content-Type: audio/mpeg\r\n", "attachment-3.mp3"),
+    ],
+)
+def test_unnamed_non_text_part_without_content_id_is_kept(tmp_path, headers, expected_name):
+    raw = _multipart(_COVER, _base64_part(headers, _PNG))
+    result, diag, front, body = _bundle(tmp_path, raw, handling="delete")
+    assert body == "Cover note."
+    assert [(p.name, p.read_bytes()) for p in result.attachments] == [(expected_name, _PNG)]
+    assert front["attachments"] == [expected_name]
+    assert diag["attachments"] == {"referenced": 1, "retained": 1}
+    assert not result.source.exists()
+
+
+def test_unnamed_parts_keep_body_alternatives_and_mime_order(tmp_path):
+    alternative = (
+        b"Content-Type: multipart/alternative; boundary=alt\r\n\r\n"
+        b"--alt\r\nContent-Type: text/plain\r\n\r\nPlain cover.\r\n"
+        b"--alt\r\nContent-Type: text/html\r\n\r\n<p>HTML cover.</p>\r\n"
+        b"--alt--"
+    )
+    raw = _multipart(
+        alternative,
+        _base64_part(b"Content-Type: image/png\r\nContent-Disposition: inline\r\n", _PNG),
+        _pdf_part(b"named.pdf", b"NAMED"),
+        _base64_part(b"Content-Type: application/pdf\r\n", b"UNNAMED"),
+    )
+    result, diag, front, body = _bundle(
+        tmp_path, raw, options=ConvertOptions(strip_tracking_pixels=True, strip_signature_images=True)
+    )
+    assert body == "HTML cover."
+    assert [(p.name, p.read_bytes()) for p in result.attachments] == [
+        ("inline-5.png", _PNG),
+        ("named.pdf", b"NAMED"),
+        ("attachment-7.pdf", b"UNNAMED"),
+    ]
+    assert front["attachments"] == ["inline-5.png", "named.pdf", "attachment-7.pdf"]
+    assert diag["attachments"] == {"referenced": 3, "retained": 3}
+
+
+def test_absent_mime_tree_keeps_each_unnamed_non_text_part_once(tmp_path, monkeypatch):
+    import mailparser
+
+    monkeypatch.setattr(mailparser.MailParser, "mime_tree", "")
+    raw = _multipart(
+        _COVER,
+        _base64_part(b"Content-Type: image/png\r\n", _PNG),
+        _pdf_part(b"named.pdf", b"NAMED"),
+    )
+    result, diag, front, body = _bundle(tmp_path, raw)
+    assert body == "Cover note."
+    assert sorted(p.read_bytes() for p in result.attachments) == sorted([_PNG, b"NAMED"])
+    assert "named.pdf" in front["attachments"]
+    assert diag["attachments"] == {"referenced": 2, "retained": 2}

@@ -859,19 +859,25 @@ def _segment_forwarded_message(
 
 
 # A line that starts a signature or footer rather than a reply paragraph.
-_TRAILER_START_RE = re.compile(r"^(?:--[ \t]*|[_\-=*~]{3,}[ \t]*)$")
+# HTML-derived text has its leading marker Markdown-escaped (``\--``, ``\___``).
+_TRAILER_START_RE = re.compile(r"^\\?(?:--[ \t]*|[_\-=*~]{3,}[ \t]*)$")
 _ONE_QUOTE_LEVEL_RE = re.compile(r"^>[ \t]?")
+_LINE_QUOTE_LEVEL_RE = re.compile(r"(?m)^>[ \t]?")
 
 
 def _interleaved_runs(
     source: str, replies: list[EmailReply]
-) -> tuple[str, str, list[tuple[bool, str]]] | None:
+) -> tuple[str, str, list[tuple[bool, str]], bool] | None:
     """Split an inline-answered reply into quoted and authored runs.
 
-    Returns ``(before, attribution, runs)`` when the text under the first
-    "On ... wrote:" line (or its localized form) is ``>``-quoted and the
-    sender wrote unquoted paragraphs between or below the quoted ones. Each run is ``(quoted,
-    text)`` in source order; quoted text has one ``>`` level removed.
+    Returns ``(before, attribution, runs, attribution_quoted)`` when the text
+    under the first "On ... wrote:" line (or its localized form) is
+    ``>``-quoted and the sender wrote unquoted paragraphs between or below
+    the quoted ones. Each run is ``(quoted, text)`` in source order; quoted
+    text has one ``>`` level removed. Apple Mail puts the attribution inside
+    the quote, as its first quoted line; then ``attribution_quoted`` is True,
+    the attribution opens the first quoted run and is returned without its
+    ``>`` marker.
 
     Returns ``None``, leaving the reply parser's split in place, when the
     history is not ``>``-quoted (Outlook blocks, a second unquoted
@@ -884,9 +890,14 @@ def _interleaved_runs(
     if first is None:
         return None
     attribution = str(replies[first].headers).strip()
+    # A quoted attribution counts only one quote level deep and only as the
+    # first line of its quote (checked once the line is found below).
+    attribution_quoted = attribution.startswith(">") and not _ONE_QUOTE_LEVEL_RE.sub(
+        "", attribution
+    ).startswith(">")
     if (
         not attribution
-        or attribution.startswith(">")
+        or (attribution.startswith(">") and not attribution_quoted)
         or _OUTLOOK_HEADER_RE.match(attribution)
         or any(
             not str(reply.headers or "").lstrip().startswith(">")
@@ -904,7 +915,9 @@ def _interleaved_runs(
     if found is None:
         return None
     start = found.start(1)
-    lines = source[found.end(1):].split("\n")
+    if attribution_quoted and _previous_nonblank_line(source, start).startswith(">"):
+        return None
+    lines = source[start if attribution_quoted else found.end(1):].split("\n")
 
     def quoted(index: int) -> bool:
         return 0 <= index < len(lines) and lines[index].startswith(">")
@@ -935,7 +948,10 @@ def _interleaved_runs(
     ):
         return None
     before = source[:start].strip()
-    return before, attribution, [(is_quoted, "\n".join(run).strip()) for is_quoted, run in runs]
+    if attribution_quoted:
+        attribution = _LINE_QUOTE_LEVEL_RE.sub("", attribution)
+    runs_text = [(is_quoted, "\n".join(run).strip()) for is_quoted, run in runs]
+    return before, attribution, runs_text, attribution_quoted
 
 
 def _interleaved_zones(
@@ -952,7 +968,7 @@ def _interleaved_zones(
     found = _interleaved_runs(source, replies)
     if found is None:
         return None
-    before, attribution, runs = found
+    before, attribution, runs, attribution_quoted = found
     last_authored = max(index for index, (is_quoted, _text) in enumerate(runs) if not is_quoted)
 
     def zone(kind: ZoneKind, content: str, **metadata: str) -> ConversationZone:
@@ -960,7 +976,8 @@ def _interleaved_zones(
             kind=kind, content=content, source_kind="plain", confidence=0.8, metadata=metadata,
         )
 
-    zones = [zone(ZoneKind.BODY, f"{before}\n\n{attribution}".strip())]
+    head = before if attribution_quoted else f"{before}\n\n{attribution}".strip()
+    zones = [zone(ZoneKind.BODY, head)] if head else []
     for is_quoted, text in runs[:last_authored + 1]:
         if not text:
             continue

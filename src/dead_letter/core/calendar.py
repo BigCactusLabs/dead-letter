@@ -23,6 +23,16 @@ def _to_iso(value: object) -> str | None:
     return None
 
 
+def _read_date(value: object) -> tuple[str | None, bool]:
+    """Return the ISO date and whether reading the property failed."""
+    try:
+        return _to_iso(value), False
+    except ValueError:
+        # icalendar 7 keeps an unparseable date as a broken property, and
+        # reading .dt from it raises BrokenCalendarProperty (a ValueError).
+        return None, True
+
+
 # Calendar parts are untrusted mail. icalendar parses in Python, so a part over
 # this many decoded bytes is not summarized (it stays listed as an attachment).
 MAX_CALENDAR_PARSE_BYTES = 2 * 1024 * 1024
@@ -35,8 +45,21 @@ def summarize_calendar_parts(parts: list[str]) -> list[str]:
 
 def summarize_calendar_parts_within_cap(parts: list[str]) -> tuple[list[str], int]:
     """Summarize VEVENT items; also count parts skipped by the byte cap."""
+    summaries, oversized, _unreadable_dates = summarize_calendar_parts_with_skips(parts)
+    return summaries, oversized
+
+
+def summarize_calendar_parts_with_skips(parts: list[str]) -> tuple[list[str], int, int]:
+    """Summarize VEVENT items; count parts over the byte cap and omitted dates.
+
+    A DTSTART or DTEND whose value cannot be parsed is counted as an unreadable
+    date. An unreadable DTSTART leaves the event summarized without dates (a
+    readable DTEND is not shown on its own); an unreadable DTEND drops only the
+    end. Other values that are not single dates are omitted without counting.
+    """
     summaries: list[str] = []
     oversized = 0
+    unreadable_dates = 0
 
     for raw in parts:
         # Pass bytes: icalendar before 7.3.1 reads a single-line str as a
@@ -52,8 +75,9 @@ def summarize_calendar_parts_within_cap(parts: list[str]) -> tuple[list[str], in
 
         for component in cal.walk("VEVENT"):
             summary = str(component.get("SUMMARY") or "(no summary)").strip()
-            start = _to_iso(component.get("DTSTART"))
-            end = _to_iso(component.get("DTEND"))
+            start, start_failed = _read_date(component.get("DTSTART"))
+            end, end_failed = _read_date(component.get("DTEND"))
+            unreadable_dates += start_failed + end_failed
 
             if start and end:
                 summaries.append(f"{summary} ({start} -> {end})")
@@ -62,4 +86,4 @@ def summarize_calendar_parts_within_cap(parts: list[str]) -> tuple[list[str], in
             else:
                 summaries.append(summary)
 
-    return summaries, oversized
+    return summaries, oversized, unreadable_dates
