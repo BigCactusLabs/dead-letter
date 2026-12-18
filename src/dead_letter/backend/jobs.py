@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
+from dead_letter.backend.filesystem import expand_user_path
 from dead_letter.backend.mbox_jobs import (
     MboxAdmission,
     MboxBusyError,
@@ -109,6 +110,9 @@ class _JobRecord:
     started_at: datetime | None = None
     finished_at: datetime | None = None
     origin: str = "manual"
+    # Set only for the Inbox/_batch-* directory POST /api/import-batch reserved;
+    # a caller-chosen input directory is never removed.
+    owns_input_dir: bool = False
     cancel_requested: bool = False
     cancel_event: threading.Event = field(default_factory=threading.Event)
     eml_cancellation_sealed: bool = False
@@ -142,7 +146,7 @@ def bundle_result_to_error(result: BundleResult) -> ErrorItem:
 def report_source_for_path(path: Path, *, input_path: str, mode: str) -> str:
     if mode == "directory":
         try:
-            return path.relative_to(Path(input_path).expanduser().resolve()).as_posix()
+            return path.relative_to(expand_user_path(input_path).resolve()).as_posix()
         except ValueError:
             pass
     return path.name
@@ -265,7 +269,14 @@ class JobManager:
         self._inbox_root = Path(inbox_root).expanduser().resolve()
         self._cabinet_root = Path(cabinet_root).expanduser().resolve()
 
-    async def create_job(self, request: JobCreateRequest, *, origin: str = "manual") -> JobCreateResponse:
+    async def create_job(
+        self, request: JobCreateRequest, *, origin: str = "manual", owns_input_dir: bool = False,
+    ) -> JobCreateResponse:
+        """Queue an EML job.
+
+        ``owns_input_dir`` marks an input directory the server reserved for this
+        job (POST /api/import-batch); it is removed when empty after a real run.
+        """
         # Capture the root before the scan leaves the loop, so a settings change
         # during the scan cannot give one job two different Cabinets.
         cabinet_root = self._cabinet_root
@@ -280,6 +291,7 @@ class JobManager:
             output_location=output_location,
             progress=Progress(total=len(files), completed=0, failed=0, current=None),
             origin=origin,
+            owns_input_dir=owns_input_dir,
         )
 
         async with self._lock:
@@ -554,8 +566,17 @@ class JobManager:
         self._transition(record, "failed")
 
     @staticmethod
-    def _cleanup_empty_batch_dir(input_path: Path) -> None:
-        if input_path.name.startswith("_batch-") and input_path.is_dir():
+    def _cleanup_empty_batch_dir(record: _JobRecord) -> None:
+        """Remove the server-reserved batch directory once it is empty.
+
+        Only a directory the job owns (see ``create_job``) is a candidate, and a
+        dry run never changes the filesystem.
+        """
+        request = record.request
+        if not record.owns_input_dir or not isinstance(request, JobCreateRequest) or request.options.dry_run:
+            return
+        input_path = Path(request.input_path)
+        if input_path.is_dir():
             try:
                 input_path.rmdir()
             except OSError:
@@ -576,7 +597,7 @@ class JobManager:
             record.cancel_requested = True
             record.cancel_event.set()
             self._transition(record, "cancelled")
-            self._cleanup_empty_batch_dir(Path(record.request.input_path))
+            self._cleanup_empty_batch_dir(record)
             return
         if exc is None:
             message = "job ended before reaching a final status"
@@ -586,7 +607,7 @@ class JobManager:
         if record.status == "queued":
             self._transition(record, "running")
         self._transition(record, "failed")
-        self._cleanup_empty_batch_dir(Path(record.request.input_path))
+        self._cleanup_empty_batch_dir(record)
 
     @asynccontextmanager
     async def _locked_through_cancel(self, on_cancel: Callable[[], None]) -> AsyncIterator[None]:
@@ -674,7 +695,7 @@ class JobManager:
             record.cancel_event.set()
             if record.status == "queued":
                 self._transition(record, "cancelled")
-                self._cleanup_empty_batch_dir(Path(record.request.input_path))
+                self._cleanup_empty_batch_dir(record)
 
             return JobCancelResponse(id=job_id, status=record.status, accepted=True)
 
@@ -720,7 +741,7 @@ class JobManager:
 
     @staticmethod
     def _resolve_files(request: JobCreateRequest, *, cabinet_root: Path) -> list[Path]:
-        input_path = Path(request.input_path).expanduser().resolve()
+        input_path = expand_user_path(request.input_path).resolve()
         if path_is_within(input_path, cabinet_root):
             raise ValueError(f"Cabinet sources are not allowed: {input_path}")
 
@@ -786,7 +807,7 @@ class JobManager:
     def _output_location_for_request(
         self, request: JobCreateRequest, *, cabinet_root: Path
     ) -> OutputLocation:
-        input_path = Path(request.input_path).expanduser().resolve()
+        input_path = expand_user_path(request.input_path).resolve()
         bundle_path = None
         if request.mode == "file":
             bundle_path = str((cabinet_root / (input_path.stem or "message")).resolve())
@@ -1038,7 +1059,7 @@ class JobManager:
         file starts, every started conversion finishes and is recorded, and the
         job ends cancelled. A cancellation after the seal keeps the sealed status
         its report records. Either way the terminal status is committed and the
-        ``_batch-*`` cleanup attempted before the CancelledError is re-raised.
+        reserved batch-directory cleanup attempted before the CancelledError is re-raised.
         """
         record = self._jobs.get(job_id)
         if record is None:
@@ -1068,9 +1089,8 @@ class JobManager:
                 self._transition(record, "running")
             elif record.status == "queued":
                 self._transition(record, "cancelled")
-            queued_input_path = Path(record.request.input_path)
         if not start:
-            self._cleanup_empty_batch_dir(queued_input_path)
+            self._cleanup_empty_batch_dir(record)
             if runner_cancelled:
                 raise asyncio.CancelledError
             return
@@ -1268,8 +1288,7 @@ class JobManager:
                     record.report_path = str(report_file)
                 if final_status is not None and record.status not in TERMINAL_STATUSES:
                     self._transition(record, final_status)
-                input_path = Path(record.request.input_path)
-            self._cleanup_empty_batch_dir(input_path)
+            self._cleanup_empty_batch_dir(record)
         if runner_cancelled:
             # The terminal status is committed; now honour the Task's cancellation.
             raise asyncio.CancelledError

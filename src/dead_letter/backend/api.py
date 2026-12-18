@@ -25,7 +25,7 @@ from starlette.routing import Route
 
 from dead_letter import __version__
 from dead_letter.backend import _upload_publish, mbox_jobs
-from dead_letter.backend.filesystem import FilesystemBrowser
+from dead_letter.backend.filesystem import FilesystemBrowser, expand_user_path
 from dead_letter.backend.jobs import JobManager
 from dead_letter.backend.mbox_jobs import (
     MboxArchiveTooLargeError,
@@ -481,7 +481,7 @@ def create_app(
     def _resolve_watch_target(path: str) -> Path:
         if "\x00" in path:
             raise ValueError("watch path contains a NUL byte")
-        raw_path = Path(path).expanduser()
+        raw_path = expand_user_path(path)
         if raw_path.is_absolute():
             return raw_path.resolve()
         normalized_path = fs_browser.normalize_relative(path)
@@ -1080,6 +1080,7 @@ def create_app(
                         options=parsed_options,
                     ),
                     origin="import",
+                    owns_input_dir=True,
                 )
         except UploadTooLargeError as exc:
             return _error_response(

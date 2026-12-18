@@ -23,10 +23,14 @@ from .helpers import csrf_headers
 class _StubJobManager:
     def __init__(self) -> None:
         self.requests: list[JobCreateRequest] = []
+        self.owns_input_dir: list[bool] = []
 
-    async def create_job(self, request: JobCreateRequest, *, origin: str = "manual") -> JobCreateResponse:
+    async def create_job(
+        self, request: JobCreateRequest, *, origin: str = "manual", owns_input_dir: bool = False,
+    ) -> JobCreateResponse:
         _ = origin
         self.requests.append(request)
+        self.owns_input_dir.append(owns_input_dir)
         return JobCreateResponse(
             id="batch-job-1",
             status="queued",
@@ -83,6 +87,8 @@ async def test_import_batch_creates_batch_dir_and_directory_mode_job(tmp_path: P
     request = manager.requests[0]
     assert request.mode == "directory"
     assert request.input_path == str(batch_dir.resolve())
+    # The server reserved this directory, so its job may remove it once empty.
+    assert manager.owns_input_dir == [True]
 
 
 @pytest.mark.anyio

@@ -17,7 +17,7 @@ from typing import Protocol
 
 from watchfiles import Change, DefaultFilter, awatch
 
-from dead_letter.backend.filesystem import FilesystemBrowser
+from dead_letter.backend.filesystem import FilesystemBrowser, expand_user_path
 from dead_letter.backend.schemas import ErrorItem
 from dead_letter.backend.schemas import JobCreateRequest, JobOptions
 from dead_letter.backend.settings import path_is_within
@@ -330,7 +330,7 @@ class WatchManager:
         if self._status.active or (self._task is not None and not self._task.done()):
             raise RuntimeError("watch session already active")
 
-        raw_path = Path(path).expanduser()
+        raw_path = expand_user_path(path)
         if raw_path.is_absolute():
             resolved = raw_path.resolve()
         else:

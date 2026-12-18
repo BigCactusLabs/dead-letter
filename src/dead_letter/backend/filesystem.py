@@ -9,6 +9,19 @@ from pathlib import Path
 from typing import Literal
 
 
+def expand_user_path(path: str | Path, *, label: str = "path") -> Path:
+    """Expand a leading ``~`` or ``~user`` in a caller-supplied path.
+
+    ``Path.expanduser()`` raises RuntimeError when the home directory cannot
+    be determined, as for an unknown ``~user``; this raises ValueError
+    instead, so callers report it like any other invalid path.
+    """
+    try:
+        return Path(path).expanduser()
+    except RuntimeError as exc:
+        raise ValueError(f"{label} names a home directory that cannot be determined") from exc
+
+
 @dataclass(slots=True)
 class FsEntry:
     name: str

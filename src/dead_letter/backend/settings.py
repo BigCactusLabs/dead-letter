@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from dead_letter.backend.filesystem import expand_user_path
+
 
 @dataclass(frozen=True, slots=True)
 class WorkflowSettings:
@@ -93,7 +95,7 @@ def path_is_within(path: Path, root: Path) -> bool:
 
 
 def _absolute_folder(value: str | Path, label: str) -> Path:
-    path = Path(value).expanduser()
+    path = expand_user_path(value, label=f"{label} path")
     if not path.is_absolute():
         raise ValueError(f"{label} path must be absolute.")
     return path.resolve()

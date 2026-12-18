@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 from time import monotonic
 
+from dead_letter.backend.filesystem import expand_user_path
 from dead_letter.core import ConvertOptions
 from dead_letter.core import convert as core_convert
 from dead_letter.core import convert_dir as core_convert_dir
@@ -214,7 +215,15 @@ def _print_conversion_error(name: str, message: str, code: str = "conversion_err
 
 
 def _run_convert(args: argparse.Namespace) -> int:
-    input_path = Path(args.input_path).expanduser().resolve()
+    try:
+        input_path = expand_user_path(args.input_path, label="input path").resolve()
+        # Later steps expand these again; check them before any conversion starts.
+        for value, label in ((args.output, "--output"), (args.mbox_staging_dir, "--mbox-staging-dir")):
+            if value is not None:
+                expand_user_path(value, label=label)
+    except ValueError as exc:
+        _print_conversion_error(Path(args.input_path).name or args.input_path, str(exc))
+        return 1
     options = _to_core_options(args)
     started_at = monotonic()
 

@@ -1,0 +1,59 @@
+"""An unknown ~user in an MCP tool path is an ordinary ToolError (#402)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from mcp.server.mcpserver.exceptions import ToolError
+
+from dead_letter.backend import mcp_server
+
+UNKNOWN_USER = "~dead_letter_no_such_user_402"
+EML = b"From: alice@example.com\r\nTo: bob@example.com\r\nSubject: hi\r\nMessage-ID: <1@example.com>\r\n\r\nhello\r\n"
+MBOX = b"From x Mon Jan  1 00:00:00 2024\nSubject: s\n\nbody\n"
+
+
+@pytest.fixture
+def sources(tmp_path: Path) -> Path:
+    (tmp_path / "a.eml").write_bytes(EML)
+    (tmp_path / "d").mkdir()
+    (tmp_path / "d" / "b.eml").write_bytes(EML)
+    (tmp_path / "a.mbox").write_bytes(MBOX)
+    return tmp_path
+
+
+def _cases(root: Path) -> list[tuple[str, dict[str, str], str]]:
+    return [
+        ("convert_eml", {"eml_path": f"{UNKNOWN_USER}/a.eml"}, "eml_path"),
+        ("get_diagnostics", {"eml_path": f"{UNKNOWN_USER}/a.eml"}, "eml_path"),
+        ("convert_eml_to_bundle", {"eml_path": f"{UNKNOWN_USER}/a.eml", "bundle_root": str(root / "b")}, "eml_path"),
+        ("convert_eml_to_bundle", {"eml_path": str(root / "a.eml"), "bundle_root": f"{UNKNOWN_USER}/b"},
+         "bundle_root"),
+        ("convert_directory", {"directory": f"{UNKNOWN_USER}/d", "output_directory": str(root / "o")}, "directory"),
+        ("convert_directory", {"directory": str(root / "d"), "output_directory": f"{UNKNOWN_USER}/o"},
+         "output_directory"),
+        ("convert_mbox", {"path": f"{UNKNOWN_USER}/a.mbox", "output_directory": str(root / "o")}, "path"),
+        ("convert_mbox", {"path": str(root / "a.mbox"), "output_directory": f"{UNKNOWN_USER}/o"}, "output_directory"),
+    ]
+
+
+@pytest.mark.parametrize("index", range(8))
+def test_unknown_home_in_tool_path_raises_tool_error(sources: Path, index: int) -> None:
+    tool, arguments, name = _cases(sources)[index]
+
+    with pytest.raises(ToolError, match=f"^{name} names a home directory that cannot be determined: "):
+        getattr(mcp_server, tool)(**arguments)
+
+    assert not (sources / "o").exists() and not (sources / "b").exists()
+
+
+@pytest.mark.anyio
+async def test_unknown_home_reaches_the_client_as_the_tool_error_text(sources: Path) -> None:
+    from mcp import Client
+
+    async with Client(mcp_server.mcp) as client:
+        for tool, arguments, name in _cases(sources):
+            result = await client.call_tool(tool, arguments)
+            assert result.is_error is True
+            assert f"{name} names a home directory that cannot be determined" in result.content[0].text
