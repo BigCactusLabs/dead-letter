@@ -99,7 +99,7 @@ def _absolute_folder(value: str | Path, label: str) -> Path:
     path = expand_user_path(value, label=f"{label} path")
     if not path.is_absolute():
         raise ValueError(f"{label} path must be absolute.")
-    return resolve_path(path, label=f"{label} path")
+    return resolve_path(path)
 
 
 # The OS refuses the folder path itself; a save reports these as invalid input.

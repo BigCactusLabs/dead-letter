@@ -25,26 +25,28 @@ def expand_user_path(path: str | Path, *, label: str = "path") -> Path:
         raise ValueError(f"{label} names a home directory that cannot be determined") from exc
 
 
-def resolve_path(path: Path, *, label: str = "path") -> Path:
-    """Resolve a caller path; a symlink loop is a ValueError on every Python.
+def resolve_path(path: Path) -> Path:
+    """``Path.resolve()`` with the Python 3.13+ result for a symlink loop.
 
-    Python 3.12 raises RuntimeError for a loop where 3.13+ returns a path.
-    NUL bytes and lone surrogates already raise ValueError (UnicodeEncodeError).
+    Python 3.12 raises RuntimeError for a loop; 3.13+ returns the non-strict
+    ``os.path.realpath`` result, which this returns on every version, so the
+    loop is refused only when the path is used. NUL bytes and lone surrogates
+    still raise ValueError (UnicodeEncodeError).
     """
     try:
         return path.resolve()
-    except RuntimeError as exc:
-        raise ValueError(f"{label} contains a symlink loop") from exc
+    except RuntimeError:
+        return Path(os.path.realpath(path))
 
 
 def resolve_user_path(path: str | Path, *, label: str = "path") -> Path:
     """Expand ``~`` and resolve a caller path.
 
-    Raises ValueError for an indeterminate home, a NUL byte or surrogate, and
-    a symlink loop on Python 3.12. On Python 3.13+ a loop or an overlong name
-    resolves without error and is refused only when the path is used.
+    Raises ValueError for an indeterminate home, a NUL byte or a surrogate. A
+    symlink loop or an overlong name resolves without error on every Python
+    and is refused only when the path is used.
     """
-    return resolve_path(expand_user_path(path, label=label), label=label)
+    return resolve_path(expand_user_path(path, label=label))
 
 
 # Errors that mean "no such usable path". Anything else, such as

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from httpx import ASGITransport, AsyncClient
 
 from dead_letter.backend import cli
 from dead_letter.backend.api import create_app
-from dead_letter.backend.filesystem import FilesystemBrowser
+from dead_letter.backend.filesystem import FilesystemBrowser, resolve_path
 from dead_letter.backend.watch import WatchManager
 
 from .helpers import UNKNOWN_USER, csrf_headers, make_home_indeterminate
@@ -225,7 +226,9 @@ def test_error_item_shows_surrogates_as_escapes() -> None:
     assert item.model_dump_json().encode("utf-8")
 
 
-# --- paths the OS refuses (Python 3.12/3.13 raise where 3.14 does not) -----
+# --- paths the OS refuses: the same answer on every supported Python ------
+# These simulate Python 3.12's resolve() RuntimeError for a loop and the
+# ENAMETOOLONG that 3.12/3.13 predicates raise; CI also runs real 3.12/3.13.
 
 LOOP = "loop-402"
 LONG = "long-402"
@@ -234,7 +237,8 @@ LONG = "long-402"
 @pytest.fixture
 def older_python_path_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     """Python 3.12 resolve() raises RuntimeError on a symlink loop; 3.12/3.13
-    exists()/is_dir()/is_file() raise ENAMETOOLONG. Simulate both for marked paths."""
+    exists()/is_dir()/is_file() raise ENAMETOOLONG. Simulate both for marked paths.
+    The routes must answer as they do on 3.14, where neither raises."""
     original_resolve = Path.resolve
 
     def resolve(self: Path, strict: bool = False) -> Path:
@@ -261,16 +265,15 @@ def _refused_cases(root: Path) -> list[tuple[str, str, dict, set[int]]]:
         cases += [
             ("POST", "/api/jobs", {"mode": "file", "input_path": absolute + ".eml"}, {400}),
             ("POST", "/api/jobs", {"mode": "directory", "input_path": absolute}, {400}),
-            ("POST", "/api/watch", {"path": absolute}, {400, 404}),
-            ("POST", "/api/watch", {"path": f"{marker}/x"}, {400, 404}),
+            ("POST", "/api/watch", {"path": absolute}, {404}),
+            ("POST", "/api/watch", {"path": f"{marker}/x"}, {404}),
             ("POST", "/api/mbox/jobs", {"input_path": f"{marker}/x.mbox"}, {400}),
         ]
-    cases.append(("PUT", "/api/settings", {"inbox_path": str(root / LOOP), "cabinet_path": str(root / "C")}, {400}))
     return cases
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("index", range(11))
+@pytest.mark.parametrize("index", range(10))
 async def test_paths_older_pythons_refuse_are_never_a_500(
     tmp_path: Path, older_python_path_errors: None, index: int,
 ) -> None:
@@ -284,7 +287,7 @@ async def test_paths_older_pythons_refuse_are_never_a_500(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(("marker", "status"), [(LOOP, 400), (LONG, 404)])
+@pytest.mark.parametrize(("marker", "status"), [(LOOP, 404), (LONG, 404)])
 async def test_filesystem_browse_refused_paths_keep_their_mapping(
     tmp_path: Path, older_python_path_errors: None, marker: str, status: int,
 ) -> None:
@@ -309,7 +312,7 @@ async def test_real_symlink_loop_and_overlong_name_are_not_a_500(tmp_path: Path)
         assert (status, content_type) == (400, "application/json")
     for path in (str(loop), overlong):
         status, content_type, _content = await _send(app, "POST", "/api/watch", {"path": path})
-        assert status in (400, 404) and content_type == "application/json"
+        assert (status, content_type) == (404, "application/json")
 
 
 @pytest.mark.parametrize("marker", [LOOP, LONG])
@@ -325,13 +328,17 @@ def test_cli_refused_input_path_is_one_line(
     assert line.startswith("x.eml: conversion_error: ")
 
 
-def test_cli_symlink_loop_in_output_is_one_line(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
-    older_python_path_errors: None,
+def test_resolve_path_falls_back_to_realpath_on_a_resolve_runtime_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, older_python_path_errors: None,
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "a.eml").write_bytes(EML)
+    for path in (Path(LOOP), Path(LOOP) / "child", tmp_path / LOOP / "child"):
+        assert resolve_path(path) == Path(os.path.realpath(path))
 
-    assert cli.main(["convert", "a.eml", "--output", f"{LOOP}/out"]) == 1
 
-    assert capsys.readouterr().err.splitlines() == ["a.eml: conversion_error: --output contains a symlink loop"]
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink loop")
+def test_resolve_path_returns_the_realpath_of_a_real_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    monkeypatch.chdir(tmp_path)
+    for path in (Path("loop"), Path("loop/child"), tmp_path / "loop", tmp_path / "loop" / "child"):
+        assert resolve_path(path) == Path(os.path.realpath(path))

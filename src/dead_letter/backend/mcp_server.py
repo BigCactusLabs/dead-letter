@@ -143,10 +143,10 @@ def _build_options(local_vars: dict) -> ConvertOptions:
 
 
 def _expand_tool_path(value: str, name: str, *, resolve: bool = False) -> Path:
-    """Expand ``~`` in a tool path; an unknown ``~user`` or a symlink loop is a ToolError."""
+    """Expand ``~`` in a tool path; a home directory that cannot be determined is a ToolError."""
     try:
         path = expand_user_path(value, label=name)
-        return resolve_path(path, label=name) if resolve else path
+        return resolve_path(path) if resolve else path
     except ValueError as exc:
         raise ToolError(f"{exc}: {value}") from exc
 

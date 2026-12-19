@@ -69,11 +69,12 @@ async def test_unknown_home_reaches_the_client_as_the_tool_error_text(sources: P
             assert f"{name} names a home directory that cannot be determined" in result.content[0].text
 
 
-@pytest.mark.parametrize("call", ["directory", "mbox_path", "mbox_output"])
-def test_symlink_loop_on_python_3_12_is_a_tool_error(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call: str,
+@pytest.mark.parametrize(("call", "message"), [("directory", "Directory not found: "), ("mbox_path", "File not found: ")])
+def test_resolve_runtime_error_on_python_3_12_gets_the_ordinary_tool_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call: str, message: str,
 ) -> None:
-    # Python 3.12 raises RuntimeError from resolve() on a symlink loop.
+    # Python 3.12 raises RuntimeError from resolve() on a symlink loop; the
+    # tools answer as 3.13+ does, with their ordinary not-found error.
     original = Path.resolve
 
     def resolve(self: Path, strict: bool = False) -> Path:
@@ -83,12 +84,16 @@ def test_symlink_loop_on_python_3_12_is_a_tool_error(
 
     monkeypatch.setattr(Path, "resolve", resolve)
     loop = str(tmp_path / "loop-402")
-    mbox = tmp_path / "a.mbox"
-    mbox.write_bytes(b"")
-    with pytest.raises(ToolError, match=r"contains a symlink loop: "):
+    with pytest.raises(ToolError, match=f"^{message}"):
         if call == "directory":
             mcp_server.convert_directory(loop, output_directory=str(tmp_path / "out"))
-        elif call == "mbox_path":
-            mcp_server.convert_mbox(loop + ".mbox", output_directory=str(tmp_path / "out"))
         else:
-            mcp_server.convert_mbox(str(mbox), output_directory=loop)
+            mcp_server.convert_mbox(loop + ".mbox", output_directory=str(tmp_path / "out"))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink loop")
+def test_real_symlink_loop_output_is_an_ordinary_tool_error(tmp_path: Path) -> None:
+    (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    (tmp_path / "d").mkdir()
+    with pytest.raises(ToolError, match="^Cannot create output_directory "):
+        mcp_server.convert_directory(str(tmp_path / "d"), output_directory=str(tmp_path / "loop" / "out"))

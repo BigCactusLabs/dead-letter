@@ -125,7 +125,12 @@ _CONVERSION_SKIPPED = object()
 
 @dataclass(frozen=True, slots=True)
 class ReservedDir:
-    """A directory the server created for one job, identified as it was then."""
+    """A directory the server created for one job, identified as it was then.
+
+    Identity is ``(st_dev, st_ino)``; a directory removed and recreated at the
+    same path can reuse the inode number, so cleanup can then remove only an
+    empty directory with exactly the reserved name, which is accepted.
+    """
 
     path: Path
     inbox_root: Path

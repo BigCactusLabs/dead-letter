@@ -284,12 +284,18 @@ async def _run_reserved_job(manager: JobManager, input_path: Path, reserved: Res
 @pytest.mark.anyio
 async def test_reserved_dir_replaced_by_another_empty_dir_is_kept(tmp_path: Path) -> None:
     folder, reserved, manager = _reserved(tmp_path)
-    folder.rmdir()
-    folder.mkdir()  # a different directory now has the reserved name
+    # Create the replacement while the reserved directory still exists, so it
+    # cannot reuse its inode number, then swap it into place.
+    replacement = tmp_path / "replacement"
+    replacement.mkdir()
+    folder.rename(tmp_path / "reserved-moved")
+    replacement.rename(folder)
+    assert folder.lstat().st_ino != (tmp_path / "reserved-moved").lstat().st_ino
 
     await _run_reserved_job(manager, folder, reserved)
 
     assert folder.is_dir()
+    assert (tmp_path / "reserved-moved").is_dir()
 
 
 @pytest.mark.anyio

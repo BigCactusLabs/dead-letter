@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 from time import monotonic
 
-from dead_letter.backend.filesystem import path_exists, path_is_file, resolve_user_path
+from dead_letter.backend.filesystem import path_exists, path_is_file, resolve_path, resolve_user_path
 from dead_letter.core import ConvertOptions
 from dead_letter.core import convert as core_convert
 from dead_letter.core import convert_dir as core_convert_dir
@@ -179,7 +179,7 @@ def _write_cli_report(
     results: list[ConvertResult],
     duration_ms: int,
 ) -> None:
-    report_dir = _report_directory(input_path, output).resolve()
+    report_dir = resolve_path(_report_directory(input_path, output))
     report_dir.mkdir(parents=True, exist_ok=True)
     entries = [
         ReportEntry(
@@ -258,11 +258,12 @@ def _run_convert(args: argparse.Namespace) -> int:
         # The report goes to the output directory; create it now so an unusable
         # destination is one error line before conversion, not after it.
         try:
-            _report_directory(input_path, args.output).resolve().mkdir(parents=True, exist_ok=True)
+            resolve_path(_report_directory(input_path, args.output)).mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             _print_conversion_error(input_path.name, f"--output cannot be used as a directory: {exc.strerror or exc}")
             return 1
 
+    mode = "file"
     try:
         if input_path.is_dir():
             mode = "directory"
@@ -273,6 +274,13 @@ def _run_convert(args: argparse.Namespace) -> int:
     except (OSError, ValueError) as exc:
         _print_conversion_error(input_path.name, str(exc))
         return 1
+    except RuntimeError:
+        # On Python 3.12 the core's resolve() raises RuntimeError for a symlink
+        # loop; 3.13+ reports the same source as missing, with this line.
+        if mode == "file" and not path_exists(input_path):
+            _print_conversion_error(input_path.name, str(input_path))
+            return 1
+        raise
 
     failed = False
     for result in results:
