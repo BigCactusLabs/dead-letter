@@ -76,6 +76,7 @@ def test_convert_to_bundle_writes_bundle_with_markdown_source_and_attachments(
     assert result.attachments == [result.bundle / "attachments" / "agenda.txt"]
     assert result.attachments[0].read_text(encoding="utf-8") == "Team agenda\n- Item 1\n- Item 2\n"
 
+    assert b"\r\n" not in result.markdown.read_bytes()
     front = _front_matter(result.markdown)
     assert front["attachments"] == ["agenda.txt"]
     assert front["attachment_files"] == ["attachments/agenda.txt"]
