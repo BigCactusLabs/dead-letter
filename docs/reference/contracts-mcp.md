@@ -196,6 +196,18 @@ check that the text contains one of these messages:
 - `Directory not found: <path>` — missing directory
 - `Cannot create bundle_root <path>: <reason>` — `convert_eml_to_bundle` could
   not create `bundle_root`
+- `Cannot create output_directory <path>: <reason>` — `convert_directory`
+  checks `output_directory` once, without creating it, before it reads any
+  source file; a destination the operating system refuses (such as a symlink
+  loop, a name too long, or a file in the way) fails the call, even for an
+  empty input directory or a dry run
+- `<parameter> names a home directory that cannot be determined: <path>` — a
+  path argument (`eml_path`, `bundle_root`, `directory`, `output_directory`
+  or `path`) starts with a `~` or `~user` whose home directory cannot be
+  determined. On Windows, a `~user` for another user name expands to a sibling of the current user's profile directory (when that directory is named after the current user) instead of failing.
+- Any other path the operating system refuses, such as a symlink loop or a
+  name too long, is reported as that tool's ordinary not-found or creation
+  error above, on every supported Python version.
 - `Conversion failed: <error_code>` — pipeline failure in `convert_eml`,
   `convert_eml_to_bundle` or `get_diagnostics`, where `<error_code>` is
   `html_markdown_failed` or `conversion_error` (any other failure the core

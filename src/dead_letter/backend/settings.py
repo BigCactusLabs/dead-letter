@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import logging
 import os
@@ -10,6 +11,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
+
+from dead_letter.backend.filesystem import check_directory_destination, expand_user_path, resolve_path
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,10 +96,27 @@ def path_is_within(path: Path, root: Path) -> bool:
 
 
 def _absolute_folder(value: str | Path, label: str) -> Path:
-    path = Path(value).expanduser()
+    path = expand_user_path(value, label=f"{label} path")
     if not path.is_absolute():
         raise ValueError(f"{label} path must be absolute.")
-    return path.resolve()
+    return resolve_path(path)
+
+
+# The OS refuses the folder path itself; a save reports these as invalid input.
+_REFUSED_FOLDER_ERRNOS = frozenset({errno.ELOOP, errno.ENAMETOOLONG, errno.ENOTDIR, errno.EEXIST})
+
+
+def _prepare_folder(path: Path, label: str, *, create: bool) -> None:
+    """Check (or create) a workflow folder; a path the OS refuses is a ValueError."""
+    try:
+        if create:
+            path.mkdir(parents=True, exist_ok=True)
+        else:
+            check_directory_destination(path)
+    except OSError as exc:
+        if exc.errno in _REFUSED_FOLDER_ERRNOS:
+            raise ValueError(f"{label} path cannot be used as a folder: {exc.strerror}") from exc
+        raise
 
 
 def validate_workflow_paths(*, inbox_path: str | Path, cabinet_path: str | Path) -> WorkflowSettings:
@@ -188,10 +208,13 @@ class SettingsStore:
 
     def save(self, *, inbox_path: str | Path, cabinet_path: str | Path) -> WorkflowSettings:
         settings = validate_workflow_paths(inbox_path=inbox_path, cabinet_path=cabinet_path)
-        settings.inbox_path.mkdir(parents=True, exist_ok=True)
+        # Refuse an unusable Cabinet before the Inbox is created.
+        _prepare_folder(settings.inbox_path, "Inbox", create=False)
+        _prepare_folder(settings.cabinet_path, "Cabinet", create=False)
+        _prepare_folder(settings.inbox_path, "Inbox", create=True)
         # The Inbox now has a physical identity even if both names were new.
         validate_workflow_paths(inbox_path=settings.inbox_path, cabinet_path=settings.cabinet_path)
-        settings.cabinet_path.mkdir(parents=True, exist_ok=True)
+        _prepare_folder(settings.cabinet_path, "Cabinet", create=True)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._path.write_text(
             json.dumps(

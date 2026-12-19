@@ -17,7 +17,7 @@ from tempfile import TemporaryDirectory
 from time import monotonic
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 from dead_letter.backend.filesystem import FilesystemBrowser
 from dead_letter.backend.schemas import (
@@ -186,7 +186,8 @@ class MboxJobDescriptor(BaseModel):
     stop_code: str | None = Field(default=None, max_length=64)
     records_processed: int | None = Field(default=None, ge=0)
     runs: int = Field(default=1, ge=1)
-    updated_at: datetime
+    # A naive time cannot be ordered against the others; such a descriptor fails.
+    updated_at: AwareDatetime
 
     def resume_reason(self) -> Literal["cancelled", "disk_space", "interrupted"] | None:
         """Why this job may resume; a ``running`` job must be known to be inactive."""
@@ -275,7 +276,8 @@ def job_owner_active(folder: Path) -> bool:
 def _source_matches(descriptor: MboxJobDescriptor) -> bool:
     try:
         current = Path(descriptor.source).stat()
-    except OSError:
+    except (OSError, ValueError):
+        # ValueError: a path the OS refuses outright, such as one with a NUL.
         return False
     return (
         stat.S_ISREG(current.st_mode)

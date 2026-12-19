@@ -14,6 +14,7 @@ from pathlib import Path
 from time import monotonic
 from typing import ParamSpec
 
+from dead_letter.backend.filesystem import resolve_path
 from dead_letter.core.mbox import MboxLimits, UnescapeMode
 from dead_letter.core.mbox_import import convert_mbox
 from dead_letter.core.mbox_archive import _convert_mbox_archive
@@ -125,7 +126,10 @@ def run_mbox(
     if resume and (archive_input or options.dry_run):
         print("MBOX resume does not support dry runs or compressed input", file=sys.stderr)
         return 1
-    root = Path(output).expanduser().resolve() if output is not None else Path(source).expanduser().resolve().with_suffix(".markdown")
+    root = (
+        resolve_path(Path(output).expanduser()) if output is not None
+        else resolve_path(Path(source).expanduser()).with_suffix(".markdown")
+    )
     started = monotonic()
     total = failures = 0
     interrupted = False
@@ -174,7 +178,9 @@ def run_mbox(
                         report.append(entry)
         except KeyboardInterrupt:
             interrupted = True
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RuntimeError) as exc:
+            # RuntimeError: Python 3.12's resolve() raises it for a symlink loop
+            # in a path the importer resolves, where 3.13+ fails later with OSError.
             message = json.dumps(str(exc), ensure_ascii=True) if archive_input else str(exc)
             print(f"MBOX import failed: {message}", file=sys.stderr)
             return 1

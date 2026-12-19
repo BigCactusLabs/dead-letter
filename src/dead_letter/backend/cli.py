@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 from time import monotonic
 
+from dead_letter.backend.filesystem import path_exists, path_is_file, resolve_path, resolve_user_path
 from dead_letter.core import ConvertOptions
 from dead_letter.core import convert as core_convert
 from dead_letter.core import convert_dir as core_convert_dir
@@ -178,7 +179,7 @@ def _write_cli_report(
     results: list[ConvertResult],
     duration_ms: int,
 ) -> None:
-    report_dir = _report_directory(input_path, output).resolve()
+    report_dir = resolve_path(_report_directory(input_path, output))
     report_dir.mkdir(parents=True, exist_ok=True)
     entries = [
         ReportEntry(
@@ -214,14 +215,22 @@ def _print_conversion_error(name: str, message: str, code: str = "conversion_err
 
 
 def _run_convert(args: argparse.Namespace) -> int:
-    input_path = Path(args.input_path).expanduser().resolve()
+    try:
+        input_path = resolve_user_path(args.input_path, label="input path")
+        # Later steps expand and resolve these again; check them before any conversion starts.
+        for value, label in ((args.output, "--output"), (args.mbox_staging_dir, "--mbox-staging-dir")):
+            if value is not None:
+                resolve_user_path(value, label=label)
+    except ValueError as exc:
+        _print_conversion_error(Path(args.input_path).name or args.input_path, str(exc))
+        return 1
     options = _to_core_options(args)
     started_at = monotonic()
 
     archive_suffix = input_path.suffix.lower() in {".zip", ".tgz", ".gz", ".tar", ".bz2", ".xz", ".7z", ".rar"}
     # Existing directories keep EML-directory conversion. Missing archive paths
     # use the archive error/report path, just as missing plain MBOX paths do.
-    archive_input = archive_suffix and (input_path.is_file() or not input_path.exists())
+    archive_input = archive_suffix and (path_is_file(input_path) or not path_exists(input_path))
     if input_path.suffix.lower() == ".mbox" or archive_input:
         if not archive_input and (args.mbox_member is not None or args.mbox_staging_dir is not None):
             print("Archive-specific options require a ZIP/TGZ input", file=sys.stderr)
@@ -245,6 +254,16 @@ def _run_convert(args: argparse.Namespace) -> int:
         print("MBOX-specific options require a .mbox or ZIP/TGZ input file", file=sys.stderr)
         return 1
 
+    if options.report and args.output is not None:
+        # The report goes to the output directory; create it now so an unusable
+        # destination is one error line before conversion, not after it.
+        try:
+            resolve_path(_report_directory(input_path, args.output)).mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            _print_conversion_error(input_path.name, f"--output cannot be used as a directory: {exc.strerror or exc}")
+            return 1
+
+    mode = "file"
     try:
         if input_path.is_dir():
             mode = "directory"
@@ -255,6 +274,13 @@ def _run_convert(args: argparse.Namespace) -> int:
     except (OSError, ValueError) as exc:
         _print_conversion_error(input_path.name, str(exc))
         return 1
+    except RuntimeError:
+        # On Python 3.12 the core's resolve() raises RuntimeError for a symlink
+        # loop; 3.13+ reports the same source as missing, with this line.
+        if mode == "file" and not path_exists(input_path):
+            _print_conversion_error(input_path.name, str(input_path))
+            return 1
+        raise
 
     failed = False
     for result in results:
@@ -266,14 +292,18 @@ def _run_convert(args: argparse.Namespace) -> int:
                 result.error_code or "conversion_error",
             )
     if options.report:
-        _write_cli_report(
-            input_path=input_path,
-            mode=mode,
-            output=args.output,
-            options=options,
-            results=results,
-            duration_ms=int((monotonic() - started_at) * 1000),
-        )
+        try:
+            _write_cli_report(
+                input_path=input_path,
+                mode=mode,
+                output=args.output,
+                options=options,
+                results=results,
+                duration_ms=int((monotonic() - started_at) * 1000),
+            )
+        except OSError as exc:
+            _print_conversion_error(input_path.name, f"cannot write report: {exc.strerror or exc}")
+            return 1
     return 1 if failed else 0
 
 

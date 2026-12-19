@@ -112,6 +112,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a top-posted reply is recognized after HTML conversion escapes it, so
   `latest` mode drops the quote and footer as it already did for plain-text
   replies (#401).
+- A directory job removes its input directory only when `POST /api/import-batch`
+  reserved it, the path still names that same directory, and the job was not a
+  dry run. A folder chosen through `POST /api/jobs`
+  or Watch is kept even when it is named `_batch-*` and ends up empty (#402).
+- `GET /api/mbox/resumable` leaves out a damaged job descriptor, such as one
+  whose `updated_at` has no time zone or whose source the OS refuses, and lists
+  the other jobs instead of failing with `500` (#402).
+- A lone surrogate in a JSON request path (`POST /api/jobs`, `POST /api/watch`,
+  `PUT /api/settings`) returns `400 validation_error`, and a `~` or `~user`
+  whose home directory cannot be determined, a symlink loop, an overlong name
+  or a file where a folder is needed returns `400 invalid_request` (or the
+  route's existing `404`), instead of a plain-text `500` or
+  `500 backend_error`. Error envelopes show surrogate code
+  points from exception text as `\udcff`-style escapes instead of failing to
+  render (#402).
+- `dead-letter convert` reports a `~` or `~user` whose home directory cannot
+  be determined in the input, `--output` or `--mbox-staging-dir` path, an
+  `--output` report directory that cannot be created, and a report that cannot
+  be written as one `conversion_error` line with exit status `1` instead of a
+  traceback.
+  The MCP tools report such paths as ordinary tool errors, and
+  `convert_directory` checks `output_directory` before reading any source
+  (#402).
 
 ## [0.4.13] - 2026-12-15
 

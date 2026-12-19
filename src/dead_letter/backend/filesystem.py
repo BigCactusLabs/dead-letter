@@ -2,11 +2,108 @@
 
 from __future__ import annotations
 
+import errno
+import os
 import posixpath
+import stat
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
+
+
+def expand_user_path(path: str | Path, *, label: str = "path") -> Path:
+    """Expand a leading ``~`` or ``~user`` in a caller-supplied path.
+
+    ``Path.expanduser()`` raises RuntimeError when the home directory cannot
+    be determined, as for an unknown ``~user``; this raises ValueError
+    instead, so callers report it like any other invalid path.
+    """
+    try:
+        return Path(path).expanduser()
+    except RuntimeError as exc:
+        raise ValueError(f"{label} names a home directory that cannot be determined") from exc
+
+
+def resolve_path(path: Path) -> Path:
+    """``Path.resolve()`` with the Python 3.13+ result for a symlink loop.
+
+    Python 3.12 raises RuntimeError for a loop; 3.13+ returns the non-strict
+    ``os.path.realpath`` result, which this returns on every version, so the
+    loop is refused only when the path is used. NUL bytes and lone surrogates
+    still raise ValueError (UnicodeEncodeError).
+    """
+    try:
+        return path.resolve()
+    except RuntimeError:
+        return Path(os.path.realpath(path))
+
+
+def resolve_user_path(path: str | Path, *, label: str = "path") -> Path:
+    """Expand ``~`` and resolve a caller path.
+
+    Raises ValueError for an indeterminate home, a NUL byte or a surrogate. A
+    symlink loop or an overlong name resolves without error on every Python
+    and is refused only when the path is used.
+    """
+    return resolve_path(expand_user_path(path, label=label))
+
+
+# Errors that mean "no such usable path". Anything else, such as
+# PermissionError, propagates as the bare pathlib predicate would raise it.
+_MISSING_PATH_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG})
+
+
+def _probe(path: Path, predicate: str) -> bool:
+    try:
+        return getattr(path, predicate)()
+    except ValueError:
+        return False
+    except OSError as exc:
+        if exc.errno in _MISSING_PATH_ERRNOS:
+            return False
+        raise
+
+
+def path_exists(path: Path) -> bool:
+    """``Path.exists()``, but False for a path too long or looping to name a file.
+
+    Python 3.12 and 3.13 raise ENAMETOOLONG or ELOOP here where 3.14 returns False.
+    """
+    return _probe(path, "exists")
+
+
+def path_is_dir(path: Path) -> bool:
+    """``Path.is_dir()`` with the same handling as ``path_exists``."""
+    return _probe(path, "is_dir")
+
+
+def path_is_file(path: Path) -> bool:
+    """``Path.is_file()`` with the same handling as ``path_exists``."""
+    return _probe(path, "is_file")
+
+
+def check_directory_destination(path: Path) -> None:
+    """Raise OSError if ``path`` cannot be an existing or creatable directory.
+
+    Changes nothing on disk. A missing directory is fine as long as its
+    nearest existing ancestor is a directory; a symlink loop, an overlong
+    name or a non-directory along the way raises the OSError the later
+    ``mkdir`` or write would have raised. Permission is not checked.
+    """
+    current = path
+    while True:
+        try:
+            info = os.stat(current)
+        except FileNotFoundError:
+            if current.parent == current:
+                raise
+            current = current.parent
+            continue
+        if not stat.S_ISDIR(info.st_mode):
+            code = errno.EEXIST if current == path else errno.ENOTDIR
+            raise OSError(code, os.strerror(code), str(path))
+        return
 
 
 @dataclass(slots=True)
@@ -50,7 +147,7 @@ class FilesystemBrowser:
         if normalized == "":
             return self._root
 
-        resolved = (self._root / Path(normalized)).resolve()
+        resolved = resolve_path(self._root / Path(normalized))
         if not resolved.is_relative_to(self._root):
             raise PermissionError(f"path escapes configured root: {relative_path}")
         return resolved
@@ -66,9 +163,9 @@ class FilesystemBrowser:
     def list_dir(self, relative_path: str | None, *, filter_ext: str | None = None) -> list[FsEntry]:
         normalized_path = self.normalize_relative(relative_path)
         target = self.resolve_relative(normalized_path)
-        if not target.exists():
+        if not path_exists(target):
             raise FileNotFoundError(f"path does not exist: {relative_path}")
-        if not target.is_dir():
+        if not path_is_dir(target):
             raise ValueError(f"path is not a directory: {relative_path}")
 
         entries: list[FsEntry] = []

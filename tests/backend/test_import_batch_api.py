@@ -12,7 +12,7 @@ import dead_letter.backend.api as api_mod
 import dead_letter.backend.jobs as jobs_mod
 from dead_letter.backend.api import create_app
 from dead_letter.backend.filesystem import FilesystemBrowser
-from dead_letter.backend.jobs import JobManager
+from dead_letter.backend.jobs import JobManager, ReservedDir
 from dead_letter.backend.schemas import JobCreateRequest, JobCreateResponse, OutputLocation
 from dead_letter.core.mime import APPLEDOUBLE_MAGIC
 from dead_letter.core.types import BundleResult
@@ -23,10 +23,14 @@ from .helpers import csrf_headers
 class _StubJobManager:
     def __init__(self) -> None:
         self.requests: list[JobCreateRequest] = []
+        self.reserved_dirs: list[ReservedDir | None] = []
 
-    async def create_job(self, request: JobCreateRequest, *, origin: str = "manual") -> JobCreateResponse:
+    async def create_job(
+        self, request: JobCreateRequest, *, origin: str = "manual", reserved_dir: ReservedDir | None = None,
+    ) -> JobCreateResponse:
         _ = origin
         self.requests.append(request)
+        self.reserved_dirs.append(reserved_dir)
         return JobCreateResponse(
             id="batch-job-1",
             status="queued",
@@ -83,6 +87,12 @@ async def test_import_batch_creates_batch_dir_and_directory_mode_job(tmp_path: P
     request = manager.requests[0]
     assert request.mode == "directory"
     assert request.input_path == str(batch_dir.resolve())
+    # The server reserved this directory, so its job may remove it once empty;
+    # the job records the directory itself together with its identity.
+    (reserved,) = manager.reserved_dirs
+    assert reserved is not None
+    assert reserved.path == batch_dir
+    assert (reserved.st_dev, reserved.st_ino) == (batch_dir.lstat().st_dev, batch_dir.lstat().st_ino)
 
 
 @pytest.mark.anyio

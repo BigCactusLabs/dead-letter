@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
 from dead_letter.core.types import ThreadMode, ThreadOrder
@@ -19,6 +19,36 @@ JobStatus = Literal[
     "cancelled",
 ]
 
+
+def _reject_lone_surrogates(value: str) -> str:
+    # A JSON body may escape a lone surrogate (\ud800). Pydantic passes it through
+    # an unconstrained ``str``, where it later breaks a path or the response;
+    # length-constrained strings, Literals and enums already reject it like this.
+    # Strict UTF-8 refuses every code point in U+D800..U+DFFF, including the
+    # surrogate escapes (\udcff) that os.fsencode would accept.
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise PydanticCustomError(
+            "string_unicode",
+            "Input should be a valid string, unable to parse raw data as a unicode string",
+        ) from None
+    return value
+
+
+RequestText = Annotated[str, AfterValidator(_reject_lone_surrogates)]
+"""Caller text that can reach the filesystem or a response: valid Unicode only."""
+
+
+def _escape_surrogates(value: str) -> str:
+    # Exception text and names read from disk can carry surrogate escapes
+    # (U+D800..U+DFFF), which no JSON response can encode. Show each one as
+    # the six characters \udcff instead, so the error stays visible.
+    return value.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+ErrorText = Annotated[str, AfterValidator(_escape_surrogates)]
+
 ErrorStage = Literal["validation", "backend", "core"]
 DiagnosticState = Literal["normal", "degraded", "review_recommended"]
 SelectedBody = Literal["html", "plain"]
@@ -29,9 +59,9 @@ WarningSeverity = Literal["warning"]
 
 
 class ErrorItem(BaseModel):
-    path: str | None = None
+    path: ErrorText | None = None
     code: str
-    message: str
+    message: ErrorText
     stage: ErrorStage
 
 
@@ -111,7 +141,7 @@ class JobOptions(BaseModel):
 
 class JobCreateRequest(BaseModel):
     mode: Literal["file", "directory"]
-    input_path: str
+    input_path: RequestText
     options: JobOptions = Field(default_factory=JobOptions)
 
     model_config = ConfigDict(extra="forbid")
@@ -134,7 +164,7 @@ class MboxJobOptions(BaseModel):
     allow_html_repair_on_panic: bool = False
     thread_mode: ThreadMode = ThreadMode.LATEST
     thread_order: ThreadOrder = ThreadOrder.OLDEST_FIRST
-    member: str | None = Field(default=None, max_length=1024)
+    member: RequestText | None = Field(default=None, max_length=1024)
     timeout_seconds: float = Field(default=30.0, gt=0, le=300, allow_inf_nan=False, strict=True)
 
     model_config = ConfigDict(extra="forbid")
@@ -153,7 +183,7 @@ class MboxJobOptions(BaseModel):
 
 
 class MboxJobCreateRequest(BaseModel):
-    input_path: str = Field(min_length=1, max_length=4096)
+    input_path: RequestText = Field(min_length=1, max_length=4096)
     options: MboxJobOptions = Field(default_factory=MboxJobOptions)
 
     model_config = ConfigDict(extra="forbid")
@@ -286,7 +316,7 @@ class FsListResponse(BaseModel):
 
 
 class WatchStartRequest(BaseModel):
-    path: str
+    path: RequestText
     options: JobOptions = Field(default_factory=JobOptions)
 
     model_config = ConfigDict(extra="forbid")
@@ -316,8 +346,8 @@ class SettingsResponse(BaseModel):
 
 
 class SettingsUpdateRequest(BaseModel):
-    inbox_path: str
-    cabinet_path: str
+    inbox_path: RequestText
+    cabinet_path: RequestText
 
     model_config = ConfigDict(extra="forbid")
 

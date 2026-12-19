@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 import dead_letter.backend.jobs as jobs
-from dead_letter.backend.jobs import TERMINAL_STATUSES, JobManager
+from dead_letter.backend.jobs import TERMINAL_STATUSES, JobManager, ReservedDir
 from dead_letter.backend.schemas import JobCreateRequest, JobOptions
 from dead_letter.core.types import BundleResult
 
@@ -140,7 +140,12 @@ def _report(tmp_path: Path, job_id: str) -> dict:
 
 
 async def _start(manager: JobManager, mode: str, path: Path, **options: bool):
-    created = await manager.create_job(JobCreateRequest(mode=mode, input_path=str(path), options=JobOptions(**options)))
+    # A _batch() directory stands in for the one POST /api/import-batch reserves,
+    # which the job owns and removes once empty.
+    created = await manager.create_job(
+        JobCreateRequest(mode=mode, input_path=str(path), options=JobOptions(**options)),
+        reserved_dir=ReservedDir.capture(path, path.parent) if path.name.startswith("_batch-") else None,
+    )
     # create_job does not yield after creating the Task, so it has not run yet.
     (task,) = manager._tasks
     record = manager._jobs[created.id]
@@ -549,7 +554,7 @@ async def test_report_disabled_runner_cancel_during_final_lock_keeps_sealed_stat
     if mode == "directory":
         assert batch in rmdir_calls
     else:
-        assert rmdir_calls == []  # cleanup applies only to a _batch-* directory input
+        assert rmdir_calls == []  # cleanup applies only to a reserved batch directory input
 
 
 @pytest.mark.anyio
