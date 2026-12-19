@@ -205,11 +205,9 @@ check that the text contains one of these messages:
   path argument (`eml_path`, `bundle_root`, `directory`, `output_directory`
   or `path`) starts with a `~` or `~user` whose home directory cannot be
   determined. On Windows, a `~user` for another user name expands to a sibling of the current user's profile directory (when that directory is named after the current user) instead of failing.
-- Any other path the operating system refuses is reported as that tool's
-  ordinary not-found or creation error above. For example, on Python 3.12 a
-  symlink loop in `directory`, `path` or `output_directory` can be reported
-  as `<parameter> contains a symlink loop: <path>`; newer Python versions
-  report the same path through the not-found or creation error.
+- Any other path the operating system refuses, such as a symlink loop or a
+  name too long, is reported as that tool's ordinary not-found or creation
+  error above, on every supported Python version.
 - `Conversion failed: <error_code>` — pipeline failure in `convert_eml`,
   `convert_eml_to_bundle` or `get_diagnostics`, where `<error_code>` is
   `html_markdown_failed` or `conversion_error` (any other failure the core
