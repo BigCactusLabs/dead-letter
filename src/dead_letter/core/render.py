@@ -605,7 +605,12 @@ def _escaped_metadata(zone: Zone, key: str) -> str | None:
     value = zone.metadata.get(key)
     if value is None:
         return None
-    return _escape_plain_text_markdown_html(value)
+    escaped = _escape_plain_text_markdown_html(value)
+    if zone.source_kind == "html":
+        # The HTML adapter already backslash-escaped markup-like "<" characters.
+        # Keep the entity, but don't let the Markdown escape quote its ampersand.
+        return re.sub(r"(?<!\\)((?:\\\\)*)\\&lt;", r"\1&lt;", escaped)
+    return escaped
 
 
 def serialize_markdown(rendered: RenderedMarkdown) -> str:
