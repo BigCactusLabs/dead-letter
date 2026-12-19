@@ -30,6 +30,7 @@ def test_fixture_labels_provenance_attachments_and_malformed_recovery(tmp_path):
     rows = list(convert_mbox(source, output=tmp_path / "cabinet", bundles=True))
     assert len(rows) == 3
     assert rows[0].success and rows[2].success
+    assert b"\r\n" not in rows[0].output.read_bytes()
     metadata = frontmatter(rows[0].output)
     assert "Projects/Atelier" in metadata["gmail_labels"]
     assert "Important" in metadata["gmail_labels"]
@@ -63,7 +64,11 @@ def test_shared_html_thread_pipeline_matches_standalone_eml(tmp_path, mode):
     single = convert(eml, output=tmp_path / "single.md", options=options)
     [batch] = list(convert_mbox(archive, output=tmp_path / "batch", options=options))
     assert single.success and batch.success
-    assert single.output.read_text().split("---", 2)[2] == batch.output.read_text().split("---", 2)[2]
+    single_bytes = single.output.read_bytes()
+    batch_bytes = batch.output.read_bytes()
+    assert b"\r\n" not in single_bytes
+    assert b"\r\n" not in batch_bytes
+    assert single_bytes.split(b"---", 2)[2] == batch_bytes.split(b"---", 2)[2]
     if mode is ThreadMode.STRUCTURED:
         assert frontmatter(batch.output)["thread_messages"] > 0
         assert frontmatter(single.output)["thread_messages"] == frontmatter(batch.output)["thread_messages"]

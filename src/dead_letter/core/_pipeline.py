@@ -160,7 +160,7 @@ def _open_collision_safe_output(target: Path):
 
     while True:
         try:
-            return candidate.open("x", encoding="utf-8"), candidate
+            return candidate.open("x", encoding="utf-8", newline="\n"), candidate
         except FileExistsError:
             if index > _MAX_COLLISION_INDEX:
                 raise RuntimeError(f"collision-safe output naming exhausted for {target}")
@@ -1887,7 +1887,7 @@ def convert_to_bundle_with_diagnostics(
                     path.relative_to(bundle_dir).as_posix() for path in attachment_paths
                 ]
 
-            markdown_target.write_text(serialize_markdown(rendered), encoding="utf-8")
+            markdown_target.write_text(serialize_markdown(rendered), encoding="utf-8", newline="\n")
 
             if source_handling == "copy":
                 assert source_bytes is not None
