@@ -10,6 +10,7 @@ from email.message import EmailMessage
 from pathlib import Path
 
 import pytest
+from markdown_it import MarkdownIt
 
 from dead_letter.core import convert, text_conversation
 from dead_letter.core.forwarding import (
@@ -199,6 +200,33 @@ def test_forward_heading_keeps_literal_emphasis_delimiters() -> None:
     parsed = parse_forward_headers(wrapped)
     assert parsed is not None
     assert parsed[0] == {"from": "Dave <dave@example.com>", "subject": "Budget"}
+
+
+def test_html_forward_heading_escapes_angle_brackets_once(tmp_path: Path) -> None:
+    message = EmailMessage()
+    message["From"] = "me@example.com"
+    message["Subject"] = "Fwd: budget"
+    message.set_content(
+        f'<div>FYI</div><div class="gmail_quote"><div class="gmail_attr">{MARKER_LINE}<br>'
+        "From: Bob &lt;bob@example.com&gt;<br>Subject: Budget &lt;draft&gt; v2<br></div>"
+        "<div>Numbers inside.</div></div>",
+        subtype="html",
+    )
+    source = tmp_path / "fwd.eml"
+    source.write_bytes(bytes(message))
+    output = tmp_path / "out.md"
+    result = convert(
+        source, output=output, options=ConvertOptions(thread_mode="structured")
+    )
+    assert result.success
+    heading = next(
+        line
+        for line in output.read_text(encoding="utf-8").splitlines()
+        if line.startswith("## Forwarded")
+    )
+    rendered = MarkdownIt().render(heading)
+    assert "Budget &lt;draft&gt; v2" in rendered
+    assert 'href="mailto:bob@example.com"' in rendered
 
 
 def test_plain_text_forward_heading_keeps_underscores(tmp_path: Path) -> None:
