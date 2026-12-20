@@ -534,12 +534,15 @@ def test_non_auth_stop_allows_inflight_success(tmp_path, wire, status, reason):
     async def scenario():
         inflight = asyncio.Event()
         release = asyncio.Event()
+        worker_done = asyncio.Event()
         started = 0
 
         async def handler(request):
             nonlocal started
             started += 1
             number = started
+            if number == 1:
+                asyncio.current_task().add_done_callback(lambda _: worker_done.set())
             if number == 2:
                 inflight.set()
                 await release.wait()
@@ -552,11 +555,10 @@ def test_non_auth_stop_allows_inflight_success(tmp_path, wire, status, reason):
             source, output, provider="typesafe", allow_remote=True, jobs=2,
             config=TypeSafeConfig(max_retries=0), on_disclosure=lambda value: None,
         ))
-        # Observe the actual terminal sidecar before allowing the held call out.
-        async def until_stopped():
-            while len(list(output.glob("*.attempts/*.json"))) < 3:
-                await asyncio.sleep(0)
-        await finishes(until_stopped(), cleanup=(task,))
+        # The third sidecar can exist before the worker records the failure.
+        # Keep the other request in flight until the failing worker exits.
+        await finishes(worker_done.wait(), cleanup=(task,))
+        assert len(list(output.glob("*.attempts/*.json"))) == 3
         assert not task.done()
         assert started == 4
         release.set()
