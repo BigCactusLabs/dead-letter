@@ -601,15 +601,23 @@ def _attribution_header(zone: Zone, *, lead: str, key: str) -> str | None:
     return f"## {lead} {from_}"
 
 
+# A backslash escape (odd run) directly before an entity that
+# _escape_plain_text_markdown_html wrote for "<", ">" or "&".
+_ESCAPED_ENTITY_RE = re.compile(r"(?<!\\)((?:\\\\)*)\\(&(?:lt|gt|amp);)")
+
+
 def _escaped_metadata(zone: Zone, key: str) -> str | None:
     value = zone.metadata.get(key)
     if value is None:
         return None
     escaped = _escape_plain_text_markdown_html(value)
     if zone.source_kind == "html":
-        # The HTML adapter already backslash-escaped markup-like "<" characters.
-        # Keep the entity, but don't let the Markdown escape quote its ampersand.
-        return re.sub(r"(?<!\\)((?:\\\\)*)\\&lt;", r"\1&lt;", escaped)
+        # HTML-derived values are already Markdown, so a "<", ">" or "&" in them
+        # may carry a backslash escape (the HTML adapter escapes markup-like "<",
+        # html-to-markdown escapes "&" before entity-like text). The entity
+        # escapes the character on its own; drop that backslash so it does not
+        # quote the entity's ampersand. Pairs of literal backslashes stay.
+        return _ESCAPED_ENTITY_RE.sub(r"\1\2", escaped)
     return escaped
 
 

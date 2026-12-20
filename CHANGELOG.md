@@ -37,7 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Render angle brackets once in structured reply and forward headings from HTML email.
+- Render `<`, `>` and `&` once in structured reply and forward headings from HTML
+  email, as latest mode does; `Budget <draft>` no longer shows as `Budget &lt;draft>`.
 - Isolate delivery, disposition and feedback reports (`message/delivery-status`,
   `message/global-delivery-status`, `message/disposition-notification`,
   `message/global-disposition-notification`, `message/feedback-report`),

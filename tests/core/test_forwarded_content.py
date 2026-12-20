@@ -202,13 +202,23 @@ def test_forward_heading_keeps_literal_emphasis_delimiters() -> None:
     assert parsed[0] == {"from": "Dave <dave@example.com>", "subject": "Budget"}
 
 
-def test_html_forward_heading_escapes_angle_brackets_once(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "subject_html",
+    [
+        "Budget &lt;draft&gt; v2",
+        "AT&amp;amp;T",
+        "C:\\&lt;dir&gt;",
+        "x \\\\&lt;y&gt;",
+    ],
+    ids=["angle-brackets", "literal-entity", "backslash-before-angle", "backslash-pair-before-angle"],
+)
+def test_html_forward_heading_escapes_once(tmp_path: Path, subject_html: str) -> None:
     message = EmailMessage()
     message["From"] = "me@example.com"
     message["Subject"] = "Fwd: budget"
     message.set_content(
         f'<div>FYI</div><div class="gmail_quote"><div class="gmail_attr">{MARKER_LINE}<br>'
-        "From: Bob &lt;bob@example.com&gt;<br>Subject: Budget &lt;draft&gt; v2<br></div>"
+        f"From: Bob &lt;bob@example.com&gt;<br>Subject: {subject_html}<br></div>"
         "<div>Numbers inside.</div></div>",
         subtype="html",
     )
@@ -224,8 +234,9 @@ def test_html_forward_heading_escapes_angle_brackets_once(tmp_path: Path) -> Non
         for line in output.read_text(encoding="utf-8").splitlines()
         if line.startswith("## Forwarded")
     )
-    rendered = MarkdownIt().render(heading)
-    assert "Budget &lt;draft&gt; v2" in rendered
+    rendered = MarkdownIt().render(heading).strip()
+    # The heading renders back to the HTML text the subject came from.
+    assert rendered.endswith(f" — {subject_html}</h2>")
     assert 'href="mailto:bob@example.com"' in rendered
 
 
