@@ -106,6 +106,21 @@ def _message_with_subject(subject: str) -> bytes:
     ).encode("ascii")
 
 
+@pytest.mark.parametrize("wire, expected", [
+    (b"=?utf-8?b?!!!?=", "=?utf-8?b?!!!?="),
+    (b"Invoice =?utf-8?b?****?= attached", "Invoice =?utf-8?b?****?= attached"),
+    (b"=?utf-8?q?Literal_=3D=3Futf-8=3Fb=3FaGlkZGVu=3F=3D?=", "Literal =?utf-8?b?aGlkZGVu?="),
+    (b"Caf\xe9 menu", "Caf\ufffd menu"),
+    (b"Caf\xc3\xa9 =?utf-8?q?menu?=", "Caf\u00e9 menu"),
+    (b"Caf\xc3\xa9 =?literal", "Caf\u00e9 =?literal"),
+    (b"One\r\n two", "One two"),
+    (b"One\r\nSubject: Two", "One, Two"),
+])
+def test_subject_decoded_once_from_wire(wire: bytes, expected: str) -> None:
+    raw = b"From: alice@example.com\r\nSubject: " + wire + b"\r\n\r\nBody."
+    assert parse_eml_bytes(raw, source="subject.eml").subject == expected
+
+
 def test_unknown_charset_subject_decodes_and_reports_header_defect() -> None:
     # mail-parser >= 4.10 leaves the encoded word raw and records a header
     # decoding defect; dead-letter still decodes the subject itself.
