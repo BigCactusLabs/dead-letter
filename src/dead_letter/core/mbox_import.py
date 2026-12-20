@@ -204,7 +204,7 @@ def _convert_record(
                 ]
             shutil.copyfile(record.path, bundle / "source.eml")
             created = bundle / "message.md"
-            created.write_text(serialize_markdown(rendered), encoding="utf-8")
+            created.write_text(serialize_markdown(rendered), encoding="utf-8", newline="\n")
         else:
             handle, created = _open_collision_safe_output(root / f"{stem}.md")
             with handle:

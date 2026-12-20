@@ -137,6 +137,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The MCP tools report such paths as ordinary tool errors, and
   `convert_directory` checks `output_directory` before reading any source
   (#402).
+- Keep LF line endings in generated Markdown on Windows for standalone messages,
+  MBOX imports and bundles.
 
 ## [0.4.13] - 2026-12-15
 
