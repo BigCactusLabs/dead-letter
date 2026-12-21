@@ -1141,6 +1141,104 @@ def _join_other_texts(texts: list[str]) -> str:
     return "\n\n".join(trimmed)
 
 
+# Control characters no readable text holds (tab, LF, FF and CR are allowed),
+# and the lone surrogates some codecs produce.
+_UNREADABLE_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0e-\x1f\x7f-\x9f\ud800-\udfff]")
+
+
+def _attachment_bytes(part: Message) -> bytes | None:
+    """The bytes written for a part listed as an attachment, or None when it has no decodable payload."""
+    encoded = _encode_stdlib_part_payload(part, charset="utf-8")
+    try:
+        return None if encoded is None else decode_mime_base64(encoded)
+    except (binascii.Error, UnicodeError):
+        return None
+
+
+def _readable_text(data: bytes, charset: str | None) -> str | None:
+    """``data`` as text in its declared charset, or None when it is not readable text."""
+    try:
+        try:
+            text = data.decode(charset or "utf-8")
+        except UnicodeError:
+            return None
+        except (LookupError, ValueError):
+            # Not a text codec, or not a codec name at all.
+            text = data.decode("utf-8")
+    except UnicodeError:
+        return None
+    return None if _UNREADABLE_CHARS_RE.search(text) else text
+
+
+def _positions_below_isolated(tree: list[dict[str, Any]]) -> set[int]:
+    """Positions in ``mime_tree`` of isolated parts and of everything below them."""
+    below: set[int] = set()
+    for index, entry in enumerate(tree):
+        parent = entry.get("parent")
+        if is_isolated_type(str(entry.get("content_type") or "")) or (
+            type(parent) is int and 0 <= parent < index and parent in below
+        ):
+            below.add(index)
+    return below
+
+
+def _other_body_text(
+    parsed: mailparser.MailParser,
+    message: Message,
+    candidates: list[_StdlibAttachmentCandidate],
+    listed: Counter[tuple[str, bytes]] | None,
+) -> str:
+    """The body of a message without plain or HTML text: its other texts that can be read.
+
+    A part that is not ``text/*`` and does not decode to readable text is left
+    out when it is listed as an attachment. ``listed`` holds, for an attached
+    message, the parts of attached messages the outermost message lists; each
+    one left out here is taken from it. mail-parser's texts carry no type, so
+    they are matched in order to the body entries of its tree, and those to the
+    parts of ``message`` by position. A text without such a match is shown.
+    """
+    texts = list(getattr(parsed, "text_not_managed", None) or [])
+    tree = getattr(parsed, "mime_tree", None)
+    if not isinstance(tree, list) or not all(isinstance(entry, dict) for entry in tree):
+        return _join_other_texts(texts)
+    positions = [
+        index for index, entry in enumerate(tree)
+        if "body" in (entry.get("roles") or ())
+        and str(entry.get("content_type") or "").partition("/")[2] not in {"plain", "html"}
+    ]
+    if len(positions) != len(texts):
+        return _join_other_texts(texts)
+    nodes = list(message.walk())
+    parents = {child: i for i, node in enumerate(nodes) if node.is_multipart() for child in node.get_payload()}
+    # Parts rebuilt from an epilogue are in no Message tree, and not listed.
+    same_tree = [
+        (entry.get("parent"), entry.get("content_type")) for entry in tree if not entry.get("recovered")
+    ] == [(parents.get(node), node.get_content_type()) for node in nodes]
+    # The parts that _ordered_attachments always lists.
+    listed_parts = {
+        c.index: c.part for c in candidates
+        if _is_unlisted_leaf(c) and c.part.get_content_maintype() != "text"
+    } if same_tree else {}
+    below = _positions_below_isolated(tree)
+    shown = []
+    for index, text in zip(positions, texts, strict=True):
+        if index in below:
+            continue
+        part = listed_parts.get(index)
+        data = _attachment_bytes(part) if part is not None else None
+        if part is not None and data is not None:
+            readable = _readable_text(data, part.get_content_charset())
+            if readable is not None:
+                text = readable
+            elif listed is None:
+                continue
+            elif listed[key := _text_key(part)]:
+                listed[key] -= 1
+                continue
+        shown.append(text)
+    return _join_other_texts(shown)
+
+
 def _recovered_body_texts(parsed: mailparser.MailParser) -> tuple[list[str], list[str], list[str]] | None:
     """mail-parser's plain, HTML and other body texts, none read below an isolated part.
 
@@ -1158,14 +1256,7 @@ def _recovered_body_texts(parsed: mailparser.MailParser) -> tuple[list[str], lis
     tree = getattr(parsed, "mime_tree", None)
     if not isinstance(tree, list) or not all(isinstance(entry, dict) for entry in tree):
         return None
-    kinds = [str(entry.get("content_type") or "") for entry in tree]
-    below: set[int] = set()
-    for index, entry in enumerate(tree):
-        parent = entry.get("parent")
-        if is_isolated_type(kinds[index]) or (
-            type(parent) is int and 0 <= parent < index and (parent in below or is_isolated_type(kinds[parent]))
-        ):
-            below.add(index)
+    below = _positions_below_isolated(tree)
     if not below:
         return texts
     kept: tuple[list[str], list[str], list[str]] = ([], [], [])
@@ -1173,7 +1264,7 @@ def _recovered_body_texts(parsed: mailparser.MailParser) -> tuple[list[str], lis
     for index, entry in enumerate(tree):
         if "body" not in (entry.get("roles") or ()):
             continue
-        subtype = kinds[index].partition("/")[2]
+        subtype = str(entry.get("content_type") or "").partition("/")[2]
         which = 0 if subtype == "plain" else 1 if subtype == "html" else 2
         if used[which] >= len(texts[which]):
             return None
@@ -1480,6 +1571,7 @@ def parse_eml_bytes(
     include_calendar_parts: bool = True,
     _embedded_depth: int = 0,
     _shown_texts: Counter[tuple[str, bytes]] | None = None,
+    _listed_parts: Counter[tuple[str, bytes]] | None = None,
 ) -> ParsedEmail:
     """Parse already-read bytes using the same MIME path as ``parse_eml``.
 
@@ -1490,6 +1582,8 @@ def parse_eml_bytes(
     for callers that will not summarize them; the parts stay listed as
     attachments. ``_shown_texts`` collects the unnamed other text shown as body
     here or in an attached message, which the enclosing message must not list.
+    ``_listed_parts`` holds the unnamed other parts of attached messages that the
+    outermost message lists, so a section leaves out only what is kept there.
     """
     if type(raw) is not bytes:
         raise TypeError("expected_eml_bytes")
@@ -1534,7 +1628,6 @@ def parse_eml_bytes(
         for part in (*plain_parts, *html_parts)
     )
     recovered_texts = None
-    other_text_shown = False
     if not scoped_body and _EPILOGUE_RECOVERY_CATEGORIES.intersection(
         getattr(parsed, "defects_categories", None) or ()
     ):
@@ -1544,18 +1637,15 @@ def parse_eml_bytes(
         text_body = "\n".join(_decode_text_part(part) for part in plain_parts)
         html_bodies = [body for part in html_parts if (body := _decode_text_part(part))]
     elif recovered_texts is not None:
-        plain_texts, html_texts, other_texts = recovered_texts
+        plain_texts, html_texts, _ = recovered_texts
         html_bodies = [body for body in html_texts if body]
         text_body = "\n".join(plain_texts)
-        if not text_body and not html_bodies:
-            text_body = _join_other_texts(other_texts)
-            other_text_shown = True
     else:
         html_bodies = [body for body in (parsed.text_html or []) if body]
         text_body = "\n".join(parsed.text_plain or [])
-        if not text_body and not html_bodies:
-            text_body = _join_other_texts(list(getattr(parsed, "text_not_managed", None) or []))
-            other_text_shown = True
+    other_text_shown = not scoped_body and not text_body and not html_bodies
+    if other_text_shown:
+        text_body = _other_body_text(parsed, stdlib_message, candidates, _listed_parts)
     shown_texts = (
         _texts_shown_as_body(parsed, stdlib_message if parser_message is None else parser_message)
         if other_text_shown else Counter()
@@ -1578,6 +1668,11 @@ def parse_eml_bytes(
     embedded_parsed: list[ParsedEmail] = []
     report_parts: list[ReportPart] = []
     attached_shown: Counter[tuple[str, bytes]] = Counter()
+    if _listed_parts is None:
+        _listed_parts = Counter(
+            _text_key(c.part) for c in candidates
+            if c.attached and _is_unlisted_leaf(c) and c.part.get_content_maintype() != "text"
+        )
     forwards = 0
     for attachment in indexed_isolated.values():
         kind = attachment["mail_content_type"]
@@ -1607,6 +1702,7 @@ def parse_eml_bytes(
                 include_calendar_parts=False,
                 _embedded_depth=_embedded_depth + 1,
                 _shown_texts=embedded_shown,
+                _listed_parts=_listed_parts,
             )
         except Exception:
             # Still recorded as an attachment; only its rendered section is lost.

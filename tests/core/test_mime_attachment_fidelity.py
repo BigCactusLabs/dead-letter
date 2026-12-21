@@ -712,6 +712,145 @@ def test_other_texts_of_an_attached_message_are_one_blank_line_apart(tmp_path):
     assert body.endswith("\n\nCSVTEXT\n\nMDTEXT")
 
 
+_PDF_BYTES = b"%PDF-1.4\n%\xc4\xe5\xf2\xe5"
+
+
+def _bare_part(content_type: str, payload: bytes, extra: bytes = b"") -> bytes:
+    """An unnamed base64 part."""
+    return _base64_part(f"Content-Type: {content_type}\r\n".encode() + extra, payload)
+
+
+@pytest.mark.parametrize("disposition", [b"", b"Content-Disposition: inline\r\n"])
+@pytest.mark.parametrize(
+    ("content_type", "payload"),
+    [
+        ("application/pdf", _PDF_BYTES),
+        ("image/png", _PNG),
+        ("application/octet-stream", b"\x00\x01\x02\xff"),
+        # Valid UTF-8, but not text.
+        ("application/octet-stream", b"a\x00b"),
+        ("application/octet-stream", b"a\x1bb"),
+        ("application/octet-stream", b"a\x7fb"),
+        # C1 controls in the declared charset, and bytes it does not define.
+        ("application/xml; charset=iso-8859-1", b"<a>\x92</a>"),
+        ("application/xml; charset=us-ascii", b"<a>caf\xe9</a>"),
+        ("application/xml; charset=x-unknown", b"<a>caf\xe9</a>"),
+        ("application/xml; charset=undefined", b"<a>b</a>"),
+    ],
+)
+@pytest.mark.parametrize("root", [True, False])
+def test_part_that_is_not_readable_text_is_only_an_attachment(tmp_path, content_type, payload, disposition, root):
+    part = _bare_part(content_type, payload, disposition)
+    result, diag, front, body = _bundle(tmp_path, _ROOT + part if root else _multipart(part))
+    assert body == ""
+    assert [path.read_bytes() for path in result.attachments] == [payload]
+    assert front["attachments"] == [path.name for path in result.attachments]
+    assert diag["attachments"] == {"referenced": 1, "retained": 1}
+
+
+@pytest.mark.parametrize("root", [True, False])
+@pytest.mark.parametrize(
+    ("content_type", "payload", "shown"),
+    [
+        ("application/json", b'{"a":\t1}', '{"a":\t1}'),
+        ("application/json", "{\"a\": \"é\"}".encode(), '{"a": "é"}'),
+        ("application/xhtml+xml", b"<p>hello</p>", "&lt;p&gt;hello&lt;/p&gt;"),
+        ("application/xml; charset=iso-8859-1", b"<a>caf\xe9</a>", "&lt;a&gt;café&lt;/a&gt;"),
+        ("application/json; charset=x-unknown", "é".encode(), "é"),
+        ("application/json; charset=hex", b"abc", "abc"),
+    ],
+)
+def test_readable_part_is_shown_and_attached(tmp_path, content_type, payload, shown, root):
+    part = _bare_part(content_type, payload)
+    result, _, _, body = _bundle(tmp_path, _ROOT + part if root else _multipart(part))
+    assert body == shown
+    assert [path.read_bytes() for path in result.attachments] == [payload]
+
+
+def test_readable_part_sent_unencoded_is_decoded_with_its_charset(tmp_path):
+    raw = _ROOT + b"Content-Type: application/xml; charset=iso-2022-jp\r\n\r\n" + "日本".encode("iso-2022-jp")
+    result, _, _, body = _bundle(tmp_path, raw)
+    assert body == "日本"
+    assert [path.read_bytes() for path in result.attachments] == ["日本".encode("iso-2022-jp")]
+
+
+def test_only_the_readable_parts_of_a_message_are_its_body(tmp_path):
+    raw = _multipart(
+        _bare_part("application/pdf", _PDF_BYTES),
+        _CSV_TEXT,
+        _bare_part("image/png", _PNG),
+        _bare_part("application/json", b"{}"),
+    )
+    result, _, _, body = _bundle(tmp_path, raw)
+    assert body == "CSVTEXT\n\n{}"
+    assert [(path.name, path.read_bytes()) for path in result.attachments] == [
+        ("attachment-2.pdf", _PDF_BYTES), ("attachment-4.png", _PNG), ("attachment-5.json", b"{}"),
+    ]
+
+
+def test_unreadable_text_part_is_still_the_body(tmp_path):
+    result, _, _, body = _bundle(tmp_path, _multipart(_bare_part("text/csv", b"a\x00\xff")))
+    assert body.startswith("a")
+    assert result.attachments == []
+
+
+@pytest.mark.parametrize("copies", [1, 2])
+def test_unreadable_part_of_an_attached_message_is_only_an_attachment(tmp_path, copies):
+    inner = _multipart(_CSV_TEXT, _bare_part("application/pdf", _PDF_BYTES)).replace(b"outside", b"inside")
+    raw = _multipart(_COVER, *[b"Content-Type: message/rfc822\r\n\r\n" + inner] * copies)
+    result, _, _, body = _bundle(tmp_path, raw)
+    assert body.count("CSVTEXT") == copies
+    assert "%PDF" not in body
+    assert [path.read_bytes() for path in result.attachments if path.suffix == ".pdf"] == [_PDF_BYTES] * copies
+
+
+def test_unreadable_part_two_attached_messages_deep_is_only_an_attachment(tmp_path):
+    raw = _ROOT + _bare_part("application/pdf", _PDF_BYTES)
+    for level in range(2):
+        raw = _multipart(_COVER, b"Content-Type: message/rfc822\r\n\r\n" + raw)
+        raw = raw.replace(b"outside", f"level{level}".encode())
+    result, _, _, body = _bundle(tmp_path, raw)
+    assert "%PDF" not in body
+    assert [path.read_bytes() for path in result.attachments if path.suffix == ".pdf"] == [_PDF_BYTES]
+
+
+def test_unreadable_part_that_is_not_listed_stays_in_the_body(tmp_path):
+    pdf = _bare_part("application/pdf", _PDF_BYTES)
+    shapes = {
+        # The outer message lists no parts of a base64 forward.
+        "encoded": _multipart(_COVER, _bare_part("message/rfc822", _ROOT + pdf)),
+        # Nor any part that exists only after the closing boundary.
+        "epilogue": _multipart(_CSV_TEXT) + b"--outside\r\n" + pdf + b"\r\n--outside--\r\n",
+        # The payload cannot be decoded, so no file is written.
+        "undecodable": _ROOT + b"Content-Type: application/pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBER",
+    }
+    for name, raw in shapes.items():
+        (tmp_path / name).mkdir()
+        result, _, _, body = _bundle(tmp_path / name, raw)
+        assert ("JVBER" if name == "undecodable" else "%PDF") in body, name
+        assert [path for path in result.attachments if path.suffix == ".pdf"] == [], name
+
+
+def test_unreadable_part_is_left_out_beside_text_recovered_after_the_closing_boundary(tmp_path):
+    raw = (
+        _multipart(_bare_part("application/pdf", _PDF_BYTES))
+        + b"--outside\r\n" + _CSV_TEXT + b"\r\n--outside--\r\n"
+    )
+    result, _, _, body = _bundle(tmp_path, raw)
+    assert body == "CSVTEXT"
+    assert [path.read_bytes() for path in result.attachments] == [_PDF_BYTES]
+
+
+def test_other_texts_are_all_shown_when_they_cannot_be_matched_to_parts(tmp_path, monkeypatch):
+    import mailparser
+
+    monkeypatch.setattr(mailparser.MailParser, "mime_tree", "")
+    raw = _multipart(_CSV_TEXT, _bare_part("application/pdf", _PDF_BYTES))
+    result, _, _, body = _bundle(tmp_path, raw)
+    assert body.startswith("CSVTEXT\n\n%PDF-1.4")
+    assert [path.read_bytes() for path in result.attachments] == [_PDF_BYTES]
+
+
 @pytest.mark.parametrize("subtype", ["plain", "csv"])
 def test_delimiter_line_written_by_the_sender_is_kept(tmp_path, subtype):
     text = b"before\r\n--- mail_boundary ---\r\nafter"
