@@ -758,6 +758,8 @@ def test_part_that_is_not_readable_text_is_only_an_attachment(tmp_path, content_
         ("application/xml; charset=iso-8859-1", b"<a>caf\xe9</a>", "&lt;a&gt;café&lt;/a&gt;"),
         ("application/json; charset=x-unknown", "é".encode(), "é"),
         ("application/json; charset=hex", b"abc", "abc"),
+        ("application/json; charset=punycode", b"abc-", "abc-"),
+        ("application/json; charset=IDNA", b"xn--caf-dma", "xn--caf-dma"),
     ],
 )
 def test_readable_part_is_shown_and_attached(tmp_path, content_type, payload, shown, root):

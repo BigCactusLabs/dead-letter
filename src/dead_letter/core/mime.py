@@ -1144,6 +1144,8 @@ def _join_other_texts(texts: list[str]) -> str:
 # Control characters no readable text holds (tab, LF, FF and CR are allowed),
 # and the lone surrogates some codecs produce.
 _UNREADABLE_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0e-\x1f\x7f-\x9f\ud800-\udfff]")
+# Domain-name encodings. Python decodes them like a charset, but no mail text is in one.
+_DOMAIN_NAME_CODECS = frozenset({"idna", "punycode"})
 
 
 def _attachment_bytes(part: Message) -> bytes | None:
@@ -1159,6 +1161,8 @@ def _readable_text(data: bytes, charset: str | None) -> str | None:
     """``data`` as text in its declared charset, or None when it is not readable text."""
     try:
         try:
+            if charset and codecs.lookup(charset).name in _DOMAIN_NAME_CODECS:
+                charset = None
             text = data.decode(charset or "utf-8")
         except UnicodeError:
             return None
