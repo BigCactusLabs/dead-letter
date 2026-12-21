@@ -161,6 +161,18 @@ def _check_eml_source(eml_path: str) -> Path:
     return source
 
 
+def _check_output_directory(path: Path, value: str) -> None:
+    """Check a shared destination once, without creating it, before any source is read.
+
+    The ToolError names ``value``, the caller's own argument, and only the OS reason.
+    """
+    try:
+        check_directory_destination(path)
+    except (OSError, ValueError) as exc:
+        reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else type(exc).__name__
+        raise ToolError(f"Cannot create output_directory {value}: {reason}") from exc
+
+
 def _raise_on_failure(result: object) -> None:
     """Raise ToolError if a ConvertResult or BundleResult indicates failure.
 
@@ -342,12 +354,7 @@ def convert_directory(
     if not output_directory:
         raise ToolError("output_directory is required for MCP directory conversion")
     out = _expand_tool_path(output_directory, "output_directory")
-    # Check the shared destination once, without creating it, before any source is read.
-    try:
-        check_directory_destination(out)
-    except (OSError, ValueError) as exc:
-        reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else type(exc).__name__
-        raise ToolError(f"Cannot create output_directory {output_directory}: {reason}") from exc
+    _check_output_directory(out, output_directory)
 
     # One walk admits the snapshot that is converted; it stops at the first
     # file past the cap, so the total of an oversized tree is not known.
@@ -441,6 +448,7 @@ def convert_mbox(
         )
 
     root = _expand_tool_path(output_directory, "output_directory", resolve=True)
+    _check_output_directory(root, output_directory)
     try:
         return _run_mcp_mbox(source, admitted, root, options, bundles=bundles)
     except ToolError:

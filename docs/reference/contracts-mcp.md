@@ -130,8 +130,9 @@ These differ from the CLI and the Python API:
     iterator is closed, nothing further is converted, and `truncated` is `true`
     when the last processed record ended before end of file. The rest of the
     archive is not converted; use the CLI. There is no resume.
-  - `output_directory` is required and must not be an existing file. Output
-    names are collision-safe, as in the CLI. Unless `dry_run` is set, a
+  - `output_directory` is required and must not be an existing file. It is
+    checked once, without creating it, before the source is read, also in a
+    dry run. Output names are collision-safe, as in the CLI. Unless `dry_run` is set, a
     streaming report with the CLI's MBOX report schema (`job.id` `"mcp"`,
     `mbox_options.max_messages`, `mbox_options.truncated`) is written to
     `.dead-letter-report.json` in `output_directory`, or `-2`, `-3`, ... when
@@ -239,9 +240,12 @@ tool convert_mbox: `:
 - `MBOX path is not a regular file: <path>`
 - `File not readable: <path>`
 - `MCP MBOX conversion supports archives up to 256 MiB; found <n> bytes. Use the dead-letter CLI for larger archives.`
+- `Cannot create output_directory <path>: <reason>` — the same check as in
+  `convert_directory`, made before the source is read; `<path>` is the caller's
+  argument
 - `MBOX conversion failed: <reason>` — core output validation (for example,
-  `MBOX output must be a directory distinct from the source`) or a failure
-  before any message was processed
+  `MBOX output must be a directory distinct from the source` for a directory
+  whose name ends in `.md`) or a failure before any message was processed
 - `MBOX conversion failed after <n> messages: <reason>; partial report: <path>`
   — an error after conversion started (for example, a full disk while
   spooling the report, `MBOX archive exceeds the MCP limit of 256 MiB; use the
