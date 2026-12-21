@@ -222,6 +222,8 @@ _FUZZ_LINES = [
     "   ~~~", "    " + _FENCE, "\t" + _FENCE, " \t~~~", "- " + _FENCE, "1. ~~~", "- - " + _FENCE, "-   a",
     "- a", "2. b", "-", "", "  ", "x", "  x", "   x", "     x", "# H", "  ## H", "   ###", "\t# H", "\u3000", "> q",
     "<a@example.com>", "---", "-- ", "===", "=", "  ---", "   -", "\t---", "    ---", "***", "* * *", "- # H", "-     x",
+    "\uff12. b", "\u0661) b", "~~~\u00a0", _FENCE + "\u3000", _FENCE + "\x1f", "---\u00a0", "===\u3000", "---\x1f",
+    "  1. a", "   - a", "b",
 ]
 
 
@@ -267,6 +269,82 @@ def test_counted_fences_are_the_ones_a_markdown_reader_sees() -> None:
         for start, end in fenced_spans(text):
             first, last = text.count("\n", 0, start), text.count("\n", 0, end)
             assert (first, last + 1) in seen, f"{text!r}\n{escaped}"
+
+
+@pytest.mark.parametrize("digit", ["\uff12", "\u0661", "1\uff10"])
+def test_only_ascii_digits_number_a_list_item(digit: str) -> None:
+    for marker in (".", ")"):
+        text = f"{digit}{marker} example\n---"
+        assert _headings(text) == [f"{digit}{marker} example"]
+        assert _rendered(text) == f"{digit}{marker} example\n\\---"
+        assert _inline_quote(text) == f"> {digit}{marker} example\n> \\---"
+    assert _rendered("2. example\n---") == "2. example\n---"
+
+
+_TRAILING_SPACE = [chr(code) for code in range(0x3001) if chr(code).isspace() and chr(code) not in "\t\n\r "]
+
+
+def test_inline_quote_scans_lines_without_their_trailing_white_space() -> None:
+    assert len(_TRAILING_SPACE) == 25
+    for space in _TRAILING_SPACE:
+        # The white space is not written, so the second run closes the fence.
+        body = _inline_quote(f"~~~\nx\n~~~{space}\n# Notes\n~~~")
+        assert body == "> ~~~\n> x\n> ~~~\n> \\# Notes\n> \\~~~", repr(space)
+        assert _headings(body) == []
+        assert _inline_quote(f"text\n---{space}\n{space}\nend{space}") == "> text\n> \\---\n>\n> end"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("- F\n  1. a\nx\n===", "- F\n  1. a\nx\n\\==="),
+        ("- F\n   - a\nx\n---", "- F\n   - a\nx\n\\---"),
+        ("- a\n    F\n  - b\nx\n---", "- a\n    F\n  - b\nx\n\\---"),
+        ("- a\n  F\n  - b\nx\n---", "- a\n  \\F\n  - b\nx\n\\---"),
+        # A line at the margin ends the item and its fence.
+        ("- F\n- a\n---", "- F\n- a\n---"),
+    ],
+)
+def test_list_like_code_in_a_list_item_is_not_an_item(text: str, expected: str) -> None:
+    text, expected = text.replace("F", _FENCE), expected.replace("F", _FENCE)
+
+    assert _rendered(text) == expected
+    assert _headings(f"{expected}\n\n## last") == ["last"]
+    quoted = _inline_quote(text)
+    assert quoted == "\n".join(f"> {line}" for line in expected.split("\n"))
+    assert _headings(quoted) == []
+
+
+def test_a_finished_list_does_not_change_the_fences_below_it() -> None:
+    code = "  ~~~sql\nselect 1;\n--\n# c\nselect 2;\n  ~~~"
+    text = f"- a\n- b\n\nRun this:\n\n{code}\nThanks"
+
+    assert _cleaned(text, strip_signatures=True) == text
+    assert _cleaned(f"{text}\n-- \nBob", strip_signatures=True) == text
+    assert _rendered(text) == text
+    assert _headings(text) == []
+    assert _code(text) == ["select 1;\n--\n# c\nselect 2;\n"]
+    assert _inline_quote(text) == "\n".join(f"> {line}".rstrip() for line in text.split("\n"))
+    # The list ends in the quote around the fence, also when it was in a deeper one.
+    assert _inline_quote(f"> - a\n\nRun this:\n\n{code}") == (
+        "> > - a\n>\n> Run this:\n>\n" + "\n".join(f"> {line}" for line in code.split("\n"))
+    )
+    # Indented code is code again, not text of the item.
+    assert _rendered("- a\n\nb\n\n    c\n---") == "- a\n\nb\n\n    c\n---"
+    assert _rendered(f"- a\n\n{_FENCE}\nx\n{_FENCE}\n    c\n---") == f"- a\n\n{_FENCE}\nx\n{_FENCE}\n    c\n---"
+    # The list goes on: no blank line, an indented line, or another item.
+    for between in ("Run this:", "\n  Run this:", "\n- Run this:"):
+        kept = f"- a\n{between}\n\n{code}\nThanks"
+        assert _cleaned(kept, strip_signatures=True).endswith("select 1;")
+        assert _headings(_rendered(kept)) == []
+
+
+def test_inline_quote_keeps_the_tab_before_a_command_that_mentions_a_fence() -> None:
+    text = f'all:\n\t@echo "~~~"\n\techo {_FENCE}'
+
+    assert _inline_quote(text) == "\n".join(f"> {line}" for line in text.split("\n"))
+    # A tab before a fence run is still written as spaces, also before a marker.
+    assert _inline_quote("a\n\t~~~\n\t- ~~~") == "> a\n>   \\~~~\n>   - ~~~"
 
 
 @pytest.mark.parametrize(
@@ -361,8 +439,12 @@ def test_signature_is_stripped_or_escaped(tmp_path: Path, mode: str) -> None:
 @pytest.mark.parametrize("quoted", [False, True])
 def test_no_short_plain_text_yields_a_heading(quoted: bool) -> None:
     kinds = ["text", "", "---", "-- ", "-", "===", "   ---", "    ---", "## H", "#", _FENCE, "~~~"]
-    for size in range(1, 5):
-        for lines in itertools.product(kinds, repeat=size):
+    more = [
+        *kinds, "\uff12. b", "\u0661) b", "~~~\u00a0", _FENCE + "\u3000", "~~~\x1f", "---\u00a0", "===\u3000",
+        "- " + _FENCE, "  1. a", "   - a",
+    ]
+    for size, used in [(1, more), (2, more), (3, more), (4, kinds)]:
+        for lines in itertools.product(used, repeat=size):
             content = "\n".join(lines)
             if not content.strip():
                 continue

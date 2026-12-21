@@ -235,8 +235,11 @@ def _render_inline_quote(zone: Zone) -> str:
     for line in _LINE_END_RE.split(content)[0::2]:
         nested = _QUOTE_MARKERS_RE.match(line)
         depth = 1 + (nested.group(0).count(">") if nested is not None else 0)
-        quoted.append((depth, _escape_plain_text_markdown_html(line[nested.end():] if nested is not None else line)))
-    return "\n".join(line.rstrip() for line in escape_quoted_lines(quoted))
+        text = line[nested.end():] if nested is not None else line
+        # Trailing white space goes before the escape: "~~~" and a no-break
+        # space is not a closing fence, but "~~~" is.
+        quoted.append((depth, _escape_plain_text_markdown_html(text.rstrip())))
+    return "\n".join(escape_quoted_lines(quoted))
 
 
 def _escape_plain_text_markdown_html(value: str) -> str:

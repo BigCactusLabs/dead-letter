@@ -211,7 +211,9 @@ paragraph text, which would make that text a heading, is written as `\===`,
 Lines inside a code fence are unchanged when the fence is closed in the same
 zone by the CommonMark rules; a fence opener without a closer is escaped, as is
 one whose extent depends on a list item around it, so no later section can
-end up inside code. In an inline quote, indentation of a fence, heading or
+end up inside code. A list ends at the first line after a blank line that is
+indented less than two columns and is not a list item; fences below it are read
+as usual. In an inline quote, indentation of a fence, heading or
 underline that holds a tab is written as spaces, and a change of quote depth
 ends a fence. List markers, emphasis, links and thematic breaks in plain text are
 not escaped, so a heading written inside a list item (`- # text`) stays one.
