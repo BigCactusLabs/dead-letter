@@ -197,6 +197,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as written (#414).
 - Raw UTF-8 text beside an encoded word in a `Subject` or attachment filename
   is no longer corrupted (#414).
+- When a message has no plain or HTML text and several other text parts (such
+  as CSV and vCard) are shown as its body, a blank line separates them. The
+  line `--- mail_boundary ---` is no longer inserted between them (#416).
+- An unnamed PDF, image or other binary part of a message without plain or HTML
+  text is no longer also shown in the body as unreadable characters. It is
+  still saved as an attachment. Readable parts such as JSON or XML are still
+  shown and attached (#416).
+- Saved workflow settings whose Inbox or Cabinet now resolves to a name that is
+  not valid UTF-8 are reported as `settings_folder_missing`. Before,
+  `GET /api/settings` showed an escaped path that could not be sent back
+  (#416).
+- Experimental analysis reports `source_read_failed` for an `.eml` path that is
+  a symlink loop on every supported Python version. Python 3.12 reported
+  `normalization_failed` (#416).
 
 ## [0.4.13] - 2026-12-15
 
