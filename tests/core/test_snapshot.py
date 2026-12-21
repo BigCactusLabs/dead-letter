@@ -231,6 +231,31 @@ def test_missing_wrong_extension_and_directory_errors_are_safe(tmp_path):
         read_snapshot(directory)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink loop")
+@pytest.mark.parametrize("resolve_behavior", ["native", "python-3.12"])
+@pytest.mark.parametrize("name", ["loop.eml", "loop/message.eml"])
+def test_symlink_loop_reports_one_code_on_every_python(tmp_path, monkeypatch, name, resolve_behavior):
+    loop = tmp_path / Path(name).parts[0]
+    loop.symlink_to(loop)
+    if resolve_behavior == "python-3.12":
+        original = Path.resolve
+
+        def resolve(self, strict=False):
+            if loop.name in self.parts:
+                raise RuntimeError(f"Symlink loop from {str(self)!r}")
+            return original(self, strict=strict)
+
+        monkeypatch.setattr(Path, "resolve", resolve)
+    with pytest.raises(SnapshotError, match="^source_read_failed$"):
+        read_snapshot(tmp_path / name)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows expands an unknown ~user to a sibling of the home directory")
+def test_unknown_home_user_keeps_its_error():
+    with pytest.raises(SnapshotError, match="^normalization_failed$"):
+        read_snapshot("~dead-letter-no-such-user/message.eml")
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX FIFO test")
 def test_fifo_named_eml_is_rejected_without_blocking(tmp_path):
     path = tmp_path / "pipe.eml"
