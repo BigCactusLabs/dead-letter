@@ -303,7 +303,7 @@ _SOURCE_SPACING_RE = re.compile(r"[ \t]$|^[\u3000\u00a0]", re.MULTILINE)
 class _PlainEmailMessage(_BoundedEmailMessage):
     def __init__(self, *args: object, in_history: bool = False, **kwargs: object) -> None:
         self._in_history = in_history
-        super().__init__(*args, **kwargs)
+        super().__init__(*args, **kwargs)  # pyright: ignore[reportArgumentType]  # Forward the base constructor arguments unchanged.
 
     def _normalize_text(self) -> None:
         self.source = self.text

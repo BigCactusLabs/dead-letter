@@ -9,6 +9,7 @@ import unicodedata
 from bisect import bisect_right
 from dataclasses import dataclass, field
 from html import escape
+from typing import TYPE_CHECKING, cast
 
 from selectolax.lexbor import LexborHTMLParser
 
@@ -22,6 +23,10 @@ from dead_letter.core.text_conversation import (
     parse_email_replies,
 )
 from dead_letter.core.types import ConversationZone, ZoneKind
+
+
+if TYPE_CHECKING:
+    from selectolax.lexbor import LexborNode
 
 
 def _body_text(tree: LexborHTMLParser) -> str:
@@ -230,9 +235,9 @@ def _attribution_shaped(text: str) -> bool:
 @dataclass(slots=True)
 class _Line:
     parts: list[str] = field(default_factory=list)
-    nodes: list = field(default_factory=list)
-    attr: object | None = None
-    container: object | None = None
+    nodes: list[LexborNode] = field(default_factory=list)
+    attr: LexborNode | None = None
+    container: LexborNode | None = None
     text: str = ""
     kind: str = "body"
     classified: bool = False
@@ -266,12 +271,12 @@ class _Line:
 
 @dataclass(slots=True)
 class _Wrapper:
-    node: object
+    node: LexborNode
     hint: str
     rule: str
     line: _Line | None = None
     kind: str = "body"
-    quotes: list = field(default_factory=list)
+    quotes: list[LexborNode] = field(default_factory=list)
 
 
 def _wrapper_match(node, classes: set[str]) -> tuple[str, str] | None:
@@ -302,7 +307,7 @@ class _Lines:
     end: dict[int, int] = field(default_factory=dict)
 
 
-def _classify_tree(root) -> tuple[dict[int, _Wrapper], _Lines]:
+def _classify_tree(root: LexborNode) -> tuple[dict[int, _Wrapper], _Lines]:
     """Read the unchanged DOM once, sharing lines but recording their owner.
 
     The nearest block container identifies direct content. First-line lookup
@@ -314,7 +319,7 @@ def _classify_tree(root) -> tuple[dict[int, _Wrapper], _Lines]:
     lines = _Lines()
     first, last = lines.first, lines.last
     line = _Line()
-    stack = [(root, False, None, root)]
+    stack: list[tuple[LexborNode, bool, LexborNode | None, LexborNode]] = [(root, False, None, root)]
     while stack:
         node, exiting, attr, container = stack.pop()
         if exiting:
@@ -348,8 +353,8 @@ def _classify_tree(root) -> tuple[dict[int, _Wrapper], _Lines]:
                 line.nodes.append(node)
                 first[node.mem_id] = line
                 last[node.mem_id] = line
-                first.setdefault(node.parent.mem_id, line)
-                last[node.parent.mem_id] = line
+                first.setdefault(cast("LexborNode", node.parent).mem_id, line)
+                last[cast("LexborNode", node.parent).mem_id] = line
             elif line.nodes:
                 line.parts.append(" ")
             continue
@@ -406,8 +411,8 @@ def _line_span(line: _Line, lines: _Lines, wrapper_orders: list[int]) -> list:
     content and bound the run; an empty result leaves the line in the body.
     """
     first = line.nodes[0]
-    while first.parent.mem_id != line.container.mem_id:
-        first = first.parent
+    while cast("LexborNode", first.parent).mem_id != cast("LexborNode", line.container).mem_id:
+        first = cast("LexborNode", first.parent)
     if _holds_other_line(first, line, lines) or _holds_wrapper(first, lines, wrapper_orders):
         return []
     # Text-free inline siblings on the same line (an avatar image, an empty
@@ -440,6 +445,7 @@ def _preceding_attribution(
 ) -> tuple[list, _Line | None]:
     """Take at most one adjacent attribution unit from this parent's content."""
     previous = quote.prev
+    line: _Line | None = None
     while previous is not None:
         # A nested wrapper is an ownership boundary, including an empty one.
         if previous.tag == "blockquote" or previous.mem_id in wrappers:
@@ -456,7 +462,8 @@ def _preceding_attribution(
             return [], None
         label = _preceding_label(previous, parent, wrappers, lines, wrapper_orders)
         return [*label, previous], None
-    container = line.container
+    line = cast(_Line, line)
+    container = cast("LexborNode", line.container)
     direct = container.mem_id == parent.mem_id
     child_block = (
         container.parent is not None
@@ -517,7 +524,7 @@ def _preceding_label(
         ):
             return []
         label = [previous]
-    elif marker.container.mem_id == parent.mem_id:
+    elif cast("LexborNode", marker.container).mem_id == parent.mem_id:
         label = _line_span(marker, lines, wrapper_orders)
         if not label:
             return []
@@ -566,7 +573,7 @@ def _plan_extraction(root, wrappers: dict[int, _Wrapper], lines: _Lines):
     skipped: set[int] = set()
     wrapper_orders = sorted(lines.order[mem_id] for mem_id in wrappers)
     outlook = None
-    stack = [(root, None)]
+    stack: list[tuple[LexborNode, _Line | None]] = [(root, None)]
     while stack:
         node, forward_line = stack.pop()
         if node.mem_id != root.mem_id and node.next is not None:

@@ -82,7 +82,7 @@ def _join_windows_job(nonce: str | None) -> None:
         raise ValueError("Invalid worker nonce")
     import ctypes
 
-    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    api = ctypes.WinDLL("kernel32", use_last_error=True)  # pyright: ignore[reportAttributeAccessIssue]  # Windows only
     handle, boolean, dword = ctypes.c_void_p, ctypes.c_int32, ctypes.c_uint32
     for name, args, result in (
         ("OpenJobObjectW", [dword, boolean, ctypes.c_wchar_p], handle),

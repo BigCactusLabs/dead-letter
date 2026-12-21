@@ -6,7 +6,7 @@ import hashlib
 import os
 import re
 import stat
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import closing
 from dataclasses import dataclass
 from functools import partial
@@ -226,7 +226,7 @@ def iter_mbox(
     limits: MboxLimits | None = None,
     unescape: UnescapeMode = "preserve",
     cancel_requested: Callable[[], bool] | None = None,
-) -> Iterator[MboxRecord]:
+) -> Generator[MboxRecord, None, None]:
     """Yield one disk-backed EML at a time, with no mailbox-wide index.
 
     Use ``contextlib.closing`` when stopping early. Oversized records are drained
@@ -271,7 +271,7 @@ def _frame_mbox(
     cancel_requested: Callable[[], bool] | None = None,
     defer: Callable[[int], bool] | None = None,
     expected_signature: tuple[int, int, int, int] | None = None,
-) -> Iterator[tuple[MboxRecord, Callable[[], Path] | None]]:
+) -> Generator[tuple[MboxRecord, Callable[[], Path] | None], None, None]:
     """The ``iter_mbox`` framer, yielding ``(record, materialize)`` pairs.
 
     When ``defer(index)`` is true, that record is framed and hashed without

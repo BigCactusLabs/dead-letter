@@ -13,12 +13,12 @@ import sys
 import tarfile
 import zipfile
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
-from typing import Any, BinaryIO
+from typing import IO, Any, BinaryIO
 
 from dead_letter.core._paths import resolve_path
 from dead_letter.core.mbox import MboxFormatError, MboxLimits, UnescapeMode, _check_source, _source_signature, _raise_if_cancelled
@@ -75,7 +75,7 @@ class _Selection:
                  staging_check: Callable[[Path, int], None] | None = None):
         self.cancel_requested = cancel_requested
         self.staging_check = staging_check
-        self.copy_hooks = {
+        self.copy_hooks: dict[str, Any] = {
             name: hook for name, hook in (
                 ("cancel_requested", cancel_requested), ("staging_check", staging_check),
             ) if hook is not None
@@ -115,7 +115,7 @@ class _Selection:
 
 
 def _copy_member(
-    stream: BinaryIO, target: Path, limits: ArchiveLimits, *,
+    stream: IO[bytes], target: Path, limits: ArchiveLimits, *,
     cancel_requested: Callable[[], bool] | None = None,
     staging_check: Callable[[Path, int], None] | None = None,
 ) -> tuple[int, str, StagedDigest | None]:
@@ -217,7 +217,7 @@ def convert_mbox_archive(
     cancel_requested: Callable[[], bool] | None = None,
     staging_check: Callable[[Path, int], None] | None = None,
     resume: bool = False,
-) -> Iterator[MboxConversion]:
+) -> Generator[MboxConversion, None, None]:
     """Fully stage one ZIP/TGZ mailbox, then use the ordinary MBOX pipeline.
 
     The original is only opened read-only. Close the iterator on early exit.
@@ -249,7 +249,7 @@ def _convert_mbox_archive(
     archive_summary: dict[str, Any] | None = None,
     cancel_requested: Callable[[], bool] | None = None,
     staging_check: Callable[[Path, int], None] | None = None, **conversion_options: Any,
-) -> Iterator[MboxConversion]:
+) -> Generator[MboxConversion, None, None]:
     if cancel_requested is not None and not callable(cancel_requested):
         raise ValueError("MBOX cancel_requested must be callable")
     if staging_check is not None and not callable(staging_check):
@@ -417,7 +417,7 @@ def _stage_tgz(raw: BinaryIO, target: Path, selection: _Selection) -> dict[str, 
             parse = getattr(tarfile.TarInfo, "_frombuf", tarfile.TarInfo.frombuf)
             try:
                 return parse.__func__(cls, buf, encoding, errors, **kwargs)
-            except tarfile.EOFHeaderError:
+            except tarfile.EOFHeaderError:  # pyright: ignore[reportAttributeAccessIssue]  # CPython tarfile internals.
                 saw_end_marker = True
                 raise
             except tarfile.HeaderError:
@@ -449,7 +449,7 @@ def _stage_tgz(raw: BinaryIO, target: Path, selection: _Selection) -> dict[str, 
             try:
                 if depth > 64:
                     raise _ArchiveError("limit_exceeded", "TAR metadata nesting exceeds 64 headers")
-                return super()._proc_member(tar)
+                return super()._proc_member(tar)  # pyright: ignore[reportAttributeAccessIssue]  # CPython tarfile internals.
             finally:
                 depth -= 1
 
@@ -461,7 +461,7 @@ def _stage_tgz(raw: BinaryIO, target: Path, selection: _Selection) -> dict[str, 
             # keyword (numeric or not) would rewrite the size or need a map.
             if any(key.startswith("GNU.sparse.") for key in pax_headers):
                 self._reject_sparse()
-            return super()._apply_pax_info(pax_headers, encoding, errors)
+            return super()._apply_pax_info(pax_headers, encoding, errors)  # pyright: ignore[reportAttributeAccessIssue]  # CPython tarfile internals.
 
         _proc_gnusparse_00 = _reject_sparse
         _proc_gnusparse_01 = _reject_sparse
@@ -474,11 +474,11 @@ def _stage_tgz(raw: BinaryIO, target: Path, selection: _Selection) -> dict[str, 
             finally:
                 # Stream mode still caches TarInfo on older Python versions.
                 # Neither link lookup nor getmembers() is used by this importer.
-                self.members.clear()
+                self.members.clear()  # pyright: ignore[reportAttributeAccessIssue]  # CPython tarfile internals.
 
     metadata = None
     checked_calls = 0
-    with BoundedTarFile.open(fileobj=checked, mode="r|", tarinfo=BoundedTarInfo) as container:
+    with BoundedTarFile.open(fileobj=checked, mode="r|", tarinfo=BoundedTarInfo) as container:  # pyright: ignore[reportCallIssue, reportArgumentType]  # Stream mode only reads.
         while (info := container.next()) is not None:
             if hook_calls <= checked_calls:
                 # A reader that bypassed the hook applied none of the limits.

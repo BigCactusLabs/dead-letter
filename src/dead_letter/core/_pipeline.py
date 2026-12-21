@@ -11,10 +11,10 @@ import sys
 import shutil
 import stat
 from collections import Counter, deque
-from collections.abc import Container, Iterator
+from collections.abc import Container, Generator, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePath, PureWindowsPath
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from urllib.parse import unquote
 
 from dead_letter.core._paths import resolve_path
@@ -1448,14 +1448,14 @@ def _source_xattrs(fd: int) -> dict[str, bytes]:
     if not hasattr(os, "listxattr"):
         return attrs
     try:
-        names = os.listxattr(fd)
+        names = os.listxattr(fd)  # pyright: ignore[reportAttributeAccessIssue]  # Linux xattrs
     except OSError as exc:
         if exc.errno in _XATTR_UNAVAILABLE:
             return attrs
         raise
     for name in names:
         try:
-            attrs[name] = os.getxattr(fd, name)
+            attrs[name] = os.getxattr(fd, name)  # pyright: ignore[reportAttributeAccessIssue]  # Linux xattrs
         except OSError as exc:
             if exc.errno not in _XATTR_SKIPPABLE:
                 raise
@@ -1475,7 +1475,7 @@ def _write_source_artifact(
     # Install attributes, including access ACLs, before making the copy read-only.
     for name, value in attrs.items():
         try:
-            os.setxattr(target, name, value)
+            os.setxattr(target, name, value)  # pyright: ignore[reportAttributeAccessIssue]  # Linux xattrs
         except OSError as exc:
             if exc.errno not in _XATTR_SET_SKIPPABLE:
                 raise
@@ -1558,7 +1558,7 @@ def _write_attachment_parts(parts: list[AttachmentPart], target_dir: Path) -> li
     return written
 
 
-def _iter_tree_entries(root: Path) -> Iterator[Path]:
+def _iter_tree_entries(root: Path) -> Generator[Path, None, None]:
     """Yield every entry below ``root`` lazily, without following directory symlinks.
 
     Each directory's entries are read one at a time from an open
@@ -1820,6 +1820,7 @@ def convert_to_bundle_with_diagnostics(
             and isinstance(attachment_counts, dict)
             and attachment_counts.get("retained", 0) < attachment_counts.get("referenced", 0)
         ):
+            diagnostics = cast("dict[str, Any]", diagnostics)
             summary_warnings = list(diagnostics.get("warnings") or [])
             summary_warnings.append(_attachment_discarded_with_source_deleted_warning())
             diagnostics["warnings"] = summary_warnings

@@ -6,6 +6,7 @@ import codecs
 import html
 import re
 from collections.abc import Iterator
+from typing import cast
 
 import yaml
 
@@ -406,7 +407,7 @@ def _report_fields(payload: bytes) -> Iterator[tuple[int, int, int, int, int]]:
     for start, end in _report_lines(payload):
         if _REPORT_BLANK_RE.fullmatch(payload, start, end):
             if field is not None:
-                yield block, *field
+                yield cast("tuple[int, int, int, int, int]", (block, *field))
                 field = None
             in_block = False
             continue
@@ -415,7 +416,7 @@ def _report_fields(payload: bytes) -> Iterator[tuple[int, int, int, int, int]]:
                 field[3] = end
             continue
         if field is not None:
-            yield block, *field
+            yield cast("tuple[int, int, int, int, int]", (block, *field))
             field = None
         match = _REPORT_FIELD_RE.match(payload, start, end)
         if match is None:
@@ -425,7 +426,7 @@ def _report_fields(payload: bytes) -> Iterator[tuple[int, int, int, int, int]]:
             in_block = True
         field = [start, match.end(1), match.end(), end]
     if field is not None:
-        yield block, *field
+        yield cast("tuple[int, int, int, int, int]", (block, *field))
 
 
 class _ReportValue:

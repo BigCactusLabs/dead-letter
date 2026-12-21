@@ -253,7 +253,7 @@ def _unwrap_emphasis(value: str) -> str:
 
     # Closing delimiter positions: a non-space character before, no word
     # character or ``*`` after. Each list is read once, front to back.
-    closers = {
+    closers: dict[str, list[int]] = {
         delimiter: [
             index
             for index in range(1, length - 1)
@@ -263,7 +263,7 @@ def _unwrap_emphasis(value: str) -> str:
         ]
         for delimiter in _EMPHASIS_DELIMITERS
     }
-    next_closer = dict.fromkeys(_EMPHASIS_DELIMITERS, 0)
+    next_closer: dict[str, int] = dict.fromkeys(_EMPHASIS_DELIMITERS, 0)
     parts: list[str] = []
     copied = 0
     index = 0
