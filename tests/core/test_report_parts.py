@@ -9,9 +9,12 @@ message/* parts are attachments only. All fixtures are synthetic.
 from __future__ import annotations
 
 import base64
+import json
 import re
 import socket
-import tracemalloc
+import subprocess
+import sys
+import textwrap
 from email import policy
 from email.parser import BytesParser
 from pathlib import Path
@@ -35,8 +38,6 @@ from dead_letter.core.render import (
     MAX_REPORT_FIELDS_PER_BLOCK,
     MAX_REPORT_SECTIONS,
     MAX_REPORT_TEXT_BYTES,
-    ReportBudget,
-    render_report_section,
     render_report_sections,
 )
 from dead_letter.core.snapshot import read_snapshot
@@ -788,13 +789,24 @@ def test_field_names_and_values_are_truncated(tmp_path):
 
 
 def _peak_render_bytes(payload: bytes) -> tuple[str | None, int]:
-    part = ReportPart("message/delivery-status", "delivery-status.txt", payload)
-    tracemalloc.start()
-    try:
+    # A child owns the tracer. tracemalloc counts every thread, so in a
+    # pytest-xdist worker a scheduling message that arrives during the
+    # measurement would be counted as rendering.
+    script = textwrap.dedent("""
+        import json, sys, tracemalloc
+        from dead_letter.core.render import ReportBudget, render_report_section
+        from dead_letter.core.types import ReportPart
+
+        tracemalloc.stop()
+        part = ReportPart("message/delivery-status", "delivery-status.txt", sys.stdin.buffer.read())
+        tracemalloc.start()
         section = render_report_section(part, ReportBudget())
         _, peak = tracemalloc.get_traced_memory()
-    finally:
         tracemalloc.stop()
+        print(json.dumps([section, peak]))
+    """)
+    child = subprocess.run([sys.executable, "-c", script], input=payload, capture_output=True, check=True, timeout=60)
+    section, peak = json.loads(child.stdout)
     return section, peak
 
 
