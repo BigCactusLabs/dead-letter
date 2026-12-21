@@ -130,6 +130,32 @@ jobs:
       - name: Verify frontend
         run: python scripts/verify.py full --suite frontend
 
+  types:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          prune-cache: true
+      - name: Sync workspace
+        run: uv sync --extra dev --locked
+      - name: Verify types
+        run: python scripts/verify.py full --suite types
+
   packaging:
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -222,7 +248,7 @@ jobs:
   # Preserve the old required status name without hiding independent failures.
   test:
     if: always()
-    needs: [core, backend, plugin, frontend, packaging, email-bench-windows]
+    needs: [core, backend, plugin, frontend, types, packaging, email-bench-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
@@ -233,10 +259,11 @@ jobs:
           BACKEND: ${{ needs.backend.result }}
           PLUGIN: ${{ needs.plugin.result }}
           FRONTEND: ${{ needs.frontend.result }}
+          TYPES: ${{ needs.types.result }}
           PACKAGING: ${{ needs.packaging.result }}
           EMAIL_BENCH_WINDOWS: ${{ needs.email-bench-windows.result }}
         run: |
-          for result in "$CORE" "$BACKEND" "$PLUGIN" "$FRONTEND" "$PACKAGING" "$EMAIL_BENCH_WINDOWS"; do
+          for result in "$CORE" "$BACKEND" "$PLUGIN" "$FRONTEND" "$TYPES" "$PACKAGING" "$EMAIL_BENCH_WINDOWS"; do
             test "$result" = success || exit 1
           done
 

@@ -63,7 +63,9 @@ Individual commands remain useful for focused debugging:
 | Single test | `uv run pytest -k "test_name"` |
 | Stop on first failure | `uv run pytest -x` |
 | Coverage | `uv run pytest --cov` |
-| Advisory lint / format / types | `uv run ruff check .` / `uv run ruff format --check .` / `uv run pyright` |
+| Types, for Linux, macOS and Windows | `python scripts/verify.py full --suite types` |
+| Types, current platform only | `uv run pyright` |
+| Advisory lint | `uv run ruff check .` |
 
 The skill command needs `gh` with skill support (2.90+); the dry run publishes
 nothing. The analysis command installs the optional SDK into `.venv`; restore
@@ -82,8 +84,10 @@ Record precisely which checks ran and which remain unverified.
 ## Code Style
 
 Use existing patterns, type-annotate public APIs, and keep changes scoped.
-Ruff and Pyright are advisory; do not turn an unrelated change into a sweeping
-formatting migration. Behavior changes ship with regression tests.
+Pyright must report no errors. Fix the type, or ignore one rule on one line with
+the reason; do not turn a rule off globally. Ruff lint is advisory. The code is
+not formatted with `ruff format`, so do not reformat files with it. Behavior
+changes ship with regression tests.
 
 ### Optional staged-file hooks
 
@@ -103,11 +107,7 @@ mail files, docs, plugin manifests, and build outputs are not rewritten.
 every checkout, including Windows with `core.autocrlf=true`, and
 `tests/plugin/test_checkout_attributes.py` enforces it. Add a rule there when you
 commit another file that a test compares byte for byte.
-Ruff lint does not auto-fix. Formatting is a separate opt-in check:
-
-```bash
-uvx prek@0.5.6 run ruff-format --hook-stage manual
-```
+Ruff lint does not auto-fix.
 
 For automatic checks in a **standalone checkout**, install and roll back with:
 

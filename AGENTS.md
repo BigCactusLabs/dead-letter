@@ -101,6 +101,7 @@ uv run pytest -q tests/backend
 uv run pytest -q tests/plugin
 node --test tests/frontend/*.test.js
 node --check src/dead_letter/frontend/static/app.js
+uv run pyright
 npx --yes @anthropic-ai/claude-code@2.1.295 plugin validate plugin/
 gh skill publish --dry-run
 ```
@@ -121,8 +122,13 @@ paths trigger native amd64/arm64 Docker checks. With no Docker daemon, run
 contracts, but report that real container checks were not run locally.
 Never describe a CLI bundle smoke as a fresh GUI-client install test.
 
-Advisory only: `uv run ruff check .`, `uv run ruff format --check .`,
-`uv run pyright`. Tests are the gate; lint is guidance.
+Pyright must report no errors: `verify.py full` checks `src` for Linux, macOS,
+and Windows (`--suite types`), while a bare `uv run pyright` checks only the
+platform it runs on. Fix the type, or ignore one rule on one line with the
+reason; do not turn a rule off globally.
+
+Advisory only: `uv run ruff check .`. The code is not formatted with
+`ruff format`; do not reformat files with it.
 
 ## Hard invariants
 

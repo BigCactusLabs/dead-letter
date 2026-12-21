@@ -208,6 +208,7 @@ def _run_worker(
 
         try:
             budgets, nonce = _mbox_worker._parse_budgets(list(budget_args))
+            assert nonce is not None  # _parse_budgets requires a nonce with any budget
             job = WindowsJob(budgets, nonce)
         except (OSError, ValueError, OverflowError) as exc:
             raise MboxBudgetError(
@@ -250,7 +251,7 @@ def _run_worker(
                 _raise_if_cancelled(cancel_requested)
                 if monotonic() >= deadline:
                     raise subprocess.TimeoutExpired(process.args, timeout) from None
-        if parent_end is not None and returncode == -signal.SIGALRM:
+        if parent_end is not None and returncode == -signal.SIGALRM:  # pyright: ignore[reportAttributeAccessIssue]  # POSIX
             # The worker's own deadline fired before this loop noticed ours.
             raise subprocess.TimeoutExpired(process.args, timeout)
         if job is not None:

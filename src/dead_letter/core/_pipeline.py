@@ -1483,7 +1483,7 @@ def _write_source_artifact(
     flags = getattr(opened, "st_flags", None)
     if flags is not None and hasattr(os, "chflags"):
         try:
-            os.chflags(target, flags)
+            os.chflags(target, flags)  # pyright: ignore[reportAttributeAccessIssue]  # macOS and BSD
         except OSError as exc:
             # As shutil.copystat: file systems without flag support are not an error.
             if exc.errno not in {getattr(errno, "EOPNOTSUPP", None), getattr(errno, "ENOTSUP", None)}:

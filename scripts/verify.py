@@ -21,7 +21,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILES = ("core", "cli", "mcp", "ui", "benchmark", "sdist", "typesafe", "sdist-typesafe")
-SUITES = ("core", "backend", "plugin", "frontend", "metadata")
+SUITES = ("core", "backend", "plugin", "frontend", "types", "metadata")
 _STDERR_LOCK = threading.Lock()
 _THREAD_STATE = threading.local()
 
@@ -70,6 +70,7 @@ def run_check(name: str, command: list[str], *, cwd: Path = ROOT, timeout: int =
 
 def source_commands(mode: str, suites: list[str] | None = None) -> list[tuple[str, list[str]]]:
     pytest = ["uv", "run", "--locked", "--no-sync", "pytest", "-n", "auto", "--dist=worksteal", "-q"]
+    pyright = ["uv", "run", "--locked", "--no-sync", "pyright", "--pythonplatform"]
     groups = {
         "core": [("core", pytest + ["tests/core"])],
         "backend": [("backend", pytest + ["tests/backend"])],
@@ -81,6 +82,12 @@ def source_commands(mode: str, suites: list[str] | None = None) -> list[tuple[st
         "frontend": [
             ("frontend-tests", ["node", "--test", *[str(p.relative_to(ROOT)) for p in sorted((ROOT / "tests/frontend").glob("*.test.js"))]]),
             ("frontend-syntax", ["node", "--check", "src/dead_letter/frontend/static/app.js"]),
+        ],
+        # Pyright assumes the host platform; name each one so every host reports the same errors.
+        "types": [
+            ("pyright-linux", [*pyright, "Linux"]),
+            ("pyright-macos", [*pyright, "Darwin"]),
+            ("pyright-windows", [*pyright, "Windows"]),
         ],
         "metadata": [("release-metadata", [sys.executable, "scripts/release.py", "check"])],
     }

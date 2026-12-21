@@ -236,9 +236,14 @@ class RunnerTests(unittest.TestCase):
     def test_plugin_scope_has_tests_schema_and_skill(self):
         self.assertEqual([name for name, _ in verify.source_commands("full", ["plugin"])], ["plugin-tests", "plugin-schema", "agent-skills"])
 
+    def test_types_suite_checks_each_supported_platform(self):
+        commands = verify.source_commands("full", ["types"])
+        self.assertEqual([command[-2:] for _, command in commands], [["--pythonplatform", p] for p in ("Linux", "Darwin", "Windows")])
+        self.assertTrue(all(command[:5] == ["uv", "run", "--locked", "--no-sync", "pyright"] for _, command in commands))
+
     def test_full_covers_documented_commands(self):
         names = {name for name, _ in verify.source_commands("full")}
-        self.assertEqual(names, {"core", "backend", "plugin-tests", "plugin-schema", "agent-skills", "frontend-tests", "frontend-syntax", "release-metadata"})
+        self.assertEqual(names, {"core", "backend", "plugin-tests", "plugin-schema", "agent-skills", "frontend-tests", "frontend-syntax", "pyright-linux", "pyright-macos", "pyright-windows", "release-metadata"})
 
     def test_stdout_is_single_json_with_exit_codes(self):
         for statuses, expected in ((["passed"], 0), (["could-not-run"], 2), (["failed", "could-not-run"], 1)):

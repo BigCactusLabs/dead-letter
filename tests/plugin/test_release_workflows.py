@@ -1,5 +1,6 @@
 """Release topology contracts; live credentials/publications are never exercised."""
 from pathlib import Path
+import re
 import unittest
 
 import yaml
@@ -89,18 +90,25 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_source_ci_suites_cannot_hide_each_other(self):
         jobs = workflow("ci.yml")["jobs"]
-        for name in ("core", "backend", "plugin", "frontend"):
+        for name in ("core", "backend", "plugin", "frontend", "types"):
             self.assertNotIn("needs", jobs[name])
             scripts = "\n".join(step.get("run", "") for step in jobs[name]["steps"])
             self.assertIn(f"python scripts/verify.py full --suite {name}", scripts)
-            if name != "frontend":
+            if name not in ("frontend", "types"):  # neither imports the package
                 self.assertIn("scripts/ci_provenance.py", scripts)
         self.assertNotIn("needs", jobs["packaging"])
         self.assertIn("python scripts/verify.py packaging", "\n".join(step.get("run", "") for step in jobs["packaging"]["steps"]))
         self.assertEqual(jobs["test"]["if"], "always()")
         self.assertEqual(
             set(jobs["test"]["needs"]),
-            {"core", "backend", "plugin", "frontend", "packaging", "email-bench-windows"},
+            {"core", "backend", "plugin", "frontend", "types", "packaging", "email-bench-windows"},
+        )
+        # A job in `needs` only gates the merge if the loop also reads its result.
+        gate = jobs["test"]["steps"][0]
+        checked = re.findall(r'"\$(\w+)"', gate["run"].split("; do")[0])
+        self.assertEqual(
+            {gate["env"][name] for name in checked},
+            {f"${{{{ needs.{job}.result }}}}" for job in jobs["test"]["needs"]},
         )
         self.assertEqual(jobs["mcpb"]["strategy"]["matrix"]["os"], ["ubuntu-latest", "macos-latest", "windows-latest"])
 

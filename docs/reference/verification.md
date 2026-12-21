@@ -18,7 +18,7 @@ python scripts/verify.py workflows
 | Mode | Checks |
 | --- | --- |
 | `quick` | Core, backend, frontend entrypoint syntax |
-| `full` | Core, backend, plugin contracts, pinned plugin schema validator, Agent Skill dry run, frontend tests/syntax, offline release metadata |
+| `full` | Core, backend, plugin contracts, pinned plugin schema validator, Agent Skill dry run, frontend tests/syntax, Pyright for Linux, macOS and Windows, offline release metadata |
 | `packaging` | Build wheel/sdist once, check embedded README metadata and checksums, `twine check --strict`, eight isolated installed-package probes |
 | `workflows` | `actionlint -color` (requires `shellcheck`), pinned `zizmor==1.30.1`, and `tests/plugin/test_workflow_security.py` |
 
@@ -38,11 +38,12 @@ python scripts/verify.py full --suite core
 python scripts/verify.py full --suite backend
 python scripts/verify.py full --suite plugin
 python scripts/verify.py full --suite frontend
+python scripts/verify.py full --suite types
 ```
 
 `--suite` is repeatable and also accepts `metadata`. Core/backend/plugin/
-frontend run as independent CI jobs, so a Python failure cannot hide the
-JavaScript result. The `test` status is an aggregate that requires those four
+frontend/types run as independent CI jobs, so a Python failure cannot hide the
+JavaScript result. The `test` status is an aggregate that requires those five
 jobs plus `packaging` and `email-bench-windows`. CI jobs also run
 [source-import provenance](ci-provenance.md) and a synthetic MBOX audit
 outside `verify.py`.
@@ -53,9 +54,15 @@ setup is explicit, suites parallelize across available CPU cores via
 `pytest-xdist` work stealing so slow modules do not strand idle workers, and
 a verification run does not silently refresh the development environment.
 When a run includes both pytest and non-pytest checks (`plugin-schema`,
-`agent-skills`, `frontend-tests`, `frontend-syntax`, `release-metadata`), the
-lightweight non-pytest checks run concurrently alongside pytest while
-preserving canonical output order.
+`agent-skills`, `frontend-tests`, `frontend-syntax`, the three `pyright-*`
+checks, `release-metadata`), the lightweight non-pytest checks run concurrently
+alongside pytest while preserving canonical output order.
+
+The `types` suite runs the locked Pyright over `src` once each for Linux, macOS,
+and Windows. Pyright otherwise assumes the platform it runs on, so platform-only
+calls would pass on one machine and fail on another. It needs Node, and
+downloads a copy when none is on `PATH`.
+
 Schema/skill checks need Node/npm and `gh` with skill support (2.90+).
 Packaging resolves build/runtime dependencies and pinned `twine==7.0.0`, running
 the eight isolated profile probes up to four at a time while keeping
