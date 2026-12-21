@@ -56,6 +56,18 @@ A serializer rather than a validator, because job records hold these models and
 assign to their fields while they run.
 """
 
+
+def _submittable_path(value: str | None) -> str | None:
+    # An escaped path can be the exact name of another file, so a path the
+    # client is told to submit is left out instead of escaped.
+    if value is None:
+        return None
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return value
+
 ErrorStage = Literal["validation", "backend", "core"]
 DiagnosticState = Literal["normal", "degraded", "review_recommended"]
 SelectedBody = Literal["html", "plain"]
@@ -311,7 +323,7 @@ class JobCancelResponse(BaseModel):
 class FsEntryResponse(BaseModel):
     name: DiskText
     path: DiskText
-    input_path: DiskText
+    input_path: Annotated[str | None, AfterValidator(_submittable_path)]
     type: Literal["file", "directory"]
     size: int = Field(ge=0)
     modified: str

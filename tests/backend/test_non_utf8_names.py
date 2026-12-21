@@ -82,7 +82,10 @@ SHOWN_LOCATION = {"strategy": "cabinet", "cabinet_path": SHOWN, "bundle_path": S
 @pytest.mark.parametrize(("model", "expected"), [
     (FsListResponse(path=RAW, entries=[
         FsEntryResponse(name=RAW, path=RAW, input_path=RAW, type="file", size=0, modified="x"),
+        FsEntryResponse(name=SHOWN, path=SHOWN, input_path=SHOWN, type="file", size=0, modified="x"),
     ]), {"path": SHOWN, "entries": [
+        {"name": SHOWN, "path": SHOWN, "input_path": None, "type": "file", "size": 0, "modified": "x"},
+        # A sibling really named with those six characters keeps its exact path.
         {"name": SHOWN, "path": SHOWN, "input_path": SHOWN, "type": "file", "size": 0, "modified": "x"},
     ]}),
     (JobCreateResponse(id="j", status="queued", output_location=_location()), {"output_location": SHOWN_LOCATION}),
@@ -157,7 +160,7 @@ async def test_get_routes_render_disk_names(tmp_path: Path, monkeypatch: pytest.
         settings = await client.get("/api/settings")
 
     assert payloads["/api/fs/list"]["entries"][0]["name"] == "caf\\udce9"
-    assert payloads["/api/fs/list"]["entries"][0]["input_path"] == SHOWN
+    assert payloads["/api/fs/list"]["entries"][0]["input_path"] is None
     assert payloads["/api/jobs/job"]["output_location"] == SHOWN_LOCATION
     assert payloads["/api/jobs/history"]["jobs"][0]["report_path"] == SHOWN
     assert payloads["/api/mbox/resumable"]["jobs"][0]["source_name"] == SHOWN
@@ -197,20 +200,23 @@ async def test_a_real_non_utf8_file_name_is_listed_and_its_job_is_readable(tmp_p
         pytest.skip(f"this filesystem refuses a name that is not valid UTF-8: {exc}")
     if b"caf\xe9.eml" not in os.listdir(os.fsencode(folder)):
         pytest.skip("this filesystem rewrites a name that is not valid UTF-8")
+    # A different file whose valid name is what the first one is shown as.
+    sibling = folder / "caf\\udce9.eml"
+    sibling.write_bytes(EML)
 
     app = _app(tmp_path)
     async with _client(app) as client:
         headers = await csrf_headers(client)
         listing = await client.get("/api/fs/list", params={"path": "mail", "filter": ".eml"})
         assert listing.status_code == 200
-        (entry,) = listing.json()["entries"]
-        assert (entry["name"], entry["path"]) == ("caf\\udce9.eml", "mail/caf\\udce9.eml")
-        assert entry["input_path"].endswith("caf\\udce9.eml")
+        entries = listing.json()["entries"]
+        assert [(entry["name"], entry["path"]) for entry in entries] == [
+            ("caf\\udce9.eml", "mail/caf\\udce9.eml"),
+        ] * 2
+        # Only the sibling can be submitted; the other entry offers no path.
+        assert {entry["input_path"] for entry in entries} == {None, str(sibling.resolve())}
 
-        # The shown form names no file.
-        sent_back = await client.post(
-            "/api/jobs", headers=headers, json={"mode": "file", "input_path": entry["input_path"]},
-        )
+        sent_back = await client.post("/api/jobs", headers=headers, json={"mode": "file", "input_path": None})
         assert sent_back.status_code == 400
 
         started = await client.post(
@@ -225,7 +231,7 @@ async def test_a_real_non_utf8_file_name_is_listed_and_its_job_is_readable(tmp_p
             assert response.status_code == 200
             payload = response.json()
             job = payload if "jobs" not in payload else payload["jobs"][0]
-            assert job["status"] in TERMINAL_STATUSES and job["progress"]["total"] == 1
+            assert job["status"] in TERMINAL_STATUSES and job["progress"]["total"] == 2
 
-    # The job opened the file by its exact name, and a dry run left it in place.
-    assert os.listdir(os.fsencode(folder)) == [b"caf\xe9.eml"]
+    # A dry run left both files in place.
+    assert sorted(os.listdir(os.fsencode(folder))) == [b"caf\\udce9.eml", b"caf\xe9.eml"]

@@ -56,8 +56,10 @@ code: the name `caf\xe9.eml` in Latin-1 is shown as `caf\udce9.eml` (written
 response: `GET /api/fs/list` entries, `output_location` paths, job progress,
 source and report paths, imported paths, the resumable-job list, and the
 settings, Watch and open-folder paths. The form cannot be sent back: used as a
-request path it names a different file, usually one that does not exist. No
-field carries the exact bytes. Rename the file to use it through the API.
+request path it names a different file, which may exist. For that reason the
+`input_path` of a `GET /api/fs/list` entry, which clients submit, is never shown
+in this form; it is `null` instead. No field carries the exact bytes. Rename the
+file to use it through the API.
 
 ### Local API Session and CSRF
 
@@ -788,7 +790,7 @@ Response (`200`):
     {
       "name": "string",
       "path": "string",
-      "input_path": "absolute path string",
+      "input_path": "absolute path string|null",
       "type": "file|directory",
       "size": 0,
       "modified": "ISO-8601 string"
@@ -801,7 +803,7 @@ Rules:
 
 - `path` and entry `path` values are root-relative.
 - `path` preserves the logical browser path the user clicked, including in-root symlink paths.
-- `input_path` is an absolute resolved local path safe to submit to `POST /api/jobs`, unless it contains a name that is not valid UTF-8; that is shown in the lossy form described under [Error Envelope](#error-envelope) and cannot be sent back.
+- `input_path` is an absolute resolved local path safe to submit to `POST /api/jobs`. It is `null` when the resolved path is not valid UTF-8, because no request can name that file; `name` and `path` still show it in the lossy form described under [Error Envelope](#error-envelope).
 - Hidden entries whose names start with `.` are excluded, as are entries whose resolved path is outside the root.
 - Directories are always included even when `filter` is present.
 - Entries are sorted with directories first, then files, alphabetically within each group.
