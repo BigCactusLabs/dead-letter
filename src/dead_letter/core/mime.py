@@ -557,7 +557,8 @@ def _collect_stdlib_attachment_candidates(message: Message) -> list[_StdlibAttac
     return candidates
 
 
-def _encode_stdlib_part_payload(part: Message, *, charset: str) -> str | None:
+def _stdlib_part_payload(part: Message, *, charset: str) -> str | bytes | None:
+    """The wire text of a base64 part, else the decoded bytes of the part."""
     if str(part.get("Content-Transfer-Encoding", "")).strip().lower() == "base64":
         # Keep the wire data until the shared decoder runs. get_payload(decode=True)
         # can return the *encoded* bytes unchanged on irrecoverable base64.
@@ -580,7 +581,12 @@ def _encode_stdlib_part_payload(part: Message, *, charset: str) -> str | None:
         payload = b""
 
     # Keep empty attachments: zero bytes is a valid payload, not absence.
-    return base64.b64encode(payload).decode("ascii")
+    return payload
+
+
+def _encode_stdlib_part_payload(part: Message, *, charset: str) -> str | None:
+    payload = _stdlib_part_payload(part, charset=charset)
+    return base64.b64encode(payload).decode("ascii") if isinstance(payload, bytes) else payload
 
 
 def _materialize_stdlib_attachments(
@@ -754,6 +760,8 @@ def _isolated_attachments(
             "wire_disposition": part.get_content_disposition(),
             "wire_content_id": str(part.get("Content-ID") or "").strip().strip("<>"),
             "wire_encoded": cte not in {"", "7bit", "8bit", "binary"},
+            # The parser reading this part as a message finds no parts in it.
+            "wire_opaque": cte in {"base64", "x-uuencode", "uuencode", "uue", "x-uue"},
             "wire_defects": wire_defects,
             "filename": filename,
             "content-id": "",
@@ -1133,11 +1141,18 @@ def _join_other_texts(texts: list[str]) -> str:
         return "".join(texts)
     trimmed = []
     for text in texts:
-        text = text.rstrip()
-        # Blank lines at the start go too, but not the first line's indentation.
-        indent = len(text) - len(text.lstrip())
-        if text:
-            trimmed.append(text[text.rfind("\n", 0, indent) + 1:])
+        # Blank lines at both ends and the last line ending go. The first and
+        # last content lines keep their own white space: it can be a TSV field.
+        end = len(text.rstrip())
+        if not end:
+            continue
+        start = text.rfind("\n", 0, len(text) - len(text.lstrip())) + 1
+        newline = text.find("\n", end)
+        if newline >= 0:
+            end = newline - 1 if text[newline - 1] == "\r" else newline
+        else:
+            end = len(text)
+        trimmed.append(text[start:end])
     return "\n\n".join(trimmed)
 
 
@@ -1150,9 +1165,9 @@ _DOMAIN_NAME_CODECS = frozenset({"idna", "punycode"})
 
 def _attachment_bytes(part: Message) -> bytes | None:
     """The bytes written for a part listed as an attachment, or None when it has no decodable payload."""
-    encoded = _encode_stdlib_part_payload(part, charset="utf-8")
+    payload = _stdlib_part_payload(part, charset="utf-8")
     try:
-        return None if encoded is None else decode_mime_base64(encoded)
+        return decode_mime_base64(payload) if isinstance(payload, str) else payload
     except (binascii.Error, UnicodeError):
         return None
 
@@ -1186,11 +1201,41 @@ def _positions_below_isolated(tree: list[dict[str, Any]]) -> set[int]:
     return below
 
 
+class _ListedParts:
+    """The unnamed parts of attached messages that the outermost message lists, other than text.
+
+    An attached message is parsed on its own, so its parts are matched to these
+    by type and bytes, each one once. Nothing is decoded before the first match
+    is asked for. Calendar parts are left out: a message with one shows no
+    other text as body.
+    """
+
+    def __init__(self, candidates: list[_StdlibAttachmentCandidate]) -> None:
+        self._parts = [
+            c.part for c in candidates
+            if c.attached and _is_unlisted_leaf(c)
+            and c.part.get_content_maintype() != "text" and c.part.get_content_type() not in CALENDAR_TYPES
+        ]
+        self._left: Counter[tuple[str, bytes]] | None = None
+
+    def take(self, part: Message) -> bool:
+        """Whether an equal part is listed and not taken yet; takes it."""
+        if not self._parts:
+            return False
+        if self._left is None:
+            self._left = Counter(map(_text_key, self._parts))
+        key = _text_key(part)
+        if not self._left[key]:
+            return False
+        self._left[key] -= 1
+        return True
+
+
 def _other_body_text(
     parsed: mailparser.MailParser,
     message: Message,
     candidates: list[_StdlibAttachmentCandidate],
-    listed: Counter[tuple[str, bytes]] | None,
+    listed: _ListedParts | None,
 ) -> str:
     """The body of a message without plain or HTML text: its other texts that can be read.
 
@@ -1234,10 +1279,7 @@ def _other_body_text(
             readable = _readable_text(data, part.get_content_charset())
             if readable is not None:
                 text = readable
-            elif listed is None:
-                continue
-            elif listed[key := _text_key(part)]:
-                listed[key] -= 1
+            elif listed is None or listed.take(part):
                 continue
         shown.append(text)
     return _join_other_texts(shown)
@@ -1575,7 +1617,7 @@ def parse_eml_bytes(
     include_calendar_parts: bool = True,
     _embedded_depth: int = 0,
     _shown_texts: Counter[tuple[str, bytes]] | None = None,
-    _listed_parts: Counter[tuple[str, bytes]] | None = None,
+    _listed_parts: _ListedParts | None = None,
 ) -> ParsedEmail:
     """Parse already-read bytes using the same MIME path as ``parse_eml``.
 
@@ -1673,12 +1715,10 @@ def parse_eml_bytes(
     report_parts: list[ReportPart] = []
     attached_shown: Counter[tuple[str, bytes]] = Counter()
     if _listed_parts is None:
-        _listed_parts = Counter(
-            _text_key(c.part) for c in candidates
-            if c.attached and _is_unlisted_leaf(c) and c.part.get_content_maintype() != "text"
-        )
+        _listed_parts = _ListedParts(candidates)
+    in_stdlib_tree = sum(1 for _ in stdlib_message.walk()) if indexed_isolated else 0
     forwards = 0
-    for attachment in indexed_isolated.values():
+    for position, attachment in indexed_isolated.items():
         kind = attachment["mail_content_type"]
         payload = attachment["payload"]
         if kind in REPORT_TYPES:
@@ -1706,7 +1746,12 @@ def parse_eml_bytes(
                 include_calendar_parts=False,
                 _embedded_depth=_embedded_depth + 1,
                 _shown_texts=embedded_shown,
-                _listed_parts=_listed_parts,
+                # The parts of a forward that is base64-encoded or uuencoded, or not
+                # in the stdlib tree, are not listed. An equal one belongs to another.
+                _listed_parts=(
+                    _ListedParts([]) if attachment.get("wire_opaque") or position >= in_stdlib_tree
+                    else _listed_parts
+                ),
             )
         except Exception:
             # Still recorded as an attachment; only its rendered section is lost.

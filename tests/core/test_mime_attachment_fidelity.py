@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import binascii
 import time
+from collections import Counter
+from email.message import EmailMessage
 from pathlib import Path
 from urllib.parse import quote
 
@@ -814,6 +816,142 @@ def test_unreadable_part_two_attached_messages_deep_is_only_an_attachment(tmp_pa
     result, _, _, body = _bundle(tmp_path, raw)
     assert "%PDF" not in body
     assert [path.read_bytes() for path in result.attachments if path.suffix == ".pdf"] == [_PDF_BYTES]
+
+
+def _forwarded_pdf(subject: bytes, *, encoded: bool = False) -> bytes:
+    inner = b"From: sender@example.org\r\nSubject: " + subject + b"\r\n" + _bare_part("application/pdf", _PDF_BYTES)
+    if encoded:
+        return _bare_part("message/rfc822", inner)
+    return b"Content-Type: message/rfc822\r\n\r\n" + inner
+
+
+def _sections(body: str) -> dict[str, str]:
+    """The text below each attached message heading, by subject."""
+    found = {}
+    for section in body.split("## Attached message from sender@example.org — ")[1:]:
+        subject, _, text = section.partition("\n")
+        found[subject] = text.strip()
+    return found
+
+
+@pytest.mark.parametrize("encoded_first", [True, False])
+@pytest.mark.parametrize("nested", [True, False])
+def test_base64_forward_does_not_use_the_listed_part_of_another_forward(tmp_path, encoded_first, nested):
+    encoded = _forwarded_pdf(b"encoded", encoded=True)
+    if nested:
+        # The forward inside the base64 one is not encoded itself.
+        middle = _multipart(_plain(b"MIDDLE"), _forwarded_pdf(b"encoded")).replace(b"outside", b"middle")
+        encoded = _bare_part("message/rfc822", middle)
+    forwards = [encoded, _forwarded_pdf(b"normal")]
+    raw = _multipart(_COVER, *forwards if encoded_first else reversed(forwards))
+    result, _, _, body = _bundle(tmp_path, raw)
+    sections = _sections(body)
+    assert sections["normal"] == ""
+    assert sections["encoded"].startswith("%PDF")
+    assert [path.read_bytes() for path in result.attachments if path.suffix == ".pdf"] == [_PDF_BYTES]
+
+
+@pytest.mark.parametrize("late_first", [True, False])
+def test_forward_after_the_closing_boundary_does_not_use_the_listed_part_of_another_forward(tmp_path, late_first):
+    late = b"--outside\r\n" + _forwarded_pdf(b"late") + b"\r\n--outside--\r\n"
+    if late_first:
+        first = (_multipart(_plain(b"FIRST")) + late).replace(b"outside", b"first")
+        raw = _multipart(_COVER, b"Content-Type: message/rfc822\r\n\r\n" + first, _forwarded_pdf(b"normal"))
+    else:
+        raw = _multipart(_COVER, _forwarded_pdf(b"normal")) + late
+    result, _, _, body = _bundle(tmp_path, raw)
+    sections = _sections(body)
+    assert sections["normal"] == ""
+    assert sections["late"].startswith("%PDF")
+    assert [path.read_bytes() for path in result.attachments if path.suffix == ".pdf"] == [_PDF_BYTES]
+
+
+def _count_part_decodes(monkeypatch) -> Counter[tuple[int, str]]:
+    """Payload decodes of the parts this package parsed itself, by part and type, without text parts."""
+    original = EmailMessage.get_payload
+    seen: list[EmailMessage] = []
+    calls: Counter[tuple[int, str]] = Counter()
+
+    def spy(self, i=None, decode=False):
+        if decode and type(self) is EmailMessage and self.get_content_maintype() != "text":
+            seen.append(self)  # Keeps the id from being reused.
+            calls[id(self), self.get_content_type()] += 1
+        return original(self, i, decode)
+
+    monkeypatch.setattr(EmailMessage, "get_payload", spy)
+    return calls
+
+
+def _parse_names_only(raw: bytes):
+    return parse_eml_bytes(
+        raw, source="outer.eml", include_attachment_payloads=False,
+        include_inline_data_uris=False, include_calendar_parts=False,
+    )
+
+
+@pytest.mark.parametrize("text", [_plain(b"INNER"), _html(b"<p>INNER</p>")])
+def test_parts_of_forwards_with_a_body_are_not_decoded(monkeypatch, text):
+    inner = _multipart(
+        text, _bare_part("application/pdf", _PDF_BYTES), _bare_part("application/ics", _ICS),
+    ).replace(b"outside", b"inside")
+    raw = _multipart(_COVER, *[b"Content-Type: message/rfc822\r\n\r\n" + inner] * 2)
+    calls = _count_part_decodes(monkeypatch)
+    parsed = _parse_names_only(raw)
+    assert [Path(name).suffix for name in parsed.attachments] == [".eml", ".pdf", ".ics"] * 2
+    assert calls == {}
+
+
+def test_listed_parts_are_decoded_once_and_never_for_calendars(monkeypatch):
+    with_calendar = _multipart(
+        _plain(b"INNER"), _bare_part("application/ics", _ICS),
+    ).replace(b"outside", b"inside")
+    raw = _multipart(
+        _COVER, _forwarded_pdf(b"one"), b"Content-Type: message/rfc822\r\n\r\n" + with_calendar, _forwarded_pdf(b"two"),
+    )
+    calls = _count_part_decodes(monkeypatch)
+    parsed = _parse_names_only(raw)
+    assert [embedded.text_body.strip() for embedded in parsed.embedded_messages] == ["", "INNER", ""]
+    # Each PDF once as listed by the outer message, and once in its own forward.
+    assert [(kind, count) for (_, kind), count in calls.items()] == [("application/pdf", 1)] * 4
+
+
+@pytest.mark.parametrize(
+    ("payload", "kept"),
+    [
+        (b"a\tb\tc\r\n1\t2\t\r\n", "a\tb\tc\r\n1\t2\t"),
+        (b"a\tb\tc\n1\t2\t\n", "a\tb\tc\n1\t2\t"),
+        (b"a,b  ", "a,b  "),
+        (b"a,b  \r\n \t\r\n\r\n", "a,b  "),
+        (b"\r\n \t\r\n\t  a\tb\r\n c \r\n", "\t  a\tb\r\n c "),
+        (b"a\r\n\r\nb\t\n\n", "a\r\n\r\nb\t"),
+    ],
+)
+def test_joined_other_texts_keep_the_whitespace_of_content_lines(payload, kept):
+    part = _bare_part("text/tab-separated-values", payload)
+    blank = _bare_part("text/csv", b" \t\r\n")
+    first = parse_eml_bytes(_multipart(part, blank, _CSV_TEXT), source="tsv.eml")
+    assert first.text_body == kept + "\n\nCSVTEXT"
+    last = parse_eml_bytes(_multipart(_CSV_TEXT, part), source="tsv.eml")
+    assert last.text_body == "CSVTEXT\n\n" + kept
+
+
+@pytest.mark.parametrize("encoding", ["", "quoted-printable", "base64", "x-uuencode"])
+def test_attachment_bytes_match_the_written_attachment(encoding):
+    from email import message_from_bytes, policy
+
+    from dead_letter.core.mime import _attachment_bytes, _encode_stdlib_part_payload
+
+    data = b"<a>x=\r\ny</a>"
+    wire = {
+        "": data,
+        "quoted-printable": binascii.b2a_qp(data, istext=False),
+        "base64": base64.b64encode(data),
+        "x-uuencode": b"begin 644 a\n" + binascii.b2a_uu(data) + b"`\nend\n",
+    }[encoding]
+    header = f"Content-Transfer-Encoding: {encoding}\r\n".encode() if encoding else b""
+    part = message_from_bytes(b"Content-Type: application/xml\r\n" + header + b"\r\n" + wire, policy=policy.default)
+    written = _encode_stdlib_part_payload(part, charset="utf-8")
+    assert _attachment_bytes(part) == base64.b64decode(written) == data
 
 
 def test_unreadable_part_that_is_not_listed_stays_in_the_body(tmp_path):
