@@ -50,10 +50,13 @@ _BLANK_RUN_RE = re.compile(r"[ \t\n]++")
 
 # Elements around a ``pre`` that leave its fence on lines of its own.
 _FENCE_PARENTS = frozenset({"body", "div", "p", "blockquote", "ul", "ol", "li"})
+_MARKER_END_RE = re.compile(r"(?:[-+*>]|\d[.)])\Z")
 _HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 _IMAGE_TEXT_RE = re.compile(r"!|\\++|\[|\]|`++|[^!\\\[\]`]++")
+_ALT_TOKEN_RE = re.compile(r"\\*+([\[\]]|`++)")
 _ATTRIBUTE_BREAK_RE = re.compile(r"[ \t]*+[\r\n]\s*+")
 _IMAGE_OPENER_RE = re.compile(r"!\[")
+_IMAGE_OR_CODE_RE = re.compile(r"!\[|`")
 _WHITESPACE_RE = re.compile(r"\s")
 _NOT_SPACE_RE = re.compile(r"\S")
 # Blank lines, which end every inline construct, behind any quote markers.
@@ -61,10 +64,11 @@ _PARAGRAPH_BREAK_RE = re.compile(r"(\n(?:[ \t>]*+\n)++)")
 # The roles a text character can have next to an image, and the character:
 # "!" before a bracket, the "[" after it, a "[" inside or right behind the
 # image text, a "]" closing one, a backtick, what follows a "]" in a link or
-# a definition, a backslash before any of these, and a "[" in a title.
+# a definition, a backslash before any of these, a "[" in a title or alt text,
+# and a "]" in alt text.
 _ROLES = {
     "bang": "!", "opener": "[", "nested": "[", "closer": "]", "tick": "`",
-    "paren": "(", "colon": ":", "slash": "\\", "title": "[",
+    "paren": "(", "colon": ":", "slash": "\\", "title": "[", "alt_end": "]",
 }
 
 
@@ -248,6 +252,9 @@ def _document_pieces(tree: LexborHTMLParser) -> list[_Piece]:
             is_code = tag in _CODE_TEXT_TAGS
             if code is None and is_code:
                 code = node
+            if tag == "pre":
+                # Without text it still gets a fence.
+                pieces.append(_Piece(node, "text", "", True, True, code))
             stack.append((
                 node.child, in_code or is_code, in_pre or tag == "pre", in_heading or tag in _HEADING_TAGS, code
             ))
@@ -260,19 +267,29 @@ def _unwrap_unsafe_code(tree: LexborHTMLParser, pieces: list[_Piece]) -> bool:
     The text of such code would be read as Markdown, or a code span would run
     over a real image. It happens in three shapes, and only where an image is
     at stake. A "|" ends a table cell even inside a code span, so code holding
-    one can be cut open when the other text could spell a table. The converter
+    one can be cut open, with the code next to it, when the body has a table or
+    other text could spell one. The converter
     writes neighbouring code elements without a gap, so when one holds a
     backtick their delimiters can join into a run that closes nothing. And it
     writes the fence of a ``pre`` in the middle of a line, or without the
-    indentation of its list item, inside elements such as ``b`` or ``td``.
+    indentation of its list item, inside elements such as ``b`` or ``td`` and
+    behind text that ends in a list or quote marker.
     """
     roots: dict[int, LexborNode] = {}
     chunks: dict[int, list[str]] = {}
     neighbours: list[tuple[int, int]] = []
+    after_marker: set[int] = set()
     previous: int | None = None
+    tail = ""
     for piece in pieces:
         current = None if piece.code is None else piece.code.mem_id
+        if current is None:
+            # The longest marker has ten characters.
+            tail = (tail + "".join(piece.text[-64:].split()))[-10:] if piece.kind == "text" else ""
         if piece.code is not None and current is not None:
+            if current not in roots and _MARKER_END_RE.search(tail):
+                after_marker.add(current)
+            tail = ""
             roots[current] = piece.code
             chunks.setdefault(current, []).append(piece.text)
             if previous is not None and previous != current:
@@ -283,13 +300,13 @@ def _unwrap_unsafe_code(tree: LexborHTMLParser, pieces: list[_Piece]) -> bool:
     unsafe: dict[int, LexborNode] = {}
     if has_opener:
         other = "".join(piece.text for piece in pieces if not piece.in_code)
-        may_be_table = "|" in other and "-" in other
+        may_be_table = "|" in other and "-" in other or tree.css_first("table") is not None
         nested_tables = tree.css_first("table table") is not None
         for root, node in roots.items():
             if any(inner.tag == "pre" for inner in node.traverse()):
-                if not _has_plain_fence(node):
+                if root in after_marker or not _has_plain_fence(node):
                     unsafe[root] = node
-            elif "|" in texts[root] and "![" in texts[root]:
+            elif "|" in texts[root]:
                 # The converter does not always escape a "|" inside nested tables.
                 if nested_tables if _in_table(node) else may_be_table:
                     unsafe[root] = node
@@ -375,9 +392,14 @@ def _mark_image_text(pieces: list[_Piece]) -> None:
         if piece.kind == "image" or piece.in_code:
             if piece.kind == "image":
                 has_image = True
-                for tick in re.finditer(r"\\*+(`++)", piece.text):
-                    before = [(piece, index) for index in range(tick.start(), tick.start(1))]
-                    ticks.append((piece, tick.start(1), tick.end(), before))
+                # A "|" in alt text can cut the image open where text spells a table.
+                has_opener = "![" in piece.text
+                for token in _ALT_TOKEN_RE.finditer(piece.text):
+                    before = [(piece, index) for index in range(token.start(), token.start(1))]
+                    if token[1][0] == "`":
+                        ticks.append((piece, token.start(1), token.end(), before))
+                    elif has_opener:
+                        mark("title" if token[1] == "[" else "alt_end", (piece, token.start(1)), before)
             elif not piece.text.strip():
                 # The converter can drop blank code.
                 continue
@@ -428,7 +450,7 @@ def _mark_image_text(pieces: list[_Piece]) -> None:
         for piece, start, end, before in ticks:
             mark("tick", (piece, start), before)
             piece.marks.update(dict.fromkeys(range(start + 1, end), "tick"))
-    if has_image:
+    if need_ticks or has_image:
         for piece, index in tails:
             piece.marks[index] = "paren" if piece.text[index] == "(" else "colon"
 
@@ -471,7 +493,7 @@ def _restore_image_text(markdown: str, sentinels: dict[str, str], *, escape_all:
     that spells an image gets one before each of its brackets. A backtick gets
     one in a paragraph that holds an image or either of these, and the "(" or
     ":" behind a "]" gets one when a link or definition starting there would
-    take in a real image. *escape_all* is for text whose other punctuation
+    take in a real image or a delimiter of code in a paragraph with an image. *escape_all* is for text whose other punctuation
     the converter escaped.
     """
     slash = sentinels["slash"]
@@ -485,7 +507,9 @@ def _restore_image_text(markdown: str, sentinels: dict[str, str], *, escape_all:
     def restore(paragraph: str) -> str:
         if token_re.search(paragraph) is None:
             return paragraph
-        images = [match.start() for match in _IMAGE_OPENER_RE.finditer(paragraph)]
+        images = _IMAGE_OPENER_RE.search(paragraph) is not None
+        # Text backticks are still sentinels here: these delimit code.
+        kept = [match.start() for match in _IMAGE_OR_CODE_RE.finditer(paragraph)] if images else []
         before_link: set[int] = set()
         before_opener: set[int] = set()
         openers: set[int] = set()
@@ -495,7 +519,7 @@ def _restore_image_text(markdown: str, sentinels: dict[str, str], *, escape_all:
             elif opener := opener_re.match(paragraph, match.end()):
                 before_opener.add(match.start())
                 openers.add(opener.end() - 1)
-        escape_ticks = escape_all or bool(images or before_link or openers)
+        escape_ticks = escape_all or images or bool(before_link or openers)
         if not escape_ticks:
             # The converter escapes a fence at the start of a line, but it did
             # not see this one.
@@ -524,14 +548,14 @@ def _restore_image_text(markdown: str, sentinels: dict[str, str], *, escape_all:
                 escape = escape_all or inside
             elif role == "tick":
                 escape = escape_ticks
-            elif role == "title":
+            elif role in ("title", "alt_end"):
                 escape = True
             else:
                 escape = escape_all
                 if not escape and images and paragraph.startswith("]", start - 1):
                     if spaces is None:
                         spaces = [match.start() for match in _WHITESPACE_RE.finditer(paragraph)]
-                    escape = _takes_in_image(paragraph, end, images, spaces)
+                    escape = _takes_in(paragraph, end, kept, spaces)
             double = escape or escape_all or start in before_opener
             out.append("\\" * (held * (2 if double else 1) + escape) + _ROLES[role])
             held = 0
@@ -543,20 +567,20 @@ def _restore_image_text(markdown: str, sentinels: dict[str, str], *, escape_all:
     return "".join(parts)
 
 
-def _takes_in_image(text: str, start: int, images: list[int], spaces: list[int]) -> bool:
-    """Whether a link destination or title starting at *start* could hold an image."""
+def _takes_in(text: str, start: int, kept: list[int], spaces: list[int]) -> bool:
+    """Whether a link destination or title starting at *start* could hold a position of *kept*."""
     first = _NOT_SPACE_RE.search(text, start)
     if first is None:
         return False
-    found = bisect_left(images, first.start())
-    if found == len(images):
+    found = bisect_left(kept, first.start())
+    if found == len(kept):
         return False
     found_space = bisect_left(spaces, first.start())
     end = spaces[found_space] if found_space < len(spaces) else len(text)
-    if text[first.start()] == "<" or images[found] < end:
+    if text[first.start()] == "<" or kept[found] < end:
         return True
     title = _NOT_SPACE_RE.search(text, end)
-    return title is not None and title.group() in "\"'(" and images[-1] > title.start()
+    return title is not None and title.group() in "\"'(" and kept[-1] > title.start()
 
 
 def _pick_sentinels(html: str, count: int) -> list[str]:
