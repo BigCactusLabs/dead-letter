@@ -18,9 +18,12 @@ from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict, replace
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import TYPE_CHECKING, Any, Callable, Iterator, cast
 
 from dead_letter.core._rename import NoReplaceRenameUnavailable, rename_noreplace
+
+if TYPE_CHECKING:
+    from dead_letter.core.mbox import UnescapeMode
 
 MAX_RECEIPT_BYTES = 1024 * 1024
 _HEX = re.compile(r"[0-9a-f]{64}\Z")
@@ -728,9 +731,10 @@ def convert_mbox_resumable(
 
     if (archive is None) != (container is None):
         raise ValueError("MBOX resume archive metadata and container must be given together")
+    mode = cast("UnescapeMode", unescape)
     label = Path(archive["member_name"]) if archive is not None else source
-    archive_options = {"archive": archive} if archive is not None else {}
-    cancel_options = {"cancel_requested": cancel_requested} if cancel_requested is not None else {}
+    archive_options: dict[str, Any] = {"archive": archive} if archive is not None else {}
+    cancel_options: dict[str, Any] = {"cancel_requested": cancel_requested} if cancel_requested is not None else {}
 
     def provenance(record: Any) -> dict[str, Any]:
         # Same provenance as a non-resumed import of this source or member.
@@ -751,7 +755,7 @@ def convert_mbox_resumable(
             expected_signature = None
         else:
             size, digest = reused
-            expected_signature = staged.signature
+            expected_signature = cast(StagedDigest, staged).signature
         if _signature(source.stat()) != before:
             raise _conflict("MBOX changed while fingerprinting")
         conversion = asdict(options)
@@ -766,7 +770,7 @@ def convert_mbox_resumable(
             if _signature(source.stat()) != before:
                 raise _conflict("MBOX changed before framing")
             with closing(_frame_mbox(
-                source, limits=limits, unescape=unescape, defer=journal.receipt_hint,
+                source, limits=limits, unescape=mode, defer=journal.receipt_hint,
                 expected_signature=expected_signature, **cancel_options,
             )) as records:
                 for record, materialize in records:
@@ -796,13 +800,13 @@ def convert_mbox_resumable(
                         elif timeout_seconds is not None and record.path is not None:
                             result = convert_record_isolated(
                                 record, label, journal.stage(identity), options, bundles=bundles,
-                                unescape=unescape, timeout=timeout_seconds, budgets=budgets,
+                                unescape=mode, timeout=timeout_seconds, budgets=budgets,
                                 **archive_options, **cancel_options,
                             )
                         else:
                             result = _convert_record(
                                 record, label, journal.stage(identity), options,
-                                bundles=bundles, unescape=unescape, **archive_options,
+                                bundles=bundles, unescape=mode, **archive_options,
                             )
                         if result.success:
                             expected = journal.stage(identity) / journal.name(identity)

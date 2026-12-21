@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass, field
 from importlib import metadata
 from pathlib import Path
 
+from dead_letter.core._paths import resolve_path
 from dead_letter.core._pipeline import HtmlMarkdownFailure, _build_pipeline_snapshot
 from dead_letter.core.mime import NotRegularFileError, _open_regular_file, parse_eml_bytes
 from dead_letter.core.types import ConvertOptions, ThreadMode, ZoneKind
@@ -131,7 +132,7 @@ def _normalization_json(options: ConvertOptions) -> str:
 def _read_source(path: str | Path, max_source_bytes: int) -> tuple[Path, bytes]:
     if type(max_source_bytes) is not int or not 1 <= max_source_bytes <= MAX_SOURCE_BYTES:
         raise SnapshotError("invalid_source_byte_limit")
-    source = Path(path).expanduser().resolve()
+    source = resolve_path(Path(path).expanduser())
     if source.suffix.lower() != ".eml":
         raise SnapshotError("expected_eml_file")
     # The shared reader opens without blocking on a FIFO named .eml and

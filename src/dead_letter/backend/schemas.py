@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, PlainSerializer, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
 from dead_letter.core.types import ThreadMode, ThreadOrder
@@ -49,6 +49,25 @@ def _escape_surrogates(value: str) -> str:
 
 ErrorText = Annotated[str, AfterValidator(_escape_surrogates)]
 
+DiskText = Annotated[str, PlainSerializer(_escape_surrogates, when_used="json")]
+"""A path or name read from disk: exact in memory, escaped only in the JSON response.
+
+A serializer rather than a validator, because job records hold these models and
+assign to their fields while they run.
+"""
+
+
+def _submittable_path(value: str | None) -> str | None:
+    # An escaped path can be the exact name of another file, so a path the
+    # client is told to submit is left out instead of escaped.
+    if value is None:
+        return None
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return value
+
 ErrorStage = Literal["validation", "backend", "core"]
 DiagnosticState = Literal["normal", "degraded", "review_recommended"]
 SelectedBody = Literal["html", "plain"]
@@ -69,7 +88,7 @@ class Progress(BaseModel):
     total: int = Field(default=0, ge=0)
     completed: int = Field(default=0, ge=0)
     failed: int = Field(default=0, ge=0)
-    current: str | None = None
+    current: DiskText | None = None
 
 
 class Summary(BaseModel):
@@ -201,7 +220,7 @@ class MboxJobCreateRequest(BaseModel):
 class MboxProgress(BaseModel):
     """Bytes cover completed records; the record total is never pre-scanned."""
 
-    source_path: str
+    source_path: DiskText
     records_total: None = None
     records_processed: int = Field(default=0, ge=0)
     bytes_total: int = Field(ge=0)
@@ -218,12 +237,12 @@ class MboxResumableJob(BaseModel):
 
     id: str
     origin: Literal["manual", "upload"]
-    source_name: str
+    source_name: DiskText
     member: str | None = None
     reason: Literal["cancelled", "disk_space", "interrupted"]
     records_processed: int | None = None
     updated_at: datetime
-    job_path: str
+    job_path: DiskText
 
 
 class MboxResumableJobsResponse(BaseModel):
@@ -232,9 +251,9 @@ class MboxResumableJobsResponse(BaseModel):
 
 class OutputLocation(BaseModel):
     strategy: Literal["cabinet"]
-    cabinet_path: str
-    bundle_path: str | None = None
-    job_path: str | None = None
+    cabinet_path: DiskText
+    bundle_path: DiskText | None = None
+    job_path: DiskText | None = None
 
 
 class JobCreateResponse(BaseModel):
@@ -263,7 +282,7 @@ class JobStatusResponse(BaseModel):
     errors: list[ErrorItem]
     recovery_actions: list[dict[str, str]] = Field(default_factory=list)
     diagnostics: QualityDiagnostics | None = None
-    report_path: str | None = None
+    report_path: DiskText | None = None
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
@@ -282,14 +301,14 @@ class JobHistoryResponse(BaseModel):
 
 
 class ImportStartResponse(BaseModel):
-    imported_path: str
+    imported_path: DiskText
     id: str
     status: JobStatus
     output_location: OutputLocation
 
 
 class BatchImportStartResponse(BaseModel):
-    imported_paths: list[str]
+    imported_paths: list[DiskText]
     id: str
     status: JobStatus
     output_location: OutputLocation
@@ -302,16 +321,16 @@ class JobCancelResponse(BaseModel):
 
 
 class FsEntryResponse(BaseModel):
-    name: str
-    path: str
-    input_path: str
+    name: DiskText
+    path: DiskText
+    input_path: Annotated[str | None, AfterValidator(_submittable_path)]
     type: Literal["file", "directory"]
     size: int = Field(ge=0)
     modified: str
 
 
 class FsListResponse(BaseModel):
-    path: str
+    path: DiskText
     entries: list[FsEntryResponse]
 
 
@@ -324,7 +343,7 @@ class WatchStartRequest(BaseModel):
 
 class WatchStatusResponse(BaseModel):
     active: bool
-    path: str | None = None
+    path: DiskText | None = None
     files_detected: int = Field(default=0, ge=0)
     jobs_created: int = Field(default=0, ge=0)
     failed_events: int = Field(default=0, ge=0)
@@ -340,8 +359,8 @@ class SettingsLoadError(BaseModel):
 
 class SettingsResponse(BaseModel):
     configured: bool
-    inbox_path: str | None = None
-    cabinet_path: str | None = None
+    inbox_path: DiskText | None = None
+    cabinet_path: DiskText | None = None
     load_error: SettingsLoadError | None = None
 
 
@@ -353,4 +372,4 @@ class SettingsUpdateRequest(BaseModel):
 
 
 class OpenFolderResponse(BaseModel):
-    path: str
+    path: DiskText

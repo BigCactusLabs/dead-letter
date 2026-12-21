@@ -10,6 +10,7 @@ import os
 import sys
 from functools import partial
 from pathlib import Path
+from typing import Never
 
 
 class _ArgumentError(Exception):
@@ -18,7 +19,7 @@ class _ArgumentError(Exception):
 
 
 class _Parser(argparse.ArgumentParser):
-    def error(self, message: str) -> None:
+    def error(self, message: str) -> Never:
         # Argument strings can contain credentials or private paths. Unlike
         # argparse's default, never print them on an invalid invocation.
         raise _ArgumentError
@@ -63,7 +64,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _error(code: str, *, hint: str | None = None, discarded_fresh_result: bool = False) -> None:
-    result = {"execution_status": "failed", "stage": "analysis", "error_code": code}
+    result: dict[str, str | bool] = {"execution_status": "failed", "stage": "analysis", "error_code": code}
     if hint:
         result["hint"] = hint
     if discarded_fresh_result:

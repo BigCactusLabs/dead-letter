@@ -45,10 +45,21 @@ refuses when it is examined or created (such as a symlink loop, a name too
 long for the filesystem, or a file where a folder is needed) is an invalid path
 on every route: `400 invalid_request`, or `404` where the route already
 reports a missing path that way, never `500`. A permission error keeps its
-existing `403` on the browse and Watch routes. Error envelope `path` and
-`message` values show any surrogate code point, such as one from a filename
-that is not valid UTF-8, as the six characters `\udcff`, so the response stays
-valid UTF-8 JSON.
+existing `403` on the browse and Watch routes.
+
+File names that are not valid UTF-8, which POSIX filesystems allow, are shown in
+a lossy visible form so that every response stays valid UTF-8 JSON. Each byte
+that does not decode appears as six characters, a backslash and a surrogate
+code: the name `caf\xe9.eml` in Latin-1 is shown as `caf\udce9.eml` (written
+`"caf\\udce9.eml"` in the JSON text). This applies to error envelope `path` and
+`message` values, and to every path or name read from disk in a success
+response: `GET /api/fs/list` entries, `output_location` paths, job progress,
+source and report paths, imported paths, the resumable-job list, and the
+settings, Watch and open-folder paths. The form cannot be sent back: used as a
+request path it names a different file, which may exist. For that reason the
+`input_path` of a `GET /api/fs/list` entry, which clients submit, is never shown
+in this form; it is `null` instead. No field carries the exact bytes. Rename the
+file to use it through the API.
 
 ### Local API Session and CSRF
 
@@ -119,7 +130,7 @@ Rules:
   - `settings_unreadable` — the file exists but cannot be read (`OSError`); logs `"Cannot read workflow settings at %s: %s"`.
   - `settings_malformed` — invalid UTF-8, invalid JSON, non-object payload, missing keys, non-string values, or unpaired surrogates.
   - `settings_rejected` — saved Inbox and Cabinet overlap or nest inside each other (including filesystem aliases).
-  - `settings_folder_missing` — a saved path is relative, contains an embedded NUL, uses an unknown `~user`, exists as a non-directory, or hits an unrecoverable stat error.
+  - `settings_folder_missing` — a saved path is relative, contains an embedded NUL, uses an unknown `~user`, resolves to a name that is not valid UTF-8, exists as a non-directory, or hits an unrecoverable stat error.
 - For `settings_malformed`, `settings_rejected`, and `settings_folder_missing`, the backend logs one warning per failed load naming only the settings file path and the fixed code — never file content, saved folder paths, or raw exception text. `load_error` is omitted (not `null`) whenever `configured=true` or when no saved file exists.
 - If a configured folder does not yet exist (`FileNotFoundError`) or sits under an unsearchable ancestor (`PermissionError`), loading the saved settings continues.
 - Once configured, `inbox_path` and `cabinet_path` are resolved absolute paths.
@@ -154,7 +165,7 @@ Response (`200`):
 
 Rules:
 
-- Both paths must be absolute after home-directory expansion. Empty or relative paths, paths that begin with a `~` or `~user` whose home directory cannot be determined, and paths the operating system refuses as a folder (a symlink loop, a name too long, a file in the way) return `400 invalid_request` naming the field, and leave the saved settings unchanged. Both paths are checked before either folder is created. Other filesystem errors while saving return `500 backend_error`.
+- Both paths must be absolute after home-directory expansion. Empty or relative paths, paths that begin with a `~` or `~user` whose home directory cannot be determined, and paths the operating system refuses as a folder (a symlink loop, a name too long, a file in the way) return `400 invalid_request` naming the field, and leave the saved settings unchanged. The same applies to a path that resolves, for example through a symlink, to a name that is not valid UTF-8, because the settings file could not be loaded again. Both paths are checked before either folder is created. Other filesystem errors while saving return `500 backend_error`.
 - Inbox and Cabinet must resolve to separate directories, and neither may be nested inside the other.
 - The separation checks recognize symlink aliases and filesystem aliases such as differently cased names on case-insensitive volumes. When a directory cannot be examined, the checks use the nearest ancestor they can inspect and compare the remaining components case-exactly. On a volume that reports no inode numbers, only the comparison of resolved paths applies. Saving settings checks separation again once the Inbox exists, so a rejected save can leave a newly created Inbox directory in place.
 - Missing directories are created on save.
@@ -779,7 +790,7 @@ Response (`200`):
     {
       "name": "string",
       "path": "string",
-      "input_path": "absolute path string",
+      "input_path": "absolute path string|null",
       "type": "file|directory",
       "size": 0,
       "modified": "ISO-8601 string"
@@ -792,7 +803,7 @@ Rules:
 
 - `path` and entry `path` values are root-relative.
 - `path` preserves the logical browser path the user clicked, including in-root symlink paths.
-- `input_path` is an absolute resolved local path safe to submit to `POST /api/jobs`.
+- `input_path` is an absolute resolved local path safe to submit to `POST /api/jobs`. It is `null` when the resolved path is not valid UTF-8, because no request can name that file; `name` and `path` still show it in the lossy form described under [Error Envelope](#error-envelope).
 - Hidden entries whose names start with `.` are excluded, as are entries whose resolved path is outside the root.
 - Directories are always included even when `filter` is present.
 - Entries are sorted with directories first, then files, alphabetically within each group.
@@ -881,7 +892,8 @@ Rules:
 - Import immediately creates one directory-mode job using the reserved batch directory and the provided options. File discovery follows the [`convert_dir`](contracts-core.md#convert_dirdirectory--outputnone-optionsnone---listconvertresult) rules, including the AppleDouble sidecar skip.
 - Active watch sessions ignore `_batch-*` directories, so batch imports do not create duplicate watch-origin jobs.
 - If batch import setup fails or is cancelled before the job is created, the server removes the `_batch-*` directory reserved by that request and its contents. If the generated directory name already exists, the server returns `500 backend_error` and leaves that directory untouched. A fallback-copy failure reports whether staging was removed and omits a deleted `.partial` path.
-- After the batch job reaches a terminal state, the reserved `_batch-*` directory is removed only when it is empty. If retained source `.eml` files remain, or the job was a dry run, the directory is preserved. Only the directory this endpoint reserved is ever removed: the job records that directory's path and identity when it is created, and leaves it in place if the path no longer names that same real directory (replaced, turned into a link, or moved). A directory chosen by the caller (`POST /api/jobs`, Watch) is never removed, whatever its name or location.
+- After the batch job reaches a terminal state, the reserved `_batch-*` directory is removed only when it is empty. If retained source `.eml` files remain, or the job was a dry run, the directory is preserved. The end of a job removes only the directory this endpoint reserved: the job records that directory's path and identity when it is created, and leaves it in place if the path no longer names that same real directory (replaced, turned into a link, or moved). A directory chosen by the caller (`POST /api/jobs`, Watch) is not removed when its job ends, whatever its name or location.
+- Reservations are held in memory, so a server that stops before the job ends leaves its directory behind. When a server starts with saved settings, it removes each direct child of the Inbox that is named exactly `_batch-<uuid>` (a lowercase, hyphenated version 4 UUID), is a real directory rather than a link, is empty, and was last modified more than one hour ago. The hour protects a directory that another running server has just reserved. A directory that is not empty may hold mail and is never removed, and a filesystem error is ignored. Changing the Inbox with `PUT /api/settings` does not run this cleanup; the next start does.
 
 ### Staged upload publication
 

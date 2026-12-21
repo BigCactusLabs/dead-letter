@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -188,9 +189,23 @@ def test_output_directory_must_not_be_a_file(tmp_path):
     write_mbox(source, 1)
     target = tmp_path / "existing.txt"
     target.write_text("keep")
-    with pytest.raises(ToolError, match="directory distinct from the source"):
+    # The rest of the message is the OS's reason text, which differs on Windows.
+    with pytest.raises(ToolError, match=f"^{re.escape(f'Cannot create output_directory {target}: ')}"):
         convert_mbox(path=str(source), output_directory=str(target))
     assert target.read_text() == "keep"
+
+
+def test_output_directory_ending_in_md_keeps_the_reviewed_message(tmp_path):
+    source = tmp_path / "mail.mbox"
+    write_mbox(source, 1)
+    target = tmp_path / "notes.md"
+    target.mkdir()
+    with pytest.raises(ToolError) as caught:
+        convert_mbox(path=str(source), output_directory=str(target))
+    assert str(caught.value) == (
+        "MBOX conversion failed: MBOX output must be a directory distinct from the source"
+    )
+    assert list(target.iterdir()) == []
 
 
 def test_second_run_is_collision_safe_for_outputs_and_report(tmp_path):

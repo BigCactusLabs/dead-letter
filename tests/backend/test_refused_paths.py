@@ -338,6 +338,46 @@ def test_mcp_directory_refused_output_is_a_tool_error_before_reading_sources(
     assert str(caught.value).startswith(f"Cannot create output_directory {destination}: ")
 
 
+MCP_MBOX_OUTPUTS = ["loop/out", OVERLONG + "/out", "afile/out", "afile"]
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("output", MCP_MBOX_OUTPUTS)
+def test_mcp_mbox_refused_output_is_a_tool_error_before_reading_the_source(
+    root: Path, monkeypatch: pytest.MonkeyPatch, output: str, dry_run: bool,
+) -> None:
+    (root / "a.mbox").write_bytes(MBOX)
+
+    def run(*_args, **_kwargs):
+        raise AssertionError("the source was read before output_directory was checked")
+
+    monkeypatch.setattr(mcp_server, "_run_mcp_mbox", run)
+    monkeypatch.chdir(root)
+    before = sorted(root.rglob("*"))
+
+    # The message names the argument as the caller wrote it, not the resolved path.
+    with pytest.raises(ToolError) as caught:
+        mcp_server.convert_mbox("a.mbox", output_directory=output, dry_run=dry_run)
+
+    message = str(caught.value)
+    assert message.startswith(f"Cannot create output_directory {output}: ")
+    assert str(root) not in message and "a.mbox" not in message
+    assert sorted(root.rglob("*")) == before
+
+
+def test_mcp_mbox_missing_output_is_created_only_by_a_real_run(root: Path) -> None:
+    (root / "a.mbox").write_bytes(MBOX)
+    destination = root / "new" / "out"
+
+    planned = json.loads(
+        mcp_server.convert_mbox(str(root / "a.mbox"), output_directory=str(destination), dry_run=True)
+    )
+    assert planned["skipped"] == 1 and not (root / "new").exists()
+
+    assert json.loads(mcp_server.convert_mbox(str(root / "a.mbox"), output_directory=str(destination)))["converted"] == 1
+    assert destination.is_dir()
+
+
 def test_mcp_directory_missing_output_is_still_created(root: Path) -> None:
     (root / "d").mkdir()
     (root / "d" / "a.eml").write_bytes(EML)

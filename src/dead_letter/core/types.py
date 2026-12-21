@@ -8,6 +8,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+from dead_letter.core._paths import resolve_path
+
 
 class ZoneKind(StrEnum):
     """Semantic zone categories used by the thread/zoning stage."""
@@ -309,8 +311,8 @@ class ConvertResult:
     html_repair_available: bool | None = None
 
     def __post_init__(self) -> None:
-        self.source = self.source.resolve()
-        self.output = None if self.output is None else self.output.resolve()
+        self.source = resolve_path(self.source)
+        self.output = None if self.output is None else resolve_path(self.output)
         self.attachments = list(self.attachments)
 
 
@@ -331,8 +333,8 @@ class BundleResult:
     html_repair_available: bool | None = None
 
     def __post_init__(self) -> None:
-        self.source = self.source.resolve()
-        self.bundle = None if self.bundle is None else self.bundle.resolve()
-        self.markdown = None if self.markdown is None else self.markdown.resolve()
-        self.source_artifact = None if self.source_artifact is None else self.source_artifact.resolve()
-        self.attachments = [Path(path).resolve() for path in self.attachments]
+        self.source = resolve_path(self.source)
+        self.bundle = None if self.bundle is None else resolve_path(self.bundle)
+        self.markdown = None if self.markdown is None else resolve_path(self.markdown)
+        self.source_artifact = None if self.source_artifact is None else resolve_path(self.source_artifact)
+        self.attachments = [resolve_path(Path(path)) for path in self.attachments]

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ctypes
 from time import monotonic, sleep
+from typing import cast
 
 # Windows uses LLP64 even on 64-bit hosts. Explicit widths also let the ABI
 # contract tests run on POSIX, where ctypes.c_ulong can be eight bytes.
@@ -86,7 +87,7 @@ class _ExtendedLimits(ctypes.Structure):
 
 
 def _kernel32():
-    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    api = ctypes.WinDLL("kernel32", use_last_error=True)  # pyright: ignore[reportAttributeAccessIssue]  # Windows only
     for name, args, result in (
         ("CreateJobObjectW", [ctypes.c_void_p, ctypes.c_wchar_p], _HANDLE),
         (
@@ -149,9 +150,9 @@ class WindowsJob:
         self._api = _kernel32()
         self._handle = None
         self._cpu_limit = requested.BasicLimitInformation.PerJobUserTimeLimit
-        ctypes.set_last_error(0)
+        ctypes.set_last_error(0)  # pyright: ignore[reportAttributeAccessIssue]  # Windows only
         self._handle = self._api.CreateJobObjectW(None, name)
-        error = ctypes.get_last_error()
+        error = ctypes.get_last_error()  # pyright: ignore[reportAttributeAccessIssue]  # Windows only
         if not self._handle:
             raise OSError("Could not create worker job")
         try:
@@ -193,7 +194,7 @@ class WindowsJob:
 
     def verify_joined(self) -> None:
         # Lifetime count includes a departed interpreter behind a venv launcher.
-        if not self._accounting(self._handle).TotalProcesses:
+        if not self._accounting(cast(int, self._handle)).TotalProcesses:
             raise OSError("Worker did not join its job")
 
     def cpu_exceeded(self, *, failed: bool = False) -> bool:
@@ -208,7 +209,7 @@ class WindowsJob:
             return True
         # The process handle can be signaled before the job. Compare user time
         # since the limit was set; both values use 100-ns ticks.
-        return failed and self._accounting(self._handle).ThisPeriodTotalUserTime >= self._cpu_limit
+        return failed and self._accounting(cast(int, self._handle)).ThisPeriodTotalUserTime >= self._cpu_limit
 
     def _accounting(self, handle: int) -> _BasicAccounting:
         info = _BasicAccounting()

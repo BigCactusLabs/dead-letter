@@ -8,14 +8,15 @@ import logging
 import os
 import stat
 import threading
+import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import copy_context
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
-from uuid import uuid4
+from typing import Any, Literal, cast
+from uuid import UUID, uuid4
 
 from dead_letter.backend.filesystem import path_is_dir, path_is_file, resolve_user_path
 from dead_letter.backend.mbox_jobs import (
@@ -159,6 +160,46 @@ class ReservedDir:
         return self.path.name.startswith("_batch-") and self.path.parent == self.inbox_root
 
 
+# Another running server may have just reserved an empty directory; its upload
+# fills the directory long before this.
+_STALE_BATCH_DIR_SECONDS = 60 * 60
+
+
+def _is_batch_dir_name(name: str) -> bool:
+    """True for exactly the ``_batch-<uuid4()>`` form POST /api/import-batch creates."""
+    prefix, token = name[:7], name[7:]
+    try:
+        parsed = UUID(token)
+    except ValueError:
+        return False
+    return prefix == "_batch-" and parsed.version == 4 and str(parsed) == token
+
+
+def remove_stale_batch_dirs(inbox_root: Path) -> None:
+    """Remove empty batch directories an earlier server process left in the Inbox.
+
+    Reservations are held in memory, so a crash or restart forgets them. Only
+    ``rmdir`` is used: a directory that still holds mail is never removed.
+    """
+    try:
+        with os.scandir(inbox_root) as entries:
+            candidates = [entry for entry in entries if _is_batch_dir_name(entry.name)]
+    except OSError:
+        return
+    now = time.time()
+    for entry in candidates:
+        try:
+            info = os.lstat(entry.path)
+            if (
+                stat.S_ISDIR(info.st_mode)
+                and not entry.is_junction()
+                and now - info.st_mtime > _STALE_BATCH_DIR_SECONDS
+            ):
+                os.rmdir(entry.path)
+        except OSError:
+            continue
+
+
 @dataclass(slots=True)
 class MboxSlotReservation:
     """An archive slot reserved before a job exists, such as during an upload.
@@ -192,7 +233,7 @@ def _build_and_write_report(
     job_id: str,
     *,
     entries: list,
-    options: dict[str, object],
+    options: dict[str, Any],
     job_status: str,
     duration_ms: int,
     input_path: str,
@@ -757,8 +798,9 @@ class JobManager:
                 if action == _RETRY_WITH_HTML_REPAIR
                 else {"allow_fallback_on_html_error": True}
             )
-            request = record.request.model_copy(
-                update={"options": record.request.options.model_copy(update=option_updates)}
+            original = cast(JobCreateRequest, record.request)
+            request = original.model_copy(
+                update={"options": original.options.model_copy(update=option_updates)}
             )
             origin = record.origin
 
@@ -996,10 +1038,11 @@ class JobManager:
     @staticmethod
     def _safe_report_source(record: _JobRecord, item: Path) -> str:
         try:
+            request = cast(JobCreateRequest, record.request)
             return report_source_for_path(
                 item,
-                input_path=record.request.input_path,
-                mode=record.request.mode,
+                input_path=request.input_path,
+                mode=request.mode,
             )
         except Exception as exc:
             logger.warning(
@@ -1026,7 +1069,8 @@ class JobManager:
                 stage="backend",
             )
         )
-        if record.request.options.report:
+        request = cast(JobCreateRequest, record.request)
+        if request.options.report:
             from dead_letter.core.report import ReportEntry
             record.report_entries.append(ReportEntry(
                 source=JobManager._safe_report_source(record, item),
@@ -1039,7 +1083,8 @@ class JobManager:
     def _record_conversion_result_locked(
         record: _JobRecord, item: Path, result: BundleResult, diagnostics: dict[str, object] | None,
     ) -> None:
-        if record.request.mode == "file":
+        request = cast(JobCreateRequest, record.request)
+        if request.mode == "file":
             record.diagnostics = None if diagnostics is None else QualityDiagnostics.model_validate(diagnostics)
 
         if result.success:
@@ -1048,9 +1093,9 @@ class JobManager:
                 record.summary.skipped += 1
             else:
                 record.summary.written += 1
-            if record.request.mode == "file" and result.bundle is not None:
+            if request.mode == "file" and result.bundle is not None:
                 record.output_location.bundle_path = str(result.bundle)
-            if record.request.options.report:
+            if request.options.report:
                 from dead_letter.core.report import ReportEntry
                 diag_dict = diagnostics if isinstance(diagnostics, dict) else None
                 record.report_entries.append(ReportEntry(
@@ -1067,7 +1112,7 @@ class JobManager:
             record.progress.failed += 1
             record.summary.errors += 1
             record.errors.append(bundle_result_to_error(result))
-            if record.request.options.report:
+            if request.options.report:
                 from dead_letter.core.report import ReportEntry
                 record.report_entries.append(ReportEntry(
                     source=JobManager._safe_report_source(record, item),
@@ -1075,15 +1120,15 @@ class JobManager:
                     success=False,
                     error={"code": result.error_code or "unknown", "message": result.error or "", "stage": "core"},
                 ))
-            if record.request.mode == "file" and result.error_code == "html_markdown_failed":
+            if request.mode == "file" and result.error_code == "html_markdown_failed":
                 if (
                     result.html_repair_available is True
-                    and not record.request.options.allow_html_repair_on_panic
+                    and not request.options.allow_html_repair_on_panic
                 ):
                     record.recovery_actions = [dict(_HTML_REPAIR_ACTION)]
                 elif (
                     result.plain_text_fallback_available is True
-                    and not record.request.options.allow_fallback_on_html_error
+                    and not request.options.allow_fallback_on_html_error
                 ):
                     record.recovery_actions = [dict(_HTML_FALLBACK_ACTION)]
                 else:
@@ -1180,7 +1225,7 @@ class JobManager:
                             if item is None:
                                 return
                             record.progress.current = str(item)
-                            request = record.request
+                            request = cast(JobCreateRequest, record.request)
                     except asyncio.CancelledError:
                         # Cancelled before taking a file, so none was started.
                         request_cancel()
@@ -1278,13 +1323,14 @@ class JobManager:
 
         # Seal the cancel decision and capture report inputs in one critical
         # section. Keep the job running until its report has been published.
-        report_inputs: dict[str, object] | None = None
+        report_inputs: dict[str, Any] | None = None
         async with locked():
+            request = cast(JobCreateRequest, record.request)
             if record.status in TERMINAL_STATUSES:
                 final_status: JobStatus | None = None
             elif record.cancel_requested:
                 final_status = "cancelled"
-            elif record.request.mode == "file" and record.summary.errors > 0:
+            elif request.mode == "file" and record.summary.errors > 0:
                 final_status = "failed"
             elif record.summary.errors > 0:
                 final_status = "completed_with_errors"
@@ -1292,15 +1338,15 @@ class JobManager:
                 final_status = "succeeded"
 
             record.eml_cancellation_sealed = True
-            if record.request.options.report:
+            if request.options.report:
                 started = record.started_at or record.created_at
                 report_inputs = {
                     "entries": record.report_entries,
-                    "options": record.request.options.model_dump(),
+                    "options": request.options.model_dump(),
                     "job_status": final_status or record.status,
                     "duration_ms": int((datetime.now(UTC) - started).total_seconds() * 1000),
-                    "input_path": record.request.input_path,
-                    "input_mode": record.request.mode,
+                    "input_path": request.input_path,
+                    "input_mode": request.mode,
                     "total": record.progress.total,
                     "cabinet_root": Path(record.cabinet_root),
                 }

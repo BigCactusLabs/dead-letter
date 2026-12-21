@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from dead_letter.backend import settings as settings_module
 from dead_letter.backend.api import create_app
 from dead_letter.backend.filesystem import FilesystemBrowser
 from dead_letter.backend.settings import SettingsStore
@@ -128,6 +129,59 @@ def test_unusable_folder_reports_folder_missing(tmp_path, caplog, folders):
     payload = _get(tmp_path, settings_path, caplog)
     _assert_load_error(payload, "settings_folder_missing", SECRET, str(tmp_path))
     _assert_one_private_warning(caplog, settings_path, "settings_folder_missing", SECRET)
+
+
+@pytest.mark.parametrize("field", ["inbox", "cabinet"])
+def test_saved_folder_resolving_to_a_non_utf8_name_reports_folder_missing(tmp_path, caplog, monkeypatch, field):
+    alias = tmp_path / f"alias-{SECRET}"
+    folders = {"inbox": str(tmp_path / "Inbox"), "cabinet": str(tmp_path / "Cabinet"), field: str(alias)}
+    settings_path = tmp_path / "settings.json"
+    _write_folders(settings_path, folders["inbox"], folders["cabinet"])
+    real = settings_module.resolve_path
+
+    def resolve(path: Path) -> Path:
+        # What a symlink to a directory named b"caf\xe9" resolves to on POSIX.
+        return tmp_path / "caf\udce9" if Path(path) == alias else real(path)
+
+    monkeypatch.setattr(settings_module, "resolve_path", resolve)
+
+    payload = _get(tmp_path, settings_path, caplog)
+    _assert_load_error(payload, "settings_folder_missing", SECRET, str(tmp_path), "caf")
+    _assert_one_private_warning(caplog, settings_path, "settings_folder_missing", SECRET, "caf")
+
+
+@pytest.mark.parametrize("field", ["inbox", "cabinet"])
+def test_saved_folder_replaced_by_a_real_non_utf8_symlink_reports_folder_missing(tmp_path, caplog, field):
+    raw_path = os.path.join(os.fsencode(tmp_path), b"caf\xe9")
+    try:
+        os.mkdir(raw_path)
+    except (OSError, UnicodeDecodeError) as exc:
+        pytest.skip(f"this filesystem refuses a name that is not valid UTF-8: {exc}")
+    if b"caf\xe9" not in os.listdir(os.fsencode(tmp_path)):
+        pytest.skip("this filesystem rewrites a name that is not valid UTF-8")
+    settings_path = tmp_path / "settings.json"
+    folders = {"inbox": tmp_path / "Inbox", "cabinet": tmp_path / "Cabinet"}
+    SettingsStore(settings_path).save(inbox_path=folders["inbox"], cabinet_path=folders["cabinet"])
+    folders[field].rmdir()
+    os.symlink(raw_path, os.fsencode(folders[field]))
+
+    payload = _get(tmp_path, settings_path, caplog)
+    _assert_load_error(payload, "settings_folder_missing", str(tmp_path), "caf")
+    _assert_one_private_warning(caplog, settings_path, "settings_folder_missing", "caf")
+
+
+def test_saved_folders_with_valid_non_ascii_names_still_load(tmp_path, caplog):
+    inbox, cabinet = tmp_path / "caf\u00e9", tmp_path / "\U0001f4e7"
+    inbox.mkdir()
+    cabinet.mkdir()
+    settings_path = tmp_path / "settings.json"
+    _write_folders(settings_path, str(inbox), str(cabinet))
+    assert _get(tmp_path, settings_path, caplog) == {
+        "configured": True,
+        "inbox_path": str(inbox.resolve()),
+        "cabinet_path": str(cabinet.resolve()),
+    }
+    assert caplog.records == []
 
 
 @pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), reason="needs POSIX perms")

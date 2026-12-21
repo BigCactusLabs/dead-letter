@@ -11,12 +11,13 @@ import sys
 import shutil
 import stat
 from collections import Counter, deque
-from collections.abc import Container, Iterator
+from collections.abc import Container, Generator, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePath, PureWindowsPath
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from urllib.parse import unquote
 
+from dead_letter.core._paths import resolve_path
 from dead_letter.core.attribution import annotate_quoted_zones
 from dead_letter.core.calendar import MAX_CALENDAR_PARSE_BYTES, summarize_calendar_parts_with_skips
 from dead_letter.core.code_fences import CodeFenceVault, may_contain_fence
@@ -101,7 +102,7 @@ class HtmlMarkdownFailure(RuntimeError):
 
 
 def _validate_source(path: str | Path) -> Path:
-    source = Path(path).expanduser().resolve()
+    source = resolve_path(Path(path).expanduser())
     if not source.exists():
         raise FileNotFoundError(str(source))
     if source.suffix.lower() != ".eml":
@@ -111,7 +112,7 @@ def _validate_source(path: str | Path) -> Path:
 
 def _source_hint(path: str | Path) -> Path:
     try:
-        return Path(path).expanduser().resolve()
+        return resolve_path(Path(path).expanduser())
     except OSError:
         return Path(path).expanduser()
 
@@ -1362,7 +1363,7 @@ def _attached_message_sender(parsed: ParsedEmail) -> str:
     return parsed.sender
 
 
-def _parse_options(options: ConvertOptions, include_attachment_payloads: bool) -> dict[str, bool]:
+def _parse_options(options: ConvertOptions, include_attachment_payloads: bool) -> dict[str, Any]:
     return {
         "include_attachment_payloads": include_attachment_payloads,
         "include_inline_data_uris": options.embed_inline_images,
@@ -1447,14 +1448,14 @@ def _source_xattrs(fd: int) -> dict[str, bytes]:
     if not hasattr(os, "listxattr"):
         return attrs
     try:
-        names = os.listxattr(fd)
+        names = os.listxattr(fd)  # pyright: ignore[reportAttributeAccessIssue]  # Linux xattrs
     except OSError as exc:
         if exc.errno in _XATTR_UNAVAILABLE:
             return attrs
         raise
     for name in names:
         try:
-            attrs[name] = os.getxattr(fd, name)
+            attrs[name] = os.getxattr(fd, name)  # pyright: ignore[reportAttributeAccessIssue]  # Linux xattrs
         except OSError as exc:
             if exc.errno not in _XATTR_SKIPPABLE:
                 raise
@@ -1474,7 +1475,7 @@ def _write_source_artifact(
     # Install attributes, including access ACLs, before making the copy read-only.
     for name, value in attrs.items():
         try:
-            os.setxattr(target, name, value)
+            os.setxattr(target, name, value)  # pyright: ignore[reportAttributeAccessIssue]  # Linux xattrs
         except OSError as exc:
             if exc.errno not in _XATTR_SET_SKIPPABLE:
                 raise
@@ -1557,7 +1558,7 @@ def _write_attachment_parts(parts: list[AttachmentPart], target_dir: Path) -> li
     return written
 
 
-def _iter_tree_entries(root: Path) -> Iterator[Path]:
+def _iter_tree_entries(root: Path) -> Generator[Path, None, None]:
     """Yield every entry below ``root`` lazily, without following directory symlinks.
 
     Each directory's entries are read one at a time from an open
@@ -1819,6 +1820,7 @@ def convert_to_bundle_with_diagnostics(
             and isinstance(attachment_counts, dict)
             and attachment_counts.get("retained", 0) < attachment_counts.get("referenced", 0)
         ):
+            diagnostics = cast("dict[str, Any]", diagnostics)
             summary_warnings = list(diagnostics.get("warnings") or [])
             summary_warnings.append(_attachment_discarded_with_source_deleted_warning())
             diagnostics["warnings"] = summary_warnings
@@ -1901,7 +1903,7 @@ def convert_dir(
     options: ConvertOptions | None = None,
 ) -> list[ConvertResult]:
     """Convert all .eml files in a directory tree with per-file result reporting."""
-    source_dir = Path(directory).expanduser().resolve()
+    source_dir = resolve_path(Path(directory).expanduser())
     if not source_dir.exists():
         raise FileNotFoundError(str(source_dir))
     if not source_dir.is_dir():

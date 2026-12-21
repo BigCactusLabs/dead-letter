@@ -7,7 +7,7 @@ import json
 import re
 import shutil
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import closing
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -15,6 +15,7 @@ from typing import Any
 
 import mailparser
 
+from dead_letter.core._paths import resolve_path
 from dead_letter.core._pipeline import (
     _build_rendered_markdown,
     _collision_safe_bundle_dir,
@@ -250,7 +251,7 @@ def convert_mbox(
     max_output_mib: int | None = None,
     resume: bool = False,
     cancel_requested: Callable[[], bool] | None = None,
-) -> Iterator[MboxConversion]:
+) -> Generator[MboxConversion, None, None]:
     """Lazily convert an immutable exported mailbox; never delete the archive.
 
     A result with ``mbox is None`` is a fatal archive-level failure, not another
@@ -320,7 +321,7 @@ def _convert_mbox(
     cancel_requested: Callable[[], bool] | None = None,
     container: Path | None = None,
     staged: Any = None,
-) -> Iterator[MboxConversion]:
+) -> Generator[MboxConversion, None, None]:
     # Both public importers use this pipeline; only the provenance differs.
     # staged is archive staging's internal StagedDigest, used only by resume.
     if cancel_requested is not None and not callable(cancel_requested):
@@ -329,17 +330,17 @@ def _convert_mbox(
     budgets = _worker_budgets(timeout_seconds, memory_limit_mib, cpu_seconds, max_output_mib)
     if budgets is not None:
         from dead_letter.core.mbox_isolation import convert_record_isolated
-    source = Path(path).expanduser().resolve()
+    source = resolve_path(Path(path).expanduser())
     opts = options or ConvertOptions()
     if opts.delete_eml:
         raise ValueError("--delete-eml is not supported for MBOX; the archive is always preserved")
     if unescape not in {"preserve", "mboxrd", "mboxo", "mboxcl", "mboxcl2"}:
         raise ValueError(f"Unsupported MBOX unescape mode: {unescape}")
-    root = Path(output).expanduser().resolve() if output is not None else source.with_suffix(".markdown")
+    root = resolve_path(Path(output).expanduser()) if output is not None else source.with_suffix(".markdown")
     if root == source or root.suffix.lower() == ".md" or (root.exists() and not root.is_dir()):
         raise ValueError("MBOX output must be a directory distinct from the source")
     label = Path(archive["member_name"]) if archive is not None else source
-    provenance_options = {"archive": archive} if archive is not None else {}
+    provenance_options: dict[str, Any] = {"archive": archive} if archive is not None else {}
     opts = replace(opts, delete_eml=False)
     if type(resume) is not bool:
         raise ValueError("MBOX resume must be a boolean")
@@ -358,12 +359,12 @@ def _convert_mbox(
         )
         return
     try:
-        cancel_options = {"cancel_requested": cancel_requested} if cancel_requested is not None else {}
+        cancel_options: dict[str, Any] = {"cancel_requested": cancel_requested} if cancel_requested is not None else {}
         with closing(iter_mbox(source, limits=limits, unescape=unescape, **cancel_options)) as records:
             for record in records:
                 _raise_if_cancelled(cancel_requested)
                 if timeout_seconds is not None and record.path is not None:
-                    yield convert_record_isolated(
+                    yield convert_record_isolated(  # pyright: ignore[reportPossiblyUnboundVariable]  # A timeout implies worker budgets.
                         record, label, root, opts, bundles=bundles,
                         unescape=unescape, timeout=timeout_seconds, budgets=budgets,
                         **provenance_options, **cancel_options,

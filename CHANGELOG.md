@@ -154,6 +154,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (#402).
 - Keep LF line endings in generated Markdown on Windows for standalone messages,
   MBOX imports and bundles.
+- HTTP API responses that contain a file name that is not valid UTF-8, such as
+  `GET /api/fs/list` and job status, no longer fail with a `500`. Each
+  undecodable byte is shown as a `\udce9`-style escape, the form error
+  responses already use. That form cannot be sent back as a request path, so
+  `input_path` in `GET /api/fs/list` is `null` for such a file (#407).
+- `PUT /api/settings` refuses an Inbox or Cabinet that resolves to a name that
+  is not valid UTF-8 with `400 invalid_request` and leaves the saved settings
+  unchanged (#407).
+- MCP `convert_mbox` checks `output_directory` once before it reads the
+  archive, also in a dry run, and reports an unusable one as
+  `Cannot create output_directory <path>: <reason>`, as `convert_directory`
+  does (#407).
+- The web server removes empty `_batch-<uuid>` folders that an earlier run left
+  directly in the Inbox. It does this at startup, only for folders last changed
+  more than one hour ago, and never removes a folder that still has files in it
+  (#407).
+- A symlink loop as an MBOX, ZIP or `.eml` source, or as `--output`, now gives
+  the same output and exit status on Python 3.12 as on 3.13 and later (#407).
+- `strip_signatures` and `strip_disclaimers` no longer cut at a `--` line or a
+  disclaimer label inside a closed code fence in a plain-text body, which
+  removed the rest of the code and left the fence open over later sections
+  (#401).
+- Plain-text bodies can no longer forge section headings. Outside closed code
+  fences, a line such as `## Attached message from …` is written as `\## …`, a
+  line of only `-` or `=` directly under text is escaped (so a signature
+  delimiter there appears as `\-- `), and a code fence that is never closed is
+  escaped so it cannot turn later sections into code (#401).
+- Unnamed `text/*` parts other than `text/plain` and `text/html` (for example
+  `text/csv`) are no longer dropped without a warning. A part that is neither
+  rendered as the body nor another rendition of a visible body in
+  `multipart/alternative` is now saved as an attachment with a generated name.
+  An unnamed Markdown or vCard (`text/x-vcard`) attachment now gets the
+  extension `.md` or `.vcf` instead of `.bin` (#414).
+- Attachment filenames and the names of attached messages are decoded once, by
+  the same rules for every kind of part. A name whose text looks like an
+  encoded word is no longer decoded a second time, a named attachment is no
+  longer listed twice when the parsers read its name differently, and a folded
+  filename no longer gets underscores at the fold (#414).
+- A malformed base64 encoded word in a `Subject` no longer stops the valid
+  encoded words around it from being decoded. Only the malformed word is kept
+  as written (#414).
+- Raw UTF-8 text beside an encoded word in a `Subject` or attachment filename
+  is no longer corrupted (#414).
+- When a message has no plain or HTML text and several other text parts (such
+  as CSV and vCard) are shown as its body, a blank line separates them. The
+  line `--- mail_boundary ---` is no longer inserted between them (#416).
+- An unnamed PDF, image or other binary part of a message without plain or HTML
+  text is no longer also shown in the body as unreadable characters. It is
+  still saved as an attachment. Readable parts such as JSON or XML are still
+  shown and attached (#416).
+- Saved workflow settings whose Inbox or Cabinet now resolves to a name that is
+  not valid UTF-8 are reported as `settings_folder_missing`. Before,
+  `GET /api/settings` showed an escaped path that could not be sent back
+  (#416).
+- Experimental analysis reports `source_read_failed` for an `.eml` path that is
+  a symlink loop on every supported Python version. Python 3.12 reported
+  `normalization_failed` (#416).
 
 ## [0.4.13] - 2026-12-15
 

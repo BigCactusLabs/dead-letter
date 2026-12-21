@@ -11,6 +11,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+from dead_letter.core._paths import resolve_path as resolve_path
+
 
 def expand_user_path(path: str | Path, *, label: str = "path") -> Path:
     """Expand a leading ``~`` or ``~user`` in a caller-supplied path.
@@ -23,20 +25,6 @@ def expand_user_path(path: str | Path, *, label: str = "path") -> Path:
         return Path(path).expanduser()
     except RuntimeError as exc:
         raise ValueError(f"{label} names a home directory that cannot be determined") from exc
-
-
-def resolve_path(path: Path) -> Path:
-    """``Path.resolve()`` with the Python 3.13+ result for a symlink loop.
-
-    Python 3.12 raises RuntimeError for a loop; 3.13+ returns the non-strict
-    ``os.path.realpath`` result, which this returns on every version, so the
-    loop is refused only when the path is used. NUL bytes and lone surrogates
-    still raise ValueError (UnicodeEncodeError).
-    """
-    try:
-        return path.resolve()
-    except RuntimeError:
-        return Path(os.path.realpath(path))
 
 
 def resolve_user_path(path: str | Path, *, label: str = "path") -> Path:

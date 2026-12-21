@@ -6,13 +6,15 @@ import hashlib
 import os
 import re
 import stat
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import closing
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import BinaryIO, Literal
+
+from dead_letter.core._paths import resolve_path
 
 UnescapeMode = Literal["preserve", "mboxrd", "mboxo", "mboxcl", "mboxcl2"]
 # Opt-in Content-Length dialects; never auto-detected from the archive.
@@ -224,7 +226,7 @@ def iter_mbox(
     limits: MboxLimits | None = None,
     unescape: UnescapeMode = "preserve",
     cancel_requested: Callable[[], bool] | None = None,
-) -> Iterator[MboxRecord]:
+) -> Generator[MboxRecord, None, None]:
     """Yield one disk-backed EML at a time, with no mailbox-wide index.
 
     Use ``contextlib.closing`` when stopping early. Oversized records are drained
@@ -269,7 +271,7 @@ def _frame_mbox(
     cancel_requested: Callable[[], bool] | None = None,
     defer: Callable[[int], bool] | None = None,
     expected_signature: tuple[int, int, int, int] | None = None,
-) -> Iterator[tuple[MboxRecord, Callable[[], Path] | None]]:
+) -> Generator[tuple[MboxRecord, Callable[[], Path] | None], None, None]:
     """The ``iter_mbox`` framer, yielding ``(record, materialize)`` pairs.
 
     When ``defer(index)`` is true, that record is framed and hashed without
@@ -288,7 +290,7 @@ def _frame_mbox(
     if unescape not in {"preserve", "mboxrd", "mboxo", "mboxcl", "mboxcl2"}:
         raise ValueError(f"Unsupported MBOX unescape mode: {unescape}")
     limits = limits or MboxLimits()
-    source = Path(path).expanduser().resolve()
+    source = resolve_path(Path(path).expanduser())
     if not source.is_file():
         raise ValueError(f"Expected a regular exported MBOX file: {source}")
 
