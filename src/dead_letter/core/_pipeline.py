@@ -13,10 +13,12 @@ import stat
 from collections import Counter, deque
 from collections.abc import Container, Generator, Iterator
 from dataclasses import dataclass, replace
+from html import unescape
 from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any, Literal, cast
 from urllib.parse import unquote
 
+from dead_letter.core._html_parser import parse_html
 from dead_letter.core._paths import resolve_path
 from dead_letter.core.attachments import has_reserved_device_stem
 from dead_letter.core.attribution import annotate_quoted_zones
@@ -39,6 +41,7 @@ from dead_letter.core.hidden_text import (
     strip_hidden_html,
 )
 from dead_letter.core.html_conversation import segment_html_conversation
+from dead_letter.core.html_to_markdown_adapter import _serialize_tree
 from dead_letter.core.image_filter import cid_url_target, filter_images_with_remaining_cids
 from dead_letter.core.mime import (
     CandidateChangedError,
@@ -294,6 +297,14 @@ def _cid_reference_matches(markdown: str) -> Iterator[re.Match[str]]:
     yield from flush()
 
 
+def _follows_escape(text: str, start: int) -> bool:
+    """Whether the character at *start* is escaped by a backslash before it."""
+    run = start
+    while run and text[run - 1] == "\\":
+        run -= 1
+    return (start - run) % 2 == 1
+
+
 def _rewrite_inline_image_refs(
     markdown: str,
     parsed: ParsedEmail,
@@ -323,7 +334,11 @@ def _rewrite_inline_image_refs(
         image = match.group("image")
         if image is None:
             return embed(match)
-        if _content_id_for(match.group("image_cid"), content_ids) in _stripped:
+        # "\![x](cid:a)" is a "!" and a link: only an image is removed.
+        if (
+            _content_id_for(match.group("image_cid"), content_ids) in _stripped
+            and not _follows_escape(markdown, match.start())
+        ):
             return ""
         # Not stripped: its alt text and target are still embedding candidates.
         return _CID_TARGET_RE.sub(embed, image) if data_uris else image
@@ -337,6 +352,106 @@ def _rewrite_inline_image_refs(
         copied = match.end()
     parts.append(markdown[copied:])
     return "".join(parts)
+
+
+_CID_MASK_RANGES = ((0xE000, 0xF900), (0xF0000, 0xFFFFE), (0x100000, 0x10FFFE))
+
+
+def _mask_cid_text(html: str) -> tuple[str, str] | None:
+    """Hide each ``cid:`` that *html* spells in text, alt text or titles.
+
+    The colon becomes a private-use character that *html* does not hold, which
+    is returned with the new HTML, so that only the destinations of real
+    images and links read as references in the Markdown. Text split over
+    several elements counts as one text, without its white space. Returns the
+    HTML as it is and "" when there is no such text, and None when every
+    private-use character is taken.
+    """
+    tree = parse_html(html)
+    root = tree.root
+    if root is None:
+        return html, ""
+    found: list[tuple[Any, str | None, str, list[int]]] = []
+    tail = ""
+
+    def colons(text: str) -> list[int]:
+        nonlocal tail
+        positions = []
+        start = 0
+        while (colon := text.find(":", start)) != -1:
+            before = "".join(text[max(start, colon - 16):colon].split())
+            if len(before) < 3:
+                before = "".join((tail + text[start:colon]).split())
+            if before[-3:].lower() == "cid":
+                positions.append(colon)
+            tail = ""
+            start = colon + 1
+        tail = "".join((tail + text[start:]).split())[-3:]
+        return positions
+
+    for node in root.traverse(include_text=True):
+        if node.tag == "-text":
+            text = node.text_content or ""
+            if positions := colons(text):
+                found.append((node, None, text, positions))
+        elif node.tag in ("img", "a"):
+            outer = tail
+            for name in ("alt", "title"):
+                tail = ""
+                value = node.attributes.get(name) or ""
+                if positions := colons(value):
+                    found.append((node, name, value, positions))
+            tail = outer
+    if not found:
+        return html, ""
+    present = set(unescape(html))
+    mask = next(
+        (chr(code) for start, stop in _CID_MASK_RANGES for code in range(start, stop) if chr(code) not in present), None
+    )
+    if mask is None:
+        return None
+    for node, name, text, positions in found:
+        parts = [text[begin + 1:end] for begin, end in zip([-1, *positions], [*positions, len(text)])]
+        if name is None:
+            node.replace_with(mask.join(parts))
+        else:
+            node.attrs[name] = mask.join(parts)
+    return _serialize_tree(tree, html), mask
+
+
+def _html_to_markdown_with_cids(
+    html: str,
+    parsed: ParsedEmail,
+    options: ConvertOptions,
+    stripped_cids: set[str],
+    *,
+    include_raw_html: bool,
+    already_sanitized: bool,
+    detect_quotes: bool,
+) -> Any:
+    """Convert HTML to Markdown and rewrite the inline references of its elements."""
+    rewrites = bool(stripped_cids or (options.embed_inline_images and parsed.inline_cid_to_data_uri))
+    masked = _mask_cid_text(html) if rewrites else (html, "")
+    source, mask = masked or (html, "")
+    result = _call_with_optional_flags(
+        html_to_markdown,
+        _DEFAULT_HTML_TO_MARKDOWN,
+        source,
+        fixed_kwargs={"include_raw_html": include_raw_html},
+        already_sanitized=already_sanitized,
+        detect_quotes=detect_quotes,
+    )
+    if masked is None:
+        # Text cannot be told from real references: leave them all as written.
+        return result
+    result.markdown = _rewrite_inline_image_refs(
+        result.markdown, parsed, embed_inline_images=options.embed_inline_images, stripped_cids=stripped_cids
+    )
+    if mask:
+        result.markdown = result.markdown.replace(mask, ":")
+        if result.raw_html is not None:
+            result.raw_html = html if already_sanitized else result.raw_html.replace(mask, ":")
+    return result
 
 
 def _exclude_stripped_inline_attachments(
@@ -524,11 +639,12 @@ def _threaded_content_from_conversation(
         if zone.source_kind == "html":
             # Zone fragments were reconstructed via DOM slicing/wrapping; always re-sanitize.
             # Quote patterns are discarded by Path A, so skip quote-pattern traversal.
-            html_result = _call_with_optional_flags(
-                html_to_markdown,
-                _DEFAULT_HTML_TO_MARKDOWN,
+            html_result = _html_to_markdown_with_cids(
                 zone.content,
-                fixed_kwargs={"include_raw_html": False},
+                parsed,
+                options,
+                stripped_cids or set(),
+                include_raw_html=False,
                 already_sanitized=False,
                 detect_quotes=False,
             )
@@ -556,12 +672,6 @@ def _threaded_content_from_conversation(
                 if protected is None:
                     return None, None, None
                 content = protected
-            content = _rewrite_inline_image_refs(
-                content,
-                parsed,
-                embed_inline_images=options.embed_inline_images,
-                stripped_cids=stripped_cids,
-            )
         content = content.strip()
         if not content:
             continue
@@ -748,11 +858,9 @@ def _split_path_b_quoted_zone(zones: list[ConversationZone]) -> list[Conversatio
 
 def _html_markdown_zones(
     markdown: str,
-    parsed: ParsedEmail,
     options: ConvertOptions,
     *,
     quote_patterns: set[str],
-    stripped_cids: set[str],
 ) -> ThreadedContent:
     """Zones of a whole HTML-derived body, with its fenced code kept whole.
 
@@ -761,27 +869,18 @@ def _html_markdown_zones(
     When the code cannot be hidden or restored safely, the body is one zone
     and no history is split.
     """
-
-    def rewrite(text: str) -> str:
-        return _rewrite_inline_image_refs(
-            text,
-            parsed,
-            embed_inline_images=options.embed_inline_images,
-            stripped_cids=stripped_cids,
-        )
-
     if not may_contain_fence(markdown):
-        return build_zones(rewrite(markdown), quote_patterns=quote_patterns, options=options, source_kind="html")
+        return build_zones(markdown, quote_patterns=quote_patterns, options=options, source_kind="html")
     vault = CodeFenceVault.for_texts([markdown])
     protected = vault.protect(markdown) if vault is not None else None
     if vault is not None and protected is not None:
-        threaded = build_zones(rewrite(protected), quote_patterns=quote_patterns, options=options, source_kind="html")
+        threaded = build_zones(protected, quote_patterns=quote_patterns, options=options, source_kind="html")
         zones = vault.restore_zones(threaded.zones)
         if zones is not None:
             return ThreadedContent(zones=zones)
     metadata = {"quote_patterns": ",".join(sorted(quote_patterns))} if quote_patterns else {}
     return ThreadedContent(
-        zones=[Zone(kind=ZoneKind.BODY, content=rewrite(markdown).strip(), source_kind="html", metadata=metadata)]
+        zones=[Zone(kind=ZoneKind.BODY, content=markdown.strip(), source_kind="html", metadata=metadata)]
     )
 
 
@@ -1061,11 +1160,12 @@ def _build_pipeline_snapshot(
             sanitized_for_fallback = sanitized_html_body or ""
             if html_failure_message is None:
                 try:
-                    html_result = _call_with_optional_flags(
-                        html_to_markdown,
-                        _DEFAULT_HTML_TO_MARKDOWN,
+                    html_result = _html_to_markdown_with_cids(
                         sanitized_for_fallback,
-                        fixed_kwargs={"include_raw_html": options.include_raw_html},
+                        parsed,
+                        options,
+                        stripped_cids,
+                        include_raw_html=options.include_raw_html,
                         already_sanitized=True,
                         detect_quotes=True,
                     )
@@ -1087,11 +1187,12 @@ def _build_pipeline_snapshot(
                         sanitized_for_fallback,
                         already_sanitized=True,
                     )
-                    html_result = _call_with_optional_flags(
-                        html_to_markdown,
-                        _DEFAULT_HTML_TO_MARKDOWN,
+                    html_result = _html_to_markdown_with_cids(
                         repaired_html,
-                        fixed_kwargs={"include_raw_html": options.include_raw_html},
+                        parsed,
+                        options,
+                        stripped_cids,
+                        include_raw_html=options.include_raw_html,
                         already_sanitized=False,
                         detect_quotes=True,
                     )
@@ -1138,10 +1239,8 @@ def _build_pipeline_snapshot(
         if threading_source_kind == "html":
             threaded = _html_markdown_zones(
                 text_for_threading,
-                parsed,
                 options,
                 quote_patterns=quote_patterns,
-                stripped_cids=stripped_cids,
             )
         else:
             threaded = build_zones(
