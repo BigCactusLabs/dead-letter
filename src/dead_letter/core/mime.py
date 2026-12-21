@@ -156,6 +156,19 @@ def is_appledouble_sidecar(path: Path) -> bool:
         raise
 
 
+def _wire_subject(message: Message) -> str:
+    """Decode each original Subject once, including duplicate fields."""
+    subjects = []
+    for name, value in message.raw_items():
+        if name.lower() != "subject":
+            continue
+        raw = value.replace("\r", "").replace("\n", "").encode("ascii", "surrogateescape")
+        subject = parse_subject(raw)
+        if subject:
+            subjects.append(subject)
+    return ", ".join(subjects)
+
+
 def _normalize_header_value(value: Any) -> str:
     if isinstance(value, str):
         return value
@@ -1231,7 +1244,6 @@ def parse_eml_bytes(
         # and MBOX callers already report as a per-message failure.
         raise RecursionError("message nesting too deep to parse") from exc
 
-    subject = parse_subject(_normalize_header_value(parsed.subject))
     sender = _resolve_sender(parsed)
 
     date_value: str | None
@@ -1242,6 +1254,7 @@ def parse_eml_bytes(
         date_value = parse_date(_normalize_header_value(headers.get("Date", "")))
 
     stdlib_message = BytesParser(policy=policy.default).parsebytes(raw)
+    subject = _wire_subject(stdlib_message)
     candidates = _collect_stdlib_attachment_candidates(stdlib_message)
     parser_message = getattr(parsed, "message", None)
     if not isinstance(parser_message, Message):

@@ -37,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Decode message subjects once from the wire, preserving literal encoded words
+  and malformed base64 subjects instead of dropping their text (#400).
+
 - Render `<`, `>` and `&` once in structured reply and forward headings from HTML
   email, as latest mode does; `Budget <draft>` no longer shows as `Budget &lt;draft>`.
 - Isolate delivery, disposition and feedback reports (`message/delivery-status`,
