@@ -48,9 +48,14 @@ jobs plus `packaging` and `email-bench-windows`. CI jobs also run
 outside `verify.py`.
 
 Individual commands remain listed in [Contributing](../../CONTRIBUTING.md).
-Source Python checks use `uv run --locked --no-sync pytest -n auto`: setup is
-explicit, suites parallelize across available CPU cores via `pytest-xdist`, and
+Source Python checks use `uv run --locked --no-sync pytest -n auto --dist=worksteal`:
+setup is explicit, suites parallelize across available CPU cores via
+`pytest-xdist` work stealing so slow modules do not strand idle workers, and
 a verification run does not silently refresh the development environment.
+When a run includes both pytest and non-pytest checks (`plugin-schema`,
+`agent-skills`, `frontend-tests`, `frontend-syntax`, `release-metadata`), the
+lightweight non-pytest checks run concurrently alongside pytest while
+preserving canonical output order.
 Schema/skill checks need Node/npm and `gh` with skill support (2.90+).
 Packaging resolves build/runtime dependencies and pinned `twine==7.0.0`, running
 the eight isolated profile probes up to four at a time while keeping

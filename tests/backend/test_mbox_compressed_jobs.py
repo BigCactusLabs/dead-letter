@@ -29,6 +29,32 @@ from .test_mbox_upload import _Body, _headers, _post
 
 MAIL = POSTMARK + MESSAGE + POSTMARK + MESSAGE.replace(b"Hello", b"Second")
 RESERVE = MBOX_UPLOAD_DISK_RESERVE_BYTES
+_REAL_WORKER_TEST_PREFIXES = ("test_local_compressed_job_has_flat_bundle_parity[",)
+
+
+@pytest.fixture(autouse=True)
+def _direct_conversion_unless_worker_smoke(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+    """Run archive/API/reserve tests in-process to avoid ~40 redundant worker spawns.
+
+    The `.zip` parity case keeps the real isolated worker path enabled here; worker
+    isolation, budgets, and crash recovery are covered in the dedicated core suites.
+    """
+    node_name = request.node.name
+    if node_name.startswith(_REAL_WORKER_TEST_PREFIXES) and ".zip" in node_name:
+        return
+    real_mbox = mbox_jobs.convert_mbox
+    real_archive = mbox_jobs.convert_mbox_archive
+
+    def direct_mbox(*args, **kwargs):
+        kwargs["timeout_seconds"] = None
+        return real_mbox(*args, **kwargs)
+
+    def direct_archive(*args, **kwargs):
+        kwargs["timeout_seconds"] = None
+        return real_archive(*args, **kwargs)
+
+    monkeypatch.setattr(mbox_jobs, "convert_mbox", direct_mbox)
+    monkeypatch.setattr(mbox_jobs, "convert_mbox_archive", direct_archive)
 
 
 def _archive(path: Path, entries=None) -> Path:

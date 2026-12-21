@@ -33,6 +33,30 @@ THREE = (
 )
 
 
+@pytest.fixture(autouse=True)
+def _direct_conversion_except_restart(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+    """Run resume state-machine tests in-process to avoid ~45 redundant worker spawns.
+
+    Simulated server restarts keep the real isolated worker path so the parent and
+    fresh server subprocess share the exact default worker-mode journal contract.
+    """
+    if request.node.name.startswith("test_resume_after_simulated_server_restart"):
+        return
+    real_mbox = mbox_jobs.convert_mbox
+    real_archive = mbox_jobs.convert_mbox_archive
+
+    def direct_mbox(*args, **kwargs):
+        kwargs["timeout_seconds"] = None
+        return real_mbox(*args, **kwargs)
+
+    def direct_archive(*args, **kwargs):
+        kwargs["timeout_seconds"] = None
+        return real_archive(*args, **kwargs)
+
+    monkeypatch.setattr(mbox_jobs, "convert_mbox", direct_mbox)
+    monkeypatch.setattr(mbox_jobs, "convert_mbox_archive", direct_archive)
+
+
 def _client(app) -> AsyncClient:
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765")
 

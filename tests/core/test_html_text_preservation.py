@@ -10,6 +10,7 @@ import pytest
 from dead_letter.core import convert, html_to_markdown_adapter
 from dead_letter.core._pipeline import _build_rendered_markdown
 from dead_letter.core.html_conversation import segment_html_conversation
+from dead_letter.core.render import serialize_markdown
 from dead_letter.core.types import ConvertOptions
 
 
@@ -32,10 +33,32 @@ def _render(tmp_path, html, mode):
     return result, body, elapsed
 
 
-def _render_best_of(tmp_path, html, mode, repeats=2):
-    samples = [_render(tmp_path, html, mode) for _ in range(repeats)]
-    result, body, _ = min(samples, key=lambda sample: sample[2])
-    return result, body, min(sample[2] for sample in samples)
+def _render_with_diagnostics(tmp_path, html, mode):
+    source = tmp_path / "synthetic.eml"
+    message = EmailMessage()
+    message["From"] = "sender@example.com"
+    message["Subject"] = "HTML text preservation"
+    message.set_content(html, subtype="html")
+    source.write_bytes(bytes(message))
+    started = perf_counter()
+    result, _parsed, rendered, diagnostics = _build_rendered_markdown(
+        source, ConvertOptions(thread_mode=mode)
+    )
+    body = serialize_markdown(rendered).split("---\n", 2)[2].strip()
+    elapsed = perf_counter() - started
+    assert result.success, result.error
+    return result, body, elapsed, diagnostics
+
+
+def _render_best_of(tmp_path, html, mode, *, threshold=2.0, repeats=2):
+    best = _render_with_diagnostics(tmp_path, html, mode)
+    for _ in range(repeats - 1):
+        if best[2] < threshold:
+            break
+        sample = _render_with_diagnostics(tmp_path, html, mode)
+        if sample[2] < best[2]:
+            best = sample
+    return best
 
 
 @pytest.mark.parametrize("mode", ["latest", "structured"])
@@ -165,8 +188,8 @@ def test_deep_html_keeps_text_at_every_level(tmp_path, mode, with_quote, tag, de
     if with_quote:
         html += QUOTE
 
-    render = _render_best_of if depth == 2000 else _render
-    result, body, elapsed = render(tmp_path, html, mode)
+    render = _render_best_of if depth == 2000 else _render_with_diagnostics
+    _result, body, elapsed, diagnostics = render(tmp_path, html, mode)
 
     assert re.findall(r"[LR]\d{5}|PAYLOAD", body) == [
         *(f"L{i:05d}" for i in range(depth)), "PAYLOAD",
@@ -174,7 +197,6 @@ def test_deep_html_keeps_text_at_every_level(tmp_path, mode, with_quote, tag, de
     ]
     assert body.count("OLD HISTORY") == (with_quote and mode == "structured")
     assert not re.search(r"[LR]\d{5}(?:[LR]\d{5}|PAYLOAD)|PAYLOAD[LR]\d{5}", body)
-    _, _, _, diagnostics = _build_rendered_markdown(result.source, ConvertOptions(thread_mode=mode))
     assert not any(w["code"] == "html_depth_limit" for w in diagnostics["warnings"])
     assert any(w["code"] == "html_depth_flattened" for w in diagnostics["warnings"])
     expected_state = "review_recommended" if tag == "blockquote" and not with_quote else "degraded"
@@ -188,7 +210,7 @@ def test_deep_extracted_history_keeps_payload(tmp_path, mode):
     html = '<p>CURRENT</p><blockquote class="gmail_quote">' + "<div>" * 2000
     html += "PAYLOAD" + "</div>" * 2000 + "</blockquote>"
 
-    _, body, elapsed = _render_best_of(tmp_path, html, mode)
+    _result, body, elapsed, _diagnostics = _render_best_of(tmp_path, html, mode)
 
     assert body.count("PAYLOAD") == (mode == "structured")
     assert "CURRENT" in body
@@ -210,11 +232,10 @@ def test_skipping_warning_falls_back_and_reaches_diagnostics(
     if with_quote:
         html += QUOTE
 
-    result, body, _ = _render(tmp_path, html, mode)
+    _result, body, _elapsed, diagnostics = _render_with_diagnostics(tmp_path, html, mode)
 
     assert "KEEP inline words & entities.\n\nTAIL" in body
     assert "LOSSY" not in body
     assert body.count("OLD HISTORY") == (with_quote and mode == "structured")
-    _, _, _, diagnostics = _build_rendered_markdown(result.source, ConvertOptions(thread_mode=mode))
     assert diagnostics["state"] == "degraded"
     assert {w["code"] for w in diagnostics["warnings"]} == {code}

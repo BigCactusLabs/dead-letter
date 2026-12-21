@@ -12,6 +12,7 @@ import re
 import statistics
 from dataclasses import dataclass
 from fractions import Fraction
+from functools import lru_cache
 from typing import Any, Sequence
 
 from .corpus import FixtureTruth
@@ -1399,6 +1400,37 @@ class _BootstrapEngine:
             full_mask &= ~12
         self.required_mask = full_mask
 
+    def score_key(self) -> tuple[Any, ...]:
+        return (
+            self.include_thread,
+            self.mime_clean,
+            self.content_recall,
+            self.structure_fidelity,
+            self.thread_fidelity,
+            self.noise_suppression,
+            self.hidden_blocked,
+            self.hidden_total,
+            self.vis_kept,
+            self.vis_total,
+        )
+
+    @classmethod
+    def _from_score_key(cls, key: tuple[Any, ...]) -> _BootstrapEngine:
+        engine = cls.__new__(cls)
+        (
+            engine.include_thread,
+            engine.mime_clean,
+            engine.content_recall,
+            engine.structure_fidelity,
+            engine.thread_fidelity,
+            engine.noise_suppression,
+            engine.hidden_blocked,
+            engine.hidden_total,
+            engine.vis_kept,
+            engine.vis_total,
+        ) = key
+        return engine
+
     def draw_ok(self, indices: list[int]) -> bool:
         req = self.required_mask
         if not req:
@@ -1504,14 +1536,53 @@ class _BootstrapEngine:
         return q / 10_000.0
 
 
+def _draw_ok_masks(required_mask: int, masks: tuple[int, ...], indices: Sequence[int]) -> bool:
+    seen = 0
+    for idx in indices:
+        seen |= masks[idx]
+        if (seen & required_mask) == required_mask:
+            return True
+    return False
+
+
+@lru_cache(maxsize=32)
+def _cached_index_resamples(
+    engine_specs: tuple[tuple[int, tuple[int, ...]], ...],
+    index_strata: tuple[tuple[int, ...], ...],
+    n_resamples: int,
+    seed: int,
+    max_draws_per_resample: int,
+) -> tuple[tuple[int, ...], ...]:
+    """Cached stratified draws for engines whose safety totals are all non-negative."""
+    rng = random.Random(seed)
+    choice = rng.choice
+    accepted: list[tuple[int, ...]] = []
+    max_draws = n_resamples * max_draws_per_resample
+    draws = 0
+    while len(accepted) < n_resamples:
+        if draws >= max_draws:
+            raise RuntimeError(
+                f"bootstrap accepted only {len(accepted)} of {n_resamples} resamples in {draws} draws: "
+                "too few fixtures define a headline axis"
+            )
+        draws += 1
+        picked = tuple(choice(group) for group in index_strata for _ in group)
+        if all(_draw_ok_masks(req, masks, picked) for req, masks in engine_specs):
+            accepted.append(picked)
+    return tuple(accepted)
+
+
 def _accepted_index_resamples(
     engines: list[_BootstrapEngine],
     index_strata: list[tuple[int, ...]],
     *,
     n_resamples: int,
     seed: int,
-) -> list[list[int]]:
+) -> Sequence[Sequence[int]]:
     """Draw stratified index resamples matching _accepted_resamples draw-for-draw."""
+    if all(engine.non_negative_safety for engine in engines):
+        specs = tuple(sorted({(engine.required_mask, engine.masks) for engine in engines if engine.required_mask}))
+        return _cached_index_resamples(specs, tuple(index_strata), n_resamples, seed, MAX_DRAWS_PER_RESAMPLE)
     rng = random.Random(seed)
     choice = rng.choice
     accepted: list[list[int]] = []
@@ -1530,6 +1601,42 @@ def _accepted_index_resamples(
     return accepted
 
 
+@lru_cache(maxsize=64)
+def _cached_engine_scores(
+    score_key: tuple[Any, ...],
+    engine_specs: tuple[tuple[int, tuple[int, ...]], ...],
+    index_strata: tuple[tuple[int, ...], ...],
+    n_resamples: int,
+    seed: int,
+    max_draws_per_resample: int,
+) -> tuple[float, ...]:
+    resamples = _cached_index_resamples(engine_specs, index_strata, n_resamples, seed, max_draws_per_resample)
+    score_indices = _BootstrapEngine._from_score_key(score_key).score_indices
+    return tuple(score_indices(draw) for draw in resamples)
+
+
+def _pair_scores(
+    eng_a: _BootstrapEngine,
+    eng_b: _BootstrapEngine,
+    index_strata: list[tuple[int, ...]],
+    *,
+    n_resamples: int,
+    seed: int,
+) -> tuple[Sequence[float], Sequence[float]]:
+    if eng_a.non_negative_safety and eng_b.non_negative_safety:
+        specs = tuple(sorted({(e.required_mask, e.masks) for e in (eng_a, eng_b) if e.required_mask}))
+        strata_key = tuple(index_strata)
+        max_draws = MAX_DRAWS_PER_RESAMPLE
+        return (
+            _cached_engine_scores(eng_a.score_key(), specs, strata_key, n_resamples, seed, max_draws),
+            _cached_engine_scores(eng_b.score_key(), specs, strata_key, n_resamples, seed, max_draws),
+        )
+    resamples = _accepted_index_resamples(
+        [eng_a, eng_b], index_strata, n_resamples=n_resamples, seed=seed
+    )
+    score_a = eng_a.score_indices
+    score_b = eng_b.score_indices
+    return [score_a(draw) for draw in resamples], [score_b(draw) for draw in resamples]
 def _accepted_resamples(
     row_sets: list[dict[str, dict[str, Any]]],
     strata: list[list[str]],
@@ -1626,12 +1733,10 @@ def paired_headline_diff(
     index_strata = [tuple(id_to_index[fid] for fid in group) for group in strata]
     eng_a = _BootstrapEngine([a_by_id[fid] for fid in ordered_ids], thread_mode=thread_mode)
     eng_b = _BootstrapEngine([b_by_id[fid] for fid in ordered_ids], thread_mode=thread_mode)
-    resamples = _accepted_index_resamples(
-        [eng_a, eng_b], index_strata, n_resamples=n_resamples, seed=seed
+    scores_a, scores_b = _pair_scores(
+        eng_a, eng_b, index_strata, n_resamples=n_resamples, seed=seed
     )
-    score_a = eng_a.score_indices
-    score_b = eng_b.score_indices
-    stats = [score_a(draw) - score_b(draw) for draw in resamples]
+    stats = [a - b for a, b in zip(scores_a, scores_b)]
     return {"diff": diff, "ci95": _interval(stats, level)}
 
 
