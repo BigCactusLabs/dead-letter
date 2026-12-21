@@ -973,34 +973,6 @@ class TestI321HotPathCleanups:
             '<div class="gmail_quote"><blockquote>q</blockquote></div>',
         ]
 
-    def test_inline_reference_search_runs_once_per_cid(self) -> None:
-        from dead_letter.core.types import AttachmentPart
-
-        class CountingText(str):
-            searches = 0
-
-            def __contains__(self, item: object) -> bool:
-                type(self).searches += 1
-                return super().__contains__(item)
-
-        cids = [f"img{i}" for i in range(20)]
-        parsed = _parsed_with_data_uris({cid: f"data:image/png;base64,{cid}" for cid in cids})
-        parsed.attachments = [f"{cid}.png" for cid in cids]
-        parsed.attachment_parts = [
-            AttachmentPart(f"{cid}.png", "image/png", b"x", content_id=cid, disposition="inline")
-            for cid in cids
-        ]
-        parsed.inline_cid_to_filename = {cid: f"{cid}.png" for cid in cids}
-        text = CountingText("![a](cid:img0) ![b](data:image/png;base64,img1)")
-
-        retained = pipeline_mod._retain_referenced_inline_attachments(parsed, reference_text=text)
-
-        assert retained.attachments == ["img0.png", "img1.png"]
-        assert sorted(retained.inline_cid_to_filename) == ["img0", "img1"]
-        # At most a cid: search and a data-URI search per CID, not per pass.
-        assert CountingText.searches <= 2 * len(cids)
-
-
 
 class TestI321CidReferenceBoundaries:
     """A CID reference match covers one link destination only (#321 review C1)."""

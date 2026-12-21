@@ -39,6 +39,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Decode message subjects once from the wire, preserving literal encoded words
   and malformed base64 subjects instead of dropping their text (#400).
+- `strip_signature_images` and `strip_tracking_pixels` (on in the MCP
+  `default` and `clean` presets) now omit an inline image only when the filter
+  strips an image that references it. A photo sent inline beside a plain-text
+  body is no longer dropped from bundles, and `convert` and `convert_to_bundle`
+  list the same attachments (#400).
+- Match `cid:` references to Content-IDs with the scheme in any letter case and
+  after `%` decoding (RFC 2392): `CID:photo@phone` and `cid:photo%40phone` keep
+  their images under the strip options, embed with `embed_inline_images`, and
+  are stripped like `cid:` when they sit in a signature (#400).
 - Calendar summaries decode each part with its declared `charset` (UTF-8 when
   it is missing or unknown) instead of always UTF-8, so a Latin-1 or UTF-16
   invite keeps its text, and an event with repeated `SUMMARY` lines shows the

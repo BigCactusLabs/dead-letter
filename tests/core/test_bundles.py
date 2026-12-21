@@ -235,7 +235,9 @@ def test_convert_to_bundle_retains_inline_non_image_attachment(tmp_path: Path) -
     assert front["attachment_files"] == ["attachments/invoice-q3.pdf"]
 
 
-def test_convert_to_bundle_strips_unreferenced_inline_image_attachment(tmp_path: Path) -> None:
+def test_convert_to_bundle_keeps_unreferenced_inline_image_attachment(tmp_path: Path) -> None:
+    # The strip options remove only images the filter strips. An inline image
+    # the body never references is kept, as it is with default options (#400).
     source = _write_inline_attachment_email(
         tmp_path / "orphan-image.eml",
         filename="orphan.png",
@@ -253,19 +255,22 @@ def test_convert_to_bundle_strips_unreferenced_inline_image_attachment(tmp_path:
     )
 
     assert result.success is True
-    assert result.attachments == []
+    assert [path.name for path in result.attachments] == ["orphan.png"]
+    assert result.attachments[0].read_bytes() == b"fake-png"
+    assert result.markdown is not None
+    assert _front_matter(result.markdown)["attachments"] == ["orphan.png"]
     assert diagnostics is not None
-    assert diagnostics["attachments"] == {"referenced": 1, "retained": 0}
+    assert diagnostics["attachments"] == {"referenced": 1, "retained": 1}
 
 
 def test_delete_source_warns_when_inline_image_attachment_is_discarded(tmp_path: Path) -> None:
     source = _write_inline_attachment_email(
-        tmp_path / "deleted-orphan-image.eml",
-        filename="orphan.png",
+        tmp_path / "deleted-signature-image.eml",
+        filename="logo.png",
         content_type="image/png",
-        content_id="orphan-image",
+        content_id="signature-logo",
         payload=b"fake-png",
-        html="<html><body><p>No image reference remains.</p></body></html>",
+        html='<html><body><p>Signed.</p><div class="gmail_signature"><img src="cid:signature-logo"></div></body></html>',
     )
 
     result, diagnostics = convert_to_bundle_with_diagnostics(
@@ -276,8 +281,10 @@ def test_delete_source_warns_when_inline_image_attachment_is_discarded(tmp_path:
     )
 
     assert result.success is True
+    assert result.attachments == []
     assert source.exists() is False
     assert diagnostics is not None
+    assert diagnostics["attachments"] == {"referenced": 1, "retained": 0}
     assert diagnostics["state"] == "degraded"
     assert any(
         warning["code"] == "attachment_discarded_with_source_deleted"
@@ -287,12 +294,12 @@ def test_delete_source_warns_when_inline_image_attachment_is_discarded(tmp_path:
 
 def test_dry_run_delete_does_not_warn_about_discarded_attachments(tmp_path: Path) -> None:
     source = _write_inline_attachment_email(
-        tmp_path / "dry-run-orphan-image.eml",
-        filename="orphan.png",
+        tmp_path / "dry-run-signature-image.eml",
+        filename="logo.png",
         content_type="image/png",
-        content_id="orphan-image",
+        content_id="signature-logo",
         payload=b"fake-png",
-        html="<html><body><p>No image reference remains.</p></body></html>",
+        html='<html><body><p>Signed.</p><div class="gmail_signature"><img src="cid:signature-logo"></div></body></html>',
     )
 
     result, diagnostics = convert_to_bundle_with_diagnostics(

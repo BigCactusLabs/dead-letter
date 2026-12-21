@@ -14,10 +14,8 @@ import yaml
 from dead_letter.core import ConvertOptions, convert, convert_dir
 from dead_letter.core._pipeline import (
     _resolve_output_target,
-    _retain_referenced_inline_attachments,
     convert_to_bundle_with_diagnostics,
 )
-from dead_letter.core.types import AttachmentPart, ParsedEmail
 
 
 def _write_message(path: Path, subject: str) -> bytes:
@@ -113,40 +111,6 @@ def test_directory_dry_run_does_not_create_output_or_delete_sources(tmp_path: Pa
     assert source.read_bytes() == raw
 
 
-def _parsed_inline_image(tmp_path: Path) -> ParsedEmail:
-    return ParsedEmail(
-        source=tmp_path / "input.eml", subject="Chart", sender="sender@example.com",
-        date=None, text_body="", html_body=None, headers={}, attachments=["chart.png"],
-        attachment_parts=[AttachmentPart(
-            filename="chart.png", content_type="image/png", payload=b"chart",
-            content_id="chart", disposition="inline",
-        )],
-        inline_cid_to_filename={"chart": "chart.png"},
-        inline_cid_to_data_uri={"chart": "data:image/png;base64,Y2hhcnQ="},
-    )
-
-
-@pytest.mark.parametrize("destination", ["cid:chart", "data:image/png;base64,Y2hhcnQ="])
-def test_inline_retention_recognizes_rendered_image_destination(tmp_path: Path, destination: str) -> None:
-    parsed = _parsed_inline_image(tmp_path)
-    retained = _retain_referenced_inline_attachments(parsed, reference_text=f"![Chart]({destination})")
-    assert retained.attachments == ["chart.png"]
-    assert retained.attachment_parts == parsed.attachment_parts
-    assert retained.inline_cid_to_filename == parsed.inline_cid_to_filename
-    assert retained.inline_cid_to_data_uri == parsed.inline_cid_to_data_uri
-    assert parsed.attachments == ["chart.png"]
-
-
-def test_unreferenced_inline_image_is_still_removed(tmp_path: Path) -> None:
-    parsed = _parsed_inline_image(tmp_path)
-    retained = _retain_referenced_inline_attachments(parsed, reference_text="No retained image here.")
-    assert retained.attachments == []
-    assert retained.attachment_parts == []
-    assert retained.inline_cid_to_filename == {}
-    assert retained.inline_cid_to_data_uri == {}
-    assert parsed.attachments == ["chart.png"]
-
-
 def _write_inline_message(path: Path, *, shared_signature: bool = False, only_signature: bool = False) -> bytes:
     message = EmailMessage(policy=policy.SMTP)
     message["From"] = "sender@example.com"
@@ -239,6 +203,145 @@ def test_signature_only_image_is_still_removed(tmp_path: Path) -> None:
     assert diagnostics is not None
     assert diagnostics["attachments"] == {"referenced": 1, "retained": 0}
     assert source.read_bytes() == raw
+
+
+_PHOTO = b"\xff\xd8\xff\xe0" + bytes(64)
+_PHOTO_DATA_URI = "data:image/jpeg;base64," + base64.b64encode(_PHOTO).decode("ascii")
+
+
+def _write_photo_message(path: Path, *, html: str | None = None) -> bytes:
+    """A phone-style inline photo with Content-ID <IMG_1234@phone> after a text or HTML body."""
+    photo = (
+        "Content-Type: image/jpeg\r\nContent-ID: <IMG_1234@phone>\r\n"
+        'Content-Disposition: inline; filename="IMG_1234.jpg"\r\n'
+        "Content-Transfer-Encoding: base64\r\n\r\n"
+        + base64.b64encode(_PHOTO).decode("ascii") + "\r\n"
+    )
+    if html is None:
+        container, first = "mixed", "Content-Type: text/plain\r\n\r\nPhoto of the damage attached.\r\n"
+    else:
+        container, first = "related", f"Content-Type: text/html\r\n\r\n{html}\r\n"
+    raw = (
+        "From: alice@example.com\r\nTo: bob@example.com\r\nSubject: Damage\r\nMIME-Version: 1.0\r\n"
+        f'Content-Type: multipart/{container}; boundary="B"\r\n\r\n'
+        f"--B\r\n{first}--B\r\n{photo}--B--\r\n"
+    ).encode("ascii")
+    path.write_bytes(raw)
+    return raw
+
+
+def _front_matter_attachments(markdown_path: Path | None) -> list[str]:
+    assert markdown_path is not None
+    return yaml.safe_load(markdown_path.read_text(encoding="utf-8").split("---", 2)[1])["attachments"]
+
+
+@pytest.mark.parametrize("strip", [
+    {"strip_signature_images": True},
+    {"strip_tracking_pixels": True},
+    {"strip_signature_images": True, "strip_tracking_pixels": True},
+])
+def test_strip_options_keep_an_inline_photo_the_body_does_not_reference(
+    tmp_path: Path, strip: dict[str, bool],
+) -> None:
+    # A phone sends a photo inline beside a plain-text body (#400). The strip
+    # options remove only images the filter strips, so the photo stays, as it
+    # does with default options, and convert and the bundle list the same files.
+    source = tmp_path / "photo.eml"
+    raw = _write_photo_message(source)
+    options = ConvertOptions(**strip)
+
+    converted = convert(source, output=tmp_path / "photo.md", options=options)
+    result, diagnostics = convert_to_bundle_with_diagnostics(
+        source, bundle_root=tmp_path / "cabinet", source_handling="copy", options=options,
+    )
+
+    assert converted.success, converted.error
+    assert result.success, result.error
+    assert _front_matter_attachments(converted.output) == ["IMG_1234.jpg"]
+    assert [(path.name, path.read_bytes()) for path in result.attachments] == [("IMG_1234.jpg", _PHOTO)]
+    assert _front_matter_attachments(result.markdown) == ["IMG_1234.jpg"]
+    assert diagnostics is not None
+    assert diagnostics["attachments"] == {"referenced": 1, "retained": 1}
+    assert source.read_bytes() == raw
+
+
+@pytest.mark.parametrize("src", ["CID:IMG_1234@phone", "cid:IMG_1234%40phone", "Cid:IMG_1234%40phone"])
+@pytest.mark.parametrize("strip", [False, True])
+@pytest.mark.parametrize("embed", [False, True])
+def test_any_cid_spelling_keeps_and_embeds_its_image(
+    tmp_path: Path, src: str, strip: bool, embed: bool,
+) -> None:
+    # The cid scheme is case-insensitive (RFC 3986), and %40 is "@" (RFC 2392).
+    source = tmp_path / "related.eml"
+    _write_photo_message(source, html=f'<p>See <img src="{src}" alt="Damage" width="400" height="300"></p>')
+    options = ConvertOptions(
+        embed_inline_images=embed, strip_signature_images=strip, strip_tracking_pixels=strip,
+    )
+
+    result, diagnostics = convert_to_bundle_with_diagnostics(
+        source, bundle_root=tmp_path / "cabinet", source_handling="copy", options=options,
+    )
+
+    assert result.success, result.error
+    assert [(path.name, path.read_bytes()) for path in result.attachments] == [("IMG_1234.jpg", _PHOTO)]
+    assert result.markdown is not None
+    destination = _PHOTO_DATA_URI if embed else src
+    assert f"![Damage]({destination})" in result.markdown.read_text(encoding="utf-8")
+    assert diagnostics is not None
+    assert diagnostics["attachments"] == {"referenced": 1, "retained": 1}
+
+
+@pytest.mark.parametrize("src", ["cid:IMG_1234@phone", "CID:IMG_1234@phone", "cid:IMG_1234%40phone"])
+def test_stripped_signature_image_is_omitted_for_any_cid_spelling(tmp_path: Path, src: str) -> None:
+    source = tmp_path / "signature.eml"
+    _write_photo_message(
+        source, html=f'<p>Regards</p><div class="gmail_signature"><img src="{src}" alt="Logo"></div>',
+    )
+    options = ConvertOptions(strip_signature_images=True)
+
+    converted = convert(source, output=tmp_path / "signature.md", options=options)
+    result, diagnostics = convert_to_bundle_with_diagnostics(
+        source, bundle_root=tmp_path / "cabinet", source_handling="copy", options=options,
+    )
+
+    assert converted.success, converted.error
+    assert result.success, result.error
+    assert _front_matter_attachments(converted.output) == []
+    assert result.attachments == []
+    assert _front_matter_attachments(result.markdown) == []
+    assert result.markdown is not None
+    assert "![Logo]" not in result.markdown.read_text(encoding="utf-8")
+    assert diagnostics is not None
+    assert diagnostics["attachments"] == {"referenced": 1, "retained": 0}
+
+
+@pytest.mark.parametrize(("body_src", "signature_src"), [
+    ("cid:IMG_1234@phone", "CID:IMG_1234%40phone"),
+    ("CID:IMG_1234%40phone", "cid:IMG_1234@phone"),
+])
+def test_body_image_keeps_its_file_when_a_stripped_copy_spells_the_cid_differently(
+    tmp_path: Path, body_src: str, signature_src: str,
+) -> None:
+    source = tmp_path / "shared.eml"
+    _write_photo_message(source, html=(
+        f'<p><img src="{body_src}" alt="Damage" width="400" height="300"></p>'
+        f'<div class="gmail_signature"><img src="{signature_src}" alt="Logo"></div>'
+    ))
+
+    result, diagnostics = convert_to_bundle_with_diagnostics(
+        source, bundle_root=tmp_path / "cabinet", source_handling="copy",
+        options=ConvertOptions(strip_signature_images=True),
+    )
+
+    assert result.success, result.error
+    assert [(path.name, path.read_bytes()) for path in result.attachments] == [("IMG_1234.jpg", _PHOTO)]
+    assert result.markdown is not None
+    markdown = result.markdown.read_text(encoding="utf-8")
+    assert f"![Damage]({body_src})" in markdown
+    assert "![Logo]" not in markdown
+    assert diagnostics is not None
+    assert len(diagnostics["stripped_images"]) == 1
+    assert diagnostics["attachments"] == {"referenced": 1, "retained": 1}
 
 
 def _write_deeply_nested_multipart(path: Path) -> bytes:

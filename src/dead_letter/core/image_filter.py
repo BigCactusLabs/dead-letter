@@ -54,6 +54,16 @@ _SIGNATURE_FILENAME_PATTERNS: tuple[str, ...] = (
 )
 
 
+def cid_url_target(url: str) -> str | None:
+    """Return what follows a ``cid:`` scheme written in any letter case, else None.
+
+    URL schemes are case-insensitive (RFC 3986), so ``CID:`` names a part too.
+    The target is returned as written: matching it to a Content-ID, including
+    ``%`` decoding (RFC 2392), is left to the caller, which knows the parts.
+    """
+    return url[4:] if url[:4].lower() == "cid:" else None
+
+
 def filter_images(
     html: str,
     *,
@@ -152,7 +162,7 @@ def filter_images_with_remaining_cids(
     strip_tracking_pixels: bool,
     hidden_text_stats: HiddenTextStats | None = None,
 ) -> tuple[str, list[StrippedImage], set[str]]:
-    """Remove noise images and also report surviving ``cid:`` references.
+    """Remove noise images and also report surviving ``cid:`` reference targets.
 
     When both flags are false, filtering is skipped and ``remaining_cids`` is empty.
     When ``hidden_text_stats`` is given, hidden text is stripped from the same
@@ -200,8 +210,9 @@ def filter_images_with_remaining_cids(
                 to_remove.append(img)
                 continue
 
-        if src.startswith("cid:"):
-            remaining_cids.add(src.removeprefix("cid:"))
+        target = cid_url_target(src)
+        if target is not None:
+            remaining_cids.add(target)
 
     for node in to_remove:
         node.decompose()
@@ -212,9 +223,9 @@ def filter_images_with_remaining_cids(
             # stripped image whose only other copy lived inside hidden HTML is
             # not falsely kept as referenced.
             remaining_cids = {
-                src.removeprefix("cid:")
+                target
                 for img in tree.css("img")
-                if (src := (img.attributes.get("src", "") or "")).startswith("cid:")
+                if (target := cid_url_target(img.attributes.get("src", "") or "")) is not None
             }
 
     body = tree.body
@@ -261,7 +272,7 @@ def _has_plausible_signature_size(img: LexborNode) -> bool:
 def _detect_tracking_pixel(img: LexborNode, src: str) -> str | None:
     """Return detection reason if img is a tracking pixel, else None."""
     # Safeguard: never strip CID references via tracking pixel detection.
-    if src.startswith("cid:"):
+    if cid_url_target(src) is not None:
         return None
 
     # Heuristic 1: dimension check (HTML attributes).

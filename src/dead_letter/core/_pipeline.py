@@ -11,10 +11,11 @@ import sys
 import shutil
 import stat
 from collections import Counter, deque
-from collections.abc import Iterator
+from collections.abc import Container, Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any, Literal
+from urllib.parse import unquote
 
 from dead_letter.core.attribution import annotate_quoted_zones
 from dead_letter.core.calendar import MAX_CALENDAR_PARSE_BYTES, summarize_calendar_parts_with_skips
@@ -36,7 +37,7 @@ from dead_letter.core.hidden_text import (
     strip_hidden_html,
 )
 from dead_letter.core.html_conversation import segment_html_conversation
-from dead_letter.core.image_filter import filter_images_with_remaining_cids
+from dead_letter.core.image_filter import cid_url_target, filter_images_with_remaining_cids
 from dead_letter.core.mime import (
     CandidateChangedError,
     NotRegularFileError,
@@ -200,14 +201,37 @@ def _collision_safe_bundle_dir(target: Path) -> Path:
 # A CID capture stops at whitespace and parentheses, so one match covers one
 # link destination: unrelated literal "(cid:" text cannot swallow a later
 # reference. The converter escapes parentheses and angle-wraps whitespace in
-# destinations, so a real image target never contains them.
-_CID_TARGET_RE = re.compile(r"\(cid:(?P<cid>[^()\s]*)\)")
+# destinations, so a real image target never contains them. URL schemes are
+# case-insensitive (RFC 3986), so "CID:" is matched too.
+_CID_TARGET_RE = re.compile(r"\((?i:cid):(?P<cid>[^()\s]*)\)")
 _CID_REFERENCE_RE = re.compile(
-    r"(?P<image>!\[[^\]]*\]\(cid:(?P<image_cid>[^()\s]*)\)\s*)|\(cid:(?P<cid>[^()\s]*)\)"
+    r"(?P<image>!\[[^\]]*\]\((?i:cid):(?P<image_cid>[^()\s]*)\)\s*)|\((?i:cid):(?P<cid>[^()\s]*)\)"
 )
 # The places where a _CID_REFERENCE_RE match can start, and the "]" that
 # decides whether an image match does.
-_CID_REFERENCE_START_RE = re.compile(r"!\[|\]|\(cid:")
+_CID_REFERENCE_START_RE = re.compile(r"!\[|\]|\((?i:cid):")
+_CID_SCHEME_RE = re.compile("cid:", re.IGNORECASE)
+
+
+def _content_id_for(target: str, content_ids: Container[str]) -> str:
+    """The Content-ID among ``content_ids`` that a ``cid:`` URL target names.
+
+    RFC 2392 maps ``cid:photo%40phone`` to ``Content-ID: <photo@phone>``, and
+    senders also write the Content-ID unescaped. The target as written wins
+    when it names a part, then its ``%``-decoded form; a target that names
+    neither is returned as written and matches nothing.
+    """
+    if target in content_ids or "%" not in target:
+        return target
+    decoded = unquote(target)
+    return decoded if decoded in content_ids else target
+
+
+def _message_content_ids(parsed: ParsedEmail) -> set[str]:
+    """Every Content-ID a ``cid:`` reference in this message can name."""
+    content_ids = {part.content_id for part in parsed.attachment_parts if part.content_id}
+    content_ids.update(parsed.inline_cid_to_filename, parsed.inline_cid_to_data_uri)
+    return content_ids
 
 
 def _cid_reference_matches(markdown: str) -> Iterator[re.Match[str]]:
@@ -280,18 +304,19 @@ def _rewrite_inline_image_refs(
         if embed_inline_images
         else {}
     )
-    if not (data_uris or _stripped) or "cid:" not in markdown:
+    if not (data_uris or _stripped) or not _CID_SCHEME_RE.search(markdown):
         return markdown
+    content_ids = data_uris.keys() | _stripped
 
     def embed(match: re.Match[str]) -> str:
-        data_uri = data_uris.get(match.group("cid"))
+        data_uri = data_uris.get(_content_id_for(match.group("cid"), content_ids))
         return match.group(0) if data_uri is None else f"({data_uri})"
 
     def substitute(match: re.Match[str]) -> str:
         image = match.group("image")
         if image is None:
             return embed(match)
-        if match.group("image_cid") in _stripped:
+        if _content_id_for(match.group("image_cid"), content_ids) in _stripped:
             return ""
         # Not stripped: its alt text and target are still embedding candidates.
         return _CID_TARGET_RE.sub(embed, image) if data_uris else image
@@ -412,71 +437,6 @@ def _clean_content_ids(
             cleaned_ids[cid]: uri
             for cid, uri in parsed.inline_cid_to_data_uri.items()
             if cleaned_ids[cid] not in ambiguous
-        },
-    )
-
-
-def _retain_referenced_inline_attachments(
-    parsed: ParsedEmail,
-    *,
-    reference_text: str,
-) -> ParsedEmail:
-    if not reference_text:
-        return parsed
-
-    referenced: dict[str, bool] = {}
-
-    def is_referenced(cid: str) -> bool:
-        # Each search scans the whole body (and raw HTML); answer once per CID.
-        cached = referenced.get(cid)
-        if cached is not None:
-            return cached
-        # Embedding happens before this retention pass. A data URI in the
-        # rendered body still references the same attachment, not an orphan.
-        data_uri = parsed.inline_cid_to_data_uri.get(cid)
-        result = f"cid:{cid}" in reference_text or bool(data_uri and data_uri in reference_text)
-        referenced[cid] = result
-        return result
-
-    removed_name_counts: Counter[str] = Counter()
-    filtered_parts: list[AttachmentPart] = []
-    for part in parsed.attachment_parts:
-        # Only unreferenced inline images are candidates for removal. Outlook/Exchange
-        # stamps a Content-ID on real disposition=attachment parts too, and some clients
-        # send non-image attachments with an inline disposition.
-        disposition_type = part.disposition.split(";", 1)[0].strip().lower()
-        is_inline_image = (
-            disposition_type != "attachment" and part.content_type.startswith("image/")
-        )
-        if is_inline_image and part.content_id and not is_referenced(part.content_id):
-            removed_name_counts[part.filename] += 1
-            continue
-        filtered_parts.append(part)
-
-    if not removed_name_counts:
-        return parsed
-
-    filtered_attachments: list[str] = []
-    remaining_name_counts = removed_name_counts.copy()
-    for name in parsed.attachments:
-        if remaining_name_counts.get(name, 0) > 0:
-            remaining_name_counts[name] -= 1
-            continue
-        filtered_attachments.append(name)
-
-    return replace(
-        parsed,
-        attachments=filtered_attachments,
-        attachment_parts=filtered_parts,
-        inline_cid_to_filename={
-            cid: filename
-            for cid, filename in parsed.inline_cid_to_filename.items()
-            if is_referenced(cid)
-        },
-        inline_cid_to_data_uri={
-            cid: data_uri
-            for cid, data_uri in parsed.inline_cid_to_data_uri.items()
-            if is_referenced(cid)
         },
     )
 
@@ -995,10 +955,14 @@ def _build_pipeline_snapshot(
         cleaned_sender = clean_text(parsed.sender, context="header")
         if (cleaned_headers, cleaned_subject, cleaned_sender) != (parsed.headers, parsed.subject, parsed.sender):
             parsed = replace(parsed, headers=cleaned_headers, subject=cleaned_subject, sender=cleaned_sender)
+    # Name each stripped or surviving reference by the Content-ID it matches,
+    # so "CID:" and "%40" spellings remove or keep the right part.
+    content_ids = _message_content_ids(parsed)
+    remaining_cids = {_content_id_for(target, content_ids) for target in remaining_cids}
     stripped_cids = {
-        s.reference.removeprefix("cid:")
+        _content_id_for(target, content_ids)
         for s in stripped_images
-        if s.reference.startswith("cid:")
+        if (target := cid_url_target(s.reference)) is not None
     }
     if stripped_cids and filtered_html_body:
         # Filtering removes image occurrences, not necessarily the whole asset.
@@ -1206,16 +1170,6 @@ def _build_pipeline_snapshot(
         raw_html=raw_html,
         options=options,
     )
-    if options.strip_signature_images or options.strip_tracking_pixels:
-        attachment_reference_text = rendered.body
-        if options.include_raw_html and raw_html is not None:
-            attachment_reference_text = f"{attachment_reference_text}\n{raw_html}"
-        parsed = _retain_referenced_inline_attachments(
-            parsed,
-            reference_text=attachment_reference_text,
-        )
-        rendered.front_matter["attachments"] = list(parsed.attachments)
-
     added_warnings: list[dict[str, str]] = []
     if oversized_calendar_parts:
         added_warnings.append(_calendar_summary_skipped_warning(oversized_calendar_parts))
