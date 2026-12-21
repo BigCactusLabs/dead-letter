@@ -112,6 +112,14 @@ def _convert(tmp_path: Path, message: EmailMessage, **options: object) -> str:
         (f"<table><tr><td>a<pre>\n\n![x]({URL})</pre></td></tr></table>", None),
         (f"<table><tr><td><table><tr><td>a</td></tr></table><code>![x]({URL})|</code></td></tr></table>", None),
         (f"<ul><li><pre>a\n![x]({URL})</pre></li></ul>", f"a![x]({URL})"),
+        (f"<b>a<pre><br></pre></b>b<pre>![x]({URL})</pre>", f"ab![x]({URL})"),
+        (f"<p>[r]('<code>) ![x]({URL})</code></p>", f"[r]('![x]({URL})".replace("'", "')")),
+        (f"<p>[r]('<code>) ![x]({URL})</code><img src='' alt=''></p>", None),
+        (f"<ul><li>1. <pre>![x]({URL})</pre></li></ul>", None),
+        (f"<ul><li><sup>-</sup> <pre>![x]({URL})</pre></li></ul>", None),
+        (f"<p>a<br>1. </p><ul><li><pre>![x]({URL})</pre></li></ul>", None),
+        (f"<ul><li><table><tr><td>a</td></tr></table>b<code>![x]({URL})|</code></li></ul>", None),
+        (f"<p>a|b<br>-|-<br><code>![x]({URL})</code><code>|c</code></p>", None),
         (f"<h2>![x]({URL})</h2>", f"![x]({URL})"),
         (f"<ul><li>![x]({URL})</li></ul>", f"![x]({URL})"),
         (f"<blockquote>![x]({URL})</blockquote>", f"![x]({URL})"),
@@ -210,11 +218,21 @@ def test_exclamation_mark_before_a_link_is_escaped_once() -> None:
         "<p>` {} <code>z</code></p>",
     ],
 )
-@pytest.mark.parametrize("alt", ["", "a`b", "a]b", "![x](u)\\`", "a\n1. b", "![x](u)", "a\nb"])
+@pytest.mark.parametrize("alt", ["", "a`b", "a]b", "![x](u)\\`", "\\[!\\![x]](u)", "a\n1. b", "![x](u)", "a\nb"])
 def test_a_real_image_stays_an_image_whatever_text_is_around_it(html: str, alt: str) -> None:
     image = f'<img src="{URL}" alt="{escape(alt)}">'
 
     assert _images(convert_html_to_markdown(html.replace("{}", image))) == [URL]
+
+
+def test_alt_text_cut_by_a_table_cannot_spell_an_image() -> None:
+    html = f'<p><img src="u" alt="a|![x]({URL})(">|b<br>--|--|--</p>'
+
+    markdown = convert_html_to_markdown(html)
+
+    # The table takes the real image apart in one of the renderers.
+    for renderer in _RENDERERS:
+        assert all(token.attrs["src"] == "u" for token in _inline(renderer, markdown) if token.type == "image")
 
 
 @pytest.mark.parametrize("title", [f"![x]({URL})", f"a&#10;&#10;![x]({URL})", f"a&#10;# ![x]({URL})", f"a&#13;&#13;![x]({URL})", "a`b"])
