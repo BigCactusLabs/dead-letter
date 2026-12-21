@@ -79,6 +79,9 @@ UUID_TEXT = "3f2b8c1e-5d4a-4e6f-8a7b-9c0d1e2f3a4b"
     f"_batch-{UUID_TEXT}-2",
     f"_batch-{UUID_TEXT[:-1]}",
     f"_batch-{UUID_TEXT[:-1]}g",
+    # import-batch creates version 4 only: the nil UUID and a version 1 UUID.
+    "_batch-00000000-0000-0000-0000-000000000000",
+    "_batch-3f2b8c1e-5d4a-11ee-8a7b-9c0d1e2f3a4b",
     f"_batch_{UUID_TEXT}",
     f"x_batch-{UUID_TEXT}",
     f"batch-{UUID_TEXT}",

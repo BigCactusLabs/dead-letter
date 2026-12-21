@@ -166,12 +166,13 @@ _STALE_BATCH_DIR_SECONDS = 60 * 60
 
 
 def _is_batch_dir_name(name: str) -> bool:
-    """True for exactly the ``_batch-<lowercase UUID>`` form POST /api/import-batch creates."""
+    """True for exactly the ``_batch-<uuid4()>`` form POST /api/import-batch creates."""
     prefix, token = name[:7], name[7:]
     try:
-        return prefix == "_batch-" and str(UUID(token)) == token
+        parsed = UUID(token)
     except ValueError:
         return False
+    return prefix == "_batch-" and parsed.version == 4 and str(parsed) == token
 
 
 def remove_stale_batch_dirs(inbox_root: Path) -> None:
