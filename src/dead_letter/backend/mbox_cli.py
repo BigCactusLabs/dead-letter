@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from time import monotonic
-from typing import ParamSpec
+from typing import Any, ParamSpec
 
 from dead_letter.backend.filesystem import resolve_path
 from dead_letter.core.mbox import MboxLimits, UnescapeMode
@@ -144,7 +144,7 @@ def run_mbox(
             limits = MboxLimits(max_message_bytes=max_message_bytes)
             max_line_bytes = limits.max_line_bytes
             convert = _convert_mbox_archive if archive_input else convert_mbox
-            archive_options = dict(member=member, staging_dir=staging_dir, archive_summary=archive_summary) if archive_input else {}
+            archive_options: dict[str, Any] = dict(member=member, staging_dir=staging_dir, archive_summary=archive_summary) if archive_input else {}
             if resume:
                 archive_options["resume"] = True
             # Finish importer cleanup (and release the resume lock) before the

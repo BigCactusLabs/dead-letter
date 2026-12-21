@@ -19,7 +19,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from importlib.metadata import PackageNotFoundError, version
 from time import monotonic
-from typing import Callable
+from typing import TYPE_CHECKING, Callable, Protocol, cast
 from urllib.parse import urlsplit
 
 from dead_letter.analysis.contracts import (
@@ -32,6 +32,13 @@ from dead_letter.analysis.responses import validate_response
 from dead_letter.analysis.providers._logging import install_filters, private_provider_logs
 
 SDK_VERSION = "0.7.6"
+if TYPE_CHECKING:
+    from dead_letter.analysis.providers._cooldown import CooldownGate
+
+    class _WireClient(Protocol):
+        async def aclose(self) -> None: ...
+
+
 ADAPTER_VERSION = "typesafe-sdk-0.7.6-v1"
 SYSTEM_ONE_PATH = "/v1/systemone"
 MAX_RESPONSE_BYTES = 512_000
@@ -44,7 +51,7 @@ class _Call:
     """One evaluate() call's wire bookkeeping; a shared client reads it per request."""
 
     key: str
-    gate: object = None  # A directory run's shared CooldownGate, if any.
+    gate: CooldownGate | None = None  # A directory run's shared CooldownGate, if any.
     attempts: list = field(default_factory=list)
 
 
@@ -221,7 +228,7 @@ def _guarded_http_client(httpx, config, transport):
                 response = await super().send(wire_request, **kwargs)
                 attempt["http_status"] = response.status_code
                 if call.gate is not None:
-                    call.gate.observe(response.status_code, response.headers, ticket,
+                    call.gate.observe(response.status_code, response.headers, cast(int, ticket),
                                       asyncio.current_task())
                 attempt["request_id"] = _safe_id(response.headers.get("x-typesafe-request-id"), key)
                 if 300 <= response.status_code < 400:
@@ -280,7 +287,7 @@ class _Pool:
     """Clients shared by one provider session: one wire client, SDK clients per key/model."""
 
     def __init__(self) -> None:
-        self.http = None
+        self.http: _WireClient | None = None
         self.clients: dict = {}
 
 
@@ -383,11 +390,11 @@ class TypeSafeProvider:
                         checked = validate_response(request, raw)
             except asyncio.CancelledError as exc:
                 if attempts:
-                    exc.dead_letter_outcome = {
+                    setattr(exc, "dead_letter_outcome", {
                         "execution_status": "interrupted", "error_code": "analysis_interrupted",
                         "attempts": attempts, "retry_count": max(0, len(attempts) - 1),
                         "billing_status": "unknown", "sdk_version": SDK_VERSION,
-                    }
+                    })
                 raise
             except sdk.TypeSafeAPITimeoutError:
                 # The SDK timeout is also a built-in TimeoutError. Catch it

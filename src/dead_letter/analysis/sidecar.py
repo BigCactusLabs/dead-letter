@@ -16,7 +16,7 @@ import uuid
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Callable, cast
 
 from dead_letter.analysis.contracts import DEFAULT_MODEL, AnalysisError, canonical_json, digest
 from dead_letter.analysis.eml import PreparedEmail, prepare_eml
@@ -346,14 +346,15 @@ def _shape(value: object, template: object) -> None:
     if type(value) is not type(template):
         raise ValueError("invalid field type")
     if isinstance(template, dict):
-        if value.keys() != template.keys():
+        mapping = cast(dict, value)
+        if mapping.keys() != template.keys():
             raise ValueError("invalid fields")
         for key in template:
-            _shape(value[key], template[key])
+            _shape(mapping[key], template[key])
     elif isinstance(template, list):
         if not template and value:
             raise ValueError("unexpected list")
-        for item in value:
+        for item in cast(list, value):
             _shape(item, template[0])
 
 
@@ -361,7 +362,7 @@ def _timestamp(value: object) -> datetime:
     if not isinstance(value, str):
         raise ValueError("invalid timestamp")
     parsed = datetime.fromisoformat(value)
-    if parsed.utcoffset() is None or parsed.utcoffset().total_seconds() != 0:
+    if parsed.utcoffset() is None or parsed.utcoffset().total_seconds() != 0:  # pyright: ignore[reportOptionalMemberAccess]  # Fixed offset from fromisoformat().
         raise ValueError("timestamp must be UTC")
     return parsed
 
@@ -609,9 +610,9 @@ async def analyze_to_sidecar(
         if not task.cancelled():
             error = task.exception()
             if error is None:
-                interrupted.dead_letter_result = task.result()
+                setattr(interrupted, "dead_letter_result", task.result())
             else:
-                interrupted.dead_letter_error = error
+                setattr(interrupted, "dead_letter_error", error)
         raise interrupted
     return task.result()
 

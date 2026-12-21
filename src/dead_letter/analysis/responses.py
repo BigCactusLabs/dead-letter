@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import re
+from typing import cast
 
 from dead_letter.analysis.contracts import AnalysisError, PreparedRequest
 
@@ -36,7 +37,7 @@ def _number(value: object, *, maximum: float = 1.0) -> float:
     if type(value) not in (int, float):
         raise AnalysisError("invalid_answer_number")
     try:
-        result = float(value)
+        result = float(cast(int | float, value))
     except (ValueError, OverflowError):
         raise AnalysisError("invalid_answer_number") from None
     if not math.isfinite(result) or not 0.0 <= result <= maximum:

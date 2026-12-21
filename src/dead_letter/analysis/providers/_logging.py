@@ -37,7 +37,7 @@ def install_filters() -> None:
     with _LOCK:
         while True:
             size = len(registry)
-            names = set(_ROOTS)
+            names: set[str] = set(_ROOTS)
             # HTTP transports may create these loggers lazily.
             for root in ("httpcore", "httpcore2"):
                 names.update(f"{root}.{part}" for part in (

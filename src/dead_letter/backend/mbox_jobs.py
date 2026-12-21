@@ -294,7 +294,7 @@ def scan_resumable_jobs(
 
     ``active`` names jobs this process is running; their ``running`` state is live.
     """
-    found: list[tuple[MboxJobDescriptor, str]] = []
+    found: list[tuple[MboxJobDescriptor, Literal["cancelled", "disk_space", "interrupted"]]] = []
     try:
         entries = list(os.scandir(cabinet_root))
     except OSError:
@@ -359,7 +359,7 @@ class MboxJobRunner:
         self.output = cabinet_root / f"mbox-{job_id}"
         self.job_id = job_id
         self.options = options.model_copy(deep=True)
-        self.origin = origin
+        self.origin: Literal["manual", "upload"] = origin
         self.input_path = input_path or str(admission.source)
         self.resumed = resume_of is not None
         self._resume_of = resume_of
@@ -772,7 +772,7 @@ class MboxJobRunner:
                 "An unfinished report could not be removed",
             )
 
-    def _descriptor(self, state: str) -> MboxJobDescriptor:
+    def _descriptor(self, state: JobStatus) -> MboxJobDescriptor:
         with self._lock:
             records = self._progress.records_processed
         return MboxJobDescriptor(
@@ -782,7 +782,7 @@ class MboxJobRunner:
             source=str(self.admission.source),
             identity=resume_identity(self.admission.identity),
             options=self.options,
-            state=state,
+            state=state,  # pyright: ignore[reportArgumentType]  # MBOX descriptors only receive running or terminal states.
             resume_supported=bool(self._resume_supported),
             records_processed=records,
             runs=self._runs,

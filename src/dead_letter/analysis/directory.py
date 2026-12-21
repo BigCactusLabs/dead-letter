@@ -350,7 +350,7 @@ async def analyze_directory(
                     record(index, result)
                 elif isinstance(getattr(exc, "dead_letter_error", None), Exception):
                     # Persistence finished with an error before cancellation propagated.
-                    fail(index, exc.dead_letter_error)
+                    fail(index, exc.dead_letter_error)  # pyright: ignore[reportAttributeAccessIssue]  # Checked above.
                 raise
             except _NotStarted:
                 pass
@@ -379,7 +379,7 @@ async def analyze_directory(
                 workers.append(group.create_task(worker()))
     except asyncio.CancelledError as exc:
         summary.update(status="interrupted", stop_reason="interrupted")
-        exc.dead_letter_summary = finish()
+        setattr(exc, "dead_letter_summary", finish())
         raise
     if stop.is_set():
         summary["status"] = "stopped"

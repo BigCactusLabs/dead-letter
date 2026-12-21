@@ -81,7 +81,7 @@ async def analyze_prepared(
         outcome = getattr(exc, "dead_letter_outcome", None)
         if outcome is not None:
             result.update(outcome, assessment_status=None)
-            exc.dead_letter_result = result
+            setattr(exc, "dead_letter_result", result)
         raise
     for key in ("execution_status", "error_code", "attempts", "retry_count", "billing_status", "sdk_version"):
         result[key] = outcome[key]
