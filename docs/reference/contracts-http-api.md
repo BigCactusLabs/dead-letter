@@ -45,10 +45,19 @@ refuses when it is examined or created (such as a symlink loop, a name too
 long for the filesystem, or a file where a folder is needed) is an invalid path
 on every route: `400 invalid_request`, or `404` where the route already
 reports a missing path that way, never `500`. A permission error keeps its
-existing `403` on the browse and Watch routes. Error envelope `path` and
-`message` values show any surrogate code point, such as one from a filename
-that is not valid UTF-8, as the six characters `\udcff`, so the response stays
-valid UTF-8 JSON.
+existing `403` on the browse and Watch routes.
+
+File names that are not valid UTF-8, which POSIX filesystems allow, are shown in
+a lossy visible form so that every response stays valid UTF-8 JSON. Each byte
+that does not decode appears as six characters, a backslash and a surrogate
+code: the name `caf\xe9.eml` in Latin-1 is shown as `caf\udce9.eml` (written
+`"caf\\udce9.eml"` in the JSON text). This applies to error envelope `path` and
+`message` values, and to every path or name read from disk in a success
+response: `GET /api/fs/list` entries, `output_location` paths, job progress,
+source and report paths, imported paths, the resumable-job list, and the
+settings, Watch and open-folder paths. The form cannot be sent back: used as a
+request path it names a different file, usually one that does not exist. No
+field carries the exact bytes. Rename the file to use it through the API.
 
 ### Local API Session and CSRF
 
@@ -792,7 +801,7 @@ Rules:
 
 - `path` and entry `path` values are root-relative.
 - `path` preserves the logical browser path the user clicked, including in-root symlink paths.
-- `input_path` is an absolute resolved local path safe to submit to `POST /api/jobs`.
+- `input_path` is an absolute resolved local path safe to submit to `POST /api/jobs`, unless it contains a name that is not valid UTF-8; that is shown in the lossy form described under [Error Envelope](#error-envelope) and cannot be sent back.
 - Hidden entries whose names start with `.` are excluded, as are entries whose resolved path is outside the root.
 - Directories are always included even when `filter` is present.
 - Entries are sorted with directories first, then files, alphabetically within each group.
