@@ -26,7 +26,7 @@ from starlette.routing import Route
 from dead_letter import __version__
 from dead_letter.backend import _upload_publish, mbox_jobs
 from dead_letter.backend.filesystem import FilesystemBrowser, expand_user_path, resolve_path
-from dead_letter.backend.jobs import JobManager, ReservedDir
+from dead_letter.backend.jobs import JobManager, ReservedDir, remove_stale_batch_dirs
 from dead_letter.backend.mbox_jobs import (
     MboxArchiveTooLargeError,
     MboxBusyError,
@@ -411,6 +411,8 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         try:
+            if configured is not None:
+                await asyncio.to_thread(remove_stale_batch_dirs, configured.inbox_path)
             yield
         finally:
             try:

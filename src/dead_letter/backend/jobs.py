@@ -8,6 +8,7 @@ import logging
 import os
 import stat
 import threading
+import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import copy_context
@@ -15,7 +16,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from dead_letter.backend.filesystem import path_is_dir, path_is_file, resolve_user_path
 from dead_letter.backend.mbox_jobs import (
@@ -157,6 +158,45 @@ class ReservedDir:
             return (info.st_dev, info.st_ino) == (self.st_dev, self.st_ino)
         # No inode numbers on this volume: settle for the reserved name and place.
         return self.path.name.startswith("_batch-") and self.path.parent == self.inbox_root
+
+
+# Another running server may have just reserved an empty directory; its upload
+# fills the directory long before this.
+_STALE_BATCH_DIR_SECONDS = 60 * 60
+
+
+def _is_batch_dir_name(name: str) -> bool:
+    """True for exactly the ``_batch-<lowercase UUID>`` form POST /api/import-batch creates."""
+    prefix, token = name[:7], name[7:]
+    try:
+        return prefix == "_batch-" and str(UUID(token)) == token
+    except ValueError:
+        return False
+
+
+def remove_stale_batch_dirs(inbox_root: Path) -> None:
+    """Remove empty batch directories an earlier server process left in the Inbox.
+
+    Reservations are held in memory, so a crash or restart forgets them. Only
+    ``rmdir`` is used: a directory that still holds mail is never removed.
+    """
+    try:
+        with os.scandir(inbox_root) as entries:
+            candidates = [entry for entry in entries if _is_batch_dir_name(entry.name)]
+    except OSError:
+        return
+    now = time.time()
+    for entry in candidates:
+        try:
+            info = os.lstat(entry.path)
+            if (
+                stat.S_ISDIR(info.st_mode)
+                and not entry.is_junction()
+                and now - info.st_mtime > _STALE_BATCH_DIR_SECONDS
+            ):
+                os.rmdir(entry.path)
+        except OSError:
+            continue
 
 
 @dataclass(slots=True)
