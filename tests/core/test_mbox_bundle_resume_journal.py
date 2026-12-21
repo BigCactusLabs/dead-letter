@@ -377,7 +377,8 @@ def _overfill(bundle, count):
 
 # A child owns the tracer. tracemalloc counts every thread, so in a pytest-xdist
 # worker a scheduling message that arrives during the measurement would be
-# counted as cleanup.
+# counted as cleanup. pathlib interns each name on Python 3.12 and 3.13. Growing
+# that interpreter-wide table is one large allocation, and none of it is cleanup.
 CLEANUP_PEAK = r'''
 import importlib.util, json, sys, tracemalloc
 from pathlib import Path
@@ -386,6 +387,7 @@ spec = importlib.util.spec_from_file_location("r", sys.argv[1])
 m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 root, contract, identity = Path(sys.argv[2]), json.loads(sys.argv[3]), json.loads(sys.argv[4])
 with m.ResumeJournal(root, contract, bundles=True) as j:
+    sys.intern = str
     tracemalloc.start()
     j.failed(identity, {"code": "conversion_error", "message": "synthetic", "stage": "core"})
     _, peak = tracemalloc.get_traced_memory()
