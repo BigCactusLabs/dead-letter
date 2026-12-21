@@ -37,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Attachment names and subject-based names for forwarded messages keep
+  literal encoded-word text after MIME decoding, before filename cleanup (#414).
+
 - Decode message subjects once from the wire, preserving literal encoded words
   and malformed base64 subjects instead of dropping their text (#400).
 - `strip_signature_images` and `strip_tracking_pixels` (on in the MCP

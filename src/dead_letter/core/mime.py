@@ -495,7 +495,7 @@ def _isolated_attachments(
             continue
         forwarded = content_type in _FORWARDED_TYPES
         wire_defects: list[PartDefect] = []
-        declared_name = parse_subject(str(part.get_filename() or ""))
+        declared_name = str(part.get_filename() or "").strip()
         default_name = "forwarded message" if forwarded else isolated_part_name(content_type)
         cte = str(part.get("Content-Transfer-Encoding", "")).strip().lower()
         if cte == "base64":
@@ -512,7 +512,7 @@ def _isolated_attachments(
             filename = default_name
         elif not filename:
             headers = BytesParser(policy=policy.default).parsebytes(content or b"", headersonly=True)
-            subject = parse_subject(_normalize_header_value(headers.get("Subject", "")))
+            subject = _wire_subject(headers)
             slug = slugify_subject(subject, fallback="forwarded-message")
             slug = slug[:_MAX_EMBEDDED_MESSAGE_SLUG_LENGTH].rstrip("-") or "forwarded-message"
             filename = f"{slug}.eml"
@@ -1073,7 +1073,7 @@ def _fallback_attachments(
     nodes, shadowed = _message_nodes(message)
     for index, part in enumerate(nodes):
         kind = part.get_content_type()
-        name = parse_subject(str(part.get_filename() or ""))
+        name = str(part.get_filename() or "").strip()
         if name:
             declared_names.add(name)
         if kind in CALENDAR_TYPES and index not in shadowed:
@@ -1100,6 +1100,14 @@ def _fallback_attachments(
             continue
         if entry and entry.get("content_type") == kind and entry.get("filename") in (None, "", name):
             name = entry.get("filename") or ""
+            # mail-parser can decode an already decoded filename in both the
+            # attachment and its tree entry. Restore only a matching local node.
+            index = entry.get("index")
+            if name and isinstance(index, int) and 0 <= index < len(nodes):
+                node = nodes[index]
+                original = str(node.get_filename() or "").strip()
+                if node.get_content_type() == kind and "=?" in original and parse_subject(original) == name:
+                    name = original
         elif name not in declared_names:
             name = ""
         match = _pair_isolated(pool, paired, attachment, name) if is_isolated_type(kind) else None

@@ -501,3 +501,23 @@ def test_absent_mime_tree_keeps_each_unnamed_non_text_part_once(tmp_path, monkey
     assert sorted(p.read_bytes() for p in result.attachments) == sorted([_PNG, b"NAMED"])
     assert "named.pdf" in front["attachments"]
     assert diag["attachments"] == {"referenced": 2, "retained": 2}
+
+
+@pytest.mark.parametrize("kind", ["text/plain", "message/rfc822"])
+def test_literal_encoded_word_in_attachment_name(tmp_path, kind):
+    part = (
+        f"Content-Type: {kind}\r\n".encode()
+        + b"Content-Disposition: attachment; filename*=utf-8''%3D%3Futf-8%3Fb%3FaGlkZGVu%3F%3D.txt\r\n"
+        + b"\r\nSubject: Note\r\n\r\nnotes"
+    )
+    result, _, front, _ = _bundle(tmp_path, _multipart(_COVER, part))
+    assert [p.name for p in result.attachments] == ["=_utf-8_b_aGlkZGVu_=.txt"]
+    assert front["attachments"] == ["=_utf-8_b_aGlkZGVu_=.txt"]
+
+
+def test_literal_encoded_word_in_forwarded_subject(tmp_path):
+    subject = base64.b64encode(b"Literal =?utf-8?b?aGlkZGVu?=")
+    part = b"Content-Type: message/rfc822\r\n\r\nSubject: =?utf-8?b?" + subject + b"?=\r\n\r\nnotes"
+    result, _, front, _ = _bundle(tmp_path, _multipart(_COVER, part))
+    assert [p.name for p in result.attachments] == ["literal-utf-8-b-aglkzgvu.eml"]
+    assert front["attachments"] == ["literal-utf-8-b-aglkzgvu.eml"]
