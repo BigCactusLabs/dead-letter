@@ -130,7 +130,7 @@ Rules:
   - `settings_unreadable` — the file exists but cannot be read (`OSError`); logs `"Cannot read workflow settings at %s: %s"`.
   - `settings_malformed` — invalid UTF-8, invalid JSON, non-object payload, missing keys, non-string values, or unpaired surrogates.
   - `settings_rejected` — saved Inbox and Cabinet overlap or nest inside each other (including filesystem aliases).
-  - `settings_folder_missing` — a saved path is relative, contains an embedded NUL, uses an unknown `~user`, exists as a non-directory, or hits an unrecoverable stat error.
+  - `settings_folder_missing` — a saved path is relative, contains an embedded NUL, uses an unknown `~user`, resolves to a name that is not valid UTF-8, exists as a non-directory, or hits an unrecoverable stat error.
 - For `settings_malformed`, `settings_rejected`, and `settings_folder_missing`, the backend logs one warning per failed load naming only the settings file path and the fixed code — never file content, saved folder paths, or raw exception text. `load_error` is omitted (not `null`) whenever `configured=true` or when no saved file exists.
 - If a configured folder does not yet exist (`FileNotFoundError`) or sits under an unsearchable ancestor (`PermissionError`), loading the saved settings continues.
 - Once configured, `inbox_path` and `cabinet_path` are resolved absolute paths.

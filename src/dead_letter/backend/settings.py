@@ -132,7 +132,10 @@ def validate_workflow_paths(*, inbox_path: str | Path, cabinet_path: str | Path)
 
 
 def _refuse_non_utf8(path: Path, label: str) -> None:
-    """Refuse a resolved path that load_result() would reject as malformed."""
+    """Refuse a resolved path that a client could not send back.
+
+    save() reports the message; load_result() reports only its fixed code.
+    """
     try:
         str(path).encode("utf-8")
     except UnicodeEncodeError as exc:
@@ -190,6 +193,9 @@ class SettingsStore:
                 raise ValueError("embedded null character")
             inbox = _absolute_folder(raw_inbox, "Inbox")
             cabinet = _absolute_folder(raw_cabinet, "Cabinet")
+            # A saved folder may since have been replaced by a symlink.
+            _refuse_non_utf8(inbox, "Inbox")
+            _refuse_non_utf8(cabinet, "Cabinet")
         except (OSError, RuntimeError, ValueError):
             return self._failed("settings_folder_missing")
 
