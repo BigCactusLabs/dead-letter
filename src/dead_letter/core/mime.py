@@ -236,6 +236,7 @@ class _StdlibAttachmentCandidate:
     filename: str
     content_id: str
     disposition: str
+    attached: bool = False  # inside an attached message
 
 
 def _shadowed_indexes(nodes: list[tuple[object, str]]) -> set[int]:
@@ -283,19 +284,199 @@ def _tree_shadowed_indexes(tree: object) -> set[int]:
 
 
 def _is_unlisted_leaf(candidate: _StdlibAttachmentCandidate) -> bool:
-    """An unnamed non-text part with no Content-ID that mail-parser does not list.
+    """An unnamed part with no Content-ID that mail-parser does not list.
 
-    Such a part (an image or PDF marked inline or with no disposition) is
+    Such a part (an image, PDF or CSV marked inline or with no disposition) is
     never read as body, so only the stdlib walk keeps it as an attachment.
     """
-    return not (
-        candidate.filename or candidate.content_id or candidate.disposition == "attachment"
-    ) and candidate.part.get_content_maintype() not in {"text", "multipart"}
+    return not (candidate.filename or candidate.content_id or candidate.disposition == "attachment")
+
+
+def _is_other_text(part: Message) -> bool:
+    """A ``text/*`` part that the body walk never reads as body."""
+    kind = part.get_content_type()
+    return (
+        kind.startswith("text/") and kind not in {"text/plain", "text/html"}
+        and kind not in CALENDAR_TYPES and not is_isolated_type(kind)
+    )
+
+
+def _has_visible_content(part: Message) -> bool:
+    """Whether a plain or HTML body part has any text, or an image, to show."""
+    text = _decode_text_part(part)
+    if part.get_content_subtype() != "html":
+        return bool(text.strip())
+    try:
+        body = parse_html(text).body
+        return body is not None and any(
+            node.tag == "img"
+            or (
+                node.tag == "-text"
+                and (node.parent is None or node.parent.tag not in {"script", "style"})
+                and bool((node.text_content or "").strip())
+            )
+            for node in body.traverse(include_text=True)
+        )
+    except Exception:
+        # Unreadable HTML counts as blank: an extra attachment is harmless, a
+        # lost part is not.
+        return False
+
+
+def _alternative_renditions(nodes: list[Message]) -> tuple[set[int], set[int]]:
+    """Walk positions of other text that renders a shown body, and of parts in attached messages.
+
+    A rendition is a direct child of a ``multipart/alternative`` that also
+    yields a plain or HTML body with something to show, directly or nested.
+    Position decides, not subtype.
+    """
+    index_of = {id(node): index for index, node in enumerate(nodes)}
+    parents: dict[int, int] = {}
+    attached: set[int] = set()
+    embedded: set[int] = set()
+    # Positions below an alternative that holds other text. Only the body parts
+    # among them are decoded, so ordinary mail pays nothing.
+    compared: set[int] = set()
+    for index, node in enumerate(nodes):
+        kind = node.get_content_type()
+        isolated = is_isolated_type(kind)
+        children = _child_parts(node)
+        # As in the body walk, text of a digest is not body. An attached message
+        # starts over: it has a body of its own.
+        hides_text = kind == "multipart/digest" or (index in embedded and not isolated)
+        compares = (index in compared and not isolated) or (
+            kind == "multipart/alternative"
+            and any(not child.is_multipart() and _is_other_text(child) for child in children)
+        )
+        for child in children:
+            position = index_of[id(child)]
+            parents[position] = index
+            if isolated or index in attached:
+                attached.add(position)
+            if hides_text:
+                embedded.add(position)
+            if compares:
+                compared.add(position)
+    shows_body = {
+        index for index in compared - embedded
+        if not nodes[index].is_multipart() and _is_body_text_part(nodes[index]) and _has_visible_content(nodes[index])
+    }
+    # Parents precede children in the walk, so one reverse pass reaches the root.
+    # The body of an attached message is not a body of the message holding it.
+    for index in range(len(nodes) - 1, 0, -1):
+        if index in shows_body and index in parents and not is_isolated_type(nodes[index].get_content_type()):
+            shows_body.add(parents[index])
+    renditions = {
+        index for index, parent in parents.items()
+        if parent in shows_body
+        and nodes[parent].get_content_type() == "multipart/alternative"
+        and not nodes[index].is_multipart() and _is_other_text(nodes[index])
+    }
+    return renditions, attached
+
+
+def _text_key(part: Message) -> tuple[str, bytes]:
+    payload = part.get_payload(decode=True)
+    return part.get_content_type(), payload if isinstance(payload, bytes) else b""
+
+
+def _texts_shown_as_body(parsed: mailparser.MailParser, message: Message) -> Counter[tuple[str, bytes]]:
+    """The unnamed other text in mail-parser's body text, by type and decoded bytes.
+
+    ``parsed.body`` holds it, and is shown when the message has no plain or HTML text.
+    """
+    tree = getattr(parsed, "mime_tree", None)
+    shown: Counter[tuple[str, bytes]] = Counter()
+    for index, part in enumerate(message.walk()):
+        if part.is_multipart() or not _is_other_text(part):
+            continue
+        if isinstance(tree, list) and index < len(tree):
+            is_body = "body" in (tree[index].get("roles") or ())
+        else:
+            is_body = not (
+                part.get_filename() or part.get("Content-ID") or part.get_content_disposition() == "attachment"
+            )
+        key = _text_key(part)
+        if is_body and key[1]:
+            shown[key] += 1
+    return shown
+
+
+def _without_shown_texts(
+    candidates: list[_StdlibAttachmentCandidate], shown: Counter[tuple[str, bytes]], *, attached: bool,
+) -> list[_StdlibAttachmentCandidate]:
+    """Drop the unnamed other text already shown as body, of this message or of its attached ones."""
+    if not shown:
+        return candidates
+    left = Counter(shown)
+    kept = []
+    for candidate in candidates:
+        if candidate.attached == attached and _is_other_text(candidate.part) and _is_unlisted_leaf(candidate):
+            key = _text_key(candidate.part)
+            if left[key]:
+                left[key] -= 1
+                continue
+        kept.append(candidate)
+    return kept
+
+
+def _declared_filename(part: Message) -> str:
+    """The filename a part declares, with its encoded words decoded once.
+
+    The default policy decodes RFC 2231 values and encoded words while it reads
+    the header. mail-parser's compat32 parts decode only RFC 2231 values, which
+    ``get_param`` returns as a tuple.
+    """
+    name = str(part.get_filename() or "").strip()
+    if isinstance(part.policy, policy.EmailPolicy):
+        return name
+    value = part.get_param("filename", header="content-disposition")
+    if value is None:
+        value = part.get_param("name")
+    return name if isinstance(value, tuple) else parse_subject(name)
+
+
+def _with_once_decoded_names(
+    parser_parts: list[dict[str, Any]], tree: object, message: Message | None,
+) -> tuple[list[dict[str, Any]], object]:
+    """mail-parser's attachments and ``mime_tree`` without its second filename decode.
+
+    It decodes encoded words in every filename, also in an RFC 2231 value whose
+    decoded text only looks like one. Those names are read again from the
+    part's own headers.
+    """
+    parts = list(parser_parts)
+    entries: list[Any] = list(tree) if isinstance(tree, list) else []
+    slots = {
+        entry["attachment"]: index for index, entry in enumerate(entries)
+        if isinstance(entry, dict) and type(entry.get("attachment")) is int
+    }
+    for slot, attachment in enumerate(parser_parts):
+        index = slots.get(slot)
+        disposition = str(attachment.get("content-disposition") or "")
+        content_type = str(entries[index].get("content_type_raw") or "") if index is not None else ""
+        if "*" not in disposition and "*" not in content_type:
+            continue
+        # mail-parser's own class tolerates malformed RFC 2231 parameters.
+        headers = type(message)() if message is not None else Message()
+        headers["Content-Disposition"] = disposition
+        headers["Content-Type"] = content_type
+        try:
+            name = _declared_filename(headers)
+        except (LookupError, UnicodeError):
+            continue
+        if "=?" not in name or name == attachment["filename"]:
+            continue
+        parts[slot] = dict(attachment, filename=name)
+        if index is not None:
+            entries[index] = dict(entries[index], filename=name)
+    return parts, entries if isinstance(tree, list) else tree
 
 
 def _collect_stdlib_attachment_candidates(message: Message) -> list[_StdlibAttachmentCandidate]:
     candidates: list[_StdlibAttachmentCandidate] = []
     nodes, shadowed = _message_nodes(message)
+    renditions, attached = _alternative_renditions(nodes)
     for index, part in enumerate(nodes):
         # Isolated parts are listed from their wire bytes, not from this tree.
         if part.is_multipart() or index in shadowed or is_isolated_type(part.get_content_type()):
@@ -311,6 +492,9 @@ def _collect_stdlib_attachment_candidates(message: Message) -> list[_StdlibAttac
             or content_id
             or part.get_content_type() in CALENDAR_TYPES
             or part.get_content_maintype() not in {"text", "multipart"}
+            # Other text is an attachment unless the reader is shown another
+            # rendition of it. The caller drops what is shown as body itself.
+            or (_is_other_text(part) and index not in renditions)
         ):
             continue
 
@@ -320,6 +504,7 @@ def _collect_stdlib_attachment_candidates(message: Message) -> list[_StdlibAttac
                 filename=filename,
                 content_id=content_id,
                 disposition=disposition,
+                attached=index in attached,
             )
         )
     return candidates
@@ -495,7 +680,7 @@ def _isolated_attachments(
             continue
         forwarded = content_type in _FORWARDED_TYPES
         wire_defects: list[PartDefect] = []
-        declared_name = parse_subject(str(part.get_filename() or ""))
+        declared_name = _declared_filename(part)
         default_name = "forwarded message" if forwarded else isolated_part_name(content_type)
         cte = str(part.get("Content-Transfer-Encoding", "")).strip().lower()
         if cte == "base64":
@@ -512,7 +697,8 @@ def _isolated_attachments(
             filename = default_name
         elif not filename:
             headers = BytesParser(policy=policy.default).parsebytes(content or b"", headersonly=True)
-            subject = parse_subject(_normalize_header_value(headers.get("Subject", "")))
+            # The default policy has already decoded the encoded words.
+            subject = _normalize_header_value(headers.get("Subject", ""))
             slug = slugify_subject(subject, fallback="forwarded-message")
             slug = slug[:_MAX_EMBEDDED_MESSAGE_SLUG_LENGTH].rstrip("-") or "forwarded-message"
             filename = f"{slug}.eml"
@@ -1073,7 +1259,7 @@ def _fallback_attachments(
     nodes, shadowed = _message_nodes(message)
     for index, part in enumerate(nodes):
         kind = part.get_content_type()
-        name = parse_subject(str(part.get_filename() or ""))
+        name = _declared_filename(part)
         if name:
             declared_names.add(name)
         if kind in CALENDAR_TYPES and index not in shadowed:
@@ -1082,6 +1268,9 @@ def _fallback_attachments(
                 part.get_content_disposition() or "",
             ))
         has_isolated |= is_isolated_type(kind)
+    # Without tree metadata an entry can still carry a name mail-parser decoded twice.
+    listed_names = {parse_subject(name): name for name in declared_names}
+    listed_names.update((name, name) for name in declared_names)
 
     # Isolated parts with their wire bytes: the reconciled reading first, in
     # MIME order, then any that only mail-parser's own tree holds. Each one
@@ -1100,8 +1289,8 @@ def _fallback_attachments(
             continue
         if entry and entry.get("content_type") == kind and entry.get("filename") in (None, "", name):
             name = entry.get("filename") or ""
-        elif name not in declared_names:
-            name = ""
+        else:
+            name = listed_names.get(name, "")
         match = _pair_isolated(pool, paired, attachment, name) if is_isolated_type(kind) else None
         retained.append(match if match is not None else dict(attachment, filename=name))
 
@@ -1162,7 +1351,10 @@ def _ordered_attachments(
 
     by_index = dict(forwarded)
     if parser_parts or isinstance(parser_message, Message):
-        tree = getattr(parsed, "mime_tree", None)
+        parser_parts, tree = _with_once_decoded_names(
+            parser_parts, getattr(parsed, "mime_tree", None),
+            parser_message if isinstance(parser_message, Message) else None,
+        )
         if not _trees_agree(tree, message, parser_parts):
             local_message = parser_message if isinstance(parser_message, Message) else message
             return _fallback_attachments(
@@ -1223,6 +1415,7 @@ def parse_eml_bytes(
     include_inline_data_uris: bool = True,
     include_calendar_parts: bool = True,
     _embedded_depth: int = 0,
+    _shown_texts: Counter[tuple[str, bytes]] | None = None,
 ) -> ParsedEmail:
     """Parse already-read bytes using the same MIME path as ``parse_eml``.
 
@@ -1231,7 +1424,8 @@ def parse_eml_bytes(
     read of a potentially changing file or a second MIME implementation.
     ``include_calendar_parts=False`` skips decoding calendar payloads
     for callers that will not summarize them; the parts stay listed as
-    attachments.
+    attachments. ``_shown_texts`` collects the unnamed other text shown as body
+    here or in an attached message, which the enclosing message must not list.
     """
     if type(raw) is not bytes:
         raise TypeError("expected_eml_bytes")
@@ -1276,6 +1470,7 @@ def parse_eml_bytes(
         for part in (*plain_parts, *html_parts)
     )
     recovered_texts = None
+    other_text_shown = False
     if not scoped_body and _EPILOGUE_RECOVERY_CATEGORIES.intersection(
         getattr(parsed, "defects_categories", None) or ()
     ):
@@ -1287,12 +1482,20 @@ def parse_eml_bytes(
     elif recovered_texts is not None:
         plain_texts, html_texts, other_texts = recovered_texts
         html_bodies = [body for body in html_texts if body]
-        text_body = "\n".join(plain_texts) or (
-            "" if html_bodies else _MAILPARSER_BODY_DELIMITER.join([*plain_texts, *html_texts, *other_texts])
-        )
+        text_body = "\n".join(plain_texts)
+        if not text_body and not html_bodies:
+            text_body = _MAILPARSER_BODY_DELIMITER.join([*plain_texts, *html_texts, *other_texts])
+            other_text_shown = True
     else:
         html_bodies = [body for body in (parsed.text_html or []) if body]
-        text_body = "\n".join(parsed.text_plain or []) or ("" if html_bodies else (parsed.body or ""))
+        text_body = "\n".join(parsed.text_plain or [])
+        if not text_body and not html_bodies:
+            text_body = parsed.body or ""
+            other_text_shown = True
+    shown_texts = (
+        _texts_shown_as_body(parsed, stdlib_message if parser_message is None else parser_message)
+        if other_text_shown else Counter()
+    )
     # Consecutive body parts (multipart/mixed siblings) are all content; a
     # single shown part keeps the selection below.
     sequential_html = _compose_sequential_body(body_sequence)
@@ -1305,20 +1508,12 @@ def parse_eml_bytes(
     selected_body_kind = selected_candidate.kind if selected_candidate is not None else None
 
     indexed_isolated = reading.isolated
-    raw_attachments = _ordered_attachments(
-        raw, parsed, stdlib_message, candidates, indexed_isolated, defects,
-        include_attachment_payloads=include_attachment_payloads,
-        include_inline_data_uris=include_inline_data_uris,
-        include_calendar_parts=include_calendar_parts,
-    )
-
-    for part in raw_attachments:
-        defects.extend(part.get("wire_defects", ()))
 
     # Attached messages and report parts in MIME order. Each report records how
     # many parsed attached messages precede it, so sections keep that order.
     embedded_parsed: list[ParsedEmail] = []
     report_parts: list[ReportPart] = []
+    attached_shown: Counter[tuple[str, bytes]] = Counter()
     forwards = 0
     for attachment in indexed_isolated.values():
         kind = attachment["mail_content_type"]
@@ -1338,6 +1533,7 @@ def parse_eml_bytes(
         if forwards > MAX_EMBEDDED_MESSAGES or _embedded_depth >= MAX_EMBEDDED_MESSAGE_DEPTH or payload is None:
             continue
         content = base64.b64decode(payload)
+        embedded_shown: Counter[tuple[str, bytes]] = Counter()
         try:
             embedded = parse_eml_bytes(
                 content,
@@ -1346,6 +1542,7 @@ def parse_eml_bytes(
                 include_inline_data_uris=include_inline_data_uris,
                 include_calendar_parts=False,
                 _embedded_depth=_embedded_depth + 1,
+                _shown_texts=embedded_shown,
             )
         except Exception:
             # Still recorded as an attachment; only its rendered section is lost.
@@ -1354,6 +1551,23 @@ def parse_eml_bytes(
             kind, _sanitize_attachment_filename(attachment["filename"]), hashlib.sha256(content).digest(),
         )
         embedded_parsed.append(embedded)
+        attached_shown.update(embedded_shown)
+
+    # Each unnamed other text part ends in one place: shown as body, here or in
+    # an attached message's section, or listed as an attachment.
+    candidates = _without_shown_texts(candidates, shown_texts, attached=False)
+    candidates = _without_shown_texts(candidates, attached_shown, attached=True)
+    if _shown_texts is not None:
+        _shown_texts.update(shown_texts + attached_shown)
+    raw_attachments = _ordered_attachments(
+        raw, parsed, stdlib_message, candidates, indexed_isolated, defects,
+        include_attachment_payloads=include_attachment_payloads,
+        include_inline_data_uris=include_inline_data_uris,
+        include_calendar_parts=include_calendar_parts,
+    )
+
+    for part in raw_attachments:
+        defects.extend(part.get("wire_defects", ()))
 
     return ParsedEmail(
         source=source,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -501,3 +502,290 @@ def test_absent_mime_tree_keeps_each_unnamed_non_text_part_once(tmp_path, monkey
     assert sorted(p.read_bytes() for p in result.attachments) == sorted([_PNG, b"NAMED"])
     assert "named.pdf" in front["attachments"]
     assert diag["attachments"] == {"referenced": 2, "retained": 2}
+
+
+_CSV = b"caf\xe9,b\r\n1,2"
+
+
+def _alternative(*parts: bytes) -> bytes:
+    return (
+        b"Content-Type: multipart/alternative; boundary=alt\r\n\r\n"
+        + b"".join(b"--alt\r\n" + part + b"\r\n" for part in parts)
+        + b"--alt--"
+    )
+
+
+def _text_part(subtype: str, payload: bytes, extra: bytes = b"") -> bytes:
+    return f"Content-Type: text/{subtype}; charset=iso-8859-1\r\n".encode() + extra + b"\r\n" + payload
+
+
+@pytest.mark.parametrize("container", ["mixed", "related", "report", "x-unknown"])
+@pytest.mark.parametrize(
+    ("subtype", "extra", "expected_name"),
+    [
+        ("csv", b"", "attachment-3.csv"),
+        ("csv", b"Content-Disposition: inline\r\n", "inline-3.csv"),
+        ("vcard", b"", "attachment-3.vcf"),
+        ("x-vcard", b"", "attachment-3.vcf"),
+        ("markdown", b"", "attachment-3.md"),
+        ("x-amp-html", b"", "attachment-3.bin"),
+        ("x-unknown-subtype", b"", "attachment-3.bin"),
+    ],
+)
+def test_unnamed_text_part_is_kept_before_source_deletion(
+    tmp_path, container, subtype, extra, expected_name
+):
+    raw = _multipart(_COVER, _text_part(subtype, _CSV, extra), subtype=container)
+    result, diag, front, body = _bundle(tmp_path, raw, handling="delete")
+    assert body == "Cover note."
+    assert [(p.name, p.read_bytes()) for p in result.attachments] == [(expected_name, _CSV)]
+    assert front["attachments"] == [expected_name]
+    assert diag["attachments"] == {"referenced": 1, "retained": 1}
+    assert diag["warnings"] == []
+    assert not result.source.exists()
+
+
+@pytest.mark.parametrize("encoding", ["base64", "quoted-printable"])
+def test_unnamed_text_part_is_written_as_decoded_bytes(tmp_path, encoding):
+    wire = base64.b64encode(_CSV) if encoding == "base64" else binascii.b2a_qp(_CSV, istext=False)
+    header = f"Content-Transfer-Encoding: {encoding}\r\n".encode()
+    result, _, _, _ = _bundle(tmp_path, _multipart(_COVER, _text_part("csv", wire, header)))
+    assert [p.read_bytes() for p in result.attachments] == [_CSV]
+
+
+@pytest.mark.parametrize("subtype", ["x-amp-html", "watch-html", "enriched", "markdown", "csv", "x-new"])
+@pytest.mark.parametrize("nested", [False, True])
+def test_text_rendition_of_a_shown_body_stays_unlisted(tmp_path, subtype, nested):
+    body_part = b"Content-Type: text/html\r\n\r\n<p>Cover note.</p>"
+    if nested:
+        body_part = (
+            b"Content-Type: multipart/related; boundary=rel\r\n\r\n--rel\r\n" + body_part + b"\r\n--rel--"
+        )
+    raw = _multipart(_alternative(_text_part(subtype, b"RENDITION"), body_part))
+    result, diag, front, body = _bundle(tmp_path, raw)
+    assert body == "Cover note."
+    assert result.attachments == []
+    assert not front.get("attachments")
+    assert diag["warnings"] == []
+
+
+@pytest.mark.parametrize(
+    "sibling",
+    [
+        b"Content-Type: image/png\r\n\r\nPNG",
+        b"Content-Type: text/plain\r\nContent-Disposition: attachment; filename=a.txt\r\n\r\nfile",
+        b"Content-Type: message/rfc822\r\n\r\nSubject: inner\r\n\r\nInner body",
+    ],
+)
+def test_text_part_of_an_alternative_without_a_body_is_kept(tmp_path, sibling):
+    raw = _multipart(_COVER, _alternative(sibling, _text_part("csv", _CSV)))
+    result, _, _, _ = _bundle(tmp_path, raw)
+    assert [p.read_bytes() for p in result.attachments if p.suffix == ".csv"] == [_CSV]
+
+
+def test_text_part_nested_below_an_alternative_is_kept(tmp_path):
+    related = (
+        b"Content-Type: multipart/related; boundary=rel\r\n\r\n"
+        b"--rel\r\nContent-Type: text/html\r\n\r\n<p>Cover note.</p>\r\n"
+        b"--rel\r\n" + _text_part("csv", _CSV) + b"\r\n--rel--"
+    )
+    raw = _multipart(_alternative(b"Content-Type: text/plain\r\n\r\nCover note.", related))
+    result, _, _, body = _bundle(tmp_path, raw)
+    assert body == "Cover note."
+    assert [(p.name, p.read_bytes()) for p in result.attachments] == [("attachment-6.csv", _CSV)]
+
+
+_MD = _text_part("markdown", b"MDTEXT")
+_CSV_TEXT = _text_part("csv", b"CSVTEXT")
+_NAMED_PDF = b"Content-Type: application/pdf\r\nContent-Disposition: attachment; filename=a.pdf\r\n\r\nPDF"
+_ROOT = b"From: sender@example.org\r\nSubject: Cover\r\n"
+
+
+def _plain(text: bytes) -> bytes:
+    return b"Content-Type: text/plain; charset=utf-8\r\n\r\n" + text
+
+
+def _html(text: bytes) -> bytes:
+    return b"Content-Type: text/html; charset=utf-8\r\n\r\n" + text
+
+
+# The message, the texts its body shows, and its attachment names.
+_TEXT_SHAPES = {
+    # No plain or HTML body: the text is the body.
+    "root markdown": (_ROOT + _MD, ["MDTEXT"], []),
+    "root csv": (_ROOT + _CSV_TEXT, ["CSVTEXT"], []),
+    "mixed markdown": (_multipart(_MD), ["MDTEXT"], []),
+    "mixed markdown and pdf": (_multipart(_MD, _NAMED_PDF), ["MDTEXT"], ["a.pdf"]),
+    "mixed markdown and csv": (_multipart(_MD, _CSV_TEXT), ["MDTEXT", "CSVTEXT"], []),
+    "alternative without plain or html": (
+        _multipart(_MD, _CSV_TEXT, subtype="alternative"), ["MDTEXT", "CSVTEXT"], [],
+    ),
+    # A zero-byte part is not a body.
+    "mixed empty plain and csv": (_multipart(_plain(b""), _CSV_TEXT), ["CSVTEXT"], []),
+    "mixed empty html and csv": (_multipart(_html(b""), _CSV_TEXT), ["CSVTEXT"], []),
+    "alternative empty plain": (_multipart(_plain(b""), _MD, subtype="alternative"), ["MDTEXT"], []),
+    # A blank part is the body, but nothing another part can be a rendition of.
+    "mixed blank plain and csv": (_multipart(_plain(b"  "), _CSV_TEXT), [], ["attachment-3.csv"]),
+    "alternative blank plain": (
+        _multipart(_plain(b" \r\n \r\n"), _MD, subtype="alternative"), [], ["attachment-3.md"],
+    ),
+    "alternative no-break space": (
+        _multipart(_plain(b"\xc2\xa0"), _MD, subtype="alternative"), [], ["attachment-3.md"],
+    ),
+    "alternative blank html": (
+        _multipart(_html(b"<html><body></body></html>"), _MD, subtype="alternative"), [], ["attachment-3.md"],
+    ),
+    "alternative html without visible text": (
+        _multipart(
+            _html(b"<head><title>T</title></head><style>a</style><script>b</script><!--c-->&nbsp;"),
+            _MD, subtype="alternative",
+        ),
+        [], ["attachment-3.md"],
+    ),
+    "alternative html image": (
+        _multipart(_html(b"<img src='https://example.org/a.png'>"), _MD, subtype="alternative"), [], [],
+    ),
+    # Shown nowhere else, so listed.
+    "mixed markdown and calendar": (
+        _multipart(_MD, b"Content-Type: text/calendar\r\n\r\n" + _ICS), [], ["attachment-2.md", "attachment-3.ics"],
+    ),
+    "mixed csv and delivery report": (
+        _multipart(_CSV_TEXT, b"Content-Type: message/delivery-status\r\n\r\nReporting-MTA: dns; x\r\n"),
+        [], ["attachment-2.csv", "delivery-status.txt"],
+    ),
+    "mixed plain and csv": (_multipart(_plain(b"PLAIN"), _CSV_TEXT), ["PLAIN"], ["attachment-3.csv"]),
+    "mixed html and csv": (_multipart(_html(b"<p>HTML</p>"), _CSV_TEXT), ["HTML"], ["attachment-3.csv"]),
+}
+_SHAPE_TEXTS = ("MDTEXT", "CSVTEXT", "PLAIN", "HTML")
+
+
+@pytest.mark.parametrize("shape", _TEXT_SHAPES)
+def test_unnamed_text_part_ends_in_exactly_one_place(tmp_path, shape):
+    raw, shown, names = _TEXT_SHAPES[shape]
+    result, _, _, body = _bundle(tmp_path, raw)
+    assert [text for text in _SHAPE_TEXTS if text in body] == shown
+    assert [path.name for path in result.attachments] == names
+
+
+@pytest.mark.parametrize("shape", _TEXT_SHAPES)
+def test_unnamed_text_part_of_an_attached_message_ends_in_exactly_one_place(tmp_path, shape):
+    inner, shown, names = _TEXT_SHAPES[shape]
+    inner = inner.replace(b"outside", b"inside")
+    raw = _multipart(_plain(b"OUTER"), b"Content-Type: message/rfc822\r\n\r\n" + inner)
+    result, _, _, body = _bundle(tmp_path, raw)
+    assert [text for text in _SHAPE_TEXTS if text in body] == shown
+    # The outer message lists the parts of the attached one at their own positions.
+    suffixes = [path.suffix for path in result.attachments if path.name not in {"cover.eml", "delivery-status.txt"}]
+    assert suffixes == [Path(name).suffix for name in names if name != "delivery-status.txt"]
+    assert parse_eml_bytes(raw, source="outer.eml").embedded_messages[0].attachments == names
+
+
+def test_text_shown_in_an_attached_message_does_not_hide_the_same_outer_part(tmp_path):
+    raw = _multipart(
+        _COVER, _CSV_TEXT, b"Content-Type: message/rfc822\r\n\r\n" + _ROOT + _CSV_TEXT,
+    )
+    result, _, _, _ = _bundle(tmp_path, raw)
+    assert [path.name for path in result.attachments] == ["attachment-3.csv", "cover.eml"]
+
+
+def test_text_of_an_attached_message_too_deep_to_render_is_listed():
+    raw = _ROOT + _MD
+    for level in range(4):
+        raw = raw.replace(b"outside", f"level{level}".encode())
+        raw = _multipart(_COVER, b"Content-Type: message/rfc822\r\n\r\n" + raw)
+    names = parse_eml_bytes(raw, source="deep.eml").attachments
+    assert [name for name in names if name.endswith(".md")] == ["attachment-13.md"]
+
+
+def test_deeply_nested_blank_html_is_checked_quickly():
+    raw = _multipart(_html(b"<div>" * 20_000), _MD, subtype="alternative")
+    started = time.perf_counter()
+    parsed = parse_eml_bytes(raw, source="nested.eml")
+    assert time.perf_counter() - started < 5
+    assert parsed.attachments == ["attachment-3.md"]
+
+
+@pytest.mark.parametrize("payloads", [True, False])
+@pytest.mark.parametrize("has_tree", [True, False])
+def test_unnamed_text_parts_are_listed_once_beside_other_parts(monkeypatch, payloads, has_tree):
+    import mailparser
+
+    if not has_tree:
+        monkeypatch.setattr(mailparser.MailParser, "mime_tree", "")
+    # mail-parser itself lists an unnamed text/rtf part, under a random name.
+    raw = _multipart(
+        _COVER,
+        _text_part("csv", _CSV),
+        _text_part("rtf", b"{rtf}"),
+        _pdf_part(b"named.pdf", b"NAMED"),
+        _text_part("csv", _CSV),
+    )
+    parsed = parse_eml_bytes(raw, source="mixed.eml", include_attachment_payloads=payloads)
+    assert sorted(Path(name).suffix for name in parsed.attachments) == [".csv", ".csv", ".pdf", ".rtf"]
+    assert parsed.defects == []
+
+
+_LITERAL_WORD = "=?utf-8?b?aGlkZGVu?="
+
+
+@pytest.mark.parametrize("ctype", ["application/pdf", "text/csv", "text/calendar", "message/rfc822", "message/partial"])
+@pytest.mark.parametrize("header", ["Content-Disposition: attachment; filename", "X-Other: 1\r\nContent-Type: {}; name"])
+@pytest.mark.parametrize("has_tree", [True, False])
+def test_encoded_word_text_in_an_rfc2231_name_is_not_decoded(monkeypatch, ctype, header, has_tree):
+    import mailparser
+
+    if not has_tree:
+        monkeypatch.setattr(mailparser.MailParser, "mime_tree", "")
+    declared = "" if "Content-Type" in header else f"Content-Type: {ctype}\r\n"
+    part = f"{declared}{header.format(ctype)}*=utf-8''{quote(_LITERAL_WORD + '.txt', safe='')}\r\n\r\n"
+    body = b"Subject: inner\r\n\r\nx"
+    parsed = parse_eml_bytes(_multipart(_COVER, part.encode() + body), source="names.eml")
+    assert parsed.attachments == ["=_utf-8_b_aGlkZGVu_=.txt"]
+    assert parsed.attachment_parts[0].payload == body
+
+
+@pytest.mark.parametrize("ctype", ["application/pdf", "message/rfc822"])
+@pytest.mark.parametrize("has_tree", [True, False])
+@pytest.mark.parametrize(
+    ("filename", "expected"),
+    [
+        (b"=?utf-8?B?Y2Fmw6kucGRm?=", "caf\u00e9.pdf"),
+        (b"=?utf-8?B?Y2Fmw6kt?=\r\n =?utf-8?B?bWVudS5wZGY=?=", "caf\u00e9-menu.pdf"),
+        # Decodes once to text that is itself an encoded word.
+        (b"=?utf-8?q?=3D=3Futf-8=3Fb=3FaGlkZGVu=3F=3D?=", "=_utf-8_b_aGlkZGVu_="),
+        (b"plain.pdf", "plain.pdf"),
+    ],
+)
+def test_encoded_words_in_a_quoted_filename_decode_once(monkeypatch, ctype, has_tree, filename, expected):
+    import mailparser
+
+    if not has_tree:
+        monkeypatch.setattr(mailparser.MailParser, "mime_tree", "")
+    part = f"Content-Type: {ctype}\r\n".encode() + b'Content-Disposition: attachment; filename="' + filename
+    raw = _multipart(_COVER, part + b'"\r\n\r\nSubject: inner\r\n\r\nx')
+    assert parse_eml_bytes(raw, source="names.eml").attachments == [expected]
+
+
+def test_raw_eight_bit_filename_is_still_read():
+    raw = _multipart(_COVER, _pdf_part("caf\u00e9.pdf".encode(), b"x"))
+    assert parse_eml_bytes(raw, source="names.eml").attachments == ["caf\u00e9.pdf"]
+
+
+def test_literal_and_real_names_that_decode_alike_stay_apart():
+    literal = (
+        f"Content-Type: application/pdf\r\nContent-Disposition: attachment; filename*=utf-8''"
+        f"{quote(_LITERAL_WORD, safe='')}\r\n\r\nLITERAL"
+    ).encode()
+    parsed = parse_eml_bytes(_multipart(_COVER, literal, _pdf_part(b"hidden", b"REAL")), source="names.eml")
+    assert [(p.filename, p.payload) for p in parsed.attachment_parts] == [
+        ("=_utf-8_b_aGlkZGVu_=", b"LITERAL"), ("hidden", b"REAL"),
+    ]
+
+
+def test_attached_message_slug_uses_the_once_decoded_subject():
+    def names(subject: bytes) -> list[str]:
+        part = b"Content-Type: message/rfc822\r\n\r\nSubject: " + subject + b"\r\n\r\ninner"
+        return parse_eml_bytes(_multipart(_COVER, part), source="slug.eml").attachments
+
+    assert names(b"=?utf-8?q?Literal_=3D=3Futf-8=3Fb=3FaGlkZGVu=3F=3D?=") == ["literal-utf-8-b-aglkzgvu.eml"]
+    assert names(b"=?utf-8?b?SGVsbG8=?=") == ["hello.eml"]

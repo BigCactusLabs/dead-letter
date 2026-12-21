@@ -18,8 +18,9 @@ _ATTACHMENT_EXTENSIONS = {
     "audio/mpeg": ".mp3", "audio/wav": ".wav", "image/gif": ".gif",
     "image/jpeg": ".jpg", "image/png": ".png", "image/svg+xml": ".svg",
     "image/tiff": ".tif", "image/webp": ".webp", "text/calendar": ".ics",
-    "text/csv": ".csv", "text/html": ".html", "text/plain": ".txt",
-    "text/rtf": ".rtf", "text/vcard": ".vcf", "video/mp4": ".mp4",
+    "text/csv": ".csv", "text/html": ".html", "text/markdown": ".md",
+    "text/plain": ".txt", "text/rtf": ".rtf", "text/vcard": ".vcf",
+    "text/x-vcard": ".vcf", "video/mp4": ".mp4",
 }
 
 
