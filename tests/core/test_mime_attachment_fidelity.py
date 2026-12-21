@@ -680,6 +680,45 @@ def test_unnamed_text_part_of_an_attached_message_ends_in_exactly_one_place(tmp_
     assert parse_eml_bytes(raw, source="outer.eml").embedded_messages[0].attachments == names
 
 
+@pytest.mark.parametrize("subtype", ["mixed", "alternative"])
+def test_other_texts_shown_as_body_are_one_blank_line_apart(tmp_path, subtype):
+    raw = _multipart(
+        _text_part("csv", b"a,b\r\n1,2\r\n\r\n"),
+        _text_part("markdown", b"\r\nMDTEXT"),
+        _text_part("x-vcard", b"BEGIN:VCARD\r\n"),
+        subtype=subtype,
+    )
+    result, _, _, body = _bundle(tmp_path, raw)
+    assert body == "a,b\n1,2\n\nMDTEXT\n\nBEGIN:VCARD"
+    assert result.attachments == []
+
+
+def test_one_other_text_is_the_whole_body(tmp_path):
+    result, _, _, body = _bundle(tmp_path, _multipart(_text_part("csv", _CSV)))
+    assert body == "café,b\n1,2"
+    assert result.attachments == []
+
+
+def test_other_texts_recovered_after_the_closing_boundary_are_one_blank_line_apart(tmp_path):
+    raw = _multipart(_CSV_TEXT) + b"--outside\r\n" + _MD + b"\r\n--outside--\r\n"
+    _, _, _, body = _bundle(tmp_path, raw)
+    assert body == "CSVTEXT\n\nMDTEXT"
+
+
+def test_other_texts_of_an_attached_message_are_one_blank_line_apart(tmp_path):
+    inner = _multipart(_CSV_TEXT, _MD).replace(b"outside", b"inside")
+    raw = _multipart(_COVER, b"Content-Type: message/rfc822\r\n\r\n" + inner)
+    _, _, _, body = _bundle(tmp_path, raw)
+    assert body.endswith("\n\nCSVTEXT\n\nMDTEXT")
+
+
+@pytest.mark.parametrize("subtype", ["plain", "csv"])
+def test_delimiter_line_written_by_the_sender_is_kept(tmp_path, subtype):
+    text = b"before\r\n--- mail_boundary ---\r\nafter"
+    _, _, _, body = _bundle(tmp_path, _multipart(_text_part(subtype, text)))
+    assert body == "before\n--- mail_boundary ---\nafter"
+
+
 def test_text_shown_in_an_attached_message_does_not_hide_the_same_outer_part(tmp_path):
     raw = _multipart(
         _COVER, _CSV_TEXT, b"Content-Type: message/rfc822\r\n\r\n" + _ROOT + _CSV_TEXT,

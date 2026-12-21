@@ -404,7 +404,7 @@ def _text_key(part: Message) -> tuple[str, bytes]:
 def _texts_shown_as_body(parsed: mailparser.MailParser, message: Message) -> Counter[tuple[str, bytes]]:
     """The unnamed other text in mail-parser's body text, by type and decoded bytes.
 
-    ``parsed.body`` holds it, and is shown when the message has no plain or HTML text.
+    It is shown when the message has no plain or HTML text.
     """
     tree = getattr(parsed, "mime_tree", None)
     shown: Counter[tuple[str, bytes]] = Counter()
@@ -1123,7 +1123,22 @@ def _compose_sequential_body(sequence: list[Message]) -> str | None:
     )
 
 
-_MAILPARSER_BODY_DELIMITER = "\n--- mail_boundary ---\n"
+def _join_other_texts(texts: list[str]) -> str:
+    """Other texts shown together as body, one blank line apart.
+
+    ``parsed.body`` puts a literal delimiter line between them, which a reader
+    cannot tell from the sender's own text.
+    """
+    if len(texts) < 2:
+        return "".join(texts)
+    trimmed = []
+    for text in texts:
+        text = text.rstrip()
+        # Blank lines at the start go too, but not the first line's indentation.
+        indent = len(text) - len(text.lstrip())
+        if text:
+            trimmed.append(text[text.rfind("\n", 0, indent) + 1:])
+    return "\n\n".join(trimmed)
 
 
 def _recovered_body_texts(parsed: mailparser.MailParser) -> tuple[list[str], list[str], list[str]] | None:
@@ -1533,13 +1548,13 @@ def parse_eml_bytes(
         html_bodies = [body for body in html_texts if body]
         text_body = "\n".join(plain_texts)
         if not text_body and not html_bodies:
-            text_body = _MAILPARSER_BODY_DELIMITER.join([*plain_texts, *html_texts, *other_texts])
+            text_body = _join_other_texts(other_texts)
             other_text_shown = True
     else:
         html_bodies = [body for body in (parsed.text_html or []) if body]
         text_body = "\n".join(parsed.text_plain or [])
         if not text_body and not html_bodies:
-            text_body = parsed.body or ""
+            text_body = _join_other_texts(list(getattr(parsed, "text_not_managed", None) or []))
             other_text_shown = True
     shown_texts = (
         _texts_shown_as_body(parsed, stdlib_message if parser_message is None else parser_message)
