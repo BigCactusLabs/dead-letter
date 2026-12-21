@@ -64,6 +64,20 @@ def test_looping_archive_paths(
     assert len(lines) == 1 + status
 
 
+@pytest.mark.parametrize("source", ["a.mbox", "a.zip"])
+@pytest.mark.parametrize("output", ["loop", "loop/out"])
+def test_dry_run_report_needs_a_usable_output(
+    workdir: Path, capsys: pytest.CaptureFixture[str], source: str, output: str,
+) -> None:
+    before = sorted(workdir.iterdir())
+
+    assert cli.main(["convert", source, "--output", output, "--dry-run", "--report"]) == 1
+
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line.startswith("MBOX report could not be written: ")
+    assert sorted(workdir.iterdir()) == before
+
+
 @pytest.mark.parametrize(("argv", "status"), [
     (["loop.eml"], 1), (["loop/a.eml"], 1), (["loop"], 1),
     (["a.eml", "--output", "loop/out"], 1), (["a.eml", "--output", "loop/out", "--dry-run"], 0),
