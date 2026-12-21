@@ -114,8 +114,8 @@ its [cancellation limits](contracts-mcp.md#mcp-server-dead_letterbackendmcp_serv
 
 `options` uses this fixed field set:
 
-- `strip_signatures` — in each message section, removes the signature delimiter (a line containing only `--`, with or without trailing spaces) and everything after it. A delimiter written as `\--` also matches, because html-to-markdown 3.17 and later escape it that way.
-- `strip_disclaimers` removes a disclaimer block through the end of its section when the label `Disclaimer` or `Confidentiality notice` stands alone on a line or is followed by optional spaces and a colon. Matching ignores case.
+- `strip_signatures` — in each message section, removes the signature delimiter (a line containing only `--`, with or without trailing spaces) and everything after it. A delimiter written as `\--` also matches, because html-to-markdown 3.17 and later escape it that way. A delimiter inside a closed code fence of its section is code and is ignored; the first one outside a fence still applies.
+- `strip_disclaimers` removes a disclaimer block through the end of its section when the label `Disclaimer` or `Confidentiality notice` stands alone on a line or is followed by optional spaces and a colon. Matching ignores case. A label inside a closed code fence of its section is ignored.
 - `strip_quoted_headers`
 - `strip_signature_images`
 - `strip_tracking_pixels`
@@ -201,6 +201,20 @@ splitting, and inline image references are then rewritten across the whole
 body, code included. These passes break HTML-derived lines only at CR and LF, never at a
 form feed or a Unicode line separator.
 The block-separated text fallback escapes `<` the same way.
+
+Plain text cannot write a section heading like the ones dead-letter adds. In a plain-text zone, and after the quote markers
+of an inline quote, a line that Markdown would read as a heading (up to three
+spaces, one to six `#`, then a space, a tab or the end of the line) is written
+with a backslash, as `\## text`. A line of only `=` or only `-` directly under
+paragraph text, which would make that text a heading, is written as `\===`,
+`\---` or `\-- `; after a blank line it is unchanged. `#hashtag` is unchanged.
+Lines inside a code fence are unchanged when the fence is closed in the same
+zone by the CommonMark rules; a fence opener without a closer is escaped, as is
+one whose extent depends on a list item around it, so no later section can
+end up inside code. In an inline quote, indentation of a fence, heading or
+underline that holds a tab is written as spaces, and a change of quote depth
+ends a fence. List markers, emphasis, links and thematic breaks in plain text are
+not escaped, so a heading written inside a list item (`- # text`) stays one.
 
 Plain-text Outlook history splits before mail-parser-reply, including English.
 Each separator plus contiguous sender and sent/date header block starts a

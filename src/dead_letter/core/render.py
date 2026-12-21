@@ -11,7 +11,9 @@ import yaml
 
 from dead_letter.core.forwarding import parse_forward_headers
 from dead_letter.core._unicode_hidden import clean_text
+from dead_letter.core.code_fences import _LINE_END_RE
 from dead_letter.core.hidden_text import REASON_UNICODE_TAG, HiddenTextStats
+from dead_letter.core.plain_fences import escape_plain_text, escape_quoted_lines
 from dead_letter.core.types import (
     ConvertOptions,
     ParsedEmail,
@@ -207,7 +209,8 @@ def _render_thread_section(zone: Zone) -> str:
 def _render_zone_content(zone: Zone, content: str) -> str:
     body = content.strip()
     if getattr(zone, "source_kind", "plain") == "plain":
-        return _escape_plain_text_markdown_html(body)
+        # Section headings are written here, never by the sender.
+        return _escape_plain_text_markdown_html(escape_plain_text(body))
     return body
 
 
@@ -224,18 +227,16 @@ def _render_inline_quote(zone: Zone) -> str:
     Only the quote markers are Markdown. Plain-text content is escaped like
     any other plain text, and its nested ``>`` levels become nested markers.
     """
-    plain = getattr(zone, "source_kind", "plain") == "plain"
-    lines: list[str] = []
-    for line in zone.content.strip().split("\n"):
-        prefix = ">"
-        if plain:
-            nested = _QUOTE_MARKERS_RE.match(line)
-            if nested is not None:
-                prefix += " >" * nested.group(0).count(">")
-                line = line[nested.end():]
-            line = _escape_plain_text_markdown_html(line)
-        lines.append(f"{prefix} {line}".rstrip())
-    return "\n".join(lines)
+    content = zone.content.strip()
+    if getattr(zone, "source_kind", "plain") != "plain":
+        return "\n".join(f"> {line}".rstrip() for line in content.split("\n"))
+    quoted: list[tuple[int, str]] = []
+    # A lone CR also ends a Markdown line, and would end the quote with it.
+    for line in _LINE_END_RE.split(content)[0::2]:
+        nested = _QUOTE_MARKERS_RE.match(line)
+        depth = 1 + (nested.group(0).count(">") if nested is not None else 0)
+        quoted.append((depth, _escape_plain_text_markdown_html(line[nested.end():] if nested is not None else line)))
+    return "\n".join(line.rstrip() for line in escape_quoted_lines(quoted))
 
 
 def _escape_plain_text_markdown_html(value: str) -> str:

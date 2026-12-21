@@ -9,6 +9,7 @@ from dead_letter.core.forwarding import (
     followed_by_header_line,
     normalize_marker_text,
 )
+from dead_letter.core.plain_fences import fenced_spans
 from dead_letter.core.types import ConversationZone, ConvertOptions, ZoneKind
 
 # html-to-markdown 3.17+ escapes a leading "--" as "\--", and a <br> after the
@@ -40,12 +41,29 @@ def _forward_segments(content: str) -> list[str]:
     return [content[begin:end] for begin, end in zip(bounds, bounds[1:])]
 
 
+def _strip_from(pattern: re.Pattern[str], value: str) -> str:
+    """Cut ``value`` at the first match of ``pattern`` outside fenced code."""
+    match = pattern.search(value)
+    if match is None:
+        return value
+    for start, end in fenced_spans(value):
+        # A match starts at the line break before the line it recognizes.
+        if match.start() + 1 < start:
+            break
+        if match.start() + 1 < end:
+            match = pattern.search(value, end)
+            if match is None:
+                return value
+    return value[:match.start()]
+
+
 def _strip_content(content: str, options: ConvertOptions) -> str:
     """Strip signatures and disclaimers within each forwarded section.
 
     The patterns run to the end of their input, so each section between
     forward separators is stripped on its own; a ``-- `` line in one forward
-    never removes a later forward.
+    never removes a later forward. A line inside a closed code fence of its
+    section is code, never a delimiter or label.
     """
     if not (options.strip_signatures or options.strip_disclaimers):
         return content.strip()
@@ -53,9 +71,9 @@ def _strip_content(content: str, options: ConvertOptions) -> str:
     for index, segment in enumerate(segments):
         value = segment
         if options.strip_signatures:
-            value = _SIGNATURE_RE.sub("", value)
+            value = _strip_from(_SIGNATURE_RE, value)
         if options.strip_disclaimers:
-            value = _DISCLAIMER_RE.sub("", value)
+            value = _strip_from(_DISCLAIMER_RE, value)
         if value != segment and index + 1 < len(segments):
             value = value.rstrip() + "\n\n"
         segments[index] = value
