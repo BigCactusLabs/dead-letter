@@ -256,6 +256,18 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # windows-2025 defaults TEMP/TMP to C:\Users\..., which is slower for
+      # small-file/SQLite temp I/O and forces cross-drive copies from the D:
+      # uv cache during smoke_mcpb.py. Keep temp files on D: (RUNNER_TEMP).
+      - name: Use runner temp volume on Windows
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $temp = Join-Path $env:RUNNER_TEMP "tmp"
+          New-Item -ItemType Directory -Force -Path $temp | Out-Null
+          "TEMP=$temp" >> $env:GITHUB_ENV
+          "TMP=$temp" >> $env:GITHUB_ENV
+          "TMPDIR=$temp" >> $env:GITHUB_ENV
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -279,7 +291,7 @@ jobs:
       - name: MBOX and streamed-report contracts
         if: matrix.os != 'ubuntu-latest'
         shell: bash
-        run: uv run --locked --no-sync pytest -n auto -q tests/core/test_mbox*.py tests/core/test_stream_report*.py tests/backend/test_mbox*.py
+        run: uv run --locked --no-sync pytest -n auto --dist=worksteal -q --durations=20 tests/core/test_mbox*.py tests/core/test_stream_report*.py tests/backend/test_mbox*.py
       - name: Build the MCPB bundle from this checkout
         run: python scripts/build_mcpb.py --local-source . --output-dir build/local-dist
       - name: Smoke test the bundle

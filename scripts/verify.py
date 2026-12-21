@@ -30,13 +30,14 @@ def run_check(name: str, command: list[str], *, cwd: Path = ROOT, timeout: int =
     result = {"name": name, "command": command}
     if not shutil.which(command[0]):
         return {**result, "status": "could-not-run", "reason": f"missing executable: {command[0]}"}
+    captured: bytes | None = None
     buffered = bool(getattr(_THREAD_STATE, "buffer_output", False))
-    if not buffered:
+    defer = bool(getattr(_THREAD_STATE, "defer_output", False))
+    if not buffered and not defer:
         print(f"\n== {name} ==", file=sys.stderr, flush=True)
     started = time.monotonic()
-    captured: bytes | None = None
     try:
-        if buffered:
+        if buffered or defer:
             completed = subprocess.run(
                 command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 timeout=timeout, check=False,
@@ -50,13 +51,15 @@ def run_check(name: str, command: list[str], *, cwd: Path = ROOT, timeout: int =
     except OSError as exc:
         result.update(status="could-not-run", reason=str(exc))
     except subprocess.TimeoutExpired as exc:
-        if buffered and exc.output:
+        if (buffered or defer) and exc.output:
             captured = exc.output if isinstance(exc.output, bytes) else exc.output.encode("utf-8", "replace")
         result.update(status="failed", reason=f"exceeded {timeout}s timeout")
     else:
         result.update(status="passed" if completed.returncode == 0 else "failed", returncode=completed.returncode)
     result["seconds"] = round(time.monotonic() - started, 3)
-    if buffered:
+    if defer:
+        _THREAD_STATE.deferred_output = (name, captured)
+    elif buffered:
         with _STDERR_LOCK:
             print(f"\n== {name} ==", file=sys.stderr, flush=True)
             if captured:
@@ -66,7 +69,7 @@ def run_check(name: str, command: list[str], *, cwd: Path = ROOT, timeout: int =
 
 
 def source_commands(mode: str, suites: list[str] | None = None) -> list[tuple[str, list[str]]]:
-    pytest = ["uv", "run", "--locked", "--no-sync", "pytest", "-n", "auto", "-q"]
+    pytest = ["uv", "run", "--locked", "--no-sync", "pytest", "-n", "auto", "--dist=worksteal", "-q"]
     groups = {
         "core": [("core", pytest + ["tests/core"])],
         "backend": [("backend", pytest + ["tests/backend"])],
@@ -88,24 +91,59 @@ def source_commands(mode: str, suites: list[str] | None = None) -> list[tuple[st
     return [item for suite in SUITES for item in groups[suite]]
 
 
+def _run_source_item(name: str, command: list[str], *, defer: bool = False) -> tuple[dict, tuple[str, bytes | None] | None]:
+    if name == "frontend-tests" and len(command) == 2:
+        # `node --test` with no paths can succeed without testing this suite.
+        return {"name": name, "status": "failed", "reason": "no frontend test files found"}, None
+    if name == "agent-skills" and shutil.which("gh"):
+        try:
+            probe = subprocess.run(["gh", "skill", "publish", "--help"], cwd=ROOT, capture_output=True, timeout=30, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {"name": name, "status": "could-not-run", "reason": f"gh skill availability probe failed: {type(exc).__name__}"}, None
+        if probe.returncode:
+            return {"name": name, "status": "could-not-run", "reason": "gh with skill support (2.90+) is required"}, None
+    if not defer:
+        return run_check(name, command), None
+    _THREAD_STATE.defer_output = True
+    _THREAD_STATE.deferred_output = None
+    try:
+        return run_check(name, command), _THREAD_STATE.deferred_output
+    finally:
+        _THREAD_STATE.defer_output = False
+        _THREAD_STATE.deferred_output = None
+
+
 def source_checks(mode: str, suites: list[str] | None) -> list[dict]:
-    results = []
-    for name, command in source_commands(mode, suites):
-        if name == "frontend-tests" and len(command) == 2:
-            # `node --test` with no paths can succeed without testing this suite.
-            results.append({"name": name, "status": "failed", "reason": "no frontend test files found"})
-            continue
-        if name == "agent-skills" and shutil.which("gh"):
-            try:
-                probe = subprocess.run(["gh", "skill", "publish", "--help"], cwd=ROOT, capture_output=True, timeout=30, check=False)
-            except (OSError, subprocess.TimeoutExpired) as exc:
-                results.append({"name": name, "status": "could-not-run", "reason": f"gh skill availability probe failed: {type(exc).__name__}"})
-                continue
-            if probe.returncode:
-                results.append({"name": name, "status": "could-not-run", "reason": "gh with skill support (2.90+) is required"})
-                continue
-        results.append(run_check(name, command))
-    return results
+    commands = source_commands(mode, suites)
+    pytest_names = {"core", "backend", "plugin-tests"}
+    pytest_items = [item for item in commands if item[0] in pytest_names]
+    other_items = [item for item in commands if item[0] not in pytest_names]
+    if not pytest_items or not other_items:
+        return [_run_source_item(name, command)[0] for name, command in commands]
+
+    by_name: dict[str, dict] = {}
+    deferred: dict[str, tuple[str, bytes | None]] = {}
+    # Overlap lightweight non-pytest checks with pytest while keeping live pytest
+    # output uninterrupted and preserving canonical check ordering in output.
+    with ThreadPoolExecutor(max_workers=min(4, len(other_items))) as executor:
+        futures = {
+            name: executor.submit(_run_source_item, name, command, defer=True)
+            for name, command in other_items
+        }
+        for name, command in pytest_items:
+            by_name[name], _ = _run_source_item(name, command)
+        for name, future in futures.items():
+            by_name[name], output = future.result()
+            if output is not None:
+                deferred[name] = output
+    for name, _ in other_items:
+        if name in deferred:
+            label, captured = deferred[name]
+            print(f"\n== {label} ==", file=sys.stderr, flush=True)
+            if captured:
+                sys.stderr.buffer.write(captured)
+                sys.stderr.buffer.flush()
+    return [by_name[name] for name, _ in commands]
 
 
 def packaging_checks(directory: Path, manifest: Path, *, build: bool, version: str) -> list[dict]:

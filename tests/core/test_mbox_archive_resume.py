@@ -167,27 +167,29 @@ def _hash_spy(monkeypatch):
     return hashed
 
 
-def _big_mailbox(count=400):
-    body = b"".join(b"Synthetic staged line %d.\n" % line for line in range(500))
+def _big_mailbox(count=4, lines=20_000):
+    # >2 MiB multi-MB member without creating hundreds of bundle directories.
+    body = b"".join(b"Synthetic staged line %d.\n" % line for line in range(lines))
     return b"".join(POSTMARK + b"From: a@example.test\nSubject: %d\n\n" % n + body + b"\n" for n in range(count))
 
 
 @pytest.mark.parametrize("suffix", [".zip", ".tgz"])
 def test_compressed_resume_does_not_rehash_the_staged_member(tmp_path, monkeypatch, suffix):
     mailbox = _big_mailbox()
+    assert len(mailbox) > 2 * 1024 * 1024
     source = _archive(tmp_path / f"mail{suffix}", [("Takeout/mail.mbox", mailbox)])
     hashed = _hash_spy(monkeypatch)
     rows = list(convert_mbox_archive(
         source, staging_dir=_staging(tmp_path), output=tmp_path / "out", bundles=True, resume=True,
     ))
-    assert len(rows) == 400 and all(row.success for row in rows)
+    assert len(rows) == 4 and all(row.success for row in rows)
     # Outputs are still hashed for receipts; the multi-MB member never is.
     assert not [entry for entry in hashed if entry[0] == "member.mbox"]
     hashed.clear()
     rerun = list(convert_mbox_archive(
         source, staging_dir=_staging(tmp_path), output=tmp_path / "out", bundles=True, resume=True,
     ))
-    assert [row.recovery["status"] for row in rerun] == ["reused"] * 400
+    assert [row.recovery["status"] for row in rerun] == ["reused"] * 4
     assert not [entry for entry in hashed if entry[0] == "member.mbox"]
 
 
