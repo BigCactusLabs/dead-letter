@@ -213,14 +213,17 @@ the link inside it is not live either. A text `!` directly before a real link
 is written as `\!` and the link stays live. The sender's own backslashes in
 front of an escaped character are doubled and stay visible. In a paragraph
 that holds an image or either of these, text backticks are written as
-`` \` ``, so that they cannot pair with those of a code span. Alt text and
+`` \` ``, so that they cannot pair with those of a code span, and a `(` or `:`
+behind a text `]` gets a backslash when it could make a link or definition out
+of an image or code after it. Alt text and
 titles follow the same rules, a line break in either becomes a space, and
 `![` and backticks in a link or image destination are percent-encoded. Code
 keeps image text as written while its delimiters are sure to be read as code.
 When they are not, the code element is written as text with the same escapes:
-code holding `![` and `|` where the text could also spell a table, or inside
-nested tables; a `pre` inside an element other than `body`, `div`, `p`,
-`blockquote` or a list, when any code in the body holds `![`; and adjacent
+code holding `|`, inside nested tables, or outside a table in a body that has
+one or whose text could spell one, when any code in the body holds `![`; a `pre` inside an element other
+than `body`, `div`, `p`, `blockquote` or a list, or behind text that ends in a
+list or quote marker, when any code in the body holds `![`; and adjacent
 code elements of which one holds a backtick, when the body holds an image or
 code with `![`. An `img` inside a heading is written as its alt text.
 The block-separated text fallback escapes `<` and image text the same way,
