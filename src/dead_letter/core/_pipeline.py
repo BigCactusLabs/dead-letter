@@ -1363,7 +1363,7 @@ def _attached_message_sender(parsed: ParsedEmail) -> str:
     return parsed.sender
 
 
-def _parse_options(options: ConvertOptions, include_attachment_payloads: bool) -> dict[str, bool]:
+def _parse_options(options: ConvertOptions, include_attachment_payloads: bool) -> dict[str, Any]:
     return {
         "include_attachment_payloads": include_attachment_payloads,
         "include_inline_data_uris": options.embed_inline_images,

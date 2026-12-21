@@ -20,7 +20,7 @@ from email.message import EmailMessage, Message
 from email.parser import BytesParser
 from email.utils import collapse_rfc2231_value
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, cast
 from urllib.parse import quote
 
 import mailparser
@@ -281,7 +281,7 @@ def _tree_shadowed_indexes(tree: object) -> set[int]:
     """Shadowed positions of mail-parser's ``mime_tree``, which also lists recovered parts."""
     if not isinstance(tree, list):
         return set()
-    nodes = [
+    nodes: list[tuple[object, str]] = [
         (entry.get("parent"), str(entry.get("content_type") or "")) if isinstance(entry, dict) else (None, "")
         for entry in tree
     ]
@@ -503,7 +503,7 @@ def _with_once_decoded_names(
             continue
         entries[index] = dict(entry, filename=name)
         if attachment is not None:
-            parts[slot] = dict(attachment, filename=name)
+            parts[cast(int, slot)] = dict(attachment, filename=name)
     for slot, attachment in enumerate(parts):
         disposition = str(attachment.get("content-disposition") or "")
         if slot not in listed and "*" in disposition:
@@ -733,12 +733,12 @@ def _isolated_attachments(
         if cte == "base64":
             try:
                 content = decode_mime_base64(
-                    part.get_payload(), defects=wire_defects, part_id=declared_name or default_name,
+                    cast("bytes | str", part.get_payload()), defects=wire_defects, part_id=declared_name or default_name,
                 )
             except binascii.Error:
                 content = None
         else:
-            content = part.get_payload(decode=True)
+            content = cast("bytes | None", part.get_payload(decode=True))
         filename = declared_name
         if not filename and not forwarded:
             filename = default_name
@@ -1412,7 +1412,7 @@ def _ordered_attachments(
         # Isolated parts come from their wire bytes (``forwarded``); nodes the
         # stdlib parser invented inside them are never listed on their own.
         shadowed = _tree_shadowed_indexes(tree)
-        for entry in tree:
+        for entry in cast("list[dict[str, Any]]", tree):
             position = entry["attachment"]
             if position is None or is_isolated_type(entry["content_type"]) or entry["index"] in shadowed:
                 continue

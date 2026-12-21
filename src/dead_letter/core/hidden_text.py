@@ -23,7 +23,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from fractions import Fraction
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from selectolax.lexbor import SelectolaxError
 
@@ -2080,7 +2080,7 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
                 own_opacity = parent_opacity if style.opacity is _INHERIT else style.opacity
                 if own_opacity != _ONE:
                     # A child never raises the opacity its ancestors leave it.
-                    opacity = opacity * own_opacity
+                    opacity = cast(Fraction, opacity * own_opacity)
                     if opacity.denominator.bit_length() > _MAX_OPACITY_DENOM_BITS:
                         # Bound denominator growth on extreme nesting by rounding up (conservative).
                         ceil_num = (opacity.numerator * _OPACITY_ROUND_SCALE + opacity.denominator - 1) // opacity.denominator
