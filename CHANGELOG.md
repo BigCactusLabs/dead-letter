@@ -39,6 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Decode message subjects once from the wire, preserving literal encoded words
   and malformed base64 subjects instead of dropping their text (#400).
+- Calendar summaries decode each part with its declared `charset` (UTF-8 when
+  it is missing or unknown) instead of always UTF-8, so a Latin-1 or UTF-16
+  invite keeps its text, and an event with repeated `SUMMARY` lines shows the
+  first instead of a Python list (#400).
 - Render `<`, `>` and `&` once in structured reply and forward headings from HTML
   email, as latest mode does; `Budget <draft>` no longer shows as `Budget &lt;draft>`.
 - Isolate delivery, disposition and feedback reports (`message/delivery-status`,

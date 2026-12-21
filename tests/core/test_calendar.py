@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import base64
+import quopri
+from pathlib import Path
+
 import pytest
 
 from dead_letter.core.calendar import summarize_calendar_parts
+from dead_letter.core.mime import parse_eml_bytes
 
 
 def test_summarize_calendar_parts_extracts_event_summary() -> None:
@@ -254,3 +259,64 @@ def test_repeated_valid_dtstart_is_omitted_without_unreadable_warning(tmp_path) 
     assert rendered.front_matter["calendar"] == ["Standup"]
     assert diagnostics is not None
     assert "calendar_date_unreadable" not in [warning["code"] for warning in diagnostics["warnings"]]
+
+
+def test_summarize_calendar_parts_uses_the_first_of_repeated_summaries() -> None:
+    # RFC 5545 allows one SUMMARY per event; icalendar returns a list for more.
+    ics = _ics_event("SUMMARY;LANGUAGE=fr:Revue", "DTSTART:20240101T100000Z")
+
+    assert summarize_calendar_parts([ics]) == ["Standup (2024-01-01T10:00:00+00:00)"]
+
+
+def _calendar_message(charset: str | None, transfer_encoding: str, ics: bytes) -> bytes:
+    if transfer_encoding == "base64":
+        body = base64.encodebytes(ics)
+    elif transfer_encoding == "quoted-printable":
+        body = quopri.encodestring(ics)
+    else:
+        body = ics
+    content_type = b"Content-Type: text/calendar; method=REQUEST"
+    if charset is not None:
+        content_type += b"; charset=" + charset.encode("ascii")
+    return (
+        b"From: alice@example.com\r\nSubject: Invite\r\nMIME-Version: 1.0\r\n"
+        b'Content-Type: multipart/mixed; boundary="B"\r\n\r\n'
+        b"--B\r\nContent-Type: text/plain\r\n\r\nSee the invite.\r\n"
+        b"--B\r\n" + content_type + b"\r\nContent-Transfer-Encoding: "
+        + transfer_encoding.encode("ascii") + b"\r\n\r\n" + body + b"\r\n--B--\r\n"
+    )
+
+
+def _summary_ics(summary: str, encoding: str) -> bytes:
+    return (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:1\r\n"
+        f"SUMMARY:{summary}\r\nDTSTART:20240101T100000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    ).encode(encoding)
+
+
+@pytest.mark.parametrize(("charset", "transfer_encoding", "encoding", "summary"), [
+    ("iso-8859-1", "base64", "latin-1", "Café meeting"),
+    ("iso-8859-1", "quoted-printable", "latin-1", "Café meeting"),
+    ("iso-8859-1", "8bit", "latin-1", "Café meeting"),
+    ("windows-1252", "8bit", "cp1252", "\u201cQuarterly\u201d review"),
+    ("utf-16", "base64", "utf-16", "Café meeting"),
+    ("utf-8", "base64", "utf-8", "Réunion 会議"),
+    (None, "8bit", "utf-8", "Réunion 会議"),
+])
+def test_calendar_summary_decodes_the_declared_charset(
+    charset: str | None, transfer_encoding: str, encoding: str, summary: str,
+) -> None:
+    raw = _calendar_message(charset, transfer_encoding, _summary_ics(summary, encoding))
+
+    parsed = parse_eml_bytes(raw, source=Path("invite.eml"))
+
+    assert summarize_calendar_parts(parsed.calendar_parts) == [f"{summary} (2024-01-01T10:00:00+00:00)"]
+
+
+@pytest.mark.parametrize("charset", ["x-unknown", "base64", "idna"])
+def test_calendar_summary_falls_back_to_utf8_for_an_unusable_charset(charset: str) -> None:
+    raw = _calendar_message(charset, "base64", _summary_ics("Réunion 会議", "utf-8"))
+
+    parsed = parse_eml_bytes(raw, source=Path("invite.eml"))
+
+    assert summarize_calendar_parts(parsed.calendar_parts) == ["Réunion 会議 (2024-01-01T10:00:00+00:00)"]

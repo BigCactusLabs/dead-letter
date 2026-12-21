@@ -302,8 +302,22 @@ def collect_attachment_parts(
     return parts
 
 
+def _decode_calendar_text(data: bytes, charset: str) -> str:
+    try:
+        return data.decode(charset, errors="replace")
+    # LookupError: unknown or non-text codec. UnicodeError: a codec that rejects
+    # the "replace" handler (idna) or refuses all input (undefined).
+    except (LookupError, UnicodeError):
+        return data.decode("utf-8", errors="replace")
+
+
 def extract_calendar_parts(raw_attachments: list[dict[str, Any]]) -> list[str]:
-    """Decode calendar attachment payloads as UTF-8 strings."""
+    """Decode calendar attachment payloads with each part's declared charset.
+
+    RFC 5545 makes UTF-8 the default and requires the MIME ``charset``
+    parameter for any other charset. A missing, unknown or non-text charset
+    decodes as UTF-8 with replacement characters.
+    """
     parts: list[str] = []
     for part in raw_attachments:
         content_type = str(part.get("mail_content_type") or "").lower()
@@ -315,10 +329,11 @@ def extract_calendar_parts(raw_attachments: list[dict[str, Any]]) -> list[str]:
 
         if transfer_encoding == "base64":
             try:
-                decoded = decode_mime_base64(payload).decode("utf-8", errors="replace")
+                data = decode_mime_base64(payload)
             except Exception:
                 continue
-            parts.append(decoded)
+            charset = str(part.get("charset") or "utf-8").strip() or "utf-8"
+            parts.append(_decode_calendar_text(data, charset))
             continue
 
         if payload:

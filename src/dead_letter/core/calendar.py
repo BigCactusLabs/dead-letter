@@ -23,6 +23,13 @@ def _to_iso(value: object) -> str | None:
     return None
 
 
+def _first_value(value: object) -> object:
+    """The first value of a repeated property; icalendar returns a list for one."""
+    if isinstance(value, list):
+        return value[0] if value else None
+    return value
+
+
 def _read_date(value: object) -> tuple[str | None, bool]:
     """Return the ISO date and whether reading the property failed."""
     try:
@@ -56,6 +63,7 @@ def summarize_calendar_parts_with_skips(parts: list[str]) -> tuple[list[str], in
     date. An unreadable DTSTART leaves the event summarized without dates (a
     readable DTEND is not shown on its own); an unreadable DTEND drops only the
     end. Other values that are not single dates are omitted without counting.
+    RFC 5545 allows one SUMMARY per event; a repeated SUMMARY uses its first value.
     """
     summaries: list[str] = []
     oversized = 0
@@ -74,7 +82,7 @@ def summarize_calendar_parts_with_skips(parts: list[str]) -> tuple[list[str], in
             continue
 
         for component in cal.walk("VEVENT"):
-            summary = str(component.get("SUMMARY") or "(no summary)").strip()
+            summary = str(_first_value(component.get("SUMMARY")) or "(no summary)").strip()
             start, start_failed = _read_date(component.get("DTSTART"))
             end, end_failed = _read_date(component.get("DTEND"))
             unreadable_dates += start_failed + end_failed
