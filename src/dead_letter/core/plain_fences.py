@@ -1,14 +1,15 @@
-"""Fenced code blocks and headings in plain-text zones.
+"""Fenced code blocks, headings and image openers in plain-text zones.
 
 A plain-text body is not authored as Markdown, but the output is read as
 Markdown. Code the sender fenced stays readable, while a line that would forge
-a heading, or a fence that would never close, is escaped.
+a heading, a fence that would never close, or text that spells an image is
+escaped.
 """
 
 from __future__ import annotations
 
 import re
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field, replace
 from itertools import groupby
 
@@ -25,6 +26,12 @@ _EMPTY_ITEM_RE = re.compile(r"(?:[-+*]|[0-9]{1,9}[.)])[ \t]*\Z")
 # a list directly below paragraph text.
 _ITEM_WORD_RE = re.compile(r"(?:(?P<interrupts>[-+*]|1[.)])|[0-9]{1,9}[.)])[ ]{1,4}(?![0-9]{1,9}[.)]|_)\w")
 _WORD_RE = re.compile(r"\w")
+# What decides whether text spells an image: a run of backslashes with the
+# image opener, bracket or backtick run after it.
+_IMAGE_TOKEN_RE = re.compile(
+    r"(?<!\\)(?P<slashes>\\*+)(?:(?P<opener>!(?P<inner>\\*+)\[)|(?P<ticks>`++)|(?P<bracket>[\[\]]))"
+)
+_TICK_RUN_RE = re.compile(r"`++")
 # The least indentation that can continue a list item: a one-character marker
 # and one space. A line further left ends every list item, unless it goes on
 # with the text of one.
@@ -159,6 +166,136 @@ def _scan(lines: list[str], column: int, lists: _Lists) -> _Fences:
     return fences
 
 
+class _TickRuns:
+    """The backtick runs of one line, to find where a code span closes."""
+
+    __slots__ = ("_starts",)
+
+    def __init__(self, line: str) -> None:
+        self._starts: dict[int, list[int]] = {}
+        for run in _TICK_RUN_RE.finditer(line):
+            self._starts.setdefault(len(run.group()), []).append(run.start())
+
+    def closer(self, length: int, after: int) -> int | None:
+        """Start of the first run of exactly *length* backticks at or behind *after*."""
+        starts = self._starts.get(length, [])
+        found = bisect_left(starts, after)
+        return starts[found] if found < len(starts) else None
+
+
+class _ImageText:
+    """Escape text that spells an image, one line at a time.
+
+    From ``![`` to its closing bracket, and through a reference label right
+    after it, every bracket gets a backslash, so neither the image nor a link
+    inside it is live. The sender's own backslashes before an escaped
+    character are doubled and stay visible.
+
+    A code span stays as written only when every Markdown reader sees the same
+    span. That needs an opener and a closer on one line, no earlier backtick
+    run of the paragraph left open, no ``|`` that could split the line into
+    table cells, and no link destination or title that could hold a backtick.
+    """
+
+    __slots__ = ("_certain", "_depth")
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        """Start a new paragraph."""
+        self._certain = True
+        self._depth = 0
+
+    def escape(self, line: str) -> str:
+        if not line.strip(" \t"):
+            self.reset()
+            return line
+        ticks = "`" in line
+        if not ticks and "[" not in line and "]" not in line:
+            return line
+        if ticks and "|" in line:
+            self._certain = False
+        runs = _TickRuns(line) if ticks else None
+        out: list[str] = []
+        copied = 0
+        position = 0
+        while (token := _IMAGE_TOKEN_RE.search(line, position)) is not None:
+            position = token.end()
+            if token["ticks"] is not None:
+                # A backslash escapes the first backtick of the run only.
+                start = token.start("ticks") + len(token["slashes"]) % 2
+                if runs is None or start == position:
+                    continue
+                closer = runs.closer(position - start, position)
+                if closer is None:
+                    self._certain = False
+                elif self._certain:
+                    position = closer + position - start
+                continue
+            if token["opener"] is not None:
+                escaped = "\\" * (2 * len(token["slashes"])) + "!" + "\\" * (2 * len(token["inner"])) + "\\["
+                self._depth = 1
+            elif self._depth:
+                escaped = "\\" * (2 * len(token["slashes"])) + "\\" + token["bracket"]
+                self._depth += 1 if token["bracket"] == "[" else -1
+                if not self._depth and line.startswith("[", position):
+                    # The label of a reference image would be a link by itself.
+                    escaped += "\\["
+                    self._depth = 1
+                    position += 1
+            else:
+                if token["bracket"] == "]" and line.startswith(("(", ":"), position):
+                    self._certain = False
+                continue
+            out += (line[copied:token.start()], escaped)
+            copied = position
+        out.append(line[copied:])
+        return "".join(out)
+
+
+def escape_image_text(text: str) -> str:
+    """Escape text that spells an image in *text*, which holds no fenced code."""
+    images = _ImageText()
+    parts = _LINE_END_RE.split(text)
+    parts[0::2] = [images.escape(line) for line in parts[0::2]]
+    return "".join(parts)
+
+
+def escape_cut_code(value: str) -> str:
+    """Escape Markdown cut out of a line when the cut left a code span open.
+
+    Without its other delimiter, the text of the span would be read as
+    Markdown. The delimiter becomes text, and so does every image opener.
+    """
+    if "`" not in value:
+        return value
+    runs = _TickRuns(value)
+    unpaired: list[tuple[int, int]] = []
+    position = 0
+    while (token := _IMAGE_TOKEN_RE.search(value, position)) is not None:
+        position = token.end()
+        if token["ticks"] is None:
+            continue
+        start = token.start("ticks") + len(token["slashes"]) % 2
+        if start == position:
+            continue
+        closer = runs.closer(position - start, position)
+        if closer is None:
+            unpaired.append((start, position))
+        else:
+            position = closer + position - start
+    if not unpaired:
+        return value
+    out: list[str] = []
+    copied = 0
+    for start, end in unpaired:
+        out += (value[copied:start], "\\`" * (end - start))
+        copied = end
+    out.append(value[copied:])
+    return "".join(out).replace("![", "!\\[")
+
+
 class _Paragraph:
     """Whether the lines read so far end in paragraph text.
 
@@ -167,9 +304,10 @@ class _Paragraph:
     margin cannot underline.
     """
 
-    __slots__ = ("_column", "_open", "_state", "lists")
+    __slots__ = ("_column", "_open", "_state", "images", "lists")
 
     def __init__(self) -> None:
+        self.images = _ImageText()
         self.lists = _Lists()
         self._column = 0
         self._state = ""
@@ -248,7 +386,7 @@ def fenced_spans(text: str) -> list[tuple[int, int]]:
 
 
 def _escape_lines(lines: list[str], column: int, paragraph: _Paragraph) -> list[str]:
-    """Escape each heading outside a paired fence, and each unpaired opener.
+    """Escape each heading and image outside a paired fence, and each unpaired opener.
 
     An ATX heading is escaped before its first ``#``, a setext heading before
     its underline; an underline character run below no paragraph text is kept.
@@ -269,6 +407,7 @@ def _escape_lines(lines: list[str], column: int, paragraph: _Paragraph) -> list[
             if index in openers:
                 paragraph.lists.read(*_indent(line, column))
             paragraph.end()
+            paragraph.images.reset()
         else:
             indent, rest = _indent(line, column)
             fence = _FENCE_LIKE_RE.match(line) is not None
@@ -279,6 +418,7 @@ def _escape_lines(lines: list[str], column: int, paragraph: _Paragraph) -> list[
                 line = f"{line[:len(line) - len(rest)]}\\{rest}"
                 rest = f"\\{rest}"
             paragraph.add(line, indent, rest, fence=fence)
+            line = paragraph.images.escape(line)
         escaped.append(line)
     return escaped
 

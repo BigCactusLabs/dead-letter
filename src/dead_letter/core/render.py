@@ -14,7 +14,12 @@ from dead_letter.core.forwarding import parse_forward_headers
 from dead_letter.core._unicode_hidden import clean_text
 from dead_letter.core.code_fences import _LINE_END_RE
 from dead_letter.core.hidden_text import REASON_UNICODE_TAG, HiddenTextStats
-from dead_letter.core.plain_fences import escape_plain_text, escape_quoted_lines
+from dead_letter.core.plain_fences import (
+    escape_cut_code,
+    escape_image_text,
+    escape_plain_text,
+    escape_quoted_lines,
+)
 from dead_letter.core.types import (
     ConvertOptions,
     ParsedEmail,
@@ -280,13 +285,12 @@ def attached_message_header(sender: str, date: str | None, subject: str) -> str:
     from_, when, about = field(sender), field(date), field(subject)
     if not from_ or from_ == "unknown":
         return _ATTACHED_FALLBACK_HEADER
-    if when and about:
-        return f"## Attached message from {from_} ({when}) — {about}"
+    header = f"## Attached message from {from_}"
     if when:
-        return f"## Attached message from {from_} ({when})"
+        header += f" ({when})"
     if about:
-        return f"## Attached message from {from_} — {about}"
-    return f"## Attached message from {from_}"
+        header += f" — {about}"
+    return escape_image_text(header)
 
 
 _REPORT_HEADINGS = {
@@ -597,13 +601,13 @@ def _attribution_header(zone: Zone, *, lead: str, key: str) -> str | None:
         return None
     date = _escaped_metadata(zone, f"{key}_date")
     subject = _escaped_metadata(zone, f"{key}_subject")
-    if date and subject:
-        return f"## {lead} {from_} ({date}) — {subject}"
+    header = f"## {lead} {from_}"
     if date:
-        return f"## {lead} {from_} ({date})"
+        header += f" ({date})"
     if subject:
-        return f"## {lead} {from_} — {subject}"
-    return f"## {lead} {from_}"
+        header += f" — {subject}"
+    # HTML-derived values are Markdown whose image text is already escaped.
+    return header if zone.source_kind == "html" else escape_image_text(header)
 
 
 # A backslash escape (odd run) directly before an entity that
@@ -622,7 +626,7 @@ def _escaped_metadata(zone: Zone, key: str) -> str | None:
         # html-to-markdown escapes "&" before entity-like text). The entity
         # escapes the character on its own; drop that backslash so it does not
         # quote the entity's ampersand. Pairs of literal backslashes stay.
-        return _ESCAPED_ENTITY_RE.sub(r"\1\2", escaped)
+        return escape_cut_code(_ESCAPED_ENTITY_RE.sub(r"\1\2", escaped))
     return escaped
 
 
