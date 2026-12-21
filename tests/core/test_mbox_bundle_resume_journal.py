@@ -375,20 +375,35 @@ def _overfill(bundle, count):
         (bundle / "attachments" / f"extra-{index:05d}.bin").write_bytes(b"")
 
 
-def test_over_limit_cleanup_validates_entries_in_constant_memory(tmp_path):
-    import tracemalloc
+# A child owns the tracer. tracemalloc counts every thread, so in a pytest-xdist
+# worker a scheduling message that arrives during the measurement would be
+# counted as cleanup.
+CLEANUP_PEAK = r'''
+import importlib.util, json, sys, tracemalloc
+from pathlib import Path
+tracemalloc.stop()
+spec = importlib.util.spec_from_file_location("r", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+root, contract, identity = Path(sys.argv[2]), json.loads(sys.argv[3]), json.loads(sys.argv[4])
+with m.ResumeJournal(root, contract, bundles=True) as j:
+    tracemalloc.start()
+    j.failed(identity, {"code": "conversion_error", "message": "synthetic", "stage": "core"})
+    _, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+print(peak)
+'''
 
+
+def test_over_limit_cleanup_validates_entries_in_constant_memory(tmp_path):
     with journal(tmp_path) as j:
         _, bundle = stage(j)
         _overfill(bundle, resume.MAX_BUNDLE_FILES + 4000)
-        tracemalloc.start()
-        try:
-            j.failed(IDENTITY, {"code": "conversion_error", "message": "synthetic", "stage": "core"})
-            _, peak = tracemalloc.get_traced_memory()
-        finally:
-            tracemalloc.stop()
         abandoned = j.state / f".abandoned-{j.name(IDENTITY)}-1" / j.name(IDENTITY)
-        assert len(list((abandoned / "attachments").iterdir())) == resume.MAX_BUNDLE_FILES + 4000 + 3
+    child = subprocess.run([sys.executable, "-c", CLEANUP_PEAK, str(MODULE), str(tmp_path),
+                            json.dumps(CONTRACT), json.dumps(IDENTITY)], capture_output=True, timeout=60)
+    assert child.returncode == 0, child.stderr.decode()
+    peak = int(child.stdout)
+    assert len(list((abandoned / "attachments").iterdir())) == resume.MAX_BUNDLE_FILES + 4000 + 3
     # A full Path list of ~8,000 members (plus its sorted copy) needs megabytes.
     assert peak < 256 * 1024, peak
 
