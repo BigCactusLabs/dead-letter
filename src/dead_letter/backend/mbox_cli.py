@@ -179,8 +179,8 @@ def run_mbox(
         except KeyboardInterrupt:
             interrupted = True
         except (OSError, ValueError, RuntimeError) as exc:
-            # RuntimeError: Python 3.12's resolve() raises it for a symlink loop
-            # in a path the importer resolves, where 3.13+ fails later with OSError.
+            # RuntimeError: the archive importer re-raises an archive parser
+            # failure it does not recognize.
             message = json.dumps(str(exc), ensure_ascii=True) if archive_input else str(exc)
             print(f"MBOX import failed: {message}", file=sys.stderr)
             return 1

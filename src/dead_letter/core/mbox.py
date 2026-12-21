@@ -14,6 +14,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import BinaryIO, Literal
 
+from dead_letter.core._paths import resolve_path
+
 UnescapeMode = Literal["preserve", "mboxrd", "mboxo", "mboxcl", "mboxcl2"]
 # Opt-in Content-Length dialects; never auto-detected from the archive.
 _LENGTH_FRAMED = ("mboxcl", "mboxcl2")
@@ -288,7 +290,7 @@ def _frame_mbox(
     if unescape not in {"preserve", "mboxrd", "mboxo", "mboxcl", "mboxcl2"}:
         raise ValueError(f"Unsupported MBOX unescape mode: {unescape}")
     limits = limits or MboxLimits()
-    source = Path(path).expanduser().resolve()
+    source = resolve_path(Path(path).expanduser())
     if not source.is_file():
         raise ValueError(f"Expected a regular exported MBOX file: {source}")
 

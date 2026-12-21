@@ -20,6 +20,7 @@ from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
 from typing import Any, BinaryIO
 
+from dead_letter.core._paths import resolve_path
 from dead_letter.core.mbox import MboxFormatError, MboxLimits, UnescapeMode, _check_source, _source_signature, _raise_if_cancelled
 from dead_letter.core.mbox_import import MboxConversion, _convert_mbox, _worker_budgets
 from dead_letter.core.mbox_resume import StagedDigest
@@ -256,7 +257,7 @@ def _convert_mbox_archive(
     _raise_if_cancelled(cancel_requested)
     if cancel_requested is not None:
         conversion_options["cancel_requested"] = cancel_requested
-    source = Path(path).expanduser().resolve()
+    source = resolve_path(Path(path).expanduser())
     if conversion_options.get("resume"):
         conversion_options["container"] = source
     # Reject invalid or unsupported worker budgets before staging any bytes.
@@ -267,7 +268,7 @@ def _convert_mbox_archive(
     if opts.delete_eml:
         raise ValueError("--delete-eml is not supported for MBOX; the archive is always preserved")
     output = conversion_options.pop("output", None)
-    root = Path(output).expanduser().resolve() if output is not None else source.with_suffix(".markdown")
+    root = resolve_path(Path(output).expanduser()) if output is not None else source.with_suffix(".markdown")
     if root == source or root.suffix.lower() == ".md" or (root.exists() and not root.is_dir()):
         raise ValueError("MBOX output must be a directory distinct from the source")
     selection = _Selection(member, archive_limits or ArchiveLimits(), cancel_requested, staging_check)

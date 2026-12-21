@@ -15,6 +15,7 @@ from typing import Any
 
 import mailparser
 
+from dead_letter.core._paths import resolve_path
 from dead_letter.core._pipeline import (
     _build_rendered_markdown,
     _collision_safe_bundle_dir,
@@ -329,13 +330,13 @@ def _convert_mbox(
     budgets = _worker_budgets(timeout_seconds, memory_limit_mib, cpu_seconds, max_output_mib)
     if budgets is not None:
         from dead_letter.core.mbox_isolation import convert_record_isolated
-    source = Path(path).expanduser().resolve()
+    source = resolve_path(Path(path).expanduser())
     opts = options or ConvertOptions()
     if opts.delete_eml:
         raise ValueError("--delete-eml is not supported for MBOX; the archive is always preserved")
     if unescape not in {"preserve", "mboxrd", "mboxo", "mboxcl", "mboxcl2"}:
         raise ValueError(f"Unsupported MBOX unescape mode: {unescape}")
-    root = Path(output).expanduser().resolve() if output is not None else source.with_suffix(".markdown")
+    root = resolve_path(Path(output).expanduser()) if output is not None else source.with_suffix(".markdown")
     if root == source or root.suffix.lower() == ".md" or (root.exists() and not root.is_dir()):
         raise ValueError("MBOX output must be a directory distinct from the source")
     label = Path(archive["member_name"]) if archive is not None else source

@@ -17,6 +17,7 @@ from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any, Literal
 from urllib.parse import unquote
 
+from dead_letter.core._paths import resolve_path
 from dead_letter.core.attribution import annotate_quoted_zones
 from dead_letter.core.calendar import MAX_CALENDAR_PARSE_BYTES, summarize_calendar_parts_with_skips
 from dead_letter.core.code_fences import CodeFenceVault, may_contain_fence
@@ -101,7 +102,7 @@ class HtmlMarkdownFailure(RuntimeError):
 
 
 def _validate_source(path: str | Path) -> Path:
-    source = Path(path).expanduser().resolve()
+    source = resolve_path(Path(path).expanduser())
     if not source.exists():
         raise FileNotFoundError(str(source))
     if source.suffix.lower() != ".eml":
@@ -111,7 +112,7 @@ def _validate_source(path: str | Path) -> Path:
 
 def _source_hint(path: str | Path) -> Path:
     try:
-        return Path(path).expanduser().resolve()
+        return resolve_path(Path(path).expanduser())
     except OSError:
         return Path(path).expanduser()
 
@@ -1901,7 +1902,7 @@ def convert_dir(
     options: ConvertOptions | None = None,
 ) -> list[ConvertResult]:
     """Convert all .eml files in a directory tree with per-file result reporting."""
-    source_dir = Path(directory).expanduser().resolve()
+    source_dir = resolve_path(Path(directory).expanduser())
     if not source_dir.exists():
         raise FileNotFoundError(str(source_dir))
     if not source_dir.is_dir():

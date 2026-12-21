@@ -274,13 +274,6 @@ def _run_convert(args: argparse.Namespace) -> int:
     except (OSError, ValueError) as exc:
         _print_conversion_error(input_path.name, str(exc))
         return 1
-    except RuntimeError:
-        # On Python 3.12 the core's resolve() raises RuntimeError for a symlink
-        # loop; 3.13+ reports the same source as missing, with this line.
-        if mode == "file" and not path_exists(input_path):
-            _print_conversion_error(input_path.name, str(input_path))
-            return 1
-        raise
 
     failed = False
     for result in results:
