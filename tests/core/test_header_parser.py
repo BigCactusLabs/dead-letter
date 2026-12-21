@@ -58,9 +58,36 @@ def test_literal_word_keeps_raw_utf8_and_split_characters_around_it() -> None:
     "=?utf-8?q?!" * 50_000,
     "=?utf-8?q?!" * 50_000 + "\x0b?=",
     "=?utf-8?b?!" * 50_000 + "?=",
+    "=?utf-8?b?SGk " * 50_000 + "=?utf-8?b?SGVsbG8=?=",
+    "=?utf-8?q?Hi " * 50_000 + "=?utf-8?b?SGVsbG8=?=",
 ])
 def test_many_unterminated_words_are_read_quickly(raw: str) -> None:
     started = time.perf_counter()
     # The fallback keeps the text; a scan per word would take minutes.
     assert parse_subject(raw.encode()).startswith("=?utf-8?")
     assert time.perf_counter() - started < 5
+
+
+@pytest.mark.parametrize("raw_type", [str, bytes])
+@pytest.mark.parametrize(("subject", "expected"), [
+    # An unterminated word ends before the next word's opener.
+    (f"=?utf-8?b?SGk {_HELLO}", "=?utf-8?b?SGk Hello"),
+    (f"=?utf-8?b?SGk={_HELLO}", "=?utf-8?b?SGk=Hello"),
+    (f"=?utf-8?q?Hi {_HELLO}", "=?utf-8?q?Hi Hello"),
+    # Padding without data is malformed; an empty word is not.
+    ("=?utf-8?b?====?=", "=?utf-8?b?====?="),
+    ("=?utf-8?b?====?= =?utf-8?b?!!!?=", "=?utf-8?b?====?= =?utf-8?b?!!!?="),
+    ("a =?utf-8?b??= b", "a  b"),
+    # Raw text beside a word: U+00C5 and U+0445 hold the byte 0x85 in UTF-8.
+    ("\u00c5 =?utf-8?q?Hi?=", "\u00c5 Hi"),
+    ("\u0445\u043e =?utf-8?q?Hi?=", "\u0445\u043e Hi"),
+    ("=?utf-8?q?Hi?= \u0445\u043e", "Hi \u0445\u043e"),
+    ("\u00c5 =?utf-8?q?Hi?= =?utf-8?b?!!!?=", "\u00c5 Hi =?utf-8?b?!!!?="),
+])
+def test_text_beside_encoded_words_is_kept_as_written(raw_type: type, subject: str, expected: str) -> None:
+    raw = subject.encode() if raw_type is bytes else subject
+    assert parse_subject(raw) == expected
+
+
+def test_raw_utf8_inside_an_encoded_word_is_decoded() -> None:
+    assert parse_subject("=?utf-8?q?\u00c5_Hi?=".encode()) == "\u00c5 Hi"

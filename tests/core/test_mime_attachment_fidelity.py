@@ -789,3 +789,92 @@ def test_attached_message_slug_uses_the_once_decoded_subject():
 
     assert names(b"=?utf-8?q?Literal_=3D=3Futf-8=3Fb=3FaGlkZGVu=3F=3D?=") == ["literal-utf-8-b-aglkzgvu.eml"]
     assert names(b"=?utf-8?b?SGVsbG8=?=") == ["hello.eml"]
+
+
+_HTML_FIRST = _html(b"<p>First version</p>")
+_HTML_EMPTY = _html(b"<!-- empty -->")
+
+
+@pytest.mark.parametrize(
+    ("parts", "listed"),
+    [
+        # The converter shows one HTML branch, so each one must have something to show.
+        ((_HTML_FIRST, _HTML_EMPTY, _CSV_TEXT), True),
+        ((_CSV_TEXT, _HTML_EMPTY, _HTML_FIRST), True),
+        ((_plain(b"PLAIN"), _HTML_EMPTY, _CSV_TEXT), True),
+        ((_HTML_FIRST, _HTML_FIRST, _CSV_TEXT), False),
+        ((_plain(b" "), _text_part("x-amp-html", b"AMP"), _HTML_FIRST), False),
+        ((_plain(b" "), _plain(b"PLAIN"), _CSV_TEXT), False),
+        # Hidden text is removed from the body before it is shown.
+        ((_html(b"<p hidden>x</p>"), _CSV_TEXT), True),
+        ((_html(b"<div style='display:none'>x</div>"), _CSV_TEXT), True),
+        ((_html(b"<p hidden>x</p><p>shown</p>"), _CSV_TEXT), False),
+    ],
+)
+@pytest.mark.parametrize("strip", [True, False])
+def test_rendition_needs_a_body_that_is_shown(tmp_path, parts, listed, strip):
+    result, _, _, _ = _bundle(
+        tmp_path, _multipart(*parts, subtype="alternative"), options=ConvertOptions(strip_hidden_text=strip)
+    )
+    assert len(result.attachments) == listed
+
+
+@pytest.mark.parametrize("encoding", ["base64", "quoted-printable"])
+@pytest.mark.parametrize("encoded_first", [True, False])
+def test_text_shown_in_an_encoded_forward_does_not_hide_another_forwards_part(encoding, encoded_first):
+    listed = b"Content-Type: message/rfc822\r\n\r\n" + _multipart(_COVER, _CSV_TEXT).replace(b"outside", b"inside")
+    inner = _ROOT + _CSV_TEXT
+    wire = (
+        base64.encodebytes(inner) if encoding == "base64"
+        else inner.replace(b"=", b"=3D").replace(b"CSVTEXT", b"CSV=54EXT")
+    )
+    shown = f"Content-Type: message/rfc822\r\nContent-Transfer-Encoding: {encoding}\r\n\r\n".encode() + wire
+    parsed = parse_eml_bytes(
+        _multipart(_COVER, *((shown, listed) if encoded_first else (listed, shown))), source="outer.eml"
+    )
+    assert b"CSVTEXT" in [part.payload for part in parsed.attachment_parts]
+
+
+@pytest.mark.parametrize("ctype", ["message/rfc822", "application/pdf", "text/csv"])
+@pytest.mark.parametrize("has_tree", [True, False])
+@pytest.mark.parametrize("header", ["Content-Disposition: attachment; filename", "Content-Type: {}; name"])
+@pytest.mark.parametrize(
+    ("filename", "expected"),
+    [
+        ("=?utf-8?b?SGk=?=.txt", "Hi.txt"),
+        ("x=?utf-8?b?SGk=?=.txt", "xHi.txt"),
+        ("x.=?utf-8?b?SGk=?=", "x.Hi"),
+        ("x =?utf-8?b?SGk=?= y.txt", "x Hi y.txt"),
+        ("caf\u00e9.txt", "caf\u00e9.txt"),
+        ("\u00c5 \u0445\u043e =?utf-8?b?SGk=?=.txt", "\u00c5 \u0445\u043e Hi.txt"),
+    ],
+)
+def test_a_declared_name_has_one_reading(monkeypatch, ctype, has_tree, header, filename, expected):
+    import mailparser
+
+    if not has_tree:
+        monkeypatch.setattr(mailparser.MailParser, "mime_tree", "")
+    declared = "" if header.startswith("Content-Type") else f"Content-Type: {ctype}\r\n"
+    part = f'{declared}{header.format(ctype)}="{filename}"\r\n\r\nSubject: inner\r\n\r\nx'.encode()
+    assert parse_eml_bytes(_multipart(_COVER, part), source="names.eml").attachments == [expected]
+
+
+@pytest.mark.parametrize("ctype", ["message/rfc822", "application/pdf"])
+@pytest.mark.parametrize(
+    ("parameter", "expected"),
+    [
+        ("filename*=utf-8''\u0445\u043e%C3%A9.txt", "\u0445\u043e\u00e9.txt"),
+        ("filename*=''\u0445\u043e.txt", "\u0445\u043e.txt"),
+        ("filename*=no-charset''\u0445\u043e.txt", "\u0445\u043e.txt"),
+        ("filename=\"=?utf-8?b?SGk=?=\r\n =?utf-8?b?SGk=?=\r\n there.txt\"", "HiHi there.txt"),
+        ("filename*0=\"=?utf-8?b?\"; filename*1=\"SGk=?=\"", "Hi"),
+    ],
+)
+def test_raw_and_folded_declared_names_are_read_once(ctype, parameter, expected):
+    part = f"Content-Type: {ctype}\r\nContent-Disposition: attachment; {parameter}\r\n\r\nSubject: i\r\n\r\nx".encode()
+    assert parse_eml_bytes(_multipart(_COVER, part), source="names.eml").attachments == [expected]
+
+
+def test_attached_message_slug_decodes_a_word_that_touches_text():
+    part = b"Content-Type: message/rfc822\r\n\r\nSubject: x=?utf-8?b?SGk=?=\r\n\r\ninner"
+    assert parse_eml_bytes(_multipart(_COVER, part), source="slug.eml").attachments == ["xhi.eml"]
