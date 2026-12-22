@@ -154,10 +154,129 @@ def test_html_text_that_spells_an_image_is_shown_literally(html: str, visible: s
         assert _visible(markdown) == visible
 
 
+_EMPTY_ELEMENTS = [
+    "<img>", "<img src=''>", "<img alt=''>", "<!-- c -->", "<wbr>", "<script>s</script>", "<template>t</template>",
+    "<input value='v'>", "<object></object>", "<a></a>", "<span></span>", "<code></code>", "<b></b>",
+]
+
+
+@pytest.mark.parametrize("empty", _EMPTY_ELEMENTS)
+def test_elements_that_convert_to_nothing_do_not_hide_an_image_opener(empty: str) -> None:
+    text = convert_html_to_markdown(f"<div>!{empty}[x]({URL})</div>")
+    link = convert_html_to_markdown(f'<div>Hi!{empty}<a href="{URL}">x</a></div>')
+    code = convert_html_to_markdown(f"<div><code>!{empty}[x]({URL})</code><code>&#96;</code></div>")
+
+    assert _images(text) == _images(link) == _images(code) == []
+    assert _links(text) == _links(code) == []
+    assert _links(link) == [URL]
+    assert _visible(text) == f"![x]({URL})"
+    assert _visible(code) == f"![x]({URL})`"
+
+
+@pytest.mark.parametrize("body", [f"!{{}}[x]({URL})", f"<code>!{{}}[x]({URL})</code><code>&#96;</code>"])
+def test_images_and_elements_removed_on_the_way_do_not_hide_an_image_opener(tmp_path: Path, body: str) -> None:
+    removed = [
+        '<img src="https://b.example/open.gif" width="1" height="1">', "<svg><path d=''/></svg>",
+        "<iframe src='https://b.example'></iframe>", "<video src='https://b.example'></video>", "<style>p{}</style>",
+    ]
+    for element in removed:
+        markdown = _convert(
+            tmp_path, _message(f"<p>{body.replace('{}', element)}</p>", "html"),
+            strip_tracking_pixels=True, strip_signature_images=True,
+        )
+
+        assert _images(markdown) == [], element
+        assert _links(markdown) == [], element
+
+
+# markdown-it-py has no bare-URL links here (they need linkify-it-py), so these
+# compare the exact output: a bare URL takes in backticks and backslashes.
+@pytest.mark.parametrize(
+    ("html", "markdown"),
+    [
+        (f"<p>see https://t.example/a<code>[y] ![x]({URL})</code></p>", f"see https://t.example/a\\[y\\] !\\[x\\]({URL})"),
+        (f"<p>HTTP://t.example<b><code>![x]({URL})</code></b></p>", f"HTTP://t.example**!\\[x\\]({URL})**"),
+        ("<p>ftp://t.example/*<code>q`</code></p>", "ftp://t.example/*q\\`"),
+        ('<p>Www.t.example<code>&lt;img src="u"&gt;</code></p>', 'Www.t.example&lt;img src="u">'),
+        ('<p>https://t.example/a&lt;img src="u"&gt;</p>', 'https://t.example/a&lt;img src="u">'),
+        ('<p>https://t.example/a&lt;<b></b>img src="u"&gt;</p>', 'https://t.example/a&lt;img src="u">'),
+        ('<p>https://t.example/(&lt;)&lt;img src="u"&gt;</p>', 'https://t.example/(<)&lt;img src="u">'),
+        (f"<p>https://t.example/<a href='u'>z</a><code>![x]({URL})</code></p>", f"https://t.example/[z](u)!\\[x\\]({URL})"),
+        # White space, a "<" or a link before the code ends the URL.
+        (f"<p>https://t.example/a <code>![x]({URL})</code></p>", f"https://t.example/a `![x]({URL})`"),
+        (f"<p>https://t.example/a<br><code>![x]({URL})</code></p>", f"https://t.example/a  \n`![x]({URL})`"),
+        (f"<p>https://t.example/a&lt;<code>![x]({URL})</code></p>", f"https://t.example/a\\<`![x]({URL})`"),
+        (f"<p><a href='https://b.example'>https://b.example</a><code>![x]({URL})</code></p>", f"<https://b.example>`![x]({URL})`"),
+        (f"<p><a href='https://b.example'>www.b.example</a><code>![x]({URL})</code></p>", f"[www.b.example](https://b.example)`![x]({URL})`"),
+        ('<p>see https://t.example/a &lt;img src="u"&gt;</p>', 'see https://t.example/a \\<img src="u">'),
+    ],
+)
+def test_a_bare_url_cannot_take_in_an_escape_or_a_code_delimiter(html: str, markdown: str) -> None:
+    assert convert_html_to_markdown(html) == markdown
+
+
+@pytest.mark.parametrize(
+    ("text", "markdown"),
+    [
+        (f"see https://t.example/a`![x]({URL})`", f"see https://t.example/a`!\\[x\\]({URL})`"),
+        (f"WWW.t.example`![x]({URL})`", f"WWW.t.example`!\\[x\\]({URL})`"),
+        (f"www.t.example `![x]({URL})`", f"www.t.example `![x]({URL})`"),
+    ],
+)
+def test_a_bare_url_in_plain_text_cannot_take_in_a_code_delimiter(text: str, markdown: str) -> None:
+    assert escape_plain_text(text) == markdown
+
+
+@pytest.mark.parametrize(
+    ("html", "markdown"),
+    [
+        # Code away from a backtick stays code, and its brackets never go live.
+        (f"<p><code>[x]({URL})</code></p><p><code>a&#96;b</code></p><img src='i'>", f"`[x]({URL})`\n\n``a`b``\n\n![](i)"),
+        (f"<h2><img src='https://r.example/i.png' alt='x\\'><code>![x]({URL})</code></h2>", f"## x\\\\`![x]({URL})`"),
+        (f"<h2><img src='u' alt='!'>[x]({URL})</h2>", f"## !\\[x\\]({URL})"),
+        (f"<h2><img src='u' alt='!'><a href='{URL}'>x</a></h2>", f"## \\![x]({URL})"),
+        (f"<h2><img src='u' alt='&#96;'><code>![x]({URL})</code></h2>", f"## \\``![x]({URL})`"),
+        ('<p>&#96;<code>&lt;img src="u"&gt;</code></p>', '\\``<img src="u">`'),
+        ("<p>&#96;<code>&lt;/b&gt;</code></p>", "\\``</b>`"),
+        ("<p>&#96;<code>&lt;!-- --&gt;</code></p>", "\\``<!-- -->`"),
+        ("<p>&#96;<code>a &lt; b</code></p>", "``a < b`"),
+    ],
+)
+def test_text_and_code_next_to_each_other_keep_their_delimiters(html: str, markdown: str) -> None:
+    assert convert_html_to_markdown(html) == markdown
+    assert all(token.type != "html_inline" for renderer in _RENDERERS for token in _inline(renderer, markdown))
+
+
+_THREE_LINKS = '<a href="u">q</a>' * 3
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<p>&#96;<span>&#96;&#96;</span></p><pre>{}</pre>",
+        "<p>~<span>~~</span></p><pre>~~~\n{}</pre>",
+        "<ol><li><br>a</li><li><pre>{}</pre></li></ol>",
+        "<ol><li></li><li><pre>{}</pre></li></ol>",
+        # The converter writes a table with this many links as a list.
+        f"<table><tr><td><pre>a\n{{}}\n\n&#96;&#96;&#96;b</pre>{_THREE_LINKS}</td></tr></table>",
+        f"<blockquote><table><tr><td><pre>a\n{{}}</pre>{_THREE_LINKS}</td></tr></table></blockquote>",
+        f"<table><tr><td><b><pre>a\n{{}}</pre></b>{_THREE_LINKS}</td></tr></table>",
+        f"<table><tr><td><pre>a\n{{}}</pre></td><td><pre>{{}}</pre>{_THREE_LINKS}</td></tr></table>",
+    ],
+)
+def test_code_blocks_stay_code_behind_text_and_in_lists(html: str) -> None:
+    markdown = convert_html_to_markdown(html.replace("{}", f"![x]({URL})"))
+
+    assert _images(markdown) == []
+    assert _visible(markdown).count(f"![x]({URL})") == html.count("{}")
+    # The text is code there, so it holds no escapes.
+    assert "\\[" not in markdown
+
+
 _DEFINITION = f"\n\n[r]: {URL}\n"
 
 
-@pytest.mark.parametrize("spelling", ["![x][r]", "![r][]", "![r]", "![x [r]][r]", "!\\[r]", "\\![r]"])
+@pytest.mark.parametrize("spelling", ["![outer ![inner](u)][r]", "![a [b](u) ![c]][r]", "![x][r]", "![r][]", "![r]", "![x [r]][r]", "!\\[r]", "\\![r]"])
 @pytest.mark.parametrize("kind", ["html", "plain"])
 def test_reference_images_spelled_in_text_are_shown_literally(kind: str, spelling: str) -> None:
     if kind == "html":
@@ -427,6 +546,25 @@ def test_embedding_keeps_raw_html_as_it_was(tmp_path: Path) -> None:
     assert outputs[0] == outputs[1]
 
 
+@pytest.mark.parametrize("scheme", ["c\u0131d", "c\u0130d", "\uff43id"])
+def test_only_an_ascii_scheme_names_an_inline_part(tmp_path: Path, scheme: str) -> None:
+    text = f"({scheme}:logo) `({scheme}:logo)`"
+    html = f'<p>({scheme}:logo) <a href="{scheme}:logo">l</a> <code>({scheme}:logo)</code></p><pre>({scheme}:logo)</pre>'
+    for content, subtype in ((text, "plain"), (f"<pre>{text}</pre>", "html"), (html, "html")):
+        body = _convert(tmp_path, _message(content, subtype, logo=True), embed_inline_images=True)
+
+        assert "data:" not in body
+        assert f"({scheme}:logo)" in body
+
+
+def test_every_ascii_case_of_the_scheme_is_embedded(tmp_path: Path) -> None:
+    html = '<p><img src="CiD:logo"> (CiD:logo)</p>'
+
+    body = _convert(tmp_path, _message(html, "html", logo=True), embed_inline_images=True)
+
+    assert body == f"![]({_DATA_URI}) (CiD:logo)"
+
+
 def test_bundle_keeps_literal_references(tmp_path: Path) -> None:
     source = tmp_path / "m.eml"
     source.write_bytes(_message(_CID_HTML, "html", logo=True).as_bytes())
@@ -465,6 +603,14 @@ _TEXT_ATOMS = [
     "!", "!", "[", "[", "]", "]", "(", ")", "\\", "`", "``", "<", "a", "b", " ", "![x](u)", "](u)", "[r]", "!["
 ]
 _REAL_IMAGE = '<img src="i" alt="q">'
+_TAGS_AND_URLS = [
+    '<img src="t">', "<img src='t'>", "<img src=t>", "</b>", "<!--", "https://t.example/a", "HTTP://t.example",
+    "ftp://t.example/(", "www.t.example", "a@t.example",
+]
+_ALTS = ["x\\", "\\", "!", "a`", "[", "x]", "![x](u)", '<img src="t">', "www.t.example", "a|\\"]
+_ESCAPE_OR_CODE_RE = re.compile(r"\\.|(`++)(?P<code>.+?)(?<!`)\1(?!`)", re.DOTALL)
+_LINK_RE = re.compile(r"\]\([^\s()]*\)")
+_URL_BEFORE_MARKUP_RE = re.compile(r"(?:(?:https?|ftp)://|www\.)[^\s<\0]*(?:\0|\\<(?:img|/b|!--))", re.IGNORECASE)
 
 
 def _random_html(rng: random.Random) -> tuple[str, str, int, int]:
@@ -522,6 +668,73 @@ def test_random_html_shows_its_images_and_its_text(seed: int) -> None:
             assert _visible(markdown).translate(hidden) == _squash(text).translate(hidden), (html, markdown)
 
 
+def _live_code_as_nul(part: re.Match[str]) -> str:
+    code = part["code"]
+    if code is None:
+        return part[0]
+    return "\0" if re.search(r"!\[|<(?:img|/b|!--)", code) else " "
+
+
+def _random_mixed_html(rng: random.Random) -> tuple[str, int]:
+    """HTML of text, code, spelled tags, URLs and elements that convert to nothing, with its number of images."""
+    html: list[str] = []
+    images = 0
+
+    def text(count: int) -> str:
+        return "".join(rng.choice(_TEXT_ATOMS if rng.random() < 0.6 else _TAGS_AND_URLS) for _ in range(count))
+
+    for _ in range(rng.randint(1, 4)):
+        block = rng.choice(["p", "p", "h2", "h4", "blockquote", "li", "td", "pre"])
+        opened: list[str] = []
+        html.append({"li": "<ol><li>", "td": "<table><tr><td>"}.get(block, f"<{block}>"))
+        for _ in range(rng.randint(1, 10)):
+            choice = rng.random()
+            if choice < 0.45:
+                html.append(escape(text(1)))
+            elif choice < 0.62:
+                code = escape(text(rng.randint(1, 3)))
+                html.append(f"<code>{code}</code>" if block != "pre" else code)
+            elif choice < 0.74:
+                html.append(rng.choice(_EMPTY_ELEMENTS))
+            elif choice < 0.84:
+                html.append(f'<img src="i" alt="{escape(rng.choice(_ALTS))}">')
+                images += block not in ("h2", "h4", "pre")
+            elif choice < 0.89:
+                html.append(f'<a href="l">{escape(text(1))}</a>')
+            elif choice < 0.92:
+                html.append("<br>")
+            elif opened:
+                html.append(f"</{opened.pop()}>")
+            else:
+                opened.append(rng.choice(["b", "span", "i"]))
+                html.append(f"<{opened[-1]}>")
+        html += (f"</{tag}>" for tag in reversed(opened))
+        html.append({"li": "</li></ol>", "td": "</td></tr></table>"}.get(block, f"</{block}>"))
+    return "".join(html), images
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_random_html_with_tags_and_urls_shows_only_its_images(seed: int) -> None:
+    rng = random.Random(seed)
+    for _ in range(60):
+        html, images = _random_mixed_html(rng)
+        markdown = convert_html_to_markdown(html)
+
+        # A table may cut a real image open; what it leaves must not be new.
+        assert set(shown := _images(markdown)) <= {"i"} and len(shown) <= images, (html, markdown)
+        if "<td>" not in html:
+            assert len(shown) == images, (html, markdown)
+        for renderer in _RENDERERS:
+            assert all(not token.type.startswith("html") for token in renderer.parse(markdown)), (html, markdown)
+            assert all(token.type != "html_inline" for token in _inline(renderer, markdown)), (html, markdown)
+        # Nothing here links bare URLs, so look for what one would take in.
+        for token in _RENDERERS[0].parse(markdown):
+            if token.type == "inline":
+                source = _ESCAPE_OR_CODE_RE.sub(_live_code_as_nul, token.content)
+                source = _LINK_RE.sub(" ", source)
+                assert _URL_BEFORE_MARKUP_RE.search(source) is None, (html, markdown)
+
+
 @pytest.mark.parametrize("seed", range(20))
 def test_random_plain_text_never_shows_an_image(seed: int) -> None:
     rng = random.Random(seed)
@@ -535,7 +748,26 @@ def test_random_plain_text_never_shows_an_image(seed: int) -> None:
         assert re.sub(r"\\", "", markdown) == re.sub(r"\\", "", text.strip()).replace("<", "&lt;")
 
 
-@pytest.mark.parametrize("unit", ["!", "![", "![x](", "!\\", "`![", "](", "[!](u ", "![x][", "<b>!</b>[", "\\<b>\\</b>"])
+@pytest.mark.parametrize("unit", [" ", "\t", "\n", "\\", "\\ ", " \n", "[", "]", "![", "`", "<", "a:"])
+@pytest.mark.parametrize("name", ["alt", "title"])
+def test_cost_grows_with_the_size_of_an_attribute(name: str, unit: str) -> None:
+    def cost(size: int) -> float:
+        value = escape("x" + unit * (size // len(unit)) + "x").replace("\n", "&#10;").replace("\t", "&#9;")
+        html = f'<p>![<img src="i" {name}="{value}"></p><h2><img src="i" {name}="{value}"></h2>'
+        best = float("inf")
+        for _ in range(3):
+            started = time.perf_counter()
+            convert_html_to_markdown(html)
+            best = min(best, time.perf_counter() - started)
+        return best
+
+    small, large = cost(20_000), cost(160_000)
+
+    # Eight times the text; quadratic work would take 64 times as long.
+    assert large < max(small, 0.002) * 30, (small, large)
+
+
+@pytest.mark.parametrize("unit", ["!", "![", "![x](", "!\\", "`![", "](", "[!](u ", "![x][", "<b>!</b>[", "\\<b>\\</b>", "www.", "www.<code>a</code>", "https://a&lt;"])
 def test_cost_grows_with_the_size_of_the_text(unit: str) -> None:
     def cost(size: int) -> float:
         text = unit * (size // len(unit))
