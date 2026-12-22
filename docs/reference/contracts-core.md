@@ -229,7 +229,9 @@ behind a text `]` gets a backslash when it could make a link or definition out
 of an image or code after it. Alt text and titles follow the same rules, a line
 break in either becomes a space, and `![` and backticks in a link or image
 destination are percent-encoded. In a title, a `]` before `(` or `[` gets a
-backslash and the `<` of a spelled tag is written as `&lt;`. An `img` inside a
+backslash and the `<` of a spelled tag is written as `&lt;`; where the title of
+an image in a link has such a `]` or a `![`, each of its brackets gets one. An
+`img` inside a
 heading, or in a link that also holds a block such as `div`, is written as its
 alt text, which is then text like any other.
 
@@ -248,13 +250,6 @@ on the same lines, and nothing in it is live: brackets, backticks, `*`, `_`,
 start a heading, list or quote at the start of a line get a backslash (or `&lt;`
 for a `<` behind a bare URL). This applies to:
 
-- A code span directly behind a bare URL. Readers with GitHub's extensions
-  link a URL without any markup, up to the next white space or `<`, and take
-  the backticks into the link. So when the text since the last white space or
-  `<` holds `http://`, `https://`, `ftp://` or `www.` in any letter case, the
-  code is written as text, whatever it holds. Markers such as `**` do not end
-  the URL. A real link before the code does, unless the link itself stands
-  directly behind a bare URL.
 - Code spans directly next to each other of which one holds a backtick.
 - A code span with a `|` that ends a table cell, in a paragraph with a line that
   could be the rule under a table header, when the paragraph needs any of the
@@ -262,14 +257,29 @@ for a `<` behind a bare URL). This applies to:
 - When any code in the body holds a `[` or a spelled tag: a `pre` inside an
   element other than `body`, `div`, `p`, `span`, `blockquote`, a list or a
   table cell, or behind a list marker at the start of a line in the text of a
-  list item. After such a `pre` inside `b`, `strong`, `i` or `em`, the text of
-  the rest of the body is written the same way, because a fence there would not
-  have ended with the element; real links and images in it stay live.
+  list item. After such a `pre` inside `b`, `strong`, `i`, `em`, `s`, `del`,
+  `strike`, `mark`, `var`, `dfn` or `q`, the text of the rest of the body is
+  written the same way, because a fence there would not have ended with the
+  element; real links and images in it stay live. A `pre` inside one of these
+  is also written as text when any text outside code holds a bracket, a
+  backtick, a backslash or a `<`, whatever the code holds.
 
 A bare URL in text can be written with a backslash behind its scheme
-(`https\://`, `www\.`), which shows the same address without a link. That is
-done where GitHub's readers would otherwise take an escape into the URL and
-with it the start of a real link or image, or leave an emphasis character live.
+(`https\://`, `www\.`), which shows the same address without a link. Readers
+with GitHub's extensions link a URL without any markup, up to the next white
+space (and some readers continue past a `<` between parentheses), and take
+backslashes, backticks, images and links into the link. So when the text since
+the last white space holds `http://`, `https://`, `ftp://` or `www.` in any
+letter case, and an escape, a code span, a real image or a real link follows,
+the URL is written that way and the rest of the word is literal text; code
+stays code. Markers such as `**` do not end the URL. A real link before the
+code does, unless the link itself stands directly behind a bare URL. A bare URL
+with nothing of this behind it, and a link written as `<https://a.example>`,
+stay as they are.
+
+Other text is written as if none of this was there: an image, a table or a link
+elsewhere in the body adds no backslash to emphasis characters, to backslashes
+or to code.
 
 A `pre` in a table that the converter writes as a list, as it does for page
 layout, stays a fenced code block with every line indented to its list item. If
@@ -306,8 +316,10 @@ well. Image text in a paired code fence is unchanged, and so is image text in a
 code span that opens and closes on one line. It is escaped, and shows a
 backslash inside the code, when a Markdown reader could see the span
 differently: an earlier backtick run of the paragraph is unpaired, the line
-holds a `|`, an earlier `](` or `]:` could take in a backtick, or a bare URL
-stands before the span with no white space between them.
+holds a `|`, or an earlier `](` or `]:` could take in a backtick. A bare URL
+that stands before such a span or an escape with no white space between them is
+written with a backslash behind its scheme (`https\://`, `www\.`), as in HTML
+text, and the span stays code.
 
 Plain-text Outlook history splits before mail-parser-reply, including English.
 Each separator plus contiguous sender and sent/date header block starts a
