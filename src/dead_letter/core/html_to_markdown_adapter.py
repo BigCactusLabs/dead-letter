@@ -50,6 +50,10 @@ _BLANK_RUN_RE = re.compile(r"[ \t\n]++")
 
 # Elements around a ``pre`` that leave its fence on lines of its own.
 _FENCE_PARENTS = frozenset({"body", "div", "p", "span", "blockquote", "ul", "ol", "li"})
+# Text of an item behind which the converter does not start a new line.
+_ITEM_TAGS = frozenset({"li"})
+_MARKERS_RE = re.compile(r"[\s>*+.)\d-]*+\Z")
+_MARKER_END_RE = re.compile(r"(?:[*+]|\d[.)])\Z")
 _HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 # What can turn code into an image, tag or link once a reader takes it for text.
 _LIVE_CODE_RE = re.compile(r"\[|<[A-Za-z/!?]")
@@ -286,7 +290,7 @@ def _code_with_pre(pieces: list[_Piece], *, in_cell: bool) -> dict[int, LexborNo
     fence where it takes the table for page layout and makes a list of it.
     """
     roots = {piece.code.mem_id: piece.code for piece in pieces if piece.in_pre and piece.code is not None}
-    return {root: node for root, node in roots.items() if (node.tag == "pre" and _in_cell(node)) == in_cell}
+    return {root: node for root, node in roots.items() if (node.tag == "pre" and _inside(node, _CELL_TAGS)) == in_cell}
 
 
 def _may_hold_live_code(pieces: list[_Piece]) -> bool:
@@ -297,13 +301,33 @@ def _unwrap_unsafe_fences(tree: LexborHTMLParser, pieces: list[_Piece], sentinel
     """Make text of each ``pre`` whose fence a Markdown reader could misread.
 
     The converter writes the fence in the middle of a line, or without the
-    indentation of its list item, inside elements such as ``b``. That matters
-    only where code holds something that could go live. The brackets of the text stay escaped.
+    indentation of its list item, inside elements such as ``b``, and on the
+    line of a list marker that the text of an item ends in. That matters only
+    where code holds something that could go live. The brackets of the text
+    stay escaped.
     """
     fenced = _code_with_pre(pieces, in_cell=False)
     if not fenced or not _may_hold_live_code(pieces):
         return False
-    unsafe = [node for node in fenced.values() if not _has_plain_fence(node)]
+    after_marker: set[int] = set()
+    seen: set[int] = set()
+    tail = ""
+    for piece in pieces:
+        if piece.code is None:
+            _above, line_break, line = piece.text.rstrip()[-64:].rpartition("\n")
+            if piece.kind != "text" or _MARKERS_RE.match(line) is None:
+                tail = ""
+            else:
+                tail = line if line_break else (tail + line)[-64:]
+            continue
+        if piece.code.mem_id not in seen and _MARKER_END_RE.search(tail):
+            after_marker.add(piece.code.mem_id)
+        seen.add(piece.code.mem_id)
+        tail = ""
+    unsafe = [
+        node for root, node in fenced.items()
+        if not _has_plain_fence(node) or root in after_marker and _inside(node, _ITEM_TAGS)
+    ]
     inert = str.maketrans({"[": sentinels["inert_open"], "]": sentinels["inert_close"]})
     for root in unsafe:
         inner = list(root.traverse())
@@ -337,9 +361,9 @@ def _write_breaks_as_elements(tree: LexborHTMLParser, node: LexborNode, text: st
     node.replace_with(last)
 
 
-def _in_cell(node: LexborNode) -> bool:
+def _inside(node: LexborNode, tags: frozenset[str]) -> bool:
     parent = node.parent
-    while parent is not None and parent.tag not in _CELL_TAGS:
+    while parent is not None and parent.tag not in tags:
         parent = parent.parent
     return parent is not None
 
@@ -347,7 +371,11 @@ def _in_cell(node: LexborNode) -> bool:
 def _needs_marks(pieces: list[_Piece], fenced: dict[int, LexborNode]) -> bool:
     """Whether text of the document could spell an image or change how code is read."""
     text = "".join(piece.text for piece in pieces if not piece.in_code)
-    if "!" in text and ("[" in text or any(piece.kind == "link" for piece in pieces)):
+    links = any(piece.kind == "link" for piece in pieces)
+    if "!" in text and ("[" in text or links):
+        return True
+    # Behind a label with a backtick, some readers see a bare URL, not a link.
+    if "<" in text and "`" in text and links:
         return True
     if "<" in text and any(_BareUrl.starts_in(word.rpartition("<")[0]) for word in text.split()):
         return True
@@ -442,7 +470,7 @@ class _MarkedText:
         self._bang_re = re.compile(rf"{sentinels['bang']}(?:(?P<link>\[)|[*_~\\{slash}]*+(?P<open>{sentinels['open']}))")
         self._code_re = re.compile(r"`([^`]*+)`")
         self._token_re = re.compile(
-            rf"(?P<code>`[^`]*+`)|(?P<link>{_LINK_END_RE})|(?P<label>\[)|{slash}++|[{''.join(sentinels.values())}]"
+            rf"(?P<code>`[^`]*+`)|(?P<link>{_LINK_END_RE})|(?P<escape>\\[\\[])|(?P<label>\[)|{slash}++|[{''.join(sentinels.values())}]"
         )
         self._line_start_re = re.compile(r"^(?:[ \t>]|(?:[-+*]|\d{1,9}[.)])(?=[ \t]))*+", re.MULTILINE)
         # Whether a "<" ends a URL, for text whose end can go on as a tag.
@@ -569,9 +597,15 @@ class _MarkedText:
                 out.append(self._title(token["link"]))
                 whole.read(token["link"])
                 if token["link"][0] == "]" and labels and any(labels.pop()):
-                    url.read(token["link"])
+                    # Some readers take a "<" between parentheses into the URL.
+                    url.read(token["link"].replace("<", ""))
                 else:
                     url.end()
+                continue
+            if token["escape"]:
+                out.append(token["escape"])
+                url.read(out[-1])
+                whole.read(out[-1])
                 continue
             if token["label"]:
                 labels.append([0, url.open])
