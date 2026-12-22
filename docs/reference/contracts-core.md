@@ -245,7 +245,8 @@ is live:
   escapes above.
 - When any code in the body holds a `[` or a spelled tag: a `pre` inside an
   element other than `body`, `div`, `p`, `span`, `blockquote`, a list or a
-  table cell.
+  table cell, or behind a list marker at the start of a line in the text of a
+  list item.
 
 A `pre` in a table that the converter writes as a list, as it does for page
 layout, stays a fenced code block with every line indented to its list item. If
