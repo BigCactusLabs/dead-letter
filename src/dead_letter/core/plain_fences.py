@@ -31,6 +31,13 @@ _WORD_RE = re.compile(r"\w")
 _IMAGE_TOKEN_RE = re.compile(
     r"(?<!\\)(?P<slashes>\\*+)(?:(?P<opener>!(?P<inner>\\*+)\[)|(?P<ticks>`++)|(?P<bracket>[\[\]]))"
 )
+# The same, with what else can be markup in the text of an image that is not
+# one. An "@" makes an autolink of an address in angle brackets; a "<" may be
+# escaped already or not yet.
+_IMAGE_TEXT_RE = re.compile(
+    _IMAGE_TOKEN_RE.pattern[:-1] + r"|(?P<markup>(?!(?<=[^\W_])_++[^\W_])[*_~]|@(?=[A-Za-z0-9.-]++>)))"
+)
+_NOT_SPACE_RE = re.compile(r"\S")
 _TICK_RUN_RE = re.compile(r"`++")
 # What readers with GitHub's extensions link without any markup. The link runs
 # to the next white space or "<".
@@ -221,12 +228,57 @@ class _BareUrl:
         self._tail = tail[1 - _BARE_URL_START_LENGTH:]
 
 
+class _Reach:
+    """How far a link destination and title that start at a position of a text can go.
+
+    The positions asked for have to rise, for the time to be linear.
+    """
+
+    __slots__ = ("_closers", "_found", "_spaces", "_text")
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._spaces: list[int] = []
+        # The ")" that closes each "(" without white space between them.
+        self._closers: dict[int, int] = {}
+        # The next one of each character that can end a title.
+        self._found: dict[str, int] = {}
+        opened: list[int] = []
+        for match in re.finditer(r"[()\s]", text):
+            if match.group() == "(":
+                opened.append(match.start())
+            elif match.group() != ")":
+                self._spaces.append(match.start())
+                opened.clear()
+            elif opened:
+                self._closers[opened.pop()] = match.start()
+
+    def end(self, start: int) -> int:
+        """The end of what follows the "(" right before *start*."""
+        if (closer := self._closers.get(start - 1)) is not None:
+            return closer
+        first = _NOT_SPACE_RE.search(self._text, start)
+        if first is None:
+            return start
+        found = bisect_left(self._spaces, first.start())
+        end = self._spaces[found] if found < len(self._spaces) else len(self._text)
+        title = _NOT_SPACE_RE.search(self._text, end)
+        if title is None or title.group() not in "\"'(":
+            return end
+        quote = ")" if title.group() == "(" else title.group()
+        if self._found.get(quote, 0) < title.end():
+            closer = self._text.find(quote, title.end())
+            self._found[quote] = closer if closer >= 0 else len(self._text)
+        return self._found[quote]
+
+
 class _ImageText:
     """Escape text that spells an image, one line at a time.
 
     From ``![`` to its closing bracket, and through a reference label right
     after it, every bracket gets a backslash, so neither the image nor a link
-    inside it is live. The sender's own backslashes before an escaped
+    inside it is live. So does other markup there and in the destination and
+    title on the same line. The sender's own backslashes before an escaped
     character are doubled and stay visible.
 
     A code span stays as written only when every Markdown reader sees the same
@@ -251,7 +303,7 @@ class _ImageText:
             self.reset()
             return line
         ticks = "`" in line
-        if not ticks and "[" not in line and "]" not in line:
+        if not ticks and not self._depth and "[" not in line and "]" not in line:
             return line
         if ticks and "|" in line:
             self._certain = False
@@ -261,7 +313,9 @@ class _ImageText:
         position = read = 0
         # A "<" can come out as an entity, which a URL takes in.
         url = _BareUrl(through_tags=True)
-        while (token := _IMAGE_TOKEN_RE.search(line, position)) is not None:
+        reach: _Reach | None = None
+        literal_to = 0
+        while (token := (_IMAGE_TEXT_RE if self._depth or position < literal_to else _IMAGE_TOKEN_RE).search(line, position)):
             position = token.end()
             if token["ticks"] is not None:
                 # A backslash escapes the first backtick of the run only.
@@ -285,14 +339,19 @@ class _ImageText:
             if token["opener"] is not None:
                 escaped = "\\" * (2 * len(token["slashes"])) + "!" + "\\" * (2 * len(token["inner"])) + "\\["
                 self._depth += 1
-            elif self._depth:
-                escaped = "\\" * (2 * len(token["slashes"])) + "\\" + token["bracket"]
-                self._depth += 1 if token["bracket"] == "[" else -1
-                if not self._depth and line.startswith("[", position):
+            elif self._depth or token.start() < literal_to:
+                escaped = "\\" * (2 * len(token["slashes"])) + "\\" + token[0][len(token["slashes"]):]
+                closes = self._depth == 1 and token["bracket"] == "]"
+                if self._depth and token["bracket"]:
+                    self._depth += 1 if token["bracket"] == "[" else -1
+                if closes and line.startswith("[", position):
                     # The label of a reference image would be a link by itself.
                     escaped += "\\["
                     self._depth = 1
                     position += 1
+                elif closes and line.startswith("(", position):
+                    reach = reach or _Reach(line)
+                    literal_to = reach.end(position + 1)
             else:
                 if token["bracket"] == "]" and line.startswith(("(", ":"), position):
                     self._certain = False
