@@ -32,6 +32,12 @@ _IMAGE_TOKEN_RE = re.compile(
     r"(?<!\\)(?P<slashes>\\*+)(?:(?P<opener>!(?P<inner>\\*+)\[)|(?P<ticks>`++)|(?P<bracket>[\[\]]))"
 )
 _TICK_RUN_RE = re.compile(r"`++")
+# What readers with GitHub's extensions link without any markup. The link runs
+# to the next white space or "<".
+_BARE_URL_RE = re.compile(r"(?:https?|ftp)://|www\.", re.IGNORECASE | re.ASCII)
+_BARE_URL_START_LENGTH = 8
+_URL_END_RE = re.compile(r"[ \t\n<]")
+_SPACE_RE = re.compile(r"[ \t\n]")
 # The least indentation that can continue a list item: a one-character marker
 # and one space. A line further left ends every list item, unless it goes on
 # with the text of one.
@@ -183,6 +189,38 @@ class _TickRuns:
         return starts[found] if found < len(starts) else None
 
 
+class _BareUrl:
+    """Whether the output written so far ends in a URL that a reader would link on its own.
+
+    With *through_tags* a "<" does not end the URL: some readers take in one
+    between parentheses.
+    """
+
+    __slots__ = ("open", "_end_re", "_tail")
+
+    def __init__(self, *, through_tags: bool = False) -> None:
+        self._end_re = _SPACE_RE if through_tags else _URL_END_RE
+        self.end()
+
+    def end(self) -> None:
+        self.open = False
+        self._tail = ""
+
+    @staticmethod
+    def starts_in(text: str) -> bool:
+        return _BARE_URL_RE.search(text) is not None
+
+    def read(self, text: str) -> None:
+        start = 0
+        for match in self._end_re.finditer(text):
+            start = match.end()
+        if start:
+            self.end()
+        tail = self._tail + text[start:]
+        self.open = self.open or self.starts_in(tail)
+        self._tail = tail[1 - _BARE_URL_START_LENGTH:]
+
+
 class _ImageText:
     """Escape text that spells an image, one line at a time.
 
@@ -194,7 +232,8 @@ class _ImageText:
     A code span stays as written only when every Markdown reader sees the same
     span. That needs an opener and a closer on one line, no earlier backtick
     run of the paragraph left open, no ``|`` that could split the line into
-    table cells, and no link destination or title that could hold a backtick.
+    table cells, no link destination or title that could hold a backtick, and
+    no bare URL right before it.
     """
 
     __slots__ = ("_certain", "_depth")
@@ -219,23 +258,33 @@ class _ImageText:
         runs = _TickRuns(line) if ticks else None
         out: list[str] = []
         copied = 0
-        position = 0
+        position = read = 0
+        # A "<" can come out as an entity, which a URL takes in.
+        url = _BareUrl(through_tags=True)
         while (token := _IMAGE_TOKEN_RE.search(line, position)) is not None:
             position = token.end()
             if token["ticks"] is not None:
                 # A backslash escapes the first backtick of the run only.
                 start = token.start("ticks") + len(token["slashes"]) % 2
-                if runs is None or start == position:
+                if runs is None or not self._certain:
+                    continue
+                url.read(line[read:start])
+                read = start
+                if url.open:
+                    # Some readers link the URL together with the backticks.
+                    self._certain = False
+                if start == position:
                     continue
                 closer = runs.closer(position - start, position)
                 if closer is None:
                     self._certain = False
                 elif self._certain:
-                    position = closer + position - start
+                    position = read = closer + position - start
+                    url.end()
                 continue
             if token["opener"] is not None:
                 escaped = "\\" * (2 * len(token["slashes"])) + "!" + "\\" * (2 * len(token["inner"])) + "\\["
-                self._depth = 1
+                self._depth += 1
             elif self._depth:
                 escaped = "\\" * (2 * len(token["slashes"])) + "\\" + token["bracket"]
                 self._depth += 1 if token["bracket"] == "[" else -1
