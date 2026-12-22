@@ -255,7 +255,7 @@ it shares a line with other text, each of its lines becomes a code span.
 The block-separated text fallback escapes `<` and image text the same way,
 code included. It is also used, with a `html_content_skipped` warning, when
 image text needs escaping and the HTML leaves too few private-use characters
-free to mark it.
+free to mark it, or when the converter fails on the marked text.
 
 Plain text cannot write a section heading like the ones dead-letter adds. In a plain-text zone, and after the quote markers
 of an inline quote, a line that Markdown would read as a heading (up to three

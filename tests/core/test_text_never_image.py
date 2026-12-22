@@ -290,6 +290,15 @@ def test_a_code_block_behind_a_list_marker_in_the_text_of_an_item_is_not_live(ma
     assert all(token.type != "html_inline" for renderer in _RENDERERS for token in _inline(renderer, markdown))
 
 
+def test_text_the_converter_fails_on_once_marked_is_kept_as_text() -> None:
+    warnings: list[dict[str, str]] = []
+    markdown = convert_html_to_markdown(f"<div><li><sup>&gt![x]({URL}) [</sup>-", warnings=warnings)
+
+    assert [warning["code"] for warning in warnings] == ["html_content_skipped"]
+    assert _images(markdown) == _links(markdown) == []
+    assert f"![x]({URL})" in _visible(markdown)
+
+
 _DEFINITION = f"\n\n[r]: {URL}\n"
 
 
