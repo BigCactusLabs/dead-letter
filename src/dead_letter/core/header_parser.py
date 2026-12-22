@@ -7,7 +7,10 @@ from datetime import timezone
 from email.errors import HeaderParseError
 from email.header import decode_header
 from email.utils import parsedate_to_datetime
+from itertools import groupby
+from operator import itemgetter
 
+from dead_letter.core.charset_labels import decode_labelled, is_not_charset
 
 # A complete encoded word. A "q" word ends before the next word's opener and a
 # "b" word at its first "?", so an unterminated word is plain text that cannot
@@ -68,29 +71,31 @@ def _plain_text(text: str, *, wire: bool) -> str:
 
 
 def _ascii_word(word: re.Match[str]) -> str:
-    """The word with raw octets of a "q" word escaped, as decode_header splits at some of them."""
-    if word["q"] is None:
-        return word.group()
-    encoded = _RAW_OCTET_RE.sub(lambda octet: f"={ord(octet.group()):02X}", word["q"])
-    return f"{word.string[word.start():word.start('q')]}{encoded}?="
+    """The word as decode_header can read it and _decode_words can join it with its neighbours.
+
+    decode_header splits at some raw octets, so those of a "q" word are escaped,
+    and only words with the same label are joined, so an unusable one reads "utf-8".
+    """
+    kind = "base64" if word["q"] is None else "q"
+    start, encoded = word.string[word.start():word.start(kind)], word[kind]
+    if is_not_charset(start[2:-3].partition("*")[0]):
+        start = f"=?utf-8{start[-3:]}"
+    if kind == "q":
+        encoded = _RAW_OCTET_RE.sub(lambda octet: f"={ord(octet.group()):02X}", encoded)
+    return f"{start}{encoded}?="
 
 
 def _decode_words(words: list[str]) -> str:
-    """Decode adjacent encoded words, which can split a character between them."""
-    if not words:
-        return ""
-    parts: list[str] = []
-    for value, encoding in decode_header(" ".join(words)):
-        if isinstance(value, str):
-            parts.append(value)
-            continue
-        try:
-            parts.append(value.decode(encoding or "utf-8", errors="replace"))
-        except (LookupError, UnicodeError):
-            # Email-supplied charset names can be unknown or name codecs
-            # that do not support text decoding with replacement.
-            parts.append(value.decode("utf-8", errors="replace"))
-    return "".join(parts)
+    """Decode adjacent encoded words, which can split a character between them.
+
+    decode_header takes time that grows with the square of the number of words,
+    so it gets one word at a time.
+    """
+    chunks = (chunk for word in words for chunk in decode_header(word))
+    return "".join(
+        decode_labelled(b"".join(data for data, _ in run), label or "utf-8")
+        for label, run in groupby(chunks, key=itemgetter(1))
+    )
 
 
 def parse_date(raw_date: str | None) -> str | None:

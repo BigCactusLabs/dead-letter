@@ -829,7 +829,7 @@ def test_sheet_escapes_are_resolved_once_by_precheck_and_walk() -> None:
         assert "PAYLOAD" in cleaned and stats.count == 0, html
     # Escapes decoded once still hide text, and the pre-check sees them.
     single_escaped = [
-        "<style>.p{position:absolute;left:\\2d 5000px}</style><p>Visible.</p><div class=p>PAYLOAD</div>",
+        "<style>.p{position:absolute;left:-5000p\\78}</style><p>Visible.</p><div class=p>PAYLOAD</div>",
         "<style>.h{display:\\6e one}</style><p>Visible.</p><div class=h>PAYLOAD</div>",
         "<style>.s{transform:sc\\61 le(0)}</style><p>Visible.</p><div class=s>PAYLOAD</div>",
     ]
@@ -1134,8 +1134,6 @@ def test_subdivision_flag_tag_sequences_are_treated_the_same_in_headers_and_body
 # Reference forms of the style-value patterns that were rewritten to run in
 # linear time; the rewrites must give the same results.
 _REFERENCE_IMPORTANT = r"\s*!\s*important\s*$"
-_REFERENCE_NUMBER_UNIT = r"^([+-]?(?:\d+\.?\d*|\.\d+))([a-z]{0,4}|%)$"
-_REFERENCE_BG_TOKEN = r"[a-z-]+\([^)]*\)|[^\s,/]+"
 
 
 @pytest.mark.parametrize(
@@ -1162,37 +1160,16 @@ def test_style_value_scanners_match_reference_patterns_on_generated_corpus() -> 
     import random
     import re
 
-    from dead_letter.core.hidden_text import (
-        _IMPORTANT_RE,
-        _NUMBER_UNIT_RE,
-        _background_tokens,
-        _call_arguments,
-    )
+    from dead_letter.core.hidden_text import _IMPORTANT_RE
 
     rng = random.Random(372)
     important_tokens = [" ", "\t", "\n", "\r", "!", "important", "importan", "t", "a", "\u00a0", "\x1c"]
-    call_tokens = ["rect(", "inset(", "rect", "(", ")", " ", "a", "1px", ",", "re", "ct(", "set("]
-    number_tokens = ["1", "0", "9", ".", "+", "-", "px", "em", "%", "a", "\n", "abcde", " ", "\u0661"]
-    background_tokens = [
-        "a(", "rgb(", ")", " ", ",", "/", "-", "a", "1", "#fff", "(", "\t", "\u00a0", "\u00e9", "A", "b-c(",
-    ]
-
     def sample(tokens: list[str]) -> str:
         return "".join(rng.choice(tokens) for _ in range(rng.randint(0, 12)))
 
     for _ in range(20_000):
         value = sample(important_tokens)
         assert _IMPORTANT_RE.sub("", value) == re.sub(_REFERENCE_IMPORTANT, "", value), repr(value)
-        value = sample(call_tokens)
-        for name in ("rect", "inset"):
-            match = re.search(name + r"\(([^)]*)\)", value)
-            assert _call_arguments(value, name) == (match.group(1) if match else None), repr(value)
-        value = sample(number_tokens)
-        expected = re.match(_REFERENCE_NUMBER_UNIT, value)
-        actual = _NUMBER_UNIT_RE.match(value)
-        assert (actual.groups() if actual else None) == (expected.groups() if expected else None), repr(value)
-        value = sample(background_tokens)
-        assert _background_tokens(value) == re.findall(_REFERENCE_BG_TOKEN, value), repr(value)
 
 
 def test_clip_and_important_declarations_still_hide_text() -> None:
@@ -1268,7 +1245,7 @@ def _nested(name: str, inner: str, depth: int) -> str:
     "declaration",
     [
         "opacity:{calc0}",
-        "opacity:0;opacity:{calc0}",  # accepted unresolved, so it overrides the zero
+        "opacity:0;opacity:{calc0}",
         "opacity:{min0}",
         "transform:scale({calc0})",
         "transform:scale(0) translate({calcpx})",
@@ -1278,15 +1255,17 @@ def _nested(name: str, inner: str, depth: int) -> str:
         "translate:{calcpx}",
     ],
 )
-def test_deeply_nested_math_is_unresolved_and_keeps_text(declaration: str, depth: int) -> None:
+def test_math_depth_limits_declaration_validity(declaration: str, depth: int) -> None:
     value = declaration.format(
         calc0=_nested("calc", "0", depth),
         min0=_nested("min", "0", depth),
         calcpx=_nested("calc", "0px", depth),
         calcneg=_nested("calc", "-5000px", depth),
     )
-    # A deep translate() is valid unresolved, so its list applies and scale(0) still hides.
-    hidden = value.startswith("transform:scale(0) ")
+    if depth <= 100:
+        hidden = not declaration.startswith("translate:")
+    else:
+        hidden = declaration.startswith(("opacity:0;", "position:absolute;top:-5000px;"))
     for html in _sheet_or_inline(value):
         cleaned, stats = _strip(html)
         assert "Visible." in cleaned

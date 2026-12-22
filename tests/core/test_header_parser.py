@@ -91,3 +91,18 @@ def test_text_beside_encoded_words_is_kept_as_written(raw_type: type, subject: s
 
 def test_raw_utf8_inside_an_encoded_word_is_decoded() -> None:
     assert parse_subject("=?utf-8?q?\u00c5_Hi?=".encode()) == "\u00c5 Hi"
+
+
+@pytest.mark.parametrize("raw_type", [str, bytes])
+@pytest.mark.parametrize(("subject", "expected"), [
+    # A character split between words, in one charset and in words of either kind.
+    ("=?utf-8?q?caf=C3?= =?UTF-8?b?qQ==?=", "caf\u00e9"),
+    ("=?gb2312?q?=CE?= =?gb2312?q?=A2?= =?utf-8?q?x?=", "\u5faex"),
+    ("=?utf-8?q??= =?utf-8?q?=C3?= =?utf-8?b??= =?utf-8?q?=A9?=", "\u00e9"),
+    # Words with different labels are decoded apart.
+    ("=?utf-8?q?=C3?= =?iso-8859-1?q?=A9?=", "\ufffd\u00a9"),
+    ("=?utf-8?q?=C3?= a =?utf-8?q?=A9?=", "\ufffd a \ufffd"),
+])
+def test_adjacent_words_with_one_label_are_decoded_together(raw_type: type, subject: str, expected: str) -> None:
+    raw = subject.encode() if raw_type is bytes else subject
+    assert parse_subject(raw) == expected

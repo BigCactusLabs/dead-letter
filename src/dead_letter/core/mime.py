@@ -14,6 +14,7 @@ import stat
 from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from email import policy
 from email.message import EmailMessage, Message
@@ -21,6 +22,7 @@ from email.parser import BytesParser
 from email.utils import collapse_rfc2231_value
 from pathlib import Path
 from typing import Any, BinaryIO, cast
+from unicodedata import normalize
 from urllib.parse import quote
 
 import mailparser
@@ -50,6 +52,17 @@ from dead_letter.core.attachments import (
     is_opaque_type,
     isolated_part_name,
 )
+from dead_letter.core.charset_labels import (
+    MAIL_POLICY,
+    as_sent,
+    bounded_header,
+    decode_labelled,
+    encode_labelled,
+    is_not_charset,
+    bounded_header_count,
+    bounding,
+    has_bounded_parameters,
+)
 from dead_letter.core.header_parser import parse_date, parse_subject
 from dead_letter.core.hidden_text import HiddenTextStats, strip_hidden_html
 from dead_letter.core.mime_selection import build_mime_model, select_body_candidate
@@ -61,6 +74,7 @@ _FORWARDED_TYPES = FORWARDED_TYPES
 # Those parts are in its body text and mime_tree but in no Message tree.
 _EPILOGUE_RECOVERY_CATEGORIES = frozenset({"MimeEpilogueDefect", "StartBoundaryNotFoundDefect"})
 _MAX_EMBEDDED_MESSAGE_SLUG_LENGTH = 100
+_MAX_CONTENT_ID_LENGTH = 2000
 # Attached messages parsed for rendering: at most this many per message, and
 # this many levels of an attached message inside an attached message. Each
 # level reparses the bytes below it, so the depth bounds the total parse work.
@@ -167,7 +181,7 @@ def _wire_subject(message: Message) -> str:
     for name, value in message.raw_items():
         if name.lower() != "subject":
             continue
-        raw = value.replace("\r", "").replace("\n", "").encode("ascii", "surrogateescape")
+        raw = as_sent(value).replace("\r", "").replace("\n", "").encode("ascii", "surrogateescape")
         subject = parse_subject(raw)
         if subject:
             subjects.append(subject)
@@ -412,10 +426,10 @@ def _texts_shown_as_body(parsed: mailparser.MailParser, message: Message) -> Cou
         if part.is_multipart() or not _is_other_text(part):
             continue
         if isinstance(tree, list) and index < len(tree):
-            is_body = "body" in (tree[index].get("roles") or ())
+            is_body = "body" in (tree[index].get("roles") or ()) and not _name_was_dropped(part)
         else:
             is_body = not (
-                part.get_filename() or part.get("Content-ID") or part.get_content_disposition() == "attachment"
+                _part_filename(part) or part.get("Content-ID") or part.get_content_disposition() == "attachment"
             )
         key = _text_key(part)
         if is_body and key[1]:
@@ -441,6 +455,47 @@ def _without_shown_texts(
     return kept
 
 
+def _part_charset(part: Message) -> str | None:
+    """The charset a part declares; "" for a label mail-parser's message class refuses."""
+    try:
+        return part.get_content_charset()
+    except (LookupError, ValueError):
+        return ""
+
+
+def _part_filename(part: Message) -> str:
+    """The email package's reading of a part's filename, also when its charset label is refused."""
+    try:
+        return str(part.get_filename() or "")
+    except (LookupError, ValueError):
+        return _declared_filename(part)
+
+
+def _name_was_dropped(part: Message) -> bool:
+    """Whether a part declares a filename that is missing from its shortened header fields."""
+    return has_bounded_parameters(part) and not _part_filename(part).strip() and bool(_declared_filename(part))
+
+
+# The declared filenames read during one parse, by the two header fields they come
+# from. Both parsers' trees hold each part, and several steps ask for its name.
+_DECLARED_NAMES: ContextVar[dict[tuple[str | None, str | None], str] | None] = ContextVar(
+    "declared_names", default=None
+)
+
+
+@contextmanager
+def _names_read_once() -> Iterator[None]:
+    """Keep the declared filenames of a message, and of its attached ones, until it is parsed."""
+    if _DECLARED_NAMES.get() is not None:
+        yield
+        return
+    token = _DECLARED_NAMES.set({})
+    try:
+        yield
+    finally:
+        _DECLARED_NAMES.reset(token)
+
+
 def _declared_filename(part: Message) -> str:
     """The filename a part declares, read once from the parameter as written.
 
@@ -448,8 +503,23 @@ def _declared_filename(part: Message) -> str:
     here: an RFC 2231 value is final, encoded words of any other value are
     decoded once.
     """
-    for header, param in (("content-disposition", "filename"), ("content-type", "name")):
-        raw = next((str(value) for name, value in part.raw_items() if name.lower() == header), None)
+    fields: dict[str, str] = {}
+    for name, value in part.raw_items():
+        if name.lower() in {"content-disposition", "content-type"}:
+            fields.setdefault(name.lower(), str(as_sent(value)))
+    key = fields.get("content-disposition"), fields.get("content-type")
+    known = _DECLARED_NAMES.get()
+    if known is None:
+        return _read_filename(*key)
+    if key not in known:
+        known[key] = _read_filename(*key)
+    return known[key]
+
+
+def _read_filename(disposition: str | None, content_type: str | None) -> str:
+    for header, param, raw in (
+        ("content-disposition", "filename", disposition), ("content-type", "name", content_type),
+    ):
         if raw is None:
             continue
         text = raw.replace("\r", "").replace("\n", "").encode("utf-8", "surrogateescape").decode("utf-8", "replace")
@@ -465,19 +535,31 @@ def _declared_filename(part: Message) -> str:
             headers.replace_header(header, re.sub(r"[^\x00-\x7f]+", lambda octets: quote(octets.group()), text))
             value = headers.get_param(param, header=header)
         if isinstance(value, tuple):
-            return collapse_rfc2231_value(value).strip()
+            if is_not_charset(value[0] or ""):
+                value = ("utf-8", *value[1:])
+            try:
+                return collapse_rfc2231_value(value).strip()
+            except ValueError:
+                # A NUL in the label. Read like any other unknown one.
+                return value[2].strip()
         if value is not None:
             return parse_subject(value)
     return ""
 
 
 def _with_once_decoded_names(
-    parser_parts: list[dict[str, Any]], tree: object, message: Message | None,
+    parser_parts: list[dict[str, Any]],
+    tree: object,
+    message: Message | None,
+    recovered: dict[int, Message],
+    *,
+    loaded: bool = False,
 ) -> tuple[list[dict[str, Any]], object]:
     """mail-parser's attachments and ``mime_tree`` with each declared filename read once.
 
     mail-parser decodes encoded words in every filename, also in an RFC 2231
-    value whose decoded text only looks like one.
+    value whose decoded text only looks like one. ``recovered`` holds the parts
+    of a reading by index, also those in no Message tree.
     """
     parts = list(parser_parts)
     entries: list[Any] = list(tree) if isinstance(tree, list) else []
@@ -493,10 +575,21 @@ def _with_once_decoded_names(
         if index < len(nodes):
             name = _declared_filename(nodes[index])
         elif attachment is not None:
-            # A part recovered from an epilogue is in no Message tree.
-            name = _declared_filename(_header_part(
-                str(attachment.get("content-disposition") or ""), str(entry.get("content_type_raw") or ""),
-            ))
+            # A part recovered from an epilogue is in no Message tree. mail-parser
+            # normalizes its disposition, which can end the name early: U+037E
+            # becomes ";". Consult any retained part first, then a second reading.
+            part = recovered.get(index)
+            if part is None and not loaded and message is not None:
+                again = _read_again(message)
+                if again is not None:
+                    recovered = {**recovered, **again.parts}
+                loaded = True
+                part = recovered.get(index)
+            name = _declared_filename(part) if part is not None else ""
+            if not name:
+                name = _declared_filename(_header_part(
+                    str(attachment.get("content-disposition") or ""), str(entry.get("content_type_raw") or ""),
+                ))
         else:
             continue
         if not name:
@@ -570,10 +663,7 @@ def _stdlib_part_payload(part: Message, *, charset: str) -> str | bytes | None:
         if isinstance(raw_payload, bytes):
             payload = raw_payload
         elif isinstance(raw_payload, str):
-            try:
-                payload = raw_payload.encode(charset, errors="replace")
-            except (LookupError, UnicodeError):
-                payload = raw_payload.encode("utf-8", errors="replace")
+            payload = encode_labelled(raw_payload, charset)
         else:
             payload = b""
 
@@ -600,7 +690,7 @@ def _materialize_stdlib_attachments(
     for candidate in candidates:
         part = candidate.part
         mail_content_type = str(part.get_content_type() or "").strip().lower()
-        charset = str(part.get_content_charset() or "utf-8").strip() or "utf-8"
+        charset = str(_part_charset(part) or "utf-8").strip() or "utf-8"
         needs_payload = (
             include_attachment_payloads
             or (include_inline_data_uris and bool(candidate.content_id))
@@ -639,7 +729,7 @@ def _extract_raw_attachments_from_stdlib(
     if message is None:
         if raw is None:
             raise TypeError("expected raw bytes or parsed Message")
-        message = BytesParser(policy=policy.default).parsebytes(raw)
+        message = BytesParser(policy=MAIL_POLICY).parsebytes(raw)
     candidates = _collect_stdlib_attachment_candidates(message)
     return _materialize_stdlib_attachments(
         candidates,
@@ -653,11 +743,8 @@ def _decode_text_part(part: Message) -> str:
     if not isinstance(payload, bytes):
         return ""
 
-    charset = str(part.get_content_charset() or "utf-8").strip() or "utf-8"
-    try:
-        return payload.decode(charset, errors="replace")
-    except (LookupError, UnicodeError):
-        return payload.decode("utf-8", errors="replace")
+    charset = str(_part_charset(part) or "utf-8").strip() or "utf-8"
+    return decode_labelled(payload, charset)
 
 
 def _is_body_text_part(
@@ -672,9 +759,8 @@ def _is_body_text_part(
         return False
     if str(part.get_content_disposition() or "").strip().lower() == "attachment":
         return False
-    if str(part.get_filename() or "").strip():
-        return False
-    return True
+    # A name that did not fit the limits still makes the part an attachment.
+    return not _part_filename(part).strip() and not _name_was_dropped(part)
 
 
 _WIRE_LEAF_TYPE = "application/octet-stream"
@@ -716,7 +802,7 @@ def _isolated_attachments(
     wins for both. ``message/external-body`` references are never resolved.
     """
     if template is None:
-        parser = BytesParser(_class=_WirePart, policy=policy.default)
+        parser = BytesParser(_class=_WirePart, policy=MAIL_POLICY)
     else:
         # Use mail-parser's own boundary handling for its recovered subparts.
         # The only change to its Message class is making message/* opaque.
@@ -724,7 +810,7 @@ def _isolated_attachments(
             get_content_type = _WirePart.get_content_type
             get_content_maintype = _WirePart.get_content_maintype
 
-        parser = BytesParser(_class=ParserWirePart, policy=template.policy)
+        parser = BytesParser(_class=ParserWirePart, policy=bounding(template.policy))
     message = parser.parsebytes(raw)
     attachments = []
     for part in message.walk():
@@ -749,10 +835,12 @@ def _isolated_attachments(
         if not filename and not forwarded:
             filename = default_name
         elif not filename:
-            headers = BytesParser(policy=policy.default).parsebytes(content or b"", headersonly=True)
-            # The default policy has already decoded the encoded words.
-            subject = _normalize_header_value(headers.get("Subject", ""))
-            slug = slugify_subject(subject, fallback="forwarded-message")
+            headers = BytesParser(policy=MAIL_POLICY).parsebytes(content or b"", headersonly=True)
+            subject = headers.get("Subject", "")
+            if subject and not hasattr(subject, "name"):
+                # Not a header object, so the email package did not decode this long subject.
+                subject = _wire_subject(headers)
+            slug = slugify_subject(str(subject), fallback="forwarded-message")
             slug = slug[:_MAX_EMBEDDED_MESSAGE_SLUG_LENGTH].rstrip("-") or "forwarded-message"
             filename = f"{slug}.eml"
         attachments.append({
@@ -847,10 +935,17 @@ def _shown_branches(content_type: str, branches: list[list[Message]]) -> list[Me
 
 def _top_isolated(message: Message) -> list[Message]:
     """Isolated parts of ``message`` that are not inside another one, in walk order."""
+    return _own_isolated(message, set())
+
+
+def _own_isolated(message: Message, excluded_roots: set[int]) -> list[Message]:
+    """Top-level isolated parts of ``message``, stopping before subtrees owned elsewhere."""
     found: list[Message] = []
     pending = [message]
     while pending:
         part = pending.pop()
+        if part is not message and id(part) in excluded_roots:
+            continue
         if is_isolated_type(part.get_content_type()):
             found.append(part)
         else:
@@ -921,15 +1016,129 @@ def _wire_entries(
     return {id(part): entry for part, entry in zip(parts, wire, strict=True)}
 
 
-def _epilogue_entities(
-    parsed: mailparser.MailParser, parser_message: Message | None,
+@dataclass(slots=True)
+class _EpilogueEntity:
+    """One entity mail-parser rebuilt from the root epilogue, read again.
+
+    ``texts`` holds mail-parser's own body texts of an entity that could not be
+    read the same way, as parts, so that none of them is lost. ``wire_sources``
+    pairs the root message and any nested multiparts whose dropped boundary was
+    restored with the bytes each was parsed from, for isolated-part extraction.
+    ``has_named_text`` records whether the recovered chunk contained a named
+    inline text attachment even if its container boundary could not be restored.
+    """
+
+    message: Message
+    data: bytes
+    texts: list[Message]
+    wire_sources: list[tuple[Message, bytes]]
+    has_named_text: bool = False
+
+
+def _epilogue_chunk_texts(
+    chunk: list[dict[str, Any]],
+    found: dict[int, tuple[int, str]],
+    hidden: set[int],
+) -> list[Message]:
+    """Body parts for one recovered epilogue chunk, respecting container alternatives and attachments."""
+    if not chunk:
+        return []
+    by_parent: dict[int, list[dict[str, Any]]] = {}
+    chunk_indexes = {entry.get("index") for entry in chunk}
+    for entry in chunk[1:]:
+        parent = entry.get("parent")
+        if isinstance(parent, int) and parent in chunk_indexes:
+            by_parent.setdefault(parent, []).append(entry)
+
+    def walk(entry: dict[str, Any]) -> list[Message]:
+        index = entry.get("index")
+        if not isinstance(index, int) or index in hidden:
+            return []
+        children = by_parent.get(index)
+        if children:
+            return _shown_branches(str(entry.get("content_type") or ""), [walk(child) for child in children])
+        if entry.get("attachment") is not None or "attachment" in (entry.get("roles") or ()):
+            return []
+        which, text = found.get(index, (2, ""))
+        return [_text_part("html" if which else "plain", text)] if which < 2 else []
+
+    return walk(chunk[0])
+
+
+def _restore_nested_boundaries(
+    root: Message,
+    data: bytes,
+    chunk: list[dict[str, Any]],
 ) -> list[tuple[Message, bytes]]:
+    """Restore dropped boundaries on nested epilogue multiparts whose mail-parser tree has children."""
+    wire_sources: list[tuple[Message, bytes]] = [(root, data)]
+    if not chunk:
+        return wire_sources
+    by_parent: dict[int, list[dict[str, Any]]] = {}
+    chunk_indexes = {entry.get("index") for entry in chunk}
+    for entry in chunk[1:]:
+        parent = entry.get("parent")
+        if isinstance(parent, int) and parent in chunk_indexes:
+            by_parent.setdefault(parent, []).append(entry)
+
+    def restore(node: Message, entry: dict[str, Any]) -> None:
+        index = entry.get("index")
+        if not isinstance(index, int) or not node.is_multipart():
+            return
+        payload = node.get_payload()
+        child_entries = by_parent.get(index, [])
+        if not isinstance(payload, list) or len(payload) != len(child_entries):
+            return
+        for pos, (child, child_entry) in enumerate(zip(payload, child_entries)):
+            if not isinstance(child, Message):
+                continue
+            if (
+                not child.is_multipart()
+                and has_bounded_parameters(child)
+                and child.get_boundary() is None
+                and child_entry.get("boundary")
+            ):
+                body = getattr(child, "_payload", None)
+                if not isinstance(body, str):
+                    continue
+                try:
+                    raw_headers = b"".join(
+                        f"{name}: {as_sent(value)}\r\n".encode("utf-8", "surrogateescape")
+                        for name, value in child.raw_items()
+                    )
+                    child_raw = raw_headers + b"\r\n" + body.encode("utf-8", "surrogateescape")
+                except UnicodeEncodeError:
+                    continue
+                restored_wire = _with_boundary(child_raw, child_entry)
+                if restored_wire is None:
+                    continue
+                try:
+                    restored_child = BytesParser(policy=MAIL_POLICY).parsebytes(restored_wire)
+                except (UnicodeError, ValueError):
+                    continue
+                payload[pos] = restored_child
+                wire_sources.append((restored_child, restored_wire))
+                restore(restored_child, child_entry)
+            elif child.is_multipart():
+                restore(child, child_entry)
+
+    restore(root, chunk[0])
+    return wire_sources
+
+
+def _epilogue_entities(
+    parsed: mailparser.MailParser,
+    texts_as_sent: mailparser.MailParser | _BodyTexts | None,
+    parser_message: Message | None,
+) -> list[_EpilogueEntity]:
     """The entities mail-parser rebuilt from the root epilogue, read again, with their bytes.
 
     mail-parser lists such entities in its body text and ``mime_tree`` only,
     never in a Message tree. Its candidate spans are parsed here with the
-    stdlib parser and used only when every node matches mail-parser's own
-    tree entries for them, in order; otherwise none is.
+    stdlib parser, whose reading is compared with mail-parser's own tree
+    entries for them, in order. mail-parser reads these header fields whole,
+    so the two also differ where a field had to be shortened. The text of such
+    an entity comes from ``texts_as_sent``, which holds no normalized text.
     """
     if (
         _epilogue_spans is None
@@ -949,18 +1158,26 @@ def _epilogue_entities(
         return []
     # Group mail-parser's recovered mime_tree entries into root-level chunks
     # (each starting at parent == 0) so one mismatched nested subtree or a
-    # recovery-limit truncation does not discard valid sibling spans.
-    chunks: list[list[dict[str, Any]]] = []
+    # recovery-limit truncation does not discard valid sibling spans. Subtrees
+    # rooted at a non-root node (such as a nested close-clash) belong to that
+    # inner container, not the root epilogue.
+    all_chunks: list[list[dict[str, Any]]] = []
     for entry in recovered:
         if not isinstance(entry, dict):
             return []
-        if entry.get("parent") == 0 or not chunks:
-            chunks.append([entry])
-        else:
-            chunks[-1].append(entry)
+        parent = entry.get("parent")
+        if not all_chunks or parent is None or (isinstance(parent, int) and parent < first):
+            all_chunks.append([])
+        all_chunks[-1].append(entry)
+    chunks = [chunk for chunk in all_chunks if chunk[0].get("parent") == 0]
+    if not chunks:
+        return []
+    found = (_texts_by_entry(texts_as_sent) if texts_as_sent is not None else None) or {}
+    hidden = _positions_below_isolated(tree) if found else set()
+    texts = [_epilogue_chunk_texts(chunk, found, hidden) for chunk in chunks]
 
     is_digest = parser_message.get_content_type() == "multipart/digest"
-    entities: list[tuple[Message, bytes]] = []
+    entities: list[_EpilogueEntity] = []
     try:
         raw_spans = [
             epilogue[start:end].encode("ascii", "surrogateescape")
@@ -974,28 +1191,99 @@ def _epilogue_entities(
     for data in raw_spans:
         if chunk_index >= len(chunks):
             break
-        expected_types = [entry.get("content_type") for entry in chunks[chunk_index]]
-        chosen: Message | None = None
-        fallback: Message | None = None
-        for parse_policy in (policy.default, policy.compat32):
-            try:
-                candidate = BytesParser(policy=parse_policy).parsebytes(data)
-            except (UnicodeError, ValueError):
-                continue
-            if is_digest and "Content-Type" not in candidate:
-                candidate.set_default_type("message/rfc822")
+        chunk = chunks[chunk_index]
+        expected_types = [entry.get("content_type") for entry in chunk]
+        chosen: tuple[Message, bytes, list[tuple[Message, bytes]]] | None = None
+        fallback: tuple[Message, bytes, list[tuple[Message, bytes]]] | None = None
+        for candidate, wire in _epilogue_readings(data, chunk[0], is_digest=is_digest):
+            wire_sources = _restore_nested_boundaries(candidate, wire, chunk)
             walk_types = [node.get_content_type() for node in candidate.walk()]
             if walk_types == expected_types:
-                chosen = candidate
+                chosen = candidate, wire, wire_sources
                 break
-            if fallback is None and candidate.get_content_type() == expected_types[0]:
-                fallback = candidate
-        entity = chosen if chosen is not None else fallback
+            # A shortened type can differ from mail-parser's and is still this entity. With
+            # its boundary restored, more of its parts are read, if not all of them.
+            if wire is not data or len(wire_sources) > 1 or fallback is None and (
+                walk_types[0] == expected_types[0] or has_bounded_parameters(candidate)
+            ):
+                fallback = candidate, wire, wire_sources
+        entity = chosen or fallback
         if entity is None:
             continue
+        message, wire, wire_sources = entity
+        has_named_text = any(
+            entry.get("content_type") in {"text/plain", "text/html"}
+            and (entry.get("attachment") is not None or "attachment" in (entry.get("roles") or ()))
+            for entry in chunk
+        )
+        entities.append(_EpilogueEntity(
+            message,
+            wire,
+            texts=[] if chosen else texts[chunk_index],
+            wire_sources=wire_sources,
+            has_named_text=has_named_text,
+        ))
         chunk_index += 1
-        entities.append((entity, data))
+    # Entities no span was matched to: only their text is known.
+    for left, chunk in zip(texts[chunk_index:], chunks[chunk_index:]):
+        has_named_text = any(
+            entry.get("content_type") in {"text/plain", "text/html"}
+            and (entry.get("attachment") is not None or "attachment" in (entry.get("roles") or ()))
+            for entry in chunk
+        )
+        if left or has_named_text:
+            entities.append(_EpilogueEntity(
+                Message(), b"", texts=left, wire_sources=[], has_named_text=has_named_text,
+            ))
     return entities
+
+
+def _epilogue_readings(
+    data: bytes, entry: dict[str, Any], *, is_digest: bool,
+) -> Iterator[tuple[Message, bytes]]:
+    """Readings of one epilogue entity with the bytes each was made from, the preferred one first."""
+    for parse_policy, restore in ((MAIL_POLICY, False), (bounding(policy.compat32), False), (MAIL_POLICY, True)):
+        wire = _with_boundary(data, entry) if restore else data
+        if wire is None:
+            continue
+        try:
+            candidate = BytesParser(policy=parse_policy).parsebytes(wire)
+        except (UnicodeError, ValueError):
+            continue
+        if is_digest and "Content-Type" not in candidate:
+            candidate.set_default_type("message/rfc822")
+        yield candidate, wire
+
+
+def _with_boundary(data: bytes, entry: dict[str, Any]) -> bytes | None:
+    """An entity whose shortened type lost its boundary, with the one mail-parser read before it.
+
+    The first of two fields with one name is used. The bytes of the parts do not change.
+    """
+    content_type = entry.get("content_type")
+    boundary = entry.get("boundary")
+    if (
+        not isinstance(content_type, str) or not isinstance(boundary, str)
+        or not content_type.isprintable() or not content_type.isascii()
+        or not boundary.isprintable() or not boundary.isascii()
+    ):
+        return None
+    quoted = boundary.replace("\\", "\\\\").replace('"', '\\"')
+    header = f'{content_type}; boundary="{quoted}"'
+    if bounded_header("Content-Type", header) is not header:
+        return None
+    headers = BytesParser(policy=MAIL_POLICY).parsebytes(data, headersonly=True)
+    if not has_bounded_parameters(headers) or headers.get_boundary() is not None:
+        return None
+    return f"Content-Type: {header}\r\n".encode("ascii") + data
+
+
+def _text_part(subtype: str, text: str) -> Message:
+    part = Message()
+    part["Content-Type"] = f"text/{subtype}; charset=utf-8"
+    part["Content-Transfer-Encoding"] = "base64"
+    part.set_payload(base64.b64encode(text.encode("utf-8", "replace")).decode("ascii"))
+    return part
 
 
 @dataclass(slots=True)
@@ -1007,7 +1295,8 @@ class _BodyReading:
     attachment, in MIME order. ``scoped`` is true when either parser's tree or
     a recovered epilogue entity holds an isolated part, so the body must be
     decoded from ``plain_parts`` and ``html_parts`` rather than taken from
-    mail-parser's flat text.
+    mail-parser's flat text. ``bounded_epilogue`` counts the header fields that
+    were shortened or changed in recovered epilogue entities.
     """
 
     plain_parts: list[Message]
@@ -1015,10 +1304,15 @@ class _BodyReading:
     sequence: list[Message]
     isolated: dict[int, dict[str, Any]]
     scoped: bool
+    bounded_epilogue: int
 
 
 def _read_body(
-    raw: bytes, parsed: mailparser.MailParser, stdlib_message: Message, parser_message: Message | None,
+    raw: bytes,
+    parsed: mailparser.MailParser,
+    texts_as_sent: mailparser.MailParser | _BodyTexts | None,
+    stdlib_message: Message,
+    parser_message: Message | None,
 ) -> _BodyReading:
     """Body parts and isolated parts from both parsers' trees and any recovered epilogue."""
     plain_parts: list[Message] = []
@@ -1028,13 +1322,30 @@ def _read_body(
     # Epilogue entities are read only when neither tree holds them: both
     # parsers must have ended the root at the same close delimiter.
     epilogue = (
-        _epilogue_entities(parsed, parser_message)
+        _epilogue_entities(parsed, texts_as_sent, parser_message)
         if parser_message is not None and stdlib_message.epilogue == parser_message.epilogue
         else []
     )
     stdlib_isolated = _top_isolated(stdlib_message)
     parser_isolated = _top_isolated(parser_message) if parser_message is not None else []
-    scoped = bool(stdlib_isolated or parser_isolated) or any(_top_isolated(entity) for entity, _ in epilogue)
+    epilogue_named_text = any(
+        entity.has_named_text
+        or any(
+            not part.is_multipart()
+            and part.get_content_type() in {"text/plain", "text/html"}
+            and (
+                (_part_filename(part).strip() and str(part.get_content_disposition() or "").strip().lower() == "inline")
+                or _name_was_dropped(part)
+            )
+            for part in entity.message.walk()
+        )
+        for entity in epilogue
+    )
+    scoped = (
+        bool(stdlib_isolated or parser_isolated)
+        or any(_top_isolated(entity.message) for entity in epilogue)
+        or epilogue_named_text
+    )
     if parser_message is None or not scoped:
         sequence = _walk_top_level_entity(stdlib_message, embedded=False, **sinks)
     else:
@@ -1044,22 +1355,37 @@ def _read_body(
     root_type = stdlib_message.get_content_type()
     wires: dict[int, dict[str, Any]] = {}
     epilogue_branches: list[list[Message]] = []
-    for entity, data in epilogue:
+    embedded = root_type == "multipart/digest"
+    for entity in epilogue:
         found: list[Message] = []
-        epilogue_branches.append(_walk_top_level_entity(
-            entity,
-            embedded=root_type == "multipart/digest",
-            plain_parts=plain_parts,
-            html_parts=html_parts,
-            isolated_parts=found,
-        ))
+        plain: list[Message] = []
+        html_found: list[Message] = []
+        branch = _walk_top_level_entity(
+            entity.message, embedded=embedded, plain_parts=plain, html_parts=html_found, isolated_parts=found,
+        )
+        if not embedded and len(entity.texts) > len(branch):
+            branch = entity.texts
+            plain = [part for part in branch if part.get_content_subtype() == "plain"]
+            html_found = [part for part in branch if part.get_content_subtype() == "html"]
+        epilogue_branches.append(branch)
+        plain_parts.extend(plain)
+        html_parts.extend(html_found)
         isolated.extend(found)
         if found:
-            wires.update(_wire_entries(_top_isolated(entity), _isolated_attachments(data, template=entity)))
+            restored_roots = {id(root_node) for root_node, _ in entity.wire_sources[1:]}
+            for root_node, wire_bytes in reversed(entity.wire_sources):
+                sub_isolated = _own_isolated(root_node, restored_roots)
+                if not sub_isolated:
+                    continue
+                for part_id, entry in _wire_entries(
+                    sub_isolated, _isolated_attachments(wire_bytes, template=root_node),
+                ).items():
+                    wires.setdefault(part_id, entry)
     if epilogue_branches:
         sequence = _shown_branches(root_type, [sequence, *epilogue_branches])
+    bounded = sum(bounded_header_count(entity.message) for entity in epilogue)
     if not scoped:
-        return _BodyReading(plain_parts, html_parts, sequence, {}, scoped=False)
+        return _BodyReading(plain_parts, html_parts, sequence, {}, scoped=False, bounded_epilogue=bounded)
 
     shown = {id(part) for part in isolated}
     if any(id(part) in shown for part in stdlib_isolated):
@@ -1082,7 +1408,7 @@ def _read_body(
             # disagree and the merge keeps this insertion (MIME) order.
             position, beyond = beyond, beyond + 1
         indexed[position] = entry
-    return _BodyReading(plain_parts, html_parts, sequence, indexed, scoped=True)
+    return _BodyReading(plain_parts, html_parts, sequence, indexed, scoped=True, bounded_epilogue=bounded)
 
 
 _PLAIN_PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t]*\n\s*")
@@ -1159,8 +1485,6 @@ def _join_other_texts(texts: list[str]) -> str:
 # Control characters no readable text holds (tab, LF, FF and CR are allowed),
 # and the lone surrogates some codecs produce.
 _UNREADABLE_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0e-\x1f\x7f-\x9f\ud800-\udfff]")
-# Domain-name encodings. Python decodes them like a charset, but no mail text is in one.
-_DOMAIN_NAME_CODECS = frozenset({"idna", "punycode"})
 
 
 def _attachment_bytes(part: Message) -> bytes | None:
@@ -1176,7 +1500,7 @@ def _readable_text(data: bytes, charset: str | None) -> str | None:
     """``data`` as text in its declared charset, or None when it is not readable text."""
     try:
         try:
-            if charset and codecs.lookup(charset).name in _DOMAIN_NAME_CODECS:
+            if charset and is_not_charset(charset):
                 charset = None
             text = data.decode(charset or "utf-8")
         except UnicodeError:
@@ -1232,7 +1556,7 @@ class _ListedParts:
 
 
 def _other_body_text(
-    parsed: mailparser.MailParser,
+    parsed: mailparser.MailParser | _BodyTexts,
     message: Message,
     candidates: list[_StdlibAttachmentCandidate],
     listed: _ListedParts | None,
@@ -1271,12 +1595,12 @@ def _other_body_text(
     below = _positions_below_isolated(tree)
     shown = []
     for index, text in zip(positions, texts, strict=True):
-        if index in below:
+        if index in below or (same_tree and index < len(nodes) and _name_was_dropped(nodes[index])):
             continue
         part = listed_parts.get(index)
         data = _attachment_bytes(part) if part is not None else None
         if part is not None and data is not None:
-            readable = _readable_text(data, part.get_content_charset())
+            readable = _readable_text(data, _part_charset(part))
             if readable is not None:
                 text = readable
             elif listed is None or listed.take(part):
@@ -1285,14 +1609,345 @@ def _other_body_text(
     return _join_other_texts(shown)
 
 
-def _recovered_body_texts(parsed: mailparser.MailParser) -> tuple[list[str], list[str], list[str]] | None:
-    """mail-parser's plain, HTML and other body texts, none read below an isolated part.
+def _is_punycode(label: str) -> bool:
+    """Whether ``label`` names Python's quadratic punycode codec."""
+    try:
+        return codecs.lookup(label.encode("ascii", "ignore").decode("ascii")).name == "punycode"
+    except (LookupError, ValueError):
+        return False
 
-    For a message where mail-parser rebuilt parts from an epilogue. Those parts
-    are in its body text and ``mime_tree`` only, not in any Message tree the
-    top-level walk checked, so their texts are matched to the tree's body
-    entries in order. Returns ``None`` when they cannot be, and the caller
-    decodes the scoped walk instead.
+
+def _decoded_as_sent(part: Message, payload: object, charset: str) -> str:
+    """The body text mail-parser reads from the bytes of a part, before it normalizes the text.
+
+    Normalizing takes quadratic time for a run of combining marks on some Python versions.
+    """
+    if not isinstance(payload, bytes):
+        return ""
+    encoding = str(part.get("Content-Transfer-Encoding", "")).strip().lower()
+    if payload.isascii() and encoding in {"", "7bit", "8bit"}:
+        return payload.decode("ascii")
+    if _is_punycode(charset):
+        return payload.decode("utf-8", "replace")
+    try:
+        text = payload.decode(charset)
+        text.encode("utf-8")
+    except (LookupError, ValueError):
+        return payload.decode("utf-8", "replace")
+    return text
+
+
+class _SentTextParser(mailparser.MailParser):
+    """mail-parser with body text as the characters each part decodes to.
+
+    mail-parser normalizes the text it decodes to NFC, which can remove or write
+    HTML, CSS and Markdown syntax: ">" and U+0338 become one character, U+037E
+    becomes ";" and U+1FEF a backtick.
+    """
+
+    def __init__(self, message: Message) -> None:
+        # Every part by its index in mime_tree, also those in no Message tree.
+        self.parts: dict[int, Message] = {}
+        # Every body text as decoded here, to tell whether mail-parser used them.
+        self.decoded: Counter[str] = Counter()
+        super().__init__(message)
+
+    def _decode_part_headers(self, part: Message, part_index: int) -> None:
+        self.parts[part_index] = part
+        super()._decode_part_headers(part, part_index)
+
+    def _decode_body_payload(self, part: Message, payload: object, charset: str, part_index: int) -> str:
+        # The first reading of the message has recorded the defects.
+        text = _decoded_as_sent(part, payload, charset)
+        self.decoded[text] += 1
+        return text
+
+
+def _read_again(message: Message) -> _SentTextParser | None:
+    """The second reading, or ``None`` when mail-parser's own methods no longer fit the class."""
+    try:
+        return _SentTextParser(message)
+    except Exception:
+        return None
+
+
+@dataclass(slots=True)
+class _BodyTexts:
+    """The body texts of a mail-parser reading, decoded here."""
+
+    text_plain: list[str]
+    text_html: list[str]
+    text_not_managed: list[str]
+    mime_tree: object
+
+
+def _all_texts(reading: mailparser.MailParser) -> tuple[list[str], list[str], list[str]]:
+    return list(reading.text_plain or []), list(reading.text_html or []), list(reading.text_not_managed or [])
+
+
+def _with_texts_as_sent(parsed: mailparser.MailParser) -> mailparser.MailParser | _BodyTexts | None:
+    """A reading whose body texts are not normalized: ``parsed`` itself when none was changed.
+
+    Otherwise the message is read a second time. That relies on methods
+    mail-parser can rename or change in any release, so its texts are used only
+    when each one is a text ``_SentTextParser`` decoded. If not, the parts
+    mail-parser reads as body are decoded here. ``None`` when these are not
+    known: the caller decodes the scoped walk.
+    """
+    message = getattr(parsed, "message", None)
+    if not isinstance(message, Message):
+        return None
+    if not any(_all_texts(parsed)) or _texts_are_as_sent(parsed, message):
+        return parsed
+    sent = _read_again(message)
+    if sent is not None:
+        texts = _all_texts(sent)
+        if (
+            [len(kind) for kind in texts] == [len(kind) for kind in _all_texts(parsed)]
+            and Counter(text for kind in texts for text in kind) <= sent.decoded
+        ):
+            return sent
+    return _texts_decoded_here(parsed, message)
+
+
+def _texts_are_as_sent(parsed: mailparser.MailParser, message: Message) -> bool:
+    """Whether every body text is, character for character, what its own part decodes to.
+
+    False as well when a text has no part in the tree of ``message``.
+    """
+    nodes = list(message.walk())
+    plain, html_texts, other = _all_texts(parsed)
+    if (
+        not other
+        and not any(node.epilogue for node in nodes)
+        and not _EPILOGUE_RECOVERY_CATEGORIES.intersection(getattr(parsed, "defects_categories", None) or ())
+    ):
+        # No part can be recovered from an epilogue. With as many texts of a kind
+        # as leaves, each text is that of the leaf in its place.
+        leaves: dict[str, list[Message]] = {"plain": [], "html": []}
+        for node in nodes:
+            if not node.is_multipart() and node.get_content_subtype() in leaves:
+                leaves[node.get_content_subtype()].append(node)
+        if len(leaves["plain"]) == len(plain) and len(leaves["html"]) == len(html_texts):
+            return all(
+                text == _decoded_as_sent(part, part.get_payload(decode=True), _part_charset(part) or "utf-8")
+                for part, text in zip((*leaves["plain"], *leaves["html"]), (*plain, *html_texts), strict=True)
+            )
+    # Building mime_tree decodes the attachments, so most mail is compared without it.
+    found = _texts_by_entry(parsed)
+    if found is None or len(parsed.mime_tree) != len(nodes):
+        return False
+    return all(
+        text == _entry_text(nodes[index], parsed.mime_tree[index]) for index, (_, text) in found.items()
+    )
+
+
+def _entry_text(part: Message, entry: dict[str, Any]) -> str:
+    """The text of the part a ``mime_tree`` entry describes, in the charset mail-parser reads."""
+    return _decoded_as_sent(part, part.get_payload(decode=True), str(entry.get("charset") or "utf-8"))
+
+
+def _retained_parts(parsed: mailparser.MailParser) -> dict[int, Message]:
+    """The original parts mail-parser retained for its ``mime_tree``, by index."""
+    records = getattr(parsed, "_tree_records", None)
+    if not isinstance(records, list):
+        return {}
+    return {
+        index: part
+        for index, record in enumerate(records)
+        if isinstance((part := getattr(record, "part", None)), Message)
+    }
+
+
+def _close_clash_subtrees(nodes: list[Message], needed_parents: set[int]) -> dict[int, tuple[Message, bytes]]:
+    """Rebuild inner ``ancestor--`` multipart subtrees from ancestor epilogues."""
+    parent_of: dict[int, int] = {}
+    for index, node in enumerate(nodes):
+        if node.is_multipart():
+            payload = node.get_payload()
+            if isinstance(payload, list):
+                for child in payload:
+                    parent_of[id(child)] = index
+
+    clashes: list[int | None] = []
+    open_parts: list[tuple[int, str | None]] = []
+    by_boundary: dict[str, list[int]] = {}
+    for index, node in enumerate(nodes):
+        parent = parent_of.get(id(node))
+        boundary = node.get_boundary() if node.get_content_maintype() == "multipart" else None
+        if boundary is None and not node.is_multipart():
+            clashes.append(None)
+            continue
+        while open_parts and open_parts[-1][0] != parent:
+            _, closed_boundary = open_parts.pop()
+            if closed_boundary is not None:
+                by_boundary[closed_boundary].pop()
+                if not by_boundary[closed_boundary]:
+                    del by_boundary[closed_boundary]
+        found_clashes: list[int] = []
+        if boundary is not None:
+            candidates = [boundary, boundary + "--"]
+            if boundary.endswith("--"):
+                candidates.append(boundary[:-2])
+            for candidate in candidates:
+                found_clashes += by_boundary.get(candidate, [])[-1:]
+        open_parts.append((index, boundary))
+        if boundary is not None:
+            by_boundary.setdefault(boundary, []).append(index)
+        clashes.append(max(found_clashes, default=None))
+
+    read: set[int] = set()
+    rebuilt: dict[int, tuple[Message, bytes]] = {}
+    for index in range(len(clashes) - 1, -1, -1):
+        clash = clashes[index]
+        if clash is None or clash in read:
+            continue
+        inner = nodes[index].get_boundary()
+        outer = nodes[clash].get_boundary()
+        epilogue = nodes[clash].epilogue
+        if (
+            inner is None
+            or outer is None
+            or not isinstance(epilogue, str)
+            or inner != outer + "--"
+            or "\r" in inner
+            or "\n" in inner
+        ):
+            continue
+        read.add(clash)
+        if index not in needed_parents:
+            continue
+        close = re.search(
+            r"(?:\A|(?<=[\r\n]))--" + re.escape(inner) + r"--[ \t]*(?:\r\n|\r|\n|\Z)",
+            epilogue,
+        )
+        hidden = epilogue if close is None else epilogue[: close.end()]
+        declared = next(
+            (str(as_sent(value)) for name, value in nodes[index].raw_items() if name.lower() == "content-type"),
+            "",
+        )
+        if (
+            declared
+            and not re.search(r"(?:\r\n|\r|\n)(?![ \t])", declared)
+            and bounded_header("Content-Type", declared) is declared
+        ):
+            container_type = declared
+        else:
+            quoted = inner.replace("\\", "\\\\").replace('"', '\\"')
+            container_type = f'{nodes[index].get_content_type()}; boundary="{quoted}"'
+        try:
+            wire = f"Content-Type: {container_type}\n\n--{inner}\n{hidden}".encode("utf-8", "surrogateescape")
+            rebuilt[index] = BytesParser(policy=MAIL_POLICY).parsebytes(wire), wire
+        except (UnicodeError, ValueError, RecursionError):
+            continue
+    return rebuilt
+
+
+def _texts_decoded_here(parsed: mailparser.MailParser, message: Message) -> _BodyTexts | None:
+    """The text of every part that mail-parser's ``mime_tree`` marks as body.
+
+    No text is compared with mail-parser's, so a part cannot stand for another
+    one with the same normalized text. ``None`` when no body part is known.
+    """
+    found = _texts_by_entry(parsed)
+    parts = _parts_by_entry(parsed, message) if found is not None else None
+    if found is None or parts is None:
+        return None
+    texts: tuple[list[str], list[str], list[str]] = ([], [], [])
+    unresolved: set[int] = set()
+    for index, (which, _) in found.items():
+        part = parts.get(index)
+        if part is None:
+            unresolved.add(index)
+            continue
+        texts[which].append(_entry_text(part, parsed.mime_tree[index]))
+    if found and len(unresolved) == len(found):
+        return None
+    tree = parsed.mime_tree
+    if unresolved:
+        tree = [
+            dict(entry, roles=[role for role in (entry.get("roles") or ()) if role != "body"])
+            if idx in unresolved else entry
+            for idx, entry in enumerate(tree)
+        ]
+    return _BodyTexts(*texts, tree)
+
+
+def _parts_by_entry(parsed: mailparser.MailParser, message: Message) -> dict[int, Message] | None:
+    """The part each entry of ``mime_tree`` describes, also those rebuilt from an epilogue."""
+    tree = parsed.mime_tree
+    # mail-parser keeps the parts it built the tree from, but not in its public interface.
+    kept = _retained_parts(parsed)
+    if len(kept) == len(tree):
+        return kept
+    nodes = list(message.walk())
+    if len(tree) < len(nodes) or [node.get_content_type() for node in nodes] != [
+        entry.get("content_type") for entry in tree[: len(nodes)]
+    ]:
+        return None
+    parts: dict[int, Message] = dict(enumerate(nodes))
+    if len(nodes) == len(tree):
+        return parts
+    chunks: list[list[dict[str, Any]]] = []
+    for entry in tree[len(nodes) :]:
+        if not isinstance(entry, dict):
+            return parts
+        parent = entry.get("parent")
+        if not chunks or parent is None or (isinstance(parent, int) and parent < len(nodes)):
+            chunks.append([])
+        chunks[-1].append(entry)
+    needed_clashes = {
+        parent
+        for chunk in chunks
+        if isinstance((parent := chunk[0].get("parent")), int) and 0 < parent < len(nodes)
+    }
+    clashes = _close_clash_subtrees(nodes, needed_clashes) if needed_clashes else {}
+    has_root_chunks = any(chunk[0].get("parent") == 0 for chunk in chunks)
+    continuation = iter(_epilogue_entities(parsed, None, message)) if has_root_chunks else iter(())
+    for chunk in chunks:
+        expected = [entry.get("content_type") for entry in chunk]
+        parent = chunk[0].get("parent")
+        sub_nodes: list[Message] | None = None
+        if isinstance(parent, int) and parent in clashes:
+            sub, wire = clashes.pop(parent)
+            _restore_nested_boundaries(sub, wire, chunk)
+            sub_nodes = list(sub.walk())
+        elif parent == 0:
+            entity = next(continuation, None)
+            if entity is not None:
+                sub_nodes = list(entity.message.walk())
+        if sub_nodes is not None and [node.get_content_type() for node in sub_nodes] == expected:
+            for entry, node in zip(chunk, sub_nodes, strict=True):
+                if isinstance((idx := entry.get("index")), int):
+                    parts[idx] = node
+    return parts
+
+
+def _with_content_ids_as_sent(
+    attachments: list[dict[str, Any]], candidates: list[_StdlibAttachmentCandidate],
+) -> list[dict[str, Any]]:
+    """Undo mail-parser's NFC in Content-IDs, which the body names as sent."""
+    declared = dict.fromkeys(c.content_id for c in candidates)
+    # A longer one is kept as mail-parser reads it: some Python versions take
+    # quadratic time to normalize a run of combining marks.
+    changed = {
+        normal: cid for cid in declared
+        if len(cid) <= _MAX_CONTENT_ID_LENGTH and (normal := normalize("NFC", cid)) not in declared
+    }
+    if not changed:
+        return attachments
+    restored = []
+    for part in attachments:
+        cid = str(part.get("content-id") or "").strip().strip("<>")
+        restored.append(dict(part, **{"content-id": changed[cid]}) if cid in changed else part)
+    return restored
+
+
+def _texts_by_entry(parsed: mailparser.MailParser | _BodyTexts) -> dict[int, tuple[int, str]] | None:
+    """mail-parser's body texts by position in its ``mime_tree``, each with its kind.
+
+    The kind is 0 for plain text, 1 for HTML and 2 for other text. The texts are
+    matched to the tree's body entries in order; ``None`` when they cannot be.
     """
     texts = (
         list(getattr(parsed, "text_plain", None) or []),
@@ -1302,10 +1957,7 @@ def _recovered_body_texts(parsed: mailparser.MailParser) -> tuple[list[str], lis
     tree = getattr(parsed, "mime_tree", None)
     if not isinstance(tree, list) or not all(isinstance(entry, dict) for entry in tree):
         return None
-    below = _positions_below_isolated(tree)
-    if not below:
-        return texts
-    kept: tuple[list[str], list[str], list[str]] = ([], [], [])
+    found: dict[int, tuple[int, str]] = {}
     used = [0, 0, 0]
     for index, entry in enumerate(tree):
         if "body" not in (entry.get("roles") or ()):
@@ -1314,11 +1966,37 @@ def _recovered_body_texts(parsed: mailparser.MailParser) -> tuple[list[str], lis
         which = 0 if subtype == "plain" else 1 if subtype == "html" else 2
         if used[which] >= len(texts[which]):
             return None
-        if index not in below:
-            kept[which].append(texts[which][used[which]])
+        found[index] = which, texts[which][used[which]]
         used[which] += 1
-    if used != [len(found) for found in texts]:
+    return found if used == [len(kind) for kind in texts] else None
+
+
+def _recovered_body_texts(parsed: mailparser.MailParser | _BodyTexts) -> tuple[list[str], list[str], list[str]] | None:
+    """mail-parser's plain, HTML and other body texts, none read below an isolated part.
+
+    For a message where mail-parser rebuilt parts from an epilogue. Those parts
+    are in its body text and ``mime_tree`` only, not in any Message tree the
+    top-level walk checked, so their texts are matched to the tree's body
+    entries. Returns ``None`` when they cannot be, and the caller decodes the
+    scoped walk instead.
+    """
+    tree = getattr(parsed, "mime_tree", None)
+    if not isinstance(tree, list) or not all(isinstance(entry, dict) for entry in tree):
         return None
+    below = _positions_below_isolated(tree)
+    if not below:
+        return (
+            list(getattr(parsed, "text_plain", None) or []),
+            list(getattr(parsed, "text_html", None) or []),
+            list(getattr(parsed, "text_not_managed", None) or []),
+        )
+    found = _texts_by_entry(parsed)
+    if found is None:
+        return None
+    kept: tuple[list[str], list[str], list[str]] = ([], [], [])
+    for index, (which, text) in found.items():
+        if index not in below:
+            kept[which].append(text)
     return kept
 
 
@@ -1399,10 +2077,7 @@ def _slot_bytes(attachment: dict[str, Any]) -> bytes | None:
         except ValueError:
             return None
     charset = str(attachment.get("charset") or "utf-8").strip() or "utf-8"
-    try:
-        return str(payload).encode(charset, errors="replace")
-    except (LookupError, UnicodeError):
-        return str(payload).encode("utf-8", errors="replace")
+    return encode_labelled(str(payload), charset)
 
 
 def _pair_isolated(
@@ -1463,7 +2138,7 @@ def _fallback_attachments(
         name = _declared_filename(part)
         if name:
             # Without tree metadata an entry carries mail-parser's own reading.
-            listed_names[decode_header_part(part.get_filename())] = name
+            listed_names[decode_header_part(_part_filename(part))] = name
             declared_names.add(name)
         if kind in CALENDAR_TYPES and index not in shadowed:
             parser_calendars.append(_StdlibAttachmentCandidate(
@@ -1500,7 +2175,7 @@ def _fallback_attachments(
     # either direction. Match retained content, never a slot in the other tree.
     stdlib_extras = [
         c for c in candidates
-        if prefer_stdlib or c.part.get_content_type() in CALENDAR_TYPES or _is_unlisted_leaf(c)
+        if prefer_stdlib or c.part.get_content_type() in CALENDAR_TYPES or _is_unlisted_leaf(c) or _name_was_dropped(c.part)
     ]
     for supplement in (parser_calendars, stdlib_extras):
         parts = _materialize_stdlib_attachments(supplement, **options)
@@ -1522,6 +2197,7 @@ def _fallback_attachments(
 def _ordered_attachments(
     raw: bytes,
     parsed: mailparser.MailParser,
+    texts: mailparser.MailParser | _BodyTexts | None,
     message: Message,
     candidates: list[_StdlibAttachmentCandidate],
     forwarded: dict[int, dict[str, Any]],
@@ -1531,7 +2207,11 @@ def _ordered_attachments(
     parser_parts = list(parsed.attachments or [])
     named_count = sum(bool(candidate.filename) for candidate in candidates)
     prefer_stdlib = named_count > len(parser_parts)
-    if prefer_stdlib:
+    # mail-parser reads a part whose name did not fit the limits as text.
+    unnamed = sum(
+        candidate.disposition != "attachment" and _name_was_dropped(candidate.part) for candidate in candidates
+    )
+    if named_count - unnamed > len(parser_parts):
         defects.append(_attachment_parser_disagreement_defect(
             mailparser_count=len(parser_parts), stdlib_count=named_count,
         ))
@@ -1555,6 +2235,8 @@ def _ordered_attachments(
         parser_parts, tree = _with_once_decoded_names(
             parser_parts, getattr(parsed, "mime_tree", None),
             parser_message if isinstance(parser_message, Message) else None,
+            texts.parts if isinstance(texts, _SentTextParser) else _retained_parts(parsed),
+            loaded=isinstance(texts, _SentTextParser),
         )
         if not _trees_agree(tree, message, parser_parts):
             local_message = parser_message if isinstance(parser_message, Message) else message
@@ -1579,10 +2261,35 @@ def _ordered_attachments(
     missing = [
         c for c in candidates
         if c.index not in by_index
-        and (prefer_stdlib or c.part.get_content_type() in CALENDAR_TYPES or _is_unlisted_leaf(c))
+        and (
+            prefer_stdlib
+            or c.part.get_content_type() in CALENDAR_TYPES
+            or _is_unlisted_leaf(c)
+            or _name_was_dropped(c.part)
+        )
     ]
     by_index.update(zip((c.index for c in missing), _materialize_stdlib_attachments(missing, **options), strict=True))
     return [by_index[index] for index in sorted(by_index)]
+
+
+def read_with_mailparser(raw: bytes, message: Message) -> mailparser.MailParser:
+    """mail-parser's reading of ``raw``; ``message`` is its parse with ``MAIL_POLICY``."""
+    if not bounded_header_count(message):
+        return mailparser.parse_from_bytes(raw)
+    # mail-parser decodes header text with the sender's labels itself, so it is
+    # given a message of its own class whose headers are within the limits.
+    template = cast(Message, mailparser.parse_from_bytes(b"\n").message)
+    parser = BytesParser(_class=type(template), policy=bounding(template.policy))
+    return mailparser.MailParser(parser.parsebytes(raw))
+
+
+def _bounded_headers_defect(count: int) -> PartDefect:
+    return PartDefect(
+        part_id="root",
+        code="mime_defect",
+        message=f"{count} header field(s) are too long to be read in full",
+        severity="warning",
+    )
 
 
 def parse_eml(
@@ -1608,6 +2315,7 @@ def parse_eml(
     )
 
 
+@_names_read_once()
 def parse_eml_bytes(
     raw: bytes,
     *,
@@ -1635,8 +2343,9 @@ def parse_eml_bytes(
         raise TypeError("expected_eml_bytes")
     source = Path(source).resolve()
     try:
-        parsed = mailparser.parse_from_bytes(raw)
-    except MailParserRecursionError as exc:
+        stdlib_message = BytesParser(policy=MAIL_POLICY).parsebytes(raw)
+        parsed = read_with_mailparser(raw, stdlib_message)
+    except (MailParserRecursionError, RecursionError) as exc:
         # mail-parser wraps the email package's RecursionError in an Exception
         # subclass. Restore the RecursionError (a RuntimeError) that conversion
         # and MBOX callers already report as a per-message failure.
@@ -1651,13 +2360,14 @@ def parse_eml_bytes(
         headers = parsed.headers or {}
         date_value = parse_date(_normalize_header_value(headers.get("Date", "")))
 
-    stdlib_message = BytesParser(policy=policy.default).parsebytes(raw)
     subject = _wire_subject(stdlib_message)
     candidates = _collect_stdlib_attachment_candidates(stdlib_message)
     parser_message = getattr(parsed, "message", None)
     if not isinstance(parser_message, Message):
         parser_message = None
-    reading = _read_body(raw, parsed, stdlib_message, parser_message)
+    # No reader below takes a body text from ``parsed``, whose texts are normalized.
+    texts = _with_texts_as_sent(parsed)
+    reading = _read_body(raw, parsed, texts, stdlib_message, parser_message)
     plain_parts, html_parts, body_sequence = reading.plain_parts, reading.html_parts, reading.sequence
     # mail-parser flattens forwarded messages, reads every message/* part as
     # body text and dual-lists named inline text. Its body fallback can also
@@ -1666,18 +2376,23 @@ def parse_eml_bytes(
     # legacy or unsupported body codecs.
     scoped_body = reading.scoped or any(
         c.part.get_content_type() in CALENDAR_TYPES
-        or (c.filename and c.disposition == "inline" and c.part.get_content_type() in {"text/plain", "text/html"})
+        or (
+            c.filename and c.part.get_content_type() in {"text/plain", "text/html"}
+            and (c.disposition == "inline" or _name_was_dropped(c.part))
+        )
         for c in candidates
     )
     scoped_body = scoped_body or any(
-        part.get_content_charset() not in (None, "us-ascii", "utf-8")
+        _part_charset(part) not in (None, "us-ascii", "utf-8")
         for part in (*plain_parts, *html_parts)
     )
+    if texts is None:
+        texts, scoped_body = parsed, True
     recovered_texts = None
     if not scoped_body and _EPILOGUE_RECOVERY_CATEGORIES.intersection(
         getattr(parsed, "defects_categories", None) or ()
     ):
-        recovered_texts = _recovered_body_texts(parsed)
+        recovered_texts = _recovered_body_texts(texts)
         scoped_body = recovered_texts is None
     if scoped_body:
         text_body = "\n".join(_decode_text_part(part) for part in plain_parts)
@@ -1687,11 +2402,11 @@ def parse_eml_bytes(
         html_bodies = [body for body in html_texts if body]
         text_body = "\n".join(plain_texts)
     else:
-        html_bodies = [body for body in (parsed.text_html or []) if body]
-        text_body = "\n".join(parsed.text_plain or [])
+        html_bodies = [body for body in (texts.text_html or []) if body]
+        text_body = "\n".join(texts.text_plain or [])
     other_text_shown = not scoped_body and not text_body and not html_bodies
     if other_text_shown:
-        text_body = _other_body_text(parsed, stdlib_message, candidates, _listed_parts)
+        text_body = _other_body_text(texts, stdlib_message, candidates, _listed_parts)
     shown_texts = (
         _texts_shown_as_body(parsed, stdlib_message if parser_message is None else parser_message)
         if other_text_shown else Counter()
@@ -1702,6 +2417,8 @@ def parse_eml_bytes(
     if sequential_html is not None:
         html_bodies = [sequential_html]
     defects = _extract_part_defects(parsed)
+    if bounded := bounded_header_count(stdlib_message) + reading.bounded_epilogue:
+        defects.append(_bounded_headers_defect(bounded))
     mime_model = build_mime_model(text_body=text_body, html_bodies=html_bodies, defects=defects)
     selected_candidate = select_body_candidate(mime_model) if mime_model.body_candidates else None
     html_body = selected_candidate.content if selected_candidate is not None and selected_candidate.kind == "html" else None
@@ -1772,11 +2489,12 @@ def parse_eml_bytes(
     if _shown_texts is not None:
         _shown_texts.update(shown_texts + attached_shown)
     raw_attachments = _ordered_attachments(
-        raw, parsed, stdlib_message, candidates, indexed_isolated, defects,
+        raw, parsed, texts, stdlib_message, candidates, indexed_isolated, defects,
         include_attachment_payloads=include_attachment_payloads,
         include_inline_data_uris=include_inline_data_uris,
         include_calendar_parts=include_calendar_parts,
     )
+    raw_attachments = _with_content_ids_as_sent(raw_attachments, candidates)
 
     for part in raw_attachments:
         defects.extend(part.get("wire_defects", ()))

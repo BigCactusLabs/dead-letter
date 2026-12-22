@@ -2,9 +2,42 @@
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime
 
 from icalendar import Calendar
+
+from dead_letter.core._unicode_hidden import clean_text
+from dead_letter.core.hidden_text import HiddenTextStats
+
+# As icalendar unfolds; a fold after a blank line is left to it.
+_FOLD_RE = re.compile(r"(?:(?<!\n)\r\n|(?<![\r\n])\n)[ \t]")
+_COMPONENT_RE = re.compile(r"(BEGIN|END)[ \t]*:[ \t]*(\S*)", re.IGNORECASE)
+_SHOWN_PROPERTY_RE = re.compile(r"(?:SUMMARY|DTSTART|DTEND)[ \t]*[;:]", re.IGNORECASE)
+
+
+def _without_invisible_text(raw: str, stats: HiddenTextStats) -> str:
+    """The calendar text as if its invisible characters had never been in it.
+
+    They can also break a date or a property name, so they go before parsing.
+    Only those in event lines that a summary is made from are counted.
+    """
+    if raw.isascii():
+        return raw
+    lines: list[str] = []
+    components: list[str] = []
+    for line in _FOLD_RE.sub("", raw).split("\n"):
+        cleaned = clean_text(line, context="header")
+        component = _COMPONENT_RE.match(cleaned)
+        if component is not None:
+            if component[1].upper() == "BEGIN":
+                components.append(component[2].upper())
+            elif components:
+                components.pop()
+        elif cleaned != line and components[-1:] == ["VEVENT"] and _SHOWN_PROPERTY_RE.match(cleaned):
+            clean_text(line, stats, context="header")
+        lines.append(cleaned)
+    return "\n".join(lines)
 
 
 def _to_iso(value: object) -> str | None:
@@ -56,7 +89,9 @@ def summarize_calendar_parts_within_cap(parts: list[str]) -> tuple[list[str], in
     return summaries, oversized
 
 
-def summarize_calendar_parts_with_skips(parts: list[str]) -> tuple[list[str], int, int]:
+def summarize_calendar_parts_with_skips(
+    parts: list[str], *, hidden_text_stats: HiddenTextStats | None = None,
+) -> tuple[list[str], int, int]:
     """Summarize VEVENT items; count parts over the byte cap and omitted dates.
 
     A DTSTART or DTEND whose value cannot be parsed is counted as an unreadable
@@ -64,6 +99,8 @@ def summarize_calendar_parts_with_skips(parts: list[str]) -> tuple[list[str], in
     readable DTEND is not shown on its own); an unreadable DTEND drops only the
     end. Other values that are not single dates are omitted without counting.
     RFC 5545 allows one SUMMARY per event; a repeated SUMMARY uses its first value.
+    With ``hidden_text_stats``, invisible characters are removed by the rules for
+    header values and counted there.
     """
     summaries: list[str] = []
     oversized = 0
@@ -76,13 +113,19 @@ def summarize_calendar_parts_with_skips(parts: list[str]) -> tuple[list[str], in
         if len(data) > MAX_CALENDAR_PARSE_BYTES:
             oversized += 1
             continue
+        if hidden_text_stats is not None:
+            data = _without_invisible_text(raw, hidden_text_stats).encode("utf-8", "replace")
         try:
             cal = Calendar.from_ical(data)
         except Exception:
             continue
 
         for component in cal.walk("VEVENT"):
-            summary = str(_first_value(component.get("SUMMARY")) or "(no summary)").strip()
+            summary = str(_first_value(component.get("SUMMARY")) or "")
+            if hidden_text_stats is not None:
+                # Decoding the value can put characters next to each other.
+                summary = clean_text(summary, hidden_text_stats, context="header")
+            summary = (summary or "(no summary)").strip()
             start, start_failed = _read_date(component.get("DTSTART"))
             end, end_failed = _read_date(component.get("DTEND"))
             unreadable_dates += start_failed + end_failed

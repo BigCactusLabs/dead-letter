@@ -5,8 +5,12 @@ import quopri
 from pathlib import Path
 
 import pytest
+import yaml
 
+from dead_letter.core import ConvertOptions, convert_dir
+from dead_letter.core._pipeline import convert_to_bundle_with_diagnostics
 from dead_letter.core.calendar import summarize_calendar_parts
+from dead_letter.core.mbox_import import convert_mbox
 from dead_letter.core.mime import parse_eml_bytes
 
 
@@ -320,3 +324,69 @@ def test_calendar_summary_falls_back_to_utf8_for_an_unusable_charset(charset: st
     parsed = parse_eml_bytes(raw, source=Path("invite.eml"))
 
     assert summarize_calendar_parts(parsed.calendar_parts) == ["Réunion 会議 (2024-01-01T10:00:00+00:00)"]
+
+
+_TAGS = "\U000e0068\U000e0069"
+
+
+def _event_ics(*lines: str) -> bytes:
+    return "\r\n".join(["BEGIN:VCALENDAR", "BEGIN:VEVENT", *lines, "END:VEVENT", "END:VCALENDAR", ""]).encode()
+
+
+def _calendar_front_matter(tmp_path: Path, ics: bytes, *, strip: bool = True) -> tuple[list[str], dict]:
+    source = tmp_path / "invite.eml"
+    source.write_bytes(_calendar_message("utf-8", "base64", ics))
+    result, diagnostics = convert_to_bundle_with_diagnostics(
+        source, bundle_root=tmp_path / "out", source_handling="copy",
+        options=ConvertOptions(strip_hidden_text=strip),
+    )
+    assert result.success and result.markdown is not None and diagnostics is not None
+    front = yaml.safe_load(result.markdown.read_text(encoding="utf-8").split("---\n", 2)[1])
+    return front["calendar"], diagnostics.get("stripped_hidden_text", {})
+
+
+# A run of characters removed for one reason counts once, as in other headers.
+@pytest.mark.parametrize(("lines", "removed"), [
+    ((f"SUMMARY:Meet{_TAGS}ing", "DTSTART:20240101T100000Z"), 1),
+    (("SUMMARY:Meet\u00ad\u200bing", "DTSTART:20240101T100000Z"), 1),
+    (("SUMMARY:\u202eMeeting\u2069", "DTSTART:20240101T100000Z"), 2),
+    ((f"SUMMARY;LANGUAGE=en:Meet\r\n {_TAGS}\r\n ing", "DTSTART:20240101T100000Z"), 1),
+    (("SUMMARY:Meeting", f"DTSTART:2024{_TAGS}0101T100000Z"), 1),
+    ((f"SUMMARY :Meet{_TAGS}ing", f"DTSTART :2024{_TAGS}0101T100000Z"), 2),
+    ((f"SUM{_TAGS}MARY:Meeting", f"DT\u200bSTART:20240101T100000Z{_TAGS}"), 3),
+    (("SUMMARY:Meeting", "DTSTART:20240101T100000Z", f"DESCRIPTION:x{_TAGS}"), 0),
+])
+def test_calendar_line_without_its_invisible_characters(
+    tmp_path: Path, lines: tuple[str, ...], removed: int,
+) -> None:
+    calendar, stripped = _calendar_front_matter(tmp_path, _event_ics(*lines))
+    assert calendar == ["Meeting (2024-01-01T10:00:00+00:00)"]
+    assert stripped.get("count", 0) == removed
+
+
+def test_summary_of_only_invisible_characters_is_an_empty_summary(tmp_path: Path) -> None:
+    invisible, _ = _calendar_front_matter(tmp_path, _event_ics(f"SUMMARY:{_TAGS}\u200b", "DTSTART:20240101T100000Z"))
+    empty, _ = _calendar_front_matter(tmp_path, _event_ics("SUMMARY:", "DTSTART:20240101T100000Z"))
+    assert invisible == empty == ["(no summary) (2024-01-01T10:00:00+00:00)"]
+
+
+def test_calendar_line_keeps_invisible_characters_without_the_option(tmp_path: Path) -> None:
+    ics = _event_ics(f"SUMMARY:Meet{_TAGS}ing", "DTSTART:20240101T100000Z")
+    calendar, stripped = _calendar_front_matter(tmp_path, ics, strip=False)
+    assert calendar == [f"Meet{_TAGS}ing (2024-01-01T10:00:00+00:00)"]
+    assert stripped == {}
+
+
+def test_calendar_line_in_directory_and_mbox_conversion(tmp_path: Path) -> None:
+    raw = _calendar_message("utf-8", "base64", _event_ics(f"SUMMARY:Meet{_TAGS}ing", "DTSTART:20240101T100000Z"))
+    source = tmp_path / "in"
+    source.mkdir()
+    (source / "invite.eml").write_bytes(raw)
+    archive = tmp_path / "mail.mbox"
+    archive.write_bytes(b"From a@example.com Mon Jan  1 10:00:00 2024\r\n" + raw + b"\r\n")
+    results = [*convert_dir(source, output=tmp_path / "out"), *convert_mbox(archive, output=tmp_path / "mbox")]
+    assert len(results) == 2
+    for result in results:
+        assert result.output is not None
+        front = yaml.safe_load(result.output.read_text(encoding="utf-8").split("---\n", 2)[1])
+        assert front["calendar"] == ["Meeting (2024-01-01T10:00:00+00:00)"]

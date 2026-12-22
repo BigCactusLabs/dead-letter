@@ -8,6 +8,7 @@ import re
 from pathlib import PurePosixPath
 from typing import Any
 
+from dead_letter.core.charset_labels import decode_labelled, encode_labelled
 from dead_letter.core.types import AttachmentPart, PartDefect
 
 CALENDAR_TYPES = frozenset({"text/calendar", "application/ics"})
@@ -142,6 +143,11 @@ _RESERVED_DEVICE_STEMS = frozenset(
 )
 
 
+def has_reserved_device_stem(name: str) -> bool:
+    """Whether Windows reads ``name`` as a device, whatever extensions follow the stem."""
+    return name.split(".", 1)[0].rstrip(" ").upper() in _RESERVED_DEVICE_STEMS
+
+
 def _sanitize_attachment_filename(raw_name: object, *, fallback: str = "attachment") -> str:
     """Return a safe basename for a MIME-supplied name, or "" when there is none.
 
@@ -163,7 +169,7 @@ def _sanitize_attachment_filename(raw_name: object, *, fallback: str = "attachme
     name = _shorten_filename(_UNSAFE_FILENAME_CHARS_RE.sub("_", name).lstrip(" ").rstrip(". "))
     if not name:
         return fallback
-    if name.split(".", 1)[0].rstrip(" ").upper() in _RESERVED_DEVICE_STEMS:
+    if has_reserved_device_stem(name):
         # The prefix is the first stem character, so shortening keeps it.
         name = _shorten_filename(f"_{name}")
     return name
@@ -245,15 +251,6 @@ def collect_inline_cid_data_uris(raw_attachments: list[dict[str, Any]]) -> dict[
     return mapping
 
 
-def _encode_payload_with_fallback(payload: str, charset: str) -> bytes:
-    try:
-        return payload.encode(charset, errors="replace")
-    # LookupError: unknown or non-text codec. UnicodeError: a codec that rejects
-    # the "replace" handler (idna) or refuses all input (undefined).
-    except (LookupError, UnicodeError):
-        return payload.encode("utf-8", errors="replace")
-
-
 def collect_attachment_parts(
     raw_attachments: list[dict[str, Any]], *, defects: list[PartDefect] | None = None,
 ) -> list[AttachmentPart]:
@@ -281,7 +278,7 @@ def collect_attachment_parts(
                     # MBOX workers also observe allocation failures at raise time.
                     pass
             else:
-                decoded = _encode_payload_with_fallback(str(raw_payload), charset)
+                decoded = encode_labelled(str(raw_payload), charset)
         if decoded is None:
             if defects is not None:
                 defects.append(PartDefect(
@@ -301,15 +298,6 @@ def collect_attachment_parts(
         )
 
     return parts
-
-
-def _decode_calendar_text(data: bytes, charset: str) -> str:
-    try:
-        return data.decode(charset, errors="replace")
-    # LookupError: unknown or non-text codec. UnicodeError: a codec that rejects
-    # the "replace" handler (idna) or refuses all input (undefined).
-    except (LookupError, UnicodeError):
-        return data.decode("utf-8", errors="replace")
 
 
 def extract_calendar_parts(raw_attachments: list[dict[str, Any]]) -> list[str]:
@@ -334,7 +322,7 @@ def extract_calendar_parts(raw_attachments: list[dict[str, Any]]) -> list[str]:
             except Exception:
                 continue
             charset = str(part.get("charset") or "utf-8").strip() or "utf-8"
-            parts.append(_decode_calendar_text(data, charset))
+            parts.append(decode_labelled(data, charset))
             continue
 
         if payload:

@@ -737,7 +737,6 @@ def _bare_part(content_type: str, payload: bytes, extra: bytes = b"") -> bytes:
         ("application/xml; charset=iso-8859-1", b"<a>\x92</a>"),
         ("application/xml; charset=us-ascii", b"<a>caf\xe9</a>"),
         ("application/xml; charset=x-unknown", b"<a>caf\xe9</a>"),
-        ("application/xml; charset=undefined", b"<a>b</a>"),
     ],
 )
 @pytest.mark.parametrize("root", [True, False])
@@ -762,6 +761,7 @@ def test_part_that_is_not_readable_text_is_only_an_attachment(tmp_path, content_
         ("application/json; charset=hex", b"abc", "abc"),
         ("application/json; charset=punycode", b"abc-", "abc-"),
         ("application/json; charset=IDNA", b"xn--caf-dma", "xn--caf-dma"),
+        ("application/xml; charset=undefined", b"<a>b</a>", "&lt;a&gt;b&lt;/a&gt;"),
     ],
 )
 def test_readable_part_is_shown_and_attached(tmp_path, content_type, payload, shown, root):

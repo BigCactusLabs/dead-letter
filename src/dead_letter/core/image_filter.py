@@ -7,7 +7,7 @@ import re
 from selectolax.lexbor import LexborNode
 
 from dead_letter.core._html_parser import parse_html
-from dead_letter.core.hidden_text import HiddenTextStats, strip_hidden_from_tree
+from dead_letter.core.hidden_text import HiddenTextStats, matched_sheet_styles, strip_hidden_from_tree
 
 from dead_letter.core.types import StrippedImage, StrippedImageCategory
 
@@ -172,6 +172,8 @@ def filter_images_with_remaining_cids(
         return html, [], set()
 
     tree = parse_html(html)
+    # Only node deletions follow matching. No new DOM node can reuse a matched address.
+    sheet_styles = matched_sheet_styles(tree) if hidden_text_stats is not None else None
     stripped: list[StrippedImage] = []
     to_remove: list = []
 
@@ -218,7 +220,7 @@ def filter_images_with_remaining_cids(
         node.decompose()
 
     if hidden_text_stats is not None:
-        if strip_hidden_from_tree(tree, hidden_text_stats):
+        if strip_hidden_from_tree(tree, hidden_text_stats, sheet_styles):
             # Recompute surviving CIDs after hidden subtrees are removed so a
             # stripped image whose only other copy lived inside hidden HTML is
             # not falsely kept as referenced.

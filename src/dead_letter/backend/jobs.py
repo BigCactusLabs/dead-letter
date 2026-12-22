@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 from uuid import UUID, uuid4
 
-from dead_letter.backend.filesystem import path_is_dir, path_is_file, resolve_user_path
+from dead_letter.backend.filesystem import expand_user_path, path_is_dir, path_is_file, resolve_path
 from dead_letter.backend.mbox_jobs import (
     MboxAdmission,
     MboxBusyError,
@@ -53,7 +53,10 @@ from dead_letter.backend.schemas import (
 )
 from dead_letter.backend.settings import path_is_within
 from dead_letter.core import convert_to_bundle as core_convert_to_bundle
-from dead_letter.core._pipeline import convert_to_bundle_with_diagnostics as core_convert_to_bundle_with_diagnostics
+from dead_letter.core._pipeline import (
+    _bundle_slug,
+    convert_to_bundle_with_diagnostics as core_convert_to_bundle_with_diagnostics,
+)
 from dead_letter.core.mime import (
     CandidateChangedError,
     NotRegularFileError,
@@ -220,10 +223,17 @@ def bundle_result_to_error(result: BundleResult) -> ErrorItem:
     )
 
 
+def _resolve_job_input(input_path: str) -> Path:
+    expanded = expand_user_path(input_path)
+    if not expanded.is_absolute():
+        raise ValueError("input_path must be an absolute path")
+    return resolve_path(expanded)
+
+
 def report_source_for_path(path: Path, *, input_path: str, mode: str) -> str:
     if mode == "directory":
         try:
-            return path.relative_to(resolve_user_path(input_path)).as_posix()
+            return path.relative_to(_resolve_job_input(input_path)).as_posix()
         except ValueError:
             pass
     return path.name
@@ -822,7 +832,7 @@ class JobManager:
 
     @staticmethod
     def _resolve_files(request: JobCreateRequest, *, cabinet_root: Path) -> list[Path]:
-        input_path = resolve_user_path(request.input_path)
+        input_path = _resolve_job_input(request.input_path)
         if path_is_within(input_path, cabinet_root):
             raise ValueError(f"Cabinet sources are not allowed: {input_path}")
 
@@ -888,10 +898,10 @@ class JobManager:
     def _output_location_for_request(
         self, request: JobCreateRequest, *, cabinet_root: Path
     ) -> OutputLocation:
-        input_path = resolve_user_path(request.input_path)
+        input_path = _resolve_job_input(request.input_path)
         bundle_path = None
         if request.mode == "file":
-            bundle_path = str((cabinet_root / (input_path.stem or "message")).resolve())
+            bundle_path = str((cabinet_root / _bundle_slug(input_path)).resolve())
         return OutputLocation(
             strategy="cabinet",
             cabinet_path=str(cabinet_root),

@@ -203,6 +203,11 @@ Request:
 }
 ```
 
+`input_path` must be absolute after home-directory expansion (`~`, `~/...`, or
+`~user/...`). Empty, whitespace-only, and relative paths return `400`
+(`invalid_request`) before a job is created; on Windows that includes paths
+without a drive or a root (`C:mail`, `\mail`).
+
 Success response (`202`):
 
 ```json
@@ -228,7 +233,7 @@ Error responses:
 Output placement is server-owned:
 
 - All backend jobs write Cabinet bundles under the configured Cabinet root.
-- Single-file create responses include an expected `bundle_path` derived from the source stem.
+- Single-file create responses include an expected `bundle_path` derived from the source stem (using the same device-safe `_` prefix for Windows reserved device names as Cabinet bundles on disk).
 - Directory jobs report `bundle_path=null` because multiple bundles may be written.
 - Terminal status responses update `bundle_path` to the actual resolved bundle directory for successful single-file jobs.
 - Cabinet sources, including filesystem aliases, are rejected as job input. Directory jobs prune the Cabinet subtree before enumerating its files.

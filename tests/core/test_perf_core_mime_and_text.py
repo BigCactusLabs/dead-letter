@@ -204,7 +204,7 @@ def test_core02_parse_eml_bytes_calls_stdlib_parsebytes_at_most_once(
     def counting_parsebytes(self: BytesParser, data: bytes, *args: object, **kwargs: object) -> Message:
         nonlocal stdlib_parse_calls, total_parse_calls
         total_parse_calls += 1
-        if self.parser.policy is policy.default:
+        if isinstance(self.parser.policy, policy.EmailPolicy):
             stdlib_parse_calls += 1
         return original_parsebytes(self, data, *args, **kwargs)
 

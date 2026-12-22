@@ -177,6 +177,68 @@ async def test_valid_tilde_path_still_expands(tmp_path: Path, monkeypatch: pytes
     assert response.json()["output_location"]["bundle_path"] == str((tmp_path / "Cabinet" / "a").resolve())
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["file", "directory"])
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("input_path", ["", " ", " /a.eml", ".", "Projects", "./Projects", "../x", "a.eml", "~nosuchuser/x"])
+async def test_job_rejects_nonabsolute_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, dry_run: bool, input_path: str,
+) -> None:
+    cwd = tmp_path / "server"
+    projects = cwd / "Projects"
+    sibling = tmp_path / "x"
+    projects.mkdir(parents=True)
+    sibling.mkdir()
+    for directory in (cwd, projects, sibling):
+        (directory / "a.eml").write_bytes(EML)
+    monkeypatch.chdir(cwd)
+    make_home_indeterminate(monkeypatch, "~nosuchuser")
+    app = _app(tmp_path)
+    before = {entry: entry.read_bytes() if entry.is_file() else None for entry in tmp_path.rglob("*")}
+
+    status, content_type, content = await _send(
+        app, "POST", "/api/jobs", {"mode": mode, "input_path": input_path, "options": {"dry_run": dry_run}},
+    )
+
+    assert (status, content_type) == (400, "application/json")
+    assert _envelope(content) == {
+        "code": "invalid_request",
+        "path": input_path,
+        "stage": "validation",
+        "message": (
+            "path names a home directory that cannot be determined"
+            if input_path == "~nosuchuser/x" else "input_path must be an absolute path"
+        ),
+    }
+    assert not app.state.job_manager._jobs
+    assert {entry: entry.read_bytes() if entry.is_file() else None for entry in tmp_path.rglob("*")} == before
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("spelling", ["absolute", "~", "~/mail"])
+async def test_directory_job_accepts_absolute_and_home_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str,
+) -> None:
+    home = tmp_path / "home"
+    mail = home / "mail"
+    mail.mkdir(parents=True)
+    (mail / "a.eml").write_bytes(EML)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    app = _app(tmp_path)
+
+    status, _, content = await _send(
+        app, "POST", "/api/jobs",
+        {"mode": "directory", "input_path": str(mail) if spelling == "absolute" else spelling,
+         "options": {"dry_run": True}},
+    )
+
+    assert status == 202
+    job = await app.state.job_manager.wait_for_terminal(json.loads(content)["id"])
+    assert job.status == "succeeded"
+    assert job.progress.total == 1
+
+
 def test_expand_user_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from dead_letter.backend.filesystem import expand_user_path
 

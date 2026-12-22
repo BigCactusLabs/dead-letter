@@ -59,6 +59,7 @@ def _assert_kept(html: str) -> None:
     [
         ("0", REASON_OPACITY_ZERO),
         ("0.0", REASON_OPACITY_ZERO),
+        ("calc(0)", REASON_OPACITY_ZERO),
         ("0%", REASON_OPACITY_ZERO),
         ("-1", REASON_OPACITY_ZERO),  # clamped to 0
         ("-0.5%", REASON_OPACITY_ZERO),
@@ -78,7 +79,7 @@ def test_low_opacity_is_stripped(value: str, reason: str) -> None:
 
 @pytest.mark.parametrize(
     "value",
-    ["0.06", "6%", "1", "100%", "0.5", "5", "1e0", "0px", "0.05px", "NaN", "inf", "0.05 0.05", "0.", "zero", "calc(0)"],
+    ["0.06", "6%", "1", "100%", "0.5", "5", "1e0", "0px", "0.05px", "NaN", "inf", "0.05 0.05", "0.", "zero"],
 )
 def test_visible_or_invalid_opacity_is_kept(value: str) -> None:
     _assert_kept(f'<div style="opacity:{value}">{KEEP}</div>')
@@ -173,6 +174,10 @@ def test_offscreen_position_is_stripped(style: str) -> None:
     _assert_stripped(f'<p>{KEEP}</p><div style="{style}">{PAYLOAD}</div>', REASON_OFFSCREEN_POSITION)
 
 
+def test_constant_offscreen_length():
+    _assert_stripped(f'<div style="position:absolute;left:calc(-10000px)">{PAYLOAD}</div>', REASON_OFFSCREEN_POSITION)
+
+
 @pytest.mark.parametrize(
     "style",
     [
@@ -181,7 +186,6 @@ def test_offscreen_position_is_stripped(style: str) -> None:
         "position:absolute;left:-749pt",
         "position:absolute;top:-10.41in",
         "position:absolute;left:-100%",
-        "position:absolute;left:calc(-10000px)",
         "position:absolute;left:-10000vw",
         "position:absolute;left:auto",
         "position:static;left:-10000px",
@@ -1027,7 +1031,7 @@ _CARRIER_CASES = [
     (f'<div style="position:absolute;left:-1000px">{PAYLOAD}</div>', REASON_OFFSCREEN_POSITION),
     (f'<div style="position:absolute;top:  -5000px">{PAYLOAD}</div>', REASON_OFFSCREEN_POSITION),
     (f'<div style="position:absolute;left:&#45;5000px">{PAYLOAD}</div>', REASON_OFFSCREEN_POSITION),
-    (f'<div style="position:absolute;left:\\2d 5000px">{PAYLOAD}</div>', REASON_OFFSCREEN_POSITION),
+    (f'<div style="position:absolute;left:-5000p\\78">{PAYLOAD}</div>', REASON_OFFSCREEN_POSITION),
     (f"<style>.p{{position:absolute;top:-5000px}}</style><div class=p>{PAYLOAD}</div>", REASON_OFFSCREEN_POSITION),
     (f"<style>.p{{position:absolute;\\74 op:-5000px}}</style><div class=p>{PAYLOAD}</div>", REASON_OFFSCREEN_POSITION),
     (

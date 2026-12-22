@@ -458,3 +458,21 @@ class TestPipelineIntegration:
         assert result.success
         md_content = result.markdown.read_text()
         assert "cid:company-logo.png" not in md_content
+
+
+def test_image_filter_preserves_original_selector_matches():
+    from dead_letter.core.hidden_text import HiddenTextStats
+    from dead_letter.core.image_filter import filter_images_with_remaining_cids
+
+    html = (
+        "<style>img + p {visibility:visible}</style>"
+        "<div style='visibility:hidden'><img width=1 height=1 src='https://example.test/dot.gif'>"
+        "<p>Image caption</p></div><img src='cid:photo'>"
+    )
+    body, stripped, remaining = filter_images_with_remaining_cids(
+        html, strip_tracking_pixels=True, strip_signature_images=False,
+        hidden_text_stats=HiddenTextStats(),
+    )
+    assert "Image caption" in body
+    assert [img.reference for img in stripped] == ["https://example.test/dot.gif"]
+    assert remaining == {"photo"}

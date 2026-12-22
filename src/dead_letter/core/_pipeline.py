@@ -18,6 +18,7 @@ from typing import Any, Literal, cast
 from urllib.parse import unquote
 
 from dead_letter.core._paths import resolve_path
+from dead_letter.core.attachments import has_reserved_device_stem
 from dead_letter.core.attribution import annotate_quoted_zones
 from dead_letter.core.calendar import MAX_CALENDAR_PARSE_BYTES, summarize_calendar_parts_with_skips
 from dead_letter.core.code_fences import CodeFenceVault, may_contain_fence
@@ -120,7 +121,12 @@ def _source_hint(path: str | Path) -> Path:
 def _slug_for_output(subject: str, source: Path) -> str:
     # Prefer normalized subject; fall back to source stem when its slug is empty.
     slug = slugify_subject(subject, fallback="") or slugify_subject(source.stem, fallback="")
-    return (slug[:_MAX_OUTPUT_SLUG_LENGTH].rstrip("-")) or "email"
+    return _device_safe_name(slug[:_MAX_OUTPUT_SLUG_LENGTH].rstrip("-") or "email")
+
+
+def _device_safe_name(name: str) -> str:
+    """``name``, with the prefix attachments get when Windows would read it as a device."""
+    return f"_{name}" if has_reserved_device_stem(name) else name
 
 
 def _resolve_output_target(source: Path, subject: str, output: str | Path | None) -> Path:
@@ -1159,7 +1165,7 @@ def _build_pipeline_snapshot(
     unreadable_calendar_dates = 0
     if not options.no_calendar_summary:
         calendar_summaries, oversized_calendar_parts, unreadable_calendar_dates = (
-            summarize_calendar_parts_with_skips(parsed.calendar_parts)
+            summarize_calendar_parts_with_skips(parsed.calendar_parts, hidden_text_stats=hidden_text_stats)
         )
 
     rendered = render_markdown(
@@ -1491,7 +1497,7 @@ def _write_source_artifact(
 
 
 def _bundle_slug(source: Path) -> str:
-    return source.stem or "message"
+    return _device_safe_name(source.stem or "message")
 
 
 def _is_plain_child_name(name: str) -> bool:

@@ -63,6 +63,30 @@ async def test_job_manager_reports_cabinet_output_location_for_single_file(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(("stem", "expected_slug"), [("nul", "_nul"), ("COM1", "_COM1")])
+async def test_job_manager_reports_device_safe_bundle_path_for_reserved_stem(
+    tmp_path: Path, stem: str, expected_slug: str
+) -> None:
+    inbox = tmp_path / "Inbox"
+    cabinet = tmp_path / "Cabinet"
+    inbox.mkdir()
+    cabinet.mkdir()
+    source = inbox / f"{stem}.eml"
+    source.write_bytes(
+        b"From: alice@example.com\r\nSubject: test\r\nContent-Type: text/plain\r\n\r\nhello\r\n"
+    )
+
+    manager = JobManager(worker_count=1, inbox_root=inbox, cabinet_root=cabinet)
+    created = await manager.create_job(JobCreateRequest(mode="file", input_path=str(source)))
+    terminal = await manager.wait_for_terminal(created.id, timeout=5.0)
+
+    expected = str((cabinet / expected_slug).resolve())
+    assert created.output_location.bundle_path == expected
+    assert terminal.output_location.bundle_path == expected
+    assert (cabinet / expected_slug / "message.md").is_file()
+
+
+@pytest.mark.anyio
 async def test_job_manager_uses_delete_eml_as_delete_source_override(
     tmp_path: Path, monkeypatch
 ) -> None:

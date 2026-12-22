@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.20] - 2026-12-22
+
 ### Added
 
 - `strip_hidden_text` removes additional invisible CSS and Unicode
@@ -211,6 +213,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Experimental analysis reports `source_read_failed` for an `.eml` path that is
   a symlink loop on every supported Python version. Python 3.12 reported
   `normalization_failed` (#416).
+- Hidden-text stripping (`strip_hidden_text`, on by default) follows the CSS
+  rules it used to miss, so text a browser hides no longer reaches the
+  Markdown:
+  - A declaration browsers reject, such as `visibility:xyz`, no longer cancels
+    an earlier one that hides the text.
+  - Escaped quotes in strings, unquoted `url()` values and nested brackets no
+    longer make the rules after them disappear.
+  - Style rules are matched before `strip_tracking_pixels` and
+    `strip_signature_images` remove images. A rule such as
+    `img + div{display:none}` still applies, and visible text next to a removed
+    image is kept.
+  - Escaped class and id names and the selector list in `:nth-child(1 of ...)`
+    count towards a selector's priority.
+  - `<style>` elements that browsers ignore (another `type`, inside MathML, an
+    alternate style set) are ignored.
+  - Font sizes and opacity written with exponents, `calc()` and other math
+    functions, or units such as `vw` and `ex` are computed.
+  - `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()` and `color()` text colours
+    are compared with the background, and text with an alpha of 0.05 or less
+    counts as transparent.
+- Body text (plain, HTML, other text parts shown as the body, recovered
+  multipart text and calendar text) now keeps the exact characters each part
+  decodes to without Unicode NFC normalization, so characters such as
+  `U+0338`, `U+037E`, `U+212A` and `U+1FEF` no longer rewrite HTML or CSS
+  syntax before hidden-text removal or turn into Markdown code spans.
+- Calendar summaries no longer contain invisible Unicode characters when
+  `strip_hidden_text` is on. The removed characters are counted in the
+  diagnostics.
+- Text, calendar parts, subjects and attachment names labelled with the
+  `punycode`, `idna` or `undefined` charset (or an invalid charset name) are
+  read as UTF-8 instead of taking quadratic time or failing conversion. Header
+  fields over 2,000 octets and `Content-Type` / `Content-Disposition` fields
+  with more than 50 `;` are bounded before Python's email parser reads them
+  (adding a `mime_defect` warning when shortened or relabelled), and headers
+  with many RFC 2047 encoded words (`Subject`, attachment names, `Content-ID`
+  and other unstructured headers) decode in linear time.
+- `POST /api/jobs` requires an absolute `input_path` (`~` is still expanded).
+  An empty or relative path returns `400`. Before, it was read against the
+  server's working directory, and the `.eml` files found there were moved into
+  the Cabinet.
+- Markdown files, bundle directories and `POST /api/jobs` reported bundle paths
+  get a leading underscore when Windows reserves their name for a device, as
+  attachments already did: a message with the subject `NUL` is saved as
+  `_nul.md`.
 
 ## [0.4.13] - 2026-12-15
 

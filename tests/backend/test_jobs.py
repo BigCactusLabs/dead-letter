@@ -5,10 +5,11 @@ import gc
 import logging
 import threading
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
+from dead_letter.backend import jobs as jobs_mod
 from dead_letter.backend.jobs import (
     ALLOWED_TRANSITIONS,
     TERMINAL_STATUSES,
@@ -20,6 +21,16 @@ from dead_letter.core.mime import APPLEDOUBLE_MAGIC
 from dead_letter.core.types import BundleResult, ConvertOptions
 
 FIXTURES = Path(__file__).resolve().parent.parent / "core" / "fixtures"
+
+
+@pytest.mark.parametrize("input_path", [r"C:mail", r"\mail"])
+def test_job_rejects_windows_paths_missing_a_drive_or_root(
+    monkeypatch: pytest.MonkeyPatch, input_path: str,
+) -> None:
+    monkeypatch.setattr(jobs_mod, "expand_user_path", PureWindowsPath)
+
+    with pytest.raises(ValueError, match="^input_path must be an absolute path$"):
+        jobs_mod._resolve_job_input(input_path)
 
 
 def _noop_bundle(tmp_path: Path):

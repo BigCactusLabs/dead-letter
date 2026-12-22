@@ -10,10 +10,9 @@ from collections import Counter
 from collections.abc import Callable, Generator
 from contextlib import closing
 from dataclasses import dataclass, replace
+from email.parser import BytesParser
 from pathlib import Path
 from typing import Any
-
-import mailparser
 
 from dead_letter.core._paths import resolve_path
 from dead_letter.core._pipeline import (
@@ -24,11 +23,12 @@ from dead_letter.core._pipeline import (
     _write_attachment_parts,
 )
 from dead_letter.core._unicode_hidden import clean_header_value
+from dead_letter.core.charset_labels import MAIL_POLICY
 from dead_letter.core.mbox import (
     MboxFormatError, MboxLimits, MboxRecord, UnescapeMode, _raise_if_cancelled, iter_mbox,
 )
 from dead_letter.core.mbox_isolation import MboxBudgetError, WorkerBudgets
-from dead_letter.core.mime import _normalize_header_value
+from dead_letter.core.mime import _normalize_header_value, read_with_mailparser
 from dead_letter.core.render import serialize_markdown
 from dead_letter.core.types import ConvertOptions
 
@@ -125,10 +125,8 @@ def _first_header_values(block: bytes, *, strip_hidden_text: bool) -> dict[str, 
     other header value; ``message-id`` gets the identifier rules of the
     message's own Message-ID header, so both clean to the same key.
     """
-    headers = {
-        key.lower(): value
-        for key, value in (mailparser.parse_from_bytes(block).headers or {}).items()
-    }
+    parsed = read_with_mailparser(block, BytesParser(policy=MAIL_POLICY).parsebytes(block))
+    headers = {key.lower(): value for key, value in (parsed.headers or {}).items()}
     values: dict[str, str] = {}
     for header, field in _TAKEOUT_HEADER_FIELDS:
         if header in headers:

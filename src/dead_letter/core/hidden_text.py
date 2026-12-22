@@ -21,6 +21,7 @@ from __future__ import annotations
 import colorsys
 import math
 import re
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Any, Literal, cast
@@ -99,7 +100,13 @@ _ABSOLUTE_FONT_UNIT_PX = {
     "q": 96 / 101.6,
     "rem": 16.0,  # the root size is the client default in mail
 }
-_RELATIVE_FONT_UNIT_FACTOR = {"em": 1.0, "%": 0.01}
+_RELATIVE_FONT_UNIT_FACTOR = {"em": 1.0, "%": 0.01, "ex": 0.5, "ch": 0.5, "cap": 0.7, "ic": 1.0, "lh": 1.2}
+_ABSOLUTE_FONT_UNIT_PX.update({"r" + u: 16 * f for u, f in _RELATIVE_FONT_UNIT_FACTOR.items() if u != "%"})
+_VIEWPORT_PX = {
+    prefix + suffix: pixels
+    for prefix in ("v", "sv", "lv", "dv", "cq")
+    for suffix, pixels in (("w", 19.2), ("i", 19.2), ("max", 19.2), ("h", 10.8), ("b", 10.8), ("min", 10.8))
+}
 
 # Effective opacity (the product of an element's and its ancestors') at or
 # below this is unreadable. Opacities are exact Fractions, so 0.05 itself
@@ -114,9 +121,6 @@ _OPACITY_ROUND_SCALE = 10**100
 # Significant digits read from an opacity number; any further nonzero digit
 # rounds it up, so a hostile digit count costs linear time and never strips.
 _OPACITY_DIGITS = 60
-# Nesting depth of math calls and groups the checker follows; a deeper value
-# is accepted as unresolved (never computed, so it keeps text).
-_MAX_MATH_DEPTH = 32
 # A box offset this far up or left of its containing block is off screen.
 _OFFSCREEN_PX = -1000.0
 # CSS clamps an out-of-range number instead of dropping it; lengths saturate here.
@@ -146,15 +150,14 @@ _BLOCKIFYING_DISPLAYS = frozenset({
 })
 # ``display`` values CSS Display 3 (and MathML Core's ``math``) accepts.
 _DISPLAY_KEYWORDS = frozenset({
-    "block", "inline", "run-in", "flow", "flow-root", "table", "flex", "grid",
+    "block", "inline", "flow", "flow-root", "table", "flex", "grid",
     "ruby", "math", "list-item", "contents", "none", "inline-block",
     "inline-table", "inline-flex", "inline-grid", "table-row-group",
     "table-header-group", "table-footer-group", "table-row", "table-cell",
-    "table-column-group", "table-column", "table-caption", "ruby-base",
-    "ruby-text", "ruby-base-container", "ruby-text-container",
+    "table-column-group", "table-column", "table-caption", "ruby-text",
     "-webkit-box", "-webkit-inline-box", "-webkit-flex", "-webkit-inline-flex",
 })
-_DISPLAY_OUTSIDE = frozenset({"block", "inline", "run-in"})
+_DISPLAY_OUTSIDE = frozenset({"block", "inline"})
 _DISPLAY_INSIDE = frozenset({"flow", "flow-root", "table", "flex", "grid", "ruby", "math"})
 _FLOAT_SIDES = frozenset({"left", "right", "inline-start", "inline-end"})
 
@@ -184,11 +187,11 @@ _MAY_CONTAIN_HIDDEN_RE = re.compile(
     r"|visibility\s*:\s*collapse"
     r"|mso-hide"
     r"|opacity\s*:"
-    r"|(?<![\w-])(?:left|top)\s*:\s*-"
+    r"|(?<![\w-])(?:left|top)\s*:\s*(?:-|[a-z]+\()"
     r"|scale"
     r"|\bclip(?:-path)?\b"
-    r"|text-indent\s*:\s*-"
-    r"|transparent\b"
+    r"|text-indent\s*:\s*(?:-|[a-z]+\()"
+    r"|(?:transparent|currentcolor)\b"
     r"|(?:rgba|hsla)\s*\("
     r"|style\s*=\s*(?:[^\"'\s>]|\"(?:[^\"&\\/]|/(?!\*))*+(?:[&\\]|/\*)|'(?:[^'&\\/]|/(?!\*))*+(?:[&\\]|/\*))",
     re.IGNORECASE,
@@ -203,30 +206,24 @@ _COLOR_DECL_RE = re.compile(
 
 # The open tag's end is found with ``str.find``, so its attributes have no length cap.
 _STYLE_OPEN_RE = re.compile(r"<style\b", re.IGNORECASE)
-_STYLE_CLOSE_RE = re.compile(r"</style\s*>", re.IGNORECASE)
+# ASCII only, as in HTML: "</ſtyle>" and a no-break space do not close the sheet.
+_STYLE_CLOSE_RE = re.compile(r"</style[ \t\n\r\f]*>", re.IGNORECASE | re.ASCII)
 # ``&``: a sheet inside <svg>/<math> has its character references decoded by
 # the parser, so its raw text is not what the walk will see.
 _STYLE_BLOCK_UNSAFE_RE = re.compile(r"[<>\"'&]")
-# A font or font-size declaration, then (in its value) a size that could be
-# zero or unreadably small: an absolute size up to 2, or any relative size
-# below 1em / 100%, since nested relative sizes compound. Scanned declaration
-# by declaration so the value length is unbounded without quadratic rescans.
+# Font math and relative sizes can be tiny at any written magnitude.
 _FONT_DECL_RE = re.compile(r"font(?:-size)?\s*:", re.IGNORECASE)
-_FONT_VALUE_RE = re.compile(r"[^;\"'<>]*+")
-_FONT_SMALL_RE = re.compile(r"(?<![\w.#/])[+-]?(?:0|[12](?!\d)|\.\d|\d{1,2}(?:\.\d*)?%)")
-_SHEET_TOKEN_RE = re.compile(r"[{};\"']|/\*")
-_SHEET_BLOCK_END_RE = re.compile(r"[{}\"']|/\*")
-_STRING_END_RES = {'"': re.compile(r'["\n]'), "'": re.compile(r"['\n]")}
-_MEDIA_TYPE_ONLY_RE = re.compile(r"^(?:only\s+)?(?:all|screen)$", re.IGNORECASE)
-_FUNCTIONAL_PSEUDO_RE = re.compile(r":([\w-]+)\(")
-_COMBINATOR_SPACE_RE = re.compile(r"\s*([>+~,()])\s*")
-_WHITESPACE_RE = re.compile(r"\s+")
-_PSEUDO_ELEMENT_RE = re.compile(r"::|:(?:before|after|first-line|first-letter)\b", re.IGNORECASE)
-_ATTR_SELECTOR_RE = re.compile(r"\[[^\]]*\]")
-_ID_SELECTOR_RE = re.compile(r"#[\w-]+")
-_CLASS_SELECTOR_RE = re.compile(r"\.[\w-]+")
-_PSEUDO_CLASS_RE = re.compile(r":[\w-]+")
-_TYPE_SELECTOR_RE = re.compile(r"(?:^|[\s>+~(,])[a-z][\w-]*", re.IGNORECASE)
+_ESCAPE = r"\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\r\f\n])?|[^\r\n\f])"
+_NAME = rf"(?:[\w\-\x80-\U0010ffff]++|{_ESCAPE})++"
+_STRING_BODY = {quote: rf"(?:[^{quote}\\\r\n\f]++|\\(?:\r\n|.))*+" for quote in ("'", '"')}
+_STRING_TAIL = {quote: re.compile(body, re.DOTALL) for quote, body in _STRING_BODY.items()}
+_CLOSED_STRING = "|".join(quote + body + quote for quote, body in _STRING_BODY.items())
+_CSS_TOKEN = re.compile(rf"<!--|-->|/\*|{_NAME}|[ \t\r\n\f]++|{_CLOSED_STRING}|.", re.DOTALL)
+# A run of tokens that _split_css copies as they are. A name before "(" may be url.
+_PLAIN_TOKENS = re.compile(rf"(?:{_NAME}(?!\()|[^\w\-\x80-\U0010ffff\\()\[\]{{}},;/'\"<])++")
+_URL_TAIL = re.compile(r"(?:[^)\\]++|\\.)*+(\))?", re.DOTALL)
+_PSEUDO_ELEMENT = re.compile(r"::|:(?:before|after|first-line|first-letter)\b")
+_MEDIA_TYPE_ONLY_RE = re.compile(r"(?:only )?(?:all|screen)", re.IGNORECASE | re.ASCII)
 # Properties the hiding checks read; other sheet declarations are dropped.
 _SHEET_PROPS = frozenset({
     "display", "mso-hide", "opacity", "visibility", "font", "font-size", "color",
@@ -236,7 +233,6 @@ _SHEET_PROPS = frozenset({
     "transform", "scale", "translate", "rotate", "float",
 })
 
-_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/|/\*.*\Z", re.DOTALL)
 _CSS_ESCAPE_RE = re.compile(r"\\([0-9a-fA-F]{1,6})[ \t\n\r\f]?|\\(.)", re.DOTALL)
 # Tried only where a whitespace run starts, and possessive, so a long run in a
 # value is scanned once rather than from each of its characters.
@@ -244,25 +240,25 @@ _IMPORTANT_RE = re.compile(r"(?<!\s)\s*+!\s*+important\s*+$")
 # A CSS <number> (ASCII digits only), then its unit. Possessive: a unit holds
 # no digit or dot, so no shorter split of the number can match instead.
 _CSS_NUMBER = r"[+-]?+(?:[0-9]++(?:\.[0-9]++)?+|\.[0-9]++)(?:e[+-]?+[0-9]++)?+"
+_INITIAL_NUMBER = re.compile(_CSS_NUMBER)
+_SCALE_FACTOR = re.compile(rf"{_CSS_NUMBER}%?")
 _CSS_DIMENSION_RE = re.compile(rf"^({_CSS_NUMBER})([a-z]*+|%)$")
-# Top-level structure of a declaration value: parentheses and CSS whitespace.
-_VALUE_BREAK_RE = re.compile(r"[()]|[ \t\n\r\f]++")
+# Top-level structure of a declaration value: parentheses, CSS whitespace, and the
+# end of a percentage.
+_VALUE_BREAK_RE = re.compile(r"[()%]|[ \t\n\r\f]++")
 _COMMA_OR_PAREN_RE = re.compile(r"[(),]")
 # var() and env() are substituted at computed-value time: a value using one
 # is accepted at parse time whatever else it holds (CSS Variables 1).
 _SUBSTITUTION_RE = re.compile(r"(?<![\w-])(?:var|env)\(")
+_VAR_ARGUMENT = re.compile(r"[ \t\n\r\f]*--[\w-]++[ \t\n\r\f]*[,)]")
+_ENV_ARGUMENT = re.compile(r"[ \t\n\r\f]*[-_a-z][\w-]*+(?:[ \t\n\r\f]++[0-9]++)*+[ \t\n\r\f]*[,)]")
 # CSS Values 4 math functions; a nested call to anything else is invalid.
 _MATH_FUNCTIONS = frozenset({
     "calc", "-webkit-calc", "min", "max", "clamp", "round", "mod", "rem",
     "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt",
     "hypot", "log", "exp", "abs", "sign",
 })
-_MATH_CONSTANTS = frozenset({"pi", "e", "infinity", "-infinity", "nan"})
 _ROUND_STRATEGIES = frozenset({"nearest", "up", "down", "to-zero"})
-_TRIG_TO_NUMBER = frozenset({"sin", "cos", "tan", "atan2"})
-_INVERSE_TRIG_TO_ANGLE = frozenset({"asin", "acos", "atan"})
-_NUMBER_MATH_FUNCTIONS = frozenset({"pow", "sqrt", "log", "exp", "sign"})
-_MATH_ATOM_RE = re.compile(rf"(?:{_CSS_NUMBER}(?:[a-z]++|%)?|-?infinity\b|[a-z_-][a-z0-9_-]*|[+\-*/])")
 _LENGTH_UNITS = frozenset({
     "px", "pt", "pc", "in", "cm", "mm", "q", "em", "rem", "ex", "rex", "ch",
     "rch", "cap", "rcap", "ic", "ric", "lh", "rlh", "vw", "vh", "vi", "vb",
@@ -271,28 +267,18 @@ _LENGTH_UNITS = frozenset({
     "dvmax", "cqw", "cqh", "cqi", "cqb", "cqmin", "cqmax",
 })
 _ANGLE_UNITS = frozenset({"deg", "grad", "rad", "turn"})
-_POSITION_KEYWORDS = frozenset({"static", "relative", "absolute", "fixed", "sticky", "-webkit-sticky"})
+_POSITION_KEYWORDS = frozenset({"static", "relative", "absolute", "fixed", "sticky"})
 _OFFSET_UNIT_PX = {
     unit: pixels for unit, pixels in _ABSOLUTE_FONT_UNIT_PX.items() if unit
 } | {"em": 16.0}
 _INVALID: Any = object()  # a declaration CSS drops at parse time
 _INHERIT: Any = object()  # ``opacity: inherit``: the parent's own opacity
-_ZERO_LENGTH_RE = re.compile(r"^[+-]?(?:0+(?:\.0*)?|\.0+)(?:[a-z]{1,4}|%)?$")
-# Possessive digit runs: the unit has no digit or dot, so the number must take
-# every digit and dot it can, and trying shorter splits only costs time.
-_NUMBER_UNIT_RE = re.compile(r"^([+-]?(?:\d++(?:\.\d*+)?|\.\d++))([a-z]{0,4}|%)$")
-_FUNC_COLOR_RE = re.compile(r"^(rgba?|hsla?)\(([^)]*)\)$")
+_FUNC_COLOR_RE = re.compile(r"^(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\((.*)\)$", re.DOTALL)
 _HEX_RE = re.compile(r"^[0-9a-f]+$")
 _HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
 _ASCII_WHITESPACE = " \t\n\f\r"
 _ATTR_VALUE_END = frozenset(("", ">", *_ASCII_WHITESPACE))
 _MAX_NAMED_COLOR_LEN = 20  # "lightgoldenrodyellow"
-# Tokens of a background value: ``name(...)`` or a run without separators.
-# ``_background_tokens`` reads them in one pass.
-_BG_FUNCTION_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz-")
-_BG_SEPARATOR_CHARS = frozenset(",/")
-
-_RELATIVE_FONT_UNITS = frozenset({"em", "%", "ex", "ch", "lh", "cap", "ic"})
 _INHERIT_KEYWORDS = frozenset({"inherit", "unset", "revert", "revert-layer"})
 _HIDDEN_OVERFLOW = frozenset({"hidden", "clip"})
 _SIZE_PROPS = ("max-height", "height", "width", "max-width")
@@ -306,6 +292,16 @@ _HEAD_TEXT_TAGS = frozenset({"title", "noscript", "template"})
 _REPLACED_TAGS = frozenset({
     "img", "hr", "svg", "video", "audio", "picture", "canvas", "iframe",
     "object", "embed", "input", "button", "select", "textarea",
+})
+# xx-small, small, large and <font size=7> relative to the default size.
+_PARENT_SCALES = tuple(px / 16 for px in (9, 13, 18, 48))
+# A font size that depends on the parent is evaluated again for each parent size,
+# so one with more operands and operations than this is not computed.
+_MAX_PARENT_MATH_STEPS = 32
+# Elements whose default font size differs from their parent's.
+_SIZED_TAGS = frozenset({
+    "h1", "h2", "h3", "h5", "h6", "small", "big", "sub", "sup", "rt", "pre", "code", "tt", "kbd", "samp",
+    "listing", "plaintext", "xmp", "button", "select", "textarea",
 })
 # Structural elements whose removal would shift table/document layout.
 _NO_PRUNE_TAGS = frozenset({
@@ -357,8 +353,11 @@ _NAMED_COLORS: dict[str, tuple[int, int, int]] = {
 }
 
 # Sentinels for inherited colour state.
+_CURRENT_COLOR: Any = object()
 _NOCHANGE: Any = object()  # declaration absent / inherits
 _UNKNOWN = None  # declared but not a colour we can reason about
+# A valid text colour that is not computed; None is the initial colour, which is opaque.
+_UNKNOWN_TEXT: Any = object()
 
 Color = tuple[int, int, int, float]
 
@@ -386,7 +385,7 @@ class _Style:
     visibility: bool | None = None  # True hidden, False visible, None inherit
     # ("px", size) in pixels, ("rel", factor of the parent size), False a
     # size this module cannot compute (keywords, calc()), None inherit.
-    font_size: tuple[str, float] | Literal[False] | None = None
+    font_size: tuple[str, float] | _ParentMath | Literal[False] | None = None
     fg: Any = _NOCHANGE
     bg: Any = _NOCHANGE
     # The element's own opacity, an exact Fraction in [0, 1]; _INHERIT for
@@ -442,23 +441,7 @@ def may_contain_hidden_html(html: str) -> bool:
         return True
     if _MAY_CONTAIN_HIDDEN_RE.search(scan_text) is not None:
         return True
-    if _font_may_hide(scan_text):
-        return True
-    return _colors_may_hide(scan_text)
-
-
-def _font_may_hide(text: str) -> bool:
-    """Pre-check: could any font or font-size declaration set a zero or tiny size?"""
-    position = 0
-    while True:
-        declaration = _FONT_DECL_RE.search(text, position)
-        if declaration is None:
-            return False
-        value = _FONT_VALUE_RE.match(text, declaration.end())
-        assert value is not None  # the pattern matches the empty string
-        if _FONT_SMALL_RE.search(text, declaration.end(), value.end()) is not None:
-            return True
-        position = max(value.end(), declaration.end())
+    return _FONT_DECL_RE.search(scan_text) is not None or _colors_may_hide(scan_text)
 
 
 def _without_style_sheets(html: str) -> str | None:
@@ -480,7 +463,7 @@ def _without_style_sheets(html: str) -> str | None:
         close = _STYLE_CLOSE_RE.search(html, tag_end + 1)
         if close is None:
             return None
-        inner = html[tag_end + 1:close.start()].strip()
+        inner = html[tag_end + 1:close.start()].strip(_ASCII_WHITESPACE)
         if inner.startswith("<!--"):
             inner = inner[4:]
         if inner.endswith("-->"):
@@ -501,7 +484,7 @@ def _without_style_sheets(html: str) -> str | None:
         for _prelude, block in rules:
             declarations = _relevant_declarations(block)
             if declarations:
-                pieces.append(declarations + ";")
+                pieces.append(_CSS_ESCAPE_RE.sub(_css_unescape, declarations) + ";")
     return " ".join(pieces)
 
 
@@ -558,9 +541,164 @@ def _parse_legacy_color(value: str) -> Color | None:
     return (int(parts[0][:2], 16), int(parts[1][:2], 16), int(parts[2][:2], 16), 1.0)
 
 
+# Transfer curves, white points and matrices from the CSS Color 4 sample conversion code.
+_RGB_TO_XYZ = {
+    "display-p3": ((0.486570949, 0.265667693, 0.198217285),
+                   (0.228974564, 0.691738522, 0.079286914), (0., 0.045113382, 1.043944369)),
+    "a98-rgb": ((0.576669043, 0.185558238, 0.188228646),
+                (0.297344975, 0.627363566, 0.075291458), (0.027031361, 0.070688853, 0.991337537)),
+    "prophoto-rgb": ((0.797766645, 0.135181297, 0.031347734),
+                     (0.288074829, 0.711835234, 0.000089937), (0., 0., 0.825104603)),
+    "rec2020": ((0.636958048, 0.144616904, 0.168880975),
+                (0.262700212, 0.677998072, 0.059301716), (0., 0.028072693, 1.060985058)),
+}
+_XYZ_TO_SRGB = ((3.240969942, -1.537383178, -0.498610760),
+                (-0.969243636, 1.875967502, 0.041555057), (0.055630080, -0.203976959, 1.056971514))
+_D50_TO_D65 = ((0.955473422, -0.023098454, 0.063259243),
+               (-0.028369709, 1.009995398, 0.021041442), (0.012314015, -0.020507650, 1.330365926))
+
+
+def _matrix_product(matrix: Sequence[Sequence[float]], values: Sequence[float]) -> list[float]:
+    return [sum(c * v for c, v in zip(row, values, strict=True)) for row in matrix]
+
+
+def _linear_channel(space: str, value: float) -> float:
+    n = abs(value)
+    if space == "display-p3":
+        linear = n / 12.92 if n <= 0.04045 else ((n + 0.055) / 1.055) ** 2.4
+    elif space == "a98-rgb":
+        linear = n ** (563 / 256)
+    elif space == "prophoto-rgb":
+        linear = n / 16 if n <= 1 / 32 else n ** 1.8
+    else:
+        linear = n / 4.5 if n < 0.081242858 else ((n + 0.099296827) / 1.099296827) ** (1 / 0.45)
+    return math.copysign(linear, value)
+
+
+def _unit_interval(value: float) -> float:
+    return max(0., min(value, 1.))
+
+
+def _srgb_channels(space: str, values: list[float]) -> list[float]:
+    if space == "srgb":
+        return values
+    if space == "srgb-linear":
+        linear = values
+    else:
+        if space == "display-p3-linear":
+            xyz = _matrix_product(_RGB_TO_XYZ["display-p3"], values)
+        elif space in _RGB_TO_XYZ:
+            xyz = _matrix_product(_RGB_TO_XYZ[space], [_linear_channel(space, v) for v in values])
+        elif space in ("xyz", "xyz-d65", "xyz-d50"):
+            xyz = values
+        else:
+            raise ValueError
+        if space in ("prophoto-rgb", "xyz-d50"):
+            xyz = _matrix_product(_D50_TO_D65, xyz)
+        linear = _matrix_product(_XYZ_TO_SRGB, xyz)
+    return [12.92 * v if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055 for v in linear]
+
+
+def _channel(token: str, percent_scale: float = 1.) -> float:
+    if token == "none":
+        return 0.
+    match = _CSS_DIMENSION_RE.fullmatch(token)
+    if match is None or match.group(2) not in ("", "%"):
+        raise ValueError
+    n = _clamped_length(match.group(1))
+    return n * (percent_scale / 100) if match.group(2) else n
+
+
+def _hue(token: str) -> float:
+    if token == "none":
+        return 0.
+    match = _CSS_DIMENSION_RE.fullmatch(token)
+    if match is None:
+        raise ValueError
+    factor = {"": 1., "deg": 1., "grad": 0.9, "turn": 360., "rad": 180 / math.pi}.get(match.group(2))
+    if factor is None:
+        raise ValueError
+    return (_clamped_length(match.group(1)) * factor % 360) / 360
+
+
+def _lab_rgb(name: str, parts: list[str]) -> list[float]:
+    ok = name.startswith("ok")
+    light_max = 1 if ok else 100
+    light = _unit_interval(_channel(parts[0], light_max) / light_max) * light_max
+    if name.endswith("lch"):
+        chroma = max(0., _channel(parts[1], 0.4 if ok else 150))
+        angle = _hue(parts[2]) * math.tau
+        a, b = chroma * math.cos(angle), chroma * math.sin(angle)
+    else:
+        a, b = (_channel(part, 0.4 if ok else 125) for part in parts[1:])
+    if ok:
+        lms = [(light + 0.3963377774 * a + 0.2158037573 * b) ** 3,
+               (light - 0.1055613458 * a - 0.0638541728 * b) ** 3,
+               (light - 0.0894841775 * a - 1.2914855480 * b) ** 3]
+        xyz = _matrix_product(((1.226879876, -0.557814994, 0.281391046),
+                               (-0.040575745, 1.112286803, -0.071711058),
+                               (-0.076372937, -0.421493332, 1.586924020)), lms)
+        return _srgb_channels("xyz", xyz)
+    fy = (light + 16) / 116
+    xyz = [white * (f ** 3 if f > 6 / 29 else (116 * f - 16) / (24389 / 27))
+           for f, white in zip((fy + a / 500, fy, fy - b / 200), (0.964295676, 1., 0.825104603))]
+    return _srgb_channels("xyz-d50", xyz)
+
+
+def _functional_color(name: str, inner: str) -> Color:
+    if inner.lstrip(_ASCII_WHITESPACE).startswith("from"):
+        raise ValueError
+    if "(" in inner:
+        words = _component_words(inner)
+        for i, word in enumerate(words):
+            if "(" not in word:
+                continue
+            result = _constant_math(word)
+            if result is None or result[1] not in ("", "%", "deg"):
+                raise ValueError
+            words[i] = str(float(max(-_MAX_CSS_LENGTH, min(_MAX_CSS_LENGTH, result[0])))) + result[1]
+        inner = " ".join(words)
+    legacy = "," in inner
+    if legacy:
+        parts = [s.strip(_ASCII_WHITESPACE) for s in inner.split(",")]
+        if name not in ("rgb", "rgba", "hsl", "hsla") or len(parts) not in (3, 4) or "none" in parts:
+            raise ValueError
+        alpha = _channel(parts.pop()) if len(parts) == 4 else 1.
+    else:
+        components = inner.split("/")
+        if len(components) > 2:
+            raise ValueError
+        parts = _component_words(components[0])
+        alpha = _channel(components[1].strip(_ASCII_WHITESPACE)) if len(components) == 2 else 1.
+    space = parts.pop(0) if name == "color" and parts else ""
+    if len(parts) != 3:
+        raise ValueError
+    if name == "color":
+        rgb = _srgb_channels(space, [_channel(s) for s in parts])
+    elif name in ("rgb", "rgba"):
+        if legacy and len({s.endswith("%") for s in parts}) != 1:
+            raise ValueError
+        rgb = [_channel(s, 255.) / 255. for s in parts]
+    elif name in ("hsl", "hsla", "hwb"):
+        if legacy and not all(s.endswith("%") for s in parts[1:]):
+            raise ValueError
+        hue = _hue(parts[0])
+        a, b = (_unit_interval(_channel(s, 100.) / 100.) for s in parts[1:])
+        if name != "hwb":
+            rgb = list(colorsys.hls_to_rgb(hue, b, a))
+        elif a + b >= 1:
+            rgb = [a / (a + b)] * 3
+        else:
+            rgb = [v * (1 - a - b) + a for v in colorsys.hls_to_rgb(hue, 0.5, 1.)]
+    else:
+        rgb = _lab_rgb(name, parts)
+    r, g, b = (round(255 * _unit_interval(v)) for v in rgb)
+    return r, g, b, _unit_interval(alpha)
+
+
 def _parse_color(value: str) -> Color | None:
     """Parse a CSS colour to ``(r, g, b, alpha)``; None when not understood."""
-    value = value.strip()
+    value = value.strip(_ASCII_WHITESPACE)
     if not value:
         return None
     if value == "transparent":
@@ -585,42 +723,8 @@ def _parse_color(value: str) -> Color | None:
     match = _FUNC_COLOR_RE.match(value)
     if match is None:
         return None
-    parts = [part for part in re.split(r"[\s,/]+", match.group(2).strip()) if part]
-    if len(parts) not in (3, 4):
-        return None
     try:
-        alpha = 1.0
-        if len(parts) == 4:
-            raw_alpha = parts[3]
-            alpha = float(raw_alpha[:-1]) / 100.0 if raw_alpha.endswith("%") else float(raw_alpha)
-            if not math.isfinite(alpha):
-                return None
-            alpha = min(max(alpha, 0.0), 1.0)
-        if match.group(1).startswith("rgb"):
-            channels = []
-            for part in parts[:3]:
-                number = float(part[:-1]) * 2.55 if part.endswith("%") else float(part)
-                if not math.isfinite(number):
-                    return None
-                channels.append(int(round(min(max(number, 0.0), 255.0))))
-            return (channels[0], channels[1], channels[2], alpha)
-        hue_text = parts[0]
-        for suffix in ("deg", "turn", "rad", "grad"):
-            if hue_text.endswith(suffix):
-                if suffix != "deg":
-                    return None
-                hue_text = hue_text[:-3]
-                break
-        hue_raw = float(hue_text)
-        sat_raw = float(parts[1].rstrip("%"))
-        lit_raw = float(parts[2].rstrip("%"))
-        if not (math.isfinite(hue_raw) and math.isfinite(sat_raw) and math.isfinite(lit_raw)):
-            return None
-        hue = (hue_raw % 360.0) / 360.0
-        saturation = min(max(sat_raw / 100.0, 0.0), 1.0)
-        lightness = min(max(lit_raw / 100.0, 0.0), 1.0)
-        red, green, blue = colorsys.hls_to_rgb(hue, lightness, saturation)
-        return (round(red * 255), round(green * 255), round(blue * 255), alpha)
+        return _functional_color(match.group(1), match.group(2))
     except ValueError:
         return None
 
@@ -629,40 +733,6 @@ def _colors_match(fg: Color, bg: Color) -> bool:
     return (
         (fg[0] - bg[0]) ** 2 + (fg[1] - bg[1]) ** 2 + (fg[2] - bg[2]) ** 2
     ) <= _MAX_COLOR_DISTANCE_SQUARED
-
-
-def _background_tokens(value: str) -> list[str]:
-    r"""Split a background value into tokens in linear time.
-
-    Same result as ``re.findall(r"[a-z-]+\([^)]*\)|[^\s,/]+", value)``. That
-    pattern rescanned to the end of the value from every ``name(`` with no
-    ``)`` after it; here the next ``)`` is looked up once and reused.
-    """
-    tokens: list[str] = []
-    length = len(value)
-    index = 0
-    close: int | None = 0  # next ")" at or after the last lookup; None: no more
-    while index < length:
-        name_end = index
-        while name_end < length and value[name_end] in _BG_FUNCTION_NAME_CHARS:
-            name_end += 1
-        if name_end > index and name_end < length and value[name_end] == "(":
-            if close is not None and close <= name_end:
-                found = value.find(")", name_end + 1)
-                close = None if found == -1 else found
-            if close is not None:
-                tokens.append(value[index:close + 1])
-                index = close + 1
-                continue
-        end = index
-        while end < length and not (value[end].isspace() or value[end] in _BG_SEPARATOR_CHARS):
-            end += 1
-        if end > index:
-            tokens.append(value[index:end])
-            index = end
-        else:
-            index += 1
-    return tokens
 
 
 def _background_color(value: str) -> Any:
@@ -674,14 +744,20 @@ def _background_color(value: str) -> Any:
     color = _parse_color(value)
     if color is None:
         saw_unknown = False
-        for token in _background_tokens(value):
+        for token in _component_words(value):
+            if token == "currentcolor":
+                return _CURRENT_COLOR
             color = _parse_color(token)
             if color is not None:
                 break
-            if "(" in token:
+            if "(" in token or token in _SYSTEM_COLORS:
                 saw_unknown = True
         if color is None:
             return _UNKNOWN if saw_unknown else _NOCHANGE
+    return _painted_background(color)
+
+
+def _painted_background(color: Color) -> Any:
     if color[3] <= 0.0:
         return _NOCHANGE
     if color[3] < 1.0:
@@ -692,7 +768,9 @@ def _background_color(value: str) -> Any:
 def _foreground_color(value: str) -> Any:
     if value in _INHERIT_KEYWORDS or value == "currentcolor" or not value:
         return _NOCHANGE
-    return _parse_color(value)  # None == _UNKNOWN
+    if value == "initial":
+        return None
+    return _parse_color(value) or _UNKNOWN_TEXT
 
 
 def _colors_may_hide(html: str) -> bool:
@@ -718,9 +796,11 @@ def _colors_may_hide(html: str) -> bool:
             continue
         if len(css_value) >= 200:
             return True
-        value = _IMPORTANT_RE.sub("", css_value.lower()).strip()
+        value = _IMPORTANT_RE.sub("", css_value.lower()).strip(_ASCII_WHITESPACE)
+        if "(" in value and (not value.endswith(")") or value.count("(") != value.count(")")):
+            return True
         if bg_prop:
-            for token in _background_tokens(value):
+            for token in _component_words(value):
                 color = _parse_color(token)
                 if color is not None and color[3] > 0.0:
                     backgrounds.add(color)
@@ -728,7 +808,7 @@ def _colors_may_hide(html: str) -> bool:
             color = _parse_color(value)
             if color is None:
                 continue
-            if color[3] <= 0.0:
+            if color[3] <= 0.05:
                 return True
             foregrounds.add(color)
     if not foregrounds or not backgrounds:
@@ -747,73 +827,176 @@ def _css_unescape(match: re.Match[str]) -> str:
     return match.group(2)
 
 
-def _split_declarations(style: str) -> list[str]:
-    if "(" not in style:
-        return style.split(";")
+def _css_tokens(css: str, *, runs: bool = False) -> Iterator[tuple[str, str]]:
+    """Yield token kinds and original spelling. Strings and unquoted URLs are atomic.
+
+    With ``runs``, tokens that only need copying come together as one "plain".
+    """
+    i = 0
+    while i < len(css):
+        if runs and (plain := _PLAIN_TOKENS.match(css, i)):
+            yield "plain", plain.group()
+            i = plain.end()
+            continue
+        match = _CSS_TOKEN.match(css, i)
+        assert match is not None
+        raw = kind = match.group()
+        end = match.end()
+        suffix = ""
+        if raw == "/*":
+            end = _comment_end(css, i)
+            kind = "comment"
+        elif raw[0] in _STRING_TAIL and len(raw) > 1:
+            kind = "string"
+        elif raw in _STRING_TAIL:
+            tail = _STRING_TAIL[raw].match(css, end)
+            assert tail is not None
+            end = tail.end()
+            if css.startswith(raw, end):
+                end += 1
+            elif end == len(css) or (end + 1 == len(css) and css[end] == "\\"):
+                suffix = raw
+                if end < len(css):
+                    yield "string", css[i:end] + raw
+                    return
+            kind = "string"
+        elif raw[0] in _ASCII_WHITESPACE:
+            kind = "space"
+        elif raw[0].isalnum() or raw[0] in "_-\\" or ord(raw[0]) >= 128:
+            if raw != "-->":
+                kind = "name"
+            if css.startswith("(", end) and _CSS_ESCAPE_RE.sub(_css_unescape, raw).lower() == "url":
+                j = end + 1
+                while j < len(css) and css[j] in _ASCII_WHITESPACE:
+                    j += 1
+                if j == len(css) or css[j] not in _STRING_TAIL:
+                    tail = _URL_TAIL.match(css, j)
+                    assert tail is not None
+                    end = tail.end()
+                    if not tail.group(1):
+                        if end < len(css):
+                            yield "url", css[i:end] + "\ufffd)"
+                            return
+                        suffix = ")"
+                    kind = "url"
+        if kind == "name" and raw == "\\" and end == len(css):
+            suffix = "fffd "
+        yield kind, css[i:end] + suffix
+        i = end
+
+
+_CLOSER = {"(": ")", "[": "]", "{": "}"}
+
+
+def _split_css(css: str, separator: str) -> list[str]:
     parts: list[str] = []
-    depth = 0
-    start = 0
-    for index, char in enumerate(style):
-        if char == "(":
-            depth += 1
-        elif char == ")":
-            if depth:
-                depth -= 1
-        elif char == ";" and depth == 0:
-            parts.append(style[start:index])
-            start = index + 1
-    parts.append(style[start:])
+    stack: list[str] = []
+    current: list[str] = []
+    for kind, raw in _css_tokens(css, runs=True):
+        if kind == separator and not stack:
+            parts.append("".join(current))
+            current.clear()
+            continue
+        if kind in _CLOSER:
+            stack.append(_CLOSER[kind])
+        elif stack and kind == stack[-1]:
+            stack.pop()
+        current.append(" " if kind == "comment" else raw)
+    if separator == ";":
+        current.extend(reversed(stack))
+    parts.append("".join(current))
     return parts
 
 
+def _ascii_lower(text: str) -> str:
+    """CSS compares ASCII letters without case; str.lower() also turns U+212A into "k"."""
+    return text.lower() if text.isascii() else re.sub("[A-Z]+", lambda match: match.group().lower(), text)
+
+
+def _decode_css_names(value: str) -> str:
+    """Preserve syntactic escapes when serializing a name for the property parsers."""
+    pieces = []
+    after_hash = False
+    for kind, raw in _css_tokens(value):
+        if kind == "name" and "\\" in raw:
+            number = _INITIAL_NUMBER.match(raw)
+            if after_hash:
+                decoded = _CSS_ESCAPE_RE.sub(_css_unescape, raw)
+                if re.fullmatch(r"[\w-]+", decoded):
+                    raw = decoded
+            elif number:
+                unit = _ascii_lower(_CSS_ESCAPE_RE.sub(_css_unescape, raw[number.end():]))
+                if unit in _LENGTH_UNITS or unit in _ANGLE_UNITS:
+                    raw = number.group() + unit
+            else:
+                decoded = _CSS_ESCAPE_RE.sub(_css_unescape, raw)
+                if re.fullmatch(r"-?[_a-z][\w-]*", decoded, re.I):
+                    raw = decoded
+        elif kind == "url":
+            raw = "url(" + raw.partition("(")[2]
+        pieces.append(raw)
+        after_hash = kind == "#"
+    return _ascii_lower("".join(pieces))
+
+
+def _split_declarations(style: str) -> list[str]:
+    if not any(ch in style for ch in "([{'\"\\/"):
+        return style.split(";")
+    return _split_css(style, ";")
+
+
 def _is_zero(value: str) -> bool:
-    return _ZERO_LENGTH_RE.match(value) is not None
+    match = _CSS_DIMENSION_RE.fullmatch(value)
+    if match is not None:
+        return _zero_mantissa(match.group(1))
+    return all((r := _constant_math(value, em=16., percent=base)) is not None and r[1] == "px" and r[0] <= 0
+               for base in (0., 1e6))
 
 
 def _number_unit(token: str) -> tuple[float, str] | None:
-    match = _NUMBER_UNIT_RE.match(token)
-    if match is None:
+    match = _CSS_DIMENSION_RE.fullmatch(token)
+    if match is not None:
+        return _clamped_length(match.group(1)), match.group(2)
+    computed = _constant_math(token)
+    if computed is None:
         return None
-    number = float(match.group(1))
-    if not math.isfinite(number):
-        return None
-    return number, match.group(2)
+    value, unit = computed
+    return float(max(-_MAX_CSS_LENGTH, min(_MAX_CSS_LENGTH, value))), unit
 
 
-def _font_size_state(value: str) -> tuple[str, float] | Literal[False] | None:
+def _font_size_state(value: str) -> tuple[str, float] | _ParentMath | Literal[False] | None:
     """``("px", n)``: n pixels. ``("rel", f)``: f times the parent. False: not computed. None: inherits."""
-    if value in _INHERIT_KEYWORDS or value in ("larger", "smaller") or not value:
+    if value in _INHERIT_KEYWORDS or not value:
         return None
-    parsed = _number_unit(value)
+    if value in ("larger", "smaller"):
+        return ("rel", 1.2 if value == "larger" else 1 / 1.2)
+    if "(" in value:
+        computed = _constant_math(value, relative=True)
+        if computed is None:
+            return False
+        if isinstance(computed, _ParentMath):
+            return computed
+        n, unit = computed
+        parsed = (float(max(0, min(n, _MAX_CSS_LENGTH))), unit)
+    else:
+        parsed = _number_unit(value)
     if parsed is None:
         return False  # keyword sizes, calc(), var(), initial: assume visible
     number, unit = parsed
     if number == 0:
         return ("px", 0.0)
     if number < 0:
-        return None  # invalid: the declaration is dropped
+        return ("px", 0.0) if "(" in value else None
     relative = _RELATIVE_FONT_UNIT_FACTOR.get(unit)
     if relative is not None:
         return ("rel", number * relative)  # resolved against the parent in the walk
-    if unit in _RELATIVE_FONT_UNITS:
-        return None
+    if unit in _VIEWPORT_PX:
+        size = number * _VIEWPORT_PX[unit]
+        return ("px", size) if size <= _MAX_TINY_FONT_PX else False
     pixels = _ABSOLUTE_FONT_UNIT_PX.get(unit)
     if pixels is not None:
         return ("px", number * pixels)
     return False
-
-
-def _font_shorthand_state(value: str) -> tuple[str, float] | Literal[False] | None:
-    for token in value.split():
-        size_token = token.split("/", 1)[0] if "/" in token else token
-        parsed = _number_unit(size_token)
-        if parsed is None:
-            continue
-        number, unit = parsed
-        if not unit and number >= 1 and "/" not in token:
-            continue  # numeric font-weight
-        return _font_size_state(size_token)
-    return None
 
 
 def _coord_le(a: float, a_unit: str, b: float, b_unit: str) -> bool:
@@ -825,26 +1008,13 @@ def _coord_le(a: float, a_unit: str, b: float, b_unit: str) -> bool:
     return a_unit == b_unit and a <= b
 
 
-def _call_arguments(value: str, name: str) -> str | None:
-    r"""Text between the first ``name(`` in ``value`` and the next ``)``.
-
-    Same result as ``re.search(name + r"\(([^)]*)\)", value).group(1)``, but
-    found with two ``str.find`` calls: the pattern rescanned to the end of
-    the value from every unclosed ``name(``.
-    """
-    start = value.find(name + "(")
-    if start == -1:
-        return None
-    start += len(name) + 1
-    end = value.find(")", start)
-    return None if end == -1 else value[start:end]
-
-
 def _clip_rect_hidden(value: str) -> bool:
-    arguments = _call_arguments(value, "rect")
+    arguments = value[5:-1] if value.startswith("rect(") and value.endswith(")") else None
     if arguments is None:
         return False
-    tokens = [token for token in re.split(r"[\s,]+", arguments.strip()) if token]
+    tokens = [part.strip(_ASCII_WHITESPACE) for part in _split_arguments(arguments)]
+    if len(tokens) == 1:
+        tokens = _value_components(arguments.strip(_ASCII_WHITESPACE)) or []
     if len(tokens) != 4:
         return False
     coords: list[tuple[float, str]] = []
@@ -858,16 +1028,19 @@ def _clip_rect_hidden(value: str) -> bool:
 
 
 def _clip_path_hidden(value: str) -> bool:
-    arguments = _call_arguments(value, "inset")
+    parts = _value_components(value) or []
+    arguments = next((p[6:-1] for p in parts if p.startswith("inset(") and p.endswith(")")), None)
     if arguments is None:
         return False
-    tokens = arguments.split(" round", 1)[0].split()
+    tokens = _value_components(arguments) or []
+    if "round" in tokens:
+        tokens = tokens[:tokens.index("round")]
     if not 1 <= len(tokens) <= 4:
         return False
     numbers = []
     for token in tokens:
         parsed = _number_unit(token)
-        if parsed is None or parsed[1] != "%":
+        if parsed is None or (parsed[1] != "%" and parsed[0] != 0):
             return False
         numbers.append(parsed[0])
     top = numbers[0]
@@ -877,8 +1050,17 @@ def _clip_path_hidden(value: str) -> bool:
     return top + bottom >= 100 or left + right >= 100
 
 
+def _offset_math(value: str) -> float:
+    values = [_constant_math(value, em=16., percent=base) for base in (0., 1e6)]
+    return max(float(max(-_MAX_CSS_LENGTH, min(_MAX_CSS_LENGTH, r[0]))) if r and r[1] == "px" else 0.
+               for r in values)
+
+
 def _offscreen_indent(value: str) -> bool:
-    parsed = _number_unit(value.split()[0]) if value else None
+    lengths = [v for v in (_value_components(value) or []) if v not in ("hanging", "each-line")]
+    if lengths and "(" in lengths[0]:
+        return _offset_math(lengths[0]) <= _OFFSCREEN_PX
+    parsed = _number_unit(lengths[0]) if lengths else None
     if parsed is None:
         return False
     number, unit = parsed
@@ -903,7 +1085,7 @@ def _clamped_length(number: str) -> float:
 
 
 def _value_components(value: str) -> list[str] | None:
-    """Split a value at top-level CSS whitespace; a function call stays whole.
+    """Split a value at top-level CSS whitespace and token ends; a function call stays whole.
 
     A call left open at the end is closed there, as CSS closes it. Returns
     None for an unmatched ``)``, which no property accepts.
@@ -923,11 +1105,12 @@ def _value_components(value: str) -> list[str] | None:
                 components.append(value[start:match.end()])
                 start = match.end()
         elif not depth:
-            if match.start() > start:
-                components.append(value[start:match.start()])
+            components.extend(_joined_tokens(value[start:match.end() if char == "%" else match.start()]))
             start = match.end()
-    if start < len(value):
+    if depth:
         components.append(value[start:] + ")" * depth)
+    else:
+        components.extend(_joined_tokens(value[start:]))
     return components
 
 
@@ -952,193 +1135,15 @@ def _split_arguments(text: str) -> list[str]:
     return parts
 
 
-def _math_tokens(expr: str) -> list[tuple[str, Any]] | None:
-    """Split one math argument into top-level operators, values, and nested calls/groups."""
-    tokens: list[tuple[str, Any]] = []
-    i = 0
-    length = len(expr)
-    while i < length:
-        if expr[i] in _ASCII_WHITESPACE:
-            i += 1
-            continue
-        if expr[i] == "(":
-            depth = 1
-            j = i + 1
-            while j < length and depth:
-                if expr[j] == "(":
-                    depth += 1
-                elif expr[j] == ")":
-                    depth -= 1
-                j += 1
-            if depth:
-                return None
-            tokens.append(("call", ("", expr[i + 1:j - 1])))
-            i = j
-            continue
-        match = _MATH_ATOM_RE.match(expr, i)
-        if match is None:
-            return None
-        atom = match.group()
-        end = match.end()
-        if end < length and expr[end] == "(":
-            if atom not in _MATH_FUNCTIONS:
-                return None
-            depth = 1
-            j = end + 1
-            while j < length and depth:
-                if expr[j] == "(":
-                    depth += 1
-                elif expr[j] == ")":
-                    depth -= 1
-                j += 1
-            if depth:
-                return None
-            tokens.append(("call", (atom, expr[end + 1:j - 1])))
-            i = j
-            continue
-        if atom in ("+", "-", "*", "/"):
-            tokens.append(("op", atom))
-        else:
-            tokens.append(("val", atom))
-        i = end
-    return tokens
-
-
-def _math_expr_check(expr: str, kind: str | None, depth: int = 0) -> tuple[bool, bool]:
-    """Validate one math expression against an expected dimensional ``kind``.
-
-    Returns ``(valid, has_target_dimension)``.
-    """
-    tokens = _math_tokens(expr)
-    if not tokens:
-        return False, False
-    expect_operand = True
-    has_dim = kind in (None, "number", "number-percentage", "any")
-    for tok_kind, payload in tokens:
-        if tok_kind == "op":
-            if expect_operand:
-                if payload in ("+", "-"):
-                    continue  # unary sign before parenthesised group or call
-                return False, False
-            expect_operand = True
-            continue
-        if not expect_operand:
-            return False, False
-        expect_operand = False
-        if tok_kind == "val":
-            if payload in _MATH_CONSTANTS:
-                continue
-            dim = _CSS_DIMENSION_RE.match(payload)
-            if dim is None:
-                return False, False
-            unit = dim.group(2)
-            if kind == "length":
-                if unit and unit not in _LENGTH_UNITS:
-                    return False, False
-                if unit in _LENGTH_UNITS:
-                    has_dim = True
-            elif kind == "length-percentage":
-                if unit and unit != "%" and unit not in _LENGTH_UNITS:
-                    return False, False
-                if unit == "%" or unit in _LENGTH_UNITS:
-                    has_dim = True
-            elif kind == "angle":
-                if unit and unit not in _ANGLE_UNITS:
-                    return False, False
-                if unit in _ANGLE_UNITS:
-                    has_dim = True
-            elif kind == "number":
-                if unit:
-                    return False, False
-            elif kind == "number-percentage":
-                if unit not in ("", "%"):
-                    return False, False
-            elif kind == "any":
-                if unit and unit != "%" and unit not in _LENGTH_UNITS and unit not in _ANGLE_UNITS:
-                    return False, False
-        else:
-            callee, inner = payload
-            ok, sub_dim = _math_call_check(callee, inner, kind, depth)
-            if not ok:
-                return False, False
-            has_dim = has_dim or sub_dim
-    return (not expect_operand), has_dim
-
-
-def _math_call_check(callee: str, inner: str, kind: str | None, depth: int = 0) -> tuple[bool, bool]:
-    """Validate a parenthesised group (``callee == ""``) or math function call.
-
-    Past ``_MAX_MATH_DEPTH`` nested calls and groups the value is accepted
-    unchecked: it is never computed, so it can only keep text.
-    """
-    depth += 1
-    if depth > _MAX_MATH_DEPTH:
-        return True, True
-    if not callee:
-        return _math_expr_check(inner, kind, depth)
-    args = _split_arguments(inner)
-    if any(not arg.strip() for arg in args):
-        return False, False
-    count = len(args)
-    if callee in ("calc", "-webkit-calc", "abs", "sign", "sin", "cos", "tan", "asin", "acos", "atan", "sqrt", "exp"):
-        if count != 1:
-            return False, False
-    elif callee == "clamp":
-        if count != 3:
-            return False, False
-    elif callee in ("pow", "atan2", "mod", "rem"):
-        if count != 2:
-            return False, False
-    elif callee == "log":
-        if count not in (1, 2):
-            return False, False
-    elif callee == "round":
-        if count == 3:
-            if args[0].strip() not in _ROUND_STRATEGIES:
-                return False, False
-            args = args[1:]
-        elif count != 2:
-            return False, False
-    elif callee not in ("min", "max", "hypot"):
-        return False, False
-
-    if callee in _TRIG_TO_NUMBER:
-        if all(_math_expr_check(arg, "any", depth)[0] for arg in args):
-            return True, kind in (None, "number", "number-percentage", "any")
-        return False, False
-    if callee in _INVERSE_TRIG_TO_ANGLE:
-        if kind not in (None, "angle", "any"):
-            return False, False
-        if all(_math_expr_check(arg, "number", depth)[0] for arg in args):
-            return True, True
-        return False, False
-    if callee in _NUMBER_MATH_FUNCTIONS:
-        arg_kind = "any" if callee == "sign" else "number"
-        if all(_math_expr_check(arg, arg_kind, depth)[0] for arg in args):
-            return True, kind in (None, "number", "number-percentage", "any")
-        return False, False
-
-    any_dim = kind in (None, "number", "number-percentage", "any")
-    for arg in args:
-        ok, sub_dim = _math_expr_check(arg, kind, depth)
-        if not ok:
-            return False, False
-        any_dim = any_dim or sub_dim
-    return True, any_dim
-
-
-def _math_call(token: str, *, kind: str | None = None) -> bool:
-    """One math function call (``calc()``, ``min()``, ...) with valid grammar and units."""
-    paren = token.find("(")
-    if paren <= 0 or token[:paren] not in _MATH_FUNCTIONS or not token.endswith(")"):
-        return False
-    ok, has_dim = _math_call_check(token[:paren], token[paren + 1:-1], kind)
-    return ok and has_dim
-
-
 def _substituted(value: str) -> bool:
     """A balanced value using var()/env(): valid at parse time, its result unknown here."""
-    return _SUBSTITUTION_RE.search(value) is not None and _value_components(value) is not None
+    found = False
+    for call in _SUBSTITUTION_RE.finditer(value):
+        found = True
+        pattern = _VAR_ARGUMENT if call.group().startswith("var") else _ENV_ARGUMENT
+        if not pattern.match(value, call.end()):
+            return False
+    return found and _value_components(value) is not None
 
 
 def _valid_unresolved(value: str, *, kind: str | None = None) -> bool:
@@ -1148,9 +1153,278 @@ def _valid_unresolved(value: str, *, kind: str | None = None) -> bool:
     components = _value_components(value)
     if components is None:
         return False
-    if _SUBSTITUTION_RE.search(value) is not None:
+    if _substituted(value):
         return True
     return len(components) == 1 and _math_call(components[0], kind=kind)
+
+
+# Arithmetic stays rational until a transcendental function requires a float.
+_Quantity = tuple[Fraction | float, str]
+
+
+def _math_literal(value: str, em: float | None, percent: float | None, relative: bool) -> _Quantity:
+    if value in ("nan", "infinity", "-infinity"):
+        return float(value), ""
+    if value in ("pi", "e"):
+        return Fraction.from_float(math.pi if value == "pi" else math.e), ""
+    match = _CSS_DIMENSION_RE.fullmatch(value)
+    if match is None:
+        raise ValueError
+    number, unit = match.groups()
+    mantissa, _, exponent = number.partition("e")
+    exp = exponent.lstrip("+-0")
+    if len(mantissa) > 600 or len(exp) > 3 or int(exp or "0") > 600:
+        n = Fraction(_clamped_length(number))
+    else:
+        if exponent:
+            number = mantissa + "e" + ("-" if exponent.startswith("-") else "") + (exp or "0")
+        n = Fraction(number)
+    if unit in ("x", "dppx", "dpi", "dpcm"):
+        return n * {"x": 1, "dppx": 1, "dpi": 1/96, "dpcm": 2.54/96}[unit], "dppx"
+    if unit == "%" and percent is not None:
+        return n * Fraction(percent) / 100, "px"
+    if unit in _VIEWPORT_PX:
+        return n * Fraction(str(_VIEWPORT_PX[unit])), "px"
+    if unit in _ABSOLUTE_FONT_UNIT_PX and unit:
+        return n * Fraction(str(_ABSOLUTE_FONT_UNIT_PX[unit])), "px"
+    if unit in _RELATIVE_FONT_UNIT_FACTOR and (unit != "%" or relative):
+        factor = n * Fraction(str(_RELATIVE_FONT_UNIT_FACTOR[unit]))
+        return (factor, "em") if em is None else (factor * Fraction(em), "px")
+    if unit in _ANGLE_UNITS:
+        factor = {"deg": 1, "turn": 360, "grad": 0.9, "rad": 180 / math.pi}[unit]
+        return n * Fraction(str(factor)), "deg"
+    if unit not in ("", "%"):
+        raise ValueError
+    return n, unit
+
+
+def _math_apply(name: str, args: list[_Quantity], strategy: str) -> _Quantity:
+    x, unit = args[0]
+    if name in ("+", "-", "*", "/"):
+        y, other = args[1]
+        if name in ("+", "-") and unit == other:
+            return (x + y if name == "+" else x - y), unit
+        if name == "*" and (not unit or not other):
+            return x * y, unit or other
+        if name == "/" and (not other or unit == other):
+            result = x / y if y else (math.copysign(math.inf, x) if x else math.nan)
+            return result, "" if unit == other else unit
+        raise ValueError
+    if name == "clamp" and len(args) == 3:
+        mid, unit = args[1]
+        if unit == "none" or any(u not in (unit, "none") for _, u in args):
+            raise ValueError
+        lo, hi = args[0], args[2]
+        return max(lo[0] if lo[1] != "none" else -math.inf,
+                   min(mid, hi[0] if hi[1] != "none" else math.inf)), unit
+    if any(u != unit for _, u in args):
+        raise ValueError
+    values = [v for v, _ in args]
+    if name in ("calc", "-webkit-calc", "") and len(args) == 1:
+        return x, unit
+    if name in ("min", "max", "hypot"):
+        if any(isinstance(v, float) and math.isnan(v) for v in values):
+            return math.nan, unit
+        if name == "hypot":
+            if len(values) <= 4 and all(isinstance(v, Fraction) for v in values):
+                squared = sum((v*v for v in values), Fraction())
+                if isinstance(squared, Fraction):
+                    a, b = math.isqrt(squared.numerator), math.isqrt(squared.denominator)
+                    if a*a == squared.numerator and b*b == squared.denominator:
+                        return Fraction(a, b), unit
+            return math.hypot(*values), unit
+        return (min(values) if name == "min" else max(values)), unit
+    if name == "round" and len(args) == 1 and not unit:
+        args.append((_ONE, ""))
+        values.append(_ONE)
+    if name in ("mod", "rem", "round") and len(args) == 2:
+        step = values[1]
+        if name == "round":
+            step = abs(step)
+        if not step or any(isinstance(v, float) and math.isnan(v) for v in values):
+            return math.nan, unit
+        if name == "mod":
+            return x % step, unit
+        q = x / step
+        if name == "rem":
+            return x - int(q) * step, unit
+        rounding = {"to-zero": int, "up": math.ceil, "down": math.floor, "nearest": math.floor}[strategy]
+        return rounding(q + (Fraction(1, 2) if strategy == "nearest" else 0)) * step, unit
+    if name in ("sin", "cos", "tan") and len(args) == 1 and unit in ("", "deg"):
+        return getattr(math, name)(math.radians(x) if unit else x), ""
+    if name == "atan2" and len(args) == 2:
+        return math.degrees(math.atan2(*values)), "deg"
+    if name == "abs" and len(args) == 1:
+        return abs(x), unit
+    if name == "sign" and len(args) == 1:
+        return Fraction((x > 0) - (x < 0)), ""
+    if unit:
+        raise ValueError
+    if name in ("asin", "acos", "atan") and len(args) == 1:
+        return math.degrees(getattr(math, name)(x)), "deg"
+    if ((name in ("sqrt", "exp") and len(args) == 1) or (name == "log" and len(args) <= 2)
+            or (name == "pow" and len(args) == 2)):
+        try:
+            return getattr(math, name)(*values), ""
+        except ValueError:
+            return math.nan, ""
+        except OverflowError:
+            return math.inf, ""
+    raise ValueError
+
+
+class _ParentMath:
+    """Font-size math that depends on the parent's size, parsed once for all elements."""
+
+    def __init__(self, steps: list[tuple]) -> None:
+        # Constants become floats; an exact one beyond the float range is clamped.
+        self.steps = [
+            step if len(step) == 3 or isinstance(step[0], float)
+            else (float(max(-_MAX_MATH_FLOAT, min(_MAX_MATH_FLOAT, step[0]))), step[1])
+            for step in steps
+        ]
+        self.sizes: dict[float, float] = {}
+
+    def pixels(self, parent: float) -> float:
+        """The size under a parent of ``parent`` pixels; infinite when it is not computed."""
+        if parent not in self.sizes:
+            stack: list[_Quantity] = []
+            try:
+                for step in self.steps:
+                    if len(step) == 3:
+                        name, count, strategy = step
+                        args = stack[-count:]
+                        del stack[-count:]
+                        stack.append(_math_apply(name, args, strategy))
+                    else:
+                        stack.append((step[0] * parent, "px") if step[1] == "em" else step)
+                size = stack[0][0]
+                self.sizes[parent] = 0.0 if math.isnan(size) else float(max(0.0, min(size, _MAX_CSS_LENGTH)))
+            except (ValueError, ArithmeticError):
+                self.sizes[parent] = math.inf
+        return self.sizes[parent]
+
+
+_MAX_MATH_FLOAT = 1e300
+_MATH_TOKEN = re.compile(rf"[ \r\n\t\f]++|{_CSS_NUMBER}(?:[a-z]++|%)?|[-a-z][-a-z0-9]*|.", re.DOTALL)
+
+
+def _constant_math(value: str, *, em: float | None = None, percent: float | None = None,
+                   relative: bool = False, angle_percent: bool = False) -> Any:
+    """Evaluate one component with a shared token cursor and CSS operator precedence.
+
+    Returns a quantity, or None. With ``relative``, math that needs the parent's
+    size comes back as a _ParentMath, or None when it has too many steps.
+    """
+    if value.partition("(")[0] not in _MATH_FUNCTIONS:
+        return None
+    tokens = iter(_MATH_TOKEN.finditer(value))
+    token = ""
+    place: Any = None
+    literals: dict[str, _Quantity] = {}  # a long value repeats its numbers
+
+    def advance() -> None:
+        nonlocal token, place
+        for place in tokens:
+            token = place.group()
+            if token[0] not in _ASCII_WHITESPACE:
+                return
+        token = ""
+
+    def apply(name: str, args: list[Any], strategy: str = "") -> Any:
+        if not relative:
+            return _math_apply(name, args, strategy)
+        units = {unit for _, unit in args}
+        if "steps" not in units:
+            try:
+                return _math_apply(name, args, strategy)
+            except ValueError:
+                if "em" not in units:
+                    raise
+        # Postfix order: the operands' steps, then the operation.
+        steps = []
+        for i, arg in enumerate(args):
+            part = arg[0] if arg[1] == "steps" else [arg]
+            if i:
+                steps.extend(part)
+            else:
+                steps = part
+        steps.append((name, len(args), strategy))
+        if len(steps) > _MAX_PARENT_MATH_STEPS:
+            raise ValueError
+        return steps, "steps"
+
+    def expr(depth: int, precedence: int = 1) -> Any:
+        if depth > 100:
+            raise ValueError
+        atom, atom_place = token, place
+        advance()
+        if atom == "(" or (atom in _MATH_FUNCTIONS and token == "(" and atom_place.end() == place.start()):
+            name = "" if atom == "(" else atom
+            if name:
+                advance()
+            strategy = "nearest"
+            if name == "round" and token in _ROUND_STRATEGIES:
+                strategy = token
+                advance()
+                if token != ",":
+                    raise ValueError
+                advance()
+            args = []
+            while True:
+                if name == "clamp" and token == "none":
+                    args.append((_ZERO, "none"))
+                    advance()
+                else:
+                    args.append(expr(depth + 1))
+                if token != ",":
+                    break
+                advance()
+            if token != ")":
+                raise ValueError
+            advance()
+            lhs = apply(name, args, strategy)
+        else:
+            if atom not in literals:
+                literals[atom] = _math_literal(atom, em, percent, relative)
+            lhs = literals[atom]
+            if angle_percent and lhs[1] == "%":
+                lhs = lhs[0] * Fraction(18, 5), "deg"
+        while token in ("+", "-", "*", "/"):
+            op = token
+            priority = 1 if op in ("+", "-") else 2
+            if priority < precedence:
+                break
+            if priority == 1 and (value[place.start()-1] not in _ASCII_WHITESPACE or
+                                  value[place.end():place.end()+1] not in tuple(_ASCII_WHITESPACE)):
+                raise ValueError
+            advance()
+            lhs = apply(op, [lhs, expr(depth, priority + 1)])
+            n = lhs[0]
+            if isinstance(n, Fraction) and max(n.numerator.bit_length(), n.denominator.bit_length()) > 4096:
+                raise ValueError
+        return lhs
+
+    try:
+        advance()
+        n, unit = expr(0, 3)
+        if token:
+            return None
+        if unit == "steps":
+            return _ParentMath(n)
+        return (Fraction() if isinstance(n, float) and math.isnan(n) else n), unit
+    except (ValueError, ArithmeticError):
+        return None
+
+
+def _math_call(token: str, *, kind: str | None = None) -> bool:
+    result = _constant_math(token, em=16., percent=100. if kind in (None, "length-percentage") else None)
+    if result is None:
+        return False
+    return kind is None or result[1] in {
+        "length": ("px",), "length-percentage": ("px", "%"), "number": ("",),
+        "number-percentage": ("", "%"), "percentage": ("%",), "resolution": ("dppx",), "angle": ("deg",),
+    }[kind]
 
 
 def _exact_opacity_number(number: str, *, percent: bool) -> Fraction:
@@ -1206,7 +1480,13 @@ def _opacity_value(value: str) -> Any:
         return None  # unset, revert, initial: opacity is not inherited, so 1
     match = _CSS_DIMENSION_RE.match(value)
     if match is None:
-        return None if _valid_unresolved(value, kind="number-percentage") else _INVALID
+        if not _valid_unresolved(value, kind="number-percentage"):
+            return _INVALID
+        computed = _constant_math(value, em=16.)
+        if computed is None or computed[1] not in ("", "%"):
+            return None
+        n = computed[0] / 100 if computed[1] else computed[0]
+        return Fraction(max(_ZERO, min(_ONE, n)))
     unit = match.group(2)
     if unit not in ("", "%"):
         return _INVALID
@@ -1228,7 +1508,9 @@ def _offset_value(value: str) -> Any:
         return 0.0
     match = _CSS_DIMENSION_RE.match(value)
     if match is None:
-        return 0.0 if _valid_unresolved(value, kind="length-percentage") else _INVALID  # calc(), var(): not computed
+        if not _valid_unresolved(value, kind="length-percentage"):
+            return _INVALID
+        return _offset_math(value)
     number, unit = match.groups()
     if not unit:
         # Only a unitless zero is a <length>; ``left: -1000`` is dropped.
@@ -1249,11 +1531,11 @@ def _display_value(value: str) -> Any:
         return "inline"  # display is not inherited: its initial value
     if value in _INHERIT_KEYWORDS:
         return None  # revert, revert-layer: approximated by the element's default
-    tokens = value.split()
+    tokens = _component_words(value)
     if len(tokens) == 1:
         if value in _DISPLAY_KEYWORDS:
             return value
-    elif len(tokens) <= 3 and len(set(tokens)) == len(tokens):
+    elif tokens and len(tokens) <= 3 and len(set(tokens)) == len(tokens):
         outside = [token for token in tokens if token in _DISPLAY_OUTSIDE]
         inside = [token for token in tokens if token in _DISPLAY_INSIDE]
         list_item = "list-item" in tokens
@@ -1299,7 +1581,7 @@ def _is_length(token: str, *, percentage: bool) -> bool:
 def _is_angle(token: str, *, unitless_zero: bool = True) -> bool:
     """An <angle>; transform functions also take a bare 0, the ``rotate`` property does not."""
     if "(" in token:
-        return _math_call(token, kind="angle")
+        return "%" not in token and _math_call(token, kind="angle")
     match = _CSS_DIMENSION_RE.match(token)
     if match is None:
         return False
@@ -1310,7 +1592,9 @@ def _is_angle(token: str, *, unitless_zero: bool = True) -> bool:
 def _scale_argument(token: str) -> tuple[bool, bool]:
     """``(valid, exactly zero)`` for a scale factor: a number or a percentage."""
     if "(" in token:
-        return _math_call(token, kind="number-percentage"), False
+        computed = _constant_math(token, em=16.)
+        valid = computed is not None and computed[1] in ("", "%")
+        return valid, bool(valid and computed and computed[0] == 0)
     match = _CSS_DIMENSION_RE.match(token)
     if match is None or match.group(2) not in ("", "%"):
         return False, False
@@ -1389,7 +1673,7 @@ def _transform_value(value: str) -> Any:
     components = _value_components(value)
     if not components:
         return _INVALID
-    if _SUBSTITUTION_RE.search(value) is not None:
+    if _substituted(value):
         return None
     collapses = False
     for component in components:
@@ -1410,14 +1694,27 @@ def _scale_value(value: str) -> Any:
     components = _value_components(value)
     if not components:
         return _INVALID
-    if _SUBSTITUTION_RE.search(value) is not None:
+    if _substituted(value):
         return None
-    if len(components) > 3:
+    factors = []
+    for component in components:
+        if "(" in component:
+            factors.append(component)
+            continue
+        end = 0
+        for match in _SCALE_FACTOR.finditer(component):
+            if match.start() != end or len(factors) == 3:
+                return _INVALID
+            factors.append(match.group())
+            end = match.end()
+        if end != len(component):
+            return _INVALID
+    if len(factors) > 3:
         return _INVALID
-    parsed = [_scale_argument(component) for component in components]
-    if not all(valid for valid, _zero in parsed):
+    parsed = [_scale_argument(component) for component in factors]
+    if not parsed or not all(valid for valid, _zero in parsed):
         return _INVALID
-    return True, parsed[0][1] or parsed[1 if len(parsed) > 1 else 0][1]
+    return True, any(zero for _, zero in parsed[:2])
 
 
 def _rotate_value(value: str) -> Any:
@@ -1427,7 +1724,7 @@ def _rotate_value(value: str) -> Any:
     components = _value_components(value)
     if not components:
         return _INVALID
-    if _SUBSTITUTION_RE.search(value) is not None:
+    if _substituted(value):
         return None
     count = len(components)
     first, last = components[0], components[-1]
@@ -1453,7 +1750,7 @@ def _translate_value(value: str) -> Any:
     components = _value_components(value)
     if not components:
         return _INVALID
-    if _SUBSTITUTION_RE.search(value) is not None:
+    if _substituted(value):
         return None
     if len(components) > 3:
         return _INVALID
@@ -1463,195 +1760,712 @@ def _translate_value(value: str) -> Any:
     return (True, False) if valid else _INVALID
 
 
-def _cascaded(ordered_decls: list[tuple[str, str, bool]], name: str, parse: Any) -> Any:
-    """Parsed value of the winning declaration of ``name``, skipping invalid ones.
+_FONT_SIZES = frozenset("-webkit-xxx-large xx-small x-small small medium large x-large xx-large xxx-large math larger smaller".split())
+_SYSTEM_FONTS = frozenset("caption icon menu message-box small-caption status-bar".split())
+_GENERIC_FAMILIES = frozenset("serif sans-serif monospace cursive fantasy system-ui math -webkit-body".split())
+_IDENT_START = rf"(?:[a-z_\x80-\U0010ffff]|{_ESCAPE})"
+_FAMILY_IDENT = re.compile(rf"(?:--|-?{_IDENT_START})(?:[\w\-\x80-\U0010ffff]++|{_ESCAPE})*+", re.I)
+_FONT_PREFIXES = (
+    {"italic", "oblique"}, {"small-caps"}, {"bold", "bolder", "lighter"},
+    set("ultra-condensed extra-condensed condensed semi-condensed semi-expanded expanded extra-expanded ultra-expanded".split()),
+)
+_OVERFLOW_VALUES = {"visible", "hidden", "clip", "scroll", "auto", "overlay"}
+_SYSTEM_COLORS = frozenset(
+    "-webkit-link -webkit-activelink accentcolor accentcolortext activetext buttonborder buttonface buttontext canvas canvastext field "
+    "fieldtext graytext highlight highlighttext linktext mark marktext selecteditem selecteditemtext "
+    "visitedtext activeborder activecaption appworkspace background buttonhighlight buttonshadow captiontext "
+    "inactiveborder inactivecaption inactivecaptiontext infobackground infotext menu menutext scrollbar "
+    "threeddarkshadow threedface threedhighlight threedlightshadow threedshadow window windowframe windowtext".split()
+)
 
-    A browser drops an invalid declaration at parse time, so it never
-    overrides an earlier valid one. Returns None when no valid declaration exists.
-    """
-    result: Any = None
-    important = False
-    for decl_name, value, is_important in ordered_decls:
-        if decl_name != name or (important and not is_important):
+
+def _nonnegative_size(value: str) -> bool:
+    if not _is_length(value, percentage=True):
+        return False
+    match = _CSS_DIMENSION_RE.fullmatch(value)
+    return match is None or not value.startswith("-") or _zero_mantissa(match.group(1))
+
+
+def _valid_font_size(value: str, *, quirks: bool = False) -> bool:
+    if value in _FONT_SIZES or _nonnegative_size(value):
+        return True
+    return quirks and _CSS_DIMENSION_RE.fullmatch(value) is not None and _is_number(value) and 0 <= float(value) <= 2
+
+
+def _font_size_component(value: str) -> str | None:
+    # Slash and comma delimit components only outside family strings and functions.
+    value = _ascii_lower(value)
+    words = _component_words(_decode_css_names(value) if "\\" in value else value)
+    seen: set[int] = set()
+    normal = 0
+    for i, word in enumerate(words):
+        if i and words[i - 1] == "oblique" and _is_angle(word, unitless_zero=False):
+            if "(" not in word and abs(_math_literal(word, None, None, False)[0]) > 90:
+                return None
             continue
-        parsed = parse(value)
-        if parsed is _INVALID:
+        if word == "normal":
+            normal += 1
+        elif _is_number(word) and ("(" in word or 1 <= float(word) <= 1000):
+            if 2 in seen:
+                return None
+            seen.add(2)
+        elif _valid_font_size(word):
+            family = words[i + 1:]
+            if family and family[0] == "/":
+                if len(family) < 3:
+                    return None
+                height = family[1]
+                if height != "normal" and not (_nonnegative_size(height) or
+                        (_is_number(height) and not height.startswith("-"))):
+                    return None
+                family = family[2:]
+            item: list[str] = []
+            for token in [*family, ","]:
+                if token != ",":
+                    item.append(token)
+                    continue
+                if not item:
+                    return None
+                first = item[0]
+                if first[0] in _STRING_TAIL:
+                    if len(item) != 1 or not _one_string(first):
+                        return None
+                else:
+                    if not all(_FAMILY_IDENT.fullmatch(w) for w in item):
+                        return None
+                    first = _ascii_lower(_CSS_ESCAPE_RE.sub(_css_unescape, first))
+                    if len(item) > 1 and first in _GENERIC_FAMILIES:
+                        return None
+                    if len(item) == 1 and first in (*_INHERIT_KEYWORDS, "initial", "default", "revert-rule"):
+                        return None
+                item.clear()
+            return word
+        else:
+            group = next((i for i, options in enumerate(_FONT_PREFIXES) if word in options), None)
+            if group is None or group in seen:
+                return None
+            seen.add(group)
+        if normal + len(seen) > 4:
+            return None
+    return None
+
+
+def _nonempty_arguments(inner: str) -> bool:
+    stack = []
+    content = False
+    for kind, _ in _css_tokens(inner):
+        if kind in _CLOSER:
+            stack.append(_CLOSER[kind])
+        elif kind in (")", "]", "}") and (not stack or stack.pop() != kind):
+            return False
+        content |= kind not in ("space", "comment")
+    return content and not stack
+
+
+def _one_string(value: str) -> bool:
+    return bool(value and value[0] in _STRING_TAIL and
+                _STRING_TAIL[value[0]].fullmatch(value, 1, len(value) - 1) and value[-1] == value[0])
+
+
+# A number with its unit or "%", a hash, or a name.
+_JOINED_TOKEN = re.compile(rf"{_CSS_NUMBER}(?:%|{_FAMILY_IDENT.pattern})?+|#?{_NAME}")
+
+
+def _joined_tokens(text: str) -> list[str]:
+    """The tokens of text without white space or strings: "0+5px" holds two, "0px-5px" one. A call stays whole."""
+    if "(" in text:
+        return [text]
+    tokens = _JOINED_TOKEN.findall(text)
+    return tokens if sum(map(len, tokens)) == len(text) else [text]
+
+
+def _component_words(value: str) -> list[str]:
+    """Components, commas and slashes of a value. A component ends where its token ends."""
+    words: list[str] = []
+    current: list[str] = []
+    depth = 0
+    for kind, raw in _css_tokens(value):
+        if not depth and kind in ("space", ",", "/", "string", "url"):
+            words.extend(_joined_tokens("".join(current)))
+            current.clear()
+            if kind != "space":
+                words.append(raw)
+        else:
+            current.append(raw)
+            depth += (kind == "(") - (kind == ")")
+            if not depth and kind in (")", "%"):
+                words.extend(_joined_tokens("".join(current)))
+                current.clear()
+    words.extend(_joined_tokens("".join(current)))
+    return words
+
+
+_COLOR_CALLS = frozenset("rgb rgba hsl hsla hwb lab lch oklab oklch color color-mix light-dark contrast-color alpha".split())
+
+
+def _valid_color(value: str) -> bool:
+    if value.count("(") < 2 or value.partition("(")[0] not in _COLOR_CALLS:
+        return _color_component(value)
+    # Collapse completed colour operands so ancestors only inspect their own arguments.
+    pieces: list[str] = []
+    parents: list[tuple[int, list[str]]] = []
+    depth = 0
+    prev = ""
+    for kind, raw in _css_tokens(value):
+        if kind == "(":
+            if prev in _COLOR_CALLS:
+                pieces.pop()
+                parents.append((depth, pieces))
+                pieces = [prev]
+            depth += 1
+        pieces.append(raw)
+        if kind == ")":
+            depth -= 1
+            if depth < 0:
+                return False
+            if parents and parents[-1][0] == depth:
+                if not _color_component("".join(pieces)):
+                    return False
+                _, pieces = parents.pop()
+                pieces.append("currentcolor ")  # the space ends the operand: "rgb(0 0 0)5%"
+        prev = raw if kind == "name" else ""
+    return depth == 0 and pieces == ["currentcolor "]
+
+
+def _color_component(value: str) -> bool:
+    if _parse_color(value) is not None or value == "currentcolor" or value in _SYSTEM_COLORS:
+        return True
+    if not value.endswith(")"):
+        return False
+    name, _, inner = value[:-1].partition("(")
+    if name in ("alpha", "contrast-color"):
+        return _nonempty_arguments(inner)
+    if name == "light-dark":
+        parts = _split_arguments(inner)
+        return len(parts) == 2 and all(_color_component(part.strip(_ASCII_WHITESPACE)) for part in parts)
+    if name == "color-mix":
+        parts = _split_arguments(inner)
+        if len(parts) == 2:
+            parts.insert(0, "in oklab")
+        if len(parts) != 3 or not re.fullmatch(
+            r"in (?:srgb(?:-linear)?|display-p3(?:-linear)?|a98-rgb|prophoto-rgb|rec2020|xyz(?:-d50|-d65)?|"
+            r"(?:hsl|hwb|lch|oklch)(?: (?:shorter|longer|increasing|decreasing) hue)?|lab|oklab)",
+            " ".join(_component_words(parts[0])),
+        ):
+            return False
+        for part in parts[1:]:
+            components = _value_components(part.strip(_ASCII_WHITESPACE)) or []
+            if len(components) == 2:
+                percentages = [c for c in components if (
+                    c.endswith("%") and _CSS_DIMENSION_RE.fullmatch(c) and 0 <= float(c[:-1]) <= 100
+                    or _math_call(c, kind="percentage"))]
+                if len(percentages) != 1:
+                    return False
+                components.remove(percentages[0])
+            if len(components) != 1 or not _color_component(components[0]):
+                return False
+        return True
+    if name not in ("rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color"):
+        return False
+    words = _component_words(inner)
+    relative = bool(words and words[0] == "from")
+    if relative:
+        if len(words) < 5 or not _color_component(words[1]):
+            return False
+        words = words[2:]
+    elif not any("(" in w for w in words):
+        return False  # Plain channels were checked by _parse_color.
+    space = ""
+    if name == "color":
+        space = words.pop(0) if words else ""
+        if space not in _RGB_TO_XYZ and space not in ("srgb", "srgb-linear", "display-p3-linear", "xyz", "xyz-d50", "xyz-d65"):
+            return False
+    if len(words) not in (3, 5) or (len(words) == 5 and words[3] != "/"):
+        return False
+    hue_index = 0 if name in ("hsl", "hsla", "hwb") else (2 if name.endswith("lch") else -1)
+    channel_names = {
+        "rgb": "rgb", "rgba": "rgb", "hsl": "hsl", "hsla": "hsl", "hwb": "hwb",
+        "lab": "lab", "oklab": "lab", "lch": "lch", "oklch": "lch",
+        "color": "xyz" if space.startswith("xyz") else "rgb",
+    }[name]
+    for i, token in enumerate(words):
+        if i == 3:
             continue
-        result = parsed
-        important = important or is_important
-    return result
+        if token == "none" or relative and (token == "alpha" or token in tuple(channel_names)):
+            continue
+        if "(" in token:
+            if relative:
+                token = re.sub(r"(?<![\w-])(?:" + "|".join([*channel_names, "alpha"]) + r")(?![\w-])", "1", token)
+            if _math_call(token, kind="number-percentage") or (i == hue_index and _math_call(token, kind="angle")):
+                continue
+            return False
+        match = _CSS_DIMENSION_RE.fullmatch(token)
+        if match is None:
+            return False
+        unit = match.group(2)
+        if unit and not (unit in _ANGLE_UNITS if i == hue_index else unit == "%"):
+            return False
+    return True
+
+
+def _gradient_heading(kind: str, words: list[str], legacy: bool) -> bool:
+    if not words:
+        return False
+    if "in" in words and (not legacy or kind == "linear-gradient"):
+        i = words.index("in")
+        if i + 1 >= len(words) or words[i+1] not in {
+            "srgb", "srgb-linear", "display-p3", "display-p3-linear", "a98-rgb", "prophoto-rgb", "rec2020",
+            "xyz", "xyz-d50", "xyz-d65", "hsl", "hwb", "lab", "lch", "oklab", "oklch",
+        }:
+            return False
+        end = i + 2
+        if words[i+1] in ("hsl", "hwb", "lch", "oklch") and end + 1 < len(words):
+            if words[end] in ("longer", "shorter", "increasing", "decreasing") and words[end+1] == "hue":
+                end += 2
+        if i and end != len(words):
+            return False
+        words = words[:i] + words[end:]
+        if not words:
+            return True
+    if kind == "linear-gradient":
+        if len(words) == 1 and _is_angle(words[0]):
+            return True
+        if not legacy and words[0] != "to":
+            return False
+        sides = words if legacy else words[1:]
+        return (1 <= len(sides) <= 2 and all(w in ("left", "right", "top", "bottom") for w in sides)
+                and _position_words(sides))
+    if "at" in words:
+        at = words.index("at")
+        if len(words[at+1:]) == 3 or not _position_words(words[at + 1:]):
+            return False
+        words = words[:at]
+        if not words:
+            return True
+    if kind == "conic-gradient":
+        return len(words) == 2 and words[0] == "from" and _is_angle(words[1])
+    shape = next((w for w in words if w in ("ellipse", "circle")), "")
+    sizes = words.copy()
+    if shape:
+        sizes.remove(shape)
+    if not sizes or sizes in (["closest-side"], ["closest-corner"], ["farthest-side"], ["farthest-corner"]):
+        return True
+    if len(sizes) == 1:
+        return shape != "ellipse" and _nonnegative_size(sizes[0]) and _is_length(sizes[0], percentage=False)
+    return shape != "circle" and len(sizes) == 2 and all(_nonnegative_size(s) for s in sizes)
+
+
+def _gradient(name: str, args: list[str]) -> bool:
+    kind = name.removeprefix("-webkit-").removeprefix("repeating-")
+    legacy = name.startswith("-webkit-")
+    if kind not in ("radial-gradient", "linear-gradient", "conic-gradient") or (legacy and kind == "conic-gradient"):
+        return False
+    old_radial = legacy and kind == "radial-gradient"
+    if old_radial:
+        position = _component_words(args[0])
+        if len(position) <= 2 and _position_words(position):
+            args = args[1:]
+        if args:
+            words = _component_words(args[0])
+            shapes = {"circle", "ellipse"}
+            extents = {"contain", "cover", "closest-side", "closest-corner", "farthest-side", "farthest-corner"}
+            if ((1 <= len(words) <= 2 and all(w in shapes | extents for w in words)
+                 and sum(w in shapes for w in words) <= 1 and sum(w in extents for w in words) <= 1)
+                    or len(words) == 2 and all(_nonnegative_size(w) for w in words)):
+                args = args[1:]
+    have_stop = hint = False
+    for i, arg in enumerate(args):
+        words = _component_words(arg)
+        if not words:
+            return False
+        if i == 0 and not old_radial and _gradient_heading(kind, words, legacy):
+            continue
+        stop = _valid_color(words[0])
+        positions = words[1:] if stop else words
+        if stop:
+            if len(positions) > 2:
+                return False
+        elif legacy or not have_stop or hint or len(positions) != 1:
+            return False
+        for pos in positions:
+            if kind == "conic-gradient":
+                angle = _constant_math(pos, angle_percent=True)
+                if not (_is_angle(pos) or pos.endswith("%") and _CSS_DIMENSION_RE.fullmatch(pos) or angle and angle[1] == "deg"):
+                    return False
+            elif not _is_length(pos, percentage=True):
+                return False
+        have_stop |= stop
+        hint = not stop
+    return have_stop and not hint
+
+
+_URL_VALUE = re.compile(rf"""(?:[^()\x00-\x20"'\\\x7f]++|{_ESCAPE})*+""")
+_RESOLUTION = re.compile(rf"({_CSS_NUMBER})(?:x|dppx|dpi|dpcm)")
+
+
+# Each level is split again; no mail nests -webkit-cross-fade() or image-set() deeper.
+_MAX_IMAGE_DEPTH = 4
+_IMAGE_CALL = re.compile(r"(?:url|image|gradient|image-set|cross-fade)\(")
+
+
+def _image_token(value: str, depth: int = 0) -> bool:
+    if value == "none":
+        return True
+    if not value.endswith(")") or depth > _MAX_IMAGE_DEPTH:
+        return False
+    name, _, inner = value[:-1].partition("(")
+    if name == "url":
+        arg = inner.strip(_ASCII_WHITESPACE)
+        if arg[:1] in _STRING_TAIL:
+            return _one_string(arg)
+        return _URL_VALUE.fullmatch(arg) is not None
+    if name in ("image", "light-dark"):
+        return _nonempty_arguments(inner)
+    args = [arg.strip(_ASCII_WHITESPACE) for arg in _split_css(inner, ",")]
+    if name == "-webkit-gradient":
+        count = {"linear": 3, "radial": 5}.get(args[0], 0)
+        if not count or len(args) < count:
+            return False
+        for i, arg in enumerate(args[1:count], 1):
+            if count == 5 and i % 2 == 0:
+                if not _CSS_DIMENSION_RE.fullmatch(arg) or not _is_number(arg) or float(arg) < 0:
+                    return False
+                continue
+            point = _component_words(arg)
+            if len(point) != 2 or not all(
+                w in axis or _is_number(w) or w.endswith("%") and _CSS_DIMENSION_RE.fullmatch(w)
+                for w, axis in zip(point, (("left", "center", "right"), ("top", "center", "bottom")))
+            ):
+                return False
+        for stop in args[count:]:
+            func, _, color = stop[:-1].partition("(")
+            if not stop.endswith(")") or func not in ("from", "to", "color-stop"):
+                return False
+            if func == "color-stop":
+                pos, sep, color = color.partition(",")
+                if not sep or not (_is_number(pos.strip(_ASCII_WHITESPACE)) or pos.strip(_ASCII_WHITESPACE).endswith("%") and _CSS_DIMENSION_RE.fullmatch(pos.strip(_ASCII_WHITESPACE))):
+                    return False
+            if color.strip(_ASCII_WHITESPACE) == "currentcolor" or not _valid_color(color.strip(_ASCII_WHITESPACE)):
+                return False
+        return True
+    if name.endswith("gradient"):
+        return _gradient(name, args)
+    if name == "-webkit-cross-fade" and len(args) == 3:
+        n = _CSS_DIMENSION_RE.fullmatch(args[2])
+        return bool(n and n.group(2) in ("", "%") and all(_image_token(a, depth + 1) for a in args[:2]))
+    if name in ("image-set", "-webkit-image-set"):
+        for arg in args:
+            words = _component_words(arg)
+            if not words or len(words) > 3 or words[0].startswith(("image-set(", "-webkit-image-set(")):
+                return False
+            if not (_one_string(words[0]) or words[0] != "none" and _image_token(words[0], depth + 1)):
+                return False
+            types = sum(w.startswith("type(") and w.endswith(")") and _one_string(w[5:-1].strip(_ASCII_WHITESPACE))
+                        for w in words[1:])
+            resolutions = sum(bool((m := _RESOLUTION.fullmatch(w)) and float(m[1]) >= 0 or
+                                   _math_call(w, kind="resolution")) for w in words[1:])
+            if max(types, resolutions) > 1 or types + resolutions != len(words) - 1:
+                return False
+        return True
+    return False
+
+
+def _position_words(words: list[str]) -> bool:
+    if not 1 <= len(words) <= 4:
+        return False
+    axes = []
+    for word in words:
+        if word in ("left", "right"):
+            axes.append("x")
+        elif word in ("top", "bottom"):
+            axes.append("y")
+        elif word == "center":
+            axes.append("c")
+        elif _is_length(word, percentage=True):
+            axes.append("v")
+        else:
+            return False
+    if len(axes) <= 2:
+        return "".join(axes) not in ("xx", "yy", "yv", "vx")
+    edges = []
+    for axis in axes:
+        if axis == "v":
+            if not edges or edges[-1] not in ("x", "y"):
+                return False
+            edges[-1] += "v"
+        else:
+            edges.append(axis)
+    return len(edges) == 2 and (edges[0][0] != edges[1][0] or edges[0][0] == "c")
+
+
+_BACKGROUND_BOXES = frozenset({"border-box", "padding-box", "content-box", "text", "border-area"})
+
+
+def _valid_background(value: str) -> bool:
+    layers = _split_css(_ascii_lower(value), ",")
+    repeats = {"repeat", "no-repeat", "space", "round"}
+    positions = {"left", "right", "top", "bottom", "center"}
+    for layer_index, layer in enumerate(layers):
+        words = _component_words(layer)
+        if not words:
+            return False
+        seen: set[str] = set()
+        boxes = 0
+        i = 0
+        while i < len(words):
+            word = words[i]
+            i += 1
+            if word in _BACKGROUND_BOXES:
+                boxes += 1
+                if boxes > 2:
+                    return False
+                continue
+            if _valid_color(word):
+                prop = "color"
+                if layer_index != len(layers) - 1:
+                    return False
+            elif _image_token(word):
+                prop = "image"
+            elif word in ("scroll", "fixed", "local"):
+                prop = "attachment"
+            elif word in repeats or word in ("repeat-x", "repeat-y"):
+                prop = "repeat"
+                if word in repeats and i < len(words) and words[i] in repeats:
+                    i += 1
+            elif word in positions or _is_length(word, percentage=True):
+                prop = "position"
+                start = i - 1
+                while i < len(words) and (words[i] in positions or _is_length(words[i], percentage=True)):
+                    i += 1
+                if not _position_words(words[start:i]):
+                    return False
+                if i < len(words) and words[i] == "/":
+                    i += 1
+                    if i < len(words) and words[i] in ("cover", "contain"):
+                        i += 1
+                    else:
+                        start = i
+                        while i < len(words) and (words[i] == "auto" or _nonnegative_size(words[i])):
+                            i += 1
+                        if not 1 <= i - start <= 2:
+                            return False
+            else:
+                return False
+            if prop in seen:
+                return False
+            seen.add(prop)
+    return True
+
+
+def _valid_declaration(name: str, value: str) -> bool:
+    if name == "mso-hide":
+        return True
+    if not value:
+        return False
+    if name == "background-clip":
+        return all(v.strip(_ASCII_WHITESPACE) in _BACKGROUND_BOXES for v in value.split(","))
+    if name not in _SHEET_PROPS:
+        return False
+    if _SUBSTITUTION_RE.search(value):
+        return _substituted(value)
+    if value in _INHERIT_KEYWORDS or value == "initial":
+        return True
+    if name in ("color", "background-color"):
+        return _valid_color(value)
+    if name == "background-image":
+        return all(_image_token(layer.strip(_ASCII_WHITESPACE)) for layer in _split_css(value, ","))
+    if name == "background":
+        return _valid_background(value)
+    if name == "visibility":
+        return value in ("visible", "hidden", "collapse")
+    if name == "font-size":
+        return _valid_font_size(value, quirks=True)
+    if name == "font":
+        return value in _SYSTEM_FONTS or _font_size_component(value) is not None
+    if name in _SIZE_PROPS:
+        if value in ("min-content", "max-content", "fit-content", "stretch"):
+            return True
+        if value.startswith("-webkit-") and "(" not in value:
+            return value[8:] in ("min-content", "max-content", "fit-content", "fill-available")
+        return value == ("none" if name.startswith("max-") else "auto") or _nonnegative_size(value)
+    if name in _OVERFLOW_PROPS:
+        words = _component_words(value)
+        return 1 <= len(words) <= (2 if name == "overflow" else 1) and all(w in _OVERFLOW_VALUES for w in words)
+    if name == "clip":
+        if value == "auto":
+            return True
+        if not value.startswith("rect(") or not value.endswith(")"):
+            return False
+        args = value[5:-1]
+        coords = _split_arguments(args)
+        if len(coords) == 1:
+            coords = _value_components(args) or []
+        return bool(coords and len(coords) == 4 and all(c.strip(_ASCII_WHITESPACE) == "auto" or _is_length(c.strip(_ASCII_WHITESPACE), percentage=False) for c in coords))
+    if name == "clip-path":
+        if value == "none" or (value.startswith("url(") and _image_token(value)):
+            return True
+        parts = _value_components(value) or []
+        boxes = {"margin-box", "border-box", "padding-box", "content-box", "fill-box", "stroke-box", "view-box"}
+        shapes = [part for part in parts if part not in boxes]
+        if len(parts) - len(shapes) > 1 or len(shapes) > 1:
+            return False
+        if not shapes:
+            return bool(parts)
+        shape, _, args = shapes[0].partition("(")
+        if not args.endswith(")"):
+            return False
+        if shape in ("circle", "ellipse"):
+            tokens = _component_words(args[:-1])
+            if "at" in tokens:
+                at = tokens.index("at")
+                if len(tokens[at+1:]) == 3 or not _position_words(tokens[at + 1:]):
+                    return False
+                tokens = tokens[:at]
+            return not tokens or (len(tokens) == (1 if shape == "circle" else 2) and
+                                   all(t in ("closest-side", "farthest-side") or _nonnegative_size(t) for t in tokens))
+        if shape in ("shape", "path", "rect", "xywh"):
+            return _nonempty_arguments(args[:-1])
+        if shape == "polygon":
+            points = _split_arguments(args[:-1])
+            if points and "round" in _component_words(points[0]):
+                return True
+            if points and points[0].strip(_ASCII_WHITESPACE) in ("evenodd", "nonzero"):
+                points.pop(0)
+            return bool(points) and all(len(coords) == 2 and all(_is_length(c, percentage=True) for c in coords)
+                                        for coords in (_component_words(point) for point in points))
+        if shape == "inset":
+            lengths = _component_words(args[:-1])
+            if "round" in lengths:
+                i = lengths.index("round")
+                radii, lengths = lengths[i+1:], lengths[:i]
+                slash = radii.index("/") if "/" in radii else len(radii)
+                if not 1 <= slash <= 4 or slash < len(radii) and not 1 <= len(radii) - slash - 1 <= 4:
+                    return False
+                if not all(_nonnegative_size(x) for x in radii[:slash] + radii[slash+1:]):
+                    return False
+            return 1 <= len(lengths) <= 4 and all(_is_length(x, percentage=True) for x in lengths)
+        return False
+    if name == "white-space":
+        if value in {"normal", "pre", "pre-wrap", "pre-line", "nowrap", "break-spaces"}:
+            return True
+        words = _component_words(value)
+        collapse = {"collapse", "preserve", "preserve-breaks", "break-spaces"}
+        return len(words) <= 2 and sum(w in collapse for w in words) <= 1 and sum(
+            w in ("wrap", "nowrap") for w in words) <= 1 and all(w in collapse | {"wrap", "nowrap"} for w in words)
+    if name == "text-indent":
+        parts = _value_components(value) or []
+        lengths = [word for word in parts if word not in ("hanging", "each-line")]
+        return len(lengths) == 1 and len(set(parts)) == len(parts) and _is_length(lengths[0], percentage=True)
+    if name == "position":
+        return _position_value(value) is not _INVALID
+    return True  # The remaining properties validate while computing their values.
+
+
+_VALUE_PARSERS = {
+    "display": _display_value, "position": _position_value, "opacity": _opacity_value,
+    "float": _float_value, "left": _offset_value, "top": _offset_value, "color": _foreground_color,
+    "background-color": _background_color, "font-size": _font_size_state, "clip": _clip_rect_hidden,
+    "clip-path": _clip_path_hidden, "text-indent": _offscreen_indent, "transform": _transform_value,
+    "scale": _scale_value, "rotate": _rotate_value, "translate": _translate_value,
+    **dict.fromkeys(_SIZE_PROPS, _is_zero),
+}
+
+
+def _parsed_properties(name: str, value: str) -> tuple:
+    if name == "font" and not _SUBSTITUTION_RE.search(value):
+        if value in _INHERIT_KEYWORDS:
+            return (("font-size", None),)
+        if value in _SYSTEM_FONTS or value == "initial":
+            return (("font-size", False),)
+        size = _font_size_component(value)
+        return (("font-size", _font_size_state(size)),) if size is not None else ()
+    if not _valid_declaration(name, value):
+        return ()
+    if name == "font":
+        return (("font-size", False),)
+    if name == "background":
+        words = _component_words(value)
+        plain = [word for word in words if not _IMAGE_CALL.search(word)]
+        return (("background-image", len(plain) < len(words)), ("background-color", _background_color(" ".join(plain))))
+    if name == "background-image":
+        image = value not in ("", "initial", *_INHERIT_KEYWORDS)
+        return ((name, image and any(layer.strip(_ASCII_WHITESPACE) != "none" for layer in value.split(","))),)
+    parse = _VALUE_PARSERS.get(name)
+    result = parse(value) if parse else value
+    return () if result is _INVALID else ((name, result),)
+
+
+class _StyleReader:
+    """Reuse parsed declarations and cascade results within one document."""
+
+    def __init__(self) -> None:
+        self.values: dict[tuple[str, str], tuple] = {}
+        self.sources: dict[str, tuple] = {"": ()}
+        self.styles: dict[tuple, _Style] = {(): _EMPTY_STYLE}
+
+    def declarations(self, source: str) -> tuple:
+        if source in self.sources:
+            return self.sources[source]
+        props = {}
+        for part in _split_declarations(_ascii_lower(source)):
+            name, sep, val = part.partition(":")
+            name = _ascii_lower(_CSS_ESCAPE_RE.sub(_css_unescape, name).strip(_ASCII_WHITESPACE))
+            if not sep or name not in _SHEET_PROPS:
+                continue
+            val = val.strip(_ASCII_WHITESPACE)
+            if "\\" in val:
+                val = _decode_css_names(val)
+            marker = _IMPORTANT_RE.search(val)
+            bang = val.index("!", marker.start()) if marker else -1
+            imp = bang >= 0 and val[bang+1:].strip(_ASCII_WHITESPACE) == "important"
+            raw = val[:bang] if imp else val
+            key = (name, raw.strip(_ASCII_WHITESPACE))
+            if key not in self.values:
+                self.values[key] = _parsed_properties(*key)
+            for prop, parsed in self.values[key]:
+                if imp or prop not in props or not props[prop][0]:
+                    props[prop] = (imp, parsed)
+        self.sources[source] = tuple(props.items())
+        return self.sources[source]
+
+    def read(self, style: str, sheet: str | tuple[str, ...]) -> _Style:
+        sources = (sheet,) if isinstance(sheet, str) else sheet
+        key = tuple(entry for source in (*sources, style) for entry in self.declarations(source))
+        if key not in self.styles:
+            props = {}
+            for prop, entry in key:
+                if entry[0] or prop not in props or not props[prop][0]:
+                    props[prop] = entry
+            self.styles[key] = _resolved_style({p: v for p, (_, v) in props.items()})
+        return self.styles[key]
 
 
 def _parse_style(style: str, sheet: str = "") -> _Style:
-    """Resolve inline ``style`` text after the element's ``sheet`` declarations.
+    return _StyleReader().read(style, sheet)
 
-    ``sheet`` comes from ``_relevant_declarations``, which already removed its
-    comments and resolved its escapes; only ``style`` is decoded here, so no
-    text is unescaped twice (the pre-check decodes sheets once as well).
-    """
-    if "/*" in style:
-        style = _CSS_COMMENT_RE.sub(" ", style)
-    if "\\" in style:
-        style = _CSS_ESCAPE_RE.sub(_css_unescape, style)
-    if sheet:
-        style = f"{sheet};{style}" if style else sheet
-    decls: dict[str, str] = {}
-    important: set[str] = set()
-    ordered_decls: list[tuple[str, str, bool]] = []
-    for part in _split_declarations(style.lower()):
-        name, sep, value = part.partition(":")
-        if not sep:
-            continue
-        name = name.strip()
-        value = value.strip()
-        stripped = _IMPORTANT_RE.sub("", value)
-        is_important = stripped != value
-        clean_val = stripped.strip()
-        ordered_decls.append((name, clean_val, is_important))
-        if name in important and not is_important:
-            continue
-        if is_important:
-            important.add(name)
-        decls[name] = clean_val
-    if not decls:
-        return _EMPTY_STYLE
 
-    get = decls.get
-    has_hidden_overflow = any(
-        token in _HIDDEN_OVERFLOW
-        for prop in _OVERFLOW_PROPS
-        if prop in decls
-        for token in decls[prop].split()
-    )
-    # Invalid display values are dropped, so they never displace a valid one.
-    display = _cascaded(ordered_decls, "display", _display_value) if "display" in decls else None
-    subtree_reason: str | None = None
-    if display == "none":
-        subtree_reason = REASON_DISPLAY_NONE
+def _resolved_style(props: dict[str, Any]) -> _Style:
+    get = props.get
+    overflow = any(token in _HIDDEN_OVERFLOW for p in _OVERFLOW_PROPS for token in get(p, "").split())
+    reason = None
+    if get("display") == "none":
+        reason = REASON_DISPLAY_NONE
     elif get("mso-hide") == "all":
-        subtree_reason = REASON_MSO_HIDE
-    elif has_hidden_overflow and any(prop in decls and _is_zero(decls[prop]) for prop in _SIZE_PROPS):
-        subtree_reason = REASON_ZERO_SIZE_CLIP
-    elif (
-        "clip" in decls
-        and get("position") in ("absolute", "fixed")
-        and _clip_rect_hidden(decls["clip"])
-    ) or (
-        "clip-path" in decls and _clip_path_hidden(decls["clip-path"])
-    ):
-        subtree_reason = REASON_CLIP_HIDDEN
-    elif (
-        "text-indent" in decls
-        and has_hidden_overflow
-        and get("white-space") == "nowrap"
-        and _offscreen_indent(decls["text-indent"])
-    ):
-        subtree_reason = REASON_OFFSCREEN_INDENT
-    # The walk cancels an off-screen indent on a box holding a <br>, so the
-    # other hiding properties must still be resolved alongside it.
-    if subtree_reason is not None and subtree_reason != REASON_OFFSCREEN_INDENT:
-        return _Style(subtree_reason=subtree_reason)
-
-    visibility: bool | None = None
-    visibility_value = get("visibility")
-    if visibility_value in ("hidden", "collapse"):
-        visibility = True
-    elif visibility_value == "visible":
-        visibility = False
-
-    # Resolve font-size, background-color, and background-image separately in
-    # declaration + !important order so shorthands reset sub-properties properly
-    # and a winning inherit/unset clears an earlier zero font-size.
-    font_size: tuple[str, float] | Literal[False] | None = None
-    font_size_imp = False
-    bg_color: Any = _NOCHANGE
-    bg_color_imp = False
-    bg_image: bool | None = None  # True = active image/gradient, False = none
-    bg_image_imp = False
-    for name, val, is_imp in ordered_decls:
-        if name == "font-size":
-            if font_size_imp and not is_imp:
-                continue
-            if val in _INHERIT_KEYWORDS or val in ("larger", "smaller"):
-                font_size = None
-                if is_imp:
-                    font_size_imp = True
-            else:
-                cand = _font_size_state(val)
-                if cand is not None:
-                    font_size = cand
-                    if is_imp:
-                        font_size_imp = True
-        elif name == "font":
-            if font_size_imp and not is_imp:
-                continue
-            if val in _INHERIT_KEYWORDS:
-                font_size = None
-                if is_imp:
-                    font_size_imp = True
-            else:
-                cand = _font_shorthand_state(val)
-                if cand is not None:
-                    font_size = cand
-                    if is_imp:
-                        font_size_imp = True
-        elif name == "background":
-            has_img = "url(" in val or "gradient" in val or "image(" in val
-            if not (bg_image_imp and not is_imp):
-                bg_image = has_img
-                if is_imp:
-                    bg_image_imp = True
-            if not (bg_color_imp and not is_imp):
-                bg_color = _background_color(val)
-                if is_imp:
-                    bg_color_imp = True
-        elif name == "background-color":
-            if not (bg_color_imp and not is_imp):
-                explicit_bg = _background_color(val)
-                if explicit_bg is not _NOCHANGE:
-                    bg_color = explicit_bg
-                    if is_imp:
-                        bg_color_imp = True
-        elif name == "background-image":
-            if not (bg_image_imp and not is_imp):
-                bg_image = val not in ("none", "", *_INHERIT_KEYWORDS)
-                if is_imp:
-                    bg_image_imp = True
-
-    bg: Any = _UNKNOWN if bg_image is True else bg_color
-
-    fg = _foreground_color(decls["color"]) if "color" in decls else _NOCHANGE
-
-    opacity = _cascaded(ordered_decls, "opacity", _opacity_value) if "opacity" in decls else None
-    position = _cascaded(ordered_decls, "position", _position_value) if "position" in decls else None
-    left = top = 0.0
-    if position is not None:
-        left = _cascaded(ordered_decls, "left", _offset_value) or 0.0
-        top = _cascaded(ordered_decls, "top", _offset_value) or 0.0
-    transform = scale_zero = False
-    for name, parse in (
-        ("transform", _transform_value),
-        ("scale", _scale_value),
-        ("translate", _translate_value),
-        ("rotate", _rotate_value),
-    ):
-        if name in decls:
-            applied = _cascaded(ordered_decls, name, parse)
-            if applied is not None:
-                transform = True
-                scale_zero = scale_zero or applied[1]
-    floated = bool(_cascaded(ordered_decls, "float", _float_value)) if "float" in decls else False
-
-    if (
-        subtree_reason is None and visibility is None and font_size is None and fg is _NOCHANGE
-        and bg is _NOCHANGE and opacity is None and position is None and not transform
-        and display is None and not floated
-    ):
-        return _EMPTY_STYLE
+        reason = REASON_MSO_HIDE
+    elif overflow and any(get(p) for p in _SIZE_PROPS):
+        reason = REASON_ZERO_SIZE_CLIP
+    elif (get("clip") and get("position") in ("absolute", "fixed")) or get("clip-path"):
+        reason = REASON_CLIP_HIDDEN
+    elif get("text-indent") and overflow and get("white-space") == "nowrap":
+        reason = REASON_OFFSCREEN_INDENT
+    transforms = [state for p in ("transform", "scale", "rotate", "translate") if (state := get(p))]
     return _Style(
-        subtree_reason=subtree_reason, visibility=visibility, font_size=font_size, fg=fg, bg=bg,
-        opacity=opacity, position=position, left=left, top=top, display=display, floated=floated,
-        transform=transform, scale_zero=scale_zero,
+        subtree_reason=reason, visibility={"hidden": True, "collapse": True, "visible": False}.get(get("visibility", "")),
+        font_size=get("font-size"), fg=get("color", _NOCHANGE),
+        bg=_UNKNOWN if get("background-image") else get("background-color", _NOCHANGE),
+        opacity=get("opacity"), position=get("position"), left=get("left", 0.), top=get("top", 0.),
+        display=get("display"), floated=bool(get("float")), transform=bool(transforms),
+        scale_zero=any(t[1] for t in transforms),
     )
 
 
@@ -1659,7 +2473,7 @@ def _non_atomic_inline(display: str) -> bool:
     """Whether a valid display value makes a non-atomic inline box."""
     tokens = display.split()
     if len(tokens) == 1:
-        return display in ("inline", "run-in", "ruby", "math")
+        return display in ("inline", "ruby", "math")
     inner = next((token for token in tokens if token in _DISPLAY_INSIDE), "flow")
     outer = next((token for token in tokens if token in _DISPLAY_OUTSIDE), "block")
     return outer != "block" and inner in ("flow", "ruby", "math")
@@ -1716,19 +2530,15 @@ def _text_hidden_reason(
         return REASON_OFFSCREEN_POSITION
     if fs_px is not None:  # a size at or below the tiny limit
         return REASON_FONT_SIZE_ZERO if fs_px == 0 else REASON_FONT_SIZE_TINY
-    if fg is not None:
-        if fg[3] <= 0.0:
+    if fg is None and bg is _CURRENT_COLOR:
+        return REASON_MATCHING_BG_COLOR
+    if fg is not None and fg is not _UNKNOWN_TEXT:
+        if fg[3] <= 0.05:
             return REASON_COLOR_TRANSPARENT
         # A background is never assumed: both colours must be declared.
-        if bg is not None and _colors_match(fg, bg):
+        if bg is not None and bg is not _CURRENT_COLOR and _colors_match(fg, bg):
             return REASON_MATCHING_BG_COLOR
     return None
-
-
-def _string_end(css: str, index: int) -> int:
-    """Index after the CSS string opened at ``index``; a newline ends a bad string."""
-    closing = _STRING_END_RES[css[index]].search(css, index + 1)
-    return len(css) if closing is None else closing.end()
 
 
 def _comment_end(css: str, index: int) -> int:
@@ -1738,10 +2548,11 @@ def _comment_end(css: str, index: int) -> int:
 
 def _unconditional_at_rule(prelude: str) -> bool:
     """True for ``@media`` whose query list names a bare ``all`` / ``screen`` type."""
+    prelude = re.sub(r"[ \t\n\r\f]+", " ", prelude).strip(" ")
     name, _, queries = prelude.partition(" ")
     if name.lower() != "@media":
         return False
-    return any(_MEDIA_TYPE_ONLY_RE.match(query.strip()) is not None for query in queries.split(","))
+    return any(_MEDIA_TYPE_ONLY_RE.fullmatch(query.strip(" ")) is not None for query in queries.split(","))
 
 
 def _sheet_rules(css: str) -> list[tuple[str, str]] | None:
@@ -1753,151 +2564,169 @@ def _sheet_rules(css: str) -> list[tuple[str, str]] | None:
     nested in it. Returns None for a sheet that nests rules inside style
     rules, which this parser does not model.
     """
-    css = css.replace("<!--", " ").replace("-->", " ")
     rules: list[tuple[str, str]] = []
     active = [True]
-    length = len(css)
-    start = 0
-    position = 0
-    while position < length:
-        token = _SHEET_TOKEN_RE.search(css, position)
-        if token is None:
-            break
-        index = token.start()
-        char = css[index]
-        if char == '"' or char == "'":
-            position = _string_end(css, index)
+    stack: list[str] = []
+    pieces: list[str] = []
+    declaration_start = 0
+    custom_block = False
+    selector: str | None = None
+    between = True
+    at_rule = False
+    for kind, raw in _css_tokens(css):
+        if not stack and selector is None and len(active) == 1 and between and kind in ("<!--", "-->"):
             continue
-        if char == "/":
-            position = _comment_end(css, index)
-            continue
-        position = index + 1
-        if char == ";":
-            start = position
-        elif char == "}":
-            if len(active) > 1:
-                active.pop()
-            start = position
-        else:
-            prelude = css[start:index]
-            if "/*" in prelude:
-                prelude = _CSS_COMMENT_RE.sub(" ", prelude)
-            prelude = " ".join(prelude.split())
-            if prelude.startswith("@"):
-                active.append(active[-1] and _unconditional_at_rule(prelude))
-                start = position
+        if not stack and kind == "{":
+            if selector is not None:
+                # A custom property can hold a brace block as its value.
+                if not custom_block:
+                    name, sep, _ = "".join(pieces[declaration_start:]).partition(":")
+                    if not sep or not _CSS_ESCAPE_RE.sub(_css_unescape, name.strip(_ASCII_WHITESPACE)).startswith("--"):
+                        return None
+                    custom_block = True
+                pieces.append(raw)
+                stack.append("}")
                 continue
-            end = position
-            while True:
-                closing = _SHEET_BLOCK_END_RE.search(css, end)
-                if closing is None:
-                    end = length
-                    break
-                closer = css[closing.start()]
-                if closer == "}":
-                    end = closing.start()
-                    break
-                if closer == "{":
-                    return None
-                if closer == "/":
-                    end = _comment_end(css, closing.start())
-                else:
-                    end = _string_end(css, closing.start())
-            if active[-1] and prelude:
-                rules.append((prelude, css[position:end]))
-            start = position = min(end + 1, length)
+            declaration_start = 0
+            custom_block = False
+            prelude = "".join(pieces)
+            pieces.clear()
+            if prelude.lstrip(_ASCII_WHITESPACE).startswith("@"):
+                active.append(active[-1] and _unconditional_at_rule(prelude))
+            else:
+                selector = prelude
+            between = True
+        elif not stack and kind == "}" and (selector is not None or len(active) > 1):
+            if selector is not None:
+                if active[-1] and selector:
+                    rules.append((selector, "".join(pieces)))
+                selector = None
+            elif len(active) > 1:
+                active.pop()
+            pieces.clear()
+            between = True
+        elif selector is None and not between and at_rule and not stack and kind == ";":
+            pieces.clear()
+            between = True
+        else:
+            if not stack and kind == ";":
+                declaration_start = len(pieces) + 1
+                custom_block = False
+            if kind in _CLOSER:
+                stack.append(_CLOSER[kind])
+            elif stack and kind == stack[-1]:
+                stack.pop()
+            if kind not in ("space", "comment"):
+                if between:
+                    at_rule = kind == "@"
+                between = False
+            pieces.append(" " if kind == "comment" else raw)
+    if selector and active[-1]:
+        rules.append((selector, "".join(pieces)))
     return rules
 
 
 def _relevant_declarations(block: str) -> str:
-    """Keep only the declarations the hiding checks read, CSS escapes resolved."""
-    if "/*" in block:
-        block = _CSS_COMMENT_RE.sub(" ", block)
-    if "\\" in block:
-        block = _CSS_ESCAPE_RE.sub(_css_unescape, block)
-    kept = [
-        part.strip()
-        for part in _split_declarations(block)
-        if part.partition(":")[0].strip().lower() in _SHEET_PROPS
-    ]
-    return ";".join(kept)
+    return ";".join(
+        part.strip(_ASCII_WHITESPACE) for part in _split_declarations(block)
+        if _CSS_ESCAPE_RE.sub(_css_unescape, part.partition(":")[0]).strip(_ASCII_WHITESPACE).lower() in _SHEET_PROPS
+    )
 
 
 def _split_selectors(prelude: str) -> list[str]:
-    if "(" not in prelude and "[" not in prelude:
-        return prelude.split(",")
-    parts: list[str] = []
+    return _split_css(prelude, ",")
+
+
+def _normalized_selector(selector: str) -> tuple[str, int]:
+    """Collapse inter-token whitespace, preserving literal whitespace in strings and names."""
+    pieces: list[str] = []
+    length = 0
+    space = False
+    for kind, raw in _css_tokens(selector):
+        if kind in ("space", "comment"):
+            space = bool(pieces)
+            continue
+        if space:
+            pieces.append(" ")
+            length += 1
+            space = False
+        pieces.append(raw)
+        length += len(_CSS_ESCAPE_RE.sub(_css_unescape, raw)) if kind in ("name", "string") else len(raw)
+    return "".join(pieces), length
+
+
+def _selector_shape(selector: str) -> str:
+    """One word per identifier, one placeholder per attribute. Keep syntactic punctuation."""
+    pieces: list[str] = []
     depth = 0
-    start = 0
-    for index, char in enumerate(prelude):
-        if char in "([":
+    for kind, raw in _css_tokens(selector):
+        if kind == "[":
+            if not depth:
+                pieces.append("[a]")
             depth += 1
-        elif char in ")]":
-            if depth:
-                depth -= 1
-        elif char == "," and depth == 0:
-            parts.append(prelude[start:index])
-            start = index + 1
-    parts.append(prelude[start:])
-    return parts
+        elif depth:
+            depth -= kind == "]"
+        elif kind == "name":
+            name = _CSS_ESCAPE_RE.sub(_css_unescape, raw).lower()
+            pieces.append(name if name.isascii() and re.fullmatch(r"[\w-]+", name) else "a")
+        elif kind in ("comment", "space"):
+            pieces.append(" ")
+        elif kind in ("url", "string"):
+            pieces.append("a")
+        else:
+            pieces.append(raw)
+    return "".join(pieces)
 
 
 def _specificity(selector: str) -> tuple[int, int, int]:
-    """(ids, classes, types) specificity of one complex selector.
-
-    ``:is()``, ``:not()`` and ``:has()`` count as their most specific
-    argument, ``:where()`` as nothing, any other functional pseudo-class as
-    one class.
-    """
-    # An attribute selector counts as a class; replacing it also removes any
-    # brackets, commas and parentheses in its value from the scan below.
-    return _selector_specificity(_ATTR_SELECTOR_RE.sub(".a", selector))
+    return _selector_specificity(_selector_shape(selector))
 
 
 def _selector_specificity(text: str) -> tuple[int, int, int]:
     ids = classes = types = 0
-    plain: list[str] = []
-    position = 0
-    while True:
-        function = _FUNCTIONAL_PSEUDO_RE.search(text, position)
-        if function is None:
-            plain.append(text[position:])
-            break
-        plain.append(text[position : function.start()])
-        depth = 1
-        end = function.end()
-        while end < len(text) and depth:
-            if text[end] == "(":
-                depth += 1
-            elif text[end] == ")":
-                depth -= 1
-            end += 1
-        name = function.group(1).lower()
-        if name in ("is", "not", "has", "matches", "-webkit-any", "-moz-any"):
-            inner = text[function.end() : end - 1 if depth == 0 else end]
-            best = max(_selector_specificity(part) for part in _split_selectors(inner))
-            ids, classes, types = ids + best[0], classes + best[1], types + best[2]
-        elif name != "where":
-            classes += 1
-        position = end
-    rest = " ".join(plain)
-    return (
-        ids + len(_ID_SELECTOR_RE.findall(rest)),
-        classes + len(_CLASS_SELECTOR_RE.findall(rest)) + len(_PSEUDO_CLASS_RE.findall(rest)),
-        types + len(_TYPE_SELECTOR_RE.findall(rest)),
-    )
+    i = 0
+    tokens = re.findall(r"[-\w]+|\s+|.", text)
+    while i < len(tokens):
+        token = tokens[i]
+        i += 1
+        if token in (".", "#", "["):
+            ids += token == "#"
+            classes += token != "#"
+            i += 2 if token == "[" else 1
+        elif token == ":" and i < len(tokens):
+            name = tokens[i]
+            i += 1
+            if i >= len(tokens) or tokens[i] != "(":
+                classes += 1
+                continue
+            start = i + 1
+            depth = 1
+            of = None
+            i = start
+            while i < len(tokens) and depth:
+                if depth == 1 and tokens[i] == "of" and of is None and i > start and tokens[i - 1].isspace():
+                    of = i + 1
+                depth += (tokens[i] == "(") - (tokens[i] == ")")
+                i += 1
+            classes += name not in ("is", "not", "has", "where", "matches", "-webkit-any", "-moz-any")
+            if name in ("nth-child", "nth-last-child") and of is not None:
+                start = of
+            elif name not in ("is", "not", "has", "matches", "-webkit-any", "-moz-any"):
+                continue
+            inner = "".join(tokens[start:i - 1])
+            a, b, c = max(_selector_specificity(part) for part in _split_selectors(inner))
+            ids += a
+            classes += b
+            types += c
+        elif re.fullmatch(r"[-\w]+", token):
+            types += 1
+    return ids, classes, types
 
 
 def _backtracking_combinators(selector: str) -> tuple[int, int]:
-    """Counts of descendant and general-sibling combinators, never under-counted.
-
-    Lexbor retries every ancestor (or earlier sibling) for each of them, so a
-    selector's worst-case matching cost grows with the number of ways to pick
-    that many ancestors from the tree depth.
-    """
-    text = _COMBINATOR_SPACE_RE.sub(r"\1", _ATTR_SELECTOR_RE.sub("", selector).strip())
-    # :has() scans each candidate's subtree, which sums to one ancestor walk per element.
-    return len(_WHITESPACE_RE.findall(text)) + text.lower().count(":has("), text.count("~")
+    shape = _selector_shape(selector)
+    text = re.sub(r"\s*([>+~,()])\s*", r"\1", shape.strip(_ASCII_WHITESPACE))
+    return len(re.findall(r"\s+", text)) + text.count(":has("), text.count("~")
 
 
 def _tree_span(tree: Any) -> tuple[int, int]:
@@ -1925,7 +2754,31 @@ def _tree_span(tree: Any) -> tuple[int, int]:
     return max_depth, max_children
 
 
-def _sheet_styles(tree: Any) -> dict[int, str]:
+def _sheet_context(parent: Any, contexts: dict[int, str]) -> str:
+    """Cache ancestor contexts so adjacent sheets in a deep tree share the walk."""
+    path = []
+    while parent is not None and parent.mem_id not in contexts:
+        path.append(parent)
+        parent = parent.parent
+    context = contexts[parent.mem_id] if parent is not None else "html"
+    for node in reversed(path):
+        tag = node.tag
+        if context == "template" or tag == "template":
+            context = "template"
+        elif tag == "math":
+            context = "math"
+        elif tag == "svg" or (context == "math" and (
+            tag in ("mi", "mo", "mn", "ms", "mtext") or (
+                tag == "annotation-xml" and (node.attributes.get("encoding") or "").lower()
+                in ("text/html", "application/xhtml+xml")
+            )
+        )):
+            context = "html"
+        contexts[node.mem_id] = context
+    return context
+
+
+def matched_sheet_styles(tree: Any) -> dict[int, str | tuple[str, ...]]:
     """Map element ``mem_id`` to its sheet declarations in cascade order.
 
     Selector matching is Lexbor's, so combinators, attribute selectors and
@@ -1934,13 +2787,26 @@ def _sheet_styles(tree: Any) -> dict[int, str]:
     boxes, not the element's text). A rule with a selector Lexbor cannot parse
     is dropped whole, as a browser drops it. Returns ``{}`` when a sheet nests
     rules or any work bound is exceeded (the aggregate declaration bytes
-    included). Declarations are returned with escapes already resolved.
+    included). Declarations retain their original escape sequences.
     """
     rules: list[tuple[list[str], str]] = []
     selector_count = 0
+    contexts: dict[int, str] = {}
+    preferred = None
     for sheet in tree.css("style"):
+        attrs = sheet.attributes
+        mime = attrs.get("type")
+        if mime and not (mime.isascii() and mime.lower() == "text/css"):
+            continue
+        if _sheet_context(sheet.parent, contexts) != "html":
+            continue
+        title = attrs.get("title")
+        if title:
+            preferred = preferred or title
+            if title != preferred:
+                continue
         media = sheet.attributes.get("media")
-        if media and not _unconditional_at_rule("@media " + " ".join(media.split())):
+        if media and not _unconditional_at_rule("@media " + media):
             continue
         css = sheet.text(deep=True, separator="")
         if not css:
@@ -1952,12 +2818,24 @@ def _sheet_styles(tree: Any) -> dict[int, str]:
             declarations = _relevant_declarations(block)
             if not declarations:
                 continue
-            selectors = [selector.strip() for selector in _split_selectors(prelude)]
-            if any(len(selector) > _MAX_SELECTOR_LENGTH for selector in selectors):
+            raw_selectors = _split_selectors(prelude)
+            available = _MAX_SHEET_SELECTORS - selector_count
+            if len(raw_selectors) > available:
+                # Empty lists void only this rule. Pseudo-elements use no match budget.
+                if all(s.strip(_ASCII_WHITESPACE) and not s.lstrip(_ASCII_WHITESPACE).startswith("}")
+                       for s in raw_selectors):
+                    for raw_selector in raw_selectors:
+                        if ":" not in raw_selector or not _PSEUDO_ELEMENT.search(_selector_shape(raw_selector)):
+                            available -= 1
+                            if available < 0:
+                                return {}
+            normalized = [_normalized_selector(selector) for selector in raw_selectors]
+            if any(length > _MAX_SELECTOR_LENGTH for _, length in normalized):
                 return {}  # skipping one rule could drop the override that reveals text
-            if not all(selectors):
+            selectors = [selector for selector, _ in normalized]
+            if not all(selectors) or any(s.startswith("}") for s in selectors):
                 continue  # an empty selector voids the rule
-            selectors = [s for s in selectors if _PSEUDO_ELEMENT_RE.search(s) is None]
+            selectors = [s for s in selectors if not _PSEUDO_ELEMENT.search(_selector_shape(s))]
             if not selectors:
                 continue
             selector_count += len(selectors)
@@ -1994,19 +2872,19 @@ def _sheet_styles(tree: Any) -> dict[int, str]:
         except SelectolaxError:
             continue  # one unparseable selector voids the whole rule
         matches += len(found)
-        # Each match copies the rule's declarations into an element's style text.
+        # Bound the total declaration bytes represented by the matches.
         declaration_bytes += len(found) * len(declarations.encode("utf-8"))
         if matches > _MAX_SHEET_MATCHES or declaration_bytes > _MAX_SHEET_DECL_BYTES:
             return {}
         for key, node in found:
             matched.setdefault(node.mem_id, []).append((key, declarations))
     return {
-        mem_id: ";".join(declarations for _key, declarations in sorted(items))
+        mem_id: items[0][1] if len(items) == 1 else tuple(declarations for _key, declarations in sorted(items))
         for mem_id, items in matched.items()
     }
 
 
-def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
+def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats, sheet_styles: dict[int, str | tuple[str, ...]] | None = None) -> bool:
     """Remove hidden text from a parsed Lexbor tree in place.
 
     Iterative O(N) pre-order walk with an explicit stack (deeply nested mail
@@ -2016,17 +2894,20 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
     if root is None:
         return False
 
-    sheet_styles = _sheet_styles(tree)
-    style_cache: dict[tuple[str, str], _Style] = {}
+    if sheet_styles is None:
+        sheet_styles = matched_sheet_styles(tree)
+    reader = _StyleReader()
     text_remove: list[Any] = []
     subtree_remove: list[Any] = []
     prune: list[Any] = []
 
-    # Stack entries: (element, vis_hidden, fs_px, fs_factor, fg, bg, opacity,
+    # Stack entries: (element, vis_hidden, fs_px, fs_factor, fs_exact, fg, bg, opacity,
     # parent_opacity, x, y, fixed_cb, blockifies, parent_display) inherited from the parent.
     # fs_px is the computed font size in pixels, or None when it is not known;
     # fs_factor is then the product of the relative sizes declared since the
-    # last size that was known or not computable. opacity is the ancestors'
+    # last size that was known or not computable. fs_exact is False once a size
+    # that is not computed, or an element with its own default size, stands
+    # between. opacity is the ancestors'
     # product and parent_opacity the parent's own (``opacity: inherit``), both
     # exact Fractions; (x, y) the parent's position from summed left/top
     # offsets; fixed_cb the position of the box that contains position:fixed
@@ -2034,11 +2915,11 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
     # blockifies whether the parent lays its children out as flex/grid items;
     # parent_display the parent's resolved display value (for ``display: inherit``).
     stack: list[tuple[
-        Any, bool, float | None, float, Any, Any, Fraction, Fraction, float, float, tuple[float, float], bool, str,
-    ]] = [(root, False, None, 1.0, None, None, _ONE, _ONE, 0.0, 0.0, (0.0, 0.0), False, "block")]
+        Any, bool, float | None, float, bool, Any, Any, Fraction, Fraction, float, float, tuple[float, float], bool, str,
+    ]] = [(root, False, None, 1.0, True, None, None, _ONE, _ONE, 0.0, 0.0, (0.0, 0.0), False, "block")]
     while stack:
         (
-            node, vis_hidden, fs_px, fs_factor, fg, bg, opacity, parent_opacity, x, y, fixed_cb, blockifies,
+            node, vis_hidden, fs_px, fs_factor, fs_exact, fg, bg, opacity, parent_opacity, x, y, fixed_cb, blockifies,
             parent_display,
         ) = stack.pop()
         own_opacity = _ONE
@@ -2060,16 +2941,15 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
             continue
         attrs = node.attributes
         sheet_text = sheet_styles.get(node.mem_id) if sheet_styles else None
+        parent_exact = fs_exact
+        if tag in _SIZED_TAGS or (tag == "font" and "size" in attrs):
+            fs_exact = False
 
         subtree_reason: str | None = None
         if attrs or sheet_text:
             inline_style = attrs.get("style") or ""
             if inline_style or sheet_text:
-                # Sheet declarations first: inline wins unless the sheet says !important.
-                key = (sheet_text or "", inline_style)
-                style = style_cache.get(key)
-                if style is None:
-                    style = style_cache[key] = _parse_style(inline_style, sheet_text or "")
+                style = reader.read(inline_style, sheet_text or "")
             else:
                 style = _EMPTY_STYLE
             own_display = _resolved_display(tag, style, parent_display)
@@ -2104,12 +2984,18 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
                 if style.visibility is not None:
                     vis_hidden = style.visibility
                 size = style.font_size
+                if isinstance(size, _ParentMath):
+                    parent_px = fs_px if fs_px is not None else 16 * fs_factor
+                    # Under a parent of uncertain size, tiny means tiny at each of these.
+                    px = max(size.pixels(parent_px * k) for k in ((1.0,) if parent_exact else _PARENT_SCALES))
+                    size = ("px", px) if px <= _MAX_TINY_FONT_PX or (parent_exact and math.isfinite(px)) else False
                 if size is False:
-                    fs_px, fs_factor = None, 1.0
+                    fs_px, fs_factor, fs_exact = None, 1.0, False
                 elif size is not None:
+                    fs_exact = parent_exact
                     kind, number = size
                     if kind == "px":
-                        fs_px, fs_factor = number, 1.0
+                        fs_px, fs_factor, fs_exact = number, 1.0, True
                     elif fs_px is not None:
                         fs_px *= number
                         if number <= _MAX_TINY_FONT_FACTOR:
@@ -2130,9 +3016,14 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
                         if parsed_fg is not None:
                             new_fg = parsed_fg
                 if new_fg is not _NOCHANGE:
+                    if bg is _CURRENT_COLOR:
+                        bg = _UNKNOWN  # The inherited background refers to the ancestor's colour.
                     fg = new_fg
                 new_bg = style.bg
-                if new_bg is _NOCHANGE:
+                if new_bg is _CURRENT_COLOR:
+                    if fg is not None:
+                        new_bg = _UNKNOWN if fg is _UNKNOWN_TEXT else _painted_background(fg)
+                elif new_bg is _NOCHANGE and tag in ("body", "table", "thead", "tbody", "tfoot", "tr", "td", "th"):
                     attr_bg = attrs.get("bgcolor")
                     if attr_bg:
                         parsed_bg = _parse_legacy_color(attr_bg)
@@ -2190,7 +3081,7 @@ def strip_hidden_from_tree(tree: Any, stats: HiddenTextStats) -> bool:
                         text_remove.append(child)
             elif child_tag and child_tag[0] != "-" and child_tag[0] != "!":
                 stack.append((
-                    child, vis_hidden, fs_px, fs_factor, fg, bg, opacity, own_opacity, x, y, fixed_cb,
+                    child, vis_hidden, fs_px, fs_factor, fs_exact, fg, bg, opacity, own_opacity, x, y, fixed_cb,
                     child_blockifies, own_display,
                 ))
             child = child.next
