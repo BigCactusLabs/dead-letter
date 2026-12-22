@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from html import unescape
 from typing import TYPE_CHECKING
 
+import html_to_markdown
 from html_to_markdown import ConversionOptions, convert
 
 from dead_letter.core._html_parser import parse_html
@@ -58,6 +59,8 @@ _HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 # What can turn code into an image, tag or link once a reader takes it for text.
 _LIVE_CODE_RE = re.compile(r"\[|<[A-Za-z/!?]")
 _CELL_TAGS = frozenset({"td", "th"})
+# The oldest supported releases of the converter do not have the name.
+_CONVERTER_PANIC: type[Exception] = getattr(html_to_markdown, "PanicError", RuntimeError)
 _WHITESPACE_RE = re.compile(r"\s")
 _WHITESPACE_RUN_RE = re.compile(r"\s++")
 _NOT_SPACE_RE = re.compile(r"\S")
@@ -986,18 +989,26 @@ def convert_html_to_markdown(
                 changed = True
     if changed:
         source = _serialize_tree(tree, source)
-    result = convert(
-        source,
-        options=ConversionOptions(
-            heading_style="atx",
-            code_block_style="backticks",
-            output_format="markdown",
-            list_indent_width=2,
-            bullets="-",
-            escape_misc=escape_misc,
-        ),
-    )
-    skipping = _skipping_warning_kinds(result)
+    try:
+        result = convert(
+            source,
+            options=ConversionOptions(
+                heading_style="atx",
+                code_block_style="backticks",
+                output_format="markdown",
+                list_indent_width=2,
+                bullets="-",
+                escape_misc=escape_misc,
+            ),
+        )
+    except _CONVERTER_PANIC:
+        # The converter can fail on a character of more than one byte behind a
+        # ">" in a list item without a list, and a sentinel is one.
+        if not sentinels:
+            raise
+        result, skipping = None, {"truncated_input"}
+    else:
+        skipping = _skipping_warning_kinds(result)
     if skipping:
         if warnings is not None:
             warnings.extend(_skipped_content_warning(kind) for kind in sorted(skipping))
