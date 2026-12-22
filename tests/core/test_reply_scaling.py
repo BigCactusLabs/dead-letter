@@ -26,24 +26,45 @@ def _samples(pad: str) -> dict[str, str]:
 
 def _time_conversions(directory: Path, family: str, padding: int) -> None:
     sample = _samples(" " * padding)[family]
-    source = directory / "candidate.eml"
     output = directory / "candidate.md"
-    times = []
-    for count in (2000, 4000):
-        source.write_text(
-            "From: sender@example.test\nContent-Type: text/plain; charset=utf-8\n\n"
-            + "Latest.\n" + sample * count + "End."
-        )
-        elapsed = []
-        for _ in range(3):
+    opts = ConvertOptions(thread_mode="structured")
+    header = "From: sender@example.test\nContent-Type: text/plain; charset=utf-8\n\nLatest.\n"
+
+    warm_source = directory / "warm.eml"
+    warm_source.write_text(header + sample * 10 + "End.")
+    warm = convert(warm_source, output=output, options=opts)
+    assert warm.success, warm.error
+
+    small = directory / "candidate_2000.eml"
+    large = directory / "candidate_4000.eml"
+    small.write_text(header + sample * 2000 + "End.")
+    large.write_text(header + sample * 4000 + "End.")
+
+    # Interleave paired 2000/4000 measurements so CPU frequency shifts,
+    # P/E-core migration, or shared-runner contention affect both sizes equally.
+    ratios: list[float] = []
+    small_times: list[float] = []
+    large_times: list[float] = []
+    for round_idx in range(5):
+        pair: dict[int, float] = {}
+        order = ((2000, small), (4000, large)) if round_idx % 2 == 0 else ((4000, large), (2000, small))
+        for count, source in order:
             started = process_time()
-            result = convert(source, output=output, options=ConvertOptions(thread_mode="structured"))
-            elapsed.append(process_time() - started)
+            result = convert(source, output=output, options=opts)
+            pair[count] = process_time() - started
             assert result.success, result.error
             assert result.output is not None and "End." in result.output.read_text()
-        times.append(median(elapsed))
-    print(f"{family} padding={padding} 2000={times[0]:.6f}s 4000={times[1]:.6f}s", flush=True)
-    assert times[1] < 2 and times[1] <= times[0] * 3
+        small_times.append(pair[2000])
+        large_times.append(pair[4000])
+        ratios.append(pair[4000] / pair[2000])
+
+    med_ratio = median(ratios)
+    print(
+        f"{family} padding={padding} 2000={median(small_times):.6f}s "
+        f"4000={median(large_times):.6f}s ratio={med_ratio:.2f}x",
+        flush=True,
+    )
+    assert median(large_times) < 2 and med_ratio <= 3
 
 
 @pytest.mark.parametrize("family", list(_samples("")))
