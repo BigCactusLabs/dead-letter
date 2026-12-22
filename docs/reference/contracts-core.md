@@ -31,7 +31,7 @@ Rules:
 - A plain-text or HTML body part whose declared charset is unknown or cannot decode the part is decoded as UTF-8 with replacement characters.
 - Body text is the characters its part decodes to, with no Unicode normalization: the plain and HTML bodies of the message and of attached messages, other text parts shown as the body, text recovered from damaged multiparts, and calendar text. HTML parsing, hidden-text removal and Markdown rendering read those characters, and the output keeps them, so a letter followed by a combining accent stays two characters.
 - Front matter is YAML that loads back with `yaml.safe_load` to the values it was written from. Strings holding a line-break character (including U+0085, U+2028 and U+2029) are written double-quoted with escapes, so no raw line-break character from a value appears in the front matter.
-- `embed_inline_images` data URIs are single-line and hold only the part's bare `type/subtype` (RFC 2045 token characters, lowercased, no parameters) and the canonical base64 of its decoded bytes; nothing of the transfer-encoded text reaches the Markdown, and attachment bytes are unchanged. An inline part whose type has other characters, or whose payload does not decode, is not embedded and keeps its `cid:` reference. Only the destination of a real `img` or `a` element is replaced: a `cid:` reference spelled in HTML text, alt text, a title, code or a plain-text body stays as written.
+- `embed_inline_images` data URIs are single-line and hold only the part's bare `type/subtype` (RFC 2045 token characters, lowercased, no parameters) and the canonical base64 of its decoded bytes; nothing of the transfer-encoded text reaches the Markdown, and attachment bytes are unchanged. An inline part whose type has other characters, or whose payload does not decode, is not embedded and keeps its `cid:` reference. Only the destination of a real `img` or `a` element is replaced: a `cid:` reference spelled in HTML text, alt text, a title, code or a plain-text body stays as written. The scheme is matched in either ASCII case, and no other letter counts as one of its three.
 - `output` is treated as the Markdown filename when it ends in `.md`, unless it ends with a path separator or names an existing directory; otherwise it is a directory and the slugified filename is written inside it.
 - With `strip_signature_images` or `strip_tracking_pixels`, an inline asset is omitted from rendered Markdown and attachment output only when the filter stripped an image that references it and no remaining body image references its Content-ID. An inline image the body never references, such as a photo sent beside a plain-text body, is kept, as it is with default options. With `embed_inline_images`, embedded images keep their attachment files and metadata.
 - A `cid:` reference names the part whose Content-ID it matches. The scheme matches in any letter case (RFC 3986), and a target that matches no Content-ID as written is matched again after `%` decoding (RFC 2392), so `CID:photo@phone` and `cid:photo%40phone` both name `<photo@phone>` for embedding and stripping.
@@ -177,7 +177,10 @@ HTML-derived text never becomes markup, as plain text never does. Every text
 `<` outside code that could start raw HTML, a comment, a declaration or an
 autolink is written as `\<`, whichever elements, comments or character
 references separate it from the text that follows; attribute-free email
-autolinks (`<a@example.com>`) stay live as in plain text. A line break in text
+autolinks (`<a@example.com>`) stay live as in plain text. Where a tag, comment
+or declaration could start and a bare URL stands before the `<` with no white
+space between them, the `<` is written as `&lt;`, because some readers would
+take a backslash into the link and leave the tag live. A line break in text
 outside `pre` that would start a Markdown line with a code fence, directly,
 after blank lines, or behind quote or list markers, becomes a space, as HTML
 renders it; only the line break and the blank space around it are replaced,
@@ -208,24 +211,45 @@ form feed or a Unicode line separator.
 Only an `img` element becomes a Markdown image. HTML text that spells one,
 inline or as a reference image, in one text node or across elements,
 character references and line breaks, is written with a backslash before each
-of its brackets (`!\[x\](url)`), so it is shown as the sender wrote it and
-the link inside it is not live either. A text `!` directly before a real link
+of its brackets (`!\[x\](url)`), through a reference label directly after it,
+so it is shown as the sender wrote it and the link inside it is not live
+either. Whether text spells one is decided from the Markdown, so an element
+that converts to nothing changes nothing. A text `!` directly before a real link
 is written as `\!` and the link stays live. The sender's own backslashes in
 front of an escaped character are doubled and stay visible. In a paragraph
-that holds an image or either of these, text backticks are written as
+that holds an image, either of these, a spelled tag (`<` followed by a letter,
+`/`, `!` or `?`), or code with a `[` or a spelled tag in it, text backticks are written as
 `` \` ``, so that they cannot pair with those of a code span, and a `(` or `:`
 behind a text `]` gets a backslash when it could make a link or definition out
 of an image or code after it. Alt text and
 titles follow the same rules, a line break in either becomes a space, and
-`![` and backticks in a link or image destination are percent-encoded. Code
-keeps image text as written while its delimiters are sure to be read as code.
-When they are not, the code element is written as text with the same escapes:
-code holding `|`, inside nested tables, or outside a table in a body that has
-one or whose text could spell one, when any code in the body holds `![`; a `pre` inside an element other
-than `body`, `div`, `p`, `blockquote` or a list, or behind text that ends in a
-list or quote marker, when any code in the body holds `![`; and adjacent
-code elements of which one holds a backtick, when the body holds an image or
-code with `![`. An `img` inside a heading is written as its alt text.
+`![` and backticks in a link or image destination are percent-encoded. An
+`img` inside a heading is written as its alt text, which is then text like any
+other.
+
+Code keeps its text as written while its delimiters are sure to be read as
+code. When they are not, it is written as text that shows the same characters,
+with a backslash before each bracket, backtick and spelled tag, so that nothing in it
+is live:
+
+- A code span directly behind a bare URL. Readers with GitHub's extensions
+  link a URL without any markup, up to the next white space or `<`, and take
+  the backticks into the link. So when the text since the last white space or
+  `<` holds `http://`, `https://`, `ftp://` or `www.` in any letter case, the
+  code is written as text, whatever it holds. Markers such as `**` do not end
+  the URL. A real link before the code does, unless the link itself stands
+  directly behind a bare URL.
+- Code spans directly next to each other of which one holds a backtick.
+- A code span with a `|` that ends a table cell, in a body that has a table or
+  whose text could spell one, when its paragraph needs any of the escapes above.
+- When any code in the body holds a `[` or a spelled tag: a `pre` inside an
+  element other than `body`, `div`, `p`, `span`, `blockquote` or a list, or
+  behind text that ends in a list or quote marker.
+
+A `pre` in a table that the converter writes as a list, as it does for page
+layout, stays a fenced code block with every line indented to its list item. If
+it shares a line with other text, each of its lines becomes a code span.
+
 The block-separated text fallback escapes `<` and image text the same way,
 code included. It is also used, with a `html_content_skipped` warning, when
 image text needs escaping and the HTML leaves too few private-use characters
@@ -255,8 +279,9 @@ closing `]`, and through a reference label directly after it, as
 Image text in a paired code fence is unchanged, and so is image text in a code
 span that opens and closes on one line. It is escaped, and shows a backslash
 inside the code, when a Markdown reader could see the span differently: an
-earlier backtick run of the paragraph is unpaired, the line holds a `|`, or an
-earlier `](` or `]:` could take in a backtick.
+earlier backtick run of the paragraph is unpaired, the line holds a `|`, an
+earlier `](` or `]:` could take in a backtick, or a bare URL stands before the
+span with no white space between them.
 
 Plain-text Outlook history splits before mail-parser-reply, including English.
 Each separator plus contiguous sender and sent/date header block starts a
