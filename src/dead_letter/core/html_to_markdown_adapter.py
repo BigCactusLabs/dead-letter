@@ -50,8 +50,6 @@ _BLANK_RUN_RE = re.compile(r"[ \t\n]++")
 
 # Elements around a ``pre`` that leave its fence on lines of its own.
 _FENCE_PARENTS = frozenset({"body", "div", "p", "span", "blockquote", "ul", "ol", "li"})
-_MARKERS_RE = re.compile(r"(?:[\s>*+.)-]|\d)*+\Z")
-_MARKER_END_RE = re.compile(r"(?:[-+*>]|\d[.)])\s*\Z")
 _HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 # What can turn code into an image, tag or link once a reader takes it for text.
 _LIVE_CODE_RE = re.compile(r"\[|<[A-Za-z/!?]")
@@ -76,6 +74,8 @@ _LINK_END_RE = (
     r"\]\((?:<[^<>\n]*+>|(?:\\.|[^\s\\()]|\((?:\\.|[^\s\\()])*+\))*+)"
     r'(?:[ ]"(?:\\.|[^"\\])*+")?\)|<[^\s<>]++>'
 )
+# The line under a table's header, without which a "|" is text.
+_TABLE_RULE_RE = re.compile(r"^(?=[ \t>-]*+[|:])[ \t>|:]*+-[ \t>|:-]*+$", re.MULTILINE)
 _QUOTE_MARKERS_RE = re.compile(r"(?: *> ?)*+")
 _TAG_START_RE = re.compile(r"[/!?]|[A-Za-z][A-Za-z0-9-]*+(?=[\s/>])")
 # What reads as a block marker at the start of a line.
@@ -297,29 +297,13 @@ def _unwrap_unsafe_fences(tree: LexborHTMLParser, pieces: list[_Piece], sentinel
     """Make text of each ``pre`` whose fence a Markdown reader could misread.
 
     The converter writes the fence in the middle of a line, or without the
-    indentation of its list item, inside elements such as ``b`` and behind text
-    that ends in a list or quote marker. That matters only where code holds
-    something that could go live. The brackets of the text stay escaped.
+    indentation of its list item, inside elements such as ``b``. That matters
+    only where code holds something that could go live. The brackets of the text stay escaped.
     """
     fenced = _code_with_pre(pieces, in_cell=False)
     if not fenced or not _may_hold_live_code(pieces):
         return False
-    after_marker: set[int] = set()
-    seen: set[int] = set()
-    tail = ""
-    for piece in pieces:
-        if piece.code is None:
-            line = piece.text[-64:].rpartition("\n")[2]
-            if piece.kind != "text" or _MARKERS_RE.match(line) is None:
-                tail = ""
-            else:
-                tail = (tail + line)[-64:] if line == piece.text else line
-            continue
-        if piece.code.mem_id not in seen and _MARKER_END_RE.search(tail):
-            after_marker.add(piece.code.mem_id)
-        seen.add(piece.code.mem_id)
-        tail = ""
-    unsafe = [node for root, node in fenced.items() if root in after_marker or not _has_plain_fence(node)]
+    unsafe = [node for node in fenced.values() if not _has_plain_fence(node)]
     inert = str.maketrans({"[": sentinels["inert_open"], "]": sentinels["inert_close"]})
     for root in unsafe:
         inner = list(root.traverse())
@@ -451,10 +435,9 @@ class _MarkedText:
     characters end up next to each other.
     """
 
-    def __init__(self, sentinels: dict[str, str], *, may_be_table: bool) -> None:
+    def __init__(self, sentinels: dict[str, str]) -> None:
         self._sentinels = sentinels
         self._roles = {sentinel: role for role, sentinel in sentinels.items()}
-        self._may_be_table = may_be_table
         tick, slash = sentinels["tick"], sentinels["slash"]
         self._bang_re = re.compile(rf"{sentinels['bang']}(?:(?P<link>\[)|[*_~\\{slash}]*+(?P<open>{sentinels['open']}))")
         self._code_re = re.compile(r"`([^`]*+)`")
@@ -550,7 +533,7 @@ class _MarkedText:
             [match.start() for match in _IMAGE_OPENER_RE.finditer(text)]
             + [index for code in codes for index in (code.start(), code.end() - 1)]
         ) if guarded else []
-        broken = self._broken_codes(codes, guarded=guarded)
+        broken = self._broken_codes(text, codes, guarded=guarded)
         line_starts = {match.end() for match in self._line_start_re.finditer(text)}
         spaces: list[int] | None = None
         url = _BareUrl()
@@ -637,7 +620,7 @@ class _MarkedText:
         out.append(text[copied:])
         return "".join(out)
 
-    def _broken_codes(self, codes: list[re.Match[str]], *, guarded: bool) -> set[int]:
+    def _broken_codes(self, text: str, codes: list[re.Match[str]], *, guarded: bool) -> set[int]:
         """Starts of the code spans whose delimiters a reader would not pair as written.
 
         The converter writes neighbouring code without a gap, so when one holds
@@ -650,7 +633,7 @@ class _MarkedText:
         for code, following in zip(codes, codes[1:]):
             if code.end() == following.start() and (tick in code[1] or tick in following[1]):
                 broken |= {code.start(), following.start()}
-        if guarded and self._may_be_table:
+        if guarded and _TABLE_RULE_RE.search(text):
             broken |= {code.start() for code in codes if self._cell_end_re.search(code[1])}
         return broken
 
@@ -988,9 +971,7 @@ def convert_html_to_markdown(
     # CommonMark ends a line at "\r" too; give later passes the same lines.
     markdown = _markdown_content(result).replace("\r\n", "\n").replace("\r", "\n")
     if marked:
-        text = "".join(piece.text for piece in pieces if not piece.in_code)
-        may_be_table = "|" in text and "-" in text or tree.css_first("table") is not None
-        restorer = _MarkedText(sentinels, may_be_table=may_be_table)
+        restorer = _MarkedText(sentinels)
         if _code_with_pre(pieces, in_cell=True) and _may_hold_live_code(pieces):
             markdown = restorer.repair_fences(markdown)
         markdown = restorer.restore(markdown)
