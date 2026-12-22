@@ -1508,3 +1508,12 @@ def test_backslashes_before_emphasis_delimiters_in_escaped_image_stay_visible() 
 
     assert _images(markdown) == []
     assert _visible(markdown) == r"![\*x\*](u)"
+
+
+def test_cid_tagging_handles_oversized_marker_digit_runs(tmp_path: Path) -> None:
+    huge = "dlcid" + ("9" * 5_000) + "-"
+    html = f'<p><img src="cid:logo"> dlcid0- {huge}</p>'
+
+    body = _convert(tmp_path, _message(html, "html", logo=True), embed_inline_images=True)
+
+    assert body == f"![]({_DATA_URI}) dlcid0- {huge}"

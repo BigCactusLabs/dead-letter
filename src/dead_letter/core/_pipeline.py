@@ -225,7 +225,7 @@ _CID_REFERENCE_RE = re.compile(
 # decides whether an image match does.
 _CID_REFERENCE_START_RE = re.compile(rf"!\[|(?<!\\)(?:\\\\)*+\]|\({_CID_SCHEME}:")
 _CID_URL_START_RE = re.compile(rf"^\s*(?P<scheme>{_CID_SCHEME}):(?P<target>.*)$", re.DOTALL)
-_CID_TAG_RE = re.compile(r"dlcid(\d+)-", re.IGNORECASE)
+_CID_TAG_RE = re.compile(r"dlcid([0-9]+)-", re.IGNORECASE | re.ASCII)
 
 
 def _content_id_for(target: str, content_ids: Container[str]) -> str:
@@ -418,12 +418,11 @@ def _tag_cid_elements(
                 targets.append((node, url_attr, match.group("scheme"), match.group("target")))
     if not targets:
         return html, ""
-    used: set[int] = set()
+    used: set[str] = set()
     for haystack in (html, unescape(html), "".join("".join(text_parts).split()), *data_uris.values()):
-        for found in _CID_TAG_RE.findall(haystack):
-            used.add(int(found))
+        used.update(_CID_TAG_RE.findall(haystack))
     index = 0
-    while index in used:
+    while str(index) in used:
         index += 1
     tag = f"dlcid{index}-"
     for node, url_attr, scheme, rest in targets:
