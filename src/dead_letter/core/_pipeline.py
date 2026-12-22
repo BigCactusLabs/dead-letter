@@ -11,7 +11,7 @@ import sys
 import shutil
 import stat
 from collections import Counter, deque
-from collections.abc import Container, Generator, Iterator
+from collections.abc import Container, Generator, Iterable, Iterator
 from dataclasses import dataclass, replace
 from html import unescape
 from pathlib import Path, PurePath, PureWindowsPath
@@ -223,6 +223,7 @@ _CID_REFERENCE_RE = re.compile(
 # decides whether an image match does.
 _CID_REFERENCE_START_RE = re.compile(rf"!\[|\]|\({_CID_SCHEME}:")
 _CID_SCHEME_RE = re.compile(_CID_SCHEME)
+_CID_SCHEME_START_RE = re.compile(r"(?:[Cc](?:[Ii][Dd]?)?)?\Z")
 
 
 def _content_id_for(target: str, content_ids: Container[str]) -> str:
@@ -359,61 +360,68 @@ def _rewrite_inline_image_refs(
 _CID_MASK_RANGES = ((0xE000, 0xF900), (0xF0000, 0xFFFFE), (0x100000, 0x10FFFE))
 
 
-def _mask_cid_text(html: str) -> tuple[str, str] | None:
+def _mask_cid_text(html: str, content_ids: Iterable[str]) -> tuple[str, str] | None:
     """Hide each ``cid:`` that *html* spells in text, alt text or titles.
 
-    The colon becomes a private-use character that *html* does not hold, which
-    is returned with the new HTML, so that only the destinations of real
-    images and links read as references in the Markdown. Text split over
-    several elements counts as one text, without its white space. Returns the
-    HTML as it is and "" when there is no such text, and None when every
-    private-use character is taken.
+    A private-use character that neither *html* nor a Content-ID holds goes
+    behind the colon and is returned with the new HTML, so that only the
+    destinations of real images and links name a part in the Markdown. Text split over
+    several elements counts as one text, without its white space, and with and
+    without the alt text between them: the converter writes that as text in
+    some places. Returns the HTML as it is and "" when there is no such text,
+    and None when every private-use character is taken.
     """
     tree = parse_html(html)
     root = tree.root
     if root is None:
         return html, ""
     found: list[tuple[Any, str | None, str, list[int]]] = []
-    tail = ""
 
-    def colons(text: str) -> list[int]:
-        nonlocal tail
+    def colons(text: str, tails: set[str]) -> tuple[list[int], set[str]]:
+        """The positions behind each scheme in *text*, and the starts of one that it can end in.
+
+        *tails* are the starts that the text before it can end in.
+        """
         positions = []
         start = 0
         while (colon := text.find(":", start)) != -1:
             before = "".join(text[max(start, colon - 16):colon].split())
             if len(before) < 3:
-                before = "".join((tail + text[start:colon]).split())
-            if _CID_SCHEME_RE.fullmatch(before[-3:]):
-                positions.append(colon)
-            tail = ""
+                before = "".join(text[start:colon].split())
+            if any(_CID_SCHEME_RE.fullmatch((tail + before)[-3:]) for tail in tails):
+                positions.append(colon + 1)
+            tails = {""}
             start = colon + 1
-        tail = "".join((tail + text[start:]).split())[-3:]
-        return positions
+        rest = "".join(text[start:].split())[-3:]
+        return positions, {
+            start[0] for tail in tails if (start := _CID_SCHEME_START_RE.search((tail + rest)[-3:])) is not None
+        }
 
+    tails = {""}
     for node in root.traverse(include_text=True):
         if node.tag == "-text":
             text = node.text_content or ""
-            if positions := colons(text):
+            positions, tails = colons(text, tails)
+            if positions:
                 found.append((node, None, text, positions))
         elif node.tag in ("img", "a"):
-            outer = tail
-            for name in ("alt", "title"):
-                tail = ""
+            for name, before in (("alt", tails), ("title", {""})):
                 value = node.attributes.get(name) or ""
-                if positions := colons(value):
+                positions, after = colons(value, before)
+                if positions:
                     found.append((node, name, value, positions))
-            tail = outer
+                if name == "alt":
+                    tails = tails | after
     if not found:
         return html, ""
-    present = set(unescape(html))
+    present = set(unescape(html)).union(*content_ids)
     mask = next(
         (chr(code) for start, stop in _CID_MASK_RANGES for code in range(start, stop) if chr(code) not in present), None
     )
     if mask is None:
         return None
-    for node, name, text, positions in found:
-        parts = [text[begin + 1:end] for begin, end in zip([-1, *positions], [*positions, len(text)])]
+    for node, name, text, behind in found:
+        parts = [text[begin:end] for begin, end in zip([0, *behind], [*behind, len(text)])]
         if name is None:
             node.replace_with(mask.join(parts))
         else:
@@ -433,7 +441,7 @@ def _html_to_markdown_with_cids(
 ) -> Any:
     """Convert HTML to Markdown and rewrite the inline references of its elements."""
     rewrites = bool(stripped_cids or (options.embed_inline_images and parsed.inline_cid_to_data_uri))
-    masked = _mask_cid_text(html) if rewrites else (html, "")
+    masked = _mask_cid_text(html, parsed.inline_cid_to_data_uri.keys() | stripped_cids) if rewrites else (html, "")
     source, mask = masked or (html, "")
     result = _call_with_optional_flags(
         html_to_markdown,
@@ -450,9 +458,9 @@ def _html_to_markdown_with_cids(
         result.markdown, parsed, embed_inline_images=options.embed_inline_images, stripped_cids=stripped_cids
     )
     if mask:
-        result.markdown = result.markdown.replace(mask, ":")
+        result.markdown = result.markdown.replace(mask, "")
         if result.raw_html is not None:
-            result.raw_html = html if already_sanitized else result.raw_html.replace(mask, ":")
+            result.raw_html = html if already_sanitized else result.raw_html.replace(mask, "")
     return result
 
 
