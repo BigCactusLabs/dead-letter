@@ -45,6 +45,9 @@ _BARE_URL_RE = re.compile(r"(?:https?|ftp)://|www\.", re.IGNORECASE | re.ASCII)
 _BARE_URL_START_LENGTH = 8
 _URL_END_RE = re.compile(r"[ \t\n<]")
 _SPACE_RE = re.compile(r"[ \t\n]")
+# What makes a reader link one, up to the character that needs a backslash.
+_URL_SCHEME_RE = re.compile(r"(?:https?|ftp)(?=:)|www(?=\.)", re.IGNORECASE)
+_URL_MARKUP_RE = re.compile(r"(?<!\\)(\\*+)((?!(?<=[^\W_])_++[^\W_])[*_~]|[][])")
 # The least indentation that can continue a list item: a one-character marker
 # and one space. A line further left ends every list item, unless it goes on
 # with the text of one.
@@ -253,6 +256,10 @@ class _Reach:
             elif opened:
                 self._closers[opened.pop()] = match.start()
 
+    def closer(self, start: int) -> int | None:
+        """The closing ``)`` matching the ``(`` at *start* without white space between them."""
+        return self._closers.get(start)
+
     def end(self, start: int) -> int:
         """The end of what follows the "(" right before *start*."""
         if (closer := self._closers.get(start - 1)) is not None:
@@ -284,8 +291,11 @@ class _ImageText:
     A code span stays as written only when every Markdown reader sees the same
     span. That needs an opener and a closer on one line, no earlier backtick
     run of the paragraph left open, no ``|`` that could split the line into
-    table cells, no link destination or title that could hold a backtick, and
-    no bare URL right before it.
+    table cells, and no link destination or title that could hold a backtick.
+
+    A bare URL would take in such a code span or a backslash right behind it.
+    It gets a backslash behind its scheme, which keeps it from being a link.
+    The rest of the word was part of it and stays literal.
     """
 
     __slots__ = ("_certain", "_depth")
@@ -311,30 +321,44 @@ class _ImageText:
         out: list[str] = []
         copied = 0
         position = read = 0
-        # A "<" can come out as an entity, which a URL takes in.
+        # A "<" can come out as an entity, which a URL takes in. One that is
+        # open starts behind the last escape, so it is not in *out* yet.
         url = _BareUrl(through_tags=True)
+        has_url = _BareUrl.starts_in(line)
         reach: _Reach | None = None
-        literal_to = 0
+        literal_to = word_end = open_brackets = 0
+
+        def end_url() -> None:
+            nonlocal literal_to, word_end
+            if position > word_end:
+                space = _SPACE_RE.search(line, position)
+                word_end = space.start() if space is not None else len(line)
+            literal_to = max(literal_to, word_end)
+            url.end()
+
         while (token := (_IMAGE_TEXT_RE if self._depth or position < literal_to else _IMAGE_TOKEN_RE).search(line, position)):
             position = token.end()
+            if has_url:
+                url.read(line[read:token.start()])
+                read = token.start()
             if token["ticks"] is not None:
                 # A backslash escapes the first backtick of the run only.
                 start = token.start("ticks") + len(token["slashes"]) % 2
-                if runs is None or not self._certain:
-                    continue
-                url.read(line[read:start])
-                read = start
-                if url.open:
-                    # Some readers link the URL together with the backticks.
-                    self._certain = False
-                if start == position:
+                if runs is None or not self._certain or start == position:
                     continue
                 closer = runs.closer(position - start, position)
                 if closer is None:
                     self._certain = False
-                elif self._certain:
-                    position = read = closer + position - start
-                    url.end()
+                    continue
+                closer += position - start
+                if url.open:
+                    out += (_unlinked(line[copied:start]), line[start:closer])
+                    copied = position = closer
+                    end_url()
+                else:
+                    out.append(line[copied:closer])
+                    copied = closer
+                position = read = closer
                 continue
             if token["opener"] is not None:
                 escaped = "\\" * (2 * len(token["slashes"])) + "!" + "\\" * (2 * len(token["inner"])) + "\\["
@@ -353,13 +377,46 @@ class _ImageText:
                     reach = reach or _Reach(line)
                     literal_to = reach.end(position + 1)
             else:
+                if len(token["slashes"]) % 2 == 0 and not url.open:
+                    if token["bracket"] == "[":
+                        open_brackets += 1
+                    elif token["bracket"] == "]" and open_brackets:
+                        open_brackets -= 1
+                        if line.startswith("(", position):
+                            reach = reach or _Reach(line)
+                            closer = reach.closer(position)
+                            if (
+                                closer is not None
+                                and "![" not in line[position:closer]
+                                and "`" not in line[position:closer]
+                                and "<" not in line[position:closer]
+                            ):
+                                self._certain = False
+                                out.append(line[copied:closer + 1])
+                                copied = read = position = closer + 1
+                                url.end()
+                                continue
                 if token["bracket"] == "]" and line.startswith(("(", ":"), position):
                     self._certain = False
                 continue
-            out += (line[copied:token.start()], escaped)
-            copied = position
+            before = line[copied:token.start()]
+            out += (_unlinked(before) if url.open else before, escaped)
+            copied = read = position
+            if url.open:
+                end_url()
         out.append(line[copied:])
         return "".join(out)
+
+
+def _unlinked(text: str) -> str:
+    """*text* with the bare URLs of its last word kept from being links, and their suffix literal."""
+    word = max(text.rfind(" "), text.rfind("\t")) + 1
+    match = _BARE_URL_RE.search(text, word)
+    if match is None:
+        return text
+    start = match.start()
+    escaped = _URL_MARKUP_RE.sub(r"\1\1\\\2", text[start:])
+    return text[:start] + _URL_SCHEME_RE.sub(r"\g<0>\\", escaped)
 
 
 def escape_image_text(text: str) -> str:

@@ -15,7 +15,7 @@ from dead_letter.core._html_parser import parse_html
 from dead_letter.core.code_fences import _CodeFenceTracker
 from dead_letter.core.forwarding import OUTLOOK_HEADER_LABELS
 from dead_letter.core.html_conversation import _BLOCK_TAGS, _unwrap_preserving_boundaries
-from dead_letter.core.plain_fences import _BareUrl, _Reach, escape_image_text
+from dead_letter.core.plain_fences import _BARE_URL_RE, _URL_SCHEME_RE, _BareUrl, _Reach, escape_image_text
 from dead_letter.core.render import _SAFE_AUTOLINK_RE
 
 if TYPE_CHECKING:
@@ -77,6 +77,8 @@ _LATER_ITEM_RE = re.compile(r"([ \t>]*+)(?!1[.)])\d{1,9}[.)] [-+*>\d.) ]*")
 # Blank lines, which end every inline construct, behind any quote markers.
 _PARAGRAPH_BREAK_RE = re.compile(r"(\n(?:[ \t>]*+\n)++)")
 _IMAGE_OPENER_RE = re.compile(r"!\[")
+# A "|" that is not escaped.
+_CELL_END_RE = re.compile(r"(?<!\\)(?:\\\\)*+\|")
 # The end of a link or image the converter wrote, or an autolink.
 _LINK_END_RE = (
     r"\]\((?:<[^<>\n]*+>|(?:\\.|[^\s\\()]|\((?:\\.|[^\s\\()])*+\))*+)"
@@ -94,7 +96,7 @@ _BLOCK_MARKER_RE = re.compile(r"^([ \t]*+\d{0,9}+)(?=[-+#>=:.)])", re.MULTILINE)
 _INLINE_MARKUP = r"(?P<word>(?<=[^\W_])_++(?=[^\W_]))|[][*_~|<`{}]|&(?=\#?\w*+(?:;|\Z))"
 _INLINE_MARKUP_RE = re.compile(_INLINE_MARKUP.format(""))
 # Elements the converter writes as delimiters around their text.
-_EMPHASIS_TAGS = frozenset({"b", "strong", "i", "em"})
+_EMPHASIS_TAGS = frozenset({"b", "strong", "i", "em", "s", "del", "strike", "mark", "var", "dfn", "q"})
 # A bracket that text can turn into a link of its own.
 _LABEL_END_RE = re.compile(r"\][(\[:]|\\[][]")
 _LABEL_LESS_RE = re.compile(r"<(?=\S|\Z)")
@@ -104,30 +106,31 @@ _TITLE_MARKUP_RE = re.compile(r"[][`\\<]")
 _TITLE_LINK_RE = re.compile(r"\](?=[(\[])")
 # Elements that show up in a link label without any text.
 _SHOWN_TAGS = frozenset({"a", "hr", "li"})
-# What makes a reader link a bare URL, up to the character that needs a backslash.
-_URL_SCHEME_RE = re.compile(r"(?:https?|ftp)(?=:)|www(?=\.)", re.IGNORECASE)
 # Where a reader that links bare URLs starts one for sure.
 _GFM_URL_START_RE = re.compile(r"(?<![^\W_])https?://|(?<![^\s*_~(])www\.", re.IGNORECASE)
 # A backslash of an alt text that is escaped, and the character it was in front of.
 _ALT_ESCAPE_RE = re.compile(r"(?<!\\)(\\++)(?=[!-/:-@[^-`{-~])")
-# A bare URL takes in the backslash of an escaped delimiter and can leave the
-# delimiter out, which is then live.
-_ESCAPED_DELIMITER_RE = re.compile(r"\\[*_~]")
 _URL_WORD_RE = re.compile(r"[^\s<]++")
-# A run of characters that can delimit emphasis, unless the converter may have
-# to escape it as a block marker, or one between letters or digits.
-_DELIMITER_RE = re.compile(r"(?P<kept>(?<!\S)(?:~++|([*_])\2*+(?!\S))|(?<=[^\W_])_++(?=[^\W_]))|[*_~]")
+# A character that can delimit emphasis, with the backslashes before it, unless
+# the converter may have to escape it as a block marker, or one between letters
+# or digits.
+_DELIMITER_RE = re.compile(
+    r"(?P<kept>(?<!\S)(?:~++|([*_])\2*+(?!\S))|(?<=[^\W_])_++(?=[^\W_]))|(?<!\\)(?P<slashes>\\*+)(?P<char>[*_~])"
+)
+# An odd run of backslashes before a character that the converter escapes in
+# some code, but not behind such a run.
+_CODE_ESCAPE_RE = re.compile(r"(?<!\\)(?:\\\\)*+\\(?=[][|])")
 # The roles a text character can have, and the character: what can spell an
-# image or a code span outside code, a delimiter of emphasis, a backslash before
-# any of these, a mark in front of a character that is escaped wherever it ends
-# up, a backtick inside code, and a "<", also one that a bare URL runs up to.
+# image or a code span outside code, a backslash before any of these, a mark in
+# front of a character that is escaped wherever it ends up, one in front of a
+# character that may have to be, which the converter still sees, a backtick
+# inside code, and a "<", also one that a bare URL runs up to.
 _ROLES = {
-    "bang": "!", "open": "[", "close": "]", "tick": "`", "star": "*", "under": "_", "tilde": "~", "slash": "\\",
-    "inert": "", "code_tick": "`", "less": "<", "url_less": "<",
+    "bang": "!", "open": "[", "close": "]", "tick": "`", "slash": "\\", "inert": "", "soft": "",
+    "code_tick": "`", "less": "<", "url_less": "<",
 }
-_DELIMITER_ROLES = {"*": "star", "_": "under", "~": "tilde"}
 _TEXT_ROLES = {"!": "bang", "[": "open", "]": "close", "`": "tick", "<": "less"}
-_CODE_ROLES = {"`": "code_tick", "\\": "slash"}
+_CODE_ROLES = {"`": "code_tick"}
 
 
 def _flatten_deep_html_tree(
@@ -368,6 +371,14 @@ def _may_hold_live_code(pieces: list[_Piece]) -> bool:
     return _LIVE_CODE_RE.search("".join(piece.text for piece in pieces if piece.in_code)) is not None
 
 
+def _shows_escapes(pieces: list[_Piece]) -> bool:
+    """Whether text outside code can get an escape."""
+    return any(
+        not piece.in_code and _TITLE_MARKUP_RE.search(piece.text) or piece.kind != "text" and _attribute_changes(piece)
+        for piece in pieces
+    )
+
+
 def _unwrap_unsafe_fences(tree: LexborHTMLParser, pieces: list[_Piece], sentinels: dict[str, str]) -> bool:
     """Make text of each ``pre`` whose fence a Markdown reader could misread.
 
@@ -378,10 +389,13 @@ def _unwrap_unsafe_fences(tree: LexborHTMLParser, pieces: list[_Piece], sentinel
     characters, and nothing in it is markup.
 
     A fence behind an emphasis delimiter does not end where the element does:
-    a reader takes all that follows for code too. That text stays literal.
+    a reader takes all that follows for code too, and would show the escapes
+    in it. That text stays literal.
     """
     fenced = _code_with_pre(pieces, in_cell=False)
-    if not fenced or not _may_hold_live_code(pieces):
+    if not fenced or not _may_hold_live_code(pieces) and not (
+        any(_inside(root, _EMPHASIS_TAGS) for root in fenced.values()) and _shows_escapes(pieces)
+    ):
         return False
     after_marker: set[int] = set()
     seen: set[int] = set()
@@ -414,7 +428,7 @@ def _unwrap_unsafe_fences(tree: LexborHTMLParser, pieces: list[_Piece], sentinel
         elif not literal:
             continue
         if piece.kind == "link":
-            if piece.node.attributes.get("href") is not None:
+            if piece.node.attributes.get("href") is not None and not _inside(piece.node, _CODE_TEXT_TAGS):
                 links.append(piece.node)
         elif piece.node.tag == "img":
             piece.node.attrs["alt"] = _inert_text(piece.text, sentinels)
@@ -430,7 +444,8 @@ def _unwrap_unsafe_fences(tree: LexborHTMLParser, pieces: list[_Piece], sentinel
         for node in list(root.traverse()):
             if node.tag == "pre":
                 _unwrap_preserving_boundaries(node, in_pre=False)
-            elif node.tag in _CODE_TEXT_TAGS:
+            elif node.tag in _CODE_TEXT_TAGS or node.tag in _EMPHASIS_TAGS and node.tag != "q":
+                # A fence shows no emphasis, and text might show its delimiters.
                 node.unwrap()
     return bool(unsafe)
 
@@ -446,10 +461,14 @@ def _has_plain_fence(node: LexborNode) -> bool:
 
 
 def _inert_text(text: str, sentinels: dict[str, str]) -> str:
-    """*text* marked so that every character that could be markup comes back escaped."""
+    """*text* marked so that every character that could be markup comes back escaped.
+
+    A bare URL gets a mark too, since it was not one for a reader before.
+    """
     inert = sentinels["inert"]
     text = _INLINE_MARKUP_RE.sub(lambda found: found.group() if found["word"] else inert + found.group(), text)
-    return _BLOCK_MARKER_RE.sub(rf"\1{inert}", text).replace("\\", sentinels["slash"])
+    text = _BLOCK_MARKER_RE.sub(rf"\1{inert}", text).replace("\\", sentinels["slash"])
+    return _BARE_URL_RE.sub(rf"{sentinels['soft']}\g<0>", text)
 
 
 def _mark_labels(pieces: list[_Piece], sentinels: dict[str, str]) -> bool:
@@ -511,8 +530,45 @@ def _inside(node: LexborNode, tags: frozenset[str]) -> bool:
     return parent is not None
 
 
-def _needs_marks(pieces: list[_Piece], fenced: dict[int, LexborNode]) -> bool:
+_INLINE_BREAK_TAGS = _BLOCK_TAGS | _CELL_TAGS | {"br", "hr", "li", "tr", "table", "thead", "tbody", "tfoot"}
+
+
+def _bare_url_touches_element(tree: LexborHTMLParser) -> bool:
+    """Whether a bare URL in text runs directly into a link, image or inline code without white space."""
+    root = tree.root
+    if root is None:
+        return False
+    url = _BareUrl()
+    stack: list[tuple[LexborNode | None, bool]] = [(root, False)]
+    while stack:
+        node, in_code = stack.pop()
+        if node is None:
+            url.end()
+            continue
+        if node.next is not None:
+            stack.append((node.next, in_code))
+        tag = node.tag
+        if tag == "-text":
+            if not in_code:
+                url.read((node.text_content or "").replace("\r", " "))
+            continue
+        if tag in _INLINE_BREAK_TAGS:
+            url.end()
+        elif url.open and not in_code and (
+            tag == "img" or tag == "a" and node.attributes.get("href") is not None or tag in _CODE_TEXT_TAGS
+        ):
+            return True
+        if node.child is not None:
+            if tag in _INLINE_BREAK_TAGS:
+                stack.append((None, False))
+            stack.append((node.child, in_code or tag in _CODE_TEXT_TAGS))
+    return False
+
+
+def _needs_marks(pieces: list[_Piece], fenced: dict[int, LexborNode], *, url_touches: bool = False) -> bool:
     """Whether text of the document could spell an image or change how code is read."""
+    if url_touches:
+        return True
     text = "".join(piece.text for piece in pieces if not piece.in_code)
     links = any(piece.kind == "link" for piece in pieces)
     if "!" in text and ("[" in text or links):
@@ -533,28 +589,50 @@ def _may_open_fence(pieces: list[_Piece]) -> bool:
     return any(text[-1] == following[0] in "`~" for text, following in zip(texts, texts[1:]))
 
 
-def _marked_text(piece: _Piece, sentinels: dict[str, str]) -> str:
+def _may_be_literal(pieces: list[_Piece], *, url_touches: bool = False) -> bool:
+    """Whether escapes could take a delimiter of emphasis out of a construct in which it was not markup.
+
+    That takes a bracket or a backtick, or a bare URL that a reader no longer
+    links because of an escape, code, link or image behind it.
+    """
+    if url_touches:
+        return True
+    text = "".join(piece.text for piece in pieces if not piece.in_code)
+    if any(mark in text for mark in ("[", "]", "`", "~~~")) or any("`" in piece.text for piece in pieces if piece.in_code):
+        return True
+    return _BareUrl.starts_in(text) and ("!" in text or any(piece.in_code for piece in pieces))
+
+
+def _marked_text(piece: _Piece, sentinels: dict[str, str], *, soft: bool) -> str:
     """The text of *piece* with its marked characters replaced by their sentinels.
 
     A run of backslashes is marked when a marked character other than "<"
     follows it, or when it ends an alt text: the converter does not know what
-    comes behind it.
+    comes behind it. It has to see a delimiter of emphasis, which it escapes
+    in some places, and the backslashes of code. With *soft*, these get a mark
+    in front of them where it matters what the converter does.
     """
     if piece.in_code:
         roles = _CODE_ROLES
     else:
         roles = _TEXT_ROLES
     marked = {char: sentinels[role] for char, role in roles.items() if role in sentinels}
-    if piece.in_code or "slash" not in sentinels:
+    if "slash" not in sentinels:
         return piece.text.translate(str.maketrans(marked))
+    if piece.in_code:
+        mark_code = soft or (_CELL_END_RE.search(piece.text) is not None and _LIVE_CODE_RE.search(piece.text) is not None)
+        text = _CODE_ESCAPE_RE.sub(rf"{sentinels['soft']}\g<0>", piece.text) if mark_code else piece.text
+        return text.translate(str.maketrans(marked))
     text, end = piece.text, ""
     if piece.node.tag == "img":
         text, end = _ALT_ESCAPE_RE.sub(rf"\1{sentinels['inert']}", text), r"|\Z"
-        text = re.sub(r"\\\Z", lambda _: sentinels["inert"] + "\\", text)
-    delimiters = {char: sentinels[role] for char, role in _DELIMITER_ROLES.items()}
-    if any(char in text for char in delimiters):
-        text = _DELIMITER_RE.sub(lambda found: found.group() if found["kept"] else delimiters[found.group()], text)
-    before = "".join(char for char in marked if char != "<") + "".join(delimiters.values()) + sentinels["inert"]
+    if soft and any(char in text for char in "*_~"):
+        mark = sentinels["soft"]
+        text = re.sub(
+            rf"(?<!{sentinels['inert']})(?:{_DELIMITER_RE.pattern})",
+            lambda found: found.group() if found["kept"] else found["slashes"] + mark + found["char"], text,
+        )
+    before = "".join(char for char in marked if char != "<") + sentinels["inert"] + sentinels["soft"]
     text = re.sub(rf"(?<!\\)\\++(?=[{re.escape(before)}]{end})", lambda run: sentinels["slash"] * len(run.group()), text)
     return text.translate(str.maketrans(marked))
 
@@ -618,30 +696,26 @@ class _MarkedText:
     def __init__(self, sentinels: dict[str, str]) -> None:
         self._sentinels = sentinels
         self._roles = {sentinel: role for role, sentinel in sentinels.items()}
-        tick, slash = sentinels["tick"], sentinels["slash"]
-        delimiters = "".join(sentinels[role] for role in _DELIMITER_ROLES.values())
+        slash, soft = sentinels["slash"], sentinels["soft"]
         self._bang_re = re.compile(
-            rf"{sentinels['bang']}(?:(?P<link>\[)|[*_~\\{delimiters}{slash}]*+(?P<open>{sentinels['open']}))"
+            rf"{sentinels['bang']}(?:(?P<link>\[)|[*_~\\{soft}{slash}]*+(?P<open>{sentinels['open']}))"
         )
         self._code_re = re.compile(r"`([^`]*+)`")
         self._link_end_re = re.compile(_LINK_END_RE)
         self._token_re = re.compile(
-            rf"(?P<code>`[^`]*+`)|(?P<link>{_LINK_END_RE})|(?P<escape>\\[\\[])|(?P<label>\[)|{slash}++"
-            rf"|{sentinels['inert']}(?P<literal>[^\\]?)|[{''.join(sentinels.values())}]"
+            rf"(?P<code>`[^`]*+`)|(?P<link>{_LINK_END_RE})|(?P<escape>\\[\\[|&])|(?P<label>\[)|{slash}++"
+            rf"|{sentinels['inert']}(?P<literal>[^\\]?)|{soft}(?P<soft>\\*+[*_~])|[{''.join(sentinels.values())}]"
         )
         # What the text of a bare URL is until it is known to stay one.
-        in_url = {sentinels[role]: char for char, role in {**_TEXT_ROLES, **_DELIMITER_ROLES}.items() if char not in "!<"}
-        self._in_url = str.maketrans(in_url)
-        self._out_of_url = str.maketrans({sentinel: f"\\{char}" for sentinel, char in in_url.items()})
+        in_url = {sentinels[role]: char for char, role in _TEXT_ROLES.items() if char not in "!<"}
+        self._in_url = str.maketrans({**in_url, soft: ""})
+        self._in_url_re = re.compile(rf"{soft}(?P<soft>\\*+[*_~])|[{''.join(in_url)}]")
         self._line_start_re = re.compile(r"^(?:[ \t>]|(?:[-+*]|\d{1,9}[.)])(?=[ \t]))*+", re.MULTILINE)
-        # Whether a "<" ends a URL, for text whose end can go on as a tag.
-        self._tag_start_re = re.compile(rf"[/!?{sentinels['bang']}]|[A-Za-z][A-Za-z0-9-]*+(?=[\s/>]|\Z)")
-        self._cell_end_re = re.compile(rf"(?<!\\)\||{slash}\\\|")
         self._tag_re = re.compile(rf"{sentinels['less']}[A-Za-z/?{sentinels['bang']}]")
-        self._fence_tick_re = re.compile(rf"{tick}{{3}}")
-        # In code turned into text; a backslash there comes from the converter.
+        self._fence_tick_re = re.compile(rf"{sentinels['tick']}{{3}}")
+        # In code turned into text.
         self._code_text_re = re.compile(
-            rf"(?P<space>\s++)|\\.|!\Z|{_INLINE_MARKUP.format(slash + sentinels['code_tick'])}"
+            rf"(?P<space>\s++)|(?P<own>{soft}?)(?P<slashes>\\++)(?P<escaped>[][|]?)|!\Z|{_INLINE_MARKUP.format(sentinels['code_tick'])}"
         )
 
     def repair_fences(self, markdown: str) -> str:
@@ -710,6 +784,9 @@ class _MarkedText:
         is literal all of the paragraph are.
         """
         source = text
+        fence = _TILDE_FENCE_RE.search(text)
+        # What is behind a fence that is text now was code.
+        fenced_from = fence.end() if fence is not None else len(text)
         text = _TILDE_FENCE_RE.sub(r"\g<0>\\", text)
         if self._token_re.search(text) is None:
             return text
@@ -733,6 +810,8 @@ class _MarkedText:
                 # The converter joins neighbouring code, also around a backtick.
                 or self._sentinels["code_tick"] in text and (f"{tick}`" in text or f"`{tick}" in text)
             )
+            # Between two of them, the backslash that keeps a URL from being a link would show.
+            guarded = guarded or any(_has_escape_behind_url(word, self._sentinels["slash"]) for word in text.split())
         # Positions a link destination or title may not take in.
         kept = sorted(
             [match.start() for match in _IMAGE_OPENER_RE.finditer(text)]
@@ -765,36 +844,64 @@ class _MarkedText:
         in_alt = False
         # The part of the output that the bare URL starts in, and whether text
         # that is literal now spells one, which did not go on past its end before.
+        # *changed* says that an escape is in the last word of the output, so a
+        # URL behind it was not one before either.
         opened = 0
-        spelled = False
+        spelled = changed = False
         whole = _BareUrl(through_tags=True)
+        has_url = _BareUrl.starts_in(text)
+
+        def end_url() -> None:
+            """Keep the bare URL that the output ends in from taking in what comes next.
+
+            The rest of the word was part of it, so that stays literal.
+            """
+            nonlocal literal_to
+            if url.open:
+                self._unlink(out, opened, len(out))
+                url.end()
+                space = bisect_left(spaces, end)
+                literal_to = max(literal_to, spaces[space] if space < len(spaces) else len(text))
+
+        def escape(escaped: str) -> None:
+            nonlocal changed
+            end_url()
+            out.append(escaped)
+            changed = True
+
         for token in self._token_re.finditer(text):
             start, end = token.span()
             out.append(text[copied:start])
+            changed = changed and _WHITESPACE_RE.search(out[-1]) is None
+            if start > fenced_from:
+                literal_to = len(text)
             if not url.open:
                 opened, spelled = len(out) - 1, False
             literal_end = start if depth or 0 <= first_tick < copied < last_tick else max(copied, literal_to)
             spelled = spelled or _BareUrl.starts_in(text[copied:min(literal_end, start)])
             spelled = spelled and _GFM_URL_START_RE.search(text, literal_end, start) is None
-            url.read(out[-1])
-            whole.read(out[-1])
+            if has_url:
+                url.read(out[-1])
+                whole.read(out[-1])
             copied = end
             if token["code"]:
                 content = token["code"][1:-1]
-                if start in broken or url.open:
+                if start in broken:
                     shown = self._as_text(content, whole, line_start=start in line_starts)
                     word = _URL_WORD_RE.match(shown)
-                    if url.open and word and _ESCAPED_DELIMITER_RE.search(word.group()):
-                        self._unlink(out, opened, len(out))
-                        url.end()
+                    if word and "\\" in word.group():
+                        end_url()
                     out.append(shown)
+                    changed = True
                     if not url.open:
                         opened = len(out) - 1
                     spelled = True
                     url.read(out[-1])
                 else:
+                    if _trailing_backslashes(out) % 2:
+                        escape("\\")
+                    end_url()
                     out.append(self._as_code(content))
-                    url.end()
                     whole.read(out[-1])
                     # Some readers do not find the end of a label behind this.
                     if labels and self._sentinels["code_tick"] in content:
@@ -807,19 +914,25 @@ class _MarkedText:
                 in_alt = False
                 opener = labels.pop() if token["link"][0] == "]" and labels else None
                 if opener and (any(opener[:2]) or url.open and _has_open_pair(text[opener[2]:start])):
+                    if not url.open:
+                        opened, spelled = len(out) - 1, False
                     # Some readers take a "<" between parentheses into the URL.
                     url.read(token["link"].replace("<", ""))
-                    opened, spelled = len(out) - 1, shown != token["link"]
+                    spelled = spelled or shown != token["link"]
                 else:
                     url.end()
                 continue
             if token["escape"]:
+                if spelled:
+                    end_url()
                 out.append(token["escape"])
                 url.read(out[-1])
                 whole.read(out[-1])
                 continue
             if token["label"]:
-                if url.open and spelled:
+                if spelled or changed:
+                    end_url()
+                elif url.open:
                     self._unlink(out, opened, len(out))
                     url.end()
                 in_alt = text[start - 1:start] == "!"
@@ -832,41 +945,38 @@ class _MarkedText:
             if role == "inert":
                 # Nothing is left to do where the converter put its own backslash.
                 char = self._plain(token["literal"])
-                if char in _DELIMITER_ROLES and url.open:
-                    self._unlink(out, opened, len(out))
-                    url.end()
-                if char:
-                    out.append(self._escaped(char, whole))
-                    spelled = spelled or char in "]<"
+                if char or behind == "\\":
+                    escape(self._escaped(char, whole) if char else "")
                 if char == "\\":
                     literal_to = max(literal_to, end + 1)
                 if char == "]" and behind == "(":
                     literal_to = max(literal_to, reach.end(end + 1))
             elif role == "slash":
-                out.append("\\\\" * (end - start))
+                escape("\\\\" * (end - start))
             elif role == "bang":
-                out.append("\\!" if start in before_link else "!")
-            elif role in _DELIMITER_ROLES.values():
+                if start in before_link:
+                    escape("\\!")
+                else:
+                    out.append("!")
+            elif role == "soft" and not token["soft"]:
+                changed = True
+            elif role == "soft":
                 if literal and not delimiters_literal:
                     # The other one of its pair could now find another partner.
                     return self._paragraph(source, delimiters_literal=True)
-                literal = delimiters_literal
-                if literal and url.open:
-                    self._unlink(out, opened, len(out))
-                    url.end()
-                out.append(f"\\{_ROLES[role]}" if literal else token.group() if url.open else _ROLES[role])
-            elif role in ("open", "close") and in_alt:
-                out.append("\\" + _ROLES[role])
-            elif role == "open":
-                if start in openers or depth or start == label:
-                    out.append("\\[")
-                    depth += 1
-                elif literal:
-                    out.append("\\[")
+                if delimiters_literal:
+                    escape(_escaped_once(token["soft"]))
                 else:
-                    if url.open and spelled:
-                        self._unlink(out, opened, len(out))
-                        url.end()
+                    out.append(token.group())
+            elif role in ("open", "close") and in_alt:
+                escape("\\" + _ROLES[role])
+            elif role == "open":
+                if spelled:
+                    end_url()
+                if literal or start < literal_to or start in openers or start == label:
+                    escape("\\[")
+                    depth += depth > 0 or start in openers or start == label
+                else:
                     out.append(token.group() if url.open else "[")
                     if labels:
                         labels[-1][0] += 1
@@ -875,7 +985,7 @@ class _MarkedText:
                 # This ends a URL where the "(" or "[" does not get a backslash.
                 spelled = spelled or behind in ("(", self._sentinels["open"])
                 if literal:
-                    out.append("\\]")
+                    escape("\\]")
                     depth -= depth > 0
                     if closes:
                         label = end
@@ -887,37 +997,50 @@ class _MarkedText:
                         else:
                             labels[-1][1] = True
                     if kept and behind in ("(", ":") and _takes_in(text, end + 1, kept, spaces):
-                        out.append("\\")
+                        escape("\\")
                         closes = True
                 if closes and behind in ("(", ":"):
                     literal_to = max(literal_to, reach.end(end + 1))
             elif role == "tick":
-                fence = start in line_starts and self._fence_tick_re.match(text, start) is not None
-                out.append("\\`" if guarded or fence else token.group() if url.open else "`")
-            elif literal and behind.strip():
-                # A single backslash of the text is still as written here.
-                run = len(out[-1]) - len(out[-1].rstrip("\\"))
-                out.append("\\" * (run % 2) + self._escaped("<", whole))
-                spelled = True
+                if start in line_starts and self._fence_tick_re.match(text, start) is not None:
+                    literal_to = len(text)
+                    escape("\\`")
+                elif guarded:
+                    escape("\\`")
+                else:
+                    out.append(token.group() if url.open else "`")
             else:
+                if (len(out[-1]) - len(out[-1].rstrip("\\"))) % 2 and not _SAFE_AUTOLINK_RE.match(
+                    "<" + self._plain(text[end:end + _MAX_AUTOLINK_LENGTH])
+                ):
+                    # A single backslash of the text is still as written here.
+                    escape("\\")
+                if literal and behind.strip():
+                    escape(self._escaped("<", whole))
+                    continue
+                if in_alt or spelled and _TAG_START_RE.match(text, end) is None:
+                    end_url()
                 out.append(self._sentinels["url_less"] if whole.open else token.group())
                 spelled = True
-                if self._tag_start_re.match(text, end) is None:
-                    url.end()
         out.append(text[copied:])
         return "".join(out).translate(self._in_url)
 
     def _unlink(self, out: list[str], start: int, stop: int) -> None:
         """Keep a reader from linking the bare URLs in the last word of the parts *start* to *stop* of *out*.
 
-        Next to an escape, such a URL can take in the "[" of a link or image
-        that follows without a space, which was live without the escape. The
-        text of the word becomes literal, as it was in the URL.
+        Such a URL would take in and show the backslash of an escape behind it,
+        and the delimiter of code or the "[" of a link. The text of the word
+        becomes literal, as it was in the URL.
         """
+        def literal(found: re.Match[str]) -> str:
+            return _escaped_once(found["soft"] or self._plain(found.group()))
+
         for index in range(stop - 1, start - 1, -1):
             part = out[index]
+            if index > start and part.startswith("]("):
+                continue  # Without the URL before it, this link is one for every reader.
             word = len(part) - len(_WHITESPACE_RE.split(part)[-1])
-            out[index] = part[:word] + _URL_SCHEME_RE.sub(r"\g<0>\\", part[word:]).translate(self._out_of_url)
+            out[index] = part[:word] + self._in_url_re.sub(literal, _URL_SCHEME_RE.sub(r"\g<0>\\", part[word:]))
             if word:
                 break
 
@@ -926,8 +1049,7 @@ class _MarkedText:
 
         The converter writes neighbouring code without a gap, so when one holds
         a backtick their delimiters can join into a run that closes nothing. A
-        "|" that the converter left alone, or whose escape follows a backslash
-        of the sender, ends a table cell even inside code.
+        "|" that the converter left alone ends a table cell even inside code.
         """
         broken: set[int] = set()
         tick = self._sentinels["code_tick"]
@@ -935,7 +1057,7 @@ class _MarkedText:
             if code.end() == following.start() and (tick in code[1] or tick in following[1]):
                 broken |= {code.start(), following.start()}
         if guarded and _TABLE_RULE_RE.search(text):
-            broken |= {code.start() for code in codes if self._cell_end_re.search(code[1])}
+            broken |= {code.start() for code in codes if _CELL_END_RE.search(code[1])}
         return broken
 
     def _as_code(self, content: str) -> str:
@@ -963,8 +1085,13 @@ class _MarkedText:
             copied = found.end()
             if found["space"]:
                 out.append(" ")
-            elif found["word"] or found.group()[0] == "\\":
+            elif found["word"]:
                 out.append(found.group())
+            elif found["slashes"]:
+                # Of an odd run that has no mark, the last one is the converter's.
+                run = len(found["slashes"])
+                run -= bool(found["escaped"] and not found["own"] and run % 2)
+                out.append("\\\\" * run + ("\\" + found["escaped"] if found["escaped"] else ""))
             else:
                 out.append(self._escaped(self._plain(found.group()), url))
             url.read(out[-1])
@@ -972,8 +1099,9 @@ class _MarkedText:
         url.read(out[-1])
 
         def unlinked(word: re.Match[str]) -> str:
-            escaped = _ESCAPED_DELIMITER_RE.search(word.group())
-            return _URL_SCHEME_RE.sub(r"\g<0>\\", word.group()) if escaped else word.group()
+            if not _has_escape_behind_url(word.group()):
+                return word.group()
+            return _URL_SCHEME_RE.sub(r"\g<0>\\", word.group())
 
         text = _URL_WORD_RE.sub(unlinked, "".join(out))
         return _BLOCK_MARKER_RE.sub(r"\1\\", text, count=1) if line_start else text
@@ -987,9 +1115,35 @@ class _MarkedText:
 
         def literal(found: re.Match[str]) -> str:
             char = _ROLES[self._roles[found.group()]]
+            if not char and link_end.startswith("\\", found.end()):
+                return ""  # The converter put its own backslash.
             return "&lt;" if char == "<" else f"\\{char}"
 
         return re.sub(f"[{''.join(self._sentinels.values())}]", literal, link_end)
+
+
+def _has_escape_behind_url(word: str, slash: str = "\\") -> bool:
+    """Whether a bare URL in *word* goes on to a backslash, or to *slash*, which stands for one."""
+    start = _BARE_URL_RE.search(word)
+    return start is not None and ("\\" in word[start.end():] or slash in word[start.end():])
+
+
+def _trailing_backslashes(parts: list[str]) -> int:
+    """Count consecutive trailing backslashes across the end of *parts*."""
+    count = 0
+    for part in reversed(parts):
+        if not part:
+            continue
+        stripped = part.rstrip("\\")
+        count += len(part) - len(stripped)
+        if stripped:
+            break
+    return count
+
+
+def _escaped_once(char: str) -> str:
+    """*char*, which may have backslashes before it, with an escape if they are not one already."""
+    return char if len(char) % 2 == 0 else f"{char[:-1]}\\{char[-1]}"
 
 
 def _takes_in(text: str, start: int, kept: list[int], spaces: list[int]) -> bool:
@@ -1044,14 +1198,15 @@ def _escape_less_than(text: str, marker: str, url_marker: str | None = None) -> 
         if url_marker is None:
             url.read(before)
         after_url = (url.open or found == url_marker) and _TAG_START_RE.match(piece) is not None
-        if piece[:1] not in _MARKUP_AFTER_LESS_THAN or _SAFE_AUTOLINK_RE.match(
+        previous = out[-1]
+        run = len(previous) - len(previous.rstrip("\\"))
+        # An escape can stand where a backtick or delimiter did.
+        if piece[:1] not in _MARKUP_AFTER_LESS_THAN and not (run % 2 and piece[:1] == "\\") or _SAFE_AUTOLINK_RE.match(
             "<" + piece[:_MAX_AUTOLINK_LENGTH]
         ):
             out.append("<")
             out.append(piece)
             continue
-        previous = out[-1]
-        run = len(previous) - len(previous.rstrip("\\"))
         out.append("\\" * (run % 2))
         out.append("&lt;" if after_url else "\\<")
         out.append(piece)
@@ -1232,9 +1387,10 @@ def convert_html_to_markdown(
     fenced = _code_with_pre(pieces, in_cell=False)
     attributes = [(piece, _attribute_changes(piece)) for piece in pieces if piece.kind != "text"]
     less_than = any("<" in piece.text and not piece.in_code for piece in pieces if piece.kind == "text")
+    url_touches = _bare_url_touches_element(tree)
     marked = (
         literal
-        or _needs_marks(pieces, fenced)
+        or _needs_marks(pieces, fenced, url_touches=url_touches)
         or any("title" in changes for _piece, changes in attributes)
         or bool(fenced) and (_may_open_fence(pieces) or tree.css_first("ol") is not None)
     )
@@ -1248,11 +1404,20 @@ def convert_html_to_markdown(
     elif less_than and free:
         sentinels = {"less": free[0]}
     escape_misc = less_than and not sentinels
+    soft = marked and (
+        literal or any("title" in changes for _piece, changes in attributes) or _may_be_literal(pieces, url_touches=url_touches)
+    )
     for piece, changes in attributes:
         for name, value in changes.items():
             if name == "title":
-                value = value.replace("![", f"!{sentinels['inert']}[").replace("`", sentinels["tick"])
-                value = _TITLE_LINK_RE.sub(sentinels["inert"] + "]", value)
+                value = value.replace("`", sentinels["tick"])
+                linked = piece.kind == "image" and _inside(piece.node, frozenset({"a"}))
+                if linked and ("![" in value or _TITLE_LINK_RE.search(value)):
+                    # Some readers want the brackets around a linked image in pairs.
+                    value = re.sub(r"(?=[][])", sentinels["inert"], value)
+                else:
+                    value = value.replace("![", f"!{sentinels['inert']}[")
+                    value = _TITLE_LINK_RE.sub(sentinels["inert"] + "]", value)
                 if _SPELLED_TAG_RE.search(value):
                     value = value.replace("<", sentinels["less"])
             piece.node.attrs[name] = value
@@ -1260,7 +1425,7 @@ def convert_html_to_markdown(
     for piece in pieces:
         if piece.kind == "link" or piece.node.tag == "pre" or piece.code is not None and piece.code.mem_id in fenced:
             continue
-        neutral = _marked_text(piece, sentinels)
+        neutral = _marked_text(piece, sentinels, soft=soft)
         if piece.node.tag == "-text":
             if neutral != piece.node.text_content:
                 piece.node.replace_with(neutral)

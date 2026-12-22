@@ -11,7 +11,7 @@ import sys
 import shutil
 import stat
 from collections import Counter, deque
-from collections.abc import Container, Generator, Iterable, Iterator
+from collections.abc import Container, Generator, Iterator
 from dataclasses import dataclass, replace
 from html import unescape
 from pathlib import Path, PurePath, PureWindowsPath
@@ -215,15 +215,17 @@ def _collision_safe_bundle_dir(target: Path) -> Path:
 # case-insensitive (RFC 3986), so "CID:" is matched too, but only in ASCII:
 # re.IGNORECASE would also take a dotless "\u0131" for an "i".
 _CID_SCHEME = "[Cc][Ii][Dd]"
-_CID_TARGET_RE = re.compile(rf"\({_CID_SCHEME}:(?P<cid>[^()\s]*)\)")
+_CID_TITLE = r'(?:[ ]"(?:\\.|[^"\\])*+")?'
+_CID_TARGET_RE = re.compile(rf"\({_CID_SCHEME}:(?P<cid>[^()\s]*)(?P<title>{_CID_TITLE})\)")
 _CID_REFERENCE_RE = re.compile(
-    rf"(?P<image>!\[[^\]]*\]\({_CID_SCHEME}:(?P<image_cid>[^()\s]*)\)\s*)|\({_CID_SCHEME}:(?P<cid>[^()\s]*)\)"
+    rf"(?P<image>!\[(?:\\.|[^\]\\])*+\]\({_CID_SCHEME}:(?P<image_cid>[^()\s]*){_CID_TITLE}\)\s*)"
+    rf"|\({_CID_SCHEME}:(?P<cid>[^()\s]*)(?P<title>{_CID_TITLE})\)"
 )
 # The places where a _CID_REFERENCE_RE match can start, and the "]" that
 # decides whether an image match does.
-_CID_REFERENCE_START_RE = re.compile(rf"!\[|\]|\({_CID_SCHEME}:")
-_CID_SCHEME_RE = re.compile(_CID_SCHEME)
-_CID_SCHEME_START_RE = re.compile(r"(?:[Cc](?:[Ii][Dd]?)?)?\Z")
+_CID_REFERENCE_START_RE = re.compile(rf"!\[|(?<!\\)(?:\\\\)*+\]|\({_CID_SCHEME}:")
+_CID_URL_START_RE = re.compile(rf"^\s*(?P<scheme>{_CID_SCHEME}):(?P<target>.*)$", re.DOTALL)
+_CID_TAG_RE = re.compile(r"dlcid(\d+)-", re.IGNORECASE)
 
 
 def _content_id_for(target: str, content_ids: Container[str]) -> str:
@@ -247,8 +249,13 @@ def _message_content_ids(parsed: ParsedEmail) -> set[str]:
     return content_ids
 
 
-def _cid_reference_matches(markdown: str) -> Iterator[re.Match[str]]:
-    """The matches ``_CID_REFERENCE_RE.finditer`` yields, in linear time.
+def _cid_reference_matches(
+    markdown: str,
+    *,
+    reference_re: re.Pattern[str] = _CID_REFERENCE_RE,
+    start_re: re.Pattern[str] = _CID_REFERENCE_START_RE,
+) -> Iterator[re.Match[str]]:
+    """The matches ``reference_re.finditer`` yields, in linear time.
 
     The pattern alone retries its image branch from every ``![`` up to the
     next ``]``, which is quadratic for a run of openers. An image match from
@@ -266,13 +273,13 @@ def _cid_reference_matches(markdown: str) -> Iterator[re.Match[str]]:
         nonlocal position
         for start in pending:
             if start >= position:
-                match = _CID_REFERENCE_RE.match(markdown, start)
+                match = reference_re.match(markdown, start)
                 if match is not None:
                     position = match.end()
                     yield match
         pending.clear()
 
-    for token in _CID_REFERENCE_START_RE.finditer(markdown):
+    for token in start_re.finditer(markdown):
         start = token.start()
         if start < position:
             continue
@@ -280,10 +287,10 @@ def _cid_reference_matches(markdown: str) -> Iterator[re.Match[str]]:
         if kind == "![":
             if opener is None:
                 opener = start
-        elif kind == "]":
+        elif kind.endswith("]"):
             if opener is None:
                 continue
-            match = _CID_REFERENCE_RE.match(markdown, opener)
+            match = reference_re.match(markdown, opener)
             opener = None
             if match is not None:
                 position = match.end()
@@ -314,6 +321,7 @@ def _rewrite_inline_image_refs(
     *,
     embed_inline_images: bool,
     stripped_cids: set[str] | None = None,
+    cid_tag: str = "",
 ) -> str:
     _stripped = stripped_cids or set()
     data_uris = (
@@ -325,13 +333,27 @@ def _rewrite_inline_image_refs(
         if embed_inline_images
         else {}
     )
-    if not (data_uris or _stripped) or not _CID_TARGET_RE.search(markdown):
+    if not (data_uris or _stripped):
+        return markdown
+    if cid_tag:
+        prefix = f"{_CID_SCHEME}:{re.escape(cid_tag)}"
+        target_re = re.compile(rf"\({prefix}(?P<cid>[^()\s]*)(?P<title>{_CID_TITLE})\)")
+        reference_re = re.compile(
+            rf"(?P<image>!\[(?:\\.|[^\]\\])*+\]\({prefix}(?P<image_cid>[^()\s]*){_CID_TITLE}\)\s*)"
+            rf"|\({prefix}(?P<cid>[^()\s]*)(?P<title>{_CID_TITLE})\)"
+        )
+        start_re = re.compile(rf"!\[|(?<!\\)(?:\\\\)*+\]|\({prefix}")
+    else:
+        target_re = _CID_TARGET_RE
+        reference_re = _CID_REFERENCE_RE
+        start_re = _CID_REFERENCE_START_RE
+    if not target_re.search(markdown):
         return markdown
     content_ids = data_uris.keys() | _stripped
 
     def embed(match: re.Match[str]) -> str:
         data_uri = data_uris.get(_content_id_for(match.group("cid"), content_ids))
-        return match.group(0) if data_uri is None else f"({data_uri})"
+        return match.group(0) if data_uri is None else f"({data_uri}{match.group('title')})"
 
     def substitute(match: re.Match[str]) -> str:
         image = match.group("image")
@@ -344,89 +366,69 @@ def _rewrite_inline_image_refs(
         ):
             return ""
         # Not stripped: its alt text and target are still embedding candidates.
-        return _CID_TARGET_RE.sub(embed, image) if data_uris else image
+        return target_re.sub(embed, image) if data_uris else image
 
     # One pass over the original text with dict lookups: a spliced data URI is
     # never searched again, so a value containing ``(cid:`` cannot cascade.
     parts: list[str] = []
     copied = 0
-    for match in _cid_reference_matches(markdown):
+    for match in _cid_reference_matches(markdown, reference_re=reference_re, start_re=start_re):
         parts += (markdown[copied:match.start()], substitute(match))
         copied = match.end()
     parts.append(markdown[copied:])
     return "".join(parts)
 
 
-_CID_MASK_RANGES = ((0xE000, 0xF900), (0xF0000, 0xFFFFE), (0x100000, 0x10FFFE))
+def _tag_cid_elements(
+    html: str,
+    *,
+    data_uris: dict[str, str],
+    stripped_cids: set[str],
+) -> tuple[str, str]:
+    """Tag real ``img[src]`` and ``a[href]`` ``cid:`` destinations before Markdown conversion.
 
-
-def _mask_cid_text(html: str, content_ids: Iterable[str]) -> tuple[str, str] | None:
-    """Hide each ``cid:`` that *html* spells in text, alt text or titles.
-
-    A private-use character that neither *html* nor a Content-ID holds goes
-    behind the colon and is returned with the new HTML, so that only the
-    destinations of real images and links name a part in the Markdown. Text split over
-    several elements counts as one text, without its white space, and with and
-    without the alt text between them: the converter writes that as text in
-    some places. Returns the HTML as it is and "" when there is no such text,
-    and None when every private-use character is taken.
+    Inserts a pure-ASCII token (unused anywhere in *html*, its decoded text, or
+    any embedded data URI) immediately after ``cid:`` on matching elements so
+    only real element destinations are rewritten or stripped afterwards.
     """
+    img_cids = data_uris.keys() | stripped_cids
+    if not img_cids:
+        return html, ""
     tree = parse_html(html)
     root = tree.root
     if root is None:
         return html, ""
-    found: list[tuple[Any, str | None, str, list[int]]] = []
-
-    def colons(text: str, tails: set[str]) -> tuple[list[int], set[str]]:
-        """The positions behind each scheme in *text*, and the starts of one that it can end in.
-
-        *tails* are the starts that the text before it can end in.
-        """
-        positions = []
-        start = 0
-        while (colon := text.find(":", start)) != -1:
-            before = "".join(text[max(start, colon - 16):colon].split())
-            if len(before) < 3:
-                before = "".join(text[start:colon].split())
-            if any(_CID_SCHEME_RE.fullmatch((tail + before)[-3:]) for tail in tails):
-                positions.append(colon + 1)
-            tails = {""}
-            start = colon + 1
-        rest = "".join(text[start:].split())[-3:]
-        return positions, {
-            start[0] for tail in tails if (start := _CID_SCHEME_START_RE.search((tail + rest)[-3:])) is not None
-        }
-
-    tails = {""}
+    targets: list[tuple[Any, str, str, str]] = []
+    text_parts: list[str] = []
     for node in root.traverse(include_text=True):
         if node.tag == "-text":
-            text = node.text_content or ""
-            positions, tails = colons(text, tails)
-            if positions:
-                found.append((node, None, text, positions))
+            if node.text_content:
+                text_parts.append(node.text_content)
         elif node.tag in ("img", "a"):
-            for name, before in (("alt", tails), ("title", {""})):
-                value = node.attributes.get(name) or ""
-                positions, after = colons(value, before)
-                if positions:
-                    found.append((node, name, value, positions))
-                if name == "alt":
-                    tails = tails | after
-    if not found:
+            for value in node.attributes.values():
+                if value:
+                    text_parts.append(value)
+            url_attr = "src" if node.tag == "img" else "href"
+            url_value = node.attributes.get(url_attr) or ""
+            match = _CID_URL_START_RE.match(url_value)
+            if match is None:
+                continue
+            valid_cids = img_cids if node.tag == "img" else data_uris
+            if _content_id_for(match.group("target").strip(), valid_cids) in valid_cids:
+                targets.append((node, url_attr, match.group("scheme"), match.group("target")))
+    if not targets:
         return html, ""
-    present = set(unescape(html)).union(*content_ids)
-    mask = next(
-        (chr(code) for start, stop in _CID_MASK_RANGES for code in range(start, stop) if chr(code) not in present), None
-    )
-    if mask is None:
-        return None
-    for node, name, text, behind in found:
-        parts = [text[begin:end] for begin, end in zip([0, *behind], [*behind, len(text)])]
-        if name is None:
-            node.replace_with(mask.join(parts))
-        else:
-            node.attrs[name] = mask.join(parts)
-    return _serialize_tree(tree, html), mask
+    used: set[int] = set()
+    for haystack in (html, unescape(html), "".join("".join(text_parts).split()), *data_uris.values()):
+        for found in _CID_TAG_RE.findall(haystack):
+            used.add(int(found))
+    index = 0
+    while index in used:
+        index += 1
+    tag = f"dlcid{index}-"
+    for node, url_attr, scheme, rest in targets:
+        node.attrs[url_attr] = f"{scheme}:{tag}{rest}"
+    return _serialize_tree(tree, html), tag
 
 
 def _html_to_markdown_with_cids(
@@ -440,9 +442,20 @@ def _html_to_markdown_with_cids(
     detect_quotes: bool,
 ) -> Any:
     """Convert HTML to Markdown and rewrite the inline references of its elements."""
-    rewrites = bool(stripped_cids or (options.embed_inline_images and parsed.inline_cid_to_data_uri))
-    masked = _mask_cid_text(html, parsed.inline_cid_to_data_uri.keys() | stripped_cids) if rewrites else (html, "")
-    source, mask = masked or (html, "")
+    data_uris = (
+        {
+            cid: data_uri
+            for cid, data_uri in parsed.inline_cid_to_data_uri.items()
+            if cid not in stripped_cids
+        }
+        if options.embed_inline_images
+        else {}
+    )
+    source, tag = (
+        _tag_cid_elements(html, data_uris=data_uris, stripped_cids=stripped_cids)
+        if (data_uris or stripped_cids)
+        else (html, "")
+    )
     result = _call_with_optional_flags(
         html_to_markdown,
         _DEFAULT_HTML_TO_MARKDOWN,
@@ -451,16 +464,16 @@ def _html_to_markdown_with_cids(
         already_sanitized=already_sanitized,
         detect_quotes=detect_quotes,
     )
-    if masked is None:
-        # Text cannot be told from real references: leave them all as written.
-        return result
-    result.markdown = _rewrite_inline_image_refs(
-        result.markdown, parsed, embed_inline_images=options.embed_inline_images, stripped_cids=stripped_cids
-    )
-    if mask:
-        result.markdown = result.markdown.replace(mask, "")
+    if tag:
+        result.markdown = _rewrite_inline_image_refs(
+            result.markdown,
+            parsed,
+            embed_inline_images=options.embed_inline_images,
+            stripped_cids=stripped_cids,
+            cid_tag=tag,
+        ).replace(tag, "")
         if result.raw_html is not None:
-            result.raw_html = html if already_sanitized else result.raw_html.replace(mask, "")
+            result.raw_html = html if already_sanitized else result.raw_html.replace(tag, "")
     return result
 
 
