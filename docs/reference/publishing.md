@@ -306,10 +306,30 @@ then rerun **failed jobs** without rebuilding.
 
 ## Update The Homebrew Tap
 
-Homebrew is a manual channel updated after PyPI succeeds; the formula ships
-the CLI and core MCP server. Package publication does not touch the tap:
-cross-repository credentials, tests, approval, and rollback would need their
-own design. In a checkout of `BigCactusLabs/homebrew-tap` (installed as `BigCactusLabs/tap`),
+The Homebrew formula in `BigCactusLabs/homebrew-tap` ships the CLI and core MCP
+server (`depends_on arch: :arm64` and `depends_on macos: :sequoia`). Package
+publication in this repository still does not push cross-repo credentials to the
+tap; instead, `BigCactusLabs/homebrew-tap` automates both PR steps using its own
+`GITHUB_TOKEN`:
+
+1. **`bump-dead-letter.yml`** (every 6 hours, plus `workflow_dispatch` and
+   `repository_dispatch`): checks PyPI for a newer stable `dead-letter` wheel
+   with a published non-draft `vX.Y.Z` GitHub Release, resolves exact core + MCP
+   wheels targeting `macosx_15_0_arm64` via `scripts/bump_dead_letter.py`
+   (isolated `pip download --only-binary=:all:`, no 24-hour Homebrew resolver
+   wait, rejecting optional UI/dev packages), verifies style/audit/install/test,
+   native extensions, synthetic `.eml` conversion, and `dead-letter-mcp` stdio
+   on `macos-15`, and opens a bump PR.
+2. **`bottle-dead-letter.yml`** (on `push` to `main` when `Formula/dead-letter.rb`
+   has no `bottle do` block, or `workflow_dispatch`): builds and pour-verifies
+   the `arm64_sequoia` bottle on `macos-15` and `macos-26`, publishes release
+   `dead-letter-X.Y.Z` with `SHA256SUMS` (resumable and fail-closed on mismatch),
+   verifies anonymous HTTPS download + SHA-256, and opens the bottle PR.
+
+Both PRs remain maintainer-reviewed and manually merged. When preparing or
+verifying manually on a local Apple-silicon Mac, use the helpers below.
+
+In a local checkout of `BigCactusLabs/homebrew-tap` (installed as `BigCactusLabs/tap`),
 update `Formula/dead-letter.rb` to the exact released pure-Python wheel URL and
 SHA-256 from PyPI (`dead_letter-X.Y.Z-py3-none-any.whl`, matching the original
 build checksums; `release.py status` continues to recognize historical `.tar.gz`
@@ -321,10 +341,10 @@ dependency subtree must remain included, and `dead-letter-mcp` must be retained
 missing UI extra and inbox paths as errors).
 The optional `dead-letter-ui` entrypoint must still be removed.
 
-`scripts/release.py homebrew-prepare` can generate the formula change and open
-the draft tap PR, and it requires the original build's checksums. It never
-merges: a maintainer still reviews the generated diff, runs the manual `brew`
-install and test steps below, and records the tap commit in the release
+`scripts/release.py homebrew-prepare` can also generate the formula change
+locally and open a draft tap PR when original build checksums are available. It
+never merges: a maintainer still reviews the generated diff, runs the manual
+`brew` install and test steps below, and records the tap commit in the release
 checklist.
 
 ### Prepare a Homebrew update
