@@ -402,22 +402,23 @@ def _marked_text(piece: _Piece, sentinels: dict[str, str]) -> str:
     """
     if piece.in_code:
         roles = _CODE_ROLES
-    elif piece.kind == "image":
-        # A "|" in alt text can cut the image open where text spells a table.
-        roles = {"`": "tick", "<": "less"}
-        if "![" in piece.text:
-            roles |= {"[": "inert_open", "]": "inert_close"}
     else:
         roles = _TEXT_ROLES
     marked = {char: sentinels[role] for char, role in roles.items() if role in sentinels}
     if piece.in_code or "slash" not in sentinels:
         return piece.text.translate(str.maketrans(marked))
     before = "".join(char for char in marked if char != "<") + sentinels["inert_open"] + sentinels["inert_close"]
-    end = r"|\Z" if piece.node.tag == "img" and piece.kind == "text" else ""
+    end = r"|\Z" if piece.node.tag == "img" else ""
     text = re.sub(
         rf"(?<!\\)\\++(?=[{re.escape(before)}]{end})", lambda run: sentinels["slash"] * len(run.group()), piece.text
     )
     return text.translate(str.maketrans(marked))
+
+
+def _has_open_pair(label: str) -> bool:
+    """Whether the last word of *label* opens a pair that a URL can hold, so that it goes on to the closer."""
+    word = _WHITESPACE_RE.split(label)[-1]
+    return word.count("(") > word.count(")") or word.count("{") > word.count("}") or "'" in word or '"' in word
 
 
 def _fold_breaks(text: str) -> str:
@@ -572,10 +573,14 @@ class _MarkedText:
         copied = depth = 0
         label = -1
         # A link the converter wrote ends a URL, unless its "[" is part of the
-        # URL or a text "]" closes it early. Readers do not all agree on where
+        # URL, a text "]" closes it early, or a URL in its label goes on past it. Readers do not all agree on where
         # a link ends or that a "<" ends a URL, so what a "<" needs depends on
         # all the text since the last white space.
         labels: list[list[int]] = []
+        # In the alt text of an image, where every bracket gets a backslash.
+        # The converter also writes alt text without its image, as in a link
+        # around a block; it is text like any other there.
+        in_alt = False
         whole = _BareUrl(through_tags=True)
         for token in self._token_re.finditer(text):
             start, end = token.span()
@@ -599,7 +604,9 @@ class _MarkedText:
             if token["link"]:
                 out.append(self._title(token["link"]))
                 whole.read(token["link"])
-                if token["link"][0] == "]" and labels and any(labels.pop()):
+                in_alt = False
+                opener = labels.pop() if token["link"][0] == "]" and labels else None
+                if opener and (any(opener[:2]) or url.open and _has_open_pair(text[opener[2]:start])):
                     # Some readers take a "<" between parentheses into the URL.
                     url.read(token["link"].replace("<", ""))
                 else:
@@ -611,7 +618,8 @@ class _MarkedText:
                 whole.read(out[-1])
                 continue
             if token["label"]:
-                labels.append([0, url.open])
+                in_alt = text[start - 1:start] == "!"
+                labels.append([0, url.open, end])
                 out.append("[")
                 continue
             role = self._roles[token.group()[0]]
@@ -619,6 +627,8 @@ class _MarkedText:
                 out.append("\\\\" * (end - start))
             elif role == "bang":
                 out.append("\\!" if start in before_link else "!")
+            elif role in ("open", "close") and in_alt:
+                out.append("\\" + _ROLES[role])
             elif role == "open":
                 if start in openers or depth or start == label:
                     out.append("\\[")

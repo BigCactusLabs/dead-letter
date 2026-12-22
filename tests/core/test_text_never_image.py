@@ -204,6 +204,11 @@ def test_images_and_elements_removed_on_the_way_do_not_hide_an_image_opener(tmp_
         (f"<p>https://t.example/<a href='u'>z</a><code>![x]({URL})</code></p>", f"https://t.example/[z](u)!\\[x\\]({URL})"),
         (f"<p>https://t.example/a<img alt='x'><code>![x]({URL})</code></p>", f"https://t.example/a![x](<>)!\\[x\\]({URL})"),
         ("<p><a href='https://t.example/c'>```</a>&lt;img src=\"u\"&gt;</p>", '[\\`\\`\\`](https://t.example/c)&lt;img src="u">'),
+        # A URL in a label with an open "(" goes on past the label for some readers.
+        (
+            f"<p><a href='https://t.example/c)'>https://t.example/(a</a><code>![x]({URL})</code></p>",
+            f"[https://t.example/(a](https://t.example/c\\))!\\[x\\]({URL})",
+        ),
         # Text can close the label of a link early and leave its address as text.
         (
             f"<p><a href='https://t.example/c'>](u)<img src='r' alt='['></a><code>![x]({URL})</code></p>",
@@ -278,6 +283,19 @@ def test_code_blocks_stay_code_behind_text_and_in_lists(html: str) -> None:
     assert _visible(markdown).count(f"![x]({URL})") == html.count("{}")
     # The text is code there, so it holds no escapes.
     assert "\\[" not in markdown
+
+
+@pytest.mark.parametrize("block", ["<div>z</div>", "<pre>z</pre>", "<ul><li>z</li></ul>", "<h2>z</h2>"])
+@pytest.mark.parametrize(
+    ("alt", "after"),
+    [("!", f"[x]({URL})"), ("![", f"x]({URL})"), ("`", f"<code>![x]({URL})</code>"), ("\\", f"<code>![x]({URL})</code>")],
+)
+def test_alt_text_written_without_its_image_is_text(alt: str, after: str, block: str) -> None:
+    # The converter writes no image in a link around a block, only the alt text.
+    markdown = convert_html_to_markdown(f'<div><a href="u"><b><img src="i" alt="{alt}">{after}</b>{block}</a></div>')
+
+    assert _images(markdown) == []
+    assert URL not in _links(markdown)
 
 
 @pytest.mark.parametrize("marker", ["1. ", "2) ", "* ", "+ ", "<span>12. </span>", "1.\n", "b\n1. "])
