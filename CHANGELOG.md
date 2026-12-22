@@ -14,6 +14,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   relocks `plugin/uv.lock`. Plugin users get the 0.4.20–0.4.21 hidden-text,
   MIME, header, calendar, and output-naming fixes plus refreshed dependencies.
 
+### Fixed
+
+- Escape HTML and plain-text content that spells Markdown image syntax (such as
+  `![alt](url)` or `!` directly before a link) so literal text never renders as
+  an image across CommonMark and GFM readers, while keeping ordinary emphasis,
+  code spans, bare URLs, and real links and images intact.
+- Rewrite and strip `cid:` destinations only on real `<img>` and `<a>` elements
+  (preserving titles), leaving literal `cid:` text, alt text, titles, code, and
+  non-`cid:` URLs unchanged.
+
 ## [0.4.21] - 2026-12-22
 
 ### Fixed

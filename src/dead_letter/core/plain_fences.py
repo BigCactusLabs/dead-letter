@@ -1,14 +1,15 @@
-"""Fenced code blocks and headings in plain-text zones.
+"""Fenced code blocks, headings and image openers in plain-text zones.
 
 A plain-text body is not authored as Markdown, but the output is read as
 Markdown. Code the sender fenced stays readable, while a line that would forge
-a heading, or a fence that would never close, is escaped.
+a heading, a fence that would never close, or text that spells an image is
+escaped.
 """
 
 from __future__ import annotations
 
 import re
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field, replace
 from itertools import groupby
 
@@ -25,6 +26,28 @@ _EMPTY_ITEM_RE = re.compile(r"(?:[-+*]|[0-9]{1,9}[.)])[ \t]*\Z")
 # a list directly below paragraph text.
 _ITEM_WORD_RE = re.compile(r"(?:(?P<interrupts>[-+*]|1[.)])|[0-9]{1,9}[.)])[ ]{1,4}(?![0-9]{1,9}[.)]|_)\w")
 _WORD_RE = re.compile(r"\w")
+# What decides whether text spells an image: a run of backslashes with the
+# image opener, bracket or backtick run after it.
+_IMAGE_TOKEN_RE = re.compile(
+    r"(?<!\\)(?P<slashes>\\*+)(?:(?P<opener>!(?P<inner>\\*+)\[)|(?P<ticks>`++)|(?P<bracket>[\[\]]))"
+)
+# The same, with what else can be markup in the text of an image that is not
+# one. An "@" makes an autolink of an address in angle brackets; a "<" may be
+# escaped already or not yet.
+_IMAGE_TEXT_RE = re.compile(
+    _IMAGE_TOKEN_RE.pattern[:-1] + r"|(?P<markup>(?!(?<=[^\W_])_++[^\W_])[*_~]|@(?=[A-Za-z0-9.-]++>)))"
+)
+_NOT_SPACE_RE = re.compile(r"\S")
+_TICK_RUN_RE = re.compile(r"`++")
+# What readers with GitHub's extensions link without any markup. The link runs
+# to the next white space or "<".
+_BARE_URL_RE = re.compile(r"(?:https?|ftp)://|www\.", re.IGNORECASE | re.ASCII)
+_BARE_URL_START_LENGTH = 8
+_URL_END_RE = re.compile(r"[ \t\n<]")
+_SPACE_RE = re.compile(r"[ \t\n]")
+# What makes a reader link one, up to the character that needs a backslash.
+_URL_SCHEME_RE = re.compile(r"(?:https?|ftp)(?=:)|www(?=\.)", re.IGNORECASE)
+_URL_MARKUP_RE = re.compile(r"(?<!\\)(\\*+)((?!(?<=[^\W_])_++[^\W_])[*_~]|[][])")
 # The least indentation that can continue a list item: a one-character marker
 # and one space. A line further left ends every list item, unless it goes on
 # with the text of one.
@@ -159,6 +182,285 @@ def _scan(lines: list[str], column: int, lists: _Lists) -> _Fences:
     return fences
 
 
+class _TickRuns:
+    """The backtick runs of one line, to find where a code span closes."""
+
+    __slots__ = ("_starts",)
+
+    def __init__(self, line: str) -> None:
+        self._starts: dict[int, list[int]] = {}
+        for run in _TICK_RUN_RE.finditer(line):
+            self._starts.setdefault(len(run.group()), []).append(run.start())
+
+    def closer(self, length: int, after: int) -> int | None:
+        """Start of the first run of exactly *length* backticks at or behind *after*."""
+        starts = self._starts.get(length, [])
+        found = bisect_left(starts, after)
+        return starts[found] if found < len(starts) else None
+
+
+class _BareUrl:
+    """Whether the output written so far ends in a URL that a reader would link on its own.
+
+    With *through_tags* a "<" does not end the URL: some readers take in one
+    between parentheses.
+    """
+
+    __slots__ = ("open", "_end_re", "_tail")
+
+    def __init__(self, *, through_tags: bool = False) -> None:
+        self._end_re = _SPACE_RE if through_tags else _URL_END_RE
+        self.end()
+
+    def end(self) -> None:
+        self.open = False
+        self._tail = ""
+
+    @staticmethod
+    def starts_in(text: str) -> bool:
+        return _BARE_URL_RE.search(text) is not None
+
+    def read(self, text: str) -> None:
+        start = 0
+        for match in self._end_re.finditer(text):
+            start = match.end()
+        if start:
+            self.end()
+        tail = self._tail + text[start:]
+        self.open = self.open or self.starts_in(tail)
+        self._tail = tail[1 - _BARE_URL_START_LENGTH:]
+
+
+class _Reach:
+    """How far a link destination and title that start at a position of a text can go.
+
+    The positions asked for have to rise, for the time to be linear.
+    """
+
+    __slots__ = ("_closers", "_found", "_spaces", "_text")
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._spaces: list[int] = []
+        # The ")" that closes each "(" without white space between them.
+        self._closers: dict[int, int] = {}
+        # The next one of each character that can end a title.
+        self._found: dict[str, int] = {}
+        opened: list[int] = []
+        for match in re.finditer(r"[()\s]", text):
+            if match.group() == "(":
+                opened.append(match.start())
+            elif match.group() != ")":
+                self._spaces.append(match.start())
+                opened.clear()
+            elif opened:
+                self._closers[opened.pop()] = match.start()
+
+    def closer(self, start: int) -> int | None:
+        """The closing ``)`` matching the ``(`` at *start* without white space between them."""
+        return self._closers.get(start)
+
+    def end(self, start: int) -> int:
+        """The end of what follows the "(" right before *start*."""
+        if (closer := self._closers.get(start - 1)) is not None:
+            return closer
+        first = _NOT_SPACE_RE.search(self._text, start)
+        if first is None:
+            return start
+        found = bisect_left(self._spaces, first.start())
+        end = self._spaces[found] if found < len(self._spaces) else len(self._text)
+        title = _NOT_SPACE_RE.search(self._text, end)
+        if title is None or title.group() not in "\"'(":
+            return end
+        quote = ")" if title.group() == "(" else title.group()
+        if self._found.get(quote, 0) < title.end():
+            closer = self._text.find(quote, title.end())
+            self._found[quote] = closer if closer >= 0 else len(self._text)
+        return self._found[quote]
+
+
+class _ImageText:
+    """Escape text that spells an image, one line at a time.
+
+    From ``![`` to its closing bracket, and through a reference label right
+    after it, every bracket gets a backslash, so neither the image nor a link
+    inside it is live. So does other markup there and in the destination and
+    title on the same line. The sender's own backslashes before an escaped
+    character are doubled and stay visible.
+
+    A code span stays as written only when every Markdown reader sees the same
+    span. That needs an opener and a closer on one line, no earlier backtick
+    run of the paragraph left open, no ``|`` that could split the line into
+    table cells, and no link destination or title that could hold a backtick.
+
+    A bare URL would take in such a code span or a backslash right behind it.
+    It gets a backslash behind its scheme, which keeps it from being a link.
+    The rest of the word was part of it and stays literal.
+    """
+
+    __slots__ = ("_certain", "_depth")
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        """Start a new paragraph."""
+        self._certain = True
+        self._depth = 0
+
+    def escape(self, line: str) -> str:
+        if not line.strip(" \t"):
+            self.reset()
+            return line
+        ticks = "`" in line
+        if not ticks and not self._depth and "[" not in line and "]" not in line:
+            return line
+        if ticks and "|" in line:
+            self._certain = False
+        runs = _TickRuns(line) if ticks else None
+        out: list[str] = []
+        copied = 0
+        position = read = 0
+        # A "<" can come out as an entity, which a URL takes in. One that is
+        # open starts behind the last escape, so it is not in *out* yet.
+        url = _BareUrl(through_tags=True)
+        has_url = _BareUrl.starts_in(line)
+        reach: _Reach | None = None
+        literal_to = word_end = open_brackets = 0
+
+        def end_url() -> None:
+            nonlocal literal_to, word_end
+            if position > word_end:
+                space = _SPACE_RE.search(line, position)
+                word_end = space.start() if space is not None else len(line)
+            literal_to = max(literal_to, word_end)
+            url.end()
+
+        while (token := (_IMAGE_TEXT_RE if self._depth or position < literal_to else _IMAGE_TOKEN_RE).search(line, position)):
+            position = token.end()
+            if has_url:
+                url.read(line[read:token.start()])
+                read = token.start()
+            if token["ticks"] is not None:
+                # A backslash escapes the first backtick of the run only.
+                start = token.start("ticks") + len(token["slashes"]) % 2
+                if runs is None or not self._certain or start == position:
+                    continue
+                closer = runs.closer(position - start, position)
+                if closer is None:
+                    self._certain = False
+                    continue
+                closer += position - start
+                if url.open:
+                    out += (_unlinked(line[copied:start]), line[start:closer])
+                    copied = position = closer
+                    end_url()
+                else:
+                    out.append(line[copied:closer])
+                    copied = closer
+                position = read = closer
+                continue
+            if token["opener"] is not None:
+                escaped = "\\" * (2 * len(token["slashes"])) + "!" + "\\" * (2 * len(token["inner"])) + "\\["
+                self._depth += 1
+            elif self._depth or token.start() < literal_to:
+                escaped = "\\" * (2 * len(token["slashes"])) + "\\" + token[0][len(token["slashes"]):]
+                closes = self._depth == 1 and token["bracket"] == "]"
+                if self._depth and token["bracket"]:
+                    self._depth += 1 if token["bracket"] == "[" else -1
+                if closes and line.startswith("[", position):
+                    # The label of a reference image would be a link by itself.
+                    escaped += "\\["
+                    self._depth = 1
+                    position += 1
+                elif closes and line.startswith("(", position):
+                    reach = reach or _Reach(line)
+                    literal_to = reach.end(position + 1)
+            else:
+                if len(token["slashes"]) % 2 == 0 and not url.open:
+                    if token["bracket"] == "[":
+                        open_brackets += 1
+                    elif token["bracket"] == "]" and open_brackets:
+                        open_brackets -= 1
+                        if line.startswith("(", position):
+                            reach = reach or _Reach(line)
+                            closer = reach.closer(position)
+                            if (
+                                closer is not None
+                                and "![" not in line[position:closer]
+                                and "`" not in line[position:closer]
+                                and "<" not in line[position:closer]
+                            ):
+                                self._certain = False
+                                out.append(line[copied:closer + 1])
+                                copied = read = position = closer + 1
+                                url.end()
+                                continue
+                if token["bracket"] == "]" and line.startswith(("(", ":"), position):
+                    self._certain = False
+                continue
+            before = line[copied:token.start()]
+            out += (_unlinked(before) if url.open else before, escaped)
+            copied = read = position
+            if url.open:
+                end_url()
+        out.append(line[copied:])
+        return "".join(out)
+
+
+def _unlinked(text: str) -> str:
+    """*text* with the bare URLs of its last word kept from being links, and their suffix literal."""
+    word = max(text.rfind(" "), text.rfind("\t")) + 1
+    match = _BARE_URL_RE.search(text, word)
+    if match is None:
+        return text
+    start = match.start()
+    escaped = _URL_MARKUP_RE.sub(r"\1\1\\\2", text[start:])
+    return text[:start] + _URL_SCHEME_RE.sub(r"\g<0>\\", escaped)
+
+
+def escape_image_text(text: str) -> str:
+    """Escape text that spells an image in *text*, which holds no fenced code."""
+    images = _ImageText()
+    parts = _LINE_END_RE.split(text)
+    parts[0::2] = [images.escape(line) for line in parts[0::2]]
+    return "".join(parts)
+
+
+def escape_cut_code(value: str) -> str:
+    """Escape Markdown cut out of a line when the cut left a code span open.
+
+    Without its other delimiter, the text of the span would be read as
+    Markdown. The delimiter becomes text, and so does every image opener.
+    """
+    if "`" not in value:
+        return value
+    runs = _TickRuns(value)
+    unpaired: list[tuple[int, int]] = []
+    position = 0
+    while (token := _IMAGE_TOKEN_RE.search(value, position)) is not None:
+        position = token.end()
+        if token["ticks"] is None:
+            continue
+        start = token.start("ticks") + len(token["slashes"]) % 2
+        if start == position:
+            continue
+        closer = runs.closer(position - start, position)
+        if closer is None:
+            unpaired.append((start, position))
+        else:
+            position = closer + position - start
+    if not unpaired:
+        return value
+    out: list[str] = []
+    copied = 0
+    for start, end in unpaired:
+        out += (value[copied:start], "\\`" * (end - start))
+        copied = end
+    out.append(value[copied:])
+    return "".join(out).replace("![", "!\\[")
+
+
 class _Paragraph:
     """Whether the lines read so far end in paragraph text.
 
@@ -167,9 +469,10 @@ class _Paragraph:
     margin cannot underline.
     """
 
-    __slots__ = ("_column", "_open", "_state", "lists")
+    __slots__ = ("_column", "_open", "_state", "images", "lists")
 
     def __init__(self) -> None:
+        self.images = _ImageText()
         self.lists = _Lists()
         self._column = 0
         self._state = ""
@@ -248,7 +551,7 @@ def fenced_spans(text: str) -> list[tuple[int, int]]:
 
 
 def _escape_lines(lines: list[str], column: int, paragraph: _Paragraph) -> list[str]:
-    """Escape each heading outside a paired fence, and each unpaired opener.
+    """Escape each heading and image outside a paired fence, and each unpaired opener.
 
     An ATX heading is escaped before its first ``#``, a setext heading before
     its underline; an underline character run below no paragraph text is kept.
@@ -269,6 +572,7 @@ def _escape_lines(lines: list[str], column: int, paragraph: _Paragraph) -> list[
             if index in openers:
                 paragraph.lists.read(*_indent(line, column))
             paragraph.end()
+            paragraph.images.reset()
         else:
             indent, rest = _indent(line, column)
             fence = _FENCE_LIKE_RE.match(line) is not None
@@ -279,6 +583,7 @@ def _escape_lines(lines: list[str], column: int, paragraph: _Paragraph) -> list[
                 line = f"{line[:len(line) - len(rest)]}\\{rest}"
                 rest = f"\\{rest}"
             paragraph.add(line, indent, rest, fence=fence)
+            line = paragraph.images.escape(line)
         escaped.append(line)
     return escaped
 
