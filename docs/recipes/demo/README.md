@@ -1,10 +1,10 @@
 # Recipe demo: watch, try it, and capture record
 
-A 27-second silent demo of released dead-letter 0.4.10 converting the
+A 27-second silent demo of released dead-letter 0.4.21 converting the
 [synthetic recipe inbox](../fixtures/inbox/). The scenes show only real command
 output; long content is shortened with a visible `… N lines not shown …` marker.
 
-![Released dead-letter 0.4.10 converting the synthetic inbox: raw MIME input, CLI folder conversion, Markdown with YAML front matter, a copy-only Cabinet bundle with the decoded CSV, and report plus diagnostics](dead-letter-demo.gif)
+![Released dead-letter 0.4.21 converting the synthetic inbox: raw MIME input, CLI folder conversion, Markdown with YAML front matter, a copy-only Cabinet bundle with the decoded CSV, and report plus diagnostics](dead-letter-demo.gif)
 
 Watch the sharper [1600×900 MP4](dead-letter-demo.mp4) or view the
 [static scene-3 still](dead-letter-demo.png).
@@ -17,7 +17,7 @@ same synthetic order email shown in the demo and convert it:
 
 ```bash
 mkdir demo-trial && cd demo-trial
-curl -fsSLO https://raw.githubusercontent.com/BigCactusLabs/dead-letter/v0.4.11/docs/recipes/fixtures/inbox/clients/order-update.eml
+curl -fsSLO https://raw.githubusercontent.com/BigCactusLabs/dead-letter/v0.4.21/docs/recipes/fixtures/inbox/clients/order-update.eml
 uvx --python 3.12 dead-letter convert order-update.eml --output out/
 ```
 
@@ -48,7 +48,7 @@ Already installed `dead-letter`? Drop the `uvx --python 3.12` prefix.
 | 22–27 s | Diagnostics | `--report` and an excerpt of `.dead-letter-report.json` (generator and summary), next to the MCP `get_diagnostics` result for the same message. |
 
 Each scene stays on screen for at least 5 seconds and has a short caption.
-The CLI report in 0.4.10 has no `diagnostics` object, so scene 5 gets
+The CLI report in 0.4.21 has no `diagnostics` object, so scene 5 gets
 diagnostics from the released MCP server (`dead-letter-mcp`) over stdio. This is
 the route described in the [report recipe](../report-and-diagnostics.md).
 
@@ -56,10 +56,10 @@ the route described in the [report recipe](../report-and-diagnostics.md).
 
 | File | Format | Size |
 | --- | --- | --- |
-| [`dead-letter-demo.gif`](dead-letter-demo.gif) | GIF, 800×450, loops | 186,347 bytes |
-| [`dead-letter-demo.mp4`](dead-letter-demo.mp4) | H.264, yuv420p, 1600×900, 30 fps, no audio | 551,078 bytes |
-| [`dead-letter-demo.png`](dead-letter-demo.png) | Still of scene 3, 1600×900 | 142,079 bytes |
-| [`dead-letter-social-1280x640.png`](dead-letter-social-1280x640.png) | Social card, PNG, 1280×640 | 130,461 bytes |
+| [`dead-letter-demo.gif`](dead-letter-demo.gif) | GIF, 800×450, loops | 181,816 bytes |
+| [`dead-letter-demo.mp4`](dead-letter-demo.mp4) | H.264, yuv420p, 1600×900, 30 fps, no audio | 709,202 bytes |
+| [`dead-letter-demo.png`](dead-letter-demo.png) | Still of scene 3, 1600×900 | 115,406 bytes |
+| [`dead-letter-social-1280x640.png`](dead-letter-social-1280x640.png) | Social card, PNG, 1280×640 | 129,989 bytes |
 | [`captions.json`](captions.json) | Reviewed captions and alt text for the files here | — |
 | [`capture.json`](capture.json) | Commands, full outputs, resolved packages, host tools | — |
 
@@ -73,10 +73,10 @@ be checked then; confirm their fields when you fill in their forms.
 
 | File | Dimensions | Bytes | Use it for | Caption keys |
 | --- | --- | --- | --- | --- |
-| [`dead-letter-social-1280x640.png`](dead-letter-social-1280x640.png) | 1280×640 | 130,461 | GitHub repository social preview (1280×640, under 1 MB). `og:image` and `twitter:image` (`summary_large_image`, 2:1, under 5 MB) on a site page. | `title`, `card_description`, `social_alt` |
-| [`dead-letter-demo.gif`](dead-letter-demo.gif) | 800×450 | 186,347 | README and PyPI through an absolute `https` URL, the recipes index, a blog post. | `demo_caption`, `demo_alt` |
-| [`dead-letter-demo.mp4`](dead-letter-demo.mp4) | 1600×900 | 551,078 | A direct link for a sharper, full-size view. No directory accepts it. | `demo_caption` |
-| [`dead-letter-demo.png`](dead-letter-demo.png) | 1600×900 | 142,079 | A static picture where motion is unwelcome. It shows scene 3 only. | none; describe scene 3 |
+| [`dead-letter-social-1280x640.png`](dead-letter-social-1280x640.png) | 1280×640 | 129,989 | GitHub repository social preview (1280×640, under 1 MB). `og:image` and `twitter:image` (`summary_large_image`, 2:1, under 5 MB) on a site page. | `title`, `card_description`, `social_alt` |
+| [`dead-letter-demo.gif`](dead-letter-demo.gif) | 800×450 | 181,816 | README and PyPI through an absolute `https` URL, the recipes index, a blog post. | `demo_caption`, `demo_alt` |
+| [`dead-letter-demo.mp4`](dead-letter-demo.mp4) | 1600×900 | 709,202 | A direct link for a sharper, full-size view. No directory accepts it. | `demo_caption` |
+| [`dead-letter-demo.png`](dead-letter-demo.png) | 1600×900 | 115,406 | A static picture where motion is unwelcome. It shows scene 3 only. | none; describe scene 3 |
 | [`readme-logo.png`](../../brand/production/readme-logo.png) | 512×512 | 150,851 | Icon fields: Agent Finder (static PNG, at most 256 KiB and 512 px), Smithery (at most 1 MB), MCP Registry icons (PNG or JPEG by `https` URL), Cline (PNG or SVG). Do not make a new icon. | `title`, `one_liner` |
 
 The social card is rendered in the same run as the demo, from the same
@@ -109,20 +109,20 @@ must stay within the strictest limit of the places it goes;
 
 ## Capture
 
-Captured on 2026-11-04 with uv 0.11.32, CPython 3.12.3, Node 22.23.4
-(Playwright Chromium) and ffmpeg 6.1.1 on Linux x86_64.
+Captured on 2026-12-22 with uv 0.14.0, CPython 3.12.12, Node v26.15.1
+(Playwright Chromium) and ffmpeg 9.1 on macOS 27.2.1 arm64.
 
-- **Package:** `dead-letter==0.4.10`, installed from PyPI with
+- **Package:** `dead-letter==0.4.21`, installed from PyPI with
   `uv venv --python 3.12` and then
-  `uv pip install --exclude-newer 2026-10-30T00:00:00Z dead-letter==0.4.10`.
+  `uv pip install --exclude-newer 2026-12-23T00:00:00Z dead-letter==0.4.21`.
   This installs into a temporary virtual environment, not the checkout. The
-  script checks that `import dead_letter` reports `0.4.10` and resolves outside
+  script checks that `import dead_letter` reports `0.4.21` and resolves outside
   the repository.
-- **Resolution:** 0.4.10 was uploaded to PyPI on 2026-10-29. The
+- **Resolution:** 0.4.21 was uploaded to PyPI on 2026-12-22. The
   `--exclude-newer` cutoff keeps its dependencies at versions that existed then.
   `capture.json` lists every package that was resolved. The published wheel's
   SHA-256 on PyPI is
-  `6d8c2deaefa18c1b372fc0222be8458ed65e62ae1c4b036c7548e68240b806d1`. The
+  `bba3983f1f0eee3a1de6463547c7443a01fdb57ffaabac17c0b57ad5d8d2ffe5`. The
   script does not re-hash the wheel it installs.
 - **Commands:** the commands below ran with `bash -c` in a temporary copy of
   the fixtures, with the venv's `bin/` first on `PATH`. They are shown exactly
@@ -157,13 +157,12 @@ Captured on 2026-11-04 with uv 0.11.32, CPython 3.12.3, Node 22.23.4
 
   The repository fixtures are copied and never touched.
 - **Rendering:** Brume tokens from the [style guide](../../brand/style-guide.md):
-  Inter for captions and the guide's mono stack for terminal text. None of the
-  named mono fonts were installed on this host, so it fell back to DejaVu Sans
-  Mono, and a regeneration elsewhere may use a different fallback. Frames are
-  laid out at 800×450 CSS pixels. They are captured at 1× for the GIF (no
-  downscaling; 13.6 px mono, about the size of GitHub code text) and at 2× for the MP4
-  and the still. The GIF is built with palettegen/paletteuse and no dithering.
-  The script fails if any text pane overflows.
+  the sans stack for captions and the mono stack (`Menlo` on this macOS host)
+  for terminal text; a regeneration elsewhere may resolve another font in the
+  stack. Frames are laid out at 800×450 CSS pixels. They are captured at 1× for
+  the GIF (no downscaling; 13.6 px mono, about the size of GitHub code text) and
+  at 2× for the MP4 and the still. The GIF is built with palettegen/paletteuse
+  and no dithering. The script fails if any text pane overflows.
 - **Social card:** laid out at 1280×640 CSS pixels and captured once at 1×,
   with 48 px margins and 18 px mono text. The left column has `readme-logo.png`,
   the name, the line "Email exports to clean, LLM-ready Markdown" and the

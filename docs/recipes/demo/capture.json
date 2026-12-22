@@ -1,57 +1,56 @@
 {
   "release": {
-    "package": "dead-letter==0.4.10",
-    "python": "3.12.3",
-    "uv": "uv 0.11.32 (x86_64-unknown-linux-gnu)",
-    "exclude_newer": "2026-10-30T00:00:00Z",
+    "package": "dead-letter==0.4.21",
+    "python": "3.12.12",
+    "uv": "uv 0.14.0 (Homebrew 2026-12-17 aarch64-apple-darwin)",
+    "exclude_newer": "2026-12-23T00:00:00Z",
     "resolved": [
       "annotated-types==0.8.0",
-      "anyio==4.15.1",
+      "anyio==4.16.0",
       "attrs==26.1.0",
       "cffi==2.1.1",
-      "click==8.5.0",
-      "cryptography==50.0.2",
-      "dead-letter==0.4.10",
+      "click==8.5.1",
+      "cryptography==51.0.1",
+      "dead-letter==0.4.21",
       "h11==0.16.0",
-      "html-to-markdown==3.19.0",
-      "httpcore2==2.16.0",
-      "httpx2==2.16.0",
-      "icalendar==7.3.0",
-      "idna==3.20",
+      "html-to-markdown==4.1.1",
+      "httpcore2==2.18.1",
+      "httpx2==2.18.1",
+      "icalendar==7.3.3",
+      "idna==3.22",
       "jsonschema==4.26.0",
       "jsonschema-specifications==2025.9.1",
-      "mail-parser==4.9.0",
+      "mail-parser==4.15.0",
       "mail-parser-reply==1.36",
-      "mcp==2.3.0",
-      "mcp-types==2.3.0",
-      "nh3==0.3.7",
-      "opentelemetry-api==1.45.2",
+      "mcp==2.4.0",
+      "mcp-types==2.4.0",
+      "nh3==0.3.8",
+      "opentelemetry-api==1.46.2",
       "pycparser==3.12",
-      "pydantic==2.14.2",
-      "pydantic-core==2.50.2",
+      "pydantic==2.14.4",
+      "pydantic-core==2.50.5",
       "pyjwt==2.15.1",
-      "python-dateutil==3.0.0",
-      "python-multipart==0.0.32",
-      "pyyaml==6.0.3",
+      "python-dateutil==4.0.0",
+      "python-multipart==0.0.37",
+      "pyyaml==6.0.5",
       "referencing==0.37.0",
       "rpds-py==2026.9.1",
       "selectolax==1.0.2",
-      "six==1.17.0",
-      "sse-starlette==3.6.0",
-      "starlette==1.10.0",
+      "sse-starlette==4.0.1",
+      "starlette==1.11.2",
       "truststore==0.10.5",
       "typing-extensions==4.16.0",
-      "typing-inspection==0.4.4",
+      "typing-inspection==0.4.5",
       "tzdata==2026.6",
-      "uvicorn==0.54.0"
+      "uvicorn==0.58.0"
     ]
   },
   "host": {
-    "platform": "Linux-6.18.44-fc-v233-x86_64-with-glibc2.39",
-    "node": "v22.23.4",
-    "ffmpeg": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers",
-    "monospace_fallback": "DejaVuSansMono.ttf: \"DejaVu Sans Mono\" \"Book\"",
-    "sans": "Inter-Regular.otf: \"Inter\" \"Regular\""
+    "platform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+    "node": "v26.15.1",
+    "ffmpeg": "ffmpeg version 9.1 Copyright (c) 2000-2026 the FFmpeg developers",
+    "monospace_fallback": "Andale Mono.ttf: \"Andale Mono\" \"Regular\"",
+    "sans": "Verdana.ttf: \"Verdana\" \"Regular\""
   },
   "scene_seconds": [
     5,
@@ -118,7 +117,7 @@
     {
       "command": "cat audit/.dead-letter-report.json",
       "exit": 0,
-      "output": "{\n  \"schema_version\": 1,\n  \"generator\": {\n    \"name\": \"dead-letter\",\n    \"version\": \"0.4.10\"\n  },\n  \"created_at\": \"2026-11-04T16:26:47.806709+00:00\",\n  \"job\": {\n    \"id\": \"cli\",\n    \"status\": \"succeeded\",\n    \"duration_ms\": 11,\n    \"input_path\": \"<work>/inbox/clients/order-update.eml\",\n    \"input_mode\": \"file\"\n  },\n  \"options\": {\n    \"strip_signatures\": false,\n    \"strip_disclaimers\": false,\n    \"strip_quoted_headers\": false,\n    \"strip_signature_images\": false,\n    \"strip_tracking_pixels\": false,\n    \"embed_inline_images\": false,\n    \"include_all_headers\": false,\n    \"include_raw_html\": false,\n    \"no_calendar_summary\": false,\n    \"allow_fallback_on_html_error\": false,\n    \"allow_html_repair_on_panic\": false,\n    \"delete_eml\": false,\n    \"dry_run\": false,\n    \"thread_mode\": \"latest\",\n    \"thread_order\": \"oldest-first\"\n  },\n  \"summary\": {\n    \"total\": 1,\n    \"written\": 1,\n    \"skipped\": 0,\n    \"errors\": 0\n  },\n  \"results\": [\n    {\n      \"source\": \"order-update.eml\",\n      \"output\": \"audit/cedar-works-order-4821-revised-delivery.md\",\n      \"success\": true\n    }\n  ]\n}\n"
+      "output": "{\n  \"schema_version\": 1,\n  \"generator\": {\n    \"name\": \"dead-letter\",\n    \"version\": \"0.4.21\"\n  },\n  \"created_at\": \"2026-12-22T18:19:18.863979+00:00\",\n  \"job\": {\n    \"id\": \"cli\",\n    \"status\": \"succeeded\",\n    \"duration_ms\": 4,\n    \"input_path\": \"<work>/inbox/clients/order-update.eml\",\n    \"input_mode\": \"file\"\n  },\n  \"options\": {\n    \"strip_signatures\": false,\n    \"strip_disclaimers\": false,\n    \"strip_quoted_headers\": false,\n    \"strip_signature_images\": false,\n    \"strip_tracking_pixels\": false,\n    \"embed_inline_images\": false,\n    \"include_all_headers\": false,\n    \"include_raw_html\": false,\n    \"no_calendar_summary\": false,\n    \"allow_fallback_on_html_error\": false,\n    \"allow_html_repair_on_panic\": false,\n    \"delete_eml\": false,\n    \"dry_run\": false,\n    \"thread_mode\": \"latest\",\n    \"thread_order\": \"oldest-first\",\n    \"strip_hidden_text\": true\n  },\n  \"summary\": {\n    \"total\": 1,\n    \"written\": 1,\n    \"skipped\": 0,\n    \"errors\": 0\n  },\n  \"results\": [\n    {\n      \"source\": \"order-update.eml\",\n      \"output\": \"audit/cedar-works-order-4821-revised-delivery.md\",\n      \"success\": true\n    }\n  ]\n}\n"
     }
   ],
   "mcp": {
@@ -129,19 +128,19 @@
   "assets": {
     "mp4": {
       "file": "dead-letter-demo.mp4",
-      "bytes": 551078
+      "bytes": 709202
     },
     "gif": {
       "file": "dead-letter-demo.gif",
-      "bytes": 186347
+      "bytes": 181816
     },
     "png": {
       "file": "dead-letter-demo.png",
-      "bytes": 142079
+      "bytes": 115406
     },
     "social": {
       "file": "dead-letter-social-1280x640.png",
-      "bytes": 130461
+      "bytes": 129989
     }
   }
 }

@@ -8,6 +8,7 @@
 
 [![PyPI package](https://img.shields.io/pypi/v/dead-letter?label=PyPI%20package&cacheSeconds=300)](https://pypi.org/project/dead-letter/)
 [![Python versions](https://img.shields.io/pypi/pyversions/dead-letter?label=Python&cacheSeconds=300)](https://pypi.org/project/dead-letter/)
+[![CI](https://github.com/BigCactusLabs/dead-letter/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BigCactusLabs/dead-letter/actions/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://github.com/BigCactusLabs/dead-letter/blob/main/LICENSE)
 
 **Turn `.eml` and `.mbox` email exports into clean, local, LLM-ready Markdown.**
@@ -17,7 +18,7 @@ dead-letter converts `.eml` files and `.mbox` archives, including Gmail Takeout 
 Use it to build a readable email archive, move messages into Markdown-based knowledge systems, or prepare email for RAG and LLM pipelines without feeding raw MIME and base64 into your context window. No account, upload, or API key required.
 
 <p align="center">
-  <a href="https://github.com/BigCactusLabs/dead-letter/blob/main/docs/recipes/demo/README.md"><img src="https://raw.githubusercontent.com/BigCactusLabs/dead-letter/main/docs/recipes/demo/dead-letter-demo.gif" width="800" alt="dead-letter 0.4.10 converting a synthetic inbox: raw MIME input, CLI folder conversion, Markdown with YAML front matter, a copy-only Cabinet bundle with the decoded CSV attachment, and report plus diagnostics"></a>
+  <a href="https://github.com/BigCactusLabs/dead-letter/blob/main/docs/recipes/demo/README.md"><img src="https://raw.githubusercontent.com/BigCactusLabs/dead-letter/main/docs/recipes/demo/dead-letter-demo.gif" width="800" alt="dead-letter 0.4.21 converting a synthetic inbox: raw MIME input, CLI folder conversion, Markdown with YAML front matter, a copy-only Cabinet bundle with the decoded CSV attachment, and report plus diagnostics"></a>
 </p>
 
 ## ⚡ Try it
@@ -49,7 +50,7 @@ Or install with Homebrew or pip below. Agents and MCP clients can use the client
 ## ✨ Features
 
 - **Full-fidelity conversion** — HTML sanitization, Gmail/Outlook thread segmentation, messages forwarded as attachments rendered as their own sections, inline image handling, and calendar event summaries
-- **Hidden-text stripping** — on by default from 0.4.12: text hidden with inline CSS, HTML attributes or (from 0.4.13) `<style>` sheet rules and unreadably small fonts, and Unicode tag characters are removed, so they do not reach a model as invisible instructions; `--no-strip-hidden-text` keeps them
+- **Hidden-text stripping** — on by default: text hidden with inline CSS, `<style>` rules, HTML attributes, unreadably small fonts, or Unicode tag characters is removed so it does not reach a model as invisible instructions; `--no-strip-hidden-text` keeps it
 - **CLI** — point it at a file or a directory and go
 - **MBOX and Gmail Takeout** — convert a flat `.mbox` or a Takeout ZIP/TGZ straight to Markdown from the CLI or Python; see the [Takeout guide](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/gmail-takeout.md)
 - **Local web UI** — dark command-center interface with drag-and-drop import, watch mode, conversion grade badges, processing history, and per-job diagnostics

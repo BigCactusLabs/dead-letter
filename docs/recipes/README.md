@@ -32,9 +32,9 @@ For Claude Code / Cowork slash commands or portable agent instructions, see the
 [Claude plugin](../../plugin/README.md) and
 [Agent Discovery](../reference/agent-discovery.md).
 
-[![Released dead-letter 0.4.10 converting the synthetic inbox: raw MIME input, CLI folder conversion, Markdown with YAML front matter, a copy-only Cabinet bundle with the decoded CSV, and report plus diagnostics](demo/dead-letter-demo.gif)](demo/README.md)
+[![Released dead-letter 0.4.21 converting the synthetic inbox: raw MIME input, CLI folder conversion, Markdown with YAML front matter, a copy-only Cabinet bundle with the decoded CSV, and report plus diagnostics](demo/dead-letter-demo.gif)](demo/README.md)
 
-*A 27-second capture of released dead-letter 0.4.10 run on the synthetic inbox.
+*A 27-second capture of released dead-letter 0.4.21 run on the synthetic inbox.
 It shows only real command output. See the [MP4](demo/dead-letter-demo.mp4) and
 the [demo walkthrough and capture record](demo/README.md).*
 

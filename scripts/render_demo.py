@@ -35,9 +35,9 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "docs" / "recipes" / "fixtures" / "inbox"
 FAVICON = ROOT / "docs" / "brand" / "production" / "favicon-32x32.png"
 DEFAULT_OUT = ROOT / "docs" / "recipes" / "demo"
-DEFAULT_VERSION = "0.4.10"
-# Resolve dependencies as of the day after 0.4.10 reached PyPI (2026-10-29).
-DEFAULT_EXCLUDE_NEWER = "2026-10-30T00:00:00Z"
+DEFAULT_VERSION = "0.4.21"
+# Resolve dependencies as of the day after 0.4.21 reached PyPI (2026-12-22).
+DEFAULT_EXCLUDE_NEWER = "2026-12-23T00:00:00Z"
 WIDTH, HEIGHT = 800, 450  # CSS pixels: GIF at 1x, MP4 and still at 2x.
 STEM = "dead-letter-demo"
 CLIENT = "inbox/clients/order-update.eml"
@@ -61,13 +61,13 @@ TOKENS = """
 * { box-sizing: border-box; margin: 0; padding: 0; }
 """
 SCENE_LAYOUT = """html, body { width: 800px; height: 450px; overflow: hidden; background: var(--bg); color: var(--ink); }
-body { font-family: var(--sans); display: flex; flex-direction: column; padding: 12px 24px 10px; }
+body { font-family: var(--sans); display: flex; flex-direction: column; padding: 10px 24px 10px; }
 .top { display: flex; align-items: center; gap: 8px; }
 .top img { width: 18px; height: 18px; }
-h1 { font-size: 19px; font-weight: 600; letter-spacing: -0.01em; }
+h1 { font-size: 19px; line-height: 22px; font-weight: 600; letter-spacing: -0.01em; }
 .chip { margin-left: auto; font-family: var(--mono); font-size: 12px; color: var(--counter); border: 1px solid var(--line); padding: 1px 6px; }
 .step { font-family: var(--mono); font-size: 13px; color: var(--muted); }
-.sub { font-size: 13.5px; color: var(--muted); margin-top: 3px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.sub { font-size: 13.5px; line-height: 16px; color: var(--muted); margin-top: 3px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
 .rows { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; flex: 1; min-height: 0; }
 .row { display: flex; gap: 10px; min-height: 0; }
 .row:last-child { flex: 1; }
@@ -866,7 +866,8 @@ def main() -> int:
         }
         text = json.dumps(record, indent=2) + "\n"
         (args.out / "capture.json").write_text(
-            text.replace(str(work), "<work>"), encoding="utf-8"
+            text.replace(str(work.resolve()), "<work>").replace(str(work), "<work>"),
+            encoding="utf-8",
         )
         print(json.dumps(record["assets"], indent=2))
     except (
