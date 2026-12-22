@@ -40,7 +40,6 @@ REQUIRED_PUBLIC_ANCHORS: tuple[tuple[str, str], ...] = (
     ("docs/reference/gmail-takeout.md", "web-browser-upload-0411"),
     ("docs/reference/gmail-takeout.md", "web-resume-a-stopped-import-0411"),
     ("docs/reference/gmail-takeout.md", "mcp-bounded-convert_mbox"),
-    ("docs/recipes/demo/README.md", "storyboard"),
     ("docs/recipes/demo/README.md", "reusable-versions"),
     ("docs/recipes/demo/README.md", "captions"),
     ("docs/recipes/demo/README.md", "capture"),

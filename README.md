@@ -85,6 +85,15 @@ The benchmark is honest about where it loses: naive extraction is fewer tokens w
 
 For a broader **head-to-head comparison** with Docling, OpenDocKit, ezmd, Xberg, Unstructured, MarkItDown, and stdlib baselines (56 `.eml` + 3 `.mbox` synthetic fixtures covering threads, Markdown tables, calendar invites, MBOX framing, and hidden-text prompt-injection safety, plus a track of fixtures written by other projects and an optional downstream QA track), see the standalone Apache-2.0 suite in [`benchmarks/email_bench/`](https://github.com/BigCactusLabs/dead-letter/blob/main/benchmarks/email_bench/README.md). It is written by dead-letter's authors.
 
+<p align="center">
+  <a href="https://github.com/BigCactusLabs/dead-letter/blob/main/benchmarks/email_bench/README.md">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/BigCactusLabs/dead-letter/main/benchmarks/email_bench/charts/fidelity_vs_tokens-dark.svg">
+      <img src="https://raw.githubusercontent.com/BigCactusLabs/dead-letter/main/benchmarks/email_bench/charts/fidelity_vs_tokens.svg" width="800" alt="Composite score against median output tokens per message across email-to-Markdown engines (higher and further left is better)">
+    </picture>
+  </a>
+</p>
+
 ## 📦 Install
 
 Pick one route. The [distribution map](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/distribution.md) explains how the channels fit together; installing all of them is not necessary.

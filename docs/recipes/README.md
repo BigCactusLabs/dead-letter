@@ -36,7 +36,7 @@ For Claude Code / Cowork slash commands or portable agent instructions, see the
 
 *Real output from released dead-letter 0.4.21 on a synthetic HTML email with a
 quoted reply, hidden text, and a base64 PDF attachment (`o200k_base` token
-counts). See the [demo walkthrough, MP4, and capture record](demo/README.md).*
+counts). See the [quick trial and capture record](demo/README.md).*
 
 ## Samples and tested versions
 
