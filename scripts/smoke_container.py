@@ -246,15 +246,40 @@ def check_config(image: str, platform: str, version: str, revision: str) -> None
     ], check=True, timeout=60)
 
 
+def _normalize_schema(node: object) -> object:
+    """Strip cosmetic JSON Schema ``title`` labels that vary across MCP SDK releases."""
+    if isinstance(node, dict):
+        normalized: dict[str, object] = {}
+        for key, value in node.items():
+            if key == "title" and isinstance(value, str):
+                continue
+            if key == "properties" and isinstance(value, dict):
+                normalized[key] = {
+                    prop: _normalize_schema(prop_schema)
+                    for prop, prop_schema in value.items()
+                }
+            else:
+                normalized[key] = _normalize_schema(value)
+        return normalized
+    if isinstance(node, list):
+        return [_normalize_schema(item) for item in node]
+    return node
+
+
 def tool_contract(tools: dict[str, dict]) -> list[dict]:
     """Project the tool inventory onto the fields clients actually consume.
 
     The image freezes the MCP SDK through uv.lock while the PyPI reference runs
-    an unpinned `mcp` 2.x, so an optional field a newer SDK adds must not abort
-    a release after the irreversible upload. EXPECTED_TOOLS stays the hard gate.
+    an unpinned `mcp` 2.x, so an optional field or cosmetic JSON Schema
+    ``title`` label that differs across SDK releases must not abort a release
+    after the irreversible upload. EXPECTED_TOOLS stays the hard gate.
     """
     return [
-        {field: tool.get(field) for field in ("name", "description", "inputSchema")}
+        {
+            "name": tool.get("name"),
+            "description": tool.get("description"),
+            "inputSchema": _normalize_schema(tool.get("inputSchema")),
+        }
         for _, tool in sorted(tools.items())
     ]
 
@@ -332,7 +357,7 @@ def verify_pypi_reference(
     if attempts < 1 or interval < 0:
         raise ValueError("attempts must be >= 1 and interval >= 0")
     command = [
-        "uvx", "--python", "3.12", "--from",
+        "uvx", "--refresh-package", "dead-letter", "--python", "3.12", "--from",
         f"dead-letter[mcp]=={compare_pypi}", "dead-letter-mcp",
     ]
     session_timeout = max(timeout, 120)

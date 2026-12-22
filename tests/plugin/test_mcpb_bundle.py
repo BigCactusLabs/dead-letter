@@ -268,6 +268,7 @@ def test_lock_staged_bundle_retries_transient_pypi_lag(tmp_path, monkeypatch, ca
     build_mcpb.lock_staged_bundle(tmp_path, local_source=None, attempts=4, interval=5.0)
 
     assert len(calls) == 3
+    assert all(call[-2:] == ["--refresh-package", "dead-letter"] for call in calls)
     assert sleeps == [5.0, 5.0]
     captured = capsys.readouterr()
     assert "retrying in 5s" in captured.err
@@ -295,10 +296,12 @@ def test_lock_staged_bundle_does_not_retry_local_source_or_non_lag_errors(tmp_pa
         build_mcpb.lock_staged_bundle(tmp_path, local_source=tmp_path, attempts=4, interval=5.0)
     assert local_err.value.returncode == 1
     assert len(calls) == 1
+    assert "--refresh-package" not in calls[0]
     assert sleeps == []
 
     with pytest.raises(subprocess.CalledProcessError) as syntax_err:
         build_mcpb.lock_staged_bundle(tmp_path, local_source=None, attempts=4, interval=5.0)
     assert syntax_err.value.returncode == 2
     assert len(calls) == 2
+    assert calls[1][-2:] == ["--refresh-package", "dead-letter"]
     assert sleeps == []

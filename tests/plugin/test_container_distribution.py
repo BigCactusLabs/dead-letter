@@ -355,14 +355,56 @@ def test_unexpected_tool_error_fails():
 
 def test_tool_contract_ignores_sdk_additions_but_not_schema_drift():
     tools = {name: tool(name) for name in ("b", "a")}
-    extended = {name: {**value, "title": name, "_meta": {}} for name, value in tools.items()}
+    tools["a"]["inputSchema"] = {
+        "type": "object",
+        "properties": {
+            "eml_path": {"type": "string"},
+            "title": {"type": "string"},
+        },
+        "required": ["eml_path"],
+    }
+    extended = copy.deepcopy(tools)
+    for name, value in extended.items():
+        value["title"] = name
+        value["_meta"] = {}
+    extended["a"]["inputSchema"]["title"] = "aArguments"
+    extended["a"]["inputSchema"]["properties"]["eml_path"]["title"] = "Eml Path"
+    extended["a"]["inputSchema"]["properties"]["title"]["title"] = "Title"
     assert smoke.tool_contract(extended) == smoke.tool_contract(tools)
     assert [row["name"] for row in smoke.tool_contract(tools)] == ["a", "b"]
+    # A real parameter literally named "title" is preserved, not stripped.
+    no_title_param = copy.deepcopy(tools)
+    del no_title_param["a"]["inputSchema"]["properties"]["title"]
+    assert smoke.tool_contract(no_title_param) != smoke.tool_contract(tools)
     for field, value in (("inputSchema", {"type": "object", "required": ["eml_path"]}),
                          ("description", "renamed"), ("name", "renamed")):
         drifted = copy.deepcopy(tools)
         drifted["a"][field] = value
         assert smoke.tool_contract(drifted) != smoke.tool_contract(tools)
+
+
+def test_verify_pypi_reference_refreshes_dead_letter_package(tmp_path, monkeypatch):
+    seen_commands: list[list[str]] = []
+    tools = {name: tool(name) for name in smoke.EXPECTED_TOOLS}
+
+    class FakeClient:
+        received_jsonrpc = True
+
+        def initialize(self):
+            return tools
+
+        def call(self, name, arguments):
+            return {"content": [{"type": "text", "text": f"---\n---\n{smoke.MARKER}"}]}
+
+    @smoke.contextlib.contextmanager
+    def fake_session(command, timeout, *, stderr_lines=None):
+        seen_commands.append(command)
+        yield FakeClient()
+
+    monkeypatch.setattr(smoke, "session", fake_session)
+    smoke.verify_pypi_reference("0.4.21", tools, tmp_path / "m.eml", 30.0)
+    assert len(seen_commands) == 1
+    assert seen_commands[0][:3] == ["uvx", "--refresh-package", "dead-letter"]
 
 
 def test_mount_csv_handles_spaces_and_commas(tmp_path):

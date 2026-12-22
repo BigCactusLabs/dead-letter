@@ -98,6 +98,8 @@ def lock_staged_bundle(
         raise SystemExit("error: 'uv' is not on PATH")
 
     command = ["uv", "lock", "--directory", str(stage_dir)]
+    if local_source is None:
+        command.extend(["--refresh-package", "dead-letter"])
     max_attempts = 1 if local_source is not None else attempts
     for attempt in range(1, max_attempts + 1):
         print(f"$ {' '.join(command)}", flush=True)

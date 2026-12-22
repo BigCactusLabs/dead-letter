@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.21] - 2026-12-22
+
+### Fixed
+
+- Refresh cached PyPI metadata for `dead-letter` when locking MCPB bundles and
+  running PyPI container parity checks so transient index propagation retries do
+  not reuse stale local `uv` caches, and ignore cosmetic JSON Schema `title`
+  differences between locked and freshly resolved `mcp` 2.x SDK releases during
+  container tool-schema verification.
+
 ## [0.4.20] - 2026-12-22
 
 ### Added
