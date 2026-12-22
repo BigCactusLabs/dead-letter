@@ -212,15 +212,17 @@ def _collision_safe_bundle_dir(target: Path) -> Path:
 # link destination: unrelated literal "(cid:" text cannot swallow a later
 # reference. The converter escapes parentheses and angle-wraps whitespace in
 # destinations, so a real image target never contains them. URL schemes are
-# case-insensitive (RFC 3986), so "CID:" is matched too.
-_CID_TARGET_RE = re.compile(r"\((?i:cid):(?P<cid>[^()\s]*)\)")
+# case-insensitive (RFC 3986), so "CID:" is matched too, but only in ASCII:
+# re.IGNORECASE would also take a dotless "\u0131" for an "i".
+_CID_SCHEME = "[Cc][Ii][Dd]"
+_CID_TARGET_RE = re.compile(rf"\({_CID_SCHEME}:(?P<cid>[^()\s]*)\)")
 _CID_REFERENCE_RE = re.compile(
-    r"(?P<image>!\[[^\]]*\]\((?i:cid):(?P<image_cid>[^()\s]*)\)\s*)|\((?i:cid):(?P<cid>[^()\s]*)\)"
+    rf"(?P<image>!\[[^\]]*\]\({_CID_SCHEME}:(?P<image_cid>[^()\s]*)\)\s*)|\({_CID_SCHEME}:(?P<cid>[^()\s]*)\)"
 )
 # The places where a _CID_REFERENCE_RE match can start, and the "]" that
 # decides whether an image match does.
-_CID_REFERENCE_START_RE = re.compile(r"!\[|\]|\((?i:cid):")
-_CID_SCHEME_RE = re.compile("cid:", re.IGNORECASE)
+_CID_REFERENCE_START_RE = re.compile(rf"!\[|\]|\({_CID_SCHEME}:")
+_CID_SCHEME_RE = re.compile(_CID_SCHEME)
 
 
 def _content_id_for(target: str, content_ids: Container[str]) -> str:
@@ -322,7 +324,7 @@ def _rewrite_inline_image_refs(
         if embed_inline_images
         else {}
     )
-    if not (data_uris or _stripped) or not _CID_SCHEME_RE.search(markdown):
+    if not (data_uris or _stripped) or not _CID_TARGET_RE.search(markdown):
         return markdown
     content_ids = data_uris.keys() | _stripped
 
@@ -382,7 +384,7 @@ def _mask_cid_text(html: str) -> tuple[str, str] | None:
             before = "".join(text[max(start, colon - 16):colon].split())
             if len(before) < 3:
                 before = "".join((tail + text[start:colon]).split())
-            if before[-3:].lower() == "cid":
+            if _CID_SCHEME_RE.fullmatch(before[-3:]):
                 positions.append(colon)
             tail = ""
             start = colon + 1
