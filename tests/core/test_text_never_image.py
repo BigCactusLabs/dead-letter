@@ -331,7 +331,7 @@ _MARKUP_TEXT = "[x](u) ![y](u) *a* __b__ ~~c~~ `d` <n@example.com> <b> &amp; \\*
 @pytest.mark.parametrize(
     "around",
     [
-        "<b>{}</b>", "<strong>{}</strong>", "<i>{}</i>", "<div><em>{}</em></div>", "<code>{}</code>", "<sup>{}</sup>",
+        "<b>{}</b>", "<strong>{}</strong>", "<i>{}</i>", "<font>{}</font>", "<center>{}</center>", "<div><em>{}</em></div>", "<code>{}</code>", "<sup>{}</sup>",
         '<a href="l">{}</a>', "<ul><li>a<br>1. {}</li></ul>", "<ul><li><b>{}</b></li></ul>", "<blockquote><b>{}</b></blockquote>",
         "<p>a [b]</p><b>{}</b>",
     ],
@@ -365,6 +365,16 @@ def test_text_behind_a_code_block_in_emphasis_is_not_live() -> None:
     assert _visible(markdown) == "[x](u)*a*[b](u)_c_*d*"
 
 
+@pytest.mark.parametrize("wrap", ["<font><pre>{}</pre></font>", "<center><pre>{}</pre></center>"])
+def test_a_body_of_one_pre_converts_as_its_plain_text(tmp_path: Path, wrap: str) -> None:
+    text = "[x](https://t.example)\n# a\n  b *c* ![x](u) d"
+
+    from_html = _convert(tmp_path, _message(wrap.replace("{}", text), "html"))
+
+    assert from_html == _convert(tmp_path, _message(text, "plain"))
+    assert _images(from_html) == []
+
+
 # The renderers here do not link bare URLs, so these compare the exact output.
 @pytest.mark.parametrize(
     ("html", "markdown"),
@@ -374,6 +384,10 @@ def test_text_behind_a_code_block_in_emphasis_is_not_live() -> None:
             "https://example.comfoo \\*x\\* \\<n@example.com>",
         ),
         ("<p>https://t.example/<code>a &amp;amp; ~~b~~ __c__ d_e | `f`</code></p>", "https://t.example/a \\&amp; \\~\\~b\\~\\~ \\_\\_c\\_\\_ d_e \\| \\`f\\`"),
+        (
+            "https://example.com<code>a_b_ ~~c~~ __d__ https://z.example &amp;amp;</code>",
+            "https\\://example.coma_b\\_ \\~\\~c\\~\\~ \\_\\_d\\_\\_ https://z.example \\&amp;",
+        ),
         # A reader leaves the "_" at the end out of the URL, but not its backslash.
         ("<p>https://t.example/a<code>b_ c</code></p>", "https\\://t.example/ab\\_ c"),
         ("<p>www.t.example<code>~~a~~</code></p>", "www\\.t.example\\~\\~a\\~\\~"),
@@ -414,6 +428,18 @@ def test_plain_image_text_has_no_markup_inside() -> None:
     # What is not part of the image text stays as written.
     assert markdown == '!\\[a \\*b\\* \\~c\\~\\](u "\\*d\\* \\[e\\](f) <n\\@example.com>") *g* [h](i)'
     assert _markup(markdown.replace("<", "&lt;")) == ["em_open", "link_open"]
+
+
+@pytest.mark.parametrize(
+    ("html", "markdown"),
+    [
+        ('<p>A</p><pre><img src="q" alt="(cid">:logo)</pre>', "A\n\n```\n(cid:logo)\n```"),
+        ('<p><img src="q" alt="(cid">:logo)</p>', "![(cid](q):logo)"),
+        ('<h2><img src="q" alt="(cid">:logo)</h2>', "## (cid:logo)"),
+    ],
+)
+def test_a_reference_in_alt_text_and_text_stays_as_written(tmp_path: Path, html: str, markdown: str) -> None:
+    assert _convert(tmp_path, _message(html, "html", logo=True), embed_inline_images=True) == markdown
 
 
 @pytest.mark.parametrize(
