@@ -240,11 +240,12 @@ is live:
   the URL. A real link before the code does, unless the link itself stands
   directly behind a bare URL.
 - Code spans directly next to each other of which one holds a backtick.
-- A code span with a `|` that ends a table cell, in a body that has a table or
-  whose text could spell one, when its paragraph needs any of the escapes above.
+- A code span with a `|` that ends a table cell, in a paragraph with a line that
+  could be the rule under a table header, when the paragraph needs any of the
+  escapes above.
 - When any code in the body holds a `[` or a spelled tag: a `pre` inside an
-  element other than `body`, `div`, `p`, `span`, `blockquote` or a list, or
-  behind text that ends in a list or quote marker.
+  element other than `body`, `div`, `p`, `span`, `blockquote`, a list or a
+  table cell.
 
 A `pre` in a table that the converter writes as a list, as it does for page
 layout, stays a fenced code block with every line indented to its list item. If
