@@ -202,6 +202,13 @@ def test_images_and_elements_removed_on_the_way_do_not_hide_an_image_opener(tmp_
         ('<p>https://t.example/a&lt;<b></b>img src="u"&gt;</p>', 'https://t.example/a&lt;img src="u">'),
         ('<p>https://t.example/(&lt;)&lt;img src="u"&gt;</p>', 'https://t.example/(<)&lt;img src="u">'),
         (f"<p>https://t.example/<a href='u'>z</a><code>![x]({URL})</code></p>", f"https://t.example/[z](u)!\\[x\\]({URL})"),
+        (f"<p>https://t.example/a<img alt='x'><code>![x]({URL})</code></p>", f"https://t.example/a![x](<>)!\\[x\\]({URL})"),
+        ("<p><a href='https://t.example/c'>```</a>&lt;img src=\"u\"&gt;</p>", '[\\`\\`\\`](https://t.example/c)&lt;img src="u">'),
+        # Text can close the label of a link early and leave its address as text.
+        (
+            f"<p><a href='https://t.example/c'>](u)<img src='r' alt='['></a><code>![x]({URL})</code></p>",
+            f"[]\\(u)![\\[](r)](https://t.example/c)!\\[x\\]({URL})",
+        ),
         # White space, a "<" or a link before the code ends the URL.
         (f"<p>https://t.example/a <code>![x]({URL})</code></p>", f"https://t.example/a `![x]({URL})`"),
         (f"<p>https://t.example/a<br><code>![x]({URL})</code></p>", f"https://t.example/a  \n`![x]({URL})`"),
@@ -271,6 +278,16 @@ def test_code_blocks_stay_code_behind_text_and_in_lists(html: str) -> None:
     assert _visible(markdown).count(f"![x]({URL})") == html.count("{}")
     # The text is code there, so it holds no escapes.
     assert "\\[" not in markdown
+
+
+@pytest.mark.parametrize("marker", ["1. ", "2) ", "* ", "+ ", "<span>12. </span>", "1.\n", "b\n1. "])
+def test_a_code_block_behind_a_list_marker_in_the_text_of_an_item_is_not_live(marker: str) -> None:
+    tag = '&lt;<b></b>img src="u"&gt;'
+    markdown = convert_html_to_markdown(f"<ul><li>a<br>{marker}<pre>x\n![x]({URL})\n{tag}</pre></li></ul>")
+
+    assert _images(markdown) == []
+    assert f"![x]({URL})" in _visible(markdown)
+    assert all(token.type != "html_inline" for renderer in _RENDERERS for token in _inline(renderer, markdown))
 
 
 _DEFINITION = f"\n\n[r]: {URL}\n"
