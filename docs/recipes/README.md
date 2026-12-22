@@ -32,11 +32,11 @@ For Claude Code / Cowork slash commands or portable agent instructions, see the
 [Claude plugin](../../plugin/README.md) and
 [Agent Discovery](../reference/agent-discovery.md).
 
-[![Released dead-letter 0.4.21 converting the synthetic inbox: raw MIME input, CLI folder conversion, Markdown with YAML front matter, a copy-only Cabinet bundle with the decoded CSV, and report plus diagnostics](demo/dead-letter-demo.gif)](demo/README.md)
+[![Before and after running dead-letter convert renewal-quote.eml with released dead-letter 0.4.21: a 6.1 KB (3,455 tokens) raw .eml becomes a 432 B (134 tokens, -96%) Markdown file with YAML front matter, Markdown table, and indexed attachment](demo/dead-letter-before-after.png)](demo/README.md)
 
-*A 27-second capture of released dead-letter 0.4.21 run on the synthetic inbox.
-It shows only real command output. See the [MP4](demo/dead-letter-demo.mp4) and
-the [demo walkthrough and capture record](demo/README.md).*
+*Real output from released dead-letter 0.4.21 on a synthetic HTML email with a
+quoted reply, hidden text, and a base64 PDF attachment (`o200k_base` token
+counts). See the [demo walkthrough, MP4, and capture record](demo/README.md).*
 
 ## Samples and tested versions
 

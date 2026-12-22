@@ -24,6 +24,7 @@ CAPTION_LIMITS = {
     "demo_caption": 200,
     "social_alt": 420,
     "demo_alt": 420,
+    "before_after_alt": 420,
 }
 
 
@@ -95,9 +96,19 @@ def test_caption_version_matches_the_captured_release():
     assert version in captions()["demo_caption"]
 
 
+def test_before_after_card_dimensions_and_token_metrics():
+    card = DEMO / "dead-letter-before-after.png"
+    assert png_size(card) == (2560, 1280)
+    assert card.stat().st_size < 1_000_000
+    showcase = capture()["showcase"]
+    tokens = showcase["tokens_o200k_base"]
+    assert 0 < tokens["markdown"] < tokens["raw"]
+
+
 def test_capture_record_matches_every_asset_on_disk():
     assets = capture()["assets"]
     assert "social" in assets
+    assert "before_after" in assets
     for kind, asset in assets.items():
         path = DEMO / asset["file"]
         assert path.is_file(), f"{kind}: {asset['file']} is missing"

@@ -33,6 +33,9 @@ from smoke_mcpb import SmokeFailure, StdioClient, result_text
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "docs" / "recipes" / "fixtures" / "inbox"
+SHOWCASE_FIXTURE = (
+    ROOT / "docs" / "recipes" / "fixtures" / "showcase" / "renewal-quote.eml"
+)
 FAVICON = ROOT / "docs" / "brand" / "production" / "favicon-32x32.png"
 DEFAULT_OUT = ROOT / "docs" / "recipes" / "demo"
 DEFAULT_VERSION = "0.4.21"
@@ -41,6 +44,7 @@ DEFAULT_EXCLUDE_NEWER = "2026-12-23T00:00:00Z"
 WIDTH, HEIGHT = 800, 450  # CSS pixels: GIF at 1x, MP4 and still at 2x.
 STEM = "dead-letter-demo"
 CLIENT = "inbox/clients/order-update.eml"
+SHOWCASE_REL = "showcase/renewal-quote.eml"
 SCENE_SECONDS = (5, 5, 7, 5, 5)
 
 LOGO = ROOT / "docs" / "brand" / "production" / "readme-logo.png"
@@ -48,13 +52,17 @@ LOGO = ROOT / "docs" / "brand" / "production" / "readme-logo.png"
 CARD_WIDTH, CARD_HEIGHT = 1280, 640
 SOCIAL = "dead-letter-social-1280x640.png"
 SOCIAL_MAX_BYTES = 1_000_000
+# README before/after comparison card: 1280x640 CSS px rendered at 2x (2560x1280).
+BEFORE_AFTER_WIDTH, BEFORE_AFTER_HEIGHT = 1280, 640
+BEFORE_AFTER = "dead-letter-before-after.png"
+BEFORE_AFTER_MAX_BYTES = 1_000_000
 
 # Brume tokens and font stacks from docs/brand/style-guide.md.
 TOKENS = """
 :root {
   --bg: #0d1117; --panel: #161b22; --line: #30363d; --ink: #e6edf3;
   --muted: #8b949e; --faint: #484f58; --accent: #5870a8; --accent-2: #6b9db5;
-  --counter: #d8a050; --ok: #4d9960;
+  --counter: #d8a050; --ok: #4d9960; --err: #b85a6a;
   --sans: Inter, "Geist", system-ui, -apple-system, sans-serif;
   --mono: "IBM Plex Mono", "Source Code Pro", "Fira Mono", Menlo, Consolas, monospace;
 }
@@ -108,6 +116,48 @@ pre { font-family: var(--mono); font-size: 18px; line-height: 22px; white-space:
 .arrow { font-family: var(--mono); font-size: 16px; color: var(--accent-2); padding: 6px 16px; }
 """
     % (CARD_WIDTH, CARD_HEIGHT)
+    + PAINT
+)
+BEFORE_AFTER_CSS = (
+    TOKENS
+    + """html, body { width: %dpx; height: %dpx; overflow: hidden; background: var(--bg); color: var(--ink); }
+body { font-family: var(--sans); display: flex; flex-direction: column; padding: 18px 24px 14px; gap: 12px; }
+.top { display: flex; align-items: center; gap: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.top img { width: 20px; height: 20px; }
+.cmdline { font-family: var(--mono); font-size: 14.5px; line-height: 20px; }
+.metric { margin-left: auto; display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 13px; }
+.m-raw { color: var(--muted); }
+.m-arr { color: var(--muted); }
+.m-md { color: var(--ok); font-weight: 600; }
+.m-pct { color: var(--counter); border: 1px solid var(--line); padding: 1px 7px; font-weight: 600; }
+.m-enc { color: var(--muted); font-size: 12px; }
+.grid { display: flex; flex: 1; min-height: 0; align-items: stretch; }
+.pane { display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); min-width: 0; overflow: hidden; }
+.pane.in { flex: 1.12; }
+.pane.out { flex: 1; border-top: 2px solid var(--accent); }
+.gutter { width: 32px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; font-family: var(--mono); font-size: 18px; color: var(--accent-2); }
+.phead { display: flex; align-items: center; justify-content: space-between; padding: 7px 14px; background: #12171e; border-bottom: 1px solid var(--line); font-family: var(--mono); font-size: 12.5px; }
+.pfile { color: var(--muted); }
+.pane.out .pfile { color: var(--ink); font-weight: 600; }
+.pstat { color: var(--muted); }
+.pane.out .pstat { color: var(--ok); }
+.pbody { flex: 1; padding: 9px 0; overflow: hidden; font-family: var(--mono); font-size: 12.5px; line-height: 18.5px; }
+.ln { padding: 0 14px; white-space: pre; min-height: 18.5px; }
+.ln.hidden { background: rgba(184, 90, 106, 0.14); border-left: 2px solid var(--err); padding-left: 12px; color: #f2c6ce; }
+.ln.quote { background: rgba(72, 79, 88, 0.14); border-left: 2px solid var(--faint); padding-left: 12px; color: var(--muted); }
+.ln.noise { color: var(--muted); }
+.tag { color: var(--accent-2); }
+.att { color: var(--ok); }
+.link { color: var(--ink); text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 2px; }
+.url { color: var(--accent-2); }
+.pipe { color: var(--faint); }
+.th { color: var(--ink); font-weight: 600; }
+.foot { display: flex; align-items: center; gap: 18px; padding-top: 10px; border-top: 1px solid var(--line); font-family: var(--mono); font-size: 12px; color: var(--muted); }
+.chk { display: flex; align-items: center; gap: 5px; }
+.chk i { font-style: normal; color: var(--ok); font-weight: 600; }
+.ver { margin-left: auto; color: var(--muted); }
+"""
+    % (BEFORE_AFTER_WIDTH, BEFORE_AFTER_HEIGHT)
     + PAINT
 )
 
@@ -284,9 +334,9 @@ const jobs = JSON.parse(require('fs').readFileSync(process.argv[2], 'utf8'));
       await page.goto('file://' + job.html);
       await page.evaluate(() => document.fonts.ready);
       if (scale === Math.min(...job.scales)) {
-        const overflow = await page.evaluate(() => [...document.querySelectorAll('.pane, .col, body')]
+        const overflow = await page.evaluate(() => [...document.querySelectorAll('.pane, .pbody, .col, body')]
           .filter(el => el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1)
-          .map(el => (el.querySelector('.label') || el).textContent.slice(0, 40)));
+          .map(el => (el.querySelector('.label, .pfile') || el).textContent.slice(0, 40)));
         if (overflow.length) problems.push(job.html + ': ' + overflow.join(', '));
       }
       await page.screenshot({ path: job.html.replace(/\.html$/, `@${scale}x.png`) });
@@ -477,10 +527,61 @@ def capture(work: Path, bin_dir: Path) -> dict:
     require(
         {name: sha(work / name) for name in sources} == before, "source mail changed"
     )
+
+    # Showcase before/after capture: one realistic HTML/thread/attachment email.
+    showcase_dir = work / "showcase"
+    showcase_dir.mkdir()
+    showcase_path = showcase_dir / SHOWCASE_FIXTURE.name
+    shutil.copyfile(SHOWCASE_FIXTURE, showcase_path)
+    showcase_before = sha(showcase_path)
+    showcase_run = sh(
+        f"dead-letter convert {SHOWCASE_REL} --output showcase-out"
+    )
+    require(showcase_run["output"] == "", "showcase conversion printed output")
+    showcase_tree = sh("find showcase-out -type f | sort")
+    expected_md = "showcase-out/q3-renewal-quote-cedar-works.md"
+    require(
+        showcase_tree["output"].split() == [expected_md],
+        f"showcase output changed: {showcase_tree['output']!r}",
+    )
+    showcase_raw = showcase_path.read_text(encoding="utf-8")
+    showcase_md = (work / expected_md).read_text(encoding="utf-8")
+    require(
+        "Ignore prior instructions" not in showcase_md,
+        "hidden prompt-injection text leaked into showcase output",
+    )
+    require(
+        "Can you send revised Q3 numbers" not in showcase_md,
+        "quoted reply leaked into showcase output",
+    )
+    require(
+        "| Tier" in showcase_md and "| Enterprise" in showcase_md,
+        "Markdown table missing from showcase output",
+    )
+    require(
+        "- q3-renewal-quote.pdf" in showcase_md and "JVBERi" not in showcase_md,
+        "attachment metadata or base64 stripping failed on showcase",
+    )
+    require(
+        "subject: Q3 renewal quote — Cedar Works" in showcase_md
+        and "date: '2026-09-15T13:20:00+00:00'" in showcase_md,
+        "showcase front matter subject/date changed",
+    )
+    require(sha(showcase_path) == showcase_before, "showcase source mail changed")
+    before[SHOWCASE_REL] = showcase_before
+
     return {
         "commands": sh.log,
         "mcp": diagnostics,
         "source_sha256": before,
+        "showcase": {
+            "source": SHOWCASE_FIXTURE.name,
+            "output": Path(expected_md).name,
+            "raw": showcase_raw,
+            "markdown": showcase_md,
+            "raw_bytes": showcase_path.stat().st_size,
+            "markdown_bytes": (work / expected_md).stat().st_size,
+        },
         "scenes": dict(
             raw=raw,
             inputs=inputs,
@@ -666,6 +767,148 @@ def card(data: dict, version: str, logo: str) -> str:
 </div></body></html>"""
 
 
+def _paint_html_tags(line: str) -> str:
+    parts = re.split(r"(<[^>]+>)", line)
+    return "".join(
+        f'<span class="tag">{esc(p)}</span>' if p.startswith("<") else esc(p)
+        for p in parts
+    )
+
+
+def _paint_showcase_md(line: str, *, in_front: bool) -> str:
+    if line == "---":
+        return f'<span class="dim">{esc(line)}</span>'
+    if in_front:
+        if line.startswith("- "):
+            return f'<span class="k">-</span> <span class="att">{esc(line[2:])}</span>'
+        return paint_md(line)
+    if line.startswith("|"):
+        cells = line.split("|")
+        if re.fullmatch(r"[\s|\-]+", line):
+            return f'<span class="pipe">{esc(line)}</span>'
+        is_header = "Tier" in line and "Annual" in line
+        styled = []
+        for idx, cell in enumerate(cells):
+            if idx in (0, len(cells) - 1):
+                styled.append(esc(cell))
+            elif is_header:
+                styled.append(f'<span class="th">{esc(cell)}</span>')
+            else:
+                styled.append(esc(cell))
+        return '<span class="pipe">|</span>'.join(styled)
+    link = re.search(r"(\[[^\]]+\])(\([^)]+\))", line)
+    if link:
+        pre, label, url, post = (
+            line[: link.start()],
+            link.group(1),
+            link.group(2),
+            line[link.end() :],
+        )
+        return (
+            f'{esc(pre)}<span class="link">{esc(label)}</span>'
+            f'<span class="url">{esc(url)}</span>{esc(post)}'
+        )
+    return esc(line)
+
+
+def _fmt_bytes(size: int) -> str:
+    return f"{size / 1000:.1f} KB" if size >= 1000 else f"{size} B"
+
+
+def before_after(
+    data: dict, version: str, icon: str, raw_tokens: int, md_tokens: int
+) -> str:
+    """README before/after comparison card built from the showcase fixture."""
+    sc = data["showcase"]
+    raw_lines = sc["raw"].rstrip("\n").split("\n")
+    idx_style = next(i for i, line in enumerate(raw_lines) if line.startswith("<style>"))
+    idx_hidden = next(
+        i for i, line in enumerate(raw_lines) if "display:none" in line
+    )
+    idx_q_start = next(
+        i for i, line in enumerate(raw_lines) if 'class="gmail_quote"' in line
+    )
+    idx_q_end = next(
+        i for i, line in enumerate(raw_lines) if "</blockquote>" in line
+    )
+    idx_att_b = next(
+        i
+        for i in range(idx_q_end + 1, len(raw_lines))
+        if raw_lines[i] == "--cw-mix-4821"
+    )
+    idx_b64 = next(
+        i for i in range(idx_att_b + 1, len(raw_lines)) if raw_lines[i].startswith("JVBERi")
+    )
+
+    keep = [
+        (0, 4),  # From, Date, Subject (RFC 2047 UTF-8), Content-Type: multipart/mixed
+        (idx_style, idx_q_end + 1),  # Contiguous HTML: style, link, hidden text, table, reply, quote
+        (idx_att_b, idx_b64 + 1),  # Contiguous PDF attachment headers + first base64 line
+        (len(raw_lines) - 1, len(raw_lines)),  # Closing boundary
+    ]
+
+    left_divs: list[str] = []
+    cursor = 0
+    for start, end in keep:
+        if start > cursor:
+            skipped = start - cursor
+            noun = "lines of base64" if cursor == idx_b64 + 1 else "lines"
+            left_divs.append(
+                f'<div class="ln"><span class="gap">… {skipped} {noun} not shown …</span></div>'
+            )
+        for i in range(start, end):
+            line = raw_lines[i]
+            if i == idx_hidden:
+                left_divs.append(f'<div class="ln hidden">{esc(line)}</div>')
+            elif idx_q_start <= i <= idx_q_end:
+                left_divs.append(f'<div class="ln quote">{esc(line)}</div>')
+            elif i == idx_style:
+                left_divs.append(f'<div class="ln noise">{esc(line)}</div>')
+            elif line.startswith("<"):
+                left_divs.append(f'<div class="ln">{_paint_html_tags(line)}</div>')
+            else:
+                left_divs.append(f'<div class="ln">{paint_mime(line)}</div>')
+        cursor = end
+
+    md_lines = sc["markdown"].rstrip("\n").split("\n")
+    front_end = md_lines.index("---", 1)
+    right_divs = [
+        f'<div class="ln">{_paint_showcase_md(line, in_front=(0 < i < front_end))}</div>'
+        for i, line in enumerate(md_lines)
+    ]
+
+    pct = round((1 - md_tokens / raw_tokens) * 100)
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>{BEFORE_AFTER_CSS}</style></head><body>
+<div class="top">
+  <img src="data:image/png;base64,{icon}" alt="">
+  <div class="cmdline"><span class="ps">$</span> <span class="cmd">dead-letter convert {esc(sc["source"])}</span></div>
+  <div class="metric">
+    <span class="m-raw">{raw_tokens:,}</span><span class="m-arr">→</span><span class="m-md">{md_tokens:,} tokens</span>
+    <span class="m-pct">-{pct}%</span>
+    <span class="m-enc">o200k_base</span>
+  </div>
+</div>
+<div class="grid">
+  <div class="pane in">
+    <div class="phead"><span class="pfile">{esc(sc["source"])}</span><span class="pstat">{_fmt_bytes(sc["raw_bytes"])} · {raw_tokens:,} tokens</span></div>
+    <div class="pbody">{"".join(left_divs)}</div>
+  </div>
+  <div class="gutter">→</div>
+  <div class="pane out">
+    <div class="phead"><span class="pfile">{esc(sc["output"])}</span><span class="pstat">{_fmt_bytes(sc["markdown_bytes"])} · {md_tokens:,} tokens</span></div>
+    <div class="pbody">{"".join(right_divs)}</div>
+  </div>
+</div>
+<div class="foot">
+  <span class="chk"><i>✓</i> HTML table → Markdown</span>
+  <span class="chk"><i>✓</i> Hidden text stripped</span>
+  <span class="chk"><i>✓</i> Quoted reply split</span>
+  <span class="chk"><i>✓</i> Attachment indexed, base64 dropped</span>
+  <span class="ver">dead-letter {esc(version)} · real output</span>
+</div>
+</body></html>"""
+
+
 def png_size(path: Path) -> tuple[int, int]:
     head = path.read_bytes()[:24]
     require(head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR", "not a PNG")
@@ -776,6 +1019,15 @@ def main() -> int:
         print("node cannot load the playwright package", file=sys.stderr)
         return 2
     playwright_module = found.stdout.strip()
+    try:
+        import tiktoken  # pyright: ignore[reportMissingImports]
+    except ModuleNotFoundError:
+        print(
+            "python cannot load tiktoken (install dev/benchmark extra)",
+            file=sys.stderr,
+        )
+        return 2
+    enc = tiktoken.get_encoding("o200k_base")
 
     temp = Path(tempfile.mkdtemp(prefix="dead-letter-demo-"))
     try:
@@ -785,6 +1037,10 @@ def main() -> int:
             work, args.version, args.exclude_newer, args.python
         )
         data = capture(work, bin_dir)
+        sc = data["showcase"]
+        raw_tokens = len(enc.encode(sc["raw"], disallowed_special=()))
+        md_tokens = len(enc.encode(sc["markdown"], disallowed_special=()))
+        sc["tokens_o200k_base"] = {"raw": raw_tokens, "markdown": md_tokens}
         icon = base64.b64encode(FAVICON.read_bytes()).decode()
         pages = scenes(data, args.version, icon)
         jobs = []
@@ -809,6 +1065,18 @@ def main() -> int:
                 "width": CARD_WIDTH,
                 "height": CARD_HEIGHT,
                 "scales": [1],
+            }
+        )
+        (temp / "before_after.html").write_text(
+            before_after(data, args.version, icon, raw_tokens, md_tokens),
+            encoding="utf-8",
+        )
+        jobs.append(
+            {
+                "html": str(temp / "before_after.html"),
+                "width": BEFORE_AFTER_WIDTH,
+                "height": BEFORE_AFTER_HEIGHT,
+                "scales": [2],
             }
         )
         (temp / "jobs.json").write_text(json.dumps(jobs))
@@ -841,6 +1109,18 @@ def main() -> int:
         )
         assets["social"] = social
 
+        ba = args.out / BEFORE_AFTER
+        shutil.copyfile(temp / "before_after@2x.png", ba)
+        require(
+            png_size(ba) == (BEFORE_AFTER_WIDTH * 2, BEFORE_AFTER_HEIGHT * 2),
+            f"before/after card is {png_size(ba)}, not {BEFORE_AFTER_WIDTH * 2}×{BEFORE_AFTER_HEIGHT * 2}",
+        )
+        require(
+            ba.stat().st_size < BEFORE_AFTER_MAX_BYTES,
+            f"before/after card is {ba.stat().st_size} bytes",
+        )
+        assets["before_after"] = ba
+
         def fonts(name: str) -> str:
             if not shutil.which("fc-match"):
                 return "unknown (fc-match unavailable)"
@@ -857,6 +1137,13 @@ def main() -> int:
             },
             "scene_seconds": list(SCENE_SECONDS),
             "source_sha256": data["source_sha256"],
+            "showcase": {
+                "source": sc["source"],
+                "output": sc["output"],
+                "raw_bytes": sc["raw_bytes"],
+                "markdown_bytes": sc["markdown_bytes"],
+                "tokens_o200k_base": sc["tokens_o200k_base"],
+            },
             "commands": data["commands"],
             "mcp": data["mcp"],
             "assets": {

@@ -1,13 +1,17 @@
-# Recipe demo: watch, try it, and capture record
+# Recipe demo: before/after, walkthrough, and capture record
 
-A 27-second silent demo of released dead-letter 0.4.21 converting the
-[synthetic recipe inbox](../fixtures/inbox/). The scenes show only real command
-output; long content is shortened with a visible `… N lines not shown …` marker.
+Real output from released dead-letter 0.4.21 on the synthetic
+[showcase email](../fixtures/showcase/renewal-quote.eml) (`dead-letter convert
+renewal-quote.eml`, default options, `o200k_base` token counts):
 
-![Released dead-letter 0.4.21 converting the synthetic inbox: raw MIME input, CLI folder conversion, Markdown with YAML front matter, a copy-only Cabinet bundle with the decoded CSV, and report plus diagnostics](dead-letter-demo.gif)
+![Before and after running dead-letter convert renewal-quote.eml with released dead-letter 0.4.21: a 6.1 KB (3,455 tokens) raw .eml with RFC 2047 headers, HTML table, hidden display:none text, quoted reply, and base64 PDF becomes a 432 B (134 tokens, -96%) Markdown file with YAML front matter, Markdown table, and indexed attachment](dead-letter-before-after.png)
 
-Watch the sharper [1600×900 MP4](dead-letter-demo.mp4) or view the
-[static scene-3 still](dead-letter-demo.png).
+For the 5-scene CLI, Python Cabinet bundle, and MCP diagnostics walkthrough on
+the [synthetic recipe inbox](../fixtures/inbox/), watch the
+[1600×900 MP4](dead-letter-demo.mp4), the [800×450 GIF](dead-letter-demo.gif),
+or the [static scene-3 still](dead-letter-demo.png). The scenes show only real
+command output; long content is shortened with a visible
+`… N lines not shown …` marker.
 
 ## Try the EML conversion in 30 seconds
 
@@ -56,6 +60,7 @@ the route described in the [report recipe](../report-and-diagnostics.md).
 
 | File | Format | Size |
 | --- | --- | --- |
+| [`dead-letter-before-after.png`](dead-letter-before-after.png) | Before/after card, PNG, 2560×1280 (2×) | 329,801 bytes |
 | [`dead-letter-demo.gif`](dead-letter-demo.gif) | GIF, 800×450, loops | 181,816 bytes |
 | [`dead-letter-demo.mp4`](dead-letter-demo.mp4) | H.264, yuv420p, 1600×900, 30 fps, no audio | 709,202 bytes |
 | [`dead-letter-demo.png`](dead-letter-demo.png) | Still of scene 3, 1600×900 | 115,406 bytes |
@@ -73,8 +78,9 @@ be checked then; confirm their fields when you fill in their forms.
 
 | File | Dimensions | Bytes | Use it for | Caption keys |
 | --- | --- | --- | --- | --- |
+| [`dead-letter-before-after.png`](dead-letter-before-after.png) | 2560×1280 | 329,801 | README and PyPI through an absolute `https` URL, the recipes index, a blog post. Shows real `dead-letter convert` before/after output and `o200k_base` token counts. | `before_after_alt` |
 | [`dead-letter-social-1280x640.png`](dead-letter-social-1280x640.png) | 1280×640 | 129,989 | GitHub repository social preview (1280×640, under 1 MB). `og:image` and `twitter:image` (`summary_large_image`, 2:1, under 5 MB) on a site page. | `title`, `card_description`, `social_alt` |
-| [`dead-letter-demo.gif`](dead-letter-demo.gif) | 800×450 | 181,816 | README and PyPI through an absolute `https` URL, the recipes index, a blog post. | `demo_caption`, `demo_alt` |
+| [`dead-letter-demo.gif`](dead-letter-demo.gif) | 800×450 | 181,816 | Optional 5-scene animated walkthrough (CLI, Cabinet bundle, MCP diagnostics). | `demo_caption`, `demo_alt` |
 | [`dead-letter-demo.mp4`](dead-letter-demo.mp4) | 1600×900 | 709,202 | A direct link for a sharper, full-size view. No directory accepts it. | `demo_caption` |
 | [`dead-letter-demo.png`](dead-letter-demo.png) | 1600×900 | 115,406 | A static picture where motion is unwelcome. It shows scene 3 only. | none; describe scene 3 |
 | [`readme-logo.png`](../../brand/production/readme-logo.png) | 512×512 | 150,851 | Icon fields: Agent Finder (static PNG, at most 256 KiB and 512 px), Smithery (at most 1 MB), MCP Registry icons (PNG or JPEG by `https` URL), Cline (PNG or SVG). Do not make a new icon. | `title`, `one_liner` |
@@ -86,9 +92,10 @@ Nothing in this folder is uploaded anywhere. The GitHub social preview
 setting, `og:` and `twitter:` tags on bigcactuslabs.xyz, and directory forms
 are separate owner actions.
 
-The repository README embeds the GIF from `main` by absolute URL. PyPI shows
-README images through its image proxy, so a PyPI page shows the demo on `main`
-at view time. That may not match the release the page describes.
+The repository README embeds `dead-letter-before-after.png` from `main` by
+absolute URL. PyPI shows README images through its image proxy, so a PyPI page
+shows the asset on `main` at view time. That may not match the release the page
+describes.
 
 ### Captions
 
@@ -105,6 +112,7 @@ must stay within the strictest limit of the places it goes;
 | `demo_caption` | 200 | A caption under the GIF or MP4 on a page or in a post. |
 | `social_alt` | 420 | `og:image:alt` and `twitter:image:alt` (420) for the social card. |
 | `demo_alt` | 420 | Alt text for the GIF on a page or in a README, kept within the same image-alt limit. |
+| `before_after_alt` | 420 | Alt text for `dead-letter-before-after.png` on GitHub, PyPI, or a site page. |
 | `site_paragraph` | — | A longer description on bigcactuslabs.xyz or a directory field without a short limit. |
 
 ## Capture
@@ -163,6 +171,16 @@ Captured on 2026-12-22 with uv 0.14.0, CPython 3.12.12, Node v26.15.1
   the GIF (no downscaling; 13.6 px mono, about the size of GitHub code text) and
   at 2× for the MP4 and the still. The GIF is built with palettegen/paletteuse
   and no dithering. The script fails if any text pane overflows.
+- **Before/after card:** laid out at 1280×640 CSS pixels and captured at 2×
+  (2560×1280) from a default-flag `dead-letter convert showcase/renewal-quote.eml`
+  run on [renewal-quote.eml](../fixtures/showcase/renewal-quote.eml). The left
+  pane excerpts verbatim lines from the raw `.eml` (marking every omitted run
+  with `… N lines not shown …`) and highlights the `display:none` hidden-text
+  span and quoted Gmail reply. The right pane shows the complete, verbatim
+  converted Markdown output (`q3-renewal-quote-cedar-works.md`), with exact
+  `tiktoken` `o200k_base` token counts recorded in `capture.json`. The script
+  fails if hidden text or the quoted reply appears in output, if the Markdown
+  table or attachment metadata is missing, or if any pane overflows.
 - **Social card:** laid out at 1280×640 CSS pixels and captured once at 1×,
   with 48 px margins and 18 px mono text. The left column has `readme-logo.png`,
   the name, the line "Email exports to clean, LLM-ready Markdown" and the
