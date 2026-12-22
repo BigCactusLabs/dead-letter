@@ -31,7 +31,7 @@ Rules:
 - A plain-text or HTML body part whose declared charset is unknown or cannot decode the part is decoded as UTF-8 with replacement characters.
 - Body text is the characters its part decodes to, with no Unicode normalization: the plain and HTML bodies of the message and of attached messages, other text parts shown as the body, text recovered from damaged multiparts, and calendar text. HTML parsing, hidden-text removal and Markdown rendering read those characters, and the output keeps them, so a letter followed by a combining accent stays two characters.
 - Front matter is YAML that loads back with `yaml.safe_load` to the values it was written from. Strings holding a line-break character (including U+0085, U+2028 and U+2029) are written double-quoted with escapes, so no raw line-break character from a value appears in the front matter.
-- `embed_inline_images` data URIs are single-line and hold only the part's bare `type/subtype` (RFC 2045 token characters, lowercased, no parameters) and the canonical base64 of its decoded bytes; nothing of the transfer-encoded text reaches the Markdown, and attachment bytes are unchanged. An inline part whose type has other characters, or whose payload does not decode, is not embedded and keeps its `cid:` reference. Only the destination of a real `img` or `a` element is replaced: a `cid:` reference spelled in HTML text, alt text, a title, code or a plain-text body stays as written. The scheme is matched in either ASCII case, and no other letter counts as one of its three.
+- `embed_inline_images` data URIs are single-line and hold only the part's bare `type/subtype` (RFC 2045 token characters, lowercased, no parameters) and the canonical base64 of its decoded bytes; nothing of the transfer-encoded text reaches the Markdown, and attachment bytes are unchanged. An inline part whose type has other characters, or whose payload does not decode, is not embedded and keeps its `cid:` reference. Only the destination of a real `img` or `a` element is replaced: a `cid:` reference spelled in HTML text, alt text, a title, code or a plain-text body stays as written. Only the ASCII letters c, i and d, in any case, name the scheme.
 - `output` is treated as the Markdown filename when it ends in `.md`, unless it ends with a path separator or names an existing directory; otherwise it is a directory and the slugified filename is written inside it.
 - With `strip_signature_images` or `strip_tracking_pixels`, an inline asset is omitted from rendered Markdown and attachment output only when the filter stripped an image that references it and no remaining body image references its Content-ID. An inline image the body never references, such as a photo sent beside a plain-text body, is kept, as it is with default options. With `embed_inline_images`, embedded images keep their attachment files and metadata.
 - A `cid:` reference names the part whose Content-ID it matches. The scheme matches in any letter case (RFC 3986), and a target that matches no Content-ID as written is matched again after `%` decoding (RFC 2392), so `CID:photo@phone` and `cid:photo%40phone` both name `<photo@phone>` for embedding and stripping.
@@ -224,8 +224,8 @@ behind a text `]` gets a backslash when it could make a link or definition out
 of an image or code after it. Alt text and
 titles follow the same rules, a line break in either becomes a space, and
 `![` and backticks in a link or image destination are percent-encoded. An
-`img` inside a heading is written as its alt text, which is then text like any
-other.
+`img` inside a heading, or in a link that also holds a block such as `div`, is
+written as its alt text, which is then text like any other.
 
 Code keeps its text as written while its delimiters are sure to be read as
 code. When they are not, it is written as text that shows the same characters,

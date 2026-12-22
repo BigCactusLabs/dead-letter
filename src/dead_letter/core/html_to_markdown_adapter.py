@@ -1012,8 +1012,8 @@ def convert_html_to_markdown(
             ),
         )
     except _CONVERTER_PANIC:
-        # The converter can fail on a character of more than one byte behind a
-        # ">" in a list item without a list, and a sentinel is one.
+        # The converter can fail on a "sup" or "sub" in a list item that starts
+        # with ">" and ends in a character of more than one byte, as sentinels are.
         if not sentinels:
             raise
         result, skipping = None, {"truncated_input"}
