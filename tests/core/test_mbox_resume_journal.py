@@ -222,8 +222,13 @@ def test_links_are_rejected_without_touching_target(tmp_path, target):
 # spawn. The child dumps every thread's stack and exits at CHILD_DUMP seconds
 # after spawn, measured from the parent's clock so a slow interpreter start
 # cannot push the dump past the kill. Each phase mark goes to stderr.
-CHILD_LIMIT = 15
-CHILD_DUMP = 12
+# The limit only guards against a hang; it is not a performance assertion. It is
+# 60 s because other projects have measured Python starts of 7 s or more and
+# first-read stalls of 18 s on hosted Windows runners, and CPython's own tests
+# allow 30 s before calling an operation too long. A child slower than
+# CHILD_SLOW still passes with a warning, which keeps the evidence of slow runs.
+CHILD_LIMIT = 60
+CHILD_DUMP = 50
 CHILD_SLOW = 5
 
 BOOTSTRAP = """
