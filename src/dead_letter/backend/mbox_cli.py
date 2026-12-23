@@ -14,14 +14,19 @@ from pathlib import Path
 from time import monotonic
 from typing import Any, ParamSpec
 
+from dead_letter.backend.cli import _print_json, _print_json_error
 from dead_letter.backend.filesystem import resolve_path
 from dead_letter.core.mbox import MboxLimits, UnescapeMode
 from dead_letter.core.mbox_import import convert_mbox
 from dead_letter.core.mbox_archive import _convert_mbox_archive
+from dead_letter.core.mbox_isolation import MboxBudgetError
 from dead_letter.core.stream_report import StreamingReport
 from dead_letter.core.types import ConvertOptions
 
 P = ParamSpec("P")
+
+# An archive can hold any number of failures; --json lists only the first ones.
+CLI_MAX_MBOX_JSON_FAILURES = 20
 
 
 def _finish_report(report: StreamingReport, root: Path, *, resume: bool, **kwargs) -> Path:
@@ -122,23 +127,73 @@ def run_mbox(
     member: str | None = None,
     staging_dir: str | None = None,
     resume: bool = False,
+    json_output: bool = False,
+    preset: str | None = None,
 ) -> int:
     if resume and (archive_input or options.dry_run):
-        print("MBOX resume does not support dry runs or compressed input", file=sys.stderr)
+        if json_output:
+            _print_json_error(
+                "mbox_resume_unsupported",
+                "Remove --mbox-resume, or use it with a flat .mbox file and without --dry-run.",
+            )
+        else:
+            print("MBOX resume does not support dry runs or compressed input", file=sys.stderr)
         return 1
     root = (
         resolve_path(Path(output).expanduser()) if output is not None
         else resolve_path(Path(source).expanduser()).with_suffix(".markdown")
     )
     started = monotonic()
-    total = failures = 0
+    total = failures = written = skipped = 0
+    failure_samples: list[dict[str, Any]] = []
     interrupted = False
     fatal = False
+    report_path: Path | None = None
+    report_failed = False
     recovery_counts = dict.fromkeys(("new", "reused", "recovered", "retried"), 0)
     archive_summary = {} if archive_input else None
     max_message_bytes = max_message_mib * 1024 * 1024
     max_line_bytes = 1024 * 1024
+
+    def envelope() -> dict[str, Any]:
+        # The sum, not total: an interrupt can land between two counters.
+        processed = written + skipped + failures
+        if interrupted:
+            status = "interrupted"
+        elif fatal or (failures and failures == processed):
+            status = "failed"
+        else:
+            status = "completed_with_errors" if failures else "succeeded"
+        return {
+            "schema_version": 1,
+            "mode": "archive" if archive_input else "mbox",
+            "status": status,
+            "archive_fatal": fatal,
+            "dry_run": options.dry_run,
+            "bundles": bundles,
+            "resume": resume,
+            "preset": preset,
+            "input_path": str(resolve_path(Path(source).expanduser())),
+            "output_root": str(root),
+            "report_path": None if report_path is None else str(report_path),
+            "duration_ms": int((monotonic() - started) * 1000),
+            "summary": {"processed": processed, "written": written, "skipped": skipped, "errors": failures},
+            "failures": failure_samples,
+            "omitted_failures": max(0, failures - len(failure_samples)),
+            "recovery_counts": dict(recovery_counts) if resume else None,
+        }
+
+    def keep_interrupt(exc_type: type[BaseException] | None, *_: object) -> bool:
+        # An interrupt outside the import loop (setup, report, cleanup) must
+        # still end in the envelope instead of leaving this function.
+        nonlocal interrupted
+        if not json_output or exc_type is None or not issubclass(exc_type, KeyboardInterrupt):
+            return False
+        interrupted = True
+        return True
+
     with ExitStack() as stack:
+        stack.push(keep_interrupt)
         report = stack.enter_context(StreamingReport()) if options.report else None
         try:
             limits = MboxLimits(max_message_bytes=max_message_bytes)
@@ -157,8 +212,18 @@ def run_mbox(
             )) as results:
                 for item in results:
                     total += 1
-                    failures += not item.success
                     fatal = fatal or item.mbox is None
+                    if not item.success:
+                        failures += 1
+                        if len(failure_samples) < CLI_MAX_MBOX_JSON_FAILURES:
+                            failure_samples.append({
+                                "index": item.mbox["index"] if item.mbox is not None else None,
+                                "error_code": (item.error or {}).get("code") or "conversion_error",
+                            })
+                    elif item.output is None:
+                        skipped += 1
+                    else:
+                        written += 1
                     entry = {"source": item.source, "output": None, "success": item.success}
                     if item.output is not None:
                         entry["output"] = item.output.relative_to(root).as_posix()
@@ -172,8 +237,9 @@ def run_mbox(
                         recovery_counts[recovery["status"]] += 1
                     if item.error is not None:
                         entry["error"] = item.error
-                        label = json.dumps(item.source, ensure_ascii=True) if archive_input else item.source
-                        print(f"{label}: {item.error['code']}: {item.error['message']}", file=sys.stderr)
+                        if not json_output:
+                            label = json.dumps(item.source, ensure_ascii=True) if archive_input else item.source
+                            print(f"{label}: {item.error['code']}: {item.error['message']}", file=sys.stderr)
                     if report is not None:
                         report.append(entry)
         except KeyboardInterrupt:
@@ -181,6 +247,12 @@ def run_mbox(
         except (OSError, ValueError, RuntimeError) as exc:
             # RuntimeError: the archive importer re-raises an archive parser
             # failure it does not recognize.
+            if json_output:
+                _print_json_error(
+                    exc.code if isinstance(exc, MboxBudgetError) else "mbox_import_failed",
+                    "Check --output and the MBOX limits; run again without --json to see the details.",
+                )
+                return 1
             message = json.dumps(str(exc), ensure_ascii=True) if archive_input else str(exc)
             print(f"MBOX import failed: {message}", file=sys.stderr)
             return 1
@@ -201,15 +273,36 @@ def run_mbox(
                     status="interrupted" if interrupted else "failed" if fatal else None,
                     archive_summary=archive_summary, import_options=import_options,
                 )
-                if resume:
+                if resume and not json_output:
                     print(f"MBOX report: {report_path}", file=sys.stderr)
             except KeyboardInterrupt:
+                if json_output:
+                    raise  # keep_interrupt handles it.
                 print("MBOX report publication interrupted; previous report retained if present", file=sys.stderr)
                 return 130
             except OSError as exc:
-                message = json.dumps(str(exc), ensure_ascii=True) if archive_input else str(exc)
-                print(f"MBOX report could not be written: {message}", file=sys.stderr)
-                return 1
+                report_failed = True
+                if json_output:
+                    _print_json_error(
+                        "report_write_failed",
+                        "Make the output directory writable, or omit --report; converted files are kept.",
+                    )
+                else:
+                    message = json.dumps(str(exc), ensure_ascii=True) if archive_input else str(exc)
+                    print(f"MBOX report could not be written: {message}", file=sys.stderr)
+                # An interrupted --json run still owes its terminal envelope.
+                if not (json_output and interrupted):
+                    return 1
+    if json_output:
+        # Inside this function, so that SIGTERM/SIGHUP is raised again only
+        # after the envelope is out.
+        try:
+            payload = envelope()
+        except KeyboardInterrupt:
+            interrupted = True
+            payload = envelope()
+        _print_json(payload)
+        return 1 if report_failed else 130 if interrupted else 1 if failures else 0
     print(f"MBOX: {total - failures} succeeded, {failures} errors" +
           (" (interrupted)" if interrupted else ""), file=sys.stderr)
     if resume:

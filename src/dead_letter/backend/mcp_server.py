@@ -37,6 +37,8 @@ from dead_letter.core._pipeline import (
 )
 from dead_letter.core.mbox import MboxLimits
 from dead_letter.core.mbox_import import convert_mbox as _convert_mbox_records
+from dead_letter.core.presets import BARE_FLAGS, resolve_preset_flags
+from dead_letter.core.presets import PRESETS as PRESETS
 from dead_letter.core.stream_report import StreamingReport
 from dead_letter.core.types import ConvertOptions
 
@@ -86,29 +88,6 @@ MCP_MAX_MBOX_BYTES = 256 * 1024 * 1024
 MCP_MAX_MBOX_MESSAGES = 1000
 MCP_MAX_MBOX_FAILURES_RETURNED = 20
 
-PRESETS: dict[str, dict[str, bool]] = {
-    "default": {
-        "strip_signatures": True,
-        "strip_tracking_pixels": True,
-        "strip_hidden_text": True,
-        "strip_signature_images": True,
-    },
-    "clean": {
-        "strip_signatures": True,
-        "strip_disclaimers": True,
-        "strip_quoted_headers": True,
-        "strip_tracking_pixels": True,
-        "strip_hidden_text": True,
-        "strip_signature_images": True,
-    },
-    "verbose": {
-        "include_all_headers": True,
-        "include_raw_html": True,
-        "strip_hidden_text": False,
-    },
-    "raw": {"strip_hidden_text": False},
-}
-
 
 _CONVERSION_FLAGS = frozenset({
     "strip_signatures", "strip_disclaimers", "strip_tracking_pixels",
@@ -121,10 +100,12 @@ _CONVERSION_FLAGS = frozenset({
 
 def _resolve_options(preset: str = "default", **overrides: bool | str | None) -> ConvertOptions:
     """Build ConvertOptions from a preset name with optional flag overrides."""
-    base: dict[str, bool | str] = dict(PRESETS.get(preset, PRESETS["default"]))
-    for key, value in overrides.items():
-        if value is not None:
-            base[key] = value
+    flags = {key: overrides.pop(key) for key in BARE_FLAGS if key in overrides}
+    base: dict[str, bool | str] = dict(resolve_preset_flags(
+        preset if preset in PRESETS else "default", flags,  # type: ignore[arg-type]
+    ))
+    # What is left is not preset-controlled: dry_run and the thread options.
+    base.update({key: value for key, value in overrides.items() if value is not None})
     # MCP operations always enable resilience
     base["allow_fallback_on_html_error"] = True
     base["allow_html_repair_on_panic"] = True

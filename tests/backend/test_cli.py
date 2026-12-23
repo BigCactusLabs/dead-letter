@@ -4,12 +4,14 @@ import argparse
 import json
 import subprocess
 import sys
+from dataclasses import fields
 from pathlib import Path
 
 import pytest
 
 from dead_letter import __version__
 from dead_letter.backend import cli
+from dead_letter.core.presets import BARE_FLAGS, PRESET_NAMES, PRESETS, resolve_preset_flags
 from dead_letter.core.types import ConvertOptions, ConvertResult
 
 
@@ -32,6 +34,8 @@ EXPECTED_FLAGS = {
     "thread_mode",
     "thread_order",
     "report",
+    "preset",
+    "json",
 }
 
 
@@ -391,3 +395,104 @@ def test_core_wrappers_convert_with_the_real_pipeline(tmp_path: Path) -> None:
 
     assert cli.core_convert(source, options=options).subject == "Wrapped"
     assert [item.subject for item in cli.core_convert_dir(tmp_path, options=options)] == ["Wrapped"]
+
+
+def _options(*argv: str) -> ConvertOptions:
+    return cli._to_core_options(cli.build_parser().parse_args(["convert", "mail.eml", *argv]))
+
+
+NEGATABLE_FLAGS = sorted(BARE_FLAGS.keys() - {"no_calendar_summary"})
+BOOLEAN_OPTIONS = [field.name for field in fields(ConvertOptions) if field.name not in {"thread_mode", "thread_order"}]
+
+
+def test_bare_flags_are_the_convert_options_defaults() -> None:
+    defaults = ConvertOptions()
+    assert BARE_FLAGS == {name: getattr(defaults, name) for name in BARE_FLAGS}
+    assert _options() == defaults
+    assert PRESET_NAMES == ("default", "clean", "verbose", "raw")
+
+
+@pytest.mark.parametrize("preset", [None, *PRESETS])
+def test_every_boolean_option_is_resolved_to_a_real_bool(preset: str | None) -> None:
+    base = [] if preset is None else ["--preset", preset]
+    expected = {**BARE_FLAGS, **(PRESETS[preset] if preset else {})}
+    assert resolve_preset_flags(preset, dict.fromkeys(BARE_FLAGS)) == expected
+
+    cases = [([], expected)]
+    for name in NEGATABLE_FLAGS:
+        option = name.replace("_", "-")
+        cases.append(([f"--{option}"], {**expected, name: True}))
+        cases.append(([f"--no-{option}"], {**expected, name: False}))
+    cases.append((["--no-calendar-summary"], {**expected, "no_calendar_summary": True}))
+    for extra, flags in cases:
+        options = _options(*base, *extra)
+        assert {name: getattr(options, name) for name in flags} == flags, extra
+        for name in BOOLEAN_OPTIONS:
+            assert type(getattr(options, name)) is bool, (extra, name)
+        # Unlike MCP, no preset turns on HTML recovery.
+        assert options.allow_fallback_on_html_error is False
+        assert options.allow_html_repair_on_panic is False
+
+
+@pytest.mark.parametrize(
+    ("argv", "signatures", "disclaimers", "hidden", "raw_html"),
+    [
+        ([], False, False, True, False),
+        (["--preset", "default"], True, False, True, False),
+        (["--preset", "default", "--no-strip-signatures"], False, False, True, False),
+        (["--preset", "clean", "--no-strip-disclaimers"], True, False, True, False),
+        (["--preset", "verbose"], False, False, False, True),
+        (["--preset", "raw", "--strip-hidden-text"], False, False, True, False),
+        (["--no-strip-hidden-text"], False, False, False, False),
+    ],
+)
+def test_preset_and_override_table(
+    argv: list[str], signatures: bool, disclaimers: bool, hidden: bool, raw_html: bool,
+) -> None:
+    options = _options(*argv)
+    assert options.strip_signatures is signatures
+    assert options.strip_disclaimers is disclaimers
+    assert options.strip_hidden_text is hidden
+    assert options.include_raw_html is raw_html
+    assert options.allow_fallback_on_html_error is False
+
+
+@pytest.mark.parametrize("argv", [["--preset", "bogus"], ["--pre", "raw"], ["--no-no-calendar-summary"]])
+def test_invalid_preset_arguments_exit_2(argv: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["convert", "mail.eml", *argv])
+    assert exc_info.value.code == 2
+    assert capsys.readouterr().out == ""
+
+
+def test_convert_help_explains_presets(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["convert", "--help"])
+    text = " ".join(capsys.readouterr().out.split())
+    assert "--preset {default,clean,verbose,raw}" in text
+    assert "which are kept when --preset is omitted" in text
+    assert "no preset enables --allow-fallback-on-html-error" in text
+
+
+def test_presets_module_does_not_load_the_pipeline() -> None:
+    code = (
+        "import sys\n"
+        "import dead_letter.core.presets\n"
+        "assert 'dead_letter.core._pipeline' not in sys.modules\n"
+        "assert 'asyncio' not in sys.modules\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
+
+
+def test_preset_changes_the_converted_markdown(tmp_path: Path) -> None:
+    source = tmp_path / "mail.eml"
+    source.write_text("From: a@example.com\nSubject: Signed\n\nHello\n\n-- \nSIGNATURE LINE\n", encoding="utf-8")
+    kept = {}
+    for name, argv in {
+        "bare": [], "default": ["--preset", "default"],
+        "override": ["--preset", "default", "--no-strip-signatures"],
+    }.items():
+        assert cli.main(["convert", str(source), "--output", str(tmp_path / name), *argv]) == 0
+        (output,) = (tmp_path / name).glob("*.md")
+        kept[name] = "SIGNATURE LINE" in output.read_text(encoding="utf-8")
+    assert kept == {"bare": True, "default": False, "override": True}

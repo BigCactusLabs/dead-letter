@@ -1,6 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
+import signal
+import subprocess
+import sys
+import time
 
 import pytest
 
@@ -188,3 +193,247 @@ def test_mbox_flags_are_not_silently_ignored_for_eml(tmp_path):
     source = tmp_path / "mail.eml"
     source.write_bytes(MESSAGE)
     assert cli.main([str(source), "--mbox-bundles"]) == 1
+
+
+def _envelope(capsys):
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out.isascii()
+    return json.loads(captured.out)
+
+
+def _item(index, *, success=True, output=None):
+    error = None if success else {"code": "synthetic_error", "message": "SECRET", "stage": "core"}
+    return MboxConversion(f"mail.mbox#message-{index:08d}", output, success, {"index": index}, error=error)
+
+
+def test_json_success(tmp_path, capsys):
+    source = tmp_path / "mail.mbox"
+    source.write_bytes(POSTMARK + MESSAGE)
+    root = tmp_path / "out"
+    assert cli.main([str(source), "--output", str(root), "--mbox-bundles", "--preset", "raw", "--json"]) == 0
+    envelope = _envelope(capsys)
+    assert envelope.pop("duration_ms") >= 0
+    assert envelope == {
+        "schema_version": 1, "mode": "mbox", "status": "succeeded", "archive_fatal": False, "dry_run": False,
+        "bundles": True, "resume": False, "preset": "raw", "input_path": str(source.resolve()),
+        "output_root": str(root.resolve()), "report_path": None,
+        "summary": {"processed": 1, "written": 1, "skipped": 0, "errors": 0},
+        "failures": [], "omitted_failures": 0, "recovery_counts": None,
+    }
+    assert not (root / ".dead-letter-report.json").exists()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_json_partial_failure_matches_the_report(tmp_path, capsys, dry_run):
+    source = tmp_path / "mail.mbox"
+    source.write_bytes(POSTMARK + MESSAGE + POSTMARK + POSTMARK + MESSAGE)
+    root = tmp_path / "out"
+    extra = ["--dry-run"] if dry_run else []
+    assert cli.main([str(source), "--output", str(root), "--report", "--json", *extra]) == 1
+    envelope = _envelope(capsys)
+    assert envelope["status"] == "completed_with_errors"
+    assert envelope["archive_fatal"] is False
+    assert envelope["failures"] == [{"index": 2, "error_code": "mbox_empty_message"}]
+    done = {"written": 0, "skipped": 2} if dry_run else {"written": 2, "skipped": 0}
+    assert envelope["summary"] == {"processed": 3, **done, "errors": 1}
+    assert envelope["report_path"] == str(root.resolve() / ".dead-letter-report.json")
+    summary = report_at(root)["summary"]
+    assert summary.pop("total") == envelope["summary"].pop("processed")
+    assert summary == envelope["summary"]
+
+
+def test_json_failures_are_capped_and_results_are_not_kept(tmp_path, monkeypatch, capsys):
+    import weakref
+
+    class Tracked(MboxConversion):  # Unslotted, so it can be weakly referenced.
+        pass
+
+    alive = weakref.WeakValueDictionary()
+    peak = 0
+
+    def many(*args, **kwargs):
+        nonlocal peak
+        for index in range(1, 501):
+            item = Tracked("m", None, False, {"index": index}, error={"code": "synthetic_error", "message": "SECRET"})
+            alive[index] = item
+            yield item
+            del item
+            peak = max(peak, len(alive))
+        yield _item(501, output=tmp_path.resolve() / "out" / "x.md")
+
+    monkeypatch.setattr(mbox_cli, "convert_mbox", many)
+    assert mbox_cli.run_mbox(
+        tmp_path / "mail.mbox", output=str(tmp_path / "out"), options=ConvertOptions(), json_output=True,
+    ) == 1
+    envelope = _envelope(capsys)
+    assert "SECRET" not in json.dumps(envelope)
+    assert envelope["status"] == "completed_with_errors"
+    assert envelope["summary"] == {"processed": 501, "written": 1, "skipped": 0, "errors": 500}
+    assert envelope["failures"] == [
+        {"index": index, "error_code": "synthetic_error"} for index in range(1, mbox_cli.CLI_MAX_MBOX_JSON_FAILURES + 1)
+    ]
+    assert mbox_cli.CLI_MAX_MBOX_JSON_FAILURES == 20
+    assert envelope["omitted_failures"] == 480
+    assert peak <= 2
+
+
+def test_json_all_messages_failed_is_not_archive_fatal(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(mbox_cli, "convert_mbox", lambda *a, **k: (_item(i, success=False) for i in (1, 2)))
+    assert cli.main([str(tmp_path / "mail.mbox"), "--json"]) == 1
+    envelope = _envelope(capsys)
+    assert (envelope["status"], envelope["archive_fatal"]) == ("failed", False)
+
+
+@pytest.mark.parametrize(("name", "data", "mode", "code"), [
+    ("missing.mbox", None, "mbox", "mbox_archive_error"),
+    ("missing.zip", None, "archive", "mbox_archive_error"),
+    ("corrupt.zip", b"not a zip", "archive", "mbox_archive_unsupported"),
+])
+def test_json_archive_fatal(tmp_path, capsys, name, data, mode, code):
+    source = tmp_path / name
+    if data is not None:
+        source.write_bytes(data)
+    assert cli.main([str(source), "--output", str(tmp_path / "out"), "--json"]) == 1
+    envelope = _envelope(capsys)
+    assert (envelope["mode"], envelope["status"], envelope["archive_fatal"]) == (mode, "failed", True)
+    assert envelope["failures"] == [{"index": None, "error_code": code}]
+
+
+def test_json_compressed_archive_with_non_ascii_name(tmp_path, capsys):
+    import zipfile
+    source = tmp_path / "\u90ae\u4ef6.zip"
+    with zipfile.ZipFile(source, "w") as container:
+        container.writestr("mail.mbox", POSTMARK + MESSAGE)
+    assert cli.main([str(source), "--output", str(tmp_path / "out"), "--json"]) == 0
+    envelope = _envelope(capsys)
+    assert (envelope["mode"], envelope["status"]) == ("archive", "succeeded")
+    assert envelope["input_path"] == str(source.resolve())
+    assert envelope["summary"]["written"] == 1
+
+
+def test_json_resume_reports_recovery_and_the_actual_report_path(tmp_path, capsys):
+    source = tmp_path / "mail.mbox"
+    source.write_bytes(POSTMARK + MESSAGE)
+    root = tmp_path / "out"
+    args = [str(source), "--output", str(root), "--mbox-resume", "--report", "--json"]
+    assert cli.main(args) == 0
+    first = _envelope(capsys)
+    assert first["resume"] is True
+    assert first["recovery_counts"] == {"new": 1, "reused": 0, "recovered": 0, "retried": 0}
+    assert cli.main(args) == 0
+    second = _envelope(capsys)
+    assert second["recovery_counts"] == {"new": 0, "reused": 1, "recovered": 0, "retried": 0}
+    assert first["report_path"] == str(root.resolve() / ".dead-letter-report.json")
+    assert second["report_path"] == str(root.resolve() / ".dead-letter-report-2.json")
+    assert all((root / name).is_file() for name in (".dead-letter-report.json", ".dead-letter-report-2.json"))
+
+
+def _interrupted_after_one(*args, **kwargs):
+    yield _item(1)
+    raise KeyboardInterrupt
+
+
+@pytest.mark.parametrize("report", [False, True])
+def test_json_ctrl_c_prints_one_interrupted_envelope(tmp_path, monkeypatch, capsys, report):
+    monkeypatch.setattr(mbox_cli, "convert_mbox", _interrupted_after_one)
+    root = tmp_path / "out"
+    extra = ["--report"] if report else []
+    assert cli.main([str(tmp_path / "mail.mbox"), "--output", str(root), "--json", *extra]) == 130
+    envelope = _envelope(capsys)
+    assert envelope["status"] == "interrupted"
+    assert envelope["summary"] == {"processed": 1, "written": 0, "skipped": 1, "errors": 0}
+    assert (envelope["report_path"] is not None) is report
+    if report:
+        assert report_at(root)["job"]["status"] == "interrupted"
+
+
+@pytest.mark.parametrize("target", ["StreamingReport", "_finish_report"])
+def test_json_ctrl_c_outside_the_import_loop_still_prints_the_envelope(tmp_path, monkeypatch, capsys, target):
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    source = tmp_path / "mail.mbox"
+    source.write_bytes(POSTMARK + MESSAGE)
+    monkeypatch.setattr(mbox_cli, target, interrupt)
+    assert cli.main([str(source), "--output", str(tmp_path / "out"), "--report", "--json"]) == 130
+    envelope = _envelope(capsys)
+    assert (envelope["status"], envelope["report_path"]) == ("interrupted", None)
+
+
+def test_json_interrupted_run_keeps_its_envelope_when_the_report_fails(tmp_path, monkeypatch, capsys):
+    def fail(*args, **kwargs):
+        raise OSError("SECRET")
+
+    monkeypatch.setattr(mbox_cli, "convert_mbox", _interrupted_after_one)
+    monkeypatch.setattr(mbox_cli, "_finish_report", fail)
+    args = [str(tmp_path / "mail.mbox"), "--output", str(tmp_path / "out"), "--report"]
+    assert cli.main(args) == 1
+    capsys.readouterr()
+    assert cli.main([*args, "--json"]) == 1  # The same status as the text output.
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["status"] == "interrupted"
+    assert json.loads(captured.err)["error_code"] == "report_write_failed"
+    assert "SECRET" not in captured.err
+
+
+def test_json_budget_error_keeps_its_own_code(tmp_path, monkeypatch, capsys):
+    from dead_letter.core.mbox_isolation import MboxBudgetError
+
+    def refuse(*args, **kwargs):
+        raise MboxBudgetError("synthetic_budget", "SECRET")
+        yield
+
+    monkeypatch.setattr(mbox_cli, "convert_mbox", refuse)
+    assert cli.main([str(tmp_path / "mail.mbox"), "--json"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert json.loads(captured.err)["error_code"] == "synthetic_budget"
+    assert "SECRET" not in captured.err
+
+
+_TERMINATED = """
+import sys, time
+from pathlib import Path
+from dead_letter.backend import cli, mbox_cli
+from dead_letter.core.mbox_import import MboxConversion
+def convert(*args, **kwargs):
+    yield MboxConversion("m", None, True, {"index": 1})
+    Path(sys.argv[1]).touch()
+    time.sleep(30)
+mbox_cli.convert_mbox = convert
+raise SystemExit(cli.main(sys.argv[2:]))
+"""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX termination signals")
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP"])
+def test_json_envelope_is_out_before_the_termination_signal_ends_the_process(tmp_path, name):
+    signum = getattr(signal, name)
+    ready = tmp_path / "ready"
+    root = tmp_path / "out"
+    # stdout is a pipe, so an unflushed envelope would be lost with the process.
+    process = subprocess.Popen(
+        [sys.executable, "-c", _TERMINATED, str(ready), "convert", str(tmp_path / "mail.mbox"),
+         "--output", str(root), "--report", "--json"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        deadline = time.monotonic() + 20
+        while not ready.exists():
+            assert process.poll() is None, "CLI exited before it was signalled"
+            assert time.monotonic() < deadline, "conversion never started"
+            time.sleep(0.02)
+        process.send_signal(signum)
+        out, err = process.communicate(timeout=10)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+    assert process.returncode == -signum
+    assert err == ""
+    envelope = json.loads(out)  # Exactly one JSON document.
+    assert envelope["status"] == "interrupted"
+    assert envelope["summary"]["processed"] == 1
+    assert envelope["report_path"] == str(root.resolve() / ".dead-letter-report.json")
+    assert report_at(root)["job"]["status"] == "interrupted"
