@@ -6,6 +6,7 @@ import argparse
 import errno
 import json
 import os
+import stat
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -173,12 +174,12 @@ def _add_formatting_flags(parser: argparse.ArgumentParser) -> None:
 def _add_mbox_flags(parser: argparse.ArgumentParser) -> None:
     mbox = parser.add_argument_group("MBOX & archive options")
     mbox.add_argument(
-        "--mbox-unescape", choices=["preserve", "mboxrd", "mboxo", "mboxcl", "mboxcl2"], default="preserve",
+        "--mbox-unescape", choices=["preserve", "mboxrd", "mboxo", "mboxcl", "mboxcl2"], default=None,
         help="MBOX body From-quoting policy, or opt-in Content-Length framing (mboxcl, mboxcl2); "
              "preserve is loss-averse (default).",
     )
     mbox.add_argument(
-        "--max-message-mib", type=int, default=64,
+        "--max-message-mib", type=int, default=None,
         help="MBOX: maximum stored bytes per message in MiB (default: 64).",
     )
     mbox.add_argument(
@@ -361,8 +362,9 @@ def _write_cli_report(
 
 
 def _print_conversion_error(name: str, message: str, code: str = "conversion_error") -> None:
-    line = f"{name}: {code}: {message}"
-    print(" ".join(line.splitlines()), file=sys.stderr)
+    clean_name = _printable_line(name, stream=sys.stderr)
+    clean_message = _printable_line(message, stream=sys.stderr)
+    print(f"{clean_name}: {code}: {clean_message}", file=sys.stderr)
 
 
 _JSON_SUPPRESSED_LOGGERS = ("mailparser", "mailparser_reply", "icalendar", "dead_letter")
@@ -370,8 +372,9 @@ _JSON_SUPPRESSED_LOGGERS = ("mailparser", "mailparser_reply", "icalendar", "dead
 
 @contextmanager
 def _suppress_json_logging() -> Iterator[None]:
-    """Keep dependency/library log warnings off stderr during ``--json`` runs."""
+    """Keep dependency/library logs and Python warnings off stderr during ``--json`` runs."""
     import logging
+    import warnings
 
     saved: list[tuple[logging.Logger, bool]] = []
     handler = logging.NullHandler()
@@ -380,12 +383,14 @@ def _suppress_json_logging() -> Iterator[None]:
         saved.append((logger, logger.propagate))
         logger.addHandler(handler)
         logger.propagate = False
-    try:
-        yield
-    finally:
-        for logger, previous_propagate in saved:
-            logger.removeHandler(handler)
-            logger.propagate = previous_propagate
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            yield
+        finally:
+            for logger, previous_propagate in saved:
+                logger.removeHandler(handler)
+                logger.propagate = previous_propagate
 
 
 def _format_json(payload: dict[str, Any]) -> str:
@@ -439,12 +444,12 @@ def _json_result(result: ConvertResult, *, input_path: Path, mode: str) -> dict[
 
 
 def _given_mbox_flags(args: argparse.Namespace) -> list[str]:
-    """Name the MBOX and archive options whose value differs from the default."""
+    """Name the MBOX and archive options that were explicitly given."""
     given = {
         "--mbox-bundles": args.mbox_bundles,
         "--mbox-resume": args.mbox_resume,
-        "--mbox-unescape": args.mbox_unescape != "preserve",
-        "--max-message-mib": args.max_message_mib != 64,
+        "--mbox-unescape": args.mbox_unescape is not None,
+        "--max-message-mib": args.max_message_mib is not None,
         "--mbox-timeout": args.mbox_timeout is not None,
         "--mbox-memory-mib": args.mbox_memory_mib is not None,
         "--mbox-cpu-seconds": args.mbox_cpu_seconds is not None,
@@ -532,29 +537,62 @@ def _convert_to_stdout(args: argparse.Namespace) -> int:
     try:
         _write_stdout(markdown)
     except OSError as exc:
-        _discard_stdout()
+        # Check the fd before _discard_stdout() replaces it with /dev/null.
         # Windows can report a closed pipe as EINVAL.
-        if isinstance(exc, BrokenPipeError) or (sys.platform == "win32" and exc.errno == errno.EINVAL):
+        is_closed_pipe = isinstance(exc, BrokenPipeError) or (
+            sys.platform == "win32" and exc.errno == errno.EINVAL and _stdout_is_pipe()
+        )
+        _discard_stdout()
+        if is_closed_pipe:
             return 0
         _print_conversion_error(input_path.name, f"cannot write to stdout: {exc.strerror or exc}")
         return 1
     return 0
 
 
+def _stdout_is_pipe() -> bool:
+    """Whether ``sys.stdout`` is backed by a pipe/FIFO."""
+    if sys.stdout is None:
+        return False
+    try:
+        return stat.S_ISFIFO(os.fstat(sys.stdout.fileno()).st_mode)
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _write_text_stdout(text: str) -> None:
+    """Write complete text to ``sys.stdout`` and flush; fail on unavailable/stalled streams."""
+    if sys.stdout is None:
+        raise OSError(errno.EBADF, "stdout is unavailable")
+    remaining = text
+    while remaining:
+        written = sys.stdout.write(remaining)
+        if written is None or written <= 0:
+            raise OSError(errno.EAGAIN, "stdout could not accept output")
+        remaining = remaining[written:]
+    sys.stdout.flush()
+
+
 def _write_stdout(text: str) -> None:
     """Write ``text`` as UTF-8 bytes, whatever the locale and without newline translation."""
+    if sys.stdout is None:
+        raise OSError(errno.EBADF, "stdout is unavailable")
     buffer = getattr(sys.stdout, "buffer", None)
     if buffer is None:
-        sys.stdout.write(text)
-        sys.stdout.flush()
+        _write_text_stdout(text)
         return
-    buffer.write(text.encode("utf-8"))
+    view = memoryview(text.encode("utf-8"))
+    while view:
+        written = buffer.write(view)
+        if written is None or written <= 0:
+            raise OSError(errno.EAGAIN, "stdout could not accept output")
+        view = view[written:]
     buffer.flush()
 
 
 def _discard_stdout() -> None:
     """Send what stdout still buffers to the null device, so the exit-time flush cannot fail."""
-    if sys.stdout is not sys.__stdout__:
+    if sys.stdout is None or sys.stdout is not sys.__stdout__:
         return
     try:
         devnull = os.open(os.devnull, os.O_WRONLY)
@@ -562,7 +600,7 @@ def _discard_stdout() -> None:
             os.dup2(devnull, sys.stdout.fileno())
         finally:
             os.close(devnull)
-    except OSError:
+    except (AttributeError, OSError, ValueError):
         pass
 
 
@@ -598,7 +636,8 @@ def _convert_input(args: argparse.Namespace) -> int:
         return run_mbox(
             args.input_path if archive_input else input_path, output=args.output, options=options,
             archive_input=archive_input, member=args.mbox_member, staging_dir=args.mbox_staging_dir,
-            max_message_mib=args.max_message_mib, unescape=args.mbox_unescape,
+            max_message_mib=64 if args.max_message_mib is None else args.max_message_mib,
+            unescape=args.mbox_unescape or "preserve",
             bundles=args.mbox_bundles, timeout_seconds=args.mbox_timeout,
             memory_limit_mib=args.mbox_memory_mib, cpu_seconds=args.mbox_cpu_seconds,
             max_output_mib=args.mbox_max_output_mib, resume=args.mbox_resume,
@@ -739,15 +778,22 @@ def _inspect_input(args: argparse.Namespace) -> int:
             args, input_path.name, "diagnostics are unavailable for this message", code="diagnostics_failed",
             hint="No diagnostics are available for this message.",
         )
-    if args.json:
-        _print_json({
-            "schema_version": 1,
-            "input_path": str(input_path),
-            "preset": args.preset,
-            "diagnostics": diagnostics,
-        })
-    else:
-        _print_diagnostics(input_path.name, diagnostics)
+    try:
+        if args.json:
+            _write_stdout(_format_json({
+                "schema_version": 1,
+                "input_path": str(input_path),
+                "preset": args.preset,
+                "diagnostics": diagnostics,
+            }) + "\n")
+        else:
+            _write_text_stdout(_format_diagnostics(input_path.name, diagnostics))
+    except OSError as exc:
+        _discard_stdout()
+        return _diagnostics_error(
+            args, input_path.name, f"cannot write to stdout: {exc.strerror or exc}",
+            code="diagnostics_failed", hint="Could not write diagnostics to stdout.",
+        )
     return 0
 
 
@@ -762,14 +808,15 @@ def _diagnostics_failure_hint(result: BundleResult) -> str:
     return "The message could not be converted; run again without --json to see the details."
 
 
-def _printable_line(text: str) -> str:
+def _printable_line(text: str, *, stream: Any = None) -> str:
     """Collapse whitespace, control and other unprintable characters to single spaces.
 
     Warning messages, image references and file names can come from the email.
-    Characters the stdout encoding lacks are written as backslash escapes.
+    Characters the target stream encoding lacks are written as backslash escapes.
     """
     line = " ".join("".join(char if char.isprintable() else " " for char in text).split())
-    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    target = sys.stdout if stream is None else stream
+    encoding = getattr(target, "encoding", None) or "utf-8"
     return line.encode(encoding, "backslashreplace").decode(encoding)
 
 
@@ -778,8 +825,8 @@ def _short_reference(reference: str) -> str:
     return reference if len(reference) <= 200 else f"{reference[:200]}..."
 
 
-def _print_diagnostics(name: str, diagnostics: dict[str, Any]) -> None:
-    """Print one line for each field."""
+def _format_diagnostics(name: str, diagnostics: dict[str, Any]) -> str:
+    """Format one line for each field."""
     lines = {"file": name}
     for key in ("state", "selected_body", "segmentation_path", "client_hint", "confidence", "fallback_used"):
         lines[key] = str(diagnostics.get(key) or "none")
@@ -795,8 +842,7 @@ def _print_diagnostics(name: str, diagnostics: dict[str, Any]) -> None:
     lines["warnings"] = "; ".join(
         f"{warning['code']} ({warning['severity']}): {warning['message']}" for warning in diagnostics["warnings"]
     ) or "none"
-    for key, value in lines.items():
-        print(f"{key}: {_printable_line(value)}")
+    return "".join(f"{key}: {_printable_line(value)}\n" for key, value in lines.items())
 
 
 def _run_doctor(args: argparse.Namespace) -> int:

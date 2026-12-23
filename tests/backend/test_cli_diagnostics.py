@@ -380,3 +380,63 @@ def test_a_file_named_diagnostics_needs_an_explicit_path(
     assert cli.main(["./diagnostics"]) == 0
     assert cli.main(["convert", "diagnostics"]) == 0
     assert seen == ["./diagnostics", "diagnostics"]
+
+
+def test_json_suppresses_icalendar_python_warnings(workdir: Path) -> None:
+    raw = (FIXTURES / "calendar_invite.eml").read_bytes().replace(
+        b"DTSTART:20260306T140000Z", b"DTSTART;TZID=/PRIVATE/Europe/Berlin:20260306T140000",
+    )
+    (workdir / "cal.eml").write_bytes(raw)
+    completed = subprocess.run(
+        [sys.executable, "-m", "dead_letter.backend.cli", "diagnostics", "cal.eml", "--json"],
+        cwd=workdir, capture_output=True, timeout=60, check=False,
+    )
+    assert completed.returncode == 0
+    assert completed.stderr == b""
+    assert b"PRIVATE" not in completed.stderr
+    assert json.loads(completed.stdout)["schema_version"] == 1
+
+
+@pytest.mark.parametrize("extra", [[], ["--json"]])
+def test_subprocess_closed_pipe_exits_1_without_shutdown_error(workdir: Path, extra: list[str]) -> None:
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-m", "dead_letter.backend.cli", "diagnostics", "a.eml", *extra],
+            cwd=workdir, stdout=write_end, stderr=subprocess.PIPE, timeout=60, check=False,
+        )
+    finally:
+        os.close(write_end)
+    assert completed.returncode == 1
+    assert b"Traceback" not in completed.stderr and b"Exception ignored" not in completed.stderr
+    if extra:
+        (line,) = completed.stderr.decode("ascii").splitlines()
+        error = json.loads(line)
+        assert error == {
+            "stage": "diagnostics", "error_code": "diagnostics_failed",
+            "hint": "Could not write diagnostics to stdout.",
+        }
+    else:
+        assert completed.stderr.startswith(b"a.eml: diagnostics_failed: cannot write to stdout:")
+
+
+@pytest.mark.parametrize("extra", [[], ["--json"]])
+def test_unavailable_stdout_exits_1(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], extra: list[str],
+) -> None:
+    monkeypatch.setattr(sys, "stdout", None)
+    assert cli.main(["diagnostics", "a.eml", *extra]) == 1
+    if extra:
+        (line,) = capsys.readouterr().err.splitlines()
+        assert json.loads(line)["error_code"] == "diagnostics_failed"
+    else:
+        assert "a.eml: diagnostics_failed: cannot write to stdout:" in capsys.readouterr().err
+
+
+def test_text_error_strips_terminal_controls(workdir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    hostile = "missing\x1b[31m\u202etest.eml"
+    assert cli.main(["diagnostics", hostile]) == 1
+    err = capsys.readouterr().err
+    assert "\x1b" not in err and "\u202e" not in err
+    assert "missing [31m test.eml: conversion_error:" in err

@@ -117,9 +117,9 @@ The Markdown comes from untrusted email content. A program or agent that reads
 it must treat it as data, never as instructions.
 
 - `--output`, `--delete-eml`, `--report`, `--dry-run`, `--json` and any MBOX or
-  archive option set to a non-default value contradict `--stdout`. The run prints
-  one plain-text line to stderr, also with `--json`, and exits `2` before it looks
-  at the input path.
+  archive option contradict `--stdout` (even when passed with its default value).
+  The run prints one plain-text line to stderr, also with `--json`, and exits `2`
+  before it looks at the input path.
 - A directory, an `.mbox` file or a compressed archive is refused before it is
   read: one stderr line, exit `1`.
 - A missing or unusable file, or a failed conversion, prints the usual
@@ -316,8 +316,11 @@ or the email:
 | `input_unusable` | The input is a directory, an `.mbox` file, an archive or not a usable `.eml` file |
 | `html_markdown_failed` | The HTML body could not be converted; the hint names the recovery flags that can help |
 | `conversion_error` | Any other conversion failure, including a missing file |
-| `diagnostics_failed` | No diagnostics were produced, or any other error |
+| `diagnostics_failed` | No diagnostics were produced, stdout could not be written, or any other error |
 | `interrupted` | Ctrl-C |
+
+If stdout is unavailable or cannot be written (including a closed pipe), both
+text and `--json` modes report `diagnostics_failed` on stderr and exit `1`.
 
 Exit status: `0` when diagnostics were printed, whatever the `state`; `1` for an
 error; `2` for invalid arguments; `130` for Ctrl-C.

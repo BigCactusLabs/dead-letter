@@ -112,9 +112,11 @@ def test_stdout_passes_the_resolved_options(workdir: Path, monkeypatch: pytest.M
 
 @pytest.mark.parametrize("argv", [
     ["--output", "out"], ["--output", ""], ["--delete-eml"], ["--report"], ["--dry-run"], ["--json"],
-    ["--mbox-bundles"], ["--mbox-resume"], ["--mbox-unescape", "mboxrd"], ["--max-message-mib", "1"],
-    ["--mbox-timeout", "1"], ["--mbox-memory-mib", "1"], ["--mbox-cpu-seconds", "1"],
-    ["--mbox-max-output-mib", "1"], ["--mbox-member", "x.mbox"], ["--mbox-staging-dir", "stage"],
+    ["--mbox-bundles"], ["--mbox-resume"], ["--mbox-unescape", "mboxrd"], ["--mbox-unescape", "preserve"],
+    ["--mbox-unescape", "mboxrd", "--mbox-unescape", "preserve"], ["--max-message-mib", "1"],
+    ["--max-message-mib", "64"], ["--mbox-timeout", "1"], ["--mbox-memory-mib", "1"],
+    ["--mbox-cpu-seconds", "1"], ["--mbox-max-output-mib", "1"], ["--mbox-member", "x.mbox"],
+    ["--mbox-staging-dir", "stage"],
 ])
 @pytest.mark.parametrize("extra", [[], ["--json"]])
 @pytest.mark.parametrize("source", ["a.eml", "missing.mbox"])
@@ -137,8 +139,12 @@ def test_contradictory_options_exit_2_before_the_path_is_checked(
 
 
 def test_every_contradictory_option_is_named(capsys: pytest.CaptureFixture[str], unread: None) -> None:
-    assert cli.main(["convert", "a.eml", "--stdout", "--report", "--json", "--mbox-bundles"]) == 2
-    assert capsys.readouterr().err == "--stdout cannot be combined with --report, --json, --mbox-bundles\n"
+    assert cli.main([
+        "convert", "a.eml", "--stdout", "--report", "--json", "--mbox-bundles", "--mbox-unescape", "preserve",
+    ]) == 2
+    assert capsys.readouterr().err == (
+        "--stdout cannot be combined with --report, --json, --mbox-bundles, --mbox-unescape\n"
+    )
 
 
 @pytest.mark.parametrize(("source", "message"), [
@@ -285,3 +291,94 @@ def test_subprocess_reader_that_stops_early_is_silent(workdir: Path) -> None:
         process.stdout.close()
         assert process.stderr.read() == b""
         assert process.wait(timeout=60) == 0
+
+
+class _ChunkedBuffer:
+    def __init__(self, *, step: int | None) -> None:
+        self.step = step
+        self.written = bytearray()
+        self.flushed = False
+
+    def write(self, data: memoryview) -> int | None:
+        if self.step is None:
+            return None
+        chunk = bytes(data[:self.step])
+        self.written.extend(chunk)
+        return len(chunk)
+
+    def flush(self) -> None:
+        self.flushed = True
+
+
+class _FakeBinaryStdout:
+    def __init__(self, buffer: _ChunkedBuffer) -> None:
+        self.buffer = buffer
+
+
+def test_short_buffer_writes_loop_to_completion(workdir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    buf = _ChunkedBuffer(step=7)
+    monkeypatch.setattr(sys, "stdout", _FakeBinaryStdout(buf))
+    assert cli.main(["convert", "a.eml", "--stdout"]) == 0
+    assert buf.flushed is True
+    assert BODY.encode() in bytes(buf.written)
+
+
+def test_unbuffered_stalled_write_reports_error(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(sys, "stdout", _FakeBinaryStdout(_ChunkedBuffer(step=None)))
+    assert cli.main(["convert", "a.eml", "--stdout"]) == 1
+    assert "cannot write to stdout:" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(not hasattr(os, "set_blocking"), reason="requires os.set_blocking")
+def test_subprocess_unbuffered_full_nonblocking_pipe_reports_error(workdir: Path) -> None:
+    read_end, write_end = os.pipe()
+    try:
+        os.set_blocking(write_end, False)
+        for size in (4096, 1):
+            while True:
+                try:
+                    os.write(write_end, b"x" * size)
+                except BlockingIOError:
+                    break
+        completed = subprocess.run(
+            [sys.executable, "-B", "-u", "-m", "dead_letter.backend.cli", "convert", "a.eml", "--stdout"],
+            cwd=workdir, stdout=write_end, stderr=subprocess.PIPE, timeout=60, check=False,
+        )
+    finally:
+        os.close(write_end)
+        os.close(read_end)
+    assert completed.returncode == 1
+    assert b"cannot write to stdout:" in completed.stderr
+
+
+def test_unavailable_stdout_exits_1(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(sys, "stdout", None)
+    assert cli.main(["convert", "a.eml", "--stdout"]) == 1
+    assert "cannot write to stdout:" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("is_pipe", "expected_rc"), [(True, 0), (False, 1)])
+def test_windows_einval_only_succeeds_for_pipes(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    is_pipe: bool, expected_rc: int,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(cli, "_stdout_is_pipe", lambda: is_pipe)
+    monkeypatch.setattr(sys, "stdout", _BrokenStdout(OSError(errno.EINVAL, "Invalid argument")))
+    assert cli.main(["convert", "a.eml", "--stdout"]) == expected_rc
+    err = capsys.readouterr().err
+    assert (err == "") is is_pipe
+
+
+def test_error_output_strips_terminal_controls(
+    workdir: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    hostile = "missing\x1b[31m\u202etest.eml"
+    assert cli.main(["convert", hostile, "--stdout"]) == 1
+    err = capsys.readouterr().err
+    assert "\x1b" not in err and "\u202e" not in err
+    assert "missing [31m test.eml: conversion_error:" in err

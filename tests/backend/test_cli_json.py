@@ -283,3 +283,20 @@ def test_unhandled_mime_subtype_does_not_leak_to_stderr(workdir: Path, capsys: p
     envelope = json.loads(captured.out)
     assert envelope["status"] == "succeeded"
     assert envelope["summary"] == {"total": 1, "written": 0, "skipped": 1, "errors": 0}
+
+
+def test_icalendar_python_warnings_do_not_leak_to_stderr(workdir: Path) -> None:
+    fixture = Path(__file__).resolve().parents[1] / "core" / "fixtures" / "calendar_invite.eml"
+    source = workdir / "cal.eml"
+    source.write_bytes(
+        fixture.read_bytes().replace(
+            b"DTSTART:20260306T140000Z", b"DTSTART;TZID=/PRIVATE/Europe/Berlin:20260306T140000",
+        )
+    )
+    completed = subprocess.run(
+        [sys.executable, "-m", "dead_letter.backend.cli", "convert", str(source), "--dry-run", "--json"],
+        cwd=workdir, capture_output=True, timeout=60, check=False,
+    )
+    assert completed.returncode == 0
+    assert completed.stderr == b""
+    assert json.loads(completed.stdout)["status"] == "succeeded"
