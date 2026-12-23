@@ -36,6 +36,7 @@ EXPECTED_FLAGS = {
     "report",
     "preset",
     "json",
+    "stdout",
 }
 
 
@@ -318,6 +319,8 @@ def test_help_and_version_do_not_load_the_pipeline(flag: str) -> None:
         (["convert", "mail.eml", "--del"], "--del"),
         (["convert", "mail.eml", "--out=notes"], "--out=notes"),
         (["doctor", "--js"], "--js"),
+        (["convert", "mail.eml", "--std"], "--std"),
+        (["diagnostics", "mail.eml", "--js"], "--js"),
     ],
 )
 def test_abbreviated_flags_are_rejected(
@@ -328,6 +331,7 @@ def test_abbreviated_flags_are_rejected(
 
     monkeypatch.setattr(cli, "_run_convert", fail)
     monkeypatch.setattr(cli, "_run_doctor", fail)
+    monkeypatch.setattr(cli, "_run_diagnostics", fail)
     with pytest.raises(SystemExit) as exc_info:
         cli.main(argv)
     assert exc_info.value.code == 2
@@ -345,6 +349,10 @@ def test_convert_help_has_groups_and_examples(capsys: pytest.CaptureFixture[str]
     ):
         assert heading in lines
     assert "  dead-letter convert -- -file.eml" in lines[lines.index("Examples:"):]
+    assert "  dead-letter convert mail.eml --stdout > mail.md" in lines[lines.index("Examples:"):]
+    text = " ".join(" ".join(lines).split())
+    assert "Write the Markdown of a single .eml file to stdout as UTF-8, without creating any file" in text
+    assert "untrusted email content" in text
 
 
 def test_dash_prefixed_path_needs_convert_and_separator(

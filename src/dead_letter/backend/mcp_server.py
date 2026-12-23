@@ -7,7 +7,6 @@ import errno
 import json
 import logging
 import os
-import tempfile
 from contextlib import ExitStack, closing
 from dataclasses import replace
 from importlib.resources import files
@@ -34,6 +33,7 @@ from dead_letter.core._pipeline import (
     _admit_source_eml_files,
     _open_collision_safe_output,
     convert_to_bundle_with_diagnostics,
+    render_eml_to_markdown,
 )
 from dead_letter.core.mbox import MboxLimits
 from dead_letter.core.mbox_import import convert_mbox as _convert_mbox_records
@@ -308,11 +308,10 @@ def convert_eml(
         assert result.output is not None
         return result.output.read_text(encoding="utf-8")
 
-    with tempfile.TemporaryDirectory() as tmp:
-        result = convert(source, output=Path(tmp), options=options)
-        _raise_on_failure(result)
-        assert result.output is not None
-        return result.output.read_text(encoding="utf-8")
+    result, markdown = render_eml_to_markdown(source, options=options)
+    _raise_on_failure(result)
+    assert markdown is not None
+    return markdown
 
 
 @mcp.tool(title="Convert email to bundle", annotations=_WRITES_NEW_FILES, structured_output=False)

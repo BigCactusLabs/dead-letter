@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written: Ctrl-C exits `1`, while SIGTERM and SIGHUP still terminate with that
   signal). Failures carry an `error_code`, never raw error text. An interrupted
   `.mbox` import still prints its result, also on SIGTERM and SIGHUP.
+- `dead-letter convert <file.eml> --stdout` writes the Markdown to stdout as
+  UTF-8, whatever the locale, without creating any file. Combining it with
+  `--output`, `--delete-eml`, `--report`, `--dry-run`, `--json` or an MBOX option
+  exits `2`.
+- `dead-letter diagnostics <file.eml>` prints the quality diagnostics of one
+  message without writing any file. It takes the same presets and content flags
+  as `convert`; `--json` prints the full local diagnostics.
 
 ### Changed
 
@@ -34,6 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The CLI no longer accepts abbreviated options: write `--delete-eml`, not
   `--del`. Abbreviations are rejected with exit `2` during normal argument
   parsing.
+- `diagnostics` is now a CLI subcommand: to convert a path with that exact name,
+  use `dead-letter ./diagnostics` or `dead-letter convert diagnostics`.
+- MCP `convert_eml` without `output_path` renders in memory and no longer
+  creates a temporary directory or file.
 - MCP tools now register with `structured_output=False` so tool calls return a
   single text content block without advertising `outputSchema` or duplicating
   payloads in `structuredContent`.

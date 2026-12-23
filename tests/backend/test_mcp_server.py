@@ -1437,6 +1437,41 @@ def test_get_diagnostics_matches_a_real_bundle_and_writes_nothing(tmp_path: Path
     assert source.read_bytes() == original
 
 
+@pytest.mark.parametrize("name", ["leaky", "plain_text", "html_only", "with_attachment", "reply_chain"])
+def test_convert_eml_without_output_path_matches_the_file_and_writes_nothing(
+    tmp_path: Path, monkeypatch, name: str
+):
+    import tempfile
+
+    source = tmp_path / "in" / f"{name}.eml"
+    source.parent.mkdir()
+    if name == "leaky":
+        _write_leaky_eml(source)
+    else:
+        shutil.copy2(FIXTURES / f"{name}.eml", source)
+    original = source.read_bytes()
+    mcp_server.convert_eml(str(source), output_path=str(tmp_path / "written.md"))
+    written = (tmp_path / "written.md").read_bytes()
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    before = sorted(tmp_path.rglob("*"))
+
+    def _no_write(*_args, **_kwargs):
+        raise AssertionError("convert_eml wrote to disk")
+
+    with monkeypatch.context() as patch:
+        # Temporary directories would be gone again before the listing below.
+        for function in ("mkdtemp", "mkstemp", "TemporaryDirectory", "NamedTemporaryFile"):
+            patch.setattr(tempfile, function, _no_write)
+        patch.setattr(os, "mkdir", _no_write)
+        markdown = mcp_server.convert_eml(str(source))
+
+    assert markdown.encode("utf-8") == written
+    assert sorted(tmp_path.rglob("*")) == before
+    assert source.read_bytes() == original
+
+
 def test_get_diagnostics_file_not_found():
     from dead_letter.backend.mcp_server import get_diagnostics
 
@@ -1748,6 +1783,7 @@ def unread_source(monkeypatch) -> str:
         raise AssertionError("the source was read before the destination was checked")
 
     monkeypatch.setattr(mcp_server, "convert", _read)
+    monkeypatch.setattr(mcp_server, "render_eml_to_markdown", _read)
     monkeypatch.setattr(mcp_server, "convert_to_bundle_with_diagnostics", _read)
     return str(FIXTURES / "plain_text.eml")
 
@@ -1879,8 +1915,8 @@ def test_convert_eml_to_bundle_mkdir_failure_after_the_check_names_only_the_reas
 
 @pytest.mark.anyio
 async def test_mcp_client_conversion_failure_hides_raw_error(monkeypatch, caplog):
-    def _fail(source, *, output, options):
-        return ConvertResult(
+    def _fail(source, *, options):
+        result = ConvertResult(
             source=Path(source),
             output=None,
             subject="",
@@ -1894,8 +1930,9 @@ async def test_mcp_client_conversion_failure_hides_raw_error(monkeypatch, caplog
             html_repair_available=True,
             dry_run=False,
         )
+        return result, None
 
-    monkeypatch.setattr(mcp_server, "convert", _fail)
+    monkeypatch.setattr(mcp_server, "render_eml_to_markdown", _fail)
 
     with caplog.at_level("WARNING", logger="dead_letter.backend.mcp_server"):
         result = await _call_tool("convert_eml", {"eml_path": str(FIXTURES / "plain_text.eml")})
@@ -1948,7 +1985,7 @@ async def test_mcp_client_unexpected_errors_stay_masked(monkeypatch):
     def _crash(*_args, **_kwargs):
         raise RuntimeError("SECRET-INTERNAL")
 
-    monkeypatch.setattr(mcp_server, "convert", _crash)
+    monkeypatch.setattr(mcp_server, "render_eml_to_markdown", _crash)
 
     result = await _call_tool("convert_eml", {"eml_path": str(FIXTURES / "plain_text.eml")})
 
@@ -2061,13 +2098,13 @@ def _make_eml(tmp_path: Path, name: str = "msg.eml") -> Path:
 def test_convert_eml_threads_options_to_core(monkeypatch, tmp_path) -> None:
     captured: list[ConvertOptions] = []
 
-    real_convert = mcp_server.convert
+    real_render = mcp_server.render_eml_to_markdown
 
-    def _spy(source, *, output, options):
+    def _spy(source, *, options):
         captured.append(options)
-        return real_convert(source, output=output, options=options)
+        return real_render(source, options=options)
 
-    monkeypatch.setattr(mcp_server, "convert", _spy)
+    monkeypatch.setattr(mcp_server, "render_eml_to_markdown", _spy)
     eml = _make_eml(tmp_path)
 
     mcp_server.convert_eml(str(eml), thread_mode="structured")

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import os
 import re
 import tempfile
 from email.message import EmailMessage
@@ -9,8 +10,7 @@ from pathlib import Path
 import pytest
 from markdown_it import MarkdownIt
 
-from dead_letter.core import convert
-
+from dead_letter.core import _pipeline, convert
 from dead_letter.core.render import render_markdown, serialize_markdown
 from dead_letter.core.types import (
     ConvertOptions,
@@ -1129,3 +1129,122 @@ def test_analysis_corpus_long_message_quotes_history_again() -> None:
     assert sum(len(zone.text) for zone in snapshot.zones if zone.kind == "quoted") > 5000
     assert all(zone.source_kind == "plain" for zone in snapshot.zones)
     assert snapshot.diagnostics["selected_body"] == "html"
+
+
+# ---------------------------------------------------------------------------
+# render_eml_to_markdown: the read-only counterpart of convert
+# ---------------------------------------------------------------------------
+
+_FIXTURES = Path(__file__).parent / "fixtures"
+_VERBOSE = ConvertOptions(
+    include_all_headers=True, include_raw_html=True, embed_inline_images=True, thread_mode=ThreadMode.STRUCTURED,
+)
+
+
+@pytest.fixture
+def no_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("rendering must not touch the filesystem")
+
+    for name in ("_resolve_output_target", "_open_collision_safe_output", "_require_unchanged_source"):
+        monkeypatch.setattr(_pipeline, name, fail)
+    for name in ("mkdir", "unlink"):
+        monkeypatch.setattr(os, name, fail)
+
+
+@pytest.mark.parametrize("name", sorted(path.name for path in _FIXTURES.glob("*.eml")))
+def test_render_eml_to_markdown_matches_the_written_file(tmp_path: Path, name: str) -> None:
+    for index, options in enumerate((None, _VERBOSE)):
+        converted = convert(_FIXTURES / name, output=tmp_path / f"{index}.md", options=options)
+        result, markdown = _pipeline.render_eml_to_markdown(_FIXTURES / name, options=options)
+
+        assert result.success is converted.success is True
+        assert converted.output is not None and markdown is not None
+        assert markdown.encode("utf-8") == converted.output.read_bytes()
+        assert result.output is None
+        assert (result.subject, result.sender, result.date, result.attachments) == (
+            converted.subject, converted.sender, converted.date, converted.attachments,
+        )
+
+
+def test_render_eml_to_markdown_writes_and_deletes_nothing(tmp_path: Path, no_writes: None) -> None:
+    source = tmp_path / "mail.eml"
+    source.write_bytes(b"From: a@example.com\nSubject: Kept\n\nHello\n")
+    options = ConvertOptions(delete_eml=True)
+
+    result, markdown = _pipeline.render_eml_to_markdown(source, options=options)
+
+    assert result.success is True and result.output is None and result.subject == "Kept"
+    assert markdown is not None and "Hello" in markdown
+    assert options.delete_eml is True  # The caller's options are not changed.
+    assert list(tmp_path.iterdir()) == [source]
+    assert source.read_bytes().endswith(b"Hello\n")
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_render_eml_to_markdown_missing_source_is_a_failed_result(tmp_path: Path, dry_run: bool) -> None:
+    source = tmp_path / "missing.eml"
+    options = ConvertOptions(dry_run=dry_run)
+
+    result, markdown = _pipeline.render_eml_to_markdown(source, options=options)
+
+    assert markdown is None
+    assert result == convert(source, options=options)
+    assert (result.success, result.sender, result.subject, result.dry_run) == (False, "unknown", "", dry_run)
+    assert result.error == str(source.resolve())
+
+
+def test_render_eml_to_markdown_rejects_another_suffix_like_convert(tmp_path: Path) -> None:
+    source = tmp_path / "mail.txt"
+    source.write_bytes(b"Subject: x\n\nbody\n")
+    for function in (convert, _pipeline.render_eml_to_markdown):
+        with pytest.raises(ValueError, match="Expected a .eml file: "):
+            function(source)
+
+
+@pytest.mark.parametrize("kind", ["directory", "fifo"])
+def test_render_eml_to_markdown_refuses_a_non_regular_file(tmp_path: Path, kind: str) -> None:
+    source = tmp_path / "odd.eml"
+    if kind == "directory":
+        source.mkdir()
+    elif hasattr(os, "mkfifo"):
+        os.mkfifo(source)
+    else:
+        pytest.skip("needs os.mkfifo")
+
+    result, markdown = _pipeline.render_eml_to_markdown(source)
+
+    assert markdown is None
+    assert result.success is False and result.error and result.error_code is None
+
+
+def test_render_eml_to_markdown_reports_html_recovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(*_args: object, **_kwargs: object) -> tuple[object, str]:
+        raise _pipeline.HtmlMarkdownFailure(
+            "boom", plain_text_fallback_available=True, html_repair_available=False,
+        )
+
+    source = tmp_path / "mail.eml"
+    source.write_bytes(b"Subject: x\n\nbody\n")
+    monkeypatch.setattr(_pipeline, "_run_pipeline", fail)
+
+    result, markdown = _pipeline.render_eml_to_markdown(source)
+
+    assert markdown is None
+    assert (result.success, result.error, result.error_code) == (False, "boom", "html_markdown_failed")
+    assert (result.plain_text_fallback_available, result.html_repair_available) == (True, False)
+
+
+def test_render_eml_to_markdown_fails_like_convert_on_text_utf8_cannot_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real = _pipeline._run_pipeline
+    monkeypatch.setattr(_pipeline, "_run_pipeline", lambda *args: (real(*args)[0], "lone \udc80 surrogate"))
+    source = tmp_path / "mail.eml"
+    source.write_bytes(b"Subject: x\n\nbody\n")
+
+    result, markdown = _pipeline.render_eml_to_markdown(source)
+
+    assert markdown is None
+    assert result == convert(source, output=tmp_path / "out.md")
+    assert result.success is False
