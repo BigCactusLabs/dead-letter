@@ -309,24 +309,37 @@ then rerun **failed jobs** without rebuilding.
 The Homebrew formula in `BigCactusLabs/homebrew-tap` ships the CLI and core MCP
 server (`depends_on arch: :arm64` and `depends_on macos: :sequoia`). Package
 publication in this repository still does not push cross-repo credentials to the
-tap; instead, `BigCactusLabs/homebrew-tap` automates both PR steps using its own
-`GITHUB_TOKEN`:
+tap; instead, `BigCactusLabs/homebrew-tap` automates formula and bottle updates
+using its own `GITHUB_TOKEN`:
 
-1. **`bump-dead-letter.yml`** (every 6 hours, plus `workflow_dispatch` and
-   `repository_dispatch`): checks PyPI for a newer stable `dead-letter` wheel
-   with a published non-draft `vX.Y.Z` GitHub Release, resolves exact core + MCP
-   wheels targeting `macosx_15_0_arm64` via `scripts/bump_dead_letter.py`
-   (isolated `pip download --only-binary=:all:`, no 24-hour Homebrew resolver
-   wait, rejecting optional UI/dev packages), verifies style/audit/install/test,
-   native extensions, synthetic `.eml` conversion, and `dead-letter-mcp` stdio
-   on `macos-15`, and opens a bump PR.
-2. **`bottle-dead-letter.yml`** (on `push` to `main` when `Formula/dead-letter.rb`
-   has no `bottle do` block, or `workflow_dispatch`): builds and pour-verifies
-   the `arm64_sequoia` bottle on `macos-15` and `macos-26`, publishes release
-   `dead-letter-X.Y.Z` with `SHA256SUMS` (resumable and fail-closed on mismatch),
-   verifies anonymous HTTPS download + SHA-256, and opens the bottle PR.
+1. **`bump-dead-letter.yml`** (every 6 hours at `:00`, plus `workflow_dispatch`
+   and `repository_dispatch`): checks PyPI for a newer stable `dead-letter`
+   wheel with a published non-draft `vX.Y.Z` GitHub Release (and fails closed if
+   `dead-letter-X.Y.Z` already exists without an open bump PR), resolves exact
+   core + MCP wheels targeting `macosx_15_0_arm64` via
+   `scripts/bump_dead_letter.py` (isolated `pip download --only-binary=:all:`,
+   no 24-hour Homebrew resolver wait, rejecting optional UI/dev packages),
+   builds and embeds the `arm64_sequoia` `bottle do` block (`brew install
+   --build-bottle`, `brew bottle --json --no-rebuild`, `brew bottle --merge
+   --write --no-commit --no-all-checks`), verifies style, strict audit, clean
+   bottle pours, native extensions, synthetic `.eml` conversion, and
+   `dead-letter-mcp` stdio on both `macos-15` and `macos-26`, pushes the branch,
+   publishes release `dead-letter-X.Y.Z` with `SHA256SUMS` targeting that
+   commit SHA (verifying anonymous HTTPS download + SHA-256), and opens **one**
+   already-bottled PR so `main` never sits unbottled between two PRs.
+2. **`bottle-dead-letter.yml`** (on `push` to `main`, every 6 hours at `:30`,
+   `pull_request`, or `workflow_dispatch`): safety-net path for manual
+   unbottled PRs and runner-capacity timeouts. It skips `push` and scheduled
+   runs whenever `Formula/dead-letter.rb` already has an `arm64_sequoia:`
+   bottle entry (or an open `chore/bottle-dead-letter-*` PR), and otherwise
+   builds and pour-verifies the `arm64_sequoia` bottle on `macos-15` and
+   `macos-26`, publishes `dead-letter-X.Y.Z` (or `dead-letter-X.Y.Z-rebuild.R`
+   if a prior bottle block such as an interim OS-specific bottle is already
+   present) with `SHA256SUMS`, verifies anonymous HTTPS download + SHA-256, and
+   opens the bottle PR. `cancel-in-progress` applies only to `pull_request`
+   runs so `main` builds and publishes are never cancelled by retries.
 
-Both PRs remain maintainer-reviewed and manually merged. When preparing or
+All tap PRs remain maintainer-reviewed and manually merged. When preparing or
 verifying manually on a local Apple-silicon Mac, use the helpers below.
 
 In a local checkout of `BigCactusLabs/homebrew-tap` (installed as `BigCactusLabs/tap`),
