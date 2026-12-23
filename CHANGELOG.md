@@ -29,9 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When `dead-letter-mcp` runs from the Claude plugin's per-version environment
   (`plugins/data/<plugin id>/venv-N.N.N`), it removes environments that earlier
   plugin versions left beside it, about 65 MB each. It keeps any that a process
-  is using, that changed in the last 24 hours, or that it cannot check. Source
-  mail is never touched, and other installs are unaffected. Plugin users get
-  this with the first plugin release that pins a package containing it.
+  is using, that changed in the last 24 hours, or that it cannot check. Each
+  one is renamed, on macOS and Linux checked again for a process that started
+  meanwhile (and then put back), and marked before it is deleted; a later start
+  finishes an interrupted removal only if it finds that marker. Source mail is
+  never touched, and other installs are unaffected. Plugin users get this with
+  the first plugin release that pins a package containing it.
 
 ### Changed
 

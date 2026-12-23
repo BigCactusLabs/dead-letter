@@ -214,17 +214,45 @@ same two files, has a `pyvenv.cfg` last modified at least 24 hours ago, and is n
 in use. Everything else stays.
 
 - **In use, macOS and Linux:** the command line of a running process contains
-  `<plugin id>/venv-N.N.N/`. The server runs `ps` at most once per start, and
-  only when a directory passed the other checks. If `ps` is missing, fails, times
-  out after 10 seconds or returns an unexpected listing, or the plugin ID has
-  characters `ps` may rewrite, that run removes nothing.
+  `<plugin id>/venv-N.N.N/`. The server runs `ps` only when a
+  directory passed the other checks, and at most twice per start (see below).
+  If `ps` is missing, fails, times out after 10 seconds or returns an
+  unexpected listing, or the plugin ID has characters `ps` may rewrite, that
+  run removes nothing.
 - **In use, Windows:** `Scripts\python.exe` or `Scripts\dead-letter-mcp.exe`
   cannot be opened for writing (nothing is written), or the directory cannot be
   renamed.
 
-An environment is first renamed to `venv-N.N.N.removing-<pid>` beside the
-original, then deleted without following links. A later start deletes such a
-leftover if the removal was interrupted. The cleanup does not delay the MCP
+Removal goes in this order:
+
+1. Every environment that passed is renamed to `venv-N.N.N.removing-<pid>`
+   beside the original. An existing name is never replaced.
+2. On macOS and Linux, `ps` runs a second time for the original paths, to catch
+   a process that started before the rename. An environment now in use gets its
+   original name back. If this check fails, all of them do, and nothing is
+   removed. If the original name exists again, the renamed copy stays and
+   one stderr line names it.
+3. An empty file named `.dead-letter-mcp-removal` is created in the renamed
+   directory. If that fails, the directory gets its original name back.
+4. The contents are deleted without following links, then the marker, then the
+   directory.
+
+A later start finishes an interrupted removal only if the `.removing-<pid>`
+directory is a real directory and its marker is a regular file. Without the
+marker it is never touched, whatever it contains, so a removal interrupted
+before step 3 leaves a complete copy to delete by hand.
+
+Limits:
+
+- On macOS and Linux, a launcher of an older plugin version that has already
+  validated its environment but not yet started the server is not visible to
+  the check. That one start fails, and the next rebuilds the environment.
+- Processes in another PID namespace, such as a container sharing the data
+  directory, are not visible to `ps`.
+- If the operating system refuses to delete a file, the remainder stays in the
+  marked leftover and is retried at later starts.
+
+The cleanup does not delay the MCP
 handshake, writes nothing to stdout, and never stops the server: it writes one
 line to stderr per directory removed and one per failure.
 

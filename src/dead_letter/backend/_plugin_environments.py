@@ -20,8 +20,12 @@ from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 
+from dead_letter.core._rename import rename_noreplace
+
 _ENVIRONMENT_NAME = re.compile(r"venv-([0-9]+)\.([0-9]+)\.([0-9]+)")
 _LEFTOVER_NAME = re.compile(r"venv-[0-9]+\.[0-9]+\.[0-9]+\.removing-[0-9]+")
+# Proof that this module chose the directory for deletion; a name proves nothing.
+_MARKER = ".dead-letter-mcp-removal"
 _MIN_AGE_SECONDS = 24 * 60 * 60
 _PS_TIMEOUT_SECONDS = 10
 _SCRIPTS = "Scripts" if os.name == "nt" else "bin"
@@ -60,7 +64,7 @@ def prune_stale_environments(prefix: str, configured: str | None, *, in_use: InU
     candidates: list[Path] = []
     for entry in sorted(parent.iterdir()):
         if _LEFTOVER_NAME.fullmatch(entry.name):
-            if _is_real_directory(entry):
+            if _is_real_directory(entry) and _is_regular_file(entry / _MARKER):
                 leftovers.append(entry)
             continue
         version = _version(entry.name)
@@ -69,20 +73,31 @@ def prune_stale_environments(prefix: str, configured: str | None, *, in_use: InU
         if _is_real_directory(entry) and _has_environment_files(entry) and _is_old(entry):
             candidates.append(entry)
 
-    busy: set[str] = set()
+    renamed: list[tuple[Path, Path]] = []
     if candidates:
         check = in_use or (_windows_in_use if os.name == "nt" else _posix_in_use)
         try:
             busy = check(parent, [entry.name for entry in candidates])
+            renamed = _rename_all([entry for entry in candidates if entry.name not in busy])
+            # Catch a process that started before the rename. Windows refuses
+            # to rename a directory with an open file inside.
+            busy = check(parent, [entry.name for entry, _ in renamed]) if renamed and os.name != "nt" else set()
         except Exception as exc:
             _report(f"kept old environments, in-use check failed: {type(exc).__name__}")
+            for entry, leftover in renamed:
+                _put_back(entry, leftover)
             return
+        for entry, leftover in renamed:
+            if entry.name in busy:
+                _put_back(entry, leftover)
+        renamed = [pair for pair in renamed if pair[0].name not in busy]
 
-    for entry in leftovers:
-        _delete(entry, entry.name, report_failure=False)
-    for entry in candidates:
-        if entry.name not in busy:
-            _remove(entry)
+    # Mark all before the slow deletions: an unmarked copy is never cleaned up.
+    marked = [(entry, leftover) for entry, leftover in renamed if _mark(entry, leftover)]
+    for leftover in leftovers:
+        _delete(leftover, leftover.name, report_failure=False)
+    for entry, leftover in marked:
+        _delete(leftover, entry.name, report_failure=True)
 
 
 def _is_plugin_environment(running: Path, configured: str | None) -> bool:
@@ -115,14 +130,15 @@ def _is_real_directory(path: Path) -> bool:
         return False
 
 
-def _has_environment_files(environment: Path) -> bool:
+def _is_regular_file(path: Path) -> bool:
     try:
-        return all(
-            stat.S_ISREG(path.lstat().st_mode)
-            for path in (environment / "pyvenv.cfg", environment / _SCRIPTS / _CONSOLE_SCRIPT)
-        )
+        return stat.S_ISREG(path.lstat().st_mode)
     except OSError:
         return False
+
+
+def _has_environment_files(environment: Path) -> bool:
+    return _is_regular_file(environment / "pyvenv.cfg") and _is_regular_file(environment / _SCRIPTS / _CONSOLE_SCRIPT)
 
 
 def _is_old(environment: Path) -> bool:
@@ -165,24 +181,73 @@ def _windows_in_use(parent: Path, names: list[str]) -> set[str]:
     return busy
 
 
-def _remove(environment: Path) -> None:
-    # Rename first: a launcher must never find a half-deleted environment.
-    leftover = environment.with_name(f"{environment.name}.removing-{os.getpid()}")
+def _rename_all(environments: list[Path]) -> list[tuple[Path, Path]]:
+    """Rename before deleting, so no launcher finds a half-deleted environment."""
+    renamed: list[tuple[Path, Path]] = []
+    for environment in environments:
+        leftover = environment.with_name(f"{environment.name}.removing-{os.getpid()}")
+        try:
+            rename_noreplace(environment, leftover)
+        except OSError as exc:
+            # On Windows this means that a process still has a file open inside. A
+            # missing directory was taken by another server doing the same cleanup.
+            if os.name != "nt" and not isinstance(exc, FileNotFoundError):
+                _report(f"could not remove old environment {environment.name}: {type(exc).__name__}")
+        else:
+            renamed.append((environment, leftover))
+    return renamed
+
+
+def _put_back(environment: Path, leftover: Path) -> None:
     try:
-        environment.rename(leftover)
+        rename_noreplace(leftover, environment)
     except OSError as exc:
-        # On Windows this means that a process still has a file open inside. A
-        # missing directory was taken by another server doing the same cleanup.
-        if os.name != "nt" and not isinstance(exc, FileNotFoundError):
-            _report(f"could not remove old environment {environment.name}: {type(exc).__name__}")
-        return
-    _delete(leftover, environment.name, report_failure=True)
+        # Unmarked, so no later start deletes it.
+        _report(f"kept old environment {environment.name} as {leftover.name}: {type(exc).__name__}")
+
+
+def _mark(environment: Path, leftover: Path) -> bool:
+    """Mark ``leftover`` as safe to delete, or put the environment back."""
+    try:
+        (leftover / _MARKER).touch(exist_ok=False)
+        return True
+    except OSError as exc:
+        name = environment.name
+        try:
+            rename_noreplace(leftover, environment)
+        except OSError:
+            name = f"{environment.name} as {leftover.name}"
+        _report(f"kept old environment {name}, could not mark it for removal: {type(exc).__name__}")
+        return False
 
 
 def _delete(directory: Path, label: str, *, report_failure: bool) -> None:
+    """Delete the contents, then the marker, then the directory."""
     errors: list[BaseException] = []
-    # rmtree removes links themselves and does not enter them.
-    shutil.rmtree(directory, onexc=lambda _function, _path, exc: errors.append(exc))
+    marker = directory / _MARKER
+    try:
+        for entry in list(directory.iterdir()):
+            if entry.name == _MARKER:
+                continue
+            # Links are removed themselves and never entered.
+            if _is_real_directory(entry):
+                shutil.rmtree(entry, onexc=lambda _function, _path, exc: errors.append(exc))
+            else:
+                try:
+                    entry.unlink()
+                except OSError as exc:
+                    errors.append(exc)
+        if all(entry.name == _MARKER for entry in directory.iterdir()):
+            marker.unlink(missing_ok=True)
+            try:
+                directory.rmdir()
+            except OSError:
+                # Keep it recognizable for the next start.
+                with suppress(OSError):
+                    marker.touch()
+                raise
+    except OSError as exc:
+        errors.append(exc)
     if not os.path.lexists(directory):
         _report(f"removed old environment {label}")
     elif report_failure:
