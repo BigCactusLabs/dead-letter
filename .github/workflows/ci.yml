@@ -314,11 +314,12 @@ jobs:
         run: uv run --locked --no-sync python scripts/ci_provenance.py
       - name: Provenance contracts
         run: uv run --locked --no-sync python -m unittest discover -s tests/core -p test_ci_provenance.py
-      # Linux MBOX and streamed-report contracts already run in core and backend.
+      # Linux already runs these in core and backend. The plugin environment
+      # cleanup deletes directories and has a Windows-only in-use check.
       - name: MBOX and streamed-report contracts
         if: matrix.os != 'ubuntu-latest'
         shell: bash
-        run: uv run --locked --no-sync pytest -n auto --dist=worksteal -q --durations=20 tests/core/test_mbox*.py tests/core/test_stream_report*.py tests/backend/test_mbox*.py
+        run: uv run --locked --no-sync pytest -n auto --dist=worksteal -q --durations=20 tests/core/test_mbox*.py tests/core/test_stream_report*.py tests/backend/test_mbox*.py tests/backend/test_plugin_environments.py
       - name: Build the MCPB bundle from this checkout
         run: python scripts/build_mcpb.py --local-source . --output-dir build/local-dist
       - name: Smoke test the bundle

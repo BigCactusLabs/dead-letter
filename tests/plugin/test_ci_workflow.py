@@ -34,6 +34,7 @@ def test_ci_deduplicates_ubuntu_mbox_matrix_and_uses_pr_concurrency():
     assert mbox_step.get("if") == "matrix.os != 'ubuntu-latest'"
     assert "-n auto" in mbox_step["run"]
     assert "--dist=worksteal" in mbox_step["run"]
+    assert "tests/backend/test_plugin_environments.py" in mbox_step["run"].split()
 
 
 def test_ci_includes_agent_skill_validation_step():
