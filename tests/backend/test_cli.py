@@ -376,6 +376,14 @@ def test_analyze_help_keeps_analysis_flags(capsys: pytest.CaptureFixture[str]) -
     assert "analyze" in cli.build_parser().format_help()
 
 
+def test_double_dash_analyze_does_not_echo_private_args_on_stderr(capsys: pytest.CaptureFixture[str]) -> None:
+    rc = cli.main(["--", "analyze", "synthetic.eml", "--provider", "typesafe", "--identity", "SYNTH", "--dry-run"])
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert "synthetic.eml" not in captured.err
+    assert "SYNTH" not in captured.err
+
+
 def test_core_wrappers_convert_with_the_real_pipeline(tmp_path: Path) -> None:
     source = tmp_path / "mail.eml"
     source.write_text("From: sender@example.com\nSubject: Wrapped\n\nHello\n", encoding="utf-8")

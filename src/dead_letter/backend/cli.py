@@ -146,11 +146,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     doctor_parser = subs.add_parser("doctor", help="Check runtime environment", allow_abbrev=False)
     doctor_parser.add_argument("--json", action="store_true", help="Output as JSON")
-    # Listed for --help only: main() hands "analyze" to analysis_cli before parsing.
-    subs.add_parser(
+    from dead_letter.backend.analysis_cli import add_arguments
+    analyze_parser = subs.add_parser(
         "analyze", help="Experimental BYOK message analysis or offline preview",
         allow_abbrev=False,
     )
+    add_arguments(analyze_parser)
     return parser
 
 

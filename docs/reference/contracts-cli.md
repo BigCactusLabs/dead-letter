@@ -19,9 +19,10 @@ Canonical contract for the `dead-letter` command line. Part of the [Runtime Cont
 
 `dead-letter --version` prints `dead-letter <version>` and exits `0`.
 
-Options must be written in full. Prefix abbreviations (`--del` for
-`--delete-eml`, `--ver` for `--version`) are rejected with exit status `2` at the
-top level and in every subcommand.
+Options must be written in full. During normal argument parsing, prefix
+abbreviations (`--del` for `--delete-eml`, `--ver` for `--version`) are
+rejected with exit status `2` at the top level and in every subcommand (immediate
+`--help` and `--version` actions still exit `0` when encountered first).
 
 ### `dead-letter convert <path> [flags]`
 

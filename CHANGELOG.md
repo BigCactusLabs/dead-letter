@@ -18,7 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `dead-letter --help` and `--version` start faster.
 - `dead-letter convert --help` groups its options and ends with examples.
 - The CLI no longer accepts abbreviated options: write `--delete-eml`, not
-  `--del`. An abbreviation exits `2`.
+  `--del`. Abbreviations are rejected with exit `2` during normal argument
+  parsing.
 - MCP tools now register with `structured_output=False` so tool calls return a
   single text content block without advertising `outputSchema` or duplicating
   payloads in `structuredContent`.
