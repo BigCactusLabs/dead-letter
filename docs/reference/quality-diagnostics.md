@@ -14,9 +14,9 @@ scope:
 
 # Quality Diagnostics
 
-`dead-letter` exposes a summary quality signal for the current file job through `GET /api/jobs/{id}` and the frontend diagnostics disclosure in done state. MCP `convert_eml_to_bundle` and `get_diagnostics` responses contain a redacted form of the same summary. Report entries for jobs (`.eml` and MBOX) and for MBOX imports from the CLI or MCP `convert_mbox` include it in full; the `.eml` CLI `--report` does not include `diagnostics`.
+`dead-letter` exposes a summary quality signal for the current file job through `GET /api/jobs/{id}` and the frontend diagnostics disclosure in done state. [`dead-letter diagnostics`](contracts-cli.md) prints the summary for one `.eml` file without converting it to disk. MCP `convert_eml_to_bundle` and `get_diagnostics` responses contain a redacted form of the same summary. Report entries for jobs (`.eml` and MBOX) and for MBOX imports from the CLI or MCP `convert_mbox` include it in full; the `.eml` CLI `--report` does not include `diagnostics`.
 
-MCP responses omit `stripped_images[].reference` and replace each warning `message` with fixed text for its `code`, so image URLs, filenames and parser text do not leak through MCP diagnostic fields. Core diagnostics, the HTTP API and reports keep the full details described below. See [Diagnostics privacy](contracts-mcp.md#diagnostics-privacy).
+MCP responses omit `stripped_images[].reference` and replace each warning `message` with fixed text for its `code`, so image URLs, filenames and parser text do not leak through MCP diagnostic fields. Core diagnostics, `dead-letter diagnostics`, the HTTP API and reports keep the full details described below. See [Diagnostics privacy](contracts-mcp.md#diagnostics-privacy).
 
 This summary is intended for operator review. It is not the raw internal conversion trace.
 

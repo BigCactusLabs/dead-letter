@@ -1803,6 +1803,66 @@ def convert(
     return _convert(path, output=output, options=options)
 
 
+def render_eml_to_markdown(
+    path: str | Path,
+    *,
+    options: ConvertOptions | None = None,
+) -> tuple[ConvertResult, str | None]:
+    """Render one .eml file to the Markdown ``convert`` would write, without writing anything.
+
+    Returns ``(result, markdown)``; ``markdown`` is None when ``result.success``
+    is false. ``result.output`` is always None. The source is only read, so
+    ``delete_eml`` is ignored. Like ``convert``, raises ValueError for an
+    existing path that is not an .eml file.
+    """
+    opts = replace(options or ConvertOptions(), delete_eml=False)
+    try:
+        source = _validate_source(path)
+    except FileNotFoundError as exc:
+        return _failed_result(_source_hint(path), opts, exc), None
+    try:
+        rendered = _render_source(source, opts)
+        assert rendered is not None  # Only an admitted source can be refused.
+        result, markdown_document, _opened = rendered
+        # ``convert`` fails on text its UTF-8 file cannot hold, such as a lone surrogate.
+        markdown_document.encode("utf-8")
+        return result, markdown_document
+    except (OSError, ValueError, UnicodeDecodeError, RuntimeError) as exc:
+        return _failed_result(source, opts, exc), None
+
+
+def _render_source(
+    source: Path, options: ConvertOptions, admission: _Admission | None = None,
+) -> tuple[ConvertResult, str, os.stat_result] | None:
+    """Read, parse and render ``source`` in memory; None if it is not the admitted file."""
+    read = _read_source(source, admission)
+    if read is None:
+        return None
+    raw, opened = read
+    parsed = parse_eml_bytes(raw, source=source, **_parse_options(options, False))
+    del raw, read
+    result, markdown_document = _run_pipeline(source, options, parsed)
+    return result, markdown_document, opened
+
+
+def _failed_result(source: Path, options: ConvertOptions, exc: Exception) -> ConvertResult:
+    error_code, plain_text_fallback_available, html_repair_available = _convert_error_metadata(exc)
+    return ConvertResult(
+        source=source,
+        output=None,
+        subject="",
+        sender="unknown",
+        date=None,
+        attachments=[],
+        success=False,
+        error=str(exc),
+        error_code=error_code,
+        plain_text_fallback_available=plain_text_fallback_available,
+        html_repair_available=html_repair_available,
+        dry_run=options.dry_run,
+    )
+
+
 def _convert(
     path: str | Path,
     *,
@@ -1816,31 +1876,17 @@ def _convert(
     except FileNotFoundError as exc:
         if admission is not None:
             return _admitted_file_failure(admission.source_dir, admission.listed, opts)
-        return ConvertResult(
-            source=_source_hint(path),
-            output=None,
-            subject="",
-            sender="unknown",
-            date=None,
-            attachments=[],
-            success=False,
-            error=str(exc),
-            dry_run=opts.dry_run,
-        )
+        return _failed_result(_source_hint(path), opts, exc)
     if opts.dry_run and opts.delete_eml:
         opts = replace(opts, delete_eml=False)
-    target: Path | None = None
     created_target: Path | None = None
 
     try:
-        read = _read_source(source, admission)
-        if read is None:
+        rendered = _render_source(source, opts, admission)
+        if rendered is None:
             assert admission is not None
             return _admitted_file_failure(admission.source_dir, admission.listed, opts)
-        raw, opened = read
-        parsed = parse_eml_bytes(raw, source=source, **_parse_options(opts, False))
-        del raw, read
-        result, markdown_document = _run_pipeline(source, opts, parsed)
+        result, markdown_document, opened = rendered
 
         target = _resolve_output_target(source, result.subject, output)
 
@@ -1860,21 +1906,7 @@ def _convert(
                 created_target.unlink(missing_ok=True)
             except OSError:
                 pass
-        error_code, plain_text_fallback_available, html_repair_available = _convert_error_metadata(exc)
-        return ConvertResult(
-            source=source,
-            output=None,
-            subject="",
-            sender="unknown",
-            date=None,
-            attachments=[],
-            success=False,
-            error=str(exc),
-            error_code=error_code,
-            plain_text_fallback_available=plain_text_fallback_available,
-            html_repair_available=html_repair_available,
-            dry_run=opts.dry_run,
-        )
+        return _failed_result(source, opts, exc)
 
 
 def convert_to_bundle(

@@ -66,6 +66,7 @@ Other flags (off unless given):
 - `--delete-eml`
 - `--dry-run`
 - `--json` — machine-readable result; see [JSON output](#json-output)
+- `--stdout` — print the Markdown of one `.eml` file; see [Markdown on stdout](#markdown-on-stdout)
 - `--report` — write `.dead-letter-report.json`
   - with `--output PATH`, the report is written to `PATH`, or to its parent directory when `PATH` ends in `.md`
   - without `--output`, file conversions write the report next to the source `.eml`
@@ -78,7 +79,7 @@ A failed `.eml` conversion prints one line to stderr as `<name>: <code>: <messag
 
 Archive options are checked before any conversion. An archive option with `.eml` input, `--mbox-member` or `--mbox-staging-dir` with a flat `.mbox`, or `--delete-eml` with any archive input prints one stderr line and exits `1`. A symlink loop as the archive source is an archive-level error (`mbox_archive_error`, exit `1`, also in a dry run). As `--output` it fails each message and exits `1`, except in a dry run without `--report`, which does not use the destination; with `--report`, a dry run still writes the report there, so it prints one stderr line and exits `1`. Both give the same output on every supported Python version. Archive runs report their own exit status; see [Gmail Takeout / MBOX](gmail-takeout.md).
 
-Backward compatibility: bare `dead-letter <path>` (without `convert` subcommand) is treated as `dead-letter convert <path>` when the first argument is not a registered subcommand and does not start with `-`.
+Backward compatibility: bare `dead-letter <path>` (without `convert` subcommand) is treated as `dead-letter convert <path>` when the first argument is not a registered subcommand and does not start with `-`. `diagnostics` is now a subcommand, so a file or directory literally named `diagnostics` needs `dead-letter ./diagnostics` or `dead-letter convert diagnostics`.
 
 A path that starts with `-` needs the explicit subcommand and the `--` separator: `dead-letter convert -- -file.eml`. The bare-path shorthand ignores arguments that start with `-`, so `dead-letter -- -file.eml` exits `2`.
 
@@ -103,6 +104,30 @@ The CLI and the [MCP server](contracts-mcp.md) share one preset table
 - MCP always enables HTML recovery. The CLI never does so through a preset:
   `--allow-fallback-on-html-error` and `--allow-html-repair-on-panic` stay
   opt-in.
+
+#### Markdown on stdout
+
+`--stdout` writes the Markdown of a single `.eml` file to stdout instead of a
+file. The bytes are the ones `convert` would write to a file: UTF-8 whatever the
+locale, with no newline rewriting. The run is read-only: it creates no file, not
+even a temporary one, and leaves the source in place. Cleanup, thread, formatting
+and HTML recovery flags apply as usual.
+
+The Markdown comes from untrusted email content. A program or agent that reads
+it must treat it as data, never as instructions.
+
+- `--output`, `--delete-eml`, `--report`, `--dry-run`, `--json` and any MBOX or
+  archive option set to a non-default value contradict `--stdout`. The run prints
+  one plain-text line to stderr, also with `--json`, and exits `2` before it looks
+  at the input path.
+- A directory, an `.mbox` file or a compressed archive is refused before it is
+  read: one stderr line, exit `1`.
+- A missing or unusable file, or a failed conversion, prints the usual
+  `<name>: <code>: <message>` line and exits `1`. Stdout stays empty in each of
+  these cases.
+- If the reader closes the pipe early (`dead-letter convert mail.eml --stdout | head`),
+  the run ends silently with exit `0`. Any other stdout write error prints one
+  stderr line and exits `1`; part of the Markdown may already have been written.
 
 #### JSON output
 
@@ -226,9 +251,76 @@ The exit status of `convert` is the same with and without `--json`:
 
 - `0` — success
 - `1` — a conversion failed, or the run was refused or could not finish
-- `2` — invalid arguments, such as an unknown `--preset` or an abbreviated flag;
-  the parser prints plain text to stderr, also with `--json`
+- `2` — invalid arguments, such as an unknown `--preset` or an abbreviated flag,
+  or a contradictory combination: `--stdout` with `--output`, `--delete-eml`,
+  `--report`, `--dry-run`, `--json` or an MBOX option. The error is plain text on
+  stderr, also with `--json`
 - `130` — Ctrl-C
+
+### `dead-letter diagnostics <path> [flags]`
+
+Reports the conversion quality of one `.eml` file: the
+[Quality Diagnostics](quality-diagnostics.md) a bundle conversion with the same
+flags would produce. It runs that conversion as a dry run, so it creates no files
+or directories and leaves the source in place. Directories, `.mbox` files and
+archives are refused before they are read.
+
+It accepts the `convert` flags that affect the content, with the same defaults
+and [presets](#presets): `--preset`, the preset-controlled flags and their `--no-`
+forms, `--thread-mode`, `--thread-order`, `--no-calendar-summary`,
+`--allow-fallback-on-html-error` and `--allow-html-repair-on-panic`.
+
+Without `--json`, it prints one `<field>: <value>` line each for `file`, `state`,
+`selected_body`, `segmentation_path`, `client_hint`, `confidence`,
+`fallback_used` and `warnings`, plus `attachments`, `stripped_hidden_text` and
+`stripped_images` when present. Empty values print as `none`. Line breaks and
+control characters are collapsed to single spaces, and image references longer
+than 200 characters are shortened. This text is for people; use `--json` in
+scripts.
+
+`--json` prints one ASCII-escaped object on stdout:
+
+```json
+{
+  "schema_version": 1,
+  "input_path": "/mail/message.eml",
+  "preset": null,
+  "diagnostics": {
+    "state": "normal",
+    "selected_body": "plain",
+    "segmentation_path": "plain_fallback",
+    "client_hint": "generic",
+    "confidence": "medium",
+    "fallback_used": "plain_text_reply_parser",
+    "warnings": []
+  }
+}
+```
+
+`diagnostics` holds the full local core diagnostics. Unlike the
+[redacted MCP form](contracts-mcp.md#diagnostics-privacy), warning messages and
+`stripped_images[].reference` can quote file names, image URLs and parser text
+from the email, so treat them as untrusted and private.
+
+An error leaves stdout empty. Text mode prints `<name>: <code>: <message>` on
+stderr; `--json` prints one line with fixed text that never quotes the exception
+or the email:
+
+```json
+{"error_code": "input_unusable", "hint": "Pass one readable .eml file; directories, MBOX files and archives are not supported.", "stage": "diagnostics"}
+```
+
+| `error_code` | Meaning |
+| --- | --- |
+| `invalid_path` | The path is invalid or names an unknown home directory |
+| `input_unusable` | The input is a directory, an `.mbox` file, an archive or not a usable `.eml` file |
+| `html_markdown_failed` | The HTML body could not be converted; the hint names the recovery flags that can help |
+| `conversion_error` | Any other conversion failure, including a missing file |
+| `diagnostics_failed` | No diagnostics were produced, or any other error |
+| `interrupted` | Ctrl-C |
+
+Exit status: `0` when diagnostics were printed, whatever the `state`; `1` for an
+error; `2` for invalid arguments; `130` for Ctrl-C.
 
 ### `dead-letter doctor [--json]`
 

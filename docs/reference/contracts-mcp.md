@@ -88,8 +88,8 @@ These differ from the CLI and the Python API:
   server host, and the destination is checked before the source is read and
   before any directory is created.
 - **`convert_eml` checks `output_path` first.** When it is omitted, the
-  conversion uses a temporary directory that is removed before the call
-  returns. A path that ends in `.md` (any case) names the output file. Any
+  conversion renders in memory and creates no files or temporary directories.
+  A path that ends in `.md` (any case) names the output file. Any
   other path, an existing directory, or a path with a trailing `/` (or the
   platform separator) is a directory, so `notes.md/` creates a directory named
   `notes.md`. An empty string is rejected, a leading `~` is expanded, and the
