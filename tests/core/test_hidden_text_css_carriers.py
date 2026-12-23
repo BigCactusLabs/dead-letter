@@ -17,6 +17,7 @@ from dead_letter.core.hidden_text import (
     REASON_OFFSCREEN_POSITION,
     REASON_OPACITY_LOW,
     REASON_OPACITY_ZERO,
+    REASON_TRANSFORM_SCALE_LOW,
     REASON_TRANSFORM_SCALE_ZERO,
     REASON_VISIBILITY_HIDDEN,
     HiddenTextStats,
@@ -174,8 +175,9 @@ def test_offscreen_position_is_stripped(style: str) -> None:
     _assert_stripped(f'<p>{KEEP}</p><div style="{style}">{PAYLOAD}</div>', REASON_OFFSCREEN_POSITION)
 
 
-def test_constant_offscreen_length():
-    _assert_stripped(f'<div style="position:absolute;left:calc(-10000px)">{PAYLOAD}</div>', REASON_OFFSCREEN_POSITION)
+@pytest.mark.parametrize("style", ["position:absolute;left:calc(-10000px)", "position:relative;left:-10000px"])
+def test_constant_offscreen_length(style: str) -> None:
+    _assert_stripped(f'<div style="{style}">{PAYLOAD}</div>', REASON_OFFSCREEN_POSITION)
 
 
 @pytest.mark.parametrize(
@@ -189,7 +191,6 @@ def test_constant_offscreen_length():
         "position:absolute;left:-10000vw",
         "position:absolute;left:auto",
         "position:static;left:-10000px",
-        "position:relative;left:-10000px",
         "position:sticky;top:-10000px",
         "left:-10000px",
         "position:absolute;left:-10000px;left:calc(1px)",
@@ -210,10 +211,13 @@ def test_offsets_accumulate_through_absolute_ancestors() -> None:
     )
     cleaned = _assert_stripped(html, REASON_OFFSCREEN_POSITION)
     assert KEEP in cleaned
-    # Static and relative descendants stay where their positioned ancestor is.
+    # A static descendant stays where its positioned ancestor is; a relative one can move back.
     _assert_stripped(
-        f'<div style="position:absolute;left:-5000px"><p style="position:relative;left:9000px">{PAYLOAD}</p></div>',
+        f'<div style="position:absolute;left:-5000px"><p style="left:9000px">{PAYLOAD}</p></div>',
         REASON_OFFSCREEN_POSITION,
+    )
+    _assert_kept(
+        f'<div style="position:absolute;left:-5000px"><p style="position:relative;left:9000px">{KEEP}</p></div>',
     )
 
 
@@ -443,8 +447,6 @@ def test_zero_scale_on_block_is_stripped(style: str) -> None:
 @pytest.mark.parametrize(
     "style",
     [
-        "transform:scale(0.01)",
-        "transform:scale(1e-3)",
         "transform:scaleZ(0)",
         "transform:scale3d(1, 1, 0)",
         "transform:none",
@@ -479,7 +481,6 @@ def test_zero_scale_on_block_is_stripped(style: str) -> None:
         "scale:1 1 0",
         "scale:0 1 1 1",
         "scale:0px",
-        "scale:0.01",
     ],
 )
 def test_visible_or_invalid_scale_is_kept(style: str) -> None:
@@ -929,11 +930,6 @@ def test_opacity_products_are_exact() -> None:
 @pytest.mark.parametrize(
     "style",
     [
-        "transform:scale(1e-400)",
-        "transform:scale(1e-325)",
-        "transform:scaleX(0.0000001e-400)",
-        "scale:1e-400",
-        "scale:1 1e-400",
         "transform:scale(\u0660)",
         "scale:\u0660",
         "position:absolute;left:-\u0661\u0660\u0660\u0660\u0660px",
@@ -1114,3 +1110,11 @@ def test_reason_labels_and_counts_across_carriers() -> None:
             REASON_OPACITY_ZERO, REASON_OPACITY_LOW, REASON_OFFSCREEN_POSITION, REASON_TRANSFORM_SCALE_ZERO,
         }),
     }
+
+
+@pytest.mark.parametrize("style", [
+    "transform:scale(0.01)", "transform:scale(1e-3)", "scale:0.01", "transform:scale(1e-400)", "transform:scale(1e-325)",
+    "transform:scaleX(0.0000001e-400)", "scale:1e-400", "scale:1 1e-400",
+])
+def test_small_nonzero_scale(style: str) -> None:
+    _assert_stripped(f'<div style="{style}">{PAYLOAD}</div>', REASON_TRANSFORM_SCALE_LOW)

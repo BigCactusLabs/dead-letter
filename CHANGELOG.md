@@ -16,6 +16,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Remove more HTML text that readers never see (#403): elements a client does not
+  render (closed `dialog`, `datalist`, `noembed`, `noframes`, `iframe`, ruby
+  fallback), `content-visibility`, `filter:opacity()`, `zoom`, small scales and
+  flattening matrices, relative and `inset` offsets, zero-radius `clip-path`
+  shapes, 1px clip boxes, and `-webkit-text-fill-color`. Style sheets now follow
+  `@layer` order, `revert-layer`, and `@media not print`. New reason labels are
+  `html_not_rendered`, `css_transform_scale_low`, and
+  `css_content_visibility_hidden`.
+- Keep visible text that was removed before: text painted by a clipped
+  background, a stroke, or a shadow, links and `<mark>` with client colours,
+  positioned content outside a zero-size clip box, and boxes opened by a minimum
+  size or by right or bottom padding.
+- Hidden links no longer reach the Markdown through their `title` or address, and
+  hidden images and link titles count in `stripped_hidden_text` for every reason.
 - Escape HTML and plain-text content that spells Markdown image syntax (such as
   `![alt](url)` or `!` directly before a link) so literal text never renders as
   an image across CommonMark and GFM readers, while keeping ordinary emphasis,
