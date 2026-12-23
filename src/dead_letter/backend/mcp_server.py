@@ -19,6 +19,7 @@ from typing import Any, Literal
 
 import anyio
 import anyio.from_thread
+import anyio.lowlevel
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
@@ -621,14 +622,12 @@ def _cancellation_types() -> tuple[type[BaseException], ...]:
 
 async def _send_mcp_progress(ctx: Context, processed: float, timeout: float) -> bool:
     """Send one bounded progress update; return False on timeout, raise on cancel."""
-    if anyio.current_effective_deadline() == float("-inf"):
-        raise anyio.get_cancelled_exc_class()("MBOX import cancelled")
+    await anyio.lowlevel.checkpoint_if_cancelled()
     with anyio.move_on_after(timeout) as scope:
         # Numbers only: no total is known, and a message could carry mail text.
         await ctx.report_progress(processed, None, None)
     if scope.cancelled_caught:
-        if anyio.current_effective_deadline() == float("-inf"):
-            raise anyio.get_cancelled_exc_class()("MBOX import cancelled")
+        await anyio.lowlevel.checkpoint_if_cancelled()
         return False
     return True
 
