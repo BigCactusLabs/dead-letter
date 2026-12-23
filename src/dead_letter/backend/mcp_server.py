@@ -9,10 +9,11 @@ import logging
 import os
 import tempfile
 from contextlib import ExitStack, closing
+from dataclasses import replace
 from importlib.resources import files
 from pathlib import Path
 from time import monotonic
-from typing import Literal
+from typing import Any, Literal
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -161,16 +162,35 @@ def _check_eml_source(eml_path: str) -> Path:
     return source
 
 
-def _check_output_directory(path: Path, value: str) -> None:
-    """Check a shared destination once, without creating it, before any source is read.
+def _destination_error(exc: OSError | ValueError, value: str, name: str) -> ToolError:
+    """Name ``value``, the caller's own argument, and only the OS reason."""
+    reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else type(exc).__name__
+    return ToolError(f"Cannot create {name} {value}: {reason}")
 
-    The ToolError names ``value``, the caller's own argument, and only the OS reason.
-    """
+
+def _check_output_directory(path: Path, value: str, name: str = "output_directory") -> None:
+    """Check a destination once, without creating it, before any source is read."""
     try:
         check_directory_destination(path)
     except (OSError, ValueError) as exc:
-        reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else type(exc).__name__
-        raise ToolError(f"Cannot create output_directory {value}: {reason}") from exc
+        raise _destination_error(exc, value, name) from exc
+
+
+def _check_output_path(output_path: str) -> None:
+    """Check the directory ``convert`` will write to, using its own file-or-directory rule.
+
+    A trailing separator or an existing directory means a directory even when
+    the name ends in ``.md``.
+    """
+    if "\0" in output_path:
+        raise _destination_error(ValueError("embedded null byte"), output_path, "output_path")
+    expanded = _expand_tool_path(output_path, "output_path")
+    try:
+        directory_intent = output_path.endswith(("/", os.sep)) or path_is_dir(expanded)
+    except OSError as exc:
+        raise _destination_error(exc, output_path, "output_path") from exc
+    is_file = expanded.suffix.lower() == ".md" and not directory_intent
+    _check_output_directory(expanded.parent if is_file else expanded, output_path, "output_path")
 
 
 def _raise_on_failure(result: object) -> None:
@@ -196,7 +216,65 @@ def _raise_on_failure(result: object) -> None:
     raise ToolError(" ".join(parts))
 
 
-@mcp.tool(title="Convert email", annotations=_WRITES_NEW_FILES)
+# Only fixed, reviewed text leaves the diagnostics boundary. Core messages can
+# quote parser errors, exception text or MIME-derived attachment filenames.
+_MCP_DIAGNOSTIC_WARNING_MESSAGES: dict[str, str] = {
+    "mime_defect": "The message has a MIME structure or encoding defect; some content may be incomplete",
+    "attachment_parser_disagreement": "The MIME parsers disagreed on the attachments; both results were combined",
+    "attachment_reference_without_attachments": (
+        "The message references attached files but no retained attachments were extracted"
+    ),
+    "attachment_discarded_with_source_deleted": (
+        "Attachment parts were discarded while source handling is set to delete"
+    ),
+    "calendar_summary_skipped": "One or more oversized calendar parts were not summarized",
+    "calendar_date_unreadable": "One or more calendar dates could not be read and were omitted",
+    "html_depth_flattened": "Deeply nested HTML was flattened; text was kept with reduced formatting",
+    "html_depth_limit": "HTML rendering reached its depth limit; text was kept with reduced formatting",
+    "html_content_skipped": "HTML rendering reported truncated input; text was kept with reduced formatting",
+    "html_markdown_failed": "HTML-to-Markdown conversion failed; the plain-text fallback was used",
+    "html_markdown_repaired": "HTML-to-Markdown conversion succeeded after an HTML repair retry",
+}
+_MCP_UNKNOWN_WARNING_CODE = "diagnostic_warning"
+_MCP_UNKNOWN_WARNING_MESSAGE = "The conversion reported a quality warning"
+_MCP_WARNING_SEVERITIES = frozenset({"info", "warning", "error"})
+_MCP_DIAGNOSTIC_FIELDS = (
+    "state", "selected_body", "segmentation_path", "client_hint", "confidence", "fallback_used",
+)
+
+
+def _mcp_diagnostic_warning(warning: dict[str, Any]) -> dict[str, str]:
+    code, severity = warning.get("code"), warning.get("severity")
+    if not isinstance(code, str) or code not in _MCP_DIAGNOSTIC_WARNING_MESSAGES:
+        code = _MCP_UNKNOWN_WARNING_CODE
+    if not isinstance(severity, str) or severity not in _MCP_WARNING_SEVERITIES:
+        severity = "warning"
+    message = _MCP_DIAGNOSTIC_WARNING_MESSAGES.get(code, _MCP_UNKNOWN_WARNING_MESSAGE)
+    return {"code": code, "message": message, "severity": severity}
+
+
+def _redact_mcp_diagnostics(diagnostics: dict[str, Any]) -> dict[str, Any]:
+    """Project core diagnostics onto the fields that may reach an MCP client.
+
+    Built from an allowlist, so a new core key stays local until reviewed.
+    Image references are dropped: they hold URLs, tracking tokens and CIDs.
+    """
+    redacted: dict[str, Any] = {key: diagnostics[key] for key in _MCP_DIAGNOSTIC_FIELDS if key in diagnostics}
+    redacted["warnings"] = [_mcp_diagnostic_warning(w) for w in diagnostics.get("warnings") or []]
+    if "stripped_images" in diagnostics:
+        redacted["stripped_images"] = [
+            {"category": image["category"], "reason": image["reason"]} for image in diagnostics["stripped_images"]
+        ]
+    if "stripped_hidden_text" in diagnostics:
+        hidden = diagnostics["stripped_hidden_text"]
+        redacted["stripped_hidden_text"] = {"count": hidden["count"], "reasons": list(hidden["reasons"])}
+    if "attachments" in diagnostics:
+        counts = diagnostics["attachments"]
+        redacted["attachments"] = {"referenced": counts["referenced"], "retained": counts["retained"]}
+    return redacted
+
+
+@mcp.tool(title="Convert email", annotations=_WRITES_NEW_FILES, structured_output=False)
 def convert_eml(
     eml_path: str,
     output_path: str | None = None,
@@ -217,7 +295,8 @@ def convert_eml(
     """Convert a .eml email file to Markdown with YAML front matter.
 
     Returns the full Markdown content (front matter + body). When output_path
-    is provided, also writes the file to disk.
+    is provided, also writes the file to disk: a name ending in .md is the
+    file to write; any other path, or one with a trailing slash, is a directory.
 
     Attachments are listed in the front matter but not written to disk; use
     convert_eml_to_bundle to save the decoded attachment files.
@@ -236,10 +315,14 @@ def convert_eml(
     Individual flags override the preset when provided.
     """
     options = _build_options(locals())
+    if output_path == "":
+        raise ToolError("output_path cannot be empty")
     source = _check_eml_source(eml_path)
 
     if output_path is not None:
-        result = convert(source, output=Path(output_path), options=options)
+        _check_output_path(output_path)
+        # The raw string keeps a trailing separator, which Path would drop.
+        result = convert(source, output=output_path, options=options)
         _raise_on_failure(result)
         assert result.output is not None
         return result.output.read_text(encoding="utf-8")
@@ -251,11 +334,11 @@ def convert_eml(
         return result.output.read_text(encoding="utf-8")
 
 
-@mcp.tool(title="Convert email to bundle", annotations=_WRITES_NEW_FILES)
+@mcp.tool(title="Convert email to bundle", annotations=_WRITES_NEW_FILES, structured_output=False)
 def convert_eml_to_bundle(
     eml_path: str,
     bundle_root: str,
-    source_handling: Literal["copy", "move", "delete"] = "copy",
+    source_handling: Literal["copy"] = "copy",
     preset: Literal["default", "clean", "verbose", "raw"] = "default",
     strip_signatures: bool | None = None,
     strip_disclaimers: bool | None = None,
@@ -277,33 +360,34 @@ def convert_eml_to_bundle(
 
     source_handling only accepts 'copy' over MCP: the original .eml is copied
     into the bundle and left untouched. The 'move' and 'delete' modes are
-    rejected here — use the CLI or the Python API for those.
+    rejected here — use the Python API for those.
 
     Returns JSON with bundle_path, markdown_path, attachment_paths, and
-    optional diagnostics.
+    optional diagnostics (the fields described in get_diagnostics).
     """
     if source_handling != "copy":
         raise ToolError(
             "MCP convert_eml_to_bundle only supports source_handling='copy'; "
-            "use the CLI/API for move/delete."
+            "use the Python API for move/delete."
         )
 
     options = _build_options(locals())
+    if not bundle_root:
+        raise ToolError("bundle_root is required for MCP bundle conversion")
     source = _check_eml_source(eml_path)
 
     bundle_path = _expand_tool_path(bundle_root, "bundle_root")
+    _check_output_directory(bundle_path, bundle_root, "bundle_root")
     try:
         bundle_path.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        raise ToolError(
-            f"Cannot create bundle_root {bundle_root}: {exc.strerror or type(exc).__name__}"
-        ) from exc
+    except (OSError, ValueError) as exc:
+        raise _destination_error(exc, bundle_root, "bundle_root") from exc
 
     result, diagnostics = convert_to_bundle_with_diagnostics(
         source,
         bundle_root=bundle_path,
         options=options,
-        source_handling=source_handling,
+        source_handling="copy",
     )
     _raise_on_failure(result)
 
@@ -313,11 +397,11 @@ def convert_eml_to_bundle(
         "attachment_paths": [str(p) for p in result.attachments],
     }
     if diagnostics is not None:
-        response["diagnostics"] = diagnostics
+        response["diagnostics"] = _redact_mcp_diagnostics(diagnostics)
     return json.dumps(response, indent=2)
 
 
-@mcp.tool(title="Convert email folder", annotations=_WRITES_NEW_FILES)
+@mcp.tool(title="Convert email folder", annotations=_WRITES_NEW_FILES, structured_output=False)
 def convert_directory(
     directory: str,
     output_directory: str,
@@ -391,7 +475,7 @@ def convert_directory(
     return json.dumps(summary, indent=2)
 
 
-@mcp.tool(title="Convert MBOX archive", annotations=_WRITES_NEW_FILES)
+@mcp.tool(title="Convert MBOX archive", annotations=_WRITES_NEW_FILES, structured_output=False)
 def convert_mbox(
     path: str,
     output_directory: str,
@@ -639,7 +723,7 @@ def _run_mcp_mbox(
     return json.dumps(response, indent=2)
 
 
-@mcp.tool(title="Get conversion diagnostics", annotations=_READ_ONLY)
+@mcp.tool(title="Get conversion diagnostics", annotations=_READ_ONLY, structured_output=False)
 def get_diagnostics(
     eml_path: str,
     preset: Literal["default", "clean", "verbose", "raw"] = "default",
@@ -656,36 +740,36 @@ def get_diagnostics(
     thread_mode: Literal["latest", "structured"] = "latest",
     thread_order: Literal["oldest-first", "latest-first"] = "oldest-first",
 ) -> str:
-    """Inspect email quality and structure without writing permanent files.
+    """Inspect email quality and structure without writing any files.
 
     Use this to assess conversion quality before committing, or to
     troubleshoot problematic .eml files.
 
     Always returns JSON with: state (normal/degraded/review_recommended),
     selected_body, segmentation_path, client_hint, confidence,
-    fallback_used, and warnings. Three keys are conditional: stripped_images
-    appears only when images were removed, stripped_hidden_text
+    fallback_used, and warnings (code, a fixed message, severity). Three keys
+    are conditional: stripped_images ({category, reason}; never the image
+    address) appears only when images were removed, stripped_hidden_text
     ({count, reasons}; reason labels only, never the stripped content)
     appears only when hidden text was removed, and attachments only when
     the message had attachments eligible for retention.
     """
     source = _check_eml_source(eml_path)
 
-    options = _build_options(locals())
-
-    with tempfile.TemporaryDirectory() as tmp:
-        result, diagnostics = convert_to_bundle_with_diagnostics(
-            source,
-            bundle_root=Path(tmp) / "bundle",
-            options=options,
-            source_handling="copy",
-        )
-        _raise_on_failure(result)
+    # A dry run only plans a bundle name under bundle_root; it creates nothing.
+    options = replace(_build_options(locals()), dry_run=True)
+    result, diagnostics = convert_to_bundle_with_diagnostics(
+        source,
+        bundle_root=source.parent,
+        options=options,
+        source_handling="copy",
+    )
+    _raise_on_failure(result)
 
     if diagnostics is None:
         raise RuntimeError("Diagnostics unavailable for successful conversion.")
 
-    return json.dumps(diagnostics, indent=2, default=str)
+    return json.dumps(_redact_mcp_diagnostics(diagnostics), indent=2)
 
 
 def main() -> None:
