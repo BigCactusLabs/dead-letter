@@ -166,8 +166,8 @@ references released artifacts, the tag-pinned `SKILL.md` and the resolved
 `dead-letter-server-X.Y.Z.json` release asset, not this source template, so
 it needs a site change after each package release. `scripts/release.py status`
 checks that hosted catalog (`hosted-ard`), verifying both dead-letter entries
-and reporting an older valid release as `deferred`. (As of 2026-12-22, the
-hosted copy still serves `0.4.13` without `specVersion`.) The host rejects the
+and reporting an older valid release as `deferred`. (Updated in `bcl-web` on
+2026-12-23 to `0.4.21` with `specVersion: "1.0"`, Worker version `f0e57abd`.) The host rejects the
 default `Python-urllib` user agent with HTTP 403 (Cloudflare error 1010);
 other clients tested receive the catalog. Do not enable GitHub Pages or claim crawler discovery as
 part of publishing this source file.
