@@ -162,7 +162,7 @@ Registration or a silent waiting stdio process is not a successful handshake.
 | `convert_eml_to_bundle` | `eml_path`, `bundle_root` | Creates a copy-only bundle; original remains |
 | `convert_directory` | `directory`, `output_directory` | Batch output; at most 50 `.eml` files per call |
 | `convert_mbox` | `path`, `output_directory` | One flat `.mbox`; at most 256 MiB and 1000 messages per call |
-| `get_diagnostics` | `eml_path` | None; runs as a dry run without writing files |
+| `get_diagnostics` | `eml_path` | None; temporary files are cleaned up |
 
 Use an approved synthetic message first. Verify the Markdown, expected retained
 attachments, and original source. Surface errors rather than claiming the

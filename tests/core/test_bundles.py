@@ -569,3 +569,43 @@ def test_write_attachment_parts_keeps_safe_names(tmp_path: Path) -> None:
 
     assert [path.name for path in written] == names
     assert all(path.parent == tmp_path / "attachments" for path in written)
+
+
+def test_convert_to_bundle_dry_run_never_deletes_planned_dir_on_post_plan_error(
+    copy_fixture, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import dead_letter.core._pipeline as pipeline_mod
+    from dead_letter.core._pipeline import convert_to_bundle_with_diagnostics
+
+    source = copy_fixture("plain_text.eml", tmp_path / "inbox" / "plain_text.eml")
+    cabinet = tmp_path / "cabinet"
+    cabinet.mkdir()
+    bystander = cabinet / "plain_text"
+
+    def _plan_and_race(target: Path) -> Path:
+        bystander.mkdir()
+        (bystander / "keep.txt").write_text("important", encoding="utf-8")
+        return bystander
+
+    from dead_letter.core.types import BundleResult as RealBundleResult
+
+    calls = {"n": 0}
+
+    def _boom_once(*args: object, **kwargs: object) -> object:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("post-plan failure")
+        return RealBundleResult(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(pipeline_mod, "_planned_collision_safe_bundle_dir", _plan_and_race)
+    monkeypatch.setattr(pipeline_mod, "BundleResult", _boom_once)
+
+    result, _diagnostics = convert_to_bundle_with_diagnostics(
+        source,
+        bundle_root=cabinet,
+        options=ConvertOptions(dry_run=True),
+        source_handling="copy",
+    )
+
+    assert result.success is False
+    assert (bystander / "keep.txt").read_text(encoding="utf-8") == "important"

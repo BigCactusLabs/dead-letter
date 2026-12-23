@@ -27,8 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `convert_eml_to_bundle`: map warning codes to fixed, reviewed messages (with a
   generic `diagnostic_warning` fallback for unknown codes) and omit
   `stripped_images[].reference` so parser exceptions, attachment filenames, and
-  tracking URLs never cross the MCP boundary. Core and HTTP API diagnostics are
-  unchanged.
+  tracking URLs do not leak through MCP diagnostic fields. Core and HTTP API
+  diagnostics are unchanged.
 - Run MCP `get_diagnostics` in dry-run mode without creating temporary
   directories or writing files to disk.
 - Preflight `output_path` in MCP `convert_eml` and `bundle_root` in

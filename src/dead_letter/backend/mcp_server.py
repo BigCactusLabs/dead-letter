@@ -182,6 +182,8 @@ def _check_output_path(output_path: str) -> None:
     A trailing separator or an existing directory means a directory even when
     the name ends in ``.md``.
     """
+    if "\0" in output_path:
+        raise _destination_error(ValueError("embedded null byte"), output_path, "output_path")
     expanded = _expand_tool_path(output_path, "output_path")
     try:
         directory_intent = output_path.endswith(("/", os.sep)) or path_is_dir(expanded)

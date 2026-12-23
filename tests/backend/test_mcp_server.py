@@ -1298,6 +1298,79 @@ def test_redaction_omits_absent_conditional_keys():
 
 
 @pytest.mark.parametrize("tool_name", ["get_diagnostics", "convert_eml_to_bundle"])
+@pytest.mark.parametrize(
+    ("recovery", "expected_fallback", "expected_code"),
+    [
+        ("fallback", "html_failure_plain_text_fallback", "html_markdown_failed"),
+        ("repair", "html_markdown_panic_repaired", "html_markdown_repaired"),
+    ],
+)
+def test_mcp_diagnostics_redact_successful_html_recovery_warnings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tool_name: str,
+    recovery: str,
+    expected_fallback: str,
+    expected_code: str,
+):
+    import dead_letter.core._pipeline as pipeline_mod
+
+    sentinel = "SENTINEL-RENDERER-SECRET-42"
+    eml_path = tmp_path / f"{recovery}.eml"
+    eml_path.write_text(
+        "From: alice@example.com\n"
+        "To: bob@example.com\n"
+        "Subject: HTML Recovery\n"
+        "MIME-Version: 1.0\n"
+        'Content-Type: multipart/alternative; boundary="alt"\n'
+        "\n"
+        "--alt\n"
+        "Content-Type: text/plain; charset=utf-8\n"
+        "\n"
+        "Plain fallback body.\n"
+        "--alt\n"
+        "Content-Type: text/html; charset=utf-8\n"
+        "\n"
+        "<html><body><p><i>Italic content</i></p></body></html>\n"
+        "--alt--\n",
+        encoding="utf-8",
+    )
+
+    real_html_to_md = pipeline_mod._html_to_markdown_with_cids
+
+    def _panic_conversation(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError(f"html-to-markdown panic during conversion: {sentinel}")
+
+    def _html_to_md(html: str, *args: object, **kwargs: object) -> object:
+        if recovery == "fallback" or "<i>" in html:
+            raise RuntimeError(f"html-to-markdown panic during conversion: {sentinel}")
+        return real_html_to_md(html, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(pipeline_mod, "_threaded_content_from_conversation", _panic_conversation)
+    monkeypatch.setattr(pipeline_mod, "_html_to_markdown_with_cids", _html_to_md)
+
+    # Confirm the core itself embeds the raw exception text on both success paths.
+    core = _core_diagnostics(eml_path, tmp_path / "core")
+    assert core["fallback_used"] == expected_fallback
+    assert any(sentinel in w["message"] for w in core["warnings"])
+
+    if tool_name == "get_diagnostics":
+        text = mcp_server.get_diagnostics(str(eml_path))
+        diagnostics = json.loads(text)
+    else:
+        text = mcp_server.convert_eml_to_bundle(str(eml_path), str(tmp_path / "cabinet"))
+        diagnostics = json.loads(text)["diagnostics"]
+
+    assert sentinel not in text
+    assert diagnostics["fallback_used"] == expected_fallback
+    assert diagnostics["warnings"] == [{
+        "code": expected_code,
+        "message": mcp_server._MCP_DIAGNOSTIC_WARNING_MESSAGES[expected_code],
+        "severity": "warning",
+    }]
+
+
+@pytest.mark.parametrize("tool_name", ["get_diagnostics", "convert_eml_to_bundle"])
 def test_mcp_diagnostics_never_quote_the_email(tmp_path: Path, tool_name: str):
     source = _write_leaky_eml(tmp_path / "leaky.eml")
     # The core keeps full details for the HTTP API and reports.
@@ -1747,17 +1820,11 @@ def test_convert_eml_md_file_target_creates_parents_and_never_overwrites(tmp_pat
     assert (target.parent / "notes-2.md").read_text(encoding="utf-8") == first
 
 
-def test_convert_eml_nul_in_md_file_name_stays_a_generic_conversion_error(tmp_path: Path):
-    """Only the parent of a .md target is checked first; the core rejects the name."""
-    with pytest.raises(ToolError, match="^Conversion failed: conversion_error$"):
-        mcp_server.convert_eml(str(FIXTURES / "plain_text.eml"), output_path=f"{tmp_path}/bad\0name.md")
-    assert list(tmp_path.iterdir()) == []
-
-
-@pytest.mark.parametrize("output_path", ["bad\0name", "bad\0name/", "bad\0dir/out.md"])
+@pytest.mark.parametrize("output_path", ["bad\0name", "bad\0name/", "bad\0name.md", "bad\0dir/out.md"])
 def test_convert_eml_nul_in_output_path_is_a_tool_error(tmp_path: Path, unread_source: str, output_path: str):
     with pytest.raises(ToolError, match="^Cannot create output_path "):
         mcp_server.convert_eml(unread_source, output_path=f"{tmp_path}/{output_path}")
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.anyio

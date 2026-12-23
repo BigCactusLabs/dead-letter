@@ -96,8 +96,23 @@ def check_ui_extras() -> CheckResult:
     # was requested; without it, other importable UI modules are not a broken install.
     try:
         importlib.import_module("fastapi")
-    except (ImportError, ModuleNotFoundError):
-        return CheckResult("ui_extras", "skip", "Ui Extras: not installed")
+    except ModuleNotFoundError as exc:
+        if exc.name == "fastapi":
+            return CheckResult("ui_extras", "skip", "Ui Extras: not installed")
+        missing = exc.name or "fastapi"
+        return CheckResult(
+            "ui_extras",
+            "err",
+            f"Ui Extras: {missing} missing",
+            fix="pip install dead-letter[ui]",
+        )
+    except ImportError:
+        return CheckResult(
+            "ui_extras",
+            "err",
+            "Ui Extras: fastapi failed to import",
+            fix="pip install dead-letter[ui]",
+        )
     return _check_extras("ui_extras", UI_EXTRAS, "dead-letter[ui]")
 
 

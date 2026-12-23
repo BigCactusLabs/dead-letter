@@ -2002,7 +2002,7 @@ def convert_to_bundle_with_diagnostics(
             diagnostics,
         )
     except (OSError, ValueError, UnicodeDecodeError, RuntimeError) as exc:
-        if bundle_dir is not None and bundle_dir.exists():
+        if not opts.dry_run and bundle_dir is not None and bundle_dir.exists():
             shutil.rmtree(bundle_dir, ignore_errors=True)
         error_code, plain_text_fallback_available, html_repair_available = _convert_error_metadata(exc)
         return (

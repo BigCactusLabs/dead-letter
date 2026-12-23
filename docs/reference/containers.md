@@ -104,9 +104,9 @@ Replace the paths, user, and image before installing the configuration. JSON
 clients do **not** evaluate `$(id -u)` or expand shell variables in these args.
 Use `/input/message.eml`, not the host path, in a `convert_eml` call. Saved
 files belong under `/output`; returned container paths map into the chosen
-host output directory. `convert_eml` without `output_path` uses ephemeral
-`/tmp`, and `get_diagnostics` writes no files; neither needs an output mount.
-Bundle and directory operations need explicit output paths. Directory calls retain the
+host output directory. `convert_eml` without `output_path` and
+`get_diagnostics` use ephemeral `/tmp`; they need no output mount. Bundle and
+directory operations need explicit output paths. Directory calls retain the
 existing 50-file limit, and MCP bundle calls reject source move/delete.
 
 The server itself performs no upload, and the recommended invocation disables

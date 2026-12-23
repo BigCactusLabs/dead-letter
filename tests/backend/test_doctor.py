@@ -140,6 +140,40 @@ def test_check_ui_extras_ok(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.fix is None
 
 
+def test_check_ui_extras_reports_broken_fastapi_transitive_dependency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_import = importlib.import_module
+
+    def broken_fastapi(name: str, package: str | None = None) -> ModuleType:
+        if name == "fastapi":
+            raise ModuleNotFoundError("No module named 'annotated_doc'", name="annotated_doc")
+        return original_import(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", broken_fastapi)
+    result = check_ui_extras()
+    assert result.status == "err"
+    assert result.message == "Ui Extras: annotated_doc missing"
+    assert result.fix == "pip install dead-letter[ui]"
+
+
+def test_check_ui_extras_reports_broken_fastapi_import_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_import = importlib.import_module
+
+    def broken_fastapi(name: str, package: str | None = None) -> ModuleType:
+        if name == "fastapi":
+            raise ImportError("cannot import name 'FastAPI'")
+        return original_import(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", broken_fastapi)
+    result = check_ui_extras()
+    assert result.status == "err"
+    assert result.message == "Ui Extras: fastapi failed to import"
+    assert result.fix == "pip install dead-letter[ui]"
+
+
 def test_core_imports_cover_pyproject_dependencies() -> None:
     assert _names(_project()["dependencies"]) == set(CORE_DISTRIBUTIONS)
     assert sorted(doctor_mod.CORE_IMPORTS) == sorted(CORE_DISTRIBUTIONS.values())
