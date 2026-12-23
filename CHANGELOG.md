@@ -14,9 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   flag bundles as the MCP server. `--preset default` strips more than the bare
   CLI, whose defaults are unchanged, and HTML recovery stays opt-in.
 - `dead-letter convert --json` prints one JSON result to stdout for `.eml`,
-  directory, `.mbox` and archive input, or one JSON error to stderr. Failures
-  carry an `error_code`, never raw error text. An interrupted `.mbox` import
-  still prints its result, also on SIGTERM and SIGHUP.
+  directory, `.mbox` and archive input, or one JSON error to stderr (both when
+  an interrupted `.mbox` run also fails to write `--report`). Failures carry an
+  `error_code`, never raw error text. An interrupted `.mbox` import still prints
+  its result, also on SIGTERM and SIGHUP.
 
 ### Changed
 

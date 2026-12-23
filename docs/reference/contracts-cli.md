@@ -108,12 +108,16 @@ The CLI and the [MCP server](contracts-mcp.md) share one preset table
 
 `--json` replaces the text output of `convert`. It is never turned on
 automatically, for example when stdout is not a terminal, and it does not imply
-`--report`. All JSON is ASCII-escaped. A run prints one of:
+`--report`. All JSON is ASCII-escaped. Normally a run prints one of:
 
 - a result on stdout, when conversion ran, including when some or all messages
   failed; or
 - one error object on stderr, with an empty stdout, when the run was refused or
   could not finish.
+
+One exception uses both streams: when an interrupted `.mbox` or archive import
+also fails to write its `--report` file, stdout still receives the `interrupted`
+result and stderr receives `report_write_failed`.
 
 Failed entries carry an `error_code` only. The error text can quote email
 content or paths, so it is never included; run without `--json` to read it.
@@ -183,8 +187,9 @@ An `.mbox` file or a compressed archive:
   object, with `status` `interrupted`. For SIGTERM and SIGHUP (Linux and macOS)
   it is flushed before the process ends with that signal. SIGKILL or a crash
   leaves no result. If the `--report` file of an interrupted run cannot be
-  written, stderr also has a `report_write_failed` error and the exit status is
-  `1`, as without `--json`.
+  written, stderr also receives a `report_write_failed` error: Ctrl-C exits `1`
+  (matching text mode), while SIGTERM and SIGHUP still end with that signal
+  after flushing both streams.
 
 With `--dry-run`, `skipped` counts the messages that were processed without
 being written. A subdirectory that cannot be read is skipped and not counted.
@@ -205,11 +210,15 @@ The error object is one line:
 | `mbox_resume_unsupported` | `--mbox-resume` with `--dry-run` or compressed input |
 | `output_unusable` | `--output` cannot hold the requested report |
 | `input_unusable` | The input is not a readable `.eml` file or directory |
-| `mbox_import_failed` | The import could not run, for example because of an invalid limit or `--output` |
-| `mbox_budget_*` | A [worker limit](mbox-workers.md) is invalid or unsupported here |
+| `mbox_import_failed` | The import could not run, for example because of an invalid limit (including numeric worker limits), invalid `--output`, or unrecognized archive failure |
+| `mbox_budget_unsupported` | A requested [worker limit](mbox-workers.md) is not supported on this platform |
 | `report_write_failed` | The report could not be written; converted files are kept |
 | `interrupted` | Ctrl-C ended an `.eml` or directory run, or came before an import started |
 | `convert_failed` | Any other error |
+
+Worker-limit apply failures (`mbox_budget_apply_failed`) are reported inside the
+stdout JSON result as an archive-fatal entry (`archive_fatal: true`,
+`failures[].error_code`), consistent with [MBOX Workers](mbox-workers.md).
 
 #### Exit status
 

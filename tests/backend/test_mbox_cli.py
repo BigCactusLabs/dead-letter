@@ -437,3 +437,231 @@ def test_json_envelope_is_out_before_the_termination_signal_ends_the_process(tmp
     assert envelope["summary"]["processed"] == 1
     assert envelope["report_path"] == str(root.resolve() / ".dead-letter-report.json")
     assert report_at(root)["job"]["status"] == "interrupted"
+
+
+def test_json_unhandled_mime_subtype_in_mbox_does_not_leak_to_stderr(tmp_path, capsys):
+    source = tmp_path / "mail.mbox"
+    source.write_bytes(POSTMARK + b"From: a@example.test\nSubject: Hi\nContent-Type: text/x-secret\n\nhello\n\n")
+    assert cli.main(["convert", str(source), "--dry-run", "--json"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "x-secret" not in captured.err
+    assert json.loads(captured.out)["status"] == "succeeded"
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_json_buffered_spool_enospc_emits_single_report_error(tmp_path, monkeypatch, capsys, interrupted):
+    import errno
+    import io
+    from dead_letter.core import stream_report as sr
+
+    class FailingRaw(io.BytesIO):
+        def write(self, b):
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(sr.tempfile, "TemporaryFile", lambda mode="w+b": io.BufferedRandom(FailingRaw()))
+    if interrupted:
+        monkeypatch.setattr(mbox_cli, "convert_mbox", _interrupted_after_one)
+    else:
+        def one_ok(*args, **kwargs):
+            yield MboxConversion("m", None, True, {"index": 1})
+
+        monkeypatch.setattr(mbox_cli, "convert_mbox", one_ok)
+
+    source = tmp_path / "mail.mbox"
+    source.write_bytes(POSTMARK + MESSAGE)
+    assert cli.main([str(source), "--output", str(tmp_path / "out"), "--report", "--json"]) == 1
+    captured = capsys.readouterr()
+    (err_line,) = captured.err.splitlines()
+    assert json.loads(err_line)["error_code"] == "report_write_failed"
+    if interrupted:
+        envelope = json.loads(captured.out)
+        assert envelope["status"] == "interrupted"
+        assert envelope["report_path"] is None
+    else:
+        assert captured.out == ""
+
+
+def test_json_ctrl_c_during_serialization_still_emits_single_interrupted_envelope(tmp_path, monkeypatch, capsys):
+    real_format = mbox_cli._format_json
+    calls = 0
+
+    def flaky_format(payload):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise KeyboardInterrupt
+        return real_format(payload)
+
+    monkeypatch.setattr(mbox_cli, "_format_json", flaky_format)
+    source = tmp_path / "mail.mbox"
+    source.write_bytes(POSTMARK + MESSAGE)
+    assert cli.main([str(source), "--dry-run", "--json"]) == 130
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    envelope = json.loads(captured.out)
+    assert envelope["status"] == "interrupted"
+    assert calls == 2
+
+
+def test_json_interrupt_during_record_loop_never_splits_counts_and_samples(tmp_path, monkeypatch, capsys):
+    def one_failed_resumed(*args, **kwargs):
+        item = MboxConversion(
+            "mail.mbox#message-00000001", None, False, {"index": 1},
+            error={"code": "conversion_error", "message": "bad", "stage": "core"},
+        )
+        item.recovery = {"status": "new"}  # type: ignore[attr-defined]
+        yield item
+
+    class InterruptOnAppend:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def append(self, entry):
+            raise KeyboardInterrupt
+
+        def finish(self, root, **kwargs):
+            assert kwargs["status"] == "interrupted"
+            return root / ".dead-letter-report.json"
+
+    monkeypatch.setattr(mbox_cli, "convert_mbox", one_failed_resumed)
+    monkeypatch.setattr(mbox_cli, "StreamingReport", InterruptOnAppend)
+    source = tmp_path / "mail.mbox"
+    source.write_bytes(POSTMARK + MESSAGE)
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    assert cli.main([str(source), "--output", str(out_dir), "--mbox-resume", "--report", "--json"]) == 130
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    envelope = json.loads(captured.out)
+    assert envelope["status"] == "interrupted"
+    assert envelope["summary"]["errors"] == 1
+    assert envelope["failures"] == [{"index": 1, "error_code": "conversion_error"}]
+    assert envelope["omitted_failures"] == 0
+    assert envelope["recovery_counts"] == {"new": 1, "reused": 0, "recovered": 0, "retried": 0}
+
+
+def test_json_interrupt_mid_accounting_never_splits_record_state(tmp_path, monkeypatch, capsys):
+    """Raising KeyboardInterrupt at any line during record prep sees either 0 or 1 complete record."""
+    from pathlib import Path
+
+    def one_failed_resumed(*args, **kwargs):
+        item = MboxConversion(
+            "mail.mbox#message-00000001", None, False, {"index": 1},
+            error={"code": "conversion_error", "message": "bad", "stage": "core"},
+        )
+        item.recovery = {"status": "new"}  # type: ignore[attr-defined]
+        yield item
+
+    monkeypatch.setattr(mbox_cli, "convert_mbox", one_failed_resumed)
+    source = tmp_path / "mail.mbox"
+    source.write_bytes(POSTMARK + MESSAGE)
+    mbox_file = str(Path(mbox_cli.__file__).resolve())
+    code_lines = Path(mbox_file).read_text(encoding="utf-8").splitlines()
+    start_line = next(i + 1 for i, ln in enumerate(code_lines) if "next_fatal = fatal" in ln)
+    mid_line = next(i + 1 for i, ln in enumerate(code_lines) if "slot = _RECOVERY_INDEX[" in ln)
+    end_line = next(i + 1 for i, ln in enumerate(code_lines) if "state = (next_written," in ln)
+    assert start_line < mid_line < end_line
+
+    for target_line in (start_line, mid_line, end_line):
+        fired = False
+
+        def tracer(frame, event, arg, *, stop_at=target_line):
+            nonlocal fired
+            if (not fired and event == "line" and frame.f_code.co_filename == mbox_file
+                    and frame.f_lineno == stop_at):
+                fired = True
+                raise KeyboardInterrupt
+            return tracer
+
+        sys.settrace(tracer)
+        try:
+            rc = cli.main([str(source), "--output", str(tmp_path / f"out-{target_line}"), "--mbox-resume", "--json"])
+        finally:
+            sys.settrace(None)
+        assert fired
+        assert rc == 130
+        envelope = _envelope(capsys)
+        assert envelope["status"] == "interrupted"
+        assert envelope["summary"] == {"processed": 0, "written": 0, "skipped": 0, "errors": 0}
+        assert envelope["failures"] == []
+        assert envelope["omitted_failures"] == 0
+        assert envelope["recovery_counts"] == {"new": 0, "reused": 0, "recovered": 0, "retried": 0}
+
+
+_TERMINATED_DURING_SERIALIZE = """
+import json, signal, sys
+from dead_letter.backend import cli, mbox_cli
+real_dumps = json.dumps
+fired = False
+def hooked(obj, *args, **kwargs):
+    global fired
+    if not fired and isinstance(obj, dict) and obj.get("mode") == "mbox":
+        fired = True
+        signal.raise_signal(signal.SIGTERM)
+    return real_dumps(obj, *args, **kwargs)
+json.dumps = hooked
+def empty(*args, **kwargs):
+    if False:
+        yield
+mbox_cli.convert_mbox = empty
+raise SystemExit(cli.main(sys.argv[1:]))
+"""
+
+_TERMINATED_WITH_REPORT_FAIL = """
+import sys, time
+from pathlib import Path
+from dead_letter.backend import cli, mbox_cli
+from dead_letter.core.mbox_import import MboxConversion
+def convert(*args, **kwargs):
+    yield MboxConversion("m", None, True, {"index": 1})
+    Path(sys.argv[1]).touch()
+    time.sleep(30)
+def fail_report(*args, **kwargs):
+    raise OSError("disk full")
+mbox_cli.convert_mbox = convert
+mbox_cli._finish_report = fail_report
+raise SystemExit(cli.main(sys.argv[2:]))
+"""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX termination signals")
+def test_json_sigterm_during_serialization_still_flushes_interrupted_envelope(tmp_path):
+    completed = subprocess.run(
+        [sys.executable, "-c", _TERMINATED_DURING_SERIALIZE, "convert", str(tmp_path / "mail.mbox"), "--json"],
+        capture_output=True, text=True, timeout=20, check=False,
+    )
+    assert completed.returncode == -signal.SIGTERM
+    assert completed.stderr == ""
+    envelope = json.loads(completed.stdout)
+    assert envelope["status"] == "interrupted"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX termination signals")
+def test_json_sigterm_with_failing_report_emits_both_streams_and_ends_with_signal(tmp_path):
+    ready = tmp_path / "ready"
+    root = tmp_path / "out"
+    process = subprocess.Popen(
+        [sys.executable, "-c", _TERMINATED_WITH_REPORT_FAIL, str(ready), "convert", str(tmp_path / "mail.mbox"),
+         "--output", str(root), "--report", "--json"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        deadline = time.monotonic() + 20
+        while not ready.exists():
+            assert process.poll() is None, "CLI exited before it was signalled"
+            assert time.monotonic() < deadline, "conversion never started"
+            time.sleep(0.02)
+        process.send_signal(signal.SIGTERM)
+        out, err = process.communicate(timeout=10)
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.communicate()
+    assert process.returncode == -signal.SIGTERM
+    assert json.loads(out)["status"] == "interrupted"
+    (err_line,) = err.splitlines()
+    assert json.loads(err_line)["error_code"] == "report_write_failed"

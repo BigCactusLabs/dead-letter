@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -59,7 +61,8 @@ def _add_convert_flags(parser: argparse.ArgumentParser) -> None:
     execution.add_argument("--report", action="store_true", help="Write conversion report to output directory")
     execution.add_argument(
         "--json", action="store_true",
-        help="Print one JSON result to stdout, or one JSON error to stderr, instead of text. "
+        help="Print one JSON result to stdout, or one JSON error to stderr, instead of text "
+             "(an interrupted MBOX run whose report also fails emits both). "
              "Never enabled automatically; does not imply --report.",
     )
     execution.add_argument("--dry-run", action="store_true")
@@ -282,9 +285,37 @@ def _print_conversion_error(name: str, message: str, code: str = "conversion_err
     print(" ".join(line.splitlines()), file=sys.stderr)
 
 
+_JSON_SUPPRESSED_LOGGERS = ("mailparser", "mailparser_reply", "icalendar", "dead_letter")
+
+
+@contextmanager
+def _suppress_json_logging() -> Iterator[None]:
+    """Keep dependency/library log warnings off stderr during ``--json`` runs."""
+    import logging
+
+    saved: list[tuple[logging.Logger, bool]] = []
+    handler = logging.NullHandler()
+    for name in _JSON_SUPPRESSED_LOGGERS:
+        logger = logging.getLogger(name)
+        saved.append((logger, logger.propagate))
+        logger.addHandler(handler)
+        logger.propagate = False
+    try:
+        yield
+    finally:
+        for logger, previous_propagate in saved:
+            logger.removeHandler(handler)
+            logger.propagate = previous_propagate
+
+
+def _format_json(payload: dict[str, Any]) -> str:
+    """Serialize one ``--json`` stdout result."""
+    return json.dumps(payload, ensure_ascii=True, allow_nan=False, indent=2, sort_keys=True)
+
+
 def _print_json(payload: dict[str, Any]) -> None:
     """Print the one stdout result of a ``--json`` run."""
-    print(json.dumps(payload, ensure_ascii=True, allow_nan=False, indent=2, sort_keys=True), flush=True)
+    print(_format_json(payload), flush=True)
 
 
 def _print_json_error(code: str, hint: str) -> None:
@@ -329,6 +360,9 @@ def _json_result(result: ConvertResult, *, input_path: Path, mode: str) -> dict[
 
 def _run_convert(args: argparse.Namespace) -> int:
     try:
+        if args.json:
+            with _suppress_json_logging():
+                return _convert_input(args)
         return _convert_input(args)
     except KeyboardInterrupt:
         if args.json:

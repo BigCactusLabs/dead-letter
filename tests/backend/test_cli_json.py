@@ -270,3 +270,16 @@ def test_parser_errors_still_exit_2(workdir: Path, capsys: pytest.CaptureFixture
         cli.main(["convert", "a.eml", "--json", *extra])
     assert exc_info.value.code == 2
     assert capsys.readouterr().out == ""
+
+
+def test_unhandled_mime_subtype_does_not_leak_to_stderr(workdir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    source = workdir / "unhandled.eml"
+    source.write_bytes(b"From: a@example.com\nSubject: Hi\nContent-Type: text/x-secret\n\nhello\n")
+
+    assert cli.main(["convert", str(source), "--dry-run", "--json"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "x-secret" not in captured.err
+    envelope = json.loads(captured.out)
+    assert envelope["status"] == "succeeded"
+    assert envelope["summary"] == {"total": 1, "written": 0, "skipped": 1, "errors": 0}
