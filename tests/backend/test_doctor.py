@@ -36,6 +36,7 @@ CORE_DISTRIBUTIONS = {
     "selectolax": "selectolax",
     "pyyaml": "yaml",
     "mcp": "mcp",
+    "anyio": "anyio",
 }
 CLI_DISTRIBUTIONS = {"watchfiles": "watchfiles"}
 UI_DISTRIBUTIONS = {"fastapi": "fastapi", "uvicorn": "uvicorn", "httpx": "httpx"}
@@ -51,7 +52,6 @@ UNPROBED_EXTRAS = {
     "benchmark": {"tiktoken"},
     "dev": {
         "dead-letter",
-        "anyio",
         "hypothesis",
         "markdown-it-py",
         "pytest",
@@ -96,7 +96,7 @@ def test_check_core_dependencies_ok() -> None:
     assert "importable" in result.message
 
 
-@pytest.mark.parametrize("missing", ["nh3", "mcp", "idna"])
+@pytest.mark.parametrize("missing", ["nh3", "mcp", "idna", "anyio"])
 def test_check_core_dependencies_missing(monkeypatch: pytest.MonkeyPatch, missing: str) -> None:
     original_import = importlib.import_module
 

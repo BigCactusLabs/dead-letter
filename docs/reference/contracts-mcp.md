@@ -156,14 +156,34 @@ These differ from the CLI and the Python API:
     nothing and returns `report_path: null`.
   - The source archive is opened read-only and never modified, moved or
     deleted.
-  - MCP request cancellation is **not supported**. When a client sends
-    `notifications/cancelled`, conversion continues while the session stays
-    open and publishes a complete report; the client stops waiting, and the
-    same session accepts another conversion, which can finish first. Closing
-    the session ends the server process: a conversion still running stops,
-    leaves the Markdown already written, and publishes no report. Byte and
-    message caps are not a wall-clock deadline; parsing and filesystem I/O
-    have no MCP time limit.
+  - **Cancellation is cooperative.** When a client sends
+    `notifications/cancelled`, conversion stops at the next check, between
+    records and bounded archive reads; checks are at most every 20 ms. Markdown
+    already written stays in place. Unless it is a dry run or no message was
+    processed, a partial report with `job.status` `"cancelled"` lists the
+    messages committed before the stop, with `mbox_options.truncated` `false`.
+    There is no resume. The same session accepts further calls.
+    - A blocked filesystem call or the in-process parsing of one message is
+      not interrupted; cancellation takes effect after it returns.
+    - A failure is never reported as a clean cancellation: if importer cleanup
+      fails, the archive itself failed, or the source changed, the report is
+      `"failed"`.
+    - When the client disconnects or closes the server's stdin, the
+      conversion stops the same way. The partial report is then best effort: a
+      client or host that kills the process first leaves no report.
+    - A cancellation that arrives as the last record finishes may be too late;
+      the report is then an ordinary complete one.
+  - **Progress is optional and throttled.** If the request carries a progress
+    token, the server sends `notifications/progress` for the first processed
+    entry, then at most every 0.25 seconds, and once at the end.
+    `progress` follows the running `processed` count (matching the response's
+    `processed` field, including a terminal archive-error entry if one occurs),
+    `total` is always null (omitted on the wire) because the message count is
+    not known in advance, and no `message` text is sent. Each progress send is
+    bounded by a short timeout; if it times out or cannot be delivered, further
+    progress updates are disabled for that call without failing conversion.
+  - Byte and message caps are not a wall-clock deadline; parsing and
+    filesystem I/O have no MCP time limit.
   - An unwritable output directory can fail during message writes and report
     publication rather than before conversion.
 
@@ -304,13 +324,23 @@ tool convert_mbox: `:
   is still published with `job.status` `"failed"`; it lists the entries
   committed before the error. If the report itself cannot be written, the
   message ends with `the report could not be written: <reason>` instead.
+- `MBOX conversion cancelled` — the call was cancelled before any message was
+  processed; no report is written
+- `MBOX conversion cancelled after <n> messages; partial report: <path>` — the
+  report has `job.status` `"cancelled"`. A dry run omits the `partial report`
+  part. If the report cannot be written, the message ends with
+  `the report could not be written: <reason>` instead, and a failed report
+  reservation is removed where filesystem cleanup succeeds. The locked SDK
+  version does not answer a request its client cancelled, so clients normally
+  see only the report, not these messages.
 - `MBOX report could not be written after <n> messages: <reason>` — conversion
   completed but report publication failed. Existing message outputs remain;
   a failed report reservation is removed where filesystem cleanup succeeds.
 
 **Failure reasons.** MBOX conversion/report failure reasons use
 `mbox_io_error` (optionally followed by a known errno name and the OS-generated
-reason), `mbox_invalid_input`, or `mbox_conversion_error`. The fixed core output
+reason), `mbox_invalid_input`, `mbox_conversion_error`, or `mbox_archive_error`
+(a cancelled call whose archive had already failed). The fixed core output
 validation message and MCP-owned archive-limit/change messages above remain
 readable. Raw exception text, custom `strerror`, filenames and arbitrary
 exception class names are never used as these reasons. Caller-provided input
@@ -329,8 +359,9 @@ not be treated as sanitized, model-safe summaries.
 
 **Cleanup ordering.** The importer is closed before final
 source verification and report publication. A failure during early-stop
-iterator cleanup is inside the same failure boundary as iteration: the
-partial report is marked failed, never successful. This is not durable resume,
+iterator cleanup, including after a cancellation, is inside the same failure
+boundary as iteration: the partial report is marked failed, never successful or
+cancelled. This is not durable resume,
 transactional output/report publication or a power-loss recovery guarantee.
 
 ### Distribution

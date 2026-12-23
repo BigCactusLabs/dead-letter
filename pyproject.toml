@@ -59,6 +59,7 @@ dependencies = [
   "selectolax>=1.0.0,<2",
   "pyyaml>=6.0.2",
   "mcp>=2.1,<3",
+  "anyio>=4.10",
 ]
 
 [project.optional-dependencies]
@@ -77,7 +78,6 @@ benchmark = ["tiktoken>=0.8.0"]
 typesafe = ["typesafe-sdk==0.7.6"]
 dev = [
   "dead-letter[ui,mcp,benchmark]",
-  "anyio>=4.0.0",
   "hypothesis>=6.100",
   "markdown-it-py>=4.0.0",
   "pytest>=9.0.3",

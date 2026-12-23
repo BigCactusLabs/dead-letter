@@ -94,7 +94,10 @@ Rules:
 - `convert_mbox` writes to disk too; confirm the destination first. It rejects
   compressed archives and anything not named `.mbox`, refuses archives over
   256 MiB, and stops after 1000 messages with `truncated: true`. For larger
-  archives use the CLI. Cancelling the call does not stop the conversion.
+  archives use the CLI. Cancelling the call depends on the server version:
+  older servers ignore it and finish the run; newer ones stop between messages,
+  keep the files already written, and write a partial report with status
+  `cancelled` if any message was processed.
 - Bundles are named after the source file's stem inside `bundle_root`, with a
   `-2`, `-3` suffix on collision.
 - There is no runtime check over MCP. Use the CLI's `dead-letter doctor`.

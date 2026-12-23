@@ -52,6 +52,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Literal["copy"]` in its input schema (rejecting `"move"` and `"delete"` at
   wire validation while retaining the direct-call runtime guard) and points
   callers to the Python API for move/delete modes.
+- MCP `convert_mbox` now stops when the client cancels the call or disconnects.
+  It stops between records, keeps the files already written, and writes a
+  partial report with `job.status` `"cancelled"` (none in a dry run or before
+  the first message). Blocked I/O and the parsing of one message are not
+  interrupted.
+- MCP `convert_mbox` sends throttled progress notifications, with only the
+  number of messages processed, to clients that request them.
+- `anyio>=4.10` is now a direct core dependency (it was already installed
+  through `mcp`), and `dead-letter doctor` checks it.
 - Claude plugin 0.4.17 pins package 0.4.21 (`dead-letter==0.4.21`), moves its
   persistent launcher environment to `${CLAUDE_PLUGIN_DATA}/venv-0.4.17`, and
   relocks `plugin/uv.lock`. Plugin users get the 0.4.20–0.4.21 hidden-text,
