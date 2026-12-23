@@ -33,6 +33,7 @@ PRESET_LISTS = (
     "skills/dead-letter/SKILL.md",
     "plugin/skills/dead-letter-context/SKILL.md",
     "docs/reference/contracts-mcp.md",
+    "docs/reference/contracts-cli.md",
 )
 
 # Documents that state per-call caps in numbers. Every cap-shaped number in

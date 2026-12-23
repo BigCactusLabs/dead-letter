@@ -1984,6 +1984,59 @@ def test_mcp_tool_exposes_thread_mode_and_thread_order(tool) -> None:
     assert "thread_order" in sig.parameters
 
 
+SHARED_CONVERSION_PARAMETERS = {
+    "strip_signatures", "strip_disclaimers", "strip_tracking_pixels", "strip_hidden_text",
+    "strip_signature_images", "strip_quoted_headers", "embed_inline_images", "include_all_headers",
+    "include_raw_html", "no_calendar_summary", "thread_mode", "thread_order",
+}
+
+
+def test_mcp_tools_declare_the_same_conversion_parameters() -> None:
+    from typing import Literal, get_type_hints
+
+    names = SHARED_CONVERSION_PARAMETERS | {"preset"}
+    assert len(names) == 13
+    expected = {name: (bool | None, None) for name in names}
+    expected["preset"] = (Literal["default", "clean", "verbose", "raw"], "default")
+    expected["thread_mode"] = (Literal["latest", "structured"], "latest")
+    expected["thread_order"] = (Literal["oldest-first", "latest-first"], "oldest-first")
+
+    assert len(MCP_FLAG_TOOLS) == 5
+    for tool in MCP_FLAG_TOOLS:
+        parameters = inspect.signature(tool).parameters
+        hints = get_type_hints(tool)
+        assert names <= parameters.keys(), tool.__name__
+        assert {name: (hints[name], parameters[name].default) for name in names} == expected, tool.__name__
+
+
+def test_mcp_presets_are_the_shared_presets() -> None:
+    from dataclasses import fields
+    from typing import get_args, get_type_hints
+
+    from dead_letter.core import presets
+
+    assert mcp_server.PRESETS is presets.PRESETS
+    assert get_args(get_type_hints(mcp_server.convert_eml)["preset"]) == presets.PRESET_NAMES
+    assert mcp_server._CONVERSION_FLAGS - {"dry_run"} == SHARED_CONVERSION_PARAMETERS
+    assert presets.BARE_FLAGS.keys() == SHARED_CONVERSION_PARAMETERS - {"thread_mode", "thread_order"}
+    flags = {flag for preset in presets.PRESETS.values() for flag in preset}
+    assert flags <= SHARED_CONVERSION_PARAMETERS
+    assert flags <= {field.name for field in fields(ConvertOptions)}
+
+
+@pytest.mark.parametrize("preset", ["default", "clean", "verbose", "raw", "unknown"])
+def test_mcp_resolve_options_never_passes_none(preset: str) -> None:
+    from dataclasses import fields
+
+    unset = dict.fromkeys(SHARED_CONVERSION_PARAMETERS)
+    options = mcp_server._resolve_options(preset, **unset)
+    for field in fields(ConvertOptions):
+        if field.name not in {"thread_mode", "thread_order"}:
+            assert type(getattr(options, field.name)) is bool, field.name
+    if preset == "unknown":
+        assert options == mcp_server._resolve_options("default")
+
+
 def test_mcp_resolve_options_normalizes_thread_mode_string_to_enum() -> None:
     opts = mcp_server._resolve_options(thread_mode="structured", thread_order="latest-first")
 

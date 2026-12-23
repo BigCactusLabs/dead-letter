@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from time import monotonic
+from typing import Any
 
 from dead_letter import __version__
 from dead_letter.backend.filesystem import path_exists, path_is_file, resolve_path, resolve_user_path
+from dead_letter.core.presets import PRESET_NAMES, resolve_preset_flags
 from dead_letter.core.report import ReportEntry, build_report, write_report
 from dead_letter.core.types import ConvertOptions, ConvertResult, ThreadMode, ThreadOrder
 
@@ -19,6 +24,8 @@ Examples:
   dead-letter convert mail.eml
   dead-letter convert inbox/ --output notes/ --report
   dead-letter convert mail.eml --thread-mode structured
+  dead-letter convert mail.eml --preset clean --no-strip-disclaimers
+  dead-letter convert inbox/ --output notes/ --json
   dead-letter convert export.mbox --output notes/ --mbox-bundles
   dead-letter convert -- -file.eml
 """
@@ -52,18 +59,34 @@ def _add_convert_flags(parser: argparse.ArgumentParser) -> None:
     execution = parser.add_argument_group("Output & execution")
     execution.add_argument("--output", help="Output file or directory")
     execution.add_argument("--report", action="store_true", help="Write conversion report to output directory")
+    execution.add_argument(
+        "--json", action="store_true",
+        help="Print one JSON result to stdout, or one JSON error to stderr, instead of text "
+             "(an interrupted MBOX run whose report also fails emits both; Ctrl-C exits 1, "
+             "while SIGTERM/SIGHUP still terminate with that signal). "
+             "Never enabled automatically; does not imply --report.",
+    )
     execution.add_argument("--dry-run", action="store_true")
     execution.add_argument("--delete-eml", action="store_true")
 
+    # Preset-controlled flags default to None so that an explicit --flag or
+    # --no-flag can override the preset; _to_core_options resolves every one.
     cleanup = parser.add_argument_group("Content cleanup")
-    cleanup.add_argument("--strip-signatures", action="store_true")
-    cleanup.add_argument("--strip-disclaimers", action="store_true")
-    cleanup.add_argument("--strip-quoted-headers", action="store_true")
-    cleanup.add_argument("--strip-signature-images", action="store_true")
-    cleanup.add_argument("--strip-tracking-pixels", action="store_true")
     cleanup.add_argument(
-        "--strip-hidden-text", action=argparse.BooleanOptionalAction, default=True,
-        help="Remove CSS/HTML-hidden text and Unicode tag characters (prompt-injection defence); on by default.",
+        "--preset", choices=list(PRESET_NAMES), default=None,
+        help="Flag bundle; an explicit --flag or --no-flag overrides it. '--preset default' strips signatures, "
+             "tracking pixels and signature images, which are kept when --preset is omitted. Unlike the MCP "
+             "server, no preset enables --allow-fallback-on-html-error or --allow-html-repair-on-panic.",
+    )
+    cleanup.add_argument("--strip-signatures", action=argparse.BooleanOptionalAction, default=None)
+    cleanup.add_argument("--strip-disclaimers", action=argparse.BooleanOptionalAction, default=None)
+    cleanup.add_argument("--strip-quoted-headers", action=argparse.BooleanOptionalAction, default=None)
+    cleanup.add_argument("--strip-signature-images", action=argparse.BooleanOptionalAction, default=None)
+    cleanup.add_argument("--strip-tracking-pixels", action=argparse.BooleanOptionalAction, default=None)
+    cleanup.add_argument(
+        "--strip-hidden-text", action=argparse.BooleanOptionalAction, default=None,
+        help="Remove CSS/HTML-hidden text and Unicode tag characters (prompt-injection defence); on by default, "
+             "off with --preset verbose or raw.",
     )
 
     formatting = parser.add_argument_group("Thread & formatting")
@@ -81,9 +104,9 @@ def _add_convert_flags(parser: argparse.ArgumentParser) -> None:
         default=ThreadOrder.OLDEST_FIRST,
         help="Section order in structured mode (default: oldest-first).",
     )
-    formatting.add_argument("--embed-inline-images", action="store_true")
-    formatting.add_argument("--include-all-headers", action="store_true")
-    formatting.add_argument("--include-raw-html", action="store_true")
+    formatting.add_argument("--embed-inline-images", action=argparse.BooleanOptionalAction, default=None)
+    formatting.add_argument("--include-all-headers", action=argparse.BooleanOptionalAction, default=None)
+    formatting.add_argument("--include-raw-html", action=argparse.BooleanOptionalAction, default=None)
     formatting.add_argument("--no-calendar-summary", action="store_true")
     formatting.add_argument("--allow-fallback-on-html-error", action="store_true")
     formatting.add_argument("--allow-html-repair-on-panic", action="store_true")
@@ -156,17 +179,21 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _to_core_options(args: argparse.Namespace) -> ConvertOptions:
+    flags = resolve_preset_flags(args.preset, {
+        "strip_signatures": args.strip_signatures,
+        "strip_disclaimers": args.strip_disclaimers,
+        "strip_quoted_headers": args.strip_quoted_headers,
+        "strip_signature_images": args.strip_signature_images,
+        "strip_tracking_pixels": args.strip_tracking_pixels,
+        "strip_hidden_text": args.strip_hidden_text,
+        "embed_inline_images": args.embed_inline_images,
+        "include_all_headers": args.include_all_headers,
+        "include_raw_html": args.include_raw_html,
+        # A plain store_true flag: absent means "not given", not an override.
+        "no_calendar_summary": args.no_calendar_summary or None,
+    })
     return ConvertOptions(
-        strip_signatures=args.strip_signatures,
-        strip_disclaimers=args.strip_disclaimers,
-        strip_quoted_headers=args.strip_quoted_headers,
-        strip_signature_images=args.strip_signature_images,
-        strip_tracking_pixels=args.strip_tracking_pixels,
-        strip_hidden_text=args.strip_hidden_text,
-        embed_inline_images=args.embed_inline_images,
-        include_all_headers=args.include_all_headers,
-        include_raw_html=args.include_raw_html,
-        no_calendar_summary=args.no_calendar_summary,
+        **flags,
         allow_fallback_on_html_error=args.allow_fallback_on_html_error,
         allow_html_repair_on_panic=args.allow_html_repair_on_panic,
         delete_eml=args.delete_eml and not args.dry_run,
@@ -223,7 +250,7 @@ def _write_cli_report(
     options: ConvertOptions,
     results: list[ConvertResult],
     duration_ms: int,
-) -> None:
+) -> Path:
     report_dir = resolve_path(_report_directory(input_path, output))
     report_dir.mkdir(parents=True, exist_ok=True)
     entries = [
@@ -251,7 +278,7 @@ def _write_cli_report(
         input_mode=mode,
         total=len(results),
     )
-    write_report(report, report_dir)
+    return write_report(report, report_dir)
 
 
 def _print_conversion_error(name: str, message: str, code: str = "conversion_error") -> None:
@@ -259,16 +286,116 @@ def _print_conversion_error(name: str, message: str, code: str = "conversion_err
     print(" ".join(line.splitlines()), file=sys.stderr)
 
 
+_JSON_SUPPRESSED_LOGGERS = ("mailparser", "mailparser_reply", "icalendar", "dead_letter")
+
+
+@contextmanager
+def _suppress_json_logging() -> Iterator[None]:
+    """Keep dependency/library log warnings off stderr during ``--json`` runs."""
+    import logging
+
+    saved: list[tuple[logging.Logger, bool]] = []
+    handler = logging.NullHandler()
+    for name in _JSON_SUPPRESSED_LOGGERS:
+        logger = logging.getLogger(name)
+        saved.append((logger, logger.propagate))
+        logger.addHandler(handler)
+        logger.propagate = False
+    try:
+        yield
+    finally:
+        for logger, previous_propagate in saved:
+            logger.removeHandler(handler)
+            logger.propagate = previous_propagate
+
+
+def _format_json(payload: dict[str, Any]) -> str:
+    """Serialize one ``--json`` stdout result."""
+    return json.dumps(payload, ensure_ascii=True, allow_nan=False, indent=2, sort_keys=True)
+
+
+def _print_json(payload: dict[str, Any]) -> None:
+    """Print the one stdout result of a ``--json`` run."""
+    print(_format_json(payload), flush=True)
+
+
+def _print_json_error(code: str, hint: str) -> None:
+    """Print the one stderr error of a ``--json`` run.
+
+    ``hint`` must be fixed text: exception messages can quote paths or email.
+    """
+    error = {"stage": "convert", "error_code": code, "hint": hint}
+    print(json.dumps(error, ensure_ascii=True, allow_nan=False, sort_keys=True), file=sys.stderr)
+
+
+def _print_refusal(args: argparse.Namespace, message: str, *, code: str, hint: str) -> int:
+    """Refuse an option combination before any conversion."""
+    if args.json:
+        _print_json_error(code, hint)
+    else:
+        print(message, file=sys.stderr)
+    return 1
+
+
+def _print_failure(args: argparse.Namespace, name: str, message: str, *, code: str, hint: str) -> int:
+    """Report an error that ends the run; text output keeps the generic code."""
+    if args.json:
+        _print_json_error(code, hint)
+    else:
+        _print_conversion_error(name, message)
+    return 1
+
+
+def _json_result(result: ConvertResult, *, input_path: Path, mode: str) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "source": _report_source(result, input_path=input_path, mode=mode),
+        # Core keeps a relative --output relative; a caller may run elsewhere.
+        "output": None if result.output is None else str(resolve_path(result.output)),
+        "success": result.success,
+    }
+    if not result.success:
+        # The code only: result.error can quote email content or paths.
+        entry["error_code"] = result.error_code or "conversion_error"
+    return entry
+
+
 def _run_convert(args: argparse.Namespace) -> int:
     try:
-        input_path = resolve_user_path(args.input_path, label="input path")
+        if args.json:
+            with _suppress_json_logging():
+                return _convert_input(args)
+        return _convert_input(args)
+    except KeyboardInterrupt:
+        if args.json:
+            _print_json_error("interrupted", "Conversion was interrupted; files already written are kept. Run it again.")
+        else:
+            _print_conversion_error(
+                Path(args.input_path).name or args.input_path, "conversion interrupted", "interrupted",
+            )
+        return 130
+    except Exception:
+        # A traceback can quote email content, so --json callers never get one.
+        if not args.json:
+            raise
+        _print_json_error(
+            "convert_failed", "Run again without --json to see the details; files already written are kept.",
+        )
+        return 1
+
+
+def _convert_input(args: argparse.Namespace) -> int:
+    label = "input path"
+    try:
+        input_path = resolve_user_path(args.input_path, label=label)
         # Later steps expand and resolve these again; check them before any conversion starts.
         for value, label in ((args.output, "--output"), (args.mbox_staging_dir, "--mbox-staging-dir")):
             if value is not None:
                 resolve_user_path(value, label=label)
     except ValueError as exc:
-        _print_conversion_error(Path(args.input_path).name or args.input_path, str(exc))
-        return 1
+        return _print_failure(
+            args, Path(args.input_path).name or args.input_path, str(exc),
+            code="invalid_path", hint=f"Check the {label}; if it starts with ~ or ~user, write the full path instead.",
+        )
     options = _to_core_options(args)
     started_at = monotonic()
 
@@ -278,11 +405,15 @@ def _run_convert(args: argparse.Namespace) -> int:
     archive_input = archive_suffix and (path_is_file(input_path) or not path_exists(input_path))
     if input_path.suffix.lower() == ".mbox" or archive_input:
         if not archive_input and (args.mbox_member is not None or args.mbox_staging_dir is not None):
-            print("Archive-specific options require a ZIP/TGZ input", file=sys.stderr)
-            return 1
+            return _print_refusal(
+                args, "Archive-specific options require a ZIP/TGZ input", code="archive_options_unsupported",
+                hint="Remove --mbox-member and --mbox-staging-dir, or pass a .zip, .tgz or .tar.gz input.",
+            )
         if args.delete_eml:
-            print("--delete-eml is not supported for MBOX; the archive is always preserved", file=sys.stderr)
-            return 1
+            return _print_refusal(
+                args, "--delete-eml is not supported for MBOX; the archive is always preserved",
+                code="delete_eml_unsupported", hint="Remove --delete-eml; MBOX archives are always preserved.",
+            )
         from dead_letter.backend.mbox_cli import run_mbox
         return run_mbox(
             args.input_path if archive_input else input_path, output=args.output, options=options,
@@ -291,13 +422,16 @@ def _run_convert(args: argparse.Namespace) -> int:
             bundles=args.mbox_bundles, timeout_seconds=args.mbox_timeout,
             memory_limit_mib=args.mbox_memory_mib, cpu_seconds=args.mbox_cpu_seconds,
             max_output_mib=args.mbox_max_output_mib, resume=args.mbox_resume,
+            json_output=args.json, preset=args.preset,
         )
     if (args.mbox_bundles or args.mbox_resume or args.mbox_unescape != "preserve" or args.max_message_mib != 64
             or args.mbox_timeout is not None or args.mbox_memory_mib is not None
             or args.mbox_cpu_seconds is not None or args.mbox_max_output_mib is not None
             or args.mbox_member is not None or args.mbox_staging_dir is not None):
-        print("MBOX-specific options require a .mbox or ZIP/TGZ input file", file=sys.stderr)
-        return 1
+        return _print_refusal(
+            args, "MBOX-specific options require a .mbox or ZIP/TGZ input file", code="mbox_options_unsupported",
+            hint="Remove the MBOX options, or pass a .mbox, .zip, .tgz or .tar.gz input.",
+        )
 
     if options.report and args.output is not None:
         # The report goes to the output directory; create it now so an unusable
@@ -305,8 +439,10 @@ def _run_convert(args: argparse.Namespace) -> int:
         try:
             resolve_path(_report_directory(input_path, args.output)).mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            _print_conversion_error(input_path.name, f"--output cannot be used as a directory: {exc.strerror or exc}")
-            return 1
+            return _print_failure(
+                args, input_path.name, f"--output cannot be used as a directory: {exc.strerror or exc}",
+                code="output_unusable", hint="Choose an --output directory that exists or can be created.",
+            )
 
     mode = "file"
     try:
@@ -317,21 +453,24 @@ def _run_convert(args: argparse.Namespace) -> int:
             mode = "file"
             results = [core_convert(input_path, output=args.output, options=options)]
     except (OSError, ValueError) as exc:
-        _print_conversion_error(input_path.name, str(exc))
-        return 1
+        return _print_failure(
+            args, input_path.name, str(exc), code="input_unusable",
+            hint="Pass a readable .eml file, a directory of .eml files, or a .mbox, .zip, .tgz or .tar.gz archive.",
+        )
 
-    failed = False
-    for result in results:
-        if not result.success:
-            failed = True
-            _print_conversion_error(
-                _report_source(result, input_path=input_path, mode=mode),
-                result.error or "unknown conversion error",
-                result.error_code or "conversion_error",
-            )
+    failed = any(not result.success for result in results)
+    if not args.json:
+        for result in results:
+            if not result.success:
+                _print_conversion_error(
+                    _report_source(result, input_path=input_path, mode=mode),
+                    result.error or "unknown conversion error",
+                    result.error_code or "conversion_error",
+                )
+    report_path: Path | None = None
     if options.report:
         try:
-            _write_cli_report(
+            report_path = _write_cli_report(
                 input_path=input_path,
                 mode=mode,
                 output=args.output,
@@ -340,8 +479,27 @@ def _run_convert(args: argparse.Namespace) -> int:
                 duration_ms=int((monotonic() - started_at) * 1000),
             )
         except OSError as exc:
-            _print_conversion_error(input_path.name, f"cannot write report: {exc.strerror or exc}")
-            return 1
+            return _print_failure(
+                args, input_path.name, f"cannot write report: {exc.strerror or exc}", code="report_write_failed",
+                hint="Make the report directory writable, or omit --report; converted files are kept.",
+            )
+    if args.json:
+        errors = sum(not result.success for result in results)
+        written = sum(result.success and result.output is not None for result in results)
+        _print_json({
+            "schema_version": 1,
+            "mode": mode,
+            "status": _report_status(results),
+            "dry_run": options.dry_run,
+            "preset": args.preset,
+            "input_path": str(input_path),
+            "report_path": None if report_path is None else str(report_path),
+            "summary": {
+                "total": len(results), "written": written,
+                "skipped": len(results) - written - errors, "errors": errors,
+            },
+            "results": [_json_result(result, input_path=input_path, mode=mode) for result in results],
+        })
     return 1 if failed else 0
 
 

@@ -10,6 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `dead-letter --version` prints the installed version and exits `0`.
+- `dead-letter convert --preset {default,clean,verbose,raw}` applies the same
+  flag bundles as the MCP server. `--preset default` strips more than the bare
+  CLI, whose defaults are unchanged, and HTML recovery stays opt-in.
+- `dead-letter convert --json` prints one JSON result to stdout for `.eml`,
+  directory, `.mbox` and archive input, or one JSON error to stderr (when an
+  interrupted `.mbox` run also fails to write `--report`, both streams are
+  written: Ctrl-C exits `1`, while SIGTERM and SIGHUP still terminate with that
+  signal). Failures carry an `error_code`, never raw error text. An interrupted
+  `.mbox` import still prints its result, also on SIGTERM and SIGHUP.
 
 ### Changed
 
@@ -17,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the conversion pipeline and its parsers; public exports load on first use, so
   `dead-letter --help` and `--version` start faster.
 - `dead-letter convert --help` groups its options and ends with examples.
+- The preset-controlled `dead-letter convert` flags now have `--no-` forms, such
+  as `--no-strip-signatures`, that override `--preset`. The CLI and the MCP
+  server read one preset table, `dead_letter.core.presets`.
+- Ctrl-C during an `.eml` or directory conversion prints one line and exits
+  `130` instead of showing a traceback.
 - The CLI no longer accepts abbreviated options: write `--delete-eml`, not
   `--del`. Abbreviations are rejected with exit `2` during normal argument
   parsing.
