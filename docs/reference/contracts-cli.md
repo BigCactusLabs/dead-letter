@@ -17,6 +17,13 @@ Canonical contract for the `dead-letter` command line. Part of the [Runtime Cont
 
 ## CLI (`dead-letter`)
 
+`dead-letter --version` prints `dead-letter <version>` and exits `0`.
+
+Options must be written in full. During normal argument parsing, prefix
+abbreviations (`--del` for `--delete-eml`, `--ver` for `--version`) are
+rejected with exit status `2` at the top level and in every subcommand (immediate
+`--help` and `--version` actions still exit `0` when encountered first).
+
 ### `dead-letter convert <path> [flags]`
 
 Converts one `.eml` file or a directory of `.eml` files. `input_path` may also
@@ -61,6 +68,8 @@ A failed `.eml` conversion prints one line to stderr as `<name>: <code>: <messag
 Archive options are checked before any conversion. An archive option with `.eml` input, `--mbox-member` or `--mbox-staging-dir` with a flat `.mbox`, or `--delete-eml` with any archive input prints one stderr line and exits `1`. A symlink loop as the archive source is an archive-level error (`mbox_archive_error`, exit `1`, also in a dry run). As `--output` it fails each message and exits `1`, except in a dry run without `--report`, which does not use the destination; with `--report`, a dry run still writes the report there, so it prints one stderr line and exits `1`. Both give the same output on every supported Python version. Archive runs report their own exit status; see [Gmail Takeout / MBOX](gmail-takeout.md).
 
 Backward compatibility: bare `dead-letter <path>` (without `convert` subcommand) is treated as `dead-letter convert <path>` when the first argument is not a registered subcommand and does not start with `-`.
+
+A path that starts with `-` needs the explicit subcommand and the `--` separator: `dead-letter convert -- -file.eml`. The bare-path shorthand ignores arguments that start with `-`, so `dead-letter -- -file.eml` exits `2`.
 
 ### `dead-letter doctor [--json]`
 

@@ -74,9 +74,10 @@ def _limit_pair(requested: tuple[int, int], inherited: tuple[int, int], infinity
 def _join_windows_job(nonce: str | None) -> None:
     """Join the parent's already-configured job before importing any package.
 
-    Do not import dead_letter._mbox_windows here: importing dead_letter would
-    load parsers before the limits. This small bootstrap needs only four APIs,
-    and opens the job with assignment rights, not permission to change limits.
+    Do not import dead_letter._mbox_windows here: keep worker bootstrap strictly
+    standard-library-only before limits are applied. This small bootstrap needs
+    only four APIs, and opens the job with assignment rights, not permission to
+    change limits.
     """
     if nonce is None or len(nonce) != NONCE_LENGTH or any(c not in "0123456789abcdef" for c in nonce):
         raise ValueError("Invalid worker nonce")

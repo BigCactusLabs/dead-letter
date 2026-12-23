@@ -7,8 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `dead-letter --version` prints the installed version and exits `0`.
+
 ### Changed
 
+- `import dead_letter`, `import dead_letter.core`, and CLI startup no longer load
+  the conversion pipeline and its parsers; public exports load on first use, so
+  `dead-letter --help` and `--version` start faster.
+- `dead-letter convert --help` groups its options and ends with examples.
+- The CLI no longer accepts abbreviated options: write `--delete-eml`, not
+  `--del`. Abbreviations are rejected with exit `2` during normal argument
+  parsing.
 - MCP tools now register with `structured_output=False` so tool calls return a
   single text content block without advertising `outputSchema` or duplicating
   payloads in `structuredContent`.

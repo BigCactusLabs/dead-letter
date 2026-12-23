@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
 import math
 import os
@@ -148,6 +147,7 @@ def main(argv: list[str] | None = None) -> int:
         options = dict(profile_name=args.profile, focus_identity=identity,
                        max_context_segments=args.max_context_segments, model=model)
         if is_directory:
+            import asyncio
             from dead_letter.analysis import analyze_directory
 
             async def run_directory():
@@ -167,12 +167,14 @@ def main(argv: list[str] | None = None) -> int:
             prepared = prepare_eml(args.input_path, base_url=config.base_url, **options)
             result = prepared.preview(include_state=args.show_state)
         elif args.output is not None:
+            import asyncio
             from dead_letter.analysis import analyze_to_sidecar
             result = asyncio.run(analyze_to_sidecar(
                 args.input_path, args.output, provider=args.provider, allow_remote=True,
                 config=config, alias_max_age=args.alias_max_age, **options,
             ))
         else:
+            import asyncio
             from dead_letter.analysis.service import analyze_eml
             result = asyncio.run(analyze_eml(args.input_path, provider=args.provider,
                                             allow_remote=True, config=config, **options))

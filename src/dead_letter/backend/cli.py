@@ -7,83 +7,122 @@ import sys
 from pathlib import Path
 from time import monotonic
 
+from dead_letter import __version__
 from dead_letter.backend.filesystem import path_exists, path_is_file, resolve_path, resolve_user_path
-from dead_letter.core import ConvertOptions
-from dead_letter.core import convert as core_convert
-from dead_letter.core import convert_dir as core_convert_dir
 from dead_letter.core.report import ReportEntry, build_report, write_report
-from dead_letter.core.types import ConvertResult, ThreadMode, ThreadOrder
+from dead_letter.core.types import ConvertOptions, ConvertResult, ThreadMode, ThreadOrder
 
 SUBCOMMANDS = frozenset({"convert", "doctor", "analyze"})
+
+_CONVERT_EXAMPLES = """\
+Examples:
+  dead-letter convert mail.eml
+  dead-letter convert inbox/ --output notes/ --report
+  dead-letter convert mail.eml --thread-mode structured
+  dead-letter convert export.mbox --output notes/ --mbox-bundles
+  dead-letter convert -- -file.eml
+"""
+
+
+def core_convert(
+    path: str | Path,
+    *,
+    output: str | Path | None = None,
+    options: ConvertOptions | None = None,
+) -> ConvertResult:
+    """Convert one file, loading the conversion pipeline on first use."""
+    from dead_letter.core._pipeline import convert
+    return convert(path, output=output, options=options)
+
+
+def core_convert_dir(
+    directory: str | Path,
+    *,
+    output: str | Path | None = None,
+    options: ConvertOptions | None = None,
+) -> list[ConvertResult]:
+    """Convert a directory, loading the conversion pipeline on first use."""
+    from dead_letter.core._pipeline import convert_dir
+    return convert_dir(directory, output=output, options=options)
 
 
 def _add_convert_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("input_path", help="Path to .eml/.mbox/.zip/.tgz/.tar.gz file or .eml directory")
-    parser.add_argument("--output", help="Output file or directory")
-    parser.add_argument("--strip-signatures", action="store_true")
-    parser.add_argument("--strip-disclaimers", action="store_true")
-    parser.add_argument("--strip-quoted-headers", action="store_true")
-    parser.add_argument("--strip-signature-images", action="store_true")
-    parser.add_argument("--strip-tracking-pixels", action="store_true")
-    parser.add_argument(
+
+    execution = parser.add_argument_group("Output & execution")
+    execution.add_argument("--output", help="Output file or directory")
+    execution.add_argument("--report", action="store_true", help="Write conversion report to output directory")
+    execution.add_argument("--dry-run", action="store_true")
+    execution.add_argument("--delete-eml", action="store_true")
+
+    cleanup = parser.add_argument_group("Content cleanup")
+    cleanup.add_argument("--strip-signatures", action="store_true")
+    cleanup.add_argument("--strip-disclaimers", action="store_true")
+    cleanup.add_argument("--strip-quoted-headers", action="store_true")
+    cleanup.add_argument("--strip-signature-images", action="store_true")
+    cleanup.add_argument("--strip-tracking-pixels", action="store_true")
+    cleanup.add_argument(
         "--strip-hidden-text", action=argparse.BooleanOptionalAction, default=True,
         help="Remove CSS/HTML-hidden text and Unicode tag characters (prompt-injection defence); on by default.",
     )
-    parser.add_argument("--embed-inline-images", action="store_true")
-    parser.add_argument("--include-all-headers", action="store_true")
-    parser.add_argument("--include-raw-html", action="store_true")
-    parser.add_argument("--no-calendar-summary", action="store_true")
-    parser.add_argument("--allow-fallback-on-html-error", action="store_true")
-    parser.add_argument("--allow-html-repair-on-panic", action="store_true")
-    parser.add_argument("--delete-eml", action="store_true")
-    parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument(
+
+    formatting = parser.add_argument_group("Thread & formatting")
+    formatting.add_argument(
         "--thread-mode",
         type=ThreadMode,
         choices=list(ThreadMode),
         default=ThreadMode.LATEST,
         help="Thread history rendering: latest (default) or structured.",
     )
-    parser.add_argument(
+    formatting.add_argument(
         "--thread-order",
         type=ThreadOrder,
         choices=list(ThreadOrder),
         default=ThreadOrder.OLDEST_FIRST,
         help="Section order in structured mode (default: oldest-first).",
     )
-    parser.add_argument("--report", action="store_true", help="Write conversion report to output directory")
-    parser.add_argument(
+    formatting.add_argument("--embed-inline-images", action="store_true")
+    formatting.add_argument("--include-all-headers", action="store_true")
+    formatting.add_argument("--include-raw-html", action="store_true")
+    formatting.add_argument("--no-calendar-summary", action="store_true")
+    formatting.add_argument("--allow-fallback-on-html-error", action="store_true")
+    formatting.add_argument("--allow-html-repair-on-panic", action="store_true")
+
+    mbox = parser.add_argument_group("MBOX & archive options")
+    mbox.add_argument(
         "--mbox-unescape", choices=["preserve", "mboxrd", "mboxo", "mboxcl", "mboxcl2"], default="preserve",
         help="MBOX body From-quoting policy, or opt-in Content-Length framing (mboxcl, mboxcl2); "
              "preserve is loss-averse (default).",
     )
-    parser.add_argument(
+    mbox.add_argument(
         "--max-message-mib", type=int, default=64,
         help="MBOX: maximum stored bytes per message in MiB (default: 64).",
     )
-    parser.add_argument(
+    mbox.add_argument(
         "--mbox-bundles", action="store_true",
         help="MBOX: write Cabinet-style message.md, source.eml and attachment bundles.",
     )
-    parser.add_argument(
+    mbox.add_argument(
         "--mbox-resume", action="store_true",
         help="MBOX: journal Markdown or bundle imports and verify every output on rerun; requires no-replace publication support.",
     )
-    parser.add_argument("--mbox-member", metavar="NAME", help="Archive: exact .mbox member name")
-    parser.add_argument("--mbox-staging-dir", metavar="DIR", help="Archive: parent directory for private staging")
-    parser.add_argument(
+    mbox.add_argument("--mbox-member", metavar="NAME", help="Archive: exact .mbox member name")
+    mbox.add_argument("--mbox-staging-dir", metavar="DIR", help="Archive: parent directory for private staging")
+
+    limits = parser.add_argument_group("MBOX worker limits")
+    limits.add_argument(
         "--mbox-timeout", type=float, default=None, metavar="SECONDS",
         help="MBOX: opt into a subprocess per message with this worker time budget.",
     )
-    parser.add_argument(
+    limits.add_argument(
         "--mbox-memory-mib", type=int, default=None, metavar="MIB",
         help="MBOX worker mode: memory limit in MiB; address space on Linux, committed memory on Windows (not RSS).",
     )
-    parser.add_argument(
+    limits.add_argument(
         "--mbox-cpu-seconds", type=int, default=None, metavar="SECONDS",
         help="MBOX worker mode: CPU-time limit (Linux, macOS); user-mode CPU time on Windows.",
     )
-    parser.add_argument(
+    limits.add_argument(
         "--mbox-max-output-mib", type=int, default=None, metavar="MIB",
         help="MBOX worker mode: maximum size of each file a worker writes, in MiB (Linux, macOS).",
     )
@@ -93,13 +132,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dead-letter",
         description="Convert .eml files and exported .mbox archives to Markdown.",
+        allow_abbrev=False,
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     subs = parser.add_subparsers(dest="command")
 
-    convert_parser = subs.add_parser("convert", help="Convert email exports to Markdown")
+    convert_parser = subs.add_parser(
+        "convert", help="Convert email exports to Markdown",
+        epilog=_CONVERT_EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
     _add_convert_flags(convert_parser)
 
-    doctor_parser = subs.add_parser("doctor", help="Check runtime environment")
+    doctor_parser = subs.add_parser("doctor", help="Check runtime environment", allow_abbrev=False)
     doctor_parser.add_argument("--json", action="store_true", help="Output as JSON")
     from dead_letter.backend.analysis_cli import add_arguments
     analyze_parser = subs.add_parser(
