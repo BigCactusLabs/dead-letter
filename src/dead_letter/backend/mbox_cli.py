@@ -368,18 +368,27 @@ def run_mbox(
                 interrupted = True
         previous_defer = _DEFER_TERMINATION_SIGNAL
         _DEFER_TERMINATION_SIGNAL = True
+        sigint_deferred = False
+        previous_sigint: Any = None
+        defer_sigint = (
+            threading.current_thread() is threading.main_thread()
+            and signal.getsignal(signal.SIGINT) is not signal.SIG_IGN
+        )
+        if defer_sigint:
+            def _defer_sigint(_signum: int, _frame: object) -> None:
+                nonlocal sigint_deferred
+                sigint_deferred = True
+
+            previous_sigint = signal.signal(signal.SIGINT, _defer_sigint)
         try:
-            try:
-                sys.stdout.write(serialized)
-                sys.stdout.flush()
-            except KeyboardInterrupt:
-                interrupted = True
-                try:
-                    sys.stdout.flush()
-                except (OSError, ValueError):
-                    pass
+            sys.stdout.write(serialized)
+            sys.stdout.flush()
         finally:
+            if defer_sigint:
+                signal.signal(signal.SIGINT, previous_sigint)
             _DEFER_TERMINATION_SIGNAL = previous_defer
+        if sigint_deferred:
+            interrupted = True
         return 1 if report_failed else 130 if interrupted else 1 if failures else 0
     print(f"MBOX: {written + skipped} succeeded, {failures} errors" +
           (" (interrupted)" if interrupted else ""), file=sys.stderr)

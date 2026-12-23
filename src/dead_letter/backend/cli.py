@@ -62,7 +62,8 @@ def _add_convert_flags(parser: argparse.ArgumentParser) -> None:
     execution.add_argument(
         "--json", action="store_true",
         help="Print one JSON result to stdout, or one JSON error to stderr, instead of text "
-             "(an interrupted MBOX run whose report also fails emits both). "
+             "(an interrupted MBOX run whose report also fails emits both; Ctrl-C exits 1, "
+             "while SIGTERM/SIGHUP still terminate with that signal). "
              "Never enabled automatically; does not imply --report.",
     )
     execution.add_argument("--dry-run", action="store_true")

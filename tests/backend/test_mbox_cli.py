@@ -665,3 +665,30 @@ def test_json_sigterm_with_failing_report_emits_both_streams_and_ends_with_signa
     assert json.loads(out)["status"] == "interrupted"
     (err_line,) = err.splitlines()
     assert json.loads(err_line)["error_code"] == "report_write_failed"
+
+
+def test_json_sigint_during_terminal_write_completes_single_envelope(tmp_path, monkeypatch):
+    import io
+
+    buf = io.StringIO()
+    fired = False
+
+    class InterruptingStdout:
+        def write(self, text: str) -> int:
+            nonlocal fired
+            if not fired:
+                fired = True
+                signal.raise_signal(signal.SIGINT)
+            return buf.write(text)
+
+        def flush(self) -> None:
+            buf.flush()
+
+    monkeypatch.setattr(sys, "stdout", InterruptingStdout())
+    source = tmp_path / "mail.mbox"
+    source.write_bytes(POSTMARK + MESSAGE)
+    assert cli.main([str(source), "--dry-run", "--json"]) == 130
+    assert fired
+    envelope = json.loads(buf.getvalue())
+    assert envelope["mode"] == "mbox"
+    assert envelope["summary"] == {"processed": 1, "written": 0, "skipped": 1, "errors": 0}
