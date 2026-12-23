@@ -117,8 +117,10 @@ def test_bare_unclassed_quote_keeps_its_existing_boundaries(tmp_path, mode):
 @pytest.mark.parametrize("mode", ["latest", "structured"])
 @pytest.mark.parametrize("tag", ["center", "details", "summary", "legend", "menu", "dialog"])
 def test_stripped_block_tag_keeps_attribution_on_its_own_line(tmp_path, mode, tag):
-    before = f"<{tag}>Hi</{tag}>"
-    attribution = f"<{tag}>{BOB}</{tag}>"
+    # A closed dialog is never shown, so its text would be removed.
+    opening_tag = "dialog open" if tag == "dialog" else tag
+    before = f"<{opening_tag}>Hi</{tag}>"
+    attribution = f"<{opening_tag}>{BOB}</{tag}>"
     html = f'<div class="gmail_quote">{before}{attribution}<blockquote>OLD HISTORY</blockquote></div>'
 
     meta, body = _render(tmp_path, html, mode)
