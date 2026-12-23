@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
+from dead_letter import __version__
 from dead_letter.backend import cli
 from dead_letter.core.types import ConvertOptions, ConvertResult
 
@@ -274,3 +277,109 @@ def test_cli_rejects_unknown_thread_order() -> None:
     parser = cli.build_parser()
     with pytest.raises(SystemExit):
         parser.parse_args(["convert", "dummy.eml", "--thread-order", "middle"])
+
+
+def test_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["--version"])
+    assert exc_info.value.code == 0
+    assert capsys.readouterr().out == f"dead-letter {__version__}\n"
+
+
+@pytest.mark.parametrize("flag", ["--help", "--version"])
+def test_help_and_version_do_not_load_the_pipeline(flag: str) -> None:
+    code = (
+        "import sys\n"
+        "from dead_letter.backend import cli\n"
+        "try:\n"
+        f"    cli.main([{flag!r}])\n"
+        "except SystemExit as exc:\n"
+        "    assert exc.code == 0\n"
+        "else:\n"
+        "    raise AssertionError('expected SystemExit')\n"
+        "assert 'dead_letter.core._pipeline' not in sys.modules\n"
+        "assert 'asyncio' not in sys.modules\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    assert "dead-letter" in completed.stdout
+
+
+@pytest.mark.parametrize(
+    ("argv", "flag"),
+    [
+        (["--ver"], "--ver"),
+        (["convert", "mail.eml", "--del"], "--del"),
+        (["convert", "mail.eml", "--out=notes"], "--out=notes"),
+        (["doctor", "--js"], "--js"),
+    ],
+)
+def test_abbreviated_flags_are_rejected(
+    argv: list[str], flag: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    def fail(*_args: object, **_kwargs: object) -> int:
+        pytest.fail("an abbreviated flag must not run the command")
+
+    monkeypatch.setattr(cli, "_run_convert", fail)
+    monkeypatch.setattr(cli, "_run_doctor", fail)
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(argv)
+    assert exc_info.value.code == 2
+    assert f"unrecognized arguments: {flag}" in capsys.readouterr().err
+
+
+def test_convert_help_has_groups_and_examples(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["convert", "--help"])
+    assert exc_info.value.code == 0
+    lines = capsys.readouterr().out.splitlines()
+    for heading in (
+        "Output & execution:", "Content cleanup:", "Thread & formatting:",
+        "MBOX & archive options:", "MBOX worker limits:", "Examples:",
+    ):
+        assert heading in lines
+    assert "  dead-letter convert -- -file.eml" in lines[lines.index("Examples:"):]
+
+
+def test_dash_prefixed_path_needs_convert_and_separator(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    Path("-file.eml").write_text("placeholder", encoding="utf-8")
+    captured: list[Path] = []
+
+    def fake_convert(path, *, output=None, options=None):
+        captured.append(Path(path))
+        return _ok_result(Path(path))
+
+    monkeypatch.setattr(cli, "core_convert", fake_convert)
+
+    assert cli.main(["convert", "--", "-file.eml"]) == 0
+    assert [path.name for path in captured] == ["-file.eml"]
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["--", "-file.eml"])
+    assert exc_info.value.code == 2
+    assert len(captured) == 1
+    assert "-file.eml" in capsys.readouterr().err
+
+
+def test_analyze_help_keeps_analysis_flags(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["analyze", "--help"])
+    assert exc_info.value.code == 0
+    output = capsys.readouterr().out
+    for flag in ("--provider", "--profile", "--identity", "--dry-run", "--show-state", "--output-dir", "--jobs"):
+        assert flag in output
+    assert "analyze" in cli.build_parser().format_help()
+
+
+def test_core_wrappers_convert_with_the_real_pipeline(tmp_path: Path) -> None:
+    source = tmp_path / "mail.eml"
+    source.write_text("From: sender@example.com\nSubject: Wrapped\n\nHello\n", encoding="utf-8")
+    options = ConvertOptions(dry_run=True)
+
+    assert cli.core_convert(source, options=options).subject == "Wrapped"
+    assert [item.subject for item in cli.core_convert_dir(tmp_path, options=options)] == ["Wrapped"]
