@@ -482,6 +482,7 @@ name = "dead-letter"
 version = "0.4.21"
 source = { editable = "." }
 dependencies = [
+    { name = "anyio" },
     { name = "html-to-markdown" },
     { name = "icalendar" },
     { name = "idna" },
@@ -501,7 +502,6 @@ cli = [
     { name = "watchfiles" },
 ]
 dev = [
-    { name = "anyio" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "hypothesis" },
@@ -531,7 +531,7 @@ ui = [
 
 [package.metadata]
 requires-dist = [
-    { name = "anyio", marker = "extra == 'dev'", specifier = ">=4.0.0" },
+    { name = "anyio", specifier = ">=4.10" },
     { name = "dead-letter", extras = ["cli"], marker = "extra == 'ui'" },
     { name = "dead-letter", extras = ["ui", "mcp", "benchmark"], marker = "extra == 'dev'" },
     { name = "fastapi", marker = "extra == 'ui'", specifier = ">=0.136.0" },

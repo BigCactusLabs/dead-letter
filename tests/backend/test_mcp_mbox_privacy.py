@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import json
 import sys
 from dataclasses import replace
 from pathlib import Path
 
+import anyio.from_thread
 import pytest
 
 SENTINEL = "MAIL_FILENAME_SENTINEL_187"
@@ -182,3 +184,83 @@ def test_exception_formatter_never_echoes_private_fields(error, expected, caplog
     assert text.startswith(expected)
     assert SENTINEL not in text
     assert SENTINEL in caplog.text  # Details remain available to the local operator.
+
+
+def cancel_after_first_record(server, monkeypatch) -> None:
+    """Report the call as cancelled as soon as one record has been committed."""
+    committed = []
+    append = server.StreamingReport.append
+
+    def tracked(self, entry):
+        append(self, entry)
+        committed.append(entry)
+
+    def check():
+        if committed:
+            raise asyncio.CancelledError(SENTINEL)
+
+    monkeypatch.setattr(server, "_MCP_CANCEL_POLL_SECONDS", 0)
+    monkeypatch.setattr(server.StreamingReport, "append", tracked)
+    monkeypatch.setattr(anyio.from_thread, "check_cancelled", check)
+
+
+@pytest.mark.parametrize(("kind", "code"), [
+    ("os", "mbox_io_error"), ("value", "mbox_invalid_input"), ("runtime", "mbox_conversion_error"),
+])
+def test_cleanup_failure_during_cancellation_is_a_private_failure(tmp_path, monkeypatch, kind, code):
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from dead_letter.backend import mcp_server
+
+    cancel_after_first_record(mcp_server, monkeypatch)
+    real = mcp_server._convert_mbox_records
+
+    def records(*args, **kwargs):
+        try:
+            yield from real(*args, **kwargs)
+        finally:
+            raise make_error(kind)
+
+    monkeypatch.setattr(mcp_server, "_convert_mbox_records", records)
+    source = write_archive(tmp_path)
+    before = source.read_bytes()
+    root = tmp_path / "out"
+
+    with pytest.raises(ToolError) as caught:
+        mcp_server.convert_mbox(path=str(source), output_directory=str(root))
+
+    text = str(caught.value)
+    assert text.startswith(f"MBOX conversion failed after 1 messages: {code}")
+    assert "cancelled" not in text
+    assert SENTINEL not in text
+    report = json.loads((root / ".dead-letter-report.json").read_text())
+    assert report["job"]["status"] == "failed"
+    assert report["summary"]["total"] == 1
+    assert source.read_bytes() == before
+
+
+def test_staging_cleanup_failure_during_cancellation_is_not_a_clean_cancel(tmp_path, monkeypatch):
+    """The importer turns this one into a fatal archive entry, not an exception."""
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    from dead_letter.backend import mcp_server
+    from dead_letter.core import mbox
+
+    class FailingCleanup(mbox.TemporaryDirectory):
+        def __exit__(self, *args):
+            super().__exit__(*args)
+            raise make_error("os")
+
+    cancel_after_first_record(mcp_server, monkeypatch)
+    monkeypatch.setattr(mbox, "TemporaryDirectory", FailingCleanup)
+    source = write_archive(tmp_path)
+    root = tmp_path / "out"
+
+    with pytest.raises(ToolError) as caught:
+        mcp_server.convert_mbox(path=str(source), output_directory=str(root))
+
+    text = str(caught.value)
+    assert text.startswith("MBOX conversion failed after 2 messages: mbox_archive_error; partial report: ")
+    assert SENTINEL not in text
+    report = json.loads((root / ".dead-letter-report.json").read_text())
+    assert report["job"]["status"] == "failed"

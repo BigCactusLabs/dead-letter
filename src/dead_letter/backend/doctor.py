@@ -25,6 +25,7 @@ CORE_IMPORTS = [
     "yaml",
     "mailparser_reply",
     "mcp",
+    "anyio",
 ]
 
 CLI_EXTRAS = ["watchfiles"]

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import concurrent.futures
 import errno
 import json
 import logging
 import os
+import sys
 from contextlib import ExitStack, closing
 from dataclasses import replace
 from importlib.resources import files
@@ -14,7 +17,9 @@ from pathlib import Path
 from time import monotonic
 from typing import Any, Literal
 
+import anyio.from_thread
 from mcp.server import MCPServer
+from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import Icon, ToolAnnotations
 
@@ -35,7 +40,7 @@ from dead_letter.core._pipeline import (
     convert_to_bundle_with_diagnostics,
     render_eml_to_markdown,
 )
-from dead_letter.core.mbox import MboxLimits
+from dead_letter.core.mbox import MboxCancelled, MboxLimits
 from dead_letter.core.mbox_import import convert_mbox as _convert_mbox_records
 from dead_letter.core.presets import BARE_FLAGS, resolve_preset_flags
 from dead_letter.core.presets import PRESETS as PRESETS
@@ -87,6 +92,10 @@ MCP_MAX_DIRECTORY_FILES = 50
 MCP_MAX_MBOX_BYTES = 256 * 1024 * 1024
 MCP_MAX_MBOX_MESSAGES = 1000
 MCP_MAX_MBOX_FAILURES_RETURNED = 20
+# The importer polls for cancellation twice per physical line, and the stdio
+# write stream is unbuffered, so both are limited by time.
+_MCP_CANCEL_POLL_SECONDS = 0.02
+_MCP_PROGRESS_SECONDS = 0.25
 
 
 _CONVERSION_FLAGS = frozenset({
@@ -474,6 +483,7 @@ def convert_mbox(
     no_calendar_summary: bool | None = None,
     thread_mode: Literal["latest", "structured"] = "latest",
     thread_order: Literal["oldest-first", "latest-first"] = "oldest-first",
+    ctx: Context | None = None,
 ) -> str:
     """Convert one flat .mbox archive (e.g. Gmail Takeout) to Markdown files.
 
@@ -486,7 +496,12 @@ def convert_mbox(
 
     Returns a JSON summary (processed, converted, skipped, failed, truncated,
     report_path, and at most 20 failure entries), never message content.
-    Cancellation is not supported; byte/message caps are not a time limit.
+    Cancelling the call stops conversion cooperatively, between records and
+    bounded archive reads: files already written stay, and a partial report
+    with status "cancelled" lists them (none if no message was processed, or
+    in a dry run). Blocked I/O and the parsing of one message are not
+    interrupted, and byte/message caps are not a time limit. Clients that
+    request progress get throttled counts of processed messages.
     """
     options = _build_options(locals())
     if not output_directory:
@@ -514,7 +529,7 @@ def convert_mbox(
     root = _expand_tool_path(output_directory, "output_directory", resolve=True)
     _check_output_directory(root, output_directory)
     try:
-        return _run_mcp_mbox(source, admitted, root, options, bundles=bundles)
+        return _run_mcp_mbox(source, admitted, root, options, bundles=bundles, ctx=ctx)
     except ToolError:
         raise
     except Exception as exc:
@@ -533,7 +548,7 @@ def _publish_mcp_report(report: StreamingReport, root: Path, **kwargs: object) -
 
 
 class _McpMboxLimitError(Exception):
-    """The archive outgrew or changed after admission; never a message error."""
+    """An archive-level failure with fixed, MCP-owned text; never a message error."""
 
 
 # Only fixed, reviewed descriptions leave the MBOX summary boundary. Archive
@@ -553,7 +568,7 @@ def _mcp_mbox_error(error: Exception) -> str:
     """Log private details locally; return only fixed text or an OS errno reason."""
     logger.warning("MBOX conversion exception", exc_info=(type(error), error, error.__traceback__))
     if isinstance(error, _McpMboxLimitError):
-        # This private exception is constructed only from MCP-owned limit text.
+        # This private exception is constructed only from MCP-owned fixed text.
         return str(error)
     if isinstance(error, OSError):
         # Even strerror may be application-supplied. Derive the reason from a
@@ -583,9 +598,83 @@ def _stat_identity(value: os.stat_result) -> tuple[int, ...]:
     return (value.st_dev, value.st_ino, value.st_size, value.st_mtime_ns)
 
 
+def _check_mbox_unchanged(source: Path, admitted: os.stat_result) -> None:
+    try:
+        current = _stat_identity(source.stat())
+    except OSError:
+        current = None
+    if current != _stat_identity(admitted):
+        raise _McpMboxLimitError("MBOX changed during MCP conversion; use an immutable export")
+
+
+def _cancellation_types() -> tuple[type[BaseException], ...]:
+    """Exceptions that mean "cancelled" in a worker thread.
+
+    ``anyio.get_cancelled_exc_class()`` works only on the event loop thread.
+    """
+    types: tuple[type[BaseException], ...] = (asyncio.CancelledError, concurrent.futures.CancelledError)
+    trio_cancelled = getattr(sys.modules.get("trio"), "Cancelled", None)
+    return types if trio_cancelled is None else (*types, trio_cancelled)
+
+
+class _McpMboxCall:
+    """Cancellation polling and progress for one call, from its worker thread.
+
+    Outside an AnyIO worker thread (a direct Python call) both do nothing.
+    """
+
+    def __init__(self, ctx: Context | None) -> None:
+        self._ctx = ctx
+        self._in_worker = True
+        self._cancelled = False
+        self._next_poll = self._next_progress = float("-inf")
+        self._reported = 0
+
+    def cancel_requested(self) -> bool:
+        if self._cancelled or not self._in_worker:
+            return self._cancelled
+        now = monotonic()
+        if now < self._next_poll:
+            return False
+        self._next_poll = now + _MCP_CANCEL_POLL_SECONDS
+        try:
+            anyio.from_thread.check_cancelled()
+        except _cancellation_types():
+            self._cancelled = True
+        except RuntimeError:
+            # AnyIO 4.10 has no narrower type for "not in a worker thread".
+            self._in_worker = False
+        return self._cancelled
+
+    def report_progress(self, processed: int, *, final: bool = False) -> None:
+        """Send a throttled count; raise ``MboxCancelled`` once cancelled."""
+        if self._cancelled:
+            raise MboxCancelled("MBOX import cancelled")
+        if self._ctx is None or not self._in_worker or processed <= self._reported:
+            return
+        now = monotonic()
+        if not final and now < self._next_progress:
+            return
+        self._next_progress = now + _MCP_PROGRESS_SECONDS
+        try:
+            # Numbers only: no total is known, and a message could carry mail text.
+            anyio.from_thread.run(self._ctx.report_progress, float(processed), None, None)
+        except _cancellation_types() as exc:
+            self._cancelled = True
+            raise MboxCancelled("MBOX import cancelled") from exc
+        except Exception as exc:
+            # Progress is advisory: a closed transport must not fail the import.
+            logger.debug("MBOX progress disabled after %s", type(exc).__name__)
+            self._ctx = None
+        else:
+            self._reported = processed
+
+
 def _run_mcp_mbox(
     source: Path, admitted: os.stat_result, root: Path, options: ConvertOptions, *, bundles: bool,
+    ctx: Context | None = None,
 ) -> str:
+    call = _McpMboxCall(ctx)
     size = admitted.st_size
     last_end: int | None = None
     limits = MboxLimits()
@@ -595,6 +684,7 @@ def _run_mcp_mbox(
     failures: list[dict[str, object]] = []
     report_path: Path | None = None
     error: Exception | None = None
+    cancelled: MboxCancelled | None = None
     with ExitStack() as stack:
         report = None if options.dry_run else stack.enter_context(StreamingReport())
         try:
@@ -602,6 +692,7 @@ def _run_mcp_mbox(
             # particular, early-stop cleanup must finish before success is saved.
             with closing(_convert_mbox_records(
                 source, output=root, options=options, limits=limits, bundles=bundles,
+                cancel_requested=call.cancel_requested,
             )) as results:
                 for item in results:
                     processed += 1
@@ -639,25 +730,35 @@ def _run_mcp_mbox(
                         # Stop before framing another record.
                         last_end = int(item.mbox["end_offset"]) if item.mbox is not None else size
                         break
-            try:
-                current = _stat_identity(source.stat())
-            except OSError:
-                current = None
-            if current != _stat_identity(admitted):
-                raise _McpMboxLimitError("MBOX changed during MCP conversion; use an immutable export")
+                    call.report_progress(processed)
+                call.report_progress(processed, final=True)
+            _check_mbox_unchanged(source, admitted)
             # The archive holds more messages only if the last record ended
             # before the admitted (and re-verified) end of file.
             truncated = last_end is not None and last_end < size
+        except MboxCancelled as exc:
+            # The importer is closed by now. A changed source or a fatal archive
+            # entry is still a failure, never a clean cancellation.
+            try:
+                _check_mbox_unchanged(source, admitted)
+                if fatal:
+                    raise _McpMboxLimitError("mbox_archive_error")
+                cancelled = exc
+            except _McpMboxLimitError as failure:
+                error = failure
         except Exception as exc:
             # Like the CLI's interrupted path: outputs already written still get
             # a published report (status "failed") before the error surfaces.
             error = exc
-        if report is not None and (error is None or processed):
+        if report is not None and (processed or (error is None and cancelled is None)):
             try:
                 report_path = _publish_mcp_report(
                     report, root, options=options, input_path=str(source),
                     duration_ms=int((monotonic() - started) * 1000),
-                    status="failed" if fatal or error is not None else None,
+                    status=(
+                        "failed" if fatal or error is not None
+                        else "cancelled" if cancelled is not None else None
+                    ),
                     import_options={"unescape": "preserve", "bundles": bundles,
                                     "max_message_bytes": limits.max_message_bytes,
                                     "max_line_bytes": limits.max_line_bytes,
@@ -667,6 +768,11 @@ def _run_mcp_mbox(
                 )
             except Exception as report_exc:
                 report_error = _mcp_mbox_error(report_exc)
+                if cancelled is not None:
+                    raise ToolError(
+                        f"MBOX conversion cancelled after {processed} messages; "
+                        f"the report could not be written: {report_error}"
+                    ) from report_exc
                 if error is None:
                     raise ToolError(
                         f"MBOX report could not be written after {processed} messages: {report_error}"
@@ -683,6 +789,11 @@ def _run_mcp_mbox(
         raise ToolError(
             f"MBOX conversion failed after {processed} messages: {safe_error}{partial}"
         ) from error
+    if cancelled is not None:
+        if not processed:
+            raise ToolError("MBOX conversion cancelled") from cancelled
+        partial = f"; partial report: {report_path}" if report_path is not None else ""
+        raise ToolError(f"MBOX conversion cancelled after {processed} messages{partial}") from cancelled
 
     response: dict[str, object] = {
         "output_directory": str(root),
