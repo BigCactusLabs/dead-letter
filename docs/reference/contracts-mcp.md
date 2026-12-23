@@ -8,6 +8,7 @@ audience:
   - contributors
 scope:
   - src/dead_letter/backend/mcp_server.py
+  - src/dead_letter/backend/_plugin_environments.py
 ---
 
 # MCP server contract
@@ -186,6 +187,74 @@ These differ from the CLI and the Python API:
     filesystem I/O have no MCP time limit.
   - An unwritable output directory can fail during message writes and report
     publication rather than before conversion.
+
+### Start-up cleanup of old plugin environments
+
+The Claude plugin's launcher gives each plugin version its own Python
+environment, `<config dir>/plugins/data/<plugin id>/venv-N.N.N`. When the server
+starts from such an environment, a background thread removes the ones that
+earlier plugin versions left in the same directory. This is the only thing the
+server deletes outside a tool call; it never touches source mail or
+conversion output. There is no option for it, and a plugin gets it only when it
+pins a package version that contains it.
+
+It is a no-op for every other install channel (`uvx`, `uv tool`, Homebrew,
+MCPB, containers, a source checkout). It runs only if all of these hold:
+
+- `sys.prefix` is a real directory, not a link, named exactly `venv-N.N.N`
+  (three decimal integers).
+- Its parent is a real directory, not a link, at `plugins/data/<plugin id>`.
+- `UV_PROJECT_ENVIRONMENT` is set and resolves to that same environment.
+- The environment contains `pyvenv.cfg` and the `dead-letter-mcp` console
+  script (`bin/dead-letter-mcp`, or `Scripts\dead-letter-mcp.exe` on Windows).
+
+A direct child of the parent directory is removed only if it is a real
+directory named exactly `venv-N.N.N`, has a strictly lower version, contains the
+same two files, has a `pyvenv.cfg` last modified at least 24 hours ago, and is not
+in use. Everything else stays.
+
+- **In use, macOS and Linux:** the command line of a running process contains
+  `<plugin id>/venv-N.N.N/`. The server runs `ps` only when a
+  directory passed the other checks, and at most twice per start (see below).
+  If `ps` is missing, fails, times out after 10 seconds or returns an
+  unexpected listing, or the plugin ID has characters `ps` may rewrite, that
+  run removes nothing.
+- **In use, Windows:** `Scripts\python.exe` or `Scripts\dead-letter-mcp.exe`
+  cannot be opened for writing (nothing is written), or the directory cannot be
+  renamed.
+
+Removal goes in this order:
+
+1. Every environment that passed is renamed to `venv-N.N.N.removing-<pid>`
+   beside the original. An existing name is never replaced.
+2. On macOS and Linux, `ps` runs a second time for the original paths, to catch
+   a process that started before the rename. An environment now in use gets its
+   original name back. If this check fails, all of them do, and nothing is
+   removed. If the original name exists again, the renamed copy stays and
+   one stderr line names it.
+3. An empty file named `.dead-letter-mcp-removal` is created in the renamed
+   directory. If that fails, the directory gets its original name back.
+4. The contents are deleted without following links, then the marker, then the
+   directory.
+
+A later start finishes an interrupted removal only if the `.removing-<pid>`
+directory is a real directory and its marker is a regular file. Without the
+marker it is never touched, whatever it contains, so a removal interrupted
+before step 3 leaves a complete copy to delete by hand.
+
+Limits:
+
+- On macOS and Linux, a launcher of an older plugin version that has already
+  validated its environment but not yet started the server is not visible to
+  the check. That one start fails, and the next rebuilds the environment.
+- Processes in another PID namespace, such as a container sharing the data
+  directory, are not visible to `ps`.
+- If the operating system refuses to delete a file, the remainder stays in the
+  marked leftover and is retried at later starts.
+
+The cleanup does not delay the MCP
+handshake, writes nothing to stdout, and never stops the server: it writes one
+line to stderr per directory removed and one per failure.
 
 ### Diagnostics privacy
 

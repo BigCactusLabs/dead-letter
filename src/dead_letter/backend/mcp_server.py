@@ -26,6 +26,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import Icon, ToolAnnotations
 
 from dead_letter import __version__
+from dead_letter.backend._plugin_environments import start_environment_cleanup
 from dead_letter.backend.filesystem import (
     check_directory_destination,
     expand_user_path,
@@ -894,4 +895,5 @@ def get_diagnostics(
 
 def main() -> None:
     """Entry point for the dead-letter-mcp console script."""
+    start_environment_cleanup()
     mcp.run()
