@@ -569,10 +569,12 @@ Script clients use `GET /api/mbox/resumable` and
 The MCP server's `convert_mbox` tool runs the same importer on one small flat
 `.mbox`, with a fixed source-size cap and message cap. It takes no compressed
 input, has no resume, and exposes no unescape modes or timed workers.
-Cancelling the MCP call stops it between records, keeps the files already
-written, and leaves a partial report with status `cancelled` once a message has
-been processed; it does not interrupt the parsing of one message. When an
-archive exceeds the caps, use the CLI for the whole archive. The
+Cancellation depends on the server version: older servers (including 0.4.21)
+continue processing after a cancel, while newer servers on `main` stop
+cooperatively between records, keep the files already written, and leave a
+partial report with status `cancelled` once a message has been processed
+(without interrupting the parsing of one message). When an archive exceeds the
+caps, use the CLI for the whole archive. The
 [MCP server contract](contracts-mcp.md#mcp-server-dead_letterbackendmcp_server)
 states the caps and the full inputs, outputs and error text.
 

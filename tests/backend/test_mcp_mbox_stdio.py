@@ -50,10 +50,43 @@ class RecordingWrites(AbstractAsyncContextManager):
         await self.aclose()
 
 
+class RecordingReads(AbstractAsyncContextManager):
+    """Observe server wire messages without changing their delivery."""
+
+    def __init__(self, stream, messages):
+        self.stream = stream
+        self.messages = messages
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        try:
+            item = await self.stream.receive()
+        except anyio.EndOfStream:
+            raise StopAsyncIteration
+        if hasattr(item, "message"):
+            self.messages.append(item.message.model_dump(by_alias=True, exclude_unset=True))
+        return item
+
+    async def receive(self):
+        item = await self.stream.receive()
+        if hasattr(item, "message"):
+            self.messages.append(item.message.model_dump(by_alias=True, exclude_unset=True))
+        return item
+
+    async def aclose(self):
+        await self.stream.aclose()
+
+    async def __aexit__(self, *args):
+        await self.aclose()
+
+
 @asynccontextmanager
-async def recording_stdio(messages):
+async def recording_stdio(messages, received=None):
     async with stdio_client(stdio_server()) as (read, write):
-        yield read, RecordingWrites(write, messages)
+        wrapped_read = read if received is None else RecordingReads(read, received)
+        yield wrapped_read, RecordingWrites(write, messages)
 
 
 async def assert_recovery(client, source, output):
@@ -230,11 +263,13 @@ async def test_real_stdio_progress_is_numeric_and_optional(tmp_path):
     count = 300
     write_mbox(source, count)
     updates = []
+    sent = []
+    received = []
 
     async def on_progress(progress, total, message):
         updates.append((progress, total, message))
 
-    async with Client(stdio_server()) as client:
+    async with Client(recording_stdio(sent, received)) as client:
         result = await client.call_tool("convert_mbox", {
             "path": str(source), "output_directory": str(tmp_path / "out"),
         }, progress_callback=on_progress)
@@ -243,10 +278,21 @@ async def test_real_stdio_progress_is_numeric_and_optional(tmp_path):
         with anyio.fail_after(10):
             while not updates or updates[-1][0] != count:
                 await anyio.sleep(0.01)
-        received = len(updates)
-        # Without a callback the client sends no token and gets no updates.
+        wire_before_quiet = [m for m in received if m.get("method") == "notifications/progress"]
+        # Without a callback the client sends no token and the server sends no
+        # progress frames on the wire.
         await assert_recovery(client, _recovery_archive(tmp_path), tmp_path / "quiet")
-        assert len(updates) == received
+        wire_after_quiet = [m for m in received if m.get("method") == "notifications/progress"]
+
+    tool_calls = [m for m in sent if m.get("method") == "tools/call"]
+    assert len(tool_calls) == 2
+    token = tool_calls[0]["params"]["_meta"]["progressToken"]
+    assert "progressToken" not in tool_calls[1]["params"].get("_meta", {})
+    assert len(wire_before_quiet) == len(updates)
+    assert len(wire_after_quiet) == len(wire_before_quiet)
+    for frame in wire_before_quiet:
+        assert set(frame["params"]) == {"progressToken", "progress"}
+        assert frame["params"]["progressToken"] == token
 
     values = [progress for progress, _, _ in updates]
     assert values[0] == 1

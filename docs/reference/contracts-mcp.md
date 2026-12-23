@@ -175,11 +175,13 @@ These differ from the CLI and the Python API:
       the report is then an ordinary complete one.
   - **Progress is optional and throttled.** If the request carries a progress
     token, the server sends `notifications/progress` for the first processed
-    message, then at most every 0.25 seconds, and once at the end.
-    `progress` is the number of messages processed, `total` is always null
-    (omitted on the wire) because the message count is not known in advance,
-    and no `message` text is sent. A progress update that cannot be delivered
-    does not fail the conversion.
+    entry, then at most every 0.25 seconds, and once at the end.
+    `progress` follows the running `processed` count (matching the response's
+    `processed` field, including a terminal archive-error entry if one occurs),
+    `total` is always null (omitted on the wire) because the message count is
+    not known in advance, and no `message` text is sent. Each progress send is
+    bounded by a short timeout; if it times out or cannot be delivered, further
+    progress updates are disabled for that call without failing conversion.
   - Byte and message caps are not a wall-clock deadline; parsing and
     filesystem I/O have no MCP time limit.
   - An unwritable output directory can fail during message writes and report

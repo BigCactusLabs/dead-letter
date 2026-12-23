@@ -17,6 +17,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Any, Literal
 
+import anyio
 import anyio.from_thread
 from mcp.server import MCPServer
 from mcp.server.mcpserver import Context
@@ -96,6 +97,7 @@ MCP_MAX_MBOX_FAILURES_RETURNED = 20
 # write stream is unbuffered, so both are limited by time.
 _MCP_CANCEL_POLL_SECONDS = 0.02
 _MCP_PROGRESS_SECONDS = 0.25
+_MCP_PROGRESS_TIMEOUT_SECONDS = 0.5
 
 
 _CONVERSION_FLAGS = frozenset({
@@ -617,6 +619,20 @@ def _cancellation_types() -> tuple[type[BaseException], ...]:
     return types if trio_cancelled is None else (*types, trio_cancelled)
 
 
+async def _send_mcp_progress(ctx: Context, processed: float, timeout: float) -> bool:
+    """Send one bounded progress update; return False on timeout, raise on cancel."""
+    if anyio.current_effective_deadline() == float("-inf"):
+        raise anyio.get_cancelled_exc_class()("MBOX import cancelled")
+    with anyio.move_on_after(timeout) as scope:
+        # Numbers only: no total is known, and a message could carry mail text.
+        await ctx.report_progress(processed, None, None)
+    if scope.cancelled_caught:
+        if anyio.current_effective_deadline() == float("-inf"):
+            raise anyio.get_cancelled_exc_class()("MBOX import cancelled")
+        return False
+    return True
+
+
 class _McpMboxCall:
     """Cancellation polling and progress for one call, from its worker thread.
 
@@ -630,13 +646,9 @@ class _McpMboxCall:
         self._next_poll = self._next_progress = float("-inf")
         self._reported = 0
 
-    def cancel_requested(self) -> bool:
+    def _poll_cancelled(self) -> bool:
         if self._cancelled or not self._in_worker:
             return self._cancelled
-        now = monotonic()
-        if now < self._next_poll:
-            return False
-        self._next_poll = now + _MCP_CANCEL_POLL_SECONDS
         try:
             anyio.from_thread.check_cancelled()
         except _cancellation_types():
@@ -646,8 +658,17 @@ class _McpMboxCall:
             self._in_worker = False
         return self._cancelled
 
+    def cancel_requested(self) -> bool:
+        if self._cancelled or not self._in_worker:
+            return self._cancelled
+        now = monotonic()
+        if now < self._next_poll:
+            return False
+        self._next_poll = now + _MCP_CANCEL_POLL_SECONDS
+        return self._poll_cancelled()
+
     def report_progress(self, processed: int, *, final: bool = False) -> None:
-        """Send a throttled count; raise ``MboxCancelled`` once cancelled."""
+        """Send a throttled, bounded count; raise ``MboxCancelled`` once cancelled."""
         if self._cancelled:
             raise MboxCancelled("MBOX import cancelled")
         if self._ctx is None or not self._in_worker or processed <= self._reported:
@@ -656,9 +677,14 @@ class _McpMboxCall:
         if not final and now < self._next_progress:
             return
         self._next_progress = now + _MCP_PROGRESS_SECONDS
+        if self._poll_cancelled():
+            raise MboxCancelled("MBOX import cancelled")
+        if not self._in_worker:
+            return
         try:
-            # Numbers only: no total is known, and a message could carry mail text.
-            anyio.from_thread.run(self._ctx.report_progress, float(processed), None, None)
+            sent = anyio.from_thread.run(
+                _send_mcp_progress, self._ctx, float(processed), _MCP_PROGRESS_TIMEOUT_SECONDS,
+            )
         except _cancellation_types() as exc:
             self._cancelled = True
             raise MboxCancelled("MBOX import cancelled") from exc
@@ -667,7 +693,11 @@ class _McpMboxCall:
             logger.debug("MBOX progress disabled after %s", type(exc).__name__)
             self._ctx = None
         else:
-            self._reported = processed
+            if sent:
+                self._reported = processed
+            else:
+                logger.debug("MBOX progress disabled after timeout")
+                self._ctx = None
 
 
 def _run_mcp_mbox(

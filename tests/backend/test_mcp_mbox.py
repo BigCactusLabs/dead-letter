@@ -578,17 +578,28 @@ def install_cancellation(monkeypatch, *, after: int, exc: type[BaseException] = 
     monkeypatch.setattr(mcp_server, "_convert_mbox_records", records)
 
 
-def install_progress(monkeypatch, *, fail: dict[int, BaseException] | None = None):
-    """Record progress sends as if in a worker thread; ``fail`` maps send number to error."""
+def install_progress(
+    monkeypatch,
+    *,
+    fail: dict[int, BaseException] | None = None,
+    timed_out: set[int] | None = None,
+):
+    """Record progress sends as if in a worker thread; ``fail``/``timed_out`` map send number."""
     sent = []
     attempts = []
 
     def run_in_loop(func, *args):
-        assert func.__name__ == "report_progress"
-        attempts.append(args)
+        assert func is mcp_server._send_mcp_progress
+        ctx, progress, timeout = args
+        assert isinstance(ctx, FakeContext)
+        assert timeout > 0
+        attempts.append((progress, timeout))
         if fail and len(attempts) in fail:
             raise fail[len(attempts)]
-        sent.append(args)
+        if timed_out and len(attempts) in timed_out:
+            return False
+        sent.append((progress, None, None))
+        return True
 
     monkeypatch.setattr(anyio.from_thread, "check_cancelled", lambda: None)
     monkeypatch.setattr(anyio.from_thread, "run", run_in_loop)
@@ -872,3 +883,147 @@ def test_cancellation_seen_by_progress_stops_the_conversion(tmp_path, monkeypatc
     assert report["job"]["status"] == "cancelled"
     assert report["summary"]["total"] == 2
     assert len(list(out.glob("*.md"))) == 2
+
+
+def test_progress_timeout_disables_updates_without_failing(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(mcp_server, "_MCP_PROGRESS_SECONDS", 0)
+    sent, attempts = install_progress(monkeypatch, timed_out={2})
+    caplog.set_level("DEBUG", logger=mcp_server.__name__)
+    source = tmp_path / "mail.mbox"
+    write_mbox(source, 4)
+
+    result = run(path=str(source), output_directory=str(tmp_path / "out"), ctx=FakeContext())
+
+    assert result["converted"] == 4
+    assert json.loads(Path(result["report_path"]).read_text())["job"]["status"] == "succeeded"
+    assert sent == [(1.0, None, None)]
+    assert len(attempts) == 2
+    assert "progress disabled after timeout" in caplog.text
+
+
+@pytest.mark.anyio
+async def test_concurrent_progress_timeout_avoids_worker_pool_deadlock(tmp_path, monkeypatch):
+    """Exhausting the default worker pool on slow progress must not deadlock."""
+    monkeypatch.setattr(mcp_server, "_MCP_PROGRESS_SECONDS", 0)
+    monkeypatch.setattr(mcp_server, "_MCP_PROGRESS_TIMEOUT_SECONDS", 0.05)
+
+    class WorkerBackedContext:
+        async def report_progress(self, progress, total=None, message=None):
+            # Mimics stdio's anyio.wrap_file(stdout).write borrowing a worker.
+            await anyio.to_thread.run_sync(lambda: None)
+
+    source = tmp_path / "mail.mbox"
+    write_mbox(source, 2)
+    limiter = anyio.to_thread.current_default_thread_limiter()
+    previous = limiter.total_tokens
+    limiter.total_tokens = 2
+    outcomes: list[dict] = []
+    try:
+        async def run_one(idx: int) -> None:
+            raw = await anyio.to_thread.run_sync(
+                lambda: convert_mbox(
+                    path=str(source),
+                    output_directory=str(tmp_path / f"out-{idx}"),
+                    dry_run=True,
+                    ctx=WorkerBackedContext(),  # type: ignore[arg-type]
+                )
+            )
+            outcomes.append(json.loads(raw))
+
+        with anyio.fail_after(10):
+            async with anyio.create_task_group() as tg:
+                for i in range(4):
+                    tg.start_soon(run_one, i)
+    finally:
+        limiter.total_tokens = previous
+
+    assert len(outcomes) == 4
+    assert all(item["processed"] == 2 and item["skipped"] == 2 for item in outcomes)
+
+
+@pytest.mark.anyio
+async def test_cancel_before_progress_does_not_send_or_block_cleanup(tmp_path, monkeypatch):
+    """A cancel arriving while a message finishes must suppress the pending progress send."""
+    monkeypatch.setattr(mcp_server, "_MCP_PROGRESS_SECONDS", 0)
+    monkeypatch.setattr(mcp_server, "_MCP_CANCEL_POLL_SECONDS", 3600)
+    monkeypatch.setattr(mcp_server, "_MCP_PROGRESS_TIMEOUT_SECONDS", 5.0)
+
+    sent: list[float] = []
+    release_second = threading.Event()
+    second_ready = anyio.Event()
+    events: list[str] = []
+
+    class BlockedAfterFirstContext:
+        async def report_progress(self, progress, total=None, message=None):
+            sent.append(progress)
+            if progress >= 2.0:
+                await anyio.sleep(60)
+
+    real = mcp_server._convert_mbox_records
+
+    def gated_records(source, **kwargs):
+        results = real(source, **kwargs)
+        try:
+            for count, item in enumerate(results, 1):
+                if count == 2:
+                    anyio.from_thread.run_sync(second_ready.set)
+                    assert release_second.wait(timeout=10)
+                yield item
+        finally:
+            results.close()
+            events.append("closed")
+
+    monkeypatch.setattr(mcp_server, "_convert_mbox_records", gated_records)
+    source = tmp_path / "mail.mbox"
+    write_mbox(source, 3)
+    out = tmp_path / "out"
+    caught_errors: list[ToolError] = []
+
+    def run_conversion() -> None:
+        try:
+            convert_mbox(
+                path=str(source),
+                output_directory=str(out),
+                ctx=BlockedAfterFirstContext(),  # type: ignore[arg-type]
+            )
+        except ToolError as exc:
+            caught_errors.append(exc)
+
+    with anyio.fail_after(10):
+        with anyio.CancelScope() as scope:
+            async def cancel_while_gated() -> None:
+                await second_ready.wait()
+                scope.cancel()
+                release_second.set()
+
+            async with anyio.create_task_group() as tg:
+                tg.start_soon(cancel_while_gated)
+                await anyio.to_thread.run_sync(run_conversion)
+
+    assert scope.cancel_called
+    assert sent == [1.0]  # Record 2 progress was suppressed once cancelled.
+    assert events == ["closed"]
+    assert len(caught_errors) == 1
+    assert "cancelled after 2 messages; partial report:" in str(caught_errors[0])
+    report = json.loads((out / ".dead-letter-report.json").read_text())
+    assert report["job"]["status"] == "cancelled"
+    assert report["summary"]["total"] == 2
+
+
+@pytest.mark.anyio
+async def test_send_mcp_progress_rejects_already_cancelled_scope():
+    """Even if cancel lands after the worker poll, _send_mcp_progress must not send."""
+    called = False
+
+    class RecordingContext:
+        async def report_progress(self, progress, total=None, message=None):
+            nonlocal called
+            called = True
+
+    with anyio.CancelScope() as scope:
+        scope.cancel()
+        with pytest.raises(anyio.get_cancelled_exc_class()):
+            await mcp_server._send_mcp_progress(
+                RecordingContext(), 2.0, 5.0,  # type: ignore[arg-type]
+            )
+    assert called is False
