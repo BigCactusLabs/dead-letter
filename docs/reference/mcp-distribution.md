@@ -17,7 +17,8 @@ need for catalog admission without bypassing client consent.
 Official Registry publication is not proof of a listing in GitHub's curated
 catalog, every Copilot host, PulseMCP, or another directory.
 
-The latest sweep is the [November 30 refresh](../project/2026-11-30-distribution-refresh.md).
+The latest sweep is the [December 22 AEO sweep](../project/2026-12-22-aeo-sweep.md),
+building on the [November 30 refresh](../project/2026-11-30-distribution-refresh.md).
 Earlier sweeps, with their methods, counts, and receipts, are kept at tag
 v0.4.12: [September 30](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-09-30-distribution-refresh.md),
 [November 4](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-11-04-distribution-refresh.md),
@@ -31,20 +32,22 @@ each had the maintainer's go-ahead.
 
 | Surface | Current state | Last checked | Next step |
 | --- | --- | --- | --- |
-| Official MCP Registry | **Present.** `io.github.BigCactusLabs/dead-letter` is active with 0.4.13 as latest; `release.py status --version 0.4.13` reports the registry channel verified. | 2026-12-16 | Recheck after the next release; do not advertise unreleased artifacts as published. |
-| Glama | **Present, claimed** by the owner. The [listing](https://glama.ai/mcp/servers/BigCactusLabs/dead-letter) re-indexes on its own. | 2026-09-30 | None. Request a re-sync from the admin page if the listing lags a release. |
+| Official MCP Registry | **Present.** `io.github.BigCactusLabs/dead-letter` is active with 0.4.21 as latest (PyPI, MCPB, and OCI `ghcr.io/bigcactuslabs/dead-letter@sha256:e4696311cb21d2c98fb03a91998c7c1e7cdac28e22a676601be96fc92c9c476c`). | 2026-12-22 | Recheck after the next release; do not advertise unreleased artifacts as published. |
+| Glama | **Present, claimed** by the owner. The [listing](https://glama.ai/mcp/servers/BigCactusLabs/dead-letter) re-indexes on its own; direct check showed `0.4.20`, Apache-2.0, `.mbox`, and Takeout (`PolyForm` appears only in the README's historical license note). | 2026-12-22 | None. Request a re-sync from the admin page if the listing lags a release. |
 | GitHub MCP Registry / VS Code gallery | **Not listed** among 922 entries. In VS Code stable 1.147.0 the gallery is GitHub's registry and is off by default, so a by-name link would not resolve in a default install even after a listing. | 2026-11-30 (VS Code: 2026-11-18) | The partnerships email is the only owner-documented route, and sending it is the maintainer's decision; see [GitHub MCP Registry and Agent Finder](#github-mcp-registry-and-agent-finder). Keep the direct install links as the primary VS Code path. |
-| PulseMCP | **Present.** The [listing](https://www.pulsemcp.com/servers/bigcactuslabs-dead-letter) shows the registry name; the site has paused submissions and listing changes. | 2026-09-30 | None. Recheck when the listing copy matters. |
-| Cline `marketplace` | **Not listed** in the 203-entry published catalog or the 199-entry `api.cline.bot` response. Upstream has merged nothing since 2026-09-18 and has 525 open PRs. The validator pin `e59b03e` matches upstream HEAD `6969aa8`. | 2026-11-30 | Submit the prepared entry from an authorized fork when the maintainer decides to; expect no quick review. |
+| PulseMCP | **Present.** The [listing](https://www.pulsemcp.com/servers/bigcactuslabs-dead-letter) shows the registry name, but its meta description is still `.eml`-only (no `.mbox`, Takeout, or Apache-2.0). The site has paused submissions and listing changes. | 2026-12-22 | None while upstream edits remain paused. Recheck when PulseMCP reopens edits. |
+| Cline `marketplace` | **Not listed** in the 203-entry published catalog (`generatedAt` 2026-09-18T20:15:28Z; `audit_mcp_discovery.py`). The 2026-11-30 check found the 199-entry `api.cline.bot` response unchanged, no merges since 2026-09-18, and 525 open PRs. | 2026-12-22 (`api.cline.bot`: 2026-11-30) | Submit the prepared entry from an authorized fork when the maintainer decides to; expect no quick review. |
 | Cline `mcp-marketplace` | **Not listed.** The route asks for an observed autonomous README-only install, which has not been done. 3,868 issues are open. | 2026-11-30 | Complete that named-client test before confirming it; avoid duplicate submissions. |
-| `punkpeye/awesome-mcp-servers` | **Present** under Communication. The entry does not mention `.mbox` or MCPB. | 2026-11-04 | Do not submit a duplicate. Update the existing entry when its description or install contract changes. |
+| `punkpeye/awesome-mcp-servers` | **Present** under Communication (line 1083 at `b4ccec3`, 5,088 entries checked). The entry is still `.eml`-only — it omits `.mbox`, Gmail Takeout, hidden-text stripping, and MCPB. | 2026-12-22 | Do not submit a duplicate. Open a maintainer-approved update PR; note `CONTRIBUTING.md` requires a Glama backlink on PRs (the list row has a Glama badge; `README.md` currently has none). |
 | Smithery | **Not listed; no route.** Self-serve publishing ended on 2026-10-31 ([owner page](https://www.smithery.ai/future)). | 2026-11-18 | None; see [below](#other-submission-copy-and-boundaries). |
-| mcp.so | **Not listed.** Signed out, the site shows a $39 paid flow and mentions a free queued review. | 2026-09-30 | Deferred ([#154](https://github.com/BigCactusLabs/dead-letter/issues/154)): no payment. The free review may be used after owner sign-in. |
-| mcpservers.org | **Present** under Communication at `https://mcpservers.org/servers/bigcactuslabs/dead-letter`. The site answers 403 to non-browser clients, so the URL is not linked. | 2026-11-18 | None. Recheck when the listing copy matters. |
+| mcp.so | **Not listed.** On 2026-09-30 the signed-out site showed a $39 paid flow with a free queued review; a 2026-12-22 web-search sweep observed a `$69`/`$99` paid form with no free option verified (direct fetch timed out). | 2026-12-22 (sweep; timed out locally) | Deferred ([#154](https://github.com/BigCactusLabs/dead-letter/issues/154)): no payment. |
+| mcpservers.org | **Present** under Communication at `https://mcpservers.org/servers/bigcactuslabs/dead-letter`. Non-browser clients receive 403. A 2026-12-22 web-search sweep saw `convert_mbox` present, while the license note still said Apache-2.0 arrives "from the next release." | 2026-12-22 (sweep; 403 locally) | Request a license-timing copy correction when the maintainer chooses. |
+| Enterprise DNA | **Present, stale** (web-search sweep only; direct non-browser fetch returned an SPA shell). Sweep observed `.eml`-only claims under cons, no HTML/attachment handling, author "Various," and a mismatched install config (earlier repo records noted `convert_mbox` on the page, so confirm the rendered DOM before asserting snapshot age). | 2026-12-22 (sweep only) | Highest-priority third-party correction; verify rendered page in a browser before contacting. |
+| ProtocolProbe / mcpcost / mcpcheck | **Present, stale snapshots** (web-search sweep only; ProtocolProbe returned 429 locally, others unverified directly). Sweep saw ProtocolProbe showing `0.4.10`/PolyForm (`0.4.11` latest in a Nov 28 snapshot), mcpcost showing a Nov 5 `0.4.10` CLI-arg mismatch, and mcpcheck indexing a pinned `0.4.9` check. | 2026-12-22 (sweep only) | Re-check directly in a browser when auditing third-party copies; no contact route verified. |
 | mcp.directory | **Submitted 2026-11-18, no listing visible.** | 2026-11-30 | None. |
 | Docker MCP Catalog | **Not submitted.** `docker/mcp-registry` has no `servers/dead-letter` entry and no dead-letter PR. | 2026-12-16 | Render and test the entry as described in [Containers](containers.md#docker-mcp-catalog-submission) if the maintainer decides to submit. |
 | cursor.directory | **Unknown.** Lookups returned 429. | 2026-09-30 | Deferred with Cursor Marketplace ([#155](https://github.com/BigCactusLabs/dead-letter/issues/155)); see [Cursor](#cursor-deferred). |
-| Agent Finder / ARD | **Not listed** among 2,046 entries at `efd4ac2`. The prepared skill entry last passed the catalog generator at `abb4a13`, and the owner holds the fork PR. The ARD catalog is served from `bigcactuslabs.xyz/.well-known/ard.json`. | 2026-11-30 | A GitHub MCP Registry listing is the primary route for the MCP entry. Re-run the generator at the current pin before any PR; see [below](#github-mcp-registry-and-agent-finder) and [Agent Discovery](agent-discovery.md). |
+| Agent Finder / ARD | **Not listed** among 2,046 entries at `efd4ac2` (2026-11-30). The prepared skill entry last passed the catalog generator at `abb4a13`, and the owner holds the fork PR. **ARD v1.0** shipped 2026-12-17; repo `.well-known/ard.json` sets `specVersion: "1.0"` (upstream conformance tool not yet run locally), while `bigcactuslabs.xyz/.well-known/ard.json` still serves `0.4.13` without `specVersion` (checked 2026-12-22). | 2026-12-22 (hosted ARD); 2026-11-30 (Agent Finder) | `bcl-web` task `BCL-38` bumps `bigcactuslabs.xyz/.well-known/ard.json` to `0.4.21` and ARD v1.0. A GitHub MCP Registry listing stays the primary route for the MCP entry. |
 | Cursor skill runtime | **Untested.** The November 30 check was blocked by an out-of-date desktop app and a signed-out CLI; Cursor's documentation now redirects to docs.grok.com. | 2026-11-30 | None planned; [#315](https://github.com/BigCactusLabs/dead-letter/issues/315) invites results. |
 | Copilot CLI skill runtime | **Passed** on Copilot CLI 1.0.114 for both the CLI and MCP paths of the portable skill. | 2026-11-18 | None. |
 
@@ -190,11 +193,12 @@ review (no charge, reviewed within two weeks), supply real maintainer contact
 details and the exact registry identity, and leave remote-server status
 unchecked. A GitHub noreply address is not a substitute for a contact email.
 
-The [mcp.so form](https://mcp.so/submit?type=server) shows a $39 paid flow to
-a signed-out visitor; the site strings also include a free queued-review
-option. Owner decision, September 23
+The [mcp.so form](https://mcp.so/submit?type=server) showed a $39 paid flow
+to a signed-out visitor on 2026-09-30 (with site strings mentioning a free
+queued review); a 2026-12-22 web-search sweep observed `$69`/`$99` pricing with
+no verified free option (direct fetch timed out). Owner decision, September 23
 ([#154](https://github.com/BigCactusLabs/dead-letter/issues/154)): deferred,
-no payment. The free queued review may be used later after owner sign-in.
+no payment.
 
 ## Cursor (deferred)
 

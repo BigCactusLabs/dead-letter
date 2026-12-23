@@ -1,6 +1,6 @@
 # Reach & Distribution Plan
 
-_Last reconciled with repository evidence: 2026-12-16_
+_Last reconciled with repository evidence: 2026-12-22_
 
 Make dead-letter discoverable where people already need email-to-Markdown
 conversion. This is a product/discovery plan, not a second installation guide
@@ -42,14 +42,14 @@ Implementation is not blanket client or catalog acceptance.
 | --- | --- | --- |
 | CLI, Python API, local UI, stdio MCP | Implemented runtime and tests | Release-specific installed behavior |
 | PyPI / Homebrew | Package workflow and separate CLI/MCP tap preparation route | Per-release package and formula validation |
-| Official MCP Registry | Publication workflow with package/artifact metadata | Exact registry version after each publication |
-| Claude plugin | BCL marketplace release workflow, exact source and package pins | Code/Cowork update and fixture tests separately |
+| Official MCP Registry | Publication workflow with package/artifact metadata (`0.4.21` active 2026-12-22) | Exact registry version after each publication |
+| Claude plugin | BCL marketplace release workflow, exact source and package pins (`plugin-v0.4.17` pinning `0.4.21`); Skills over MCP filed as [#420](https://github.com/BigCactusLabs/dead-letter/issues/420) | Code/Cowork update and fixture tests separately |
 | MCPB (#107) | Bundle source, release assets, cross-platform stdio smoke pipeline | Named desktop-client GUI installation/update results |
 | OCI / GHCR (#108, closed) | Multi-platform workflow; first public image recorded as 0.3.1 | Docker MCP Catalog submission (not submitted; see the [ledger](../reference/mcp-distribution.md)) and actual discovery |
-| Portable skill / ARD (#109) | Portable source, catalog, CI validation; ARD served from `bigcactuslabs.xyz` (#159) | Named-host usability and Agent Finder outcome (#160) |
-| Client-native listings (#104) | Setup and submission guidance | Dated submission, acceptance, and client evidence |
+| Portable skill / ARD (#109) | Portable source, ARD v1.0 catalog (`specVersion: "1.0"`, conformance run pending), CI validation; hosted `bigcactuslabs.xyz/.well-known/ard.json` still at `0.4.13` as of 2026-12-22 | `bcl-web` `BCL-38` bumps hosted ARD to `0.4.21`/v1.0; named-host usability and Agent Finder outcome (#160) |
+| Client-native listings (#104) | Setup and submission guidance; `awesome-mcp-servers` row is `.eml`-only, Context7 returns `404`, `skills.sh` absent | Dated submission, acceptance, and client evidence |
 | MBOX (#103) | Released CLI/Python streaming, resume, workers, bounded MCP ingestion, and web UI jobs with browser upload, compressed input and resume | Real-corpus acceptance (#138) |
-| Demo / recipes (#105) | Recipes, synthetic inbox and Takeout sample, release-verification helper, and a 27-second released-package recording | Publish the Takeout page on a public site; record indexing and inbound use |
+| Demo / recipes (#105) | Recipes, synthetic inbox and Takeout sample, release-verification helper, and the README before/after capture (`0.4.21`) | Public `/dead-letter/` and guide pages filed in `bcl-web` (`BCL-39`, `BCL-40`, `BCL-41`); record indexing and inbound use after deploy |
 
 Use **implemented**, **published**, **submitted**, **accepted**,
 **client-tested**, and **unverified** distinctly. Record date, version,
@@ -64,11 +64,12 @@ placements.
 
 | Priority | Deliverable | Completion evidence |
 | --- | --- | --- |
-| Now | Public Takeout-to-Obsidian page | The in-repo [recipe](../recipes/takeout-to-obsidian.md) and [sample](../recipes/takeout-sample/) exist; still needed: a public page and indexing/inbound use when observed |
-| Now | Diagnose generated MCP launch commands in third-party directories | Exact directory-generated configuration diagnosed and corrected |
-| Next | One PyCoder's editorial submission | Actual feature URL or recorded outcome; subsequent referrals/use |
-| Next | Tested Thunderbird export workflow posted to the open ImportExportTools NG Markdown request | Reproducible export/conversion; issue URL and maintainer response |
-| When available | COPTR entry (site offline as of 2026-11-05) | Current submission instructions confirmed; actual entry URL |
+| Now | Public `/dead-letter/`, Takeout-to-Obsidian, and hidden-text guide pages on `bigcactuslabs.xyz` (+ ARD bump from `0.4.13` to `0.4.21`/v1.0) | `bcl-web` tasks `BCL-38`, `BCL-39`, `BCL-40`, `BCL-41` filed; deployed pages in `sitemap.xml` and indexing/inbound use when observed |
+| Now | Update stale third-party listings (`awesome-mcp-servers` line 1083, Enterprise DNA, `mcpservers.org`) and submit Context7 | Approved PRs/corrections merged or updated; `/bigcactuslabs/dead-letter` resolves on Context7 |
+| Next | One PyCoder's editorial submission (Takeout-to-Obsidian or `email_bench` + hidden-text scope) | Actual feature URL or recorded outcome; subsequent referrals/use |
+| Next | Obsidian Forum workflow post and `thebigby10/awesome-obsidian` PR; tested Thunderbird export workflow on ImportExportTools NG | Published post/PR URL and maintainer response |
+| Next | Evaluate `mcp.extensions.skills` (Skills over MCP) in `dead-letter-mcp` (ahead of 2027-01-21 Claude Team/Enterprise default-on) | Tracked in [#420](https://github.com/BigCactusLabs/dead-letter/issues/420); resolve plugin write-policy conflict before implementing |
+| When available | COPTR entry (site still unavailable as of 2026-12-22) | Current submission instructions confirmed; actual entry URL |
 | Deferred | MarkItDown or Haystack adapter | User requests for archive conversion in that framework |
 | Later | Native Obsidian integration or broader catalogs/formats | Observed user need and a maintainable install/update path |
 

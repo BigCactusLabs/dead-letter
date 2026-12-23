@@ -1,4 +1,5 @@
 {
+  "specVersion": "1.0",
   "entries": [
     {
       "identifier": "urn:air:github.com:bigcactuslabs:dead-letter:mcp-server",

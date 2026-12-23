@@ -8,14 +8,51 @@ lookups were read-only. No listing, form or directory was changed. The
 metadata changes recommended in [What this record changes](#what-this-record-changes)
 landed in the same PR as this record.
 
-**Status, 2026-12-16:** the package metadata, MCP server instructions and
+**Status, 2026-12-22:** the package metadata, MCP server instructions and
 `context7.json` shipped in 0.4.11, and the skill description changes in
-plugin 0.4.14. The license is Apache-2.0 from 0.4.13, so the license caveats
-recorded below describe the November 10 answers, not the current license. The
-measurement harness is [`benchmarks/discovery_probe`](../../benchmarks/discovery_probe/README.md).
-The ranked actions below are still the open list; the
-[distribution map](../reference/distribution.md) and
-[ledger](../reference/mcp-distribution.md) own current listing state.
+plugin 0.4.14. The license is Apache-2.0 from 0.4.13 (plugin 0.4.16), and PyPI
+plus the Official MCP Registry are at 0.4.21, so the license caveats below
+describe the November 10 answers, not current releases. Changes since 2026-11-10:
+
+- `bigcactuslabs.xyz` now serves `robots.txt` (`Allow: /` with sitemap) and
+  `sitemap.xml` (only `/`, `/colophon/`, `/notes/`, and two Field Notes —
+  still no `/dead-letter/` or Takeout-to-Obsidian page), so item 5's missing
+  sitemap and `Google-Extended` block no longer describe the live site. Its
+  hosted `/.well-known/ard.json` still serves `0.4.13` without `specVersion`.
+- **ARD v1.0** shipped 2026-12-17; repo `.well-known/ard.json` now sets
+  `specVersion: "1.0"` (upstream conformance run pending).
+- **Context7** still returns `404` for `/bigcactuslabs/dead-letter` (and queue
+  libraries on search for `dead-letter`), and **skills.sh** still has no
+  `dead-letter` listing (note Vercel's 2026-12-21 security bulletin on
+  malicious lookalike skills on `skills.sh`).
+- **Claude Skills over MCP** (`io.modelcontextprotocol/skills`, SEP-2640)
+  now works for directly added and plugin-provided servers in Claude Code
+  `v2.1.331+` and turns on by default for Team/Enterprise on 2027-01-21
+  (excluding Desktop extensions and `claude_desktop_config.json`). Locked
+  `mcp==2.4.0` already ships `mcp.extensions.skills` (marked Provisional /
+  Beta); tracked in [#420](https://github.com/BigCactusLabs/dead-letter/issues/420).
+- **Newer citation evidence** reinforces item 2 and the owned-pages item:
+  [arXiv:2610.15033](https://arxiv.org/abs/2610.15033) (2026-10-10) found that
+  within a site, matching user questions in titles and body paragraphs raised
+  citations whereas FAQ blocks, structured data, and summary boxes looked
+  effective only across sites; [Google's 2026-12-02 AI optimization guide](https://developers.google.com/search/docs/fundamentals/ai-optimization-guide)
+  confirms `llms.txt` and special AI markup are not needed for Google Search AI
+  features.
+- [PhantomMail (arXiv:2612.32569)](https://arxiv.org/abs/2612.32569) (2026-12-19)
+  puts fresh attention on hidden HTML text in email. Any outreach mentioning
+  `strip_hidden_text` must stay strictly within its contract
+  ([`contracts-core.md`](../reference/contracts-core.md#convertoptions): it
+  strips hidden text/Unicode tags by default, **not** impostor replies;
+  conditional `@media`/`@supports` rules are ignored, oversized stylesheets are
+  not resolved, and the hardening pass from
+  [#403](https://github.com/BigCactusLabs/dead-letter/issues/403) landed on
+  `main` via [#422](https://github.com/BigCactusLabs/dead-letter/pull/422)
+  after `0.4.21` with remaining limits documented in `contracts-core.md`).
+
+Full 2026-12-22 receipts live in [2026-12-22-aeo-sweep.md](2026-12-22-aeo-sweep.md).
+The measurement harness is [`benchmarks/discovery_probe`](../../benchmarks/discovery_probe/README.md)
+(still unrun live in-repo). The [distribution map](../reference/distribution.md)
+and [ledger](../reference/mcp-distribution.md) own current listing state.
 
 ## Summary
 

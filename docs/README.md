@@ -52,7 +52,8 @@ filename. Machine-readable versions live in package/distribution metadata;
 Open plans and current records in `docs/project/`:
 
 - [Reach & Distribution](project/reach.md): product and discovery strategy and its current priorities.
-- [November 30 distribution refresh](project/2026-11-30-distribution-refresh.md): the latest read-only status check of the MCP and agent-discovery channels.
+- [December 22 AEO and distribution sweep](project/2026-12-22-aeo-sweep.md): the latest read-only status check of the MCP and agent-discovery channels and third-party listings.
+- [November 30 distribution refresh](project/2026-11-30-distribution-refresh.md): the prior read-only status check of the MCP and agent-discovery channels.
 - [November 10 assistant-recommendation record](project/2026-11-10-agent-recommendation.md): whether ChatGPT and Claude name dead-letter for its tasks, and the ranked remaining discovery work.
 - [Issue #166 evaluation design](project/2026-09-28-issue-166-evaluation-design.md): the synthetic triage corpus, split, and scorer.
 - [Immutable sequencing plan](project/immutable-release-sequencing.md): the draft-first release redesign.

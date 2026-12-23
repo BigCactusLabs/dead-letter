@@ -125,14 +125,17 @@ anyone who runs it are welcome in
 ## The ARD catalog
 
 [`.well-known/ard.json`](../../.well-known/ard.json) is the repository's
-[ARD](https://agenticresourcediscovery.org/spec/) v0.91 manifest with two entries:
+[ARD](https://agenticresourcediscovery.org/spec/) v1.0 manifest
+(`specVersion: "1.0"`, published 2026-12-17; previously v0.91 — upstream
+`ards-project/ard-spec` conformance run pending) with two entries:
 
 - `urn:air:github.com:bigcactuslabs:dead-letter:mcp-server`, type
   `application/mcp-server-card+json`, pointing at source `server.json`.
 - `urn:air:github.com:bigcactuslabs:dead-letter:skill`, type
-  `application/agent-skills+md`, pointing at the portable `SKILL.md`. This is
-  the ARD v0.91 standard skill type (ard-spec `cbe4bbf`, 2026-10-11); the entry
-  used `application/ai-skill+md` before 2026-11-04. See the
+  `application/agent-skills+md`, pointing at the portable `SKILL.md`. This
+  type appears in the ARD v1.0 `ard-entry.schema.json` and was introduced in
+  ARD v0.91 (ard-spec `cbe4bbf`, 2026-10-11); the entry used
+  `application/ai-skill+md` before 2026-11-04. See the
   [November 4 refresh](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-11-04-distribution-refresh.md#ard-media-type-159).
 
 Representative queries cover exported email conversion, reading `.eml`, RAG
@@ -153,7 +156,7 @@ for releases using the refreshed workflow.
 https://raw.githubusercontent.com/BigCactusLabs/dead-letter/main/.well-known/ard.json
 ```
 
-That is not a well-known discovery endpoint. In ARD v0.91, domain anchoring
+That is not a well-known discovery endpoint. In ARD v1.0 (as in v0.91), domain anchoring
 applies to the URN publisher segment (here `github.com`) and to any
 `trustManifest` identity; the spec does not require the serving host to match
 that segment or to be an organization apex domain. A hosted copy
@@ -163,7 +166,8 @@ references released artifacts, the tag-pinned `SKILL.md` and the resolved
 `dead-letter-server-X.Y.Z.json` release asset, not this source template, so
 it needs a site change after each package release. `scripts/release.py status`
 checks that hosted catalog (`hosted-ard`), verifying both dead-letter entries
-and reporting an older valid release as `deferred`. The host rejects the
+and reporting an older valid release as `deferred`. (As of 2026-12-22, the
+hosted copy still serves `0.4.13` without `specVersion`.) The host rejects the
 default `Python-urllib` user agent with HTTP 403 (Cloudflare error 1010);
 other clients tested receive the catalog. Do not enable GitHub Pages or claim crawler discovery as
 part of publishing this source file.
