@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -216,6 +217,21 @@ def test_failed_rename_leaves_the_environment_complete(
     prune(running)
     assert names(data) == {"venv-0.0.1", "venv-0.4.17"}
     assert (sibling / SCRIPTS / CONSOLE_SCRIPT).is_file()
+
+
+def test_environment_taken_by_another_server_is_not_reported(
+    data: Path, running: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    make_environment(data / "venv-0.0.1")
+
+    def other_server_removes_it(parent: Path, names: list[str]) -> set[str]:
+        for name in names:
+            shutil.rmtree(parent / name)
+        return set()
+
+    prune(running, in_use=other_server_removes_it)
+    assert names(data) == {"venv-0.4.17"}
+    assert capfd.readouterr() == ("", "")
 
 
 # --- Activation ---
