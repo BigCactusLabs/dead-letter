@@ -560,34 +560,56 @@ def _stdout_is_pipe() -> bool:
         return False
 
 
+def _write_buffer(buffer: Any, data: bytes) -> None:
+    """Write all bytes in ``data`` to a binary stream, failing on closed or stalled streams."""
+    if getattr(buffer, "closed", False):
+        raise OSError(errno.EBADF, "stdout is closed")
+    view = memoryview(data)
+    try:
+        while view:
+            written = buffer.write(view)
+            if written is None or written <= 0:
+                raise OSError(errno.EAGAIN, "stdout could not accept output")
+            view = view[written:]
+        buffer.flush()
+    except ValueError as exc:
+        if getattr(buffer, "closed", False) or "closed" in str(exc).lower():
+            raise OSError(errno.EBADF, "stdout is closed") from exc
+        raise
+
+
 def _write_text_stdout(text: str) -> None:
-    """Write complete text to ``sys.stdout`` and flush; fail on unavailable/stalled streams."""
-    if sys.stdout is None:
+    """Write complete text to ``sys.stdout`` and flush; fail on unavailable, closed, or stalled streams."""
+    if sys.stdout is None or getattr(sys.stdout, "closed", False):
         raise OSError(errno.EBADF, "stdout is unavailable")
+    buffer = getattr(sys.stdout, "buffer", None)
+    if buffer is not None:
+        encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+        _write_buffer(buffer, text.encode(encoding, "backslashreplace"))
+        return
     remaining = text
-    while remaining:
-        written = sys.stdout.write(remaining)
-        if written is None or written <= 0:
-            raise OSError(errno.EAGAIN, "stdout could not accept output")
-        remaining = remaining[written:]
-    sys.stdout.flush()
+    try:
+        while remaining:
+            written = sys.stdout.write(remaining)
+            if written is None or written <= 0:
+                raise OSError(errno.EAGAIN, "stdout could not accept output")
+            remaining = remaining[written:]
+        sys.stdout.flush()
+    except ValueError as exc:
+        if getattr(sys.stdout, "closed", False) or "closed" in str(exc).lower():
+            raise OSError(errno.EBADF, "stdout is closed") from exc
+        raise
 
 
 def _write_stdout(text: str) -> None:
     """Write ``text`` as UTF-8 bytes, whatever the locale and without newline translation."""
-    if sys.stdout is None:
+    if sys.stdout is None or getattr(sys.stdout, "closed", False):
         raise OSError(errno.EBADF, "stdout is unavailable")
     buffer = getattr(sys.stdout, "buffer", None)
     if buffer is None:
         _write_text_stdout(text)
         return
-    view = memoryview(text.encode("utf-8"))
-    while view:
-        written = buffer.write(view)
-        if written is None or written <= 0:
-            raise OSError(errno.EAGAIN, "stdout could not accept output")
-        view = view[written:]
-    buffer.flush()
+    _write_buffer(buffer, text.encode("utf-8"))
 
 
 def _discard_stdout() -> None:

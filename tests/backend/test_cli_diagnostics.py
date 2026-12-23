@@ -434,6 +434,62 @@ def test_unavailable_stdout_exits_1(
         assert "a.eml: diagnostics_failed: cannot write to stdout:" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("kind", ["text", "wrapper", "buffer"])
+@pytest.mark.parametrize("extra", [[], ["--json"]])
+def test_closed_stdout_exits_1(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    kind: str, extra: list[str],
+) -> None:
+    import io
+
+    if kind == "text":
+        stream: object = io.StringIO()
+        stream.close()  # type: ignore[attr-defined]
+    else:
+        wrapper = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        if kind == "wrapper":
+            wrapper.close()
+        else:
+            wrapper.buffer.close()
+        stream = wrapper
+    monkeypatch.setattr(sys, "stdout", stream)
+    assert cli.main(["diagnostics", "a.eml", *extra]) == 1
+    if extra:
+        (line,) = capsys.readouterr().err.splitlines()
+        assert json.loads(line)["error_code"] == "diagnostics_failed"
+    else:
+        assert "a.eml: diagnostics_failed: cannot write to stdout:" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(not hasattr(os, "set_blocking"), reason="requires os.set_blocking")
+@pytest.mark.parametrize("extra", [[], ["--json"]])
+def test_subprocess_unbuffered_full_nonblocking_pipe_reports_error(
+    workdir: Path, extra: list[str],
+) -> None:
+    read_end, write_end = os.pipe()
+    try:
+        os.set_blocking(write_end, False)
+        for size in (4096, 1):
+            while True:
+                try:
+                    os.write(write_end, b"x" * size)
+                except BlockingIOError:
+                    break
+        completed = subprocess.run(
+            [sys.executable, "-B", "-u", "-m", "dead_letter.backend.cli", "diagnostics", "a.eml", *extra],
+            cwd=workdir, stdout=write_end, stderr=subprocess.PIPE, timeout=60, check=False,
+        )
+    finally:
+        os.close(write_end)
+        os.close(read_end)
+    assert completed.returncode == 1
+    if extra:
+        (line,) = completed.stderr.decode("ascii").splitlines()
+        assert json.loads(line)["error_code"] == "diagnostics_failed"
+    else:
+        assert completed.stderr.startswith(b"a.eml: diagnostics_failed: cannot write to stdout:")
+
+
 def test_text_error_strips_terminal_controls(workdir: Path, capsys: pytest.CaptureFixture[str]) -> None:
     hostile = "missing\x1b[31m\u202etest.eml"
     assert cli.main(["diagnostics", hostile]) == 1

@@ -361,6 +361,25 @@ def test_unavailable_stdout_exits_1(
     assert "cannot write to stdout:" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("kind", ["text", "wrapper", "buffer"])
+def test_closed_stdout_exits_1(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], kind: str,
+) -> None:
+    if kind == "text":
+        stream: object = io.StringIO()
+        stream.close()  # type: ignore[attr-defined]
+    else:
+        wrapper = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        if kind == "wrapper":
+            wrapper.close()
+        else:
+            wrapper.buffer.close()
+        stream = wrapper
+    monkeypatch.setattr(sys, "stdout", stream)
+    assert cli.main(["convert", "a.eml", "--stdout"]) == 1
+    assert "cannot write to stdout:" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(("is_pipe", "expected_rc"), [(True, 0), (False, 1)])
 def test_windows_einval_only_succeeds_for_pipes(
     workdir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
