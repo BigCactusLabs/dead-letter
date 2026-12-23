@@ -21,8 +21,10 @@ CORE_IMPORTS = [
     "html_to_markdown",
     "selectolax",
     "icalendar",
+    "idna",
     "yaml",
     "mailparser_reply",
+    "mcp",
 ]
 
 CLI_EXTRAS = ["watchfiles"]
@@ -90,6 +92,12 @@ def check_cli_extras() -> CheckResult:
 
 
 def check_ui_extras() -> CheckResult:
+    # The core mcp dependency installs uvicorn, so only fastapi shows that [ui]
+    # was requested; without it, other importable UI modules are not a broken install.
+    try:
+        importlib.import_module("fastapi")
+    except (ImportError, ModuleNotFoundError):
+        return CheckResult("ui_extras", "skip", "Ui Extras: not installed")
     return _check_extras("ui_extras", UI_EXTRAS, "dead-letter[ui]")
 
 

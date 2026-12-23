@@ -3,9 +3,13 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import tomllib
 from pathlib import Path
+from types import ModuleType
 
 import pytest
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 import dead_letter.backend.doctor as doctor_mod
 from dead_letter.backend.doctor import (
@@ -13,8 +17,71 @@ from dead_letter.backend.doctor import (
     check_core_dependencies,
     check_inbox_path,
     check_python_version,
+    check_typesafe_analysis,
+    check_ui_extras,
     run_doctor,
 )
+
+PYPROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
+
+# Distribution name -> import name probed by doctor. A new or removed dependency
+# in pyproject.toml fails the coverage tests below until it is reviewed here.
+CORE_DISTRIBUTIONS = {
+    "icalendar": "icalendar",
+    "idna": "idna",
+    "mail-parser": "mailparser",
+    "mail-parser-reply": "mailparser_reply",
+    "nh3": "nh3",
+    "html-to-markdown": "html_to_markdown",
+    "selectolax": "selectolax",
+    "pyyaml": "yaml",
+    "mcp": "mcp",
+}
+CLI_DISTRIBUTIONS = {"watchfiles": "watchfiles"}
+UI_DISTRIBUTIONS = {"fastapi": "fastapi", "uvicorn": "uvicorn", "httpx": "httpx"}
+UI_UNPROBED = {
+    "dead-letter",  # recursive dead-letter[cli] reference, covered by CLI_EXTRAS
+    "python-multipart",  # already installed by the core mcp dependency
+    "starlette",  # already installed by the core mcp dependency
+}
+# Extras doctor deliberately does not probe: a compatibility alias and
+# non-runtime tooling.
+UNPROBED_EXTRAS = {
+    "mcp": set(),
+    "benchmark": {"tiktoken"},
+    "dev": {
+        "dead-letter",
+        "anyio",
+        "hypothesis",
+        "markdown-it-py",
+        "pytest",
+        "pytest-cov",
+        "pytest-xdist",
+        "ruff",
+        "pyright",
+    },
+}
+
+
+def _names(requirements: list[str]) -> set[str]:
+    return {canonicalize_name(Requirement(item).name) for item in requirements}
+
+
+def _project() -> dict:
+    return tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["project"]
+
+
+def _set_importable_ui_modules(monkeypatch: pytest.MonkeyPatch, importable: set[str]) -> None:
+    original_import = importlib.import_module
+
+    def fake_import(name: str, package: str | None = None) -> ModuleType:
+        if name in doctor_mod.UI_EXTRAS:
+            if name in importable:
+                return ModuleType(name)
+            raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+        return original_import(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", fake_import)
 
 
 def test_check_python_version_ok() -> None:
@@ -29,18 +96,75 @@ def test_check_core_dependencies_ok() -> None:
     assert "importable" in result.message
 
 
-def test_check_core_dependencies_missing(monkeypatch) -> None:
+@pytest.mark.parametrize("missing", ["nh3", "mcp", "idna"])
+def test_check_core_dependencies_missing(monkeypatch: pytest.MonkeyPatch, missing: str) -> None:
     original_import = importlib.import_module
 
-    def fail_nh3(name):
-        if name == "nh3":
-            raise ImportError("no module named nh3")
+    def fail_missing(name):
+        if name == missing:
+            raise ImportError(f"no module named {missing}")
         return original_import(name)
 
-    monkeypatch.setattr(importlib, "import_module", fail_nh3)
+    monkeypatch.setattr(importlib, "import_module", fail_missing)
     result = check_core_dependencies()
     assert result.status == "err"
-    assert "nh3" in result.message
+    assert result.message == f"Core dependency missing: {missing}"
+
+
+@pytest.mark.parametrize("importable", [set(), {"uvicorn"}, {"httpx"}, {"uvicorn", "httpx"}])
+def test_check_ui_extras_skips_without_fastapi(
+    monkeypatch: pytest.MonkeyPatch, importable: set[str]
+) -> None:
+    _set_importable_ui_modules(monkeypatch, importable)
+    result = check_ui_extras()
+    assert result.status == "skip"
+    assert result.message == "Ui Extras: not installed"
+    assert result.fix is None
+
+
+@pytest.mark.parametrize("missing", ["uvicorn", "httpx"])
+def test_check_ui_extras_reports_partial_install(
+    monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    _set_importable_ui_modules(monkeypatch, set(doctor_mod.UI_EXTRAS) - {missing})
+    result = check_ui_extras()
+    assert result.status == "err"
+    assert result.message == f"Ui Extras: {missing} missing"
+    assert result.fix == "pip install dead-letter[ui]"
+
+
+def test_check_ui_extras_ok(monkeypatch: pytest.MonkeyPatch) -> None:
+    _set_importable_ui_modules(monkeypatch, set(doctor_mod.UI_EXTRAS))
+    result = check_ui_extras()
+    assert result.status == "ok"
+    assert result.fix is None
+
+
+def test_core_imports_cover_pyproject_dependencies() -> None:
+    assert _names(_project()["dependencies"]) == set(CORE_DISTRIBUTIONS)
+    assert sorted(doctor_mod.CORE_IMPORTS) == sorted(CORE_DISTRIBUTIONS.values())
+
+
+def test_every_optional_extra_is_accounted_for(monkeypatch: pytest.MonkeyPatch) -> None:
+    extras = {name: _names(items) for name, items in _project()["optional-dependencies"].items()}
+
+    assert extras == {
+        "cli": set(CLI_DISTRIBUTIONS),
+        "ui": set(UI_DISTRIBUTIONS) | UI_UNPROBED,
+        "typesafe": {"typesafe-sdk"},
+        **UNPROBED_EXTRAS,
+    }
+    assert sorted(doctor_mod.CLI_EXTRAS) == sorted(CLI_DISTRIBUTIONS.values())
+    assert sorted(doctor_mod.UI_EXTRAS) == sorted(UI_DISTRIBUTIONS.values())
+
+    probed: list[str] = []
+
+    def record_find_spec(name: str) -> None:
+        probed.append(name)
+
+    monkeypatch.setattr(doctor_mod.importlib.util, "find_spec", record_find_spec)
+    check_typesafe_analysis()
+    assert probed == ["typesafe_sdk"]
 
 
 def test_check_inbox_path_ok(tmp_path: Path) -> None:
@@ -134,6 +258,18 @@ def isolated_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_run_doctor_exit_zero() -> None:
     rc = run_doctor()
     assert rc == 0
+
+
+@pytest.mark.usefixtures("isolated_settings")
+def test_run_doctor_base_install_exits_zero(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # A base install has uvicorn through mcp, but neither fastapi nor httpx.
+    _set_importable_ui_modules(monkeypatch, {"uvicorn"})
+    rc = run_doctor(json_output=True)
+    checks = {c["name"]: c for c in json.loads(capsys.readouterr().out)["checks"]}
+    assert rc == 0
+    assert checks["ui_extras"]["status"] == "skip"
 
 
 @pytest.mark.usefixtures("isolated_settings")

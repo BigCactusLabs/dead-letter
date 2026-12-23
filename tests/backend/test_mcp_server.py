@@ -220,7 +220,7 @@ def test_convert_eml_to_bundle_rejects_source_handling(tmp_path: Path, source_ha
 
     cabinet = tmp_path / "cabinet"
     original = source.read_bytes()
-    with pytest.raises(ToolError, match="source_handling='copy'"):
+    with pytest.raises(ToolError, match="source_handling='copy'.*use the Python API"):
         convert_eml_to_bundle(
             eml_path=str(source),
             bundle_root=str(cabinet),
@@ -1174,6 +1174,196 @@ def test_get_diagnostics_default_preset_reports_stripped_images(tmp_path: Path):
     assert result["stripped_images"][0]["category"] == "tracking_pixel"
 
 
+CORE_WARNING_CODES = (
+    "mime_defect",
+    "attachment_parser_disagreement",
+    "attachment_reference_without_attachments",
+    "attachment_discarded_with_source_deleted",
+    "calendar_summary_skipped",
+    "calendar_date_unreadable",
+    "html_depth_flattened",
+    "html_depth_limit",
+    "html_content_skipped",
+    "html_markdown_failed",
+    "html_markdown_repaired",
+)
+
+BASE_DIAGNOSTICS = {
+    "state": "degraded",
+    "selected_body": "html",
+    "segmentation_path": "html",
+    "client_hint": None,
+    "confidence": "medium",
+    "fallback_used": None,
+    "warnings": [],
+}
+
+
+def _write_leaky_eml(path: Path) -> Path:
+    """Mail whose core diagnostics quote a filename and a tracking URL."""
+    path.write_bytes(
+        b"From: a@example.com\n"
+        b"Subject: Leak\n"
+        b"MIME-Version: 1.0\n"
+        b"Content-Type: multipart/mixed; boundary=b\n"
+        b"\n"
+        b"--b\n"
+        b"Content-Type: text/html; charset=utf-8\n"
+        b"\n"
+        b'<html><body><p>Hello</p><img src="https://t.example.com/SECRET-TOKEN.gif" width="1" height="1">'
+        b'<p style="display:none">SECRET-HIDDEN</p></body></html>\n'
+        b"--b\n"
+        b'Content-Type: application/octet-stream; name="SECRET-NAME.bin"\n'
+        b'Content-Disposition: attachment; filename="SECRET-NAME.bin"\n'
+        b"Content-Transfer-Encoding: base64\n"
+        b"\n"
+        b"QUJD!!!!A\n"
+        b"--b--\n"
+    )
+    return path
+
+
+def _core_diagnostics(source: Path, root: Path) -> dict:
+    from dead_letter.core._pipeline import convert_to_bundle_with_diagnostics
+
+    result, diagnostics = convert_to_bundle_with_diagnostics(
+        source, bundle_root=root, options=mcp_server._resolve_options(), source_handling="copy"
+    )
+    assert result.success and diagnostics is not None
+    return diagnostics
+
+
+def test_mcp_warning_messages_cover_exactly_the_core_codes():
+    assert set(mcp_server._MCP_DIAGNOSTIC_WARNING_MESSAGES) == set(CORE_WARNING_CODES)
+
+
+@pytest.mark.parametrize("code", CORE_WARNING_CODES)
+def test_redaction_keeps_known_code_and_replaces_message(code: str):
+    warning = {"code": code, "message": "SECRET", "severity": "warning", "extra": "SECRET"}
+
+    redacted = mcp_server._redact_mcp_diagnostics({**BASE_DIAGNOSTICS, "warnings": [warning]})
+
+    assert redacted["warnings"] == [{
+        "code": code,
+        "message": mcp_server._MCP_DIAGNOSTIC_WARNING_MESSAGES[code],
+        "severity": "warning",
+    }]
+
+
+@pytest.mark.parametrize("warning", [
+    {"code": "SECRET", "message": "SECRET", "severity": "SECRET"},
+    {"code": ["SECRET"], "message": "SECRET", "severity": ["SECRET"]},
+    {"message": "SECRET"},
+])
+def test_redaction_replaces_unknown_code_message_and_severity(warning: dict):
+    redacted = mcp_server._redact_mcp_diagnostics({**BASE_DIAGNOSTICS, "warnings": [warning]})
+
+    assert redacted["warnings"] == [{
+        "code": "diagnostic_warning",
+        "message": "The conversion reported a quality warning",
+        "severity": "warning",
+    }]
+
+
+@pytest.mark.parametrize("severity", ["info", "warning", "error"])
+def test_redaction_keeps_allowlisted_severity(severity: str):
+    warning = {"code": "mime_defect", "message": "x", "severity": severity}
+
+    redacted = mcp_server._redact_mcp_diagnostics({**BASE_DIAGNOSTICS, "warnings": [warning]})
+
+    assert redacted["warnings"][0]["severity"] == severity
+
+
+def test_redaction_projects_only_allowlisted_fields_without_changing_the_input():
+    diagnostics = {
+        **BASE_DIAGNOSTICS,
+        "future_core_key": "SECRET",
+        "stripped_images": [{"category": "tracking_pixel", "reason": "hidden_image", "reference": "cid:SECRET"}],
+        "stripped_hidden_text": {"count": 2, "reasons": ["css_display_none"], "text": "SECRET"},
+        "attachments": {"referenced": 2, "retained": 1, "names": ["SECRET"]},
+    }
+    before = json.dumps(diagnostics)
+
+    assert mcp_server._redact_mcp_diagnostics(diagnostics) == {
+        **BASE_DIAGNOSTICS,
+        "stripped_images": [{"category": "tracking_pixel", "reason": "hidden_image"}],
+        "stripped_hidden_text": {"count": 2, "reasons": ["css_display_none"]},
+        "attachments": {"referenced": 2, "retained": 1},
+    }
+    assert json.dumps(diagnostics) == before
+
+
+def test_redaction_omits_absent_conditional_keys():
+    assert mcp_server._redact_mcp_diagnostics(BASE_DIAGNOSTICS) == BASE_DIAGNOSTICS
+
+
+@pytest.mark.parametrize("tool_name", ["get_diagnostics", "convert_eml_to_bundle"])
+def test_mcp_diagnostics_never_quote_the_email(tmp_path: Path, tool_name: str):
+    source = _write_leaky_eml(tmp_path / "leaky.eml")
+    # The core keeps full details for the HTTP API and reports.
+    core = _core_diagnostics(source, tmp_path / "core")
+    assert "SECRET-NAME" in core["warnings"][0]["message"]
+    assert "SECRET-TOKEN" in core["stripped_images"][0]["reference"]
+
+    if tool_name == "get_diagnostics":
+        text = mcp_server.get_diagnostics(str(source))
+        diagnostics = json.loads(text)
+    else:
+        text = mcp_server.convert_eml_to_bundle(str(source), str(tmp_path / "cabinet"))
+        diagnostics = json.loads(text)["diagnostics"]
+
+    assert "SECRET" not in text
+    assert "t.example.com" not in text
+    assert diagnostics == {
+        "state": "degraded",
+        "selected_body": "html",
+        "segmentation_path": "html",
+        "client_hint": "generic",
+        "confidence": "medium",
+        "fallback_used": None,
+        "warnings": [{
+            "code": "mime_defect",
+            "message": mcp_server._MCP_DIAGNOSTIC_WARNING_MESSAGES["mime_defect"],
+            "severity": "warning",
+        }],
+        "stripped_images": [{"category": "tracking_pixel", "reason": "dimension_heuristic"}],
+        "stripped_hidden_text": {"count": 1, "reasons": ["css_display_none"]},
+        "attachments": {"referenced": 1, "retained": 0},
+    }
+
+
+@pytest.mark.parametrize("name", ["leaky", "plain_text", "html_only", "with_attachment", "reply_chain"])
+def test_get_diagnostics_matches_a_real_bundle_and_writes_nothing(tmp_path: Path, monkeypatch, name: str):
+    import tempfile
+
+    source = tmp_path / "in" / f"{name}.eml"
+    source.parent.mkdir()
+    if name == "leaky":
+        _write_leaky_eml(source)
+    else:
+        shutil.copy2(FIXTURES / f"{name}.eml", source)
+    original = source.read_bytes()
+    bundle = json.loads(mcp_server.convert_eml_to_bundle(str(source), str(tmp_path / "cabinet")))
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    before = sorted(tmp_path.rglob("*"))
+
+    def _no_write(*_args, **_kwargs):
+        raise AssertionError("get_diagnostics wrote to disk")
+
+    with monkeypatch.context() as patch:
+        # Temporary directories would be gone again before the listing below.
+        for function in ("mkdtemp", "mkstemp", "TemporaryDirectory", "NamedTemporaryFile"):
+            patch.setattr(tempfile, function, _no_write)
+        patch.setattr(os, "mkdir", _no_write)
+        diagnostics = json.loads(mcp_server.get_diagnostics(str(source)))
+
+    assert diagnostics == bundle["diagnostics"]
+    assert sorted(tmp_path.rglob("*")) == before
+    assert source.read_bytes() == original
+
+
 def test_get_diagnostics_file_not_found():
     from dead_letter.backend.mcp_server import get_diagnostics
 
@@ -1251,6 +1441,46 @@ async def test_mcp_client_convert_eml_round_trip():
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "tool_name",
+    ["convert_eml", "convert_eml_to_bundle", "convert_directory", "convert_mbox", "get_diagnostics"],
+)
+async def test_mcp_client_tools_return_text_only(tmp_path: Path, tool_name: str):
+    """One text block carries the result; no second, structured copy is sent."""
+    from mcp import Client
+
+    from dead_letter.backend.mcp_server import mcp
+
+    source = tmp_path / "in" / "plain_text.eml"
+    source.parent.mkdir()
+    shutil.copy2(FIXTURES / "plain_text.eml", source)
+    archive = tmp_path / "mail.mbox"
+    archive.write_bytes(b"From x Mon Jan  1 00:00:00 2024\nSubject: s\n\nbody\n")
+    out = str(tmp_path / "out")
+    arguments = {
+        "convert_eml": {"eml_path": str(source)},
+        "convert_eml_to_bundle": {"eml_path": str(source), "bundle_root": out, "source_handling": "copy"},
+        "convert_directory": {"directory": str(source.parent), "output_directory": out},
+        "convert_mbox": {"path": str(archive), "output_directory": out},
+        "get_diagnostics": {"eml_path": str(source)},
+    }[tool_name]
+
+    async with Client(mcp) as client:
+        tools = {tool.name: tool for tool in (await client.list_tools()).tools}
+        result = await client.call_tool(tool_name, arguments)
+
+    assert tools[tool_name].output_schema is None
+    assert result.is_error is False
+    assert result.structured_content is None
+    (block,) = result.content
+    assert block.type == "text"
+    if tool_name == "convert_eml":
+        assert block.text.startswith("---")
+    else:
+        assert isinstance(json.loads(block.text), dict)
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("source_handling", ["move", "delete"])
 async def test_mcp_client_convert_bundle_rejects_source_handling(tmp_path: Path, source_handling: str):
     """The MCP protocol path must enforce copy-only bundle conversion."""
@@ -1275,7 +1505,9 @@ async def test_mcp_client_convert_bundle_rejects_source_handling(tmp_path: Path,
         )
 
     assert result.is_error is True
-    assert "source_handling='copy'" in result.content[0].text
+    text = result.content[0].text
+    assert "source_handling" in text
+    assert "'copy'" in text
     assert source.read_bytes() == original
     assert not cabinet.exists()
 
@@ -1401,22 +1633,181 @@ async def test_mcp_client_bundle_root_mkdir_failure_is_reported(tmp_path: Path):
 
 
 @pytest.mark.anyio
-async def test_mcp_client_output_write_failure_reports_generic_code(tmp_path: Path):
+async def test_mcp_client_output_write_failure_reports_generic_code(monkeypatch, caplog, tmp_path: Path):
     """Core reports write errors as failed results; clients get only the code."""
-    blocker = tmp_path / "not-a-directory"
-    blocker.write_text("x", encoding="utf-8")
+    def _fail(source, *, output, options):
+        return ConvertResult(
+            source=Path(source),
+            output=None,
+            subject="",
+            sender="unknown",
+            date=None,
+            attachments=[],
+            success=False,
+            error="[Errno 28] No space left on device: '/private/SECRET-SUBJECT.md'",
+            error_code=None,
+            dry_run=False,
+        )
 
-    result = await _call_tool(
-        "convert_eml",
-        {
-            "eml_path": str(FIXTURES / "plain_text.eml"),
-            "output_path": str(blocker / "out"),
-        },
-    )
+    monkeypatch.setattr(mcp_server, "convert", _fail)
+
+    with caplog.at_level("WARNING", logger="dead_letter.backend.mcp_server"):
+        result = await _call_tool(
+            "convert_eml",
+            {"eml_path": str(FIXTURES / "plain_text.eml"), "output_path": str(tmp_path / "out")},
+        )
 
     assert result.is_error is True
     text = result.content[0].text
     assert text == "Error executing tool convert_eml: Conversion failed: conversion_error"
+    assert "SECRET-SUBJECT" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# Destination preflight: refused before the source email is read
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def unread_source(monkeypatch) -> str:
+    """A valid source whose conversion, and so any read of it, fails the test."""
+    def _read(*_args, **_kwargs):
+        raise AssertionError("the source was read before the destination was checked")
+
+    monkeypatch.setattr(mcp_server, "convert", _read)
+    monkeypatch.setattr(mcp_server, "convert_to_bundle_with_diagnostics", _read)
+    return str(FIXTURES / "plain_text.eml")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("suffix", ["/out", "/out.md", "/out/", "/notes.md/", "/", ""])
+async def test_mcp_client_output_path_through_a_file_is_refused_before_reading(
+    tmp_path: Path, unread_source: str, suffix: str
+):
+    """A file in the way fails for a file target, a new directory and a trailing slash."""
+    blocker = tmp_path / "not-a-directory"
+    blocker.write_text("x", encoding="utf-8")
+    output_path = str(blocker) + suffix
+
+    result = await _call_tool("convert_eml", {"eml_path": unread_source, "output_path": output_path})
+
+    assert result.is_error is True
+    prefix = f"Error executing tool convert_eml: Cannot create output_path {output_path}: "
+    text = result.content[0].text
+    assert text.startswith(prefix)
+    # An OS reason only, without a second path or an exception repr.
+    assert "Errno" not in text and str(tmp_path) not in text[len(prefix):]
+    assert [path.name for path in tmp_path.iterdir()] == ["not-a-directory"]
+    assert blocker.read_text(encoding="utf-8") == "x"
+
+
+@pytest.mark.anyio
+async def test_mcp_client_trailing_slash_on_an_existing_md_file_is_refused(tmp_path: Path, unread_source: str):
+    notes = tmp_path / "notes.md"
+    notes.write_text("keep", encoding="utf-8")
+
+    result = await _call_tool("convert_eml", {"eml_path": unread_source, "output_path": f"{notes}/"})
+
+    assert result.is_error is True
+    assert f"Cannot create output_path {notes}/: " in result.content[0].text
+    assert notes.read_text(encoding="utf-8") == "keep"
+
+
+@pytest.mark.parametrize("separator", sorted({"/", os.sep}))
+@pytest.mark.parametrize("name", ["new-dir", "notes.md"])
+def test_convert_eml_trailing_separator_writes_into_a_new_directory(tmp_path: Path, name: str, separator: str):
+    target = tmp_path / "deep" / name
+
+    markdown = mcp_server.convert_eml(str(FIXTURES / "plain_text.eml"), output_path=f"{target}{separator}")
+
+    assert target.is_dir()
+    (written,) = target.iterdir()
+    assert written.suffix == ".md"
+    assert written.read_text(encoding="utf-8") == markdown
+
+
+def test_convert_eml_existing_directory_named_md_is_a_directory(tmp_path: Path):
+    target = tmp_path / "notes.md"
+    target.mkdir()
+
+    mcp_server.convert_eml(str(FIXTURES / "plain_text.eml"), output_path=str(target))
+
+    assert len(list(target.glob("*.md"))) == 1
+
+
+def test_convert_eml_md_file_target_creates_parents_and_never_overwrites(tmp_path: Path):
+    target = tmp_path / "new" / "notes.md"
+    source = str(FIXTURES / "plain_text.eml")
+
+    first = mcp_server.convert_eml(source, output_path=str(target))
+    target.write_text("edited", encoding="utf-8")
+    mcp_server.convert_eml(source, output_path=str(target))
+
+    assert target.read_text(encoding="utf-8") == "edited"
+    assert (target.parent / "notes-2.md").read_text(encoding="utf-8") == first
+
+
+def test_convert_eml_nul_in_md_file_name_stays_a_generic_conversion_error(tmp_path: Path):
+    """Only the parent of a .md target is checked first; the core rejects the name."""
+    with pytest.raises(ToolError, match="^Conversion failed: conversion_error$"):
+        mcp_server.convert_eml(str(FIXTURES / "plain_text.eml"), output_path=f"{tmp_path}/bad\0name.md")
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("output_path", ["bad\0name", "bad\0name/", "bad\0dir/out.md"])
+def test_convert_eml_nul_in_output_path_is_a_tool_error(tmp_path: Path, unread_source: str, output_path: str):
+    with pytest.raises(ToolError, match="^Cannot create output_path "):
+        mcp_server.convert_eml(unread_source, output_path=f"{tmp_path}/{output_path}")
+
+
+@pytest.mark.anyio
+async def test_mcp_client_empty_output_path_is_reported(unread_source: str):
+    result = await _call_tool("convert_eml", {"eml_path": unread_source, "output_path": ""})
+
+    assert result.is_error is True
+    assert result.content[0].text == "Error executing tool convert_eml: output_path cannot be empty"
+
+
+@pytest.mark.anyio
+async def test_mcp_client_empty_bundle_root_is_reported(tmp_path: Path, monkeypatch, unread_source: str):
+    monkeypatch.chdir(tmp_path)
+
+    result = await _call_tool("convert_eml_to_bundle", {"eml_path": unread_source, "bundle_root": ""})
+
+    assert result.is_error is True
+    assert result.content[0].text == (
+        "Error executing tool convert_eml_to_bundle: bundle_root is required for MCP bundle conversion"
+    )
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("suffix", ["", "/cabinet"])
+def test_convert_eml_to_bundle_refuses_a_file_in_the_way_before_creating(
+    tmp_path: Path, monkeypatch, unread_source: str, suffix: str
+):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x", encoding="utf-8")
+
+    def _mkdir(*_args, **_kwargs):
+        raise AssertionError("mkdir ran before the destination was checked")
+
+    monkeypatch.setattr(Path, "mkdir", _mkdir)
+    with pytest.raises(ToolError, match="^Cannot create bundle_root "):
+        mcp_server.convert_eml_to_bundle(unread_source, bundle_root=str(blocker) + suffix)
+
+
+def test_convert_eml_to_bundle_mkdir_failure_after_the_check_names_only_the_reason(
+    tmp_path: Path, monkeypatch, unread_source: str
+):
+    root = tmp_path / "cabinet"
+
+    def _mkdir(*_args, **_kwargs):
+        raise PermissionError(13, "Permission denied", "/private/SECRET-PATH")
+
+    monkeypatch.setattr(Path, "mkdir", _mkdir)
+    with pytest.raises(ToolError) as caught:
+        mcp_server.convert_eml_to_bundle(unread_source, bundle_root=str(root))
+    assert str(caught.value) == f"Cannot create bundle_root {root}: Permission denied"
 
 
 @pytest.mark.anyio

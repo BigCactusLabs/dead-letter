@@ -30,6 +30,7 @@ def sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def _cases(root: Path) -> list[tuple[str, dict[str, str], str]]:
     return [
         ("convert_eml", {"eml_path": f"{UNKNOWN_USER}/a.eml"}, "eml_path"),
+        ("convert_eml", {"eml_path": str(root / "a.eml"), "output_path": f"{UNKNOWN_USER}/out.md"}, "output_path"),
         ("get_diagnostics", {"eml_path": f"{UNKNOWN_USER}/a.eml"}, "eml_path"),
         ("convert_eml_to_bundle", {"eml_path": f"{UNKNOWN_USER}/a.eml", "bundle_root": str(root / "b")}, "eml_path"),
         ("convert_eml_to_bundle", {"eml_path": str(root / "a.eml"), "bundle_root": f"{UNKNOWN_USER}/b"},
@@ -42,7 +43,7 @@ def _cases(root: Path) -> list[tuple[str, dict[str, str], str]]:
     ]
 
 
-@pytest.mark.parametrize("index", range(8))
+@pytest.mark.parametrize("index", range(9))
 def test_unknown_home_in_tool_path_raises_tool_error(sources: Path, index: int) -> None:
     tool, arguments, name = _cases(sources)[index]
 
@@ -89,6 +90,46 @@ def test_resolve_runtime_error_on_python_3_12_gets_the_ordinary_tool_error(
             mcp_server.convert_directory(loop, output_directory=str(tmp_path / "out"))
         else:
             mcp_server.convert_mbox(loop + ".mbox", output_directory=str(tmp_path / "out"))
+
+
+@pytest.mark.parametrize("output_path", [f"{UNKNOWN_USER}/out.md", f"{UNKNOWN_USER}/new-dir/", UNKNOWN_USER])
+def test_unknown_home_in_output_path_is_refused_before_reading(
+    sources: Path, monkeypatch: pytest.MonkeyPatch, output_path: str,
+) -> None:
+    def convert(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("the source was read before output_path was expanded")
+
+    monkeypatch.setattr(mcp_server, "convert", convert)
+    monkeypatch.chdir(sources)
+    with pytest.raises(ToolError) as caught:
+        mcp_server.convert_eml(str(sources / "a.eml"), output_path=output_path)
+
+    assert str(caught.value) == f"output_path names a home directory that cannot be determined: {output_path}"
+    assert sorted(path.name for path in sources.iterdir()) == ["a.eml", "a.mbox", "d"]
+
+
+@pytest.mark.parametrize("output_path", ["~/notes/out.md", "~/notes.md/", "~/notes"])
+def test_home_in_output_path_is_expanded(sources: Path, monkeypatch: pytest.MonkeyPatch, output_path: str) -> None:
+    home = sources / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.chdir(sources / "d")
+
+    markdown = mcp_server.convert_eml(str(sources / "a.eml"), output_path=output_path)
+
+    (written,) = (path for path in home.rglob("*.md") if path.is_file())
+    assert written.read_text(encoding="utf-8") == markdown
+    assert [path.name for path in (sources / "d").iterdir()] == ["b.eml"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink loop")
+@pytest.mark.parametrize("name", ["loop", "loop/", "loop/out.md", "loop/out"])
+def test_real_symlink_loop_output_path_is_an_ordinary_tool_error(tmp_path: Path, name: str) -> None:
+    (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    (tmp_path / "a.eml").write_bytes(EML)
+    with pytest.raises(ToolError, match="^Cannot create output_path "):
+        mcp_server.convert_eml(str(tmp_path / "a.eml"), output_path=f"{tmp_path}/{name}")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink loop")

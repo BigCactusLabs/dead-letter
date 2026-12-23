@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- MCP tools now register with `structured_output=False` so tool calls return a
+  single text content block without advertising `outputSchema` or duplicating
+  payloads in `structuredContent`.
+- MCP `convert_eml_to_bundle` now constrains `source_handling` to
+  `Literal["copy"]` in its input schema (rejecting `"move"` and `"delete"` at
+  wire validation while retaining the direct-call runtime guard) and points
+  callers to the Python API for move/delete modes.
 - Claude plugin 0.4.17 pins package 0.4.21 (`dead-letter==0.4.21`), moves its
   persistent launcher environment to `${CLAUDE_PLUGIN_DATA}/venv-0.4.17`, and
   relocks `plugin/uv.lock`. Plugin users get the 0.4.20–0.4.21 hidden-text,
@@ -16,6 +23,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Redact MCP diagnostics returned by `get_diagnostics` and
+  `convert_eml_to_bundle`: map warning codes to fixed, reviewed messages (with a
+  generic `diagnostic_warning` fallback for unknown codes) and omit
+  `stripped_images[].reference` so parser exceptions, attachment filenames, and
+  tracking URLs never cross the MCP boundary. Core and HTTP API diagnostics are
+  unchanged.
+- Run MCP `get_diagnostics` in dry-run mode without creating temporary
+  directories or writing files to disk.
+- Preflight `output_path` in MCP `convert_eml` and `bundle_root` in
+  `convert_eml_to_bundle` before reading the source `.eml`: reject empty paths,
+  expand `~`, validate destination directories up front, and pass the raw
+  `output_path` string to core so trailing path separators preserve directory
+  intent (for example, `notes.md/`).
+- Fix `dead-letter doctor` reporting a false `ui_extras` error on base installs
+  where `mcp` pulls in `uvicorn` without `fastapi`, and add missing `idna` and
+  `mcp` core dependency probes.
 - Remove more HTML text that readers never see (#403): elements a client does not
   render (closed `dialog`, `datalist`, `noembed`, `noframes`, `iframe`, ruby
   fallback), `content-visibility`, `filter:opacity()`, `zoom`, small scales and

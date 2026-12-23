@@ -2,7 +2,7 @@
 title: dead-letter CLI Contract
 doc_type: reference
 status: canonical
-last_updated: 2026-12-16
+last_updated: 2026-12-23
 audience:
   - maintainers
   - contributors
@@ -67,9 +67,9 @@ Backward compatibility: bare `dead-letter <path>` (without `convert` subcommand)
 Validates runtime environment. Checks:
 
 1. Python version (>= 3.12 required)
-2. Core dependencies importable (mail-parser, nh3, html-to-markdown, selectolax, icalendar, pyyaml, mail-parser-reply)
+2. Core dependencies importable (mail-parser, nh3, html-to-markdown, selectolax, icalendar, idna, pyyaml, mail-parser-reply, mcp)
 3. CLI extras (watchfiles)
-4. UI extras (FastAPI, uvicorn, httpx)
+4. UI extras (FastAPI, uvicorn, httpx). FastAPI is the sentinel: the check is `skip` when FastAPI is not installed, even when uvicorn is present through the core `mcp` dependency. When FastAPI is installed, any other missing module is an error
 5. Experimental analysis (`typesafe_analysis`): whether the TypeSafe SDK is installed and `TYPESAFE_API_KEY` is set. Presence only; the provider is never contacted, and the check is `skip` unless both are present
 6. Inbox path readable and traversable (from saved settings; `skip` when not configured)
 7. Cabinet path writable and traversable, confirmed by a temp-file write probe (from saved settings; `skip` when not configured)

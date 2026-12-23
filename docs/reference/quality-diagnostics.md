@@ -2,7 +2,7 @@
 title: Quality Diagnostics
 doc_type: reference
 status: canonical
-last_updated: 2026-12-17
+last_updated: 2026-12-23
 audience:
   - operators
   - maintainers
@@ -14,7 +14,9 @@ scope:
 
 # Quality Diagnostics
 
-`dead-letter` exposes a summary quality signal for the current file job through `GET /api/jobs/{id}` and the frontend diagnostics disclosure in done state. The same summary appears in MCP `convert_eml` and `get_diagnostics` responses and in per-file report entries.
+`dead-letter` exposes a summary quality signal for the current file job through `GET /api/jobs/{id}` and the frontend diagnostics disclosure in done state. MCP `convert_eml_to_bundle` and `get_diagnostics` responses contain a redacted form of the same summary. Report entries for jobs (`.eml` and MBOX) and for MBOX imports from the CLI or MCP `convert_mbox` include it in full; the `.eml` CLI `--report` does not include `diagnostics`.
+
+MCP responses omit `stripped_images[].reference` and replace each warning `message` with fixed text for its `code`, so image URLs, filenames and parser text do not reach the MCP client. Core diagnostics, the HTTP API and reports keep the full details described below. See [Diagnostics privacy](contracts-mcp.md#diagnostics-privacy).
 
 This summary is intended for operator review. It is not the raw internal conversion trace.
 
@@ -32,16 +34,16 @@ This summary is intended for operator review. It is not the raw internal convers
   - `html_failure_plain_text_fallback` means HTML rendering failed and the operator-enabled override allowed the job to continue on the plain-text path.
   - `html_markdown_panic_repaired` means HTML rendering initially panicked, then succeeded on the explicit repair retry path with reduced markup fidelity.
   - Strict-mode HTML failures that do not convert do not emit diagnostics; eligible single-file failures instead expose a retry action through `GET /api/jobs/{id}`.
-- `warnings`: list of `code`, `message`, `severity`
-- `stripped_images`: list of `{category, reason, reference}` objects for images removed by `strip_signature_images` or `strip_tracking_pixels`. The job-status API returns `[]` when nothing was stripped; raw MCP diagnostics dicts and per-job reports omit the key.
+- `warnings`: list of `code`, `message`, `severity`. MCP responses use a fixed `message` for each code, and `diagnostic_warning` for a code the server does not recognize
+- `stripped_images`: list of `{category, reason, reference}` objects for images removed by `strip_signature_images` or `strip_tracking_pixels`. The job-status API returns `[]` when nothing was stripped; MCP responses and per-job reports omit the key.
   - `category`: `signature_image | tracking_pixel`
   - `reason`: detection layer that matched (e.g., `gmail_signature_wrapper`, `front_signature_wrapper`, `thunderbird_signature_wrapper`, `apple_mail_signature_wrapper`, `gmail_mail_sig_url`, `filename_pattern:logo`, `structural_boundary_extension`, `dimension_heuristic`, `hidden_image`). Filename patterns are checked in a fixed order (`logo`, `banner`, `signature`, `spacer`, `pixel`, `separator`, then social-network names, then `icon`, `badge`); when several match, the first one names the reason
-  - `reference`: the image `src` or CID that was stripped
-- `stripped_hidden_text`: `{count, reasons}` populated when `strip_hidden_text` is enabled (the default) and hidden text was removed. The job-status API returns `null` when nothing was stripped (same convention as `attachments` and `client_hint`); raw MCP diagnostics dicts and per-job reports omit the key entirely.
+  - `reference`: the image `src` or CID that was stripped. Never present in MCP responses
+- `stripped_hidden_text`: `{count, reasons}` populated when `strip_hidden_text` is enabled (the default) and hidden text was removed. The job-status API returns `null` when nothing was stripped (same convention as `attachments` and `client_hint`); MCP responses and per-job reports omit the key entirely.
   - `count`: number of hidden-text blocks/runs or invisible-Unicode runs removed or rewritten (one per contiguous run per reason). A hidden block without text counts when it holds an image with `alt` or `title` text or a link with a `title`, whatever the reason; the address of a link counts only for `html_not_rendered`. A block with none of these is removed without being counted.
   - `reasons`: sorted, de-duplicated labels such as `css_display_none`, `html_not_rendered`, `html_hidden_attr`, `css_mso_hide`, `css_opacity_zero`, `css_opacity_low`, `css_offscreen_position`, `css_transform_scale_zero`, `css_transform_scale_low`, `css_content_visibility_hidden`, `css_visibility_hidden`, `css_font_size_zero`, `css_font_size_tiny`, `css_zero_size_clip`, `css_clip_hidden`, `css_offscreen_indent`, `css_color_transparent`, `css_matching_bg_color`, `unicode_tag_smuggling`, `unicode_variation_selector`, `unicode_invisible_format`, `unicode_bidi_control`
   - No-payload-echo guarantee: only the count and reason labels are reported. The stripped text is never placed in diagnostics, warnings, logs, or errors.
-- `attachments`: `{referenced, retained}` counts, populated when the message has attachments eligible for retention. The job-status API returns `null` when there are none (same convention as `client_hint`); the raw MCP diagnostics dict and per-job report omit the key entirely.
+- `attachments`: `{referenced, retained}` counts, populated when the message has attachments eligible for retention. The job-status API returns `null` when there are none (same convention as `client_hint`); MCP responses and per-job reports omit the key entirely.
   - `referenced`: attachment count before any filtering pass — this includes `filter_images` exclusions (signature-image/tracking-pixel layers), so a stripped image is still counted
   - `retained`: attachment count written to the rendered output and bundle
   - A `retained < referenced` gap means attachments were dropped; pair it with the `attachment_reference_without_attachments` warning, or with `attachment_discarded_with_source_deleted` when `source_handling="delete"`, for a machine-detectable signal. An attachment whose payload could not be recovered for bundle writing also reports a `mime_defect`.
@@ -88,6 +90,8 @@ Warning codes emitted by the pipeline:
 Warnings are additive. The pipeline prefers preserving extra content over deleting potentially authored content.
 
 ## Common Outcomes
+
+These examples show the core, HTTP API and report form. MCP responses differ in `warnings[].message` and `stripped_images[].reference` as described above.
 
 ### HTML conversation segmented normally
 

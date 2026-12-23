@@ -2,7 +2,7 @@
 title: dead-letter MCP Server Contract
 doc_type: reference
 status: canonical
-last_updated: 2026-12-16
+last_updated: 2026-12-23
 audience:
   - maintainers
   - contributors
@@ -42,15 +42,18 @@ sources, and a repeat call adds numbered copies. Every tool is
 `openWorldHint: false`; none makes network requests. Hints describe behavior
 for clients; they are not a security boundary.
 
-The server exposes the five tools below.
+The server exposes the five tools below. Each result is one text content block
+(Markdown or JSON text). The tools are registered with
+`structured_output=False`, so `tools/list` advertises no `outputSchema` and
+results carry no `structuredContent`: the same text is never sent twice.
 
 | Tool | Required arguments | Returns |
 | --- | --- | --- |
-| `convert_eml` | `eml_path` | Markdown text (front matter + body). Writes a file too when `output_path` is given. |
-| `convert_eml_to_bundle` | `eml_path`, `bundle_root` | JSON: `bundle_path`, `markdown_path`, `attachment_paths`, and `diagnostics` when available. |
+| `convert_eml` | `eml_path` | Markdown text (front matter + body). Writes a file too when `output_path` is given (see [`output_path`](#mcp-only-constraints)). |
+| `convert_eml_to_bundle` | `eml_path`, `bundle_root` | JSON: `bundle_path`, `markdown_path`, `attachment_paths`, and `diagnostics` when available ([redacted](#diagnostics-privacy), as in `get_diagnostics`). |
 | `convert_directory` | `directory`, `output_directory` | JSON: `total`, `successes`, `failures`, `output_paths`, `errors`. |
 | `convert_mbox` | `path`, `output_directory` | JSON: `output_directory`, `processed`, `converted`, `skipped`, `failed`, `truncated`, `report_path`, `failures` (at most 20 of `index`, `code`, `message`), `failures_omitted`, and `message` when truncated. Never returns message content. |
-| `get_diagnostics` | `eml_path` | Diagnostics JSON — `state`, `selected_body`, `segmentation_path`, `client_hint`, `confidence`, `fallback_used`, `warnings`, plus conditional `stripped_images`, `stripped_hidden_text` (count and reason labels only) and `attachments` (see [quality-diagnostics.md](quality-diagnostics.md)). Writes nothing permanent. |
+| `get_diagnostics` | `eml_path` | Diagnostics JSON — `state`, `selected_body`, `segmentation_path`, `client_hint`, `confidence`, `fallback_used`, `warnings`, plus conditional `stripped_images`, `stripped_hidden_text` (count and reason labels only) and `attachments` (see [quality-diagnostics.md](quality-diagnostics.md)), [redacted](#diagnostics-privacy). Runs as a dry run: writes nothing, not even temporary files. |
 
 All five accept `preset` (`default`, `clean`, `verbose`, `raw`) plus per-flag
 overrides: `strip_signatures`, `strip_disclaimers`, `strip_tracking_pixels`,
@@ -76,10 +79,23 @@ These differ from the CLI and the Python API:
   `allow_fallback_on_html_error` and `allow_html_repair_on_panic` to `True` for
   every tool call, whatever the preset. MCP output can therefore differ from an
   equivalent CLI run on a malformed HTML body.
-- **`convert_eml_to_bundle` is copy-only.** `source_handling` accepts `"copy"`;
-  `"move"` and `"delete"` are rejected with a `ToolError`. The original `.eml`
-  is never modified over MCP. A leading `~` in `bundle_root` is expanded on the
-  server host before any bundle directory is created.
+- **`convert_eml_to_bundle` is copy-only.** The inputSchema
+  declares `source_handling` as the constant `"copy"` (also the default), so
+  the SDK's argument validation rejects `"move"`, `"delete"` or any other value
+  with `is_error=True` before the tool runs. Moving or deleting the source is
+  available only in the Python API. The original `.eml` is never modified over
+  MCP. An empty `bundle_root` is rejected. A leading `~` is expanded on the
+  server host, and the destination is checked before the source is read and
+  before any directory is created.
+- **`convert_eml` checks `output_path` first.** When it is omitted, the
+  conversion uses a temporary directory that is removed before the call
+  returns. A path that ends in `.md` (any case) names the output file. Any
+  other path, an existing directory, or a path with a trailing `/` (or the
+  platform separator) is a directory, so `notes.md/` creates a directory named
+  `notes.md`. An empty string is rejected, a leading `~` is expanded, and the
+  directory that would hold the file is checked, without creating it, before
+  the source is read. Output names are collision-safe; existing files are
+  never overwritten.
 - **`convert_directory` requires `output_directory`.** Unlike `convert_dir`, it
   has no in-place default. The inputSchema lists it as required, and an empty
   string is rejected.
@@ -151,6 +167,30 @@ These differ from the CLI and the Python API:
   - An unwritable output directory can fail during message writes and report
     publication rather than before conversion.
 
+### Diagnostics privacy
+
+`get_diagnostics` and `convert_eml_to_bundle` return a projection of the core
+diagnostics, built from an allowlist. Email-derived text does not cross this
+boundary:
+
+- `warnings[]` entries keep a known `code`, but `message` is replaced with
+  fixed, reviewed text for that code. The core message can quote parser errors
+  or attachment filenames. A code the server does not recognize becomes
+  `diagnostic_warning` with a generic message. `severity` is `info`, `warning`
+  or `error`; anything else becomes `warning`.
+- `stripped_images[]` entries contain only `category` and `reason`. The core's
+  `reference` (an image URL, which can carry a tracking token, or a `cid:`) is
+  dropped.
+- `stripped_hidden_text` contains only `count` and `reasons`, and `attachments`
+  only `referenced` and `retained`. All three conditional keys are omitted when
+  the core omits them.
+- Any other key the core may add is not returned.
+
+The redaction applies only to these two MCP responses. Core diagnostics, the
+HTTP API and JSON reports, including the report `convert_mbox` writes to
+`output_directory`, keep the full details. The bundle paths, which contain
+attachment filenames, and the converted Markdown are still returned.
+
 ### Directory success-JSON contract
 
 `convert_directory` reports per-file failures inside a successful
@@ -195,16 +235,23 @@ check that the text contains one of these messages:
 - `File not found: <path>` — missing `.eml`; `<path>` is the caller's argument
 - `Expected a .eml file: <path>` — the source exists but is not a `.eml` file
 - `Directory not found: <path>` — missing directory
-- `Cannot create bundle_root <path>: <reason>` — `convert_eml_to_bundle` could
-  not create `bundle_root`
+- `Cannot create bundle_root <path>: <reason>` — `convert_eml_to_bundle` checks
+  `bundle_root` before it reads the source; the operating system refuses the
+  destination, or creating it failed
+- `Cannot create output_path <path>: <reason>` — `convert_eml` checks the
+  destination directory (for a `.md` file, its parent) without creating it,
+  before it reads the source. A failure while writing the file itself is
+  `Conversion failed: conversion_error` instead
+- `output_path cannot be empty`
+- `bundle_root is required for MCP bundle conversion`
 - `Cannot create output_directory <path>: <reason>` — `convert_directory`
   checks `output_directory` once, without creating it, before it reads any
   source file; a destination the operating system refuses (such as a symlink
   loop, a name too long, or a file in the way) fails the call, even for an
   empty input directory or a dry run
 - `<parameter> names a home directory that cannot be determined: <path>` — a
-  path argument (`eml_path`, `bundle_root`, `directory`, `output_directory`
-  or `path`) starts with a `~` or `~user` whose home directory cannot be
+  path argument (`eml_path`, `output_path`, `bundle_root`, `directory`,
+  `output_directory` or `path`) starts with a `~` or `~user` whose home directory cannot be
   determined. On Windows, a `~user` for another user name expands to a sibling of the current user's profile directory (when that directory is named after the current user) instead of failing.
 - Any other path the operating system refuses, such as a symlink loop or a
   name too long, is reported as that tool's ordinary not-found or creation
@@ -220,7 +267,10 @@ check that the text contains one of these messages:
   above rather than raising for per-file failures.
 - `MCP directory conversion supports at most 50 .eml files; found more than 50.`
   (the walk stops at the first file past the cap, so the total is not known)
-- `MCP convert_eml_to_bundle only supports source_handling='copy'; use the CLI/API for move/delete.`
+- an SDK argument validation error that names `source_handling` and `'copy'` —
+  any other `source_handling`. A direct Python call to the tool function skips
+  that validation and raises
+  `MCP convert_eml_to_bundle only supports source_handling='copy'; use the Python API for move/delete.`
 - `output_directory is required for MCP directory conversion`
 
 For tools other than `convert_mbox`, any other exception (one that escapes the
