@@ -13,8 +13,10 @@ import random
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
+from statistics import median
 
 import pytest
 import yaml
@@ -1372,13 +1374,21 @@ def test_adversarial_runs_stay_linear(unit: str) -> None:
     assert time.perf_counter() - started < 4.0
 
 
-def _best_time(clean: object, text: str) -> float:
-    elapsed = []
-    for _ in range(3):
-        started = time.perf_counter()
-        clean(text)  # type: ignore[operator]
-        elapsed.append(time.perf_counter() - started)
-    return min(elapsed)
+def _scaling(clean: Callable[[str], object], small: str, large: str) -> float:
+    """How many times longer ``large`` takes to clean than ``small``.
+
+    CPU time in interleaved pairs, so a slow or busy CI runner affects both sizes alike.
+    """
+    ratios = []
+    for _ in range(5):
+        times: list[float] = []
+        for text in (small, large):
+            started = time.process_time()
+            clean(text)
+            times.append(time.process_time() - started)
+        assert times[1] < 2, times  # stop at the first very slow pass
+        ratios.append(times[1] / times[0])
+    return median(ratios)
 
 
 @pytest.mark.parametrize(
@@ -1392,14 +1402,12 @@ def _best_time(clean: object, text: str) -> float:
     ],
 )
 def test_annotation_heavy_text_scales_linearly(unit: str) -> None:
-    # F2: doubling an annotation-heavy text at most about doubles the time.
-    small = unit * (50_000 // len(unit))
+    # F2: four times the text takes about 4 times as long if linear, 16 times if quadratic.
+    small = unit * (25_000 // len(unit))
     large = unit * (100_000 // len(unit))
     for clean in (clean_text, lambda text: clean_text(text, context="header"),
                   lambda text: clean_html(f"<p>{text}<b>{text[:999]}</b></p>")):
-        small_time, large_time = _best_time(clean, small), _best_time(clean, large)
-        assert large_time < 0.5, (small_time, large_time)
-        assert large_time < 3 * small_time + 0.02, (small_time, large_time)
+        assert _scaling(clean, small, large) < 8
 
 
 # --- G2 regressions ---------------------------------------------------------
