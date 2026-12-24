@@ -22,6 +22,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
+from types import FrameType
 from typing import TYPE_CHECKING, Any
 
 from dead_letter import _mbox_worker
@@ -208,10 +209,29 @@ def _signals_held() -> Iterator[None]:
     A handler that raises, as Ctrl-C does, must not interrupt ``subprocess``:
     inside ``Popen()`` the caller never gets the started process, and inside
     ``wait()`` the internal lock can stay held, so that every later ``wait()``
-    blocks for ever. Only the main thread runs handlers. Keep the block short.
+    blocks for ever. Only the main thread runs handlers. A signal repeated within
+    the block counts once. Keep the block short.
     """
-    held: list[int] = []
-    handlers = {}
+    held: dict[int, FrameType | None] = {}
+    handlers: dict[int, Callable[[int, FrameType | None], Any]] = {}
+    holding = True
+
+    def hold(signum: int, frame: FrameType | None) -> None:
+        if holding:
+            held.setdefault(signum, frame)
+        else:  # Still installed because a signal interrupted the restore below.
+            handlers[signum](signum, frame)
+
+    def deliver() -> None:
+        if held:
+            signum = next(iter(held))
+            frame = held.pop(signum)
+            try:
+                # Not raise_signal(): asyncio was already told when it arrived.
+                handlers[signum](signum, frame)
+            finally:
+                deliver()
+
     if os.name == "posix" and threading.current_thread() is threading.main_thread():
         for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):  # pyright: ignore[reportAttributeAccessIssue]  # POSIX
             handler = signal.getsignal(signum)
@@ -219,13 +239,15 @@ def _signals_held() -> Iterator[None]:
                 handlers[signum] = handler
     try:
         for signum in handlers:
-            signal.signal(signum, lambda received, _frame: held.append(received))
+            signal.signal(signum, hold)
         yield
     finally:
-        for signum, handler in handlers.items():
-            signal.signal(signum, handler)
-        for signum in held:
-            signal.raise_signal(signum)
+        holding = False
+        try:
+            for signum, handler in handlers.items():
+                signal.signal(signum, handler)
+        finally:
+            deliver()
 
 
 def _run_worker(
@@ -311,12 +333,15 @@ def _run_worker(
             # Reap even on cancellation or a failed job-state query. Keep the
             # parent-owned job handle until the worker can no longer publish.
             if process is not None:
-                with _signals_held():
-                    if process.poll() is None:
-                        # A venv launcher can be the direct child: its interpreter
-                        # in the job may outlive this kill, so close() drains it.
-                        killed = True
-                        process.kill()
+                try:
+                    with _signals_held():
+                        if process.poll() is None:
+                            # A venv launcher can be the direct child: its interpreter
+                            # in the job may outlive this kill, so close() drains it.
+                            killed = True
+                            process.kill()
+                finally:
+                    # Signals work here: the kernel may not end the worker at once.
                     process.wait()
         except BaseException as exc:
             pending = exc
