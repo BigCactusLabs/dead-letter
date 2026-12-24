@@ -1305,9 +1305,9 @@ def test_cost_grows_with_the_size_of_an_attribute(name: str, unit: str) -> None:
         html = f'<p>![<img src="i" {name}="{value}"></p><h2><img src="i" {name}="{value}"></h2>'
         best = float("inf")
         for _ in range(3):
-            started = time.perf_counter()
+            started = time.process_time()
             convert_html_to_markdown(html)
-            best = min(best, time.perf_counter() - started)
+            best = min(best, time.process_time() - started)
         return best
 
     small, large = cost(20_000), cost(160_000)
@@ -1322,10 +1322,10 @@ def test_cost_grows_with_the_size_of_the_text(unit: str) -> None:
         text = unit * (size // len(unit))
         best = float("inf")
         for _ in range(3):
-            started = time.perf_counter()
+            started = time.process_time()
             convert_html_to_markdown(f'<p><img src="i">{text}</p>')
             escape_plain_text(text)
-            best = min(best, time.perf_counter() - started)
+            best = min(best, time.process_time() - started)
         return best
 
     small, large = cost(20_000), cost(160_000)
@@ -1350,9 +1350,9 @@ def test_cost_grows_with_the_size_of_a_label_a_title_and_former_code(around: str
         html = around.replace("{}", escape("x" + unit * (size // len(unit)) + "x"))
         best = float("inf")
         for _ in range(3):
-            started = time.perf_counter()
+            started = time.process_time()
             convert_html_to_markdown(html)
-            best = min(best, time.perf_counter() - started)
+            best = min(best, time.process_time() - started)
         return best
 
     small, large = cost(20_000), cost(160_000)
@@ -1370,9 +1370,9 @@ def test_cost_grows_with_the_number_of_urls_in_one_word(kind: str, unit: str) ->
         text = unit * count
         best = float("inf")
         for _ in range(2):
-            started = time.perf_counter()
+            started = time.process_time()
             escape_plain_text(text) if kind == "plain" else convert_html_to_markdown(f"<p>{text}</p>")
-            best = min(best, time.perf_counter() - started)
+            best = min(best, time.process_time() - started)
         return best
 
     small, large = cost(5_000), cost(40_000)
@@ -1429,9 +1429,9 @@ def test_cost_grows_linearly_on_long_backslash_runs(kind: str, prefix: str, suff
         text = prefix + "\\" * count + suffix
         best = float("inf")
         for _ in range(2):
-            started = time.perf_counter()
+            started = time.process_time()
             escape_plain_text(text) if kind == "plain" else convert_html_to_markdown(text)
-            best = min(best, time.perf_counter() - started)
+            best = min(best, time.process_time() - started)
         return best
 
     small, large = cost(4_000), cost(32_000)
@@ -1492,9 +1492,9 @@ def test_cid_tagging_scales_linearly_with_encoded_private_use_sequences() -> Non
         html = '<p><img src="cid:logo">' + "".join(quote(chr(cp)) for cp in points) + "</p>"
         best = float("inf")
         for _ in range(2):
-            started = time.perf_counter()
+            started = time.process_time()
             pipeline_mod._tag_cid_elements(html, data_uris={"logo": _DATA_URI}, stripped_cids=set())
-            best = min(best, time.perf_counter() - started)
+            best = min(best, time.process_time() - started)
         return best
 
     small, large = cost(4_000), cost(16_000)
