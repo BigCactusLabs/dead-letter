@@ -32,7 +32,7 @@ def test_large_worker_timeout_uses_platform_safe_waits(tmp_path, monkeypatch, ti
             return self.returncode
     monkeypatch.setattr(isolation.subprocess, "Popen", lambda *a, **kw: FinishedProcess())
     assert isolation._run_worker(tmp_path / "request.json", timeout) == 0
-    assert waits == [60.0, None]
+    assert waits == [isolation._WAIT_SECONDS, None]
 
 
 def test_wait_slice_expiry_is_not_the_message_deadline(tmp_path, monkeypatch):
@@ -48,11 +48,11 @@ def test_wait_slice_expiry_is_not_the_message_deadline(tmp_path, monkeypatch):
         def poll(self):
             return self.returncode
     monkeypatch.setattr(isolation.subprocess, "Popen", lambda *a, **kw: FinishedProcess())
-    # Budget starts at 10, first wait ends at 70, second ends successfully.
+    # Budget starts at 10, first wait ends by 70, second ends successfully.
     clock = iter([10.0, 10.0, 70.0, 70.0])
     monkeypatch.setattr(isolation, "monotonic", lambda: next(clock))
     assert isolation._run_worker(tmp_path / "request.json", 120) == 0
-    assert waits == [60.0, 60.0, None]
+    assert waits == [isolation._WAIT_SECONDS, isolation._WAIT_SECONDS, None]
 
 
 @pytest.mark.parametrize("number", ["NaN", "Infinity", "-Infinity", "1e400"])

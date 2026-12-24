@@ -1,8 +1,11 @@
 """Process failure injection plus parity with the normal EML-backed path."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -162,6 +165,114 @@ def test_ctrl_c_kills_worker_before_staging_cleanup(tmp_path, monkeypatch):
     assert len(processes) == 1 and processes[0].returncode is not None
     assert all(not p.parent.exists() for p in requests)
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signal handling")
+@pytest.mark.parametrize("moment", ["start", "wait"])
+def test_signal_inside_subprocess_still_reaps_the_worker(tmp_path, monkeypatch, moment):
+    """Ctrl-C lands before Popen() returns, or while wait() holds its lock."""
+    fake_worker(monkeypatch, "hang")
+    original = subprocess.Popen
+    processes = []
+
+    class InterruptedLock:
+        """Popen's internal lock, with one Ctrl-C right after it is first taken."""
+
+        def __init__(self, lock):
+            self.lock, self.sent = lock, False
+
+        def acquire(self, blocking=True):
+            taken = self.lock.acquire(blocking)
+            if taken and not self.sent:
+                self.sent = True
+                signal.raise_signal(signal.SIGINT)
+            return taken
+
+        def release(self):
+            self.lock.release()
+
+        def __enter__(self):
+            assert self.lock.acquire(timeout=5), "the interrupted wait() left the lock taken"
+
+        def __exit__(self, *_exc):
+            self.lock.release()
+
+    def spawn(*args, **kwargs):
+        process = original(*args, **kwargs)
+        processes.append(process)
+        if moment == "start":
+            signal.raise_signal(signal.SIGINT)
+        else:
+            process._waitpid_lock = InterruptedLock(process._waitpid_lock)
+        return process
+
+    monkeypatch.setattr(isolation.subprocess, "Popen", spawn)
+    before = [signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)]
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            isolation.convert_record_isolated(record_at(tmp_path), Path("archive.mbox"), tmp_path / "out",
+                ConvertOptions(), bundles=False, unescape="preserve", timeout=15)
+        assert [p.returncode for p in processes] == [-signal.SIGKILL]
+        assert [signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)] == before
+    finally:
+        for process in processes:
+            if process.returncode is None:
+                os.kill(process.pid, signal.SIGKILL)
+                os.waitpid(process.pid, 0)
+
+
+@pytest.fixture
+def received():
+    """Record SIGTERM and SIGHUP, and put every handler back afterwards."""
+    if os.name != "posix":
+        pytest.skip("POSIX signal handling")
+    seen = []
+    previous = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, lambda number, _frame: seen.append(number))
+    yield seen
+    for signum, handler in previous.items():
+        signal.signal(signum, handler)
+
+
+def test_every_held_signal_is_delivered_once_after_the_block(received):
+    with pytest.raises(KeyboardInterrupt):
+        with isolation._signals_held():
+            for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGTERM, signal.SIGHUP):
+                signal.raise_signal(signum)
+            assert received == []
+    assert received == [signal.SIGTERM, signal.SIGHUP]
+
+
+def test_signal_during_the_restore_leaves_no_handler_replaced(received, monkeypatch):
+    install, ctrl_c = signal.signal, signal.getsignal(signal.SIGINT)
+
+    def interrupted(signum, handler):
+        install(signum, handler)
+        if handler is ctrl_c:
+            signal.raise_signal(signal.SIGINT)
+
+    monkeypatch.setattr(signal, "signal", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        with isolation._signals_held():
+            signal.raise_signal(signal.SIGHUP)
+    assert received == [signal.SIGHUP]
+    signal.raise_signal(signal.SIGTERM)
+    assert received == [signal.SIGHUP, signal.SIGTERM]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signal handling")
+def test_held_signal_reaches_an_asyncio_handler_once():
+    calls = []
+
+    async def main():
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, calls.append, 1)
+        with isolation._signals_held():
+            signal.raise_signal(signal.SIGTERM)
+        await asyncio.sleep(0.1)
+
+    asyncio.run(main())
+    assert calls == [1]
 
 
 @pytest.mark.parametrize("mutation", [
