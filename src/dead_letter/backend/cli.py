@@ -9,7 +9,7 @@ import os
 import stat
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
 from time import monotonic
@@ -96,6 +96,22 @@ def core_diagnostics(
         options=replace(options or ConvertOptions(), dry_run=True, delete_eml=False, report=False),
         source_handling="copy",
     )
+
+
+@contextmanager
+def _hide_closed_stdout() -> Iterator[None]:
+    """Replace a closed ``sys.stdout`` with ``None`` while argparse runs.
+
+    Python 3.14 argparse asks ``sys.stdout`` whether it is a terminal while
+    arguments are added, even with ``color=False``, and a closed stream raises
+    ValueError there. It accepts ``None``, the value Python itself sets when the
+    process starts with stdout closed, and then prints help to stderr.
+    """
+    if getattr(sys.stdout, "closed", False):
+        with redirect_stdout(None):
+            yield
+    else:
+        yield
 
 
 def _add_convert_flags(parser: argparse.ArgumentParser) -> None:
@@ -885,8 +901,9 @@ def main(argv: list[str] | None = None) -> int:
     if argv and argv[0] not in SUBCOMMANDS and not argv[0].startswith("-"):
         argv = ["convert", *argv]
 
-    parser = build_parser()
-    args = parser.parse_args(argv)
+    with _hide_closed_stdout():
+        parser = build_parser()
+        args = parser.parse_args(argv)
 
     if args.command == "convert":
         return _run_convert(args)
@@ -895,7 +912,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "doctor":
         return _run_doctor(args)
 
-    parser.print_help()
+    with _hide_closed_stdout():
+        parser.print_help()
     return 0
 
 

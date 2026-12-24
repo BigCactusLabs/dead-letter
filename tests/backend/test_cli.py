@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import subprocess
 import sys
@@ -289,6 +290,64 @@ def test_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
         cli.main(["--version"])
     assert exc_info.value.code == 0
     assert capsys.readouterr().out == f"dead-letter {__version__}\n"
+
+
+# Python 3.14 argparse reads sys.stdout while the parser is built, so without the
+# guard these conversions and usage errors fail there, not on 3.12 (#429).
+def _close_stdout(monkeypatch: pytest.MonkeyPatch) -> io.StringIO:
+    """Close ``sys.stdout``; call it in the test body, because pytest replaces a stream set by a fixture."""
+    stream = io.StringIO()
+    stream.close()
+    monkeypatch.setattr(sys, "stdout", stream)
+    return stream
+
+
+def test_closed_stdout_does_not_stop_a_conversion(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    source = tmp_path / "mail.eml"
+    source.write_text("From: a@example.com\nSubject: Hi\n\nHello\n", encoding="utf-8")
+    output = tmp_path / "out.md"
+    stream = _close_stdout(monkeypatch)
+
+    assert cli.main(["convert", str(source), "--output", str(output)]) == 0
+    assert "Hello" in output.read_text(encoding="utf-8")
+    assert sys.stdout is stream, "the caller's stream must be put back"
+
+
+def test_closed_stdout_keeps_usage_errors(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    stream = _close_stdout(monkeypatch)
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["convert", "--bogus"])
+    assert exc_info.value.code == 2
+    assert "usage: dead-letter convert" in capsys.readouterr().err
+    assert sys.stdout is stream
+
+
+def test_closed_stdout_keeps_analysis_argument_errors(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    stream = _close_stdout(monkeypatch)
+    assert cli.main(["analyze", "private-name.eml"]) == 2
+    (line,) = capsys.readouterr().err.splitlines()
+    assert json.loads(line)["error_code"] == "invalid_analysis_arguments"
+    assert sys.stdout is stream
+
+
+@pytest.mark.parametrize(("argv", "expected"), [
+    ([], "usage: dead-letter"), (["--help"], "usage: dead-letter"), (["--version"], f"dead-letter {__version__}"),
+    (["analyze", "--help"], "usage: dead-letter analyze"),
+])
+def test_closed_stdout_sends_help_and_version_to_stderr(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], argv: list[str], expected: str,
+) -> None:
+    _close_stdout(monkeypatch)
+    try:
+        code = cli.main(argv)
+    except SystemExit as exc:
+        code = exc.code
+    assert code == 0
+    assert expected in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("flag", ["--help", "--version"])

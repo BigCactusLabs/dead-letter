@@ -290,7 +290,7 @@ def test_error_item_shows_surrogates_as_escapes() -> None:
 
 # --- paths the OS refuses: the same answer on every supported Python ------
 # These simulate Python 3.12's resolve() RuntimeError for a loop and the
-# ENAMETOOLONG that 3.12/3.13 predicates raise; CI also runs real 3.12/3.13.
+# ENAMETOOLONG that 3.12/3.13 predicates raise; CI also runs real 3.12 and 3.14.
 
 LOOP = "loop-402"
 LONG = "long-402"
