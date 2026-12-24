@@ -7,6 +7,7 @@ import errno
 import os
 import stat
 import sys
+import unicodedata
 from collections import Counter, OrderedDict
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
@@ -33,6 +34,26 @@ from dead_letter.core.mime import is_appledouble_sidecar
 def _is_appledouble(path: Path) -> bool:
     # The caller checked this resolved path against the watch root.
     return is_appledouble_sidecar(path)
+
+
+def _folded(name: str) -> str:
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
+
+
+def _requested_link(path: Path, reported: Path) -> Path:
+    """Return the canonical spelling of the link `path` names.
+
+    F_GETPATH may report any hard link of a file, whichever one was opened. An
+    upload being published has two (its `.part` name and its `.eml` name), and
+    another process opening the first is enough to make macOS report it.
+    """
+    real = Path(os.path.realpath(path, strict=True))
+    if reported == real:
+        return reported
+    parent = _os_canonical_path(real.parent, directory_only=True)
+    if reported.parent == parent and _folded(reported.name) == _folded(real.name):
+        return reported
+    return parent / real.name
 
 
 def _os_canonical_path(path: Path, *, directory_only: bool = False) -> Path:
@@ -63,7 +84,8 @@ def _os_canonical_path(path: Path, *, directory_only: bool = False) -> Path:
                     if spelled and Path(spelled).is_absolute():
                         # RustNotify rejects surrogate-escaped non-UTF-8 strings.
                         spelled.encode("utf-8")
-                        return Path(spelled)
+                        reported = Path(spelled)
+                        return _requested_link(path, reported) if stat.S_ISREG(mode) else reported
             except (OSError, UnicodeEncodeError):
                 pass
             finally:

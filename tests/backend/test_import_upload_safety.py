@@ -25,7 +25,7 @@ from dead_letter.backend.schemas import JobCreateRequest, JobCreateResponse, Out
 from dead_letter.backend.settings import WorkflowSettings
 from dead_letter.backend.watch import WatchManager
 
-from .helpers import csrf_headers
+from .helpers import csrf_headers, report_other_hard_link
 
 PAYLOAD = b"From: a@example.test\nSubject: hi\n\n" + b"Hello there\n" * 8
 
@@ -188,6 +188,28 @@ async def test_paused_upload_is_invisible_to_watch_and_completes_as_one_job(
     assert final.read_bytes() == PAYLOAD
     assert manager.requests == [("import", str(final.resolve()))]
     assert _leftovers(inbox) == ["hello.eml"]
+
+
+@pytest.mark.anyio
+async def test_upload_is_one_job_when_macos_reports_its_part_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app, watcher, manager, inbox = await _app_with_live_watch(tmp_path)
+    reported = report_other_hard_link(monkeypatch, lambda: list(inbox.glob(".upload-*.part")))
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+        headers = await csrf_headers(client)
+        assert (await client.post("/api/watch", headers=headers, json={"path": str(inbox)})).status_code == 200
+        try:
+            response = await client.post(
+                "/api/import", headers=headers, files={"file": ("hello.eml", PAYLOAD, "message/rfc822")},
+            )
+            assert response.status_code == 202
+            # Longer than Watch's debounce plus its stability check.
+            await asyncio.sleep(1.0)
+        finally:
+            await watcher.stop()
+    assert any(name.endswith(".part") for name in reported)
+    assert manager.requests == [("import", str((inbox / "hello.eml").resolve()))]
 
 
 @pytest.mark.anyio
