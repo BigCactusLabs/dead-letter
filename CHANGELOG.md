@@ -123,6 +123,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   traceback or a silent success. `analyze` checks for a missing or closed stdout
   before it reads email or contacts the provider, so no billed result is lost
   that way; this also applies with `--output` and `--output-dir`.
+- Ctrl-C, SIGTERM or SIGHUP during a `--mbox-timeout` import no longer
+  occasionally hangs the command for good, or ends it before it has stopped the
+  message worker (macOS and Linux).
 - Rewrite and strip `cid:` destinations only on real `<img>` and `<a>` elements
   (preserving titles), leaving literal `cid:` text, alt text, titles, code, and
   non-`cid:` URLs unchanged.

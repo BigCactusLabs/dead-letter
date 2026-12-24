@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -162,6 +164,60 @@ def test_ctrl_c_kills_worker_before_staging_cleanup(tmp_path, monkeypatch):
     assert len(processes) == 1 and processes[0].returncode is not None
     assert all(not p.parent.exists() for p in requests)
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signal handling")
+@pytest.mark.parametrize("moment", ["start", "wait"])
+def test_signal_inside_subprocess_still_reaps_the_worker(tmp_path, monkeypatch, moment):
+    """Ctrl-C lands before Popen() returns, or while wait() holds its lock."""
+    fake_worker(monkeypatch, "hang")
+    original = subprocess.Popen
+    processes = []
+
+    class InterruptedLock:
+        """Popen's internal lock, with one Ctrl-C right after it is first taken."""
+
+        def __init__(self, lock):
+            self.lock, self.sent = lock, False
+
+        def acquire(self, blocking=True):
+            taken = self.lock.acquire(blocking)
+            if taken and not self.sent:
+                self.sent = True
+                signal.raise_signal(signal.SIGINT)
+            return taken
+
+        def release(self):
+            self.lock.release()
+
+        def __enter__(self):
+            assert self.lock.acquire(timeout=5), "the interrupted wait() left the lock taken"
+
+        def __exit__(self, *_exc):
+            self.lock.release()
+
+    def spawn(*args, **kwargs):
+        process = original(*args, **kwargs)
+        processes.append(process)
+        if moment == "start":
+            signal.raise_signal(signal.SIGINT)
+        else:
+            process._waitpid_lock = InterruptedLock(process._waitpid_lock)
+        return process
+
+    monkeypatch.setattr(isolation.subprocess, "Popen", spawn)
+    before = [signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)]
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            isolation.convert_record_isolated(record_at(tmp_path), Path("archive.mbox"), tmp_path / "out",
+                ConvertOptions(), bundles=False, unescape="preserve", timeout=15)
+        assert [p.returncode for p in processes] == [-signal.SIGKILL]
+        assert [signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)] == before
+    finally:
+        for process in processes:
+            if process.returncode is None:
+                os.kill(process.pid, signal.SIGKILL)
+                os.waitpid(process.pid, 0)
 
 
 @pytest.mark.parametrize("mutation", [

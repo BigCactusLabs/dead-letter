@@ -15,6 +15,7 @@ import signal
 import stat
 import subprocess
 import sys
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
@@ -187,6 +188,10 @@ def _worker_command(request: Path, *budget_args: str) -> list[str]:
 # _mbox_worker._bound_lifetime), so the parent's timeout normally acts first.
 _WORKER_DEADLINE_MARGIN = 1.0
 
+# Longest single wait for a worker. POSIX holds signals back during each wait
+# (see _signals_held), so this also bounds the delay before Ctrl-C takes effect.
+_WAIT_SECONDS = 0.1 if os.name == "posix" else 60.0
+
 
 class _WorkerResourceLimit(Exception):
     """A resource outcome established by the parent, not a child's exit code."""
@@ -194,6 +199,33 @@ class _WorkerResourceLimit(Exception):
     def __init__(self, control: str) -> None:
         self.control = control
         super().__init__(control)
+
+
+@contextmanager
+def _signals_held() -> Iterator[None]:
+    """Run Python signal handlers after the block instead of inside it (POSIX).
+
+    A handler that raises, as Ctrl-C does, must not interrupt ``subprocess``:
+    inside ``Popen()`` the caller never gets the started process, and inside
+    ``wait()`` the internal lock can stay held, so that every later ``wait()``
+    blocks for ever. Only the main thread runs handlers. Keep the block short.
+    """
+    held: list[int] = []
+    handlers = {}
+    if os.name == "posix" and threading.current_thread() is threading.main_thread():
+        for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):  # pyright: ignore[reportAttributeAccessIssue]  # POSIX
+            handler = signal.getsignal(signum)
+            if callable(handler):
+                handlers[signum] = handler
+    try:
+        for signum in handlers:
+            signal.signal(signum, lambda received, _frame: held.append(received))
+        yield
+    finally:
+        for signum, handler in handlers.items():
+            signal.signal(signum, handler)
+        for signum in held:
+            signal.raise_signal(signum)
 
 
 def _run_worker(
@@ -229,12 +261,13 @@ def _run_worker(
         try:
             # DEVNULL avoids unbounded captured logs and leaking private parser errors.
             # A new group/session leaves terminal Ctrl-C handling to the parent.
-            process = subprocess.Popen(
-                _worker_command(request, *budget_args), cwd=request.parent, env=env,
-                stdin=stdin, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                close_fds=True, start_new_session=os.name == "posix",
-                creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
-            )
+            with _signals_held():
+                process = subprocess.Popen(
+                    _worker_command(request, *budget_args), cwd=request.parent, env=env,
+                    stdin=stdin, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    close_fds=True, start_new_session=os.name == "posix",
+                    creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,
+                )
         finally:
             if parent_end is not None:
                 os.close(stdin)
@@ -245,7 +278,10 @@ def _run_worker(
             # overflow for a valid but large budget without imposing a new cap.
             remaining = max(0.0, deadline - monotonic())
             try:
-                returncode = process.wait(timeout=min(remaining, 0.1 if cancel_requested is not None else 60.0))
+                with _signals_held():
+                    returncode = process.wait(
+                        timeout=min(remaining, 0.1 if cancel_requested is not None else _WAIT_SECONDS)
+                    )
                 break
             except subprocess.TimeoutExpired:
                 _raise_if_cancelled(cancel_requested)
@@ -275,12 +311,13 @@ def _run_worker(
             # Reap even on cancellation or a failed job-state query. Keep the
             # parent-owned job handle until the worker can no longer publish.
             if process is not None:
-                if process.poll() is None:
-                    # A venv launcher can be the direct child: its interpreter
-                    # in the job may outlive this kill, so close() drains it.
-                    killed = True
-                    process.kill()
-                process.wait()
+                with _signals_held():
+                    if process.poll() is None:
+                        # A venv launcher can be the direct child: its interpreter
+                        # in the job may outlive this kill, so close() drains it.
+                        killed = True
+                        process.kill()
+                    process.wait()
         except BaseException as exc:
             pending = exc
             raise
