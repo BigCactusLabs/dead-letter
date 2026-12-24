@@ -76,6 +76,14 @@ stderr JSON. Provider failures return a failed result envelope on stdout with a
 safe error code. Always inspect `execution_status` and `assessment_status`; a
 zero exit alone does not mean a semantic assessment occurred.
 
+Every mode writes its result to stdout. If stdout is missing or closed, the run
+stops with `analysis_stdout_unavailable` (exit 1) before it reads email or
+contacts the provider, also with `--output` or `--output-dir`; redirect stdout to
+the null device to discard the result. If a later write fails, the error is
+`analysis_stdout_write_failed` (exit 1) and saved sidecars are kept. Without
+`--output`, `discarded_fresh_result: true` then means that a successful provider
+result was lost; that call was still billed.
+
 ## Saved single-message results (#164)
 
 Add `--output PATH` to write a result or reuse a validated saved success:

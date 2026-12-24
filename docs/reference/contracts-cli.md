@@ -342,7 +342,9 @@ Suggested `mkdir -p` and `ls -la` commands quote configured path arguments for P
 Exit codes:
 
 - `0` — all checks pass or skip
-- `1` — one or more checks failed
+- `1` — one or more checks failed, or stdout is unavailable or cannot be written.
+  In the second case stderr gets one `doctor: cannot write to stdout: ...` line,
+  or with `--json` one JSON error with `error_code` `doctor_failed`
 
 `--json` emits structured output:
 
