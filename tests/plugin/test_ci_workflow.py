@@ -37,10 +37,10 @@ def test_ci_deduplicates_ubuntu_mbox_matrix_and_uses_pr_concurrency():
     assert "tests/backend/test_plugin_environments.py" in mbox_step["run"].split()
 
 
-def test_ci_runs_core_and_backend_on_the_oldest_and_homebrew_pythons():
+def test_ci_runs_core_and_backend_on_the_oldest_homebrew_and_newest_pythons():
     jobs = yaml.safe_load(CI_PATH.read_text(encoding="utf-8"))["jobs"]
     for name in ("core", "backend"):
-        assert jobs[name]["strategy"] == {"fail-fast": False, "matrix": {"python-version": ["3.12", "3.14"]}}
+        assert jobs[name]["strategy"] == {"fail-fast": False, "matrix": {"python-version": ["3.12", "3.14", "3.15"]}}
         (setup,) = [step for step in jobs[name]["steps"] if step.get("name") == "Setup Python"]
         assert setup["with"] == {"python-version": "${{ matrix.python-version }}"}
 
