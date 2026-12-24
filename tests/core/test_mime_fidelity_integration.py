@@ -38,8 +38,27 @@ def test_stdlib_fallback_keeps_zero_byte_attachment(encoding: str) -> None:
     )
 
     assert [part["filename"] for part in attachments] == ["empty.bin", "notes.bin"]
-    assert attachments[0]["payload"] == ""
-    assert base64.b64decode(attachments[1]["payload"]) == b"retained bytes\n"
+    # The payload is wire text: Python 3.15 writes an empty base64 part as a blank line.
+    assert [base64.b64decode(part["payload"]) for part in attachments] == [b"", b"retained bytes\n"]
+
+
+@pytest.mark.parametrize("body", ["", "\r\n", "\r\n\r\n", "  \r\n"])
+def test_blank_base64_part_is_a_zero_byte_attachment(tmp_path: Path, body: str) -> None:
+    from dead_letter.core import convert_to_bundle
+
+    source = tmp_path / "message.eml"
+    source.write_bytes((
+        "From: sender@example.com\r\nSubject: Blank part\r\nMIME-Version: 1.0\r\n"
+        "Content-Type: multipart/mixed; boundary=B\r\n\r\n"
+        "--B\r\nContent-Type: text/plain\r\n\r\nOne empty file.\r\n"
+        "--B\r\nContent-Type: application/octet-stream\r\nContent-Transfer-Encoding: base64\r\n"
+        f"Content-Disposition: attachment; filename=empty.bin\r\n\r\n{body}\r\n--B--\r\n"
+    ).encode())
+
+    result = convert_to_bundle(source, bundle_root=tmp_path / "cabinet", source_handling="copy")
+
+    assert result.success, result.error
+    assert [(path.name, path.read_bytes()) for path in result.attachments] == [("empty.bin", b"")]
 
 
 def test_stdlib_fallback_does_not_invent_attachment_for_empty_body() -> None:
