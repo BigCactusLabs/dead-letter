@@ -14,6 +14,7 @@ from dead_letter.core.hidden_text import (
     may_contain_hidden_html,
     strip_hidden_html,
 )
+from tests.timing import reference_seconds
 
 
 @pytest.mark.parametrize(
@@ -776,18 +777,13 @@ def test_inline_and_sheet_cascade(sheet, inline, visible):
 
 
 def test_long_filter_list():
-    start = time.monotonic()
-    _assert_rendered(
-        '<p style="filter:' + "contrast(1) " * 10000 + 'opacity(0)">SAMPLE</p>', False
-    )
-    assert time.monotonic() - start < 2
+    html = '<p style="filter:' + "contrast(1) " * 10000 + 'opacity(0)">SAMPLE</p>'
+    assert reference_seconds(lambda: _assert_rendered(html, False), repeats=1)[1] < 2
 
 
 def test_nested_clip_boxes():
-    start = time.monotonic()
-    box = '<div style="width:1px;height:1px;overflow:hidden">'
-    _assert_rendered(box * 5000 + "SAMPLE" + "</div>" * 5000, False)
-    assert time.monotonic() - start < 2
+    html = '<div style="width:1px;height:1px;overflow:hidden">' * 5000 + "SAMPLE" + "</div>" * 5000
+    assert reference_seconds(lambda: _assert_rendered(html, False), repeats=1)[1] < 2
 
 
 @pytest.mark.parametrize(
@@ -1053,10 +1049,8 @@ def test_unrendered_text_in_head():
     "transform:" + "matrix(1,1,1,2,0,0) " * 5_000,
 ], ids=["shadows", "layers", "scale-digits", "zoom-digits", "name", "matrices"])
 def test_long_values_take_linear_time(style):
-    start = time.monotonic()
-    rows = "<p>Index</p>" * 2_000
-    strip_hidden_html(f'<div style="color:transparent;{style}">{rows}</div>', HiddenTextStats())
-    assert time.monotonic() - start < 2
+    html = f'<div style="color:transparent;{style}">' + "<p>Index</p>" * 2_000 + "</div>"
+    assert reference_seconds(lambda: strip_hidden_html(html, HiddenTextStats()), repeats=1)[1] < 2
 
 
 # Regressions from the cross-family review of the port. Each id names its finding.
@@ -1117,10 +1111,11 @@ def test_f1_plain_sheets_still_skip_the_walk(opening):
 
 @pytest.mark.parametrize("unit", ["<!--", '<a b="', "<a b='", "< ", "<a ", "<style ", "<style>", '<p a="<style">', "</"])
 def test_f1_scan_takes_linear_time(unit):
-    start = time.monotonic()
-    may_contain_hidden_html(unit * 100_000 + "<style>p{margin:0}</style>")
-    may_contain_hidden_html("<p>" + unit * 100_000)
-    assert time.monotonic() - start < 2
+    def scan():
+        may_contain_hidden_html(unit * 100_000 + "<style>p{margin:0}</style>")
+        may_contain_hidden_html("<p>" + unit * 100_000)
+
+    assert reference_seconds(scan, repeats=1)[1] < 2
 
 
 _LINK = '<a href="https://example.org" title="SAMPLE">'
@@ -1178,11 +1173,12 @@ def test_f2_visible_content_of_hidden_links_is_kept(tmp_path):
 
 
 def test_f2_nested_hidden_links_take_linear_time():
-    start = time.monotonic()
-    for style in ("font-size:0", "height:0;overflow:hidden;display:block"):
-        html = f"<p>Visible</p><div style='{style}'>" + f"<object>{_LINK}X" * 4_000 + "<br><!--c-->" * 4_000
-        assert "SAMPLE" not in strip_hidden_html(html, HiddenTextStats())
-    assert time.monotonic() - start < 2
+    def strip():
+        for style in ("font-size:0", "height:0;overflow:hidden;display:block"):
+            html = f"<p>Visible</p><div style='{style}'>" + f"<object>{_LINK}X" * 4_000 + "<br><!--c-->" * 4_000
+            assert "SAMPLE" not in strip_hidden_html(html, HiddenTextStats())
+
+    assert reference_seconds(strip, repeats=1)[1] < 2
 
 
 def _relative_time(html: str, control: str) -> float:

@@ -40,6 +40,7 @@ from dead_letter.core._unicode_hidden import (
 from dead_letter.core.hidden_text import HiddenTextStats, strip_unicode_tags
 from dead_letter.core.mbox_import import convert_mbox
 from dead_letter.core.sanitize import sanitize_html
+from tests.timing import reference_seconds
 
 ROOT = Path(__file__).resolve().parents[2]
 GENERATOR = ROOT / "scripts" / "generate_unicode_tables.py"
@@ -1342,18 +1343,16 @@ def _selector_laden_text(size: int) -> str:
 
 def test_one_megabyte_with_a_selector_after_every_letter_is_cleaned_fast() -> None:
     text = _selector_laden_text(1_000_000)
-    elapsed = []
-    for _ in range(2):
+
+    def clean() -> tuple[str, HiddenTextStats]:
         stats = HiddenTextStats()
-        started = time.perf_counter()
-        cleaned = clean_text(text, stats)
-        elapsed.append(time.perf_counter() - started)
-    assert min(elapsed) < 2.0, elapsed
+        return clean_text(text, stats), stats
+
+    (cleaned, stats), seconds = reference_seconds(clean)
+    assert seconds < 2.0
     assert len(cleaned) < len(text) * 0.6 and stats.reasons == {REASON_UNICODE_VARIATION_SELECTOR}
     html = "<p>" + "</p><p>".join(text[i:i + 2000] for i in range(0, len(text), 2000)) + "</p>"
-    started = time.perf_counter()
-    clean_html(html)
-    assert time.perf_counter() - started < 4.0
+    assert reference_seconds(lambda: clean_html(html), repeats=1)[1] < 4.0
 
 
 @pytest.mark.parametrize(
@@ -1368,10 +1367,12 @@ def test_one_megabyte_with_a_selector_after_every_letter_is_cleaned_fast() -> No
 )
 def test_adversarial_runs_stay_linear(unit: str) -> None:
     text = unit * (400_000 // len(unit))
-    started = time.perf_counter()
-    _assert_stable(text)
-    _assert_stable(text, "header")
-    assert time.perf_counter() - started < 4.0
+
+    def clean() -> None:
+        _assert_stable(text)
+        _assert_stable(text, "header")
+
+    assert reference_seconds(clean, repeats=1)[1] < 4.0
 
 
 def _scaling(clean: Callable[[str], object], small: str, large: str) -> float:

@@ -6,7 +6,6 @@ Low opacity (multiplied down the tree), off-screen absolute/fixed position
 
 from __future__ import annotations
 
-import time
 from pathlib import Path
 
 import pytest
@@ -24,6 +23,7 @@ from dead_letter.core.hidden_text import (
     may_contain_hidden_html,
     strip_hidden_html,
 )
+from tests.timing import reference_seconds
 
 PAYLOAD = "SECRET_PAYLOAD"
 KEEP = "KEEP_TEXT"
@@ -975,9 +975,8 @@ def test_sheet_declaration_bytes_are_bounded() -> None:
     assert cleaned_utf8.count(PAYLOAD) == 550 and stats_utf8.count == 0
     # A megabyte rule matching thousands of elements stays fast (was gigabytes of copies).
     huge = "<style>p{display:none;" + "color:red;" * 100_000 + "}</style>" + "<p>x</p>" * 5000
-    start = time.perf_counter()
-    cleaned, stats = _strip(huge)
-    assert time.perf_counter() - start < 3.0
+    (cleaned, stats), seconds = reference_seconds(lambda: _strip(huge), repeats=1)
+    assert seconds < 3.0
     assert stats.count == 0
 
 

@@ -1,6 +1,5 @@
 """Issue #233 acceptance: positive evidence on the original HTML tree."""
 
-import time
 from email.message import EmailMessage
 from pathlib import Path
 
@@ -11,6 +10,7 @@ from dead_letter.core._html_parser import parse_html
 from dead_letter.core.html_conversation import segment_html_conversation
 from dead_letter.core.quotes import detect_quote_patterns
 from dead_letter.core.types import ConvertOptions, ZoneKind
+from tests.timing import reference_seconds
 
 MARKER = "----- Forwarded Message -----"
 BOB = "On Mon, Mar 2, 2026 at 9:00 AM Bob wrote:"
@@ -35,16 +35,6 @@ def _render(tmp_path, html, mode, *, strip_hidden_text=True):
     assert result.output is not None
     _, meta, body = result.output.read_text().split("---\n", 2)
     return meta, body.strip()
-
-
-def _best_of_result(run, repeats=2):
-    samples = []
-    for _ in range(repeats):
-        started = time.perf_counter()
-        result = run()
-        samples.append((time.perf_counter() - started, result))
-    elapsed, result = min(samples, key=lambda sample: sample[0])
-    return result, elapsed
 
 
 def _forward(payload="KEEP PAYLOAD."):
@@ -781,7 +771,7 @@ def test_r3_t1_deep_structural_reply_extraction():
         + f'<div class="gmail_quote">{BOB}<br><blockquote>HISTORY</blockquote></div>'
         + "</div>" * 2000
     )
-    zones, elapsed = _best_of_result(lambda: segment_html_conversation(html).zones)
+    zones, elapsed = reference_seconds(lambda: segment_html_conversation(html).zones)
     assert "HISTORY" in _zone_text(zones, ZoneKind.QUOTED)
     assert "HISTORY" not in _zone_text(zones, ZoneKind.BODY)
     assert elapsed < 2
@@ -875,7 +865,7 @@ def test_r3_unlisted_dashed_label_outside_gmail_attr_is_body():
 
 def test_r4_n1_long_dashed_nonseparator_is_bounded():
     html = '<div class="gmail_quote"><div class="gmail_attr">' + '-' * 5000 + 'x</div><blockquote>q</blockquote></div>'
-    result, elapsed = _best_of_result(lambda: segment_html_conversation(html), repeats=3)
+    result, elapsed = reference_seconds(lambda: segment_html_conversation(html), repeats=3)
     assert elapsed < 0.1
     assert not any(z.kind is ZoneKind.FORWARDED_BODY for z in result.zones)
 
@@ -887,7 +877,7 @@ def test_r4_n1_empty_dashed_label_is_not_forward():
 
 def test_r4_n2_nested_attrs_are_bounded():
     html = ('<div class="gmail_quote"><div class="gmail_attr">t<br>') * 2000 + 'x:' + '</div></div>' * 2000
-    _, elapsed = _best_of_result(lambda: segment_html_conversation(html))
+    _, elapsed = reference_seconds(lambda: segment_html_conversation(html))
     assert elapsed < 1
 
 
@@ -898,7 +888,7 @@ def test_r4_n2_attr_fallback_uses_only_own_first_two_lines():
 
 def test_r4_n3_german_without_colon_is_bounded(tmp_path):
     html = '<div class="gmail_quote">Am ' + 'schrieb ' * 16000 + 'x<br>old</div>'
-    _, elapsed = _best_of_result(lambda: segment_html_conversation(html))
+    _, elapsed = reference_seconds(lambda: segment_html_conversation(html))
     assert elapsed < 0.1
     assert 'old' in _render(tmp_path, html, 'latest')[1]
 
@@ -1005,7 +995,7 @@ def test_r5_attribution_sharing_an_inline_element_with_a_later_line_stays_body()
     '<div>TOP</div><div>On Mar 5, 2026, at 10:23 AM, ' + '&lt;' * 60000 + ':</div><blockquote class="gmail_quote">QQ</blockquote>',
 ], ids=['fullwidth-german', 'lt-flood-wrapper', 'lt-flood-bare-blockquote'])
 def test_r5_long_colon_lines_never_reach_the_attribution_parsers(html):
-    zones, elapsed = _best_of_result(lambda: segment_html_conversation(html).zones)
+    zones, elapsed = reference_seconds(lambda: segment_html_conversation(html).zones)
     assert elapsed < 0.1
     assert 'schrieb' in _zone_text(zones, ZoneKind.BODY) or 'QQ' in _zone_text(zones, ZoneKind.QUOTED)
 

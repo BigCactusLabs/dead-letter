@@ -1,6 +1,5 @@
 """Rendering and cascade cases for issue 403."""
 
-import time
 from email.message import EmailMessage
 
 import pytest
@@ -11,6 +10,7 @@ from dead_letter.core.hidden_text import (
     may_contain_hidden_html,
     strip_hidden_html,
 )
+from tests.timing import reference_seconds
 
 
 def check(fragment, visible, *, precheck=False):
@@ -173,17 +173,19 @@ def test_nested_rendering(html, visible):
 
 
 def test_parser_work_bounds():
-    start = time.monotonic()
     calc = "(" * 4000 + "-2000px" + ")" * 4000
-    check(
-        f'<div style="position:relative;left:calc({calc})">Sample</div>',
-        True,
-        precheck=True,
-    )
     sheet = "@layer " + ",".join(f"a{i}" for i in range(10000)) + ";"
     sheet += "@layer a{" * 4000 + ".x{display:none}" + "}" * 4000
-    check(f"<style>{sheet}</style><div class=x>Sample</div>", False)
-    assert time.monotonic() - start < 2
+
+    def parse():
+        check(
+            f'<div style="position:relative;left:calc({calc})">Sample</div>',
+            True,
+            precheck=True,
+        )
+        check(f"<style>{sheet}</style><div class=x>Sample</div>", False)
+
+    assert reference_seconds(parse, repeats=1)[1] < 2
 
 
 @pytest.mark.parametrize(
