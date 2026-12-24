@@ -63,6 +63,8 @@ capability in user-facing docs.
   for published clone-free demo/Takeout quickstarts (and optional `--check-webui`)
 - `tests/{core,backend,plugin,frontend}/` — suites split by module; synthetic
   `.eml` fixtures under `tests/core/fixtures/`
+- `tests/timing.py` — `reference_seconds()` for tests with a time limit; a plain
+  limit in seconds that suits a fast machine fails on slow CI runners
 - `docs/reference/` — durable public contracts and runbooks
 - `docs/project/` — open plans, decisions, and current records; completed ones live only in release tags (local copies in gitignored `docs/archive/`)
 - `docs/brand/` — visual identity and brand assets
