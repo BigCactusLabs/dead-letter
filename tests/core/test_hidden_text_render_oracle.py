@@ -1184,11 +1184,23 @@ def test_f2_nested_hidden_links_take_linear_time():
     assert time.monotonic() - start < 2
 
 
+def _strip_timed(html: str) -> tuple[str, float]:
+    """Strip ``html`` three times; return the result and the lowest CPU time.
+
+    Wall-clock time would also count the wait for other test workers on a busy
+    CI runner. The limits are too close to the quadratic times to be raised.
+    """
+    cleaned, seconds = "", []
+    for _ in range(3):
+        start = time.process_time()
+        cleaned = strip_hidden_html(html, HiddenTextStats())
+        seconds.append(time.process_time() - start)
+    return cleaned, min(seconds)
+
+
 def test_f3_colliding_numeric_values_take_linear_time():
     rows = "".join(f'<p style="zoom:{k * (2**61 - 1)}">x</p>' for k in range(1, 4_001))
-    start = time.monotonic()
-    strip_hidden_html(rows, HiddenTextStats())
-    assert time.monotonic() - start < 0.5
+    assert _strip_timed(rows)[1] < 0.5
 
 
 def test_f3_cache_keys_hold_no_parsed_numbers():
@@ -1399,10 +1411,9 @@ def test_f22_empty_hidden_links_and_images_are_not_counted():
 
 def test_f23_nested_indents_take_linear_time():
     box = '<div style="text-indent:-9999px;overflow:hidden;white-space:nowrap">'
-    start = time.monotonic()
     # Every box holds all the elements before the break.
-    cleaned = strip_hidden_html(box * 4_000 + "<b></b>" * 100_000 + "X<br>" + "</div>" * 4_000, HiddenTextStats())
-    assert time.monotonic() - start < 1
+    cleaned, seconds = _strip_timed(box * 4_000 + "<b></b>" * 100_000 + "X<br>" + "</div>" * 4_000)
+    assert seconds < 1
     assert "X" in cleaned
     # Only a box around the break shows a second line.
     _assert_rendered(f"{box}SAMPLE<br>text</div>", True)

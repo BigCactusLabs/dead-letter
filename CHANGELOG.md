@@ -74,6 +74,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   persistent launcher environment to `${CLAUDE_PLUGIN_DATA}/venv-0.4.17`, and
   relocks `plugin/uv.lock`. Plugin users get the 0.4.20–0.4.21 hidden-text,
   MIME, header, calendar, and output-naming fixes plus refreshed dependencies.
+- The package metadata now lists Python 3.14 and 3.15 next to 3.12; CI tests all
+  three. The requirement is unchanged: Python 3.12 or later.
 
 ### Fixed
 
