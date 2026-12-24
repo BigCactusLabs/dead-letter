@@ -566,6 +566,11 @@ def _convert_to_stdout(args: argparse.Namespace) -> int:
     return 0
 
 
+def _stdout_is_missing() -> bool:
+    """Whether there is no stdout, or it is a closed stream."""
+    return sys.stdout is None or getattr(sys.stdout, "closed", False)
+
+
 def _stdout_is_pipe() -> bool:
     """Whether ``sys.stdout`` is backed by a pipe/FIFO."""
     if sys.stdout is None:
@@ -596,7 +601,7 @@ def _write_buffer(buffer: Any, data: bytes) -> None:
 
 def _write_text_stdout(text: str) -> None:
     """Write complete text to ``sys.stdout`` and flush; fail on unavailable, closed, or stalled streams."""
-    if sys.stdout is None or getattr(sys.stdout, "closed", False):
+    if _stdout_is_missing():
         raise OSError(errno.EBADF, "stdout is unavailable")
     buffer = getattr(sys.stdout, "buffer", None)
     if buffer is not None:
@@ -619,7 +624,7 @@ def _write_text_stdout(text: str) -> None:
 
 def _write_stdout(text: str) -> None:
     """Write ``text`` as UTF-8 bytes, whatever the locale and without newline translation."""
-    if sys.stdout is None or getattr(sys.stdout, "closed", False):
+    if _stdout_is_missing():
         raise OSError(errno.EBADF, "stdout is unavailable")
     buffer = getattr(sys.stdout, "buffer", None)
     if buffer is None:

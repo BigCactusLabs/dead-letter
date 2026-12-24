@@ -185,10 +185,15 @@ def test_python_dash_S_runs_without_site_packages(argv: list[str]) -> None:
 
 
 def test_dash_S_import_loads_no_zoneinfo_or_third_party() -> None:
+    # sys.stdlib_module_names omits some private modules, such as _missing_stdlib_info
+    # on Python 3.15, so a module file directly in the stdlib directory counts too.
     code = (
-        "import sys; import benchmarks.email_bench.qa, benchmarks.email_bench.cli; "
+        "import os, sys; import benchmarks.email_bench.qa, benchmarks.email_bench.cli; "
+        "stdlib = os.path.dirname(os.__file__); "
+        "in_stdlib = lambda m: os.path.dirname(getattr(sys.modules.get(m), '__file__', None) or '') == stdlib; "
         "mods = {m.split('.')[0] for m in sys.modules}; "
-        "extra = sorted(m for m in mods if m not in sys.stdlib_module_names and m not in ('benchmarks', '__main__')); "
+        "extra = sorted(m for m in mods if m not in sys.stdlib_module_names and not in_stdlib(m) "
+        "and m not in ('benchmarks', '__main__')); "
         "assert 'zoneinfo' not in sys.modules, 'zoneinfo imported'; "
         "assert not extra, extra"
     )

@@ -11,7 +11,7 @@ from functools import partial
 from pathlib import Path
 from typing import Never
 
-from dead_letter.backend.cli import _hide_closed_stdout
+from dead_letter.backend.cli import _discard_stdout, _hide_closed_stdout, _stdout_is_missing, _write_text_stdout
 
 
 class _ArgumentError(Exception):
@@ -149,6 +149,10 @@ def main(argv: list[str] | None = None) -> int:
         )
         options = dict(profile_name=args.profile, focus_identity=identity,
                        max_context_segments=args.max_context_segments, model=model)
+        if _stdout_is_missing():
+            # Before the source is read: a provider call would be billed and its result lost.
+            _error("analysis_stdout_unavailable", hint="Open or redirect stdout; no email was read or sent.")
+            return 1
         if is_directory:
             import asyncio
             from dead_letter.analysis import analyze_directory
@@ -181,7 +185,17 @@ def main(argv: list[str] | None = None) -> int:
             from dead_letter.analysis.service import analyze_eml
             result = asyncio.run(analyze_eml(args.input_path, provider=args.provider,
                                             allow_remote=True, config=config, **options))
-        print(json.dumps(result, ensure_ascii=True, allow_nan=False, indent=2, sort_keys=True))
+        try:
+            _write_text_stdout(json.dumps(result, ensure_ascii=True, allow_nan=False, indent=2, sort_keys=True) + "\n")
+        except OSError:
+            _discard_stdout()
+            saved = is_directory or args.output is not None
+            _error(
+                "analysis_stdout_write_failed",
+                hint="Could not write the result to stdout" + ("; saved sidecars are kept." if saved else "."),
+                discarded_fresh_result=not saved and not args.dry_run and result["execution_status"] == "succeeded",
+            )
+            return 1
         if is_directory:
             if result["status"] == "interrupted":
                 return 130

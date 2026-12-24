@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from dead_letter.backend.cli import _discard_stdout, _print_json_error, _write_text_stdout
+
 CheckStatus = Literal["ok", "err", "skip"]
 
 CORE_IMPORTS = [
@@ -211,6 +213,7 @@ def run_doctor(*, json_output: bool = False) -> int:
         check_cabinet_path(cabinet_path),
     ]
 
+    errors = sum(1 for c in checks if c.status == "err")
     if json_output:
         data = {
             "version": __version__,
@@ -222,20 +225,24 @@ def run_doctor(*, json_output: bool = False) -> int:
                 for c in checks
             ],
         }
-        print(json.dumps(data, indent=2))
+        text = json.dumps(data, indent=2)
     else:
-        print("\ndead-letter doctor\n")
+        lines = ["", "dead-letter doctor", ""]
         for c in checks:
             tag = {"ok": "[ok]  ", "err": "[err] ", "skip": "[skip]"}[c.status]
-            print(f"  {tag} {c.message}")
+            lines.append(f"  {tag} {c.message}")
             if c.fix:
-                print(f"         -> Fix: {c.fix}")
-        print()
+                lines.append(f"         -> Fix: {c.fix}")
+        lines += ["", f"{errors} issue{'s' if errors != 1 else ''} found." if errors else "All checks passed."]
+        text = "\n".join(lines)
 
-    errors = sum(1 for c in checks if c.status == "err")
-    if not json_output:
-        if errors:
-            print(f"{errors} issue{'s' if errors != 1 else ''} found.")
+    try:
+        _write_text_stdout(text + "\n")
+    except OSError as exc:
+        _discard_stdout()
+        if json_output:
+            _print_json_error("doctor_failed", "Could not write the report to stdout.", stage="doctor")
         else:
-            print("All checks passed.")
+            print(f"doctor: cannot write to stdout: {exc.strerror or exc}", file=sys.stderr)
+        return 1
     return 1 if errors else 0

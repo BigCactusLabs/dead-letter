@@ -116,6 +116,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   arguments are read, so conversions run and errors are reported as on Python
   3.12 (#429). `--help` and `--version` then print to stderr on every Python.
   The `dead-letter` command started with stdout closed was not affected.
+- `dead-letter doctor` and `dead-letter analyze` report a stdout that is missing,
+  closed or cannot be written as one stderr error and exit `1`, instead of a
+  traceback or a silent success. `analyze` checks for a missing or closed stdout
+  before it reads email or contacts the provider, so no billed result is lost
+  that way; this also applies with `--output` and `--output-dir`.
 - Rewrite and strip `cid:` destinations only on real `<img>` and `<a>` elements
   (preserving titles), leaving literal `cid:` text, alt text, titles, code, and
   non-`cid:` URLs unchanged.
