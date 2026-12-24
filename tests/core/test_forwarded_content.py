@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import random
 import re
-import time
 from email.message import EmailMessage
 from pathlib import Path
 
@@ -25,6 +24,7 @@ from dead_letter.core.html_conversation import segment_html_conversation
 from dead_letter.core.text_conversation import segment_text_conversation
 from dead_letter.core.types import ConversationZone, ConvertOptions, ThreadMode, ThreadOrder, ZoneKind
 from dead_letter.core.zone_cleanup import cleanup_zones
+from tests.timing import reference_seconds
 
 FIXTURES = Path(__file__).parent / "fixtures"
 MARKER_LINE = "---------- Forwarded message ---------"
@@ -43,16 +43,6 @@ def _positions(text: str, needles: list[str]) -> list[int]:
     positions = [text.index(needle) for needle in needles]
     assert positions == sorted(positions), positions
     return positions
-
-
-def _best_of_result(run, repeats=2):
-    samples = []
-    for _ in range(repeats):
-        started = time.perf_counter()
-        result = run()
-        samples.append((time.perf_counter() - started, result))
-    elapsed, result = min(samples, key=lambda sample: sample[0])
-    return result, elapsed
 
 
 # --- Shared marker constant -------------------------------------------------
@@ -1110,7 +1100,7 @@ def _deep_apple_chain(depth: int, filler_lines: int) -> str:
 def test_deep_nested_plain_forwards_split_in_linear_time() -> None:
     text = _deep_apple_chain(200, 100)  # about 3.3 MB
 
-    zones, elapsed = _best_of_result(
+    zones, elapsed = reference_seconds(
         lambda: segment_text_conversation(text, split_forwards=True).zones
     )
 
@@ -1209,7 +1199,7 @@ def test_many_forward_markers_convert_in_linear_time(options: dict[str, bool], t
         + "</div></div>"
     )
 
-    (_, body), elapsed = _best_of_result(
+    (_, body), elapsed = reference_seconds(
         lambda: _inline(html, tmp_path, html=True, **options)
     )
 
@@ -1221,7 +1211,7 @@ def test_cleanup_boundaries_scale_linearly() -> None:
     content = "FYI.\n\n" + f"{MARKER_LINE}\n\nFrom: Bob\n\nPAYLOAD\n-- \nSig\n\n" * 16000
     zone = ConversationZone(kind=ZoneKind.FORWARDED_BODY, content=content, source_kind="plain")
 
-    cleaned, elapsed = _best_of_result(
+    cleaned, elapsed = reference_seconds(
         lambda: cleanup_zones([zone], ConvertOptions(strip_signatures=True))
     )
 

@@ -42,13 +42,3 @@ jobs:
           lscpu | grep "Model name"
           uv run --locked --no-sync pytest -n auto --dist=worksteal -q -p assertvals -o enable_assertion_pass_hook=true tests/core tests/backend | tail -15 || true
           uv run --locked --no-sync python .timing-probe/rank.py .timing-probe/names.json 0 /tmp/vals-ci.jsonl
-  mac:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, macos-15, macos-26, macos-15-intel]
-        sample: [1, 2]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 5
-    steps:
-      - run: sw_vers && uname -m

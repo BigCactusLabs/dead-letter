@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import math
-import time
 from email.message import EmailMessage
 from pathlib import Path
 
@@ -30,6 +29,7 @@ from dead_letter.core.hidden_text import (
     HiddenTextStats,
     strip_hidden_html,
 )
+from tests.timing import reference_seconds
 
 
 def _write_eml(tmp_path: Path, name: str, *, html: str | None = None, plain: str = "") -> Path:
@@ -217,7 +217,7 @@ def test_4000_nested_divs_linear_and_no_recursion_error() -> None:
         + '<span style="display:none">HIDDEN_DEEP</span>Visible leaf'
         + "</div>" * depth
     )
-    (cleaned, stats), elapsed = _best_of_result(lambda: _strip(html))
+    (cleaned, stats), elapsed = reference_seconds(lambda: _strip(html))
     elapsed_ms = elapsed * 1000
 
     assert elapsed_ms < 250.0
@@ -261,7 +261,7 @@ def test_f3_malformed_style_tags_precheck_stays_linear() -> None:
     from dead_letter.core.hidden_text import may_contain_hidden_html
 
     evil = "<style>" * 4000 + "a<b" + "</style>"
-    found, elapsed = _best_of_result(lambda: may_contain_hidden_html(evil), repeats=3)
+    found, elapsed = reference_seconds(lambda: may_contain_hidden_html(evil), repeats=3)
     assert found is True
     assert elapsed * 1000 < 50.0
 
@@ -407,16 +407,6 @@ def test_f11_cid_only_duplicated_inside_hidden_subtree_is_excluded(tmp_path: Pat
 def _strip(html: str) -> tuple[str, HiddenTextStats]:
     stats = HiddenTextStats()
     return strip_hidden_html(html, stats), stats
-
-
-def _best_of_result(run, repeats=2):
-    samples = []
-    for _ in range(repeats):
-        started = time.perf_counter()
-        result = run()
-        samples.append((time.perf_counter() - started, result))
-    elapsed, result = min(samples, key=lambda sample: sample[0])
-    return result, elapsed
 
 
 @pytest.mark.parametrize(
@@ -627,8 +617,7 @@ def test_sheets_over_the_work_bounds_are_ignored_as_a_whole(monkeypatch: pytest.
 
 
 def test_hostile_sheets_stay_bounded() -> None:
-    # Time limits sit well above shared CI runners' speed; each case took tens
-    # of seconds or more before its bound existed.
+    # Each case took tens of seconds or more before its bound existed.
     from dead_letter.core.hidden_text import may_contain_hidden_html
 
     def timed(html: str) -> tuple[str, HiddenTextStats, float]:
@@ -636,7 +625,7 @@ def test_hostile_sheets_stay_bounded() -> None:
             may_contain_hidden_html(html)
             return _strip(html)
 
-        (cleaned, stats), elapsed = _best_of_result(run)
+        (cleaned, stats), elapsed = reference_seconds(run)
         return cleaned, stats, elapsed * 1000
 
     # Within the bounds a deep tree is resolved, descendant selectors included.
@@ -693,7 +682,7 @@ def test_precheck_never_rules_out_what_the_walk_would_strip() -> None:
         assert "PAYLOAD" not in cleaned, html[:60]
         assert stats.count == 1
     # Linear on repeated declarations without terminators.
-    _, elapsed = _best_of_result(
+    _, elapsed = reference_seconds(
         lambda: may_contain_hidden_html("<p>" + "font:x " * 200000 + "</p>")
     )
     assert elapsed * 1000 < 3000.0
@@ -1231,7 +1220,7 @@ def test_long_opacity_number_converts_end_to_end(tmp_path: Path) -> None:
 
 def test_opacity_number_parsing_is_linear() -> None:
     html = '<p style="opacity:0.' + "1" * 1_000_000 + '">PAYLOAD</p>'
-    (cleaned, _stats), elapsed = _best_of_result(lambda: _strip(html))
+    (cleaned, _stats), elapsed = reference_seconds(lambda: _strip(html))
     assert "PAYLOAD" in cleaned
     assert elapsed * 1000 < 3000.0
 

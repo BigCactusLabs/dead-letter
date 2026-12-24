@@ -4,6 +4,7 @@ import pytest
 
 from dead_letter.core import hidden_text as css
 from dead_letter.core._html_parser import parse_html
+from tests.timing import reference_seconds
 
 
 def _assert_declaration(prop, value, valid):
@@ -418,14 +419,11 @@ def test_long_font_size_under_parents_of_different_sizes(term):
 
 
 def test_time_for_an_image_value_does_not_grow_with_its_nesting():
-    from time import perf_counter
-
     seconds = {}
     for depth in (1, 31, 5_000):
         value = "-webkit-cross-fade(" * depth + "x " * 100_000 + ",url(x),50%)" * depth
-        start = perf_counter()
-        assert _shown(f"background:{value};color:#fff", False)
-        seconds[depth] = perf_counter() - start
+        shown, seconds[depth] = reference_seconds(lambda: _shown(f"background:{value};color:#fff", False))
+        assert shown
     assert max(seconds.values()) < 4 * seconds[1] + 0.5
 
 
@@ -512,17 +510,15 @@ def test_font_size_relative_to_the_parent_has_a_limited_number_of_steps(declarat
     "calc(1px + " + "mod(1em,3px) + " * 1_250 + "1px)",
 ], ids=["product", "sign", "mod"])
 def test_time_for_a_font_size_does_not_grow_with_the_number_of_uncertain_parents(value):
-    from time import perf_counter
-
     def seconds(step):
         rows = "".join(f'<b style="font-size:{10 + n * step}px"><small><i>Index</i></small></b>' for n in range(100))
-        start = perf_counter()
-        result = css.strip_hidden_html(f"<style>i{{font-size:{value}}}</style>{rows}", css.HiddenTextStats())
+        html = f"<style>i{{font-size:{value}}}</style>{rows}"
+        result, elapsed = reference_seconds(lambda: css.strip_hidden_html(html, css.HiddenTextStats()))
         assert result.count("Index") == 100
-        return perf_counter() - start
+        return elapsed
 
     # One parent size against 100 of them.
-    assert min(seconds(0.001) for _ in range(2)) < 2 * min(seconds(0) for _ in range(2)) + 0.1
+    assert seconds(0.001) < 2 * seconds(0) + 0.1
 
 
 @pytest.mark.parametrize("tag", ["</\u017ftyle>", "</style\u00a0>", "</style\v>", "</style\u2003>"])
