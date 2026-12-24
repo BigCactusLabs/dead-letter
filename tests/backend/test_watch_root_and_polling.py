@@ -18,6 +18,8 @@ from dead_letter.backend.filesystem import FilesystemBrowser
 from dead_letter.backend.schemas import JobCreateRequest
 from dead_letter.backend.watch import WatchManager
 
+from .helpers import report_other_hard_link
+
 
 class _Jobs:
     """Job creator stub whose Cabinet can move during a Watch session."""
@@ -115,6 +117,33 @@ def test_watch_root_ignores_unstatable_ancestors(inbox: Path, monkeypatch: pytes
 
     monkeypatch.setattr(Path, "stat", flaky_stat)
     assert root.relative(alias / "locked" / "a.eml") == Path("locked/a.eml")
+
+
+def test_watch_root_keeps_hard_links_apart(inbox: Path) -> None:
+    first = inbox / "First.eml"
+    first.write_bytes(b"Subject: hi\n\n")
+    (inbox / "sub").mkdir()
+    others = [inbox / "Second.eml", inbox / "sub" / "First.eml"]
+    for other in others:
+        os.link(first, other)
+    root = watch._WatchRoot(inbox)
+    for path in (first, *others, *reversed(others), first):
+        assert root.key(path) == path
+    # A case alias still maps to the spelling on disk.
+    alias = _case_alias(first)
+    os.close(os.open(first, os.O_RDONLY))
+    assert root.key(alias) == first
+
+
+def test_watch_root_key_survives_macos_reporting_another_hard_link(
+    inbox: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    part, final = inbox / ".upload-1.part", inbox / "hello.eml"
+    part.write_bytes(b"Subject: hi\n\n")
+    os.link(part, final)
+    reported = report_other_hard_link(monkeypatch, lambda: [part])
+    assert watch._WatchRoot(inbox).key(final) == final
+    assert part.name in reported
 
 
 def test_registration_path_uses_the_os_spelling(inbox: Path) -> None:

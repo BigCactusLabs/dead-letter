@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import os
 import re
+import sys
+from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 from httpx import AsyncClient
@@ -32,3 +35,28 @@ def make_home_indeterminate(monkeypatch: pytest.MonkeyPatch, user: str = UNKNOWN
         return real(path)
 
     monkeypatch.setattr(os.path, "expanduser", expanduser)
+
+
+def report_other_hard_link(monkeypatch: pytest.MonkeyPatch, others: Callable[[], list[Path]]) -> list[str]:
+    """Make macOS answer F_GETPATH with another hard link of the open file.
+
+    Opening that link just before the query, as an indexer or virus scanner may,
+    is enough. Returns the list of names macOS reports from now on.
+    """
+    if sys.platform != "darwin":
+        pytest.skip("F_GETPATH is macOS-only")
+    import fcntl
+
+    real, reported = fcntl.fcntl, []
+
+    def fcntl_after_other_open(fd, cmd, arg=0):
+        if cmd != fcntl.F_GETPATH:
+            return real(fd, cmd, arg)
+        for other in others():
+            os.close(os.open(other, os.O_RDONLY))
+        answer = real(fd, cmd, arg)
+        reported.append(Path(os.fsdecode(answer.split(b"\0", 1)[0])).name)
+        return answer
+
+    monkeypatch.setattr(fcntl, "fcntl", fcntl_after_other_open)
+    return reported

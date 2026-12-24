@@ -126,6 +126,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Ctrl-C, SIGTERM or SIGHUP during a `--mbox-timeout` import no longer
   occasionally hangs the command for good, or ends it before it has stopped the
   message worker (macOS and Linux).
+- On macOS, a file uploaded in the web UI while Watch is running on the Inbox is
+  no longer occasionally submitted a second time by Watch. macOS could report the
+  upload's temporary `.part` name for the finished file, so Watch did not
+  recognize it. Hard links to one file in a watched folder are now also told
+  apart.
 - Rewrite and strip `cid:` destinations only on real `<img>` and `<a>` elements
   (preserving titles), leaving literal `cid:` text, alt text, titles, code, and
   non-`cid:` URLs unchanged.
