@@ -11,6 +11,8 @@ from functools import partial
 from pathlib import Path
 from typing import Never
 
+from dead_letter.backend.cli import _hide_closed_stdout
+
 
 class _ArgumentError(Exception):
     def __init__(self, code: str = "invalid_analysis_arguments") -> None:
@@ -72,13 +74,14 @@ def _error(code: str, *, hint: str | None = None, discarded_fresh_result: bool =
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = _Parser(
-        prog="dead-letter analyze", allow_abbrev=False,
-        description="Experimental BYOK analysis. Normalized text is sent remotely unless --dry-run is used.",
-    )
-    add_arguments(parser)
     try:
-        args = parser.parse_args(argv)
+        with _hide_closed_stdout():
+            parser = _Parser(
+                prog="dead-letter analyze", allow_abbrev=False,
+                description="Experimental BYOK analysis. Normalized text is sent remotely unless --dry-run is used.",
+            )
+            add_arguments(parser)
+            args = parser.parse_args(argv)
     except _ArgumentError as exc:
         _error(exc.code, hint="Use dead-letter analyze --help.")
         return 2

@@ -111,6 +111,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `![alt](url)` or `!` directly before a link) so literal text never renders as
   an image across CommonMark and GFM readers, while keeping ordinary emphasis,
   code spans, bare URLs, and real links and images intact.
+- On Python 3.14, calling the CLI (`dead_letter.backend.cli.main()`) while
+  `sys.stdout` is a closed stream no longer raises `ValueError` before the
+  arguments are read, so conversions run and errors are reported as on Python
+  3.12 (#429). `--help` and `--version` then print to stderr on every Python.
+  The `dead-letter` command started with stdout closed was not affected.
 - Rewrite and strip `cid:` destinations only on real `<img>` and `<a>` elements
   (preserving titles), leaving literal `cid:` text, alt text, titles, code, and
   non-`cid:` URLs unchanged.

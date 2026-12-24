@@ -43,10 +43,12 @@ python scripts/verify.py full --suite types
 
 `--suite` is repeatable and also accepts `metadata`. Core/backend/plugin/
 frontend/types run as independent CI jobs, so a Python failure cannot hide the
-JavaScript result. The `test` status is an aggregate that requires those five
-jobs plus `packaging` and `email-bench-windows`. CI jobs also run
-[source-import provenance](ci-provenance.md) and a synthetic MBOX audit
-outside `verify.py`.
+JavaScript result. `core` and `backend` each run on Python 3.12, the oldest
+supported version, and 3.14, which the Homebrew formula uses; the other jobs use
+3.12. A local run tests only the Python in the synced environment. The `test`
+status is an aggregate that requires those five jobs plus `packaging` and
+`email-bench-windows`. CI jobs also run [source-import
+provenance](ci-provenance.md) and a synthetic MBOX audit outside `verify.py`.
 
 Individual commands remain listed in [Contributing](../../CONTRIBUTING.md).
 Source Python checks use `uv run --locked --no-sync pytest -n auto --dist=worksteal`:
