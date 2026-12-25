@@ -703,8 +703,9 @@ def test_one_other_text_is_the_whole_body(tmp_path):
 
 def test_other_texts_recovered_after_the_closing_boundary_are_one_blank_line_apart(tmp_path):
     raw = _multipart(_CSV_TEXT) + b"--outside\r\n" + _MD + b"\r\n--outside--\r\n"
-    _, _, _, body = _bundle(tmp_path, raw)
+    result, _, _, body = _bundle(tmp_path, raw)
     assert body == "CSVTEXT\n\nMDTEXT"
+    assert result.attachments == []
 
 
 def test_other_texts_of_an_attached_message_are_one_blank_line_apart(tmp_path):
@@ -715,6 +716,13 @@ def test_other_texts_of_an_attached_message_are_one_blank_line_apart(tmp_path):
 
 
 _PDF_BYTES = b"%PDF-1.4\n%\xc4\xe5\xf2\xe5"
+
+
+def _late(*parts: bytes, late: list[bytes], subtype: str = "mixed") -> bytes:
+    """A message with the parts of ``late`` after its closing boundary."""
+    return _multipart(*parts, subtype=subtype) + b"".join(
+        b"--outside\r\n" + part + b"\r\n" for part in late
+    ) + b"--outside--\r\n"
 
 
 def _bare_part(content_type: str, payload: bytes, extra: bytes = b"") -> bytes:
@@ -959,8 +967,12 @@ def test_unreadable_part_that_is_not_listed_stays_in_the_body(tmp_path):
     shapes = {
         # The outer message lists no parts of a base64 forward.
         "encoded": _multipart(_COVER, _bare_part("message/rfc822", _ROOT + pdf)),
-        # Nor any part that exists only after the closing boundary.
-        "epilogue": _multipart(_CSV_TEXT) + b"--outside\r\n" + pdf + b"\r\n--outside--\r\n",
+        # Nor any part of a forward that exists only after the closing boundary.
+        "late forward": _late(_COVER, late=[b"Content-Type: message/rfc822\r\n\r\n" + _ROOT + pdf]),
+        # Nor any part after the closing boundary of a forward.
+        "late in a forward": _multipart(
+            _COVER, b"Content-Type: message/rfc822\r\n\r\n" + _late(_CSV_TEXT, late=[pdf]).replace(b"outside", b"inside"),
+        ),
         # The payload cannot be decoded, so no file is written.
         "undecodable": _ROOT + b"Content-Type: application/pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBER",
     }
@@ -1196,3 +1208,570 @@ def test_raw_and_folded_declared_names_are_read_once(ctype, parameter, expected)
 def test_attached_message_slug_decodes_a_word_that_touches_text():
     part = b"Content-Type: message/rfc822\r\n\r\nSubject: x=?utf-8?b?SGk=?=\r\n\r\ninner"
     assert parse_eml_bytes(_multipart(_COVER, part), source="slug.eml").attachments == ["xhi.eml"]
+
+
+_CALENDAR = b"Content-Type: text/calendar\r\n\r\n" + _ICS
+_INLINE = b"Content-Disposition: inline\r\n"
+
+
+def _files(result) -> list[tuple[str, bytes]]:
+    return [(path.name, path.read_bytes()) for path in result.attachments]
+
+
+@pytest.mark.parametrize("text", [_plain(b"COVER"), _html(b"<p>COVER</p>")])
+@pytest.mark.parametrize(("disposition", "prefix"), [(b"", "attachment"), (_INLINE, "inline")])
+def test_unnamed_parts_after_the_closing_boundary_are_kept_before_source_deletion(tmp_path, text, disposition, prefix):
+    payloads = {
+        "application/pdf": _PDF_BYTES, "text/csv": _CSV, "text/calendar": _ICS, "image/png": _PNG,
+        "application/octet-stream": b"\x00\xff", "application/json": b"{}", "text/markdown": b"MDTEXT",
+        "text/tab-separated-values": b"a\tb",
+    }
+    raw = _late(text, late=[_bare_part(kind, data, disposition) for kind, data in payloads.items()])
+    result, diag, front, body = _bundle(tmp_path, raw, handling="delete")
+    suffixes = [".pdf", ".csv", ".ics", ".png", ".bin", ".json", ".md", ".bin"]
+    names = [f"{prefix}-{number}{suffix}" for number, suffix in enumerate(suffixes, 1)]
+    assert body == "COVER"
+    assert _files(result) == list(zip(names, payloads.values(), strict=True))
+    assert front["attachments"] == names
+    assert front["calendar"] == ["Planning"]
+    assert diag["attachments"] == {"referenced": 8, "retained": 8}
+    assert "attachment_discarded_with_source_deleted" not in {warning["code"] for warning in diag["warnings"]}
+    assert not result.source.exists()
+
+
+@pytest.mark.parametrize(
+    ("late", "shown", "files"),
+    [
+        (_CSV_TEXT, "MDTEXT\n\nCSVTEXT", []),
+        (_bare_part("application/pdf", _PDF_BYTES), "MDTEXT", [("attachment-1.pdf", _PDF_BYTES)]),
+        (_bare_part("application/pdf", _PDF_BYTES, _INLINE), "MDTEXT", [("inline-1.pdf", _PDF_BYTES)]),
+        (_bare_part("image/png", _PNG), "MDTEXT", [("attachment-1.png", _PNG)]),
+        (_bare_part("application/json", b"{}"), "MDTEXT\n\n{}", [("attachment-1.json", b"{}")]),
+        (
+            _bare_part("application/xml", b"<a>caf\xc3\xa9</a>"), "MDTEXT\n\n&lt;a&gt;café&lt;/a&gt;",
+            [("attachment-1.xml", b"<a>caf\xc3\xa9</a>")],
+        ),
+        # A calendar part keeps other text out of the body, which is then listed.
+        (_CALENDAR, "", [("attachment-1.md", b"MDTEXT"), ("attachment-2.ics", _ICS)]),
+        (
+            _CALENDAR.replace(b"calendar", b"calendar; name=a.ics"), "",
+            [("a.ics", _ICS), ("attachment-2.md", b"MDTEXT")],
+        ),
+    ],
+)
+def test_part_after_the_closing_boundary_without_a_plain_or_html_body(tmp_path, late, shown, files):
+    result, diag, front, body = _bundle(tmp_path, _late(_MD, late=[late]))
+    assert body == shown
+    assert _files(result) == files
+    assert front.get("calendar") == (["Planning"] if b"text/calendar" in late else None)
+    counts = {"referenced": len(files), "retained": len(files)} if files else None
+    assert diag.get("attachments") == counts
+
+
+@pytest.mark.parametrize("subtype", ["csv", "markdown"])
+@pytest.mark.parametrize(
+    ("shown", "listed"),
+    [
+        (_html(b"<p>COVER</p>"), False),
+        (_plain(b"COVER"), False),
+        (_html(b"<p hidden>x</p>"), True),
+        (_plain(b" "), True),
+    ],
+)
+def test_late_rendition_of_a_shown_body_stays_unlisted(tmp_path, subtype, shown, listed):
+    text = _text_part(subtype, b"RENDITION")
+    shapes = {
+        "text late": _late(shown, late=[text], subtype="alternative"),
+        "body late": _late(text, late=[shown], subtype="alternative"),
+        "both late": _late(_bare_part("image/png", _PNG), late=[text, shown], subtype="alternative"),
+        "nested": _late(_COVER, late=[_alternative(text, shown)]),
+    }
+    for name, raw in shapes.items():
+        (tmp_path / name).mkdir()
+        result, _, _, _ = _bundle(tmp_path / name, raw)
+        texts = [path.read_bytes() for path in result.attachments if path.suffix != ".png"]
+        assert texts == ([b"RENDITION"] if listed else []), name
+    # Beside a body, and not a rendition of it.
+    result, _, _, _ = _bundle(tmp_path, _late(shown, late=[text]))
+    assert [path.read_bytes() for path in result.attachments] == [b"RENDITION"]
+
+
+_LISTED_BY_MAIL_PARSER = {
+    "name": _NAMED_PDF,
+    "attachment disposition": _bare_part("application/pdf", b"PDF", b"Content-Disposition: attachment\r\n"),
+    "Content-ID": _bare_part("image/png", _PNG, b"Content-ID: <plot@example.org>\r\n"),
+    "calendar name": _CALENDAR.replace(b"calendar", b"calendar; name=a.ics"),
+    "calendar Content-ID": _CALENDAR.replace(b"\r\n", b"\r\nContent-ID: <c@example.org>\r\n", 1),
+    "rtf": _bare_part("text/rtf", b"{rtf}"),
+    "application/rtf": _bare_part("application/rtf", b"{rtf}"),
+    "forward": b"Content-Type: message/rfc822\r\n\r\nSubject: fw\r\n\r\nInner",
+    "report": b"Content-Type: message/delivery-status\r\n\r\nReporting-MTA: dns; x\r\n",
+    "headers": b"Content-Type: text/rfc822-headers\r\n\r\nSubject: x\r\n",
+    "fragment": b"Content-Type: message/partial; id=x; number=1\r\n\r\nSubject: F\r\n\r\nFRAGMENT",
+}
+
+
+@pytest.mark.parametrize("payloads", [True, False])
+@pytest.mark.parametrize("cover", [_COVER, _CSV_TEXT])
+@pytest.mark.parametrize("late", _LISTED_BY_MAIL_PARSER.values(), ids=_LISTED_BY_MAIL_PARSER)
+def test_late_part_that_is_already_listed_is_kept_once(late, cover, payloads):
+    # An unnamed PDF beside it takes the path that merges the two inventories.
+    for extra in ([], [_bare_part("application/pdf", _PDF_BYTES)]):
+        parsed = parse_eml_bytes(
+            _late(cover, late=[late, *extra]), source="late.eml", include_attachment_payloads=payloads,
+        )
+        listed = [name for name in parsed.attachments if not name.endswith(".csv")]
+        assert len(listed) == 1 + len(extra)
+
+
+def test_equal_parts_on_both_sides_of_the_closing_boundary_are_all_kept(tmp_path):
+    pdf = _bare_part("application/pdf", _PDF_BYTES)
+    equal = [pdf, _CSV_TEXT, _CALENDAR, _bare_part("text/rtf", b"{rtf}")]
+    result, diag, front, _ = _bundle(tmp_path, _late(_COVER, *equal, late=equal))
+    assert Counter(path.suffix for path in result.attachments) == {".pdf": 2, ".csv": 2, ".ics": 2, ".rtf": 2}
+    assert front["calendar"] == ["Planning"] * 2
+    assert diag["attachments"] == {"referenced": 8, "retained": 8}
+
+
+@pytest.mark.parametrize("payloads", [True, False])
+def test_late_part_beside_an_equal_one_that_mail_parser_lists_is_kept(payloads):
+    listed = _bare_part("application/pdf", _PDF_BYTES, b"Content-Disposition: attachment\r\n")
+    bare = _bare_part("application/pdf", _PDF_BYTES)
+    for raw in (_late(_COVER, late=[listed, bare]), _late(_COVER, bare, late=[listed]), _late(_COVER, listed, late=[bare])):
+        parsed = parse_eml_bytes(raw, source="late.eml", include_attachment_payloads=payloads)
+        assert parsed.attachments == ["attachment-1.pdf", "attachment-2.pdf"]
+
+
+@pytest.mark.parametrize("subtype", ["plain", "html"])
+def test_late_text_file_leaves_other_text_as_the_body(tmp_path, subtype):
+    file = f"Content-Type: text/{subtype}\r\nContent-Disposition: attachment; filename=note\r\n\r\nFILE".encode()
+    result, _, _, body = _bundle(tmp_path, _late(_MD, late=[file, _CSV_TEXT]))
+    assert body == "MDTEXT\n\nCSVTEXT"
+    assert _files(result) == [("note", b"FILE")]
+
+
+def test_late_content_id_part_resolves_as_sent(tmp_path):
+    cid = "e\u0301@example.org"
+    image = _bare_part("image/png", _PNG, f"Content-ID: <{cid}>\r\n".encode())
+    raw = _late(_html(f'<img alt="Chart" src="cid:{cid}">'.encode()), late=[image, _bare_part("image/png", _PNG)])
+    parsed = parse_eml_bytes(raw, source="late.eml")
+    assert parsed.inline_cid_to_filename == {cid: "inline-1.png"}
+    assert list(parsed.inline_cid_to_data_uri) == [cid]
+    assert parsed.attachments == ["inline-1.png", "attachment-2.png"]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_late_calendar_summary_is_optional(tmp_path, enabled):
+    result, _, front, body = _bundle(
+        tmp_path, _late(_COVER, late=[_CALENDAR]), options=ConvertOptions(no_calendar_summary=not enabled),
+    )
+    assert body == "Cover note."
+    assert front.get("calendar") == (["Planning"] if enabled else None)
+    assert _files(result) == [("attachment-1.ics", _ICS)]
+
+
+def test_late_parts_are_listed_without_being_decoded(monkeypatch):
+    raw = _late(
+        _COVER, late=[_bare_part("application/pdf", _PDF_BYTES), _CSV_TEXT, _bare_part("application/ics", _ICS)],
+    )
+    calls = _count_part_decodes(monkeypatch)
+    parsed = _parse_names_only(raw)
+    assert parsed.attachments == ["attachment-1.pdf", "attachment-2.csv", "attachment-3.ics"]
+    assert (parsed.attachment_parts, parsed.calendar_parts) == ([], [])
+    assert calls == {}
+
+
+@pytest.mark.parametrize("handling", ["delete", "copy"])
+def test_undecodable_late_part_is_reported(tmp_path, handling):
+    broken = b"Content-Type: application/pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nQ"
+    result, diag, front, body = _bundle(tmp_path, _late(_COVER, late=[broken]), handling=handling)
+    assert body == "Cover note."
+    assert (result.attachments, front["attachments"]) == ([], [])
+    assert diag["attachments"] == {"referenced": 1, "retained": 0}
+    messages = [warning["message"] for warning in diag["warnings"]]
+    assert any("'attachment-1.pdf' has no decodable payload" in message for message in messages)
+    codes = {warning["code"] for warning in diag["warnings"]}
+    assert ("attachment_discarded_with_source_deleted" in codes) == (handling == "delete")
+
+
+@pytest.mark.parametrize("semicolons", [1, 51])
+def test_unnamed_parts_of_a_late_nested_multipart_are_kept(tmp_path, semicolons):
+    """With 51 the boundary does not fit the header limits and is restored."""
+    inner = (
+        b"Content-Type: multipart/mixed" + b";" * semicolons + b" boundary=in\r\n\r\n"
+        + b"".join(b"--in\r\n" + part + b"\r\n" for part in (_bare_part("application/pdf", _PDF_BYTES), _CSV_TEXT, _CALENDAR))
+        + b"--in--"
+    )
+    outer = b"Content-Type: multipart/mixed; boundary=mid\r\n\r\n--mid\r\n" + inner + b"\r\n--mid\r\n" + _MD + b"\r\n--mid--"
+    result, _, front, body = _bundle(tmp_path, _late(_COVER, late=[outer]))
+    assert body == "Cover note."
+    assert _files(result) == [
+        ("attachment-1.pdf", _PDF_BYTES), ("attachment-2.csv", b"CSVTEXT"), ("attachment-3.ics", _ICS),
+        ("attachment-4.md", b"MDTEXT"),
+    ]
+    assert front["calendar"] == ["Planning"]
+
+
+def _boundary_clash(before: bytes, *parts: bytes) -> bytes:
+    """``parts`` in a multipart whose first delimiter closes the one around it."""
+    return (
+        _ROOT + b"Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n" + before
+        + b'\r\n--b\r\nContent-Type: multipart/mixed; boundary="b--"\r\n\r\n'
+        + b"".join(b"--b--\r\n" + part + b"\r\n" for part in parts) + b"--b----\r\n--b--\r\n"
+    )
+
+
+def test_unnamed_parts_behind_a_boundary_clash_are_kept(tmp_path):
+    parts = _bare_part("application/pdf", _PDF_BYTES), _CSV_TEXT, _CALENDAR, _NAMED_PDF
+    result, _, front, body = _bundle(tmp_path, _boundary_clash(_COVER, *parts), handling="delete")
+    assert body == "Cover note."
+    assert _files(result) == [
+        ("a.pdf", b"PDF"), ("attachment-2.pdf", _PDF_BYTES), ("attachment-3.csv", b"CSVTEXT"), ("attachment-4.ics", _ICS),
+    ]
+    assert front["calendar"] == ["Planning"]
+
+
+def test_text_behind_a_boundary_clash_is_still_shown(tmp_path):
+    png = _bare_part("image/png", _PNG)
+    result, _, _, body = _bundle(tmp_path, _boundary_clash(png, _plain(b"INNER"), _CALENDAR))
+    assert body == "INNER"
+    assert [path.suffix for path in result.attachments] == [".png", ".ics"]
+    # The same with other text, which ends in one place.
+    pdf = _bare_part("application/pdf", _PDF_BYTES)
+    result, _, _, body = _bundle(tmp_path, _boundary_clash(png, _CSV_TEXT, pdf))
+    assert body == "CSVTEXT"
+    assert [path.suffix for path in result.attachments] == [".png", ".pdf"]
+
+
+@pytest.mark.parametrize("late_text", [True, False])
+def test_text_shown_in_a_late_forward_does_not_hide_another_forwards_part(late_text):
+    forward = b"Content-Type: message/rfc822\r\n\r\n"
+    listed = forward + _multipart(_COVER, _CSV_TEXT).replace(b"outside", b"inside")
+    if late_text:
+        raw = _late(_COVER, listed, late=[forward + _ROOT + _CSV_TEXT])
+    else:
+        # The text is after the closing boundary of a forward.
+        shown = _late(_MD, late=[_CSV_TEXT]).replace(b"outside", b"inside")
+        raw = _multipart(_COVER, listed, forward + shown)
+    parsed = parse_eml_bytes(raw, source="outer.eml")
+    assert "CSVTEXT" in parsed.embedded_messages[1].text_body
+    assert [part.payload for part in parsed.attachment_parts].count(b"CSVTEXT") == 1
+
+
+def test_unnamed_parts_of_a_late_forward_are_kept_in_its_file(tmp_path):
+    inner = _multipart(_COVER, _bare_part("application/pdf", _PDF_BYTES), _CSV_TEXT).replace(b"outside", b"inside")
+    result, _, _, body = _bundle(tmp_path, _late(_plain(b"OUTER"), late=[b"Content-Type: message/rfc822\r\n\r\n" + inner]))
+    assert "Cover note." in body and "CSVTEXT" not in body
+    assert [path.name for path in result.attachments] == ["cover.eml"]
+    assert result.attachments[0].read_bytes() == inner.removesuffix(b"\r\n") + b"\r\n"
+
+
+_PDF = _bare_part("application/pdf", _PDF_BYTES)
+_FORWARD = b"Content-Type: message/rfc822\r\n\r\nSubject: F\r\n\r\nFORWARDED"
+_REPORT = b"Content-Type: message/delivery-status\r\n\r\nReporting-MTA: dns; x\r\n\r\nAction: failed\r\n"
+_NOTE = b"Content-Type: text/plain; name=note.txt\r\n"
+_LONG_BOUNDARY = b"x" * 2001
+_ONLY_MAIL_PARSER_SPLITS = {
+    "latin-1": (b'"C\xe9"', b"C\xe9"),
+    "utf-8": ('"Cé"'.encode(), "Cé".encode()),
+    "over the header limit": (_LONG_BOUNDARY, _LONG_BOUNDARY),
+}
+
+
+def _payloads(result) -> list[bytes]:
+    return [path.read_bytes() for path in result.attachments]
+
+
+@pytest.mark.parametrize("wrap", [lambda part: _late(_COVER, late=[part]), lambda part: _boundary_clash(_COVER, part)])
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("boundary", _ONLY_MAIL_PARSER_SPLITS.values(), ids=_ONLY_MAIL_PARSER_SPLITS)
+def test_recovered_parts_of_a_multipart_only_mail_parser_splits_are_kept(tmp_path, wrap, nested, boundary):
+    inner = _divergent_multipart(*boundary, _PDF, _CSV_TEXT, _CALENDAR, _NAMED_PDF, _FORWARD)
+    if nested:
+        inner = _divergent_multipart(b"mid", b"mid", inner, _MD)
+    result, diag, front, body = _bundle(tmp_path, wrap(inner), handling="delete")
+    expected = [_PDF_BYTES, b"CSVTEXT", _ICS, b"PDF", b"Subject: F\r\n\r\nFORWARDED"] + [b"MDTEXT"] * nested
+    assert Counter(_payloads(result)) == Counter(expected)
+    assert front["calendar"] == ["Planning"]
+    assert body.startswith("Cover note.") and "FORWARDED" in body
+    assert "CSVTEXT" not in body
+    assert diag["attachments"] == {"referenced": len(expected), "retained": len(expected)}
+
+
+def test_rendition_in_a_late_multipart_only_mail_parser_splits_stays_unlisted(tmp_path):
+    late = _divergent_multipart(b'"C\xe9"', b"C\xe9", _plain(b"SHOWN"), _CSV_TEXT, _PDF)
+    late = late.replace(b"multipart/mixed", b"multipart/alternative")
+    result, _, _, body = _bundle(tmp_path, _late(_COVER, late=[late]))
+    assert "SHOWN" in body
+    assert _payloads(result) == [_PDF_BYTES]
+
+
+@pytest.mark.parametrize("payloads", [True, False])
+def test_parts_of_a_forward_in_a_multipart_only_mail_parser_splits_are_not_listed(payloads):
+    forward = b"Content-Type: message/rfc822\r\n\r\n" + _multipart(_COVER, _PDF, _CSV_TEXT).replace(b"outside", b"inside")
+    raw = _late(_COVER, late=[_divergent_multipart(b'"C\xe9"', b"C\xe9", forward, _MD)])
+    parsed = parse_eml_bytes(raw, source="late.eml", include_attachment_payloads=payloads)
+    assert parsed.attachments == ["cover.eml", "attachment-2.md"]
+
+
+@pytest.mark.parametrize("branch", [(b"C D", b"C D"), (b"C D", b"C"), (b'"C\xe9"', b"C\xe9")])
+def test_parsers_that_disagree_elsewhere_do_not_lose_parts_behind_a_boundary_clash(tmp_path, branch):
+    before = _divergent_multipart(*branch, _COVER)
+    result, _, _, body = _bundle(tmp_path, _boundary_clash(before, _PDF, _CSV_TEXT))
+    if branch == (b"C D", b"C"):
+        # As without the clash, mail-parser finds no plain text, so other text is the body.
+        assert body.endswith("CSVTEXT")
+        assert _payloads(result) == [_PDF_BYTES]
+    else:
+        assert body == "Cover note."
+        assert _payloads(result) == [_PDF_BYTES, b"CSVTEXT"]
+
+
+_READINGS = {
+    "clash": lambda part: _boundary_clash(_COVER, part),
+    "late": lambda part: _late(_COVER, late=[part]),
+}
+
+
+@pytest.mark.parametrize("payloads", [True, False])
+@pytest.mark.parametrize("wrap", _READINGS.values(), ids=_READINGS)
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (_CSV_TEXT, _NAMED_PDF),
+        # Alike but for their bytes, or their name.
+        (_bare_part("application/pdf", b"ONE"), _bare_part("application/pdf", b"TWO")),
+        (_pdf_part(b"a.pdf", b"ONE"), _pdf_part(b"a.pdf", b"TWO")),
+        (_pdf_part(b"a.pdf", b"ONE"), _pdf_part(b"b.pdf", b"ONE")),
+        (_bare_part("text/rtf", b"ONE"), _bare_part("text/rtf", b"TWO")),
+    ],
+    ids=["type", "bytes", "bytes of a name", "name", "rtf"],
+)
+def test_different_parts_in_two_readings_of_a_recovered_multipart_are_both_kept(wrap, payloads, first, second):
+    """Each parser takes one of the two delimiters for the declared boundary."""
+    inner = _divergent_multipart(b"C D", b"C", first) + b"\r\n--C D\r\n" + second + b"\r\n--C D--"
+    parsed = parse_eml_bytes(wrap(inner), source="two.eml", include_attachment_payloads=payloads)
+    assert len(parsed.attachments) == 2
+    if payloads:
+        expected = [part.partition(b"\r\n\r\n")[2] for part in (first, second)]
+        expected = [base64.b64decode(data) if b"base64" in part else data for part, data in zip((first, second), expected)]
+        assert sorted(part.payload for part in parsed.attachment_parts) == sorted(expected)
+
+
+@pytest.mark.parametrize("payloads", [True, False])
+@pytest.mark.parametrize("wrap", _READINGS.values(), ids=_READINGS)
+@pytest.mark.parametrize("retained", [True, False])
+@pytest.mark.parametrize("kind", ["text/rtf", "application/rtf", "application/pdf", "text/csv", "text/calendar"])
+def test_part_both_parsers_find_at_different_places_is_kept_once(monkeypatch, wrap, payloads, retained, kind):
+    if not retained:
+        monkeypatch.setattr("dead_letter.core.mime._retained_parts", lambda parsed: {})
+    part = _divergent_multipart(b'"C D"', b"C D", _bare_part(kind, b"ONLY"))
+    parsed = parse_eml_bytes(
+        wrap(_divergent_multipart(b"C D", b"C", part)), source="once.eml", include_attachment_payloads=payloads,
+    )
+    assert len(parsed.attachments) == 1
+
+
+@pytest.mark.parametrize("payloads", [True, False])
+@pytest.mark.parametrize("wrap", _READINGS.values(), ids=_READINGS)
+@pytest.mark.parametrize("retained", [True, False])
+@pytest.mark.parametrize(
+    "part",
+    [
+        _NAMED_PDF, _PDF, _bare_part("application/pdf", b"PDF", b"Content-Disposition: attachment\r\n"),
+        _bare_part("image/png", _PNG, b"Content-ID: <plot@example.org>\r\n"),
+    ],
+    ids=["name", "unnamed", "attachment disposition", "Content-ID"],
+)
+def test_part_only_one_parser_finds_in_a_recovered_multipart_is_kept(monkeypatch, wrap, payloads, retained, part):
+    if not retained:
+        monkeypatch.setattr("dead_letter.core.mime._retained_parts", lambda parsed: {})
+    parsed = parse_eml_bytes(
+        wrap(_divergent_multipart(b"C D", b"C", part)), source="one.eml", include_attachment_payloads=payloads,
+    )
+    assert len(parsed.attachments) == 1
+    if part is _NAMED_PDF:
+        assert parsed.attachments == ["a.pdf"]
+
+
+def test_forward_behind_a_boundary_clash_is_kept_and_shown(tmp_path):
+    result, _, _, body = _bundle(tmp_path, _boundary_clash(_COVER, _FORWARD, _PDF), handling="delete")
+    assert _files(result) == [("f.eml", b"Subject: F\r\n\r\nFORWARDED"), ("attachment-2.pdf", _PDF_BYTES)]
+    assert body.startswith("Cover note.")
+    assert "## Attached message" in body and "FORWARDED" in body
+
+
+def test_report_behind_a_boundary_clash_is_kept_and_summarized(tmp_path):
+    raw = _boundary_clash(_COVER, _REPORT, _PDF)
+    result, _, _, body = _bundle(tmp_path, raw)
+    assert _payloads(result) == [_REPORT.partition(b"\r\n\r\n")[2].removesuffix(b"\r\n") + b"\r\n", _PDF_BYTES]
+    assert body.startswith("Cover note.")
+    assert [part.content_type for part in parse_eml_bytes(raw, source="r.eml").report_parts] == ["message/delivery-status"]
+
+
+@pytest.mark.parametrize("recover", [
+    lambda first, *rest: _boundary_clash(first, *rest), lambda first, *rest: _late(first, late=list(rest)),
+])
+def test_text_recovered_beside_a_calendar_part_is_shown(tmp_path, recover):
+    result, _, front, body = _bundle(tmp_path, recover(_CALENDAR, _plain(b"INNER"), _PDF))
+    assert body == "INNER"
+    assert Counter(_payloads(result)) == Counter([_ICS, _PDF_BYTES])
+    assert front["calendar"] == ["Planning"]
+
+
+@pytest.mark.parametrize("recover", [
+    lambda first, *rest: _boundary_clash(first, *rest), lambda first, *rest: _late(first, late=list(rest)),
+    lambda *parts: _multipart(*parts),
+])
+@pytest.mark.parametrize(("disposition", "shown"), [(_INLINE, ""), (b"", "MDTEXT\n\nCSVTEXT")])
+def test_named_text_file_hides_other_text_only_when_inline(tmp_path, recover, disposition, shown):
+    file = _NOTE + disposition + b"\r\nFILE"
+    result, _, _, body = _bundle(tmp_path, recover(_MD, file, _CSV_TEXT))
+    assert body == shown
+    assert Counter(_payloads(result)) == Counter([b"FILE"] if shown else [b"FILE", b"MDTEXT", b"CSVTEXT"])
+
+
+@pytest.mark.parametrize("calendar", [[], [_CALENDAR]])
+def test_text_behind_a_boundary_clash_is_one_rendition_of_its_alternative(tmp_path, calendar):
+    clash = _boundary_clash(_plain(b"PLAIN"), _html(b"<p>HTML</p>"), _PDF).removeprefix(_ROOT)
+    clash = clash.replace(b"mixed", b"alternative", 1)
+    result, _, _, body = _bundle(tmp_path, _multipart(_plain(b"BEFORE"), clash, _plain(b"AFTER"), *calendar))
+    assert body.split() == ["BEFORE", "HTML", "AFTER"]
+    assert Counter(_payloads(result)) == Counter([_PDF_BYTES] + [_ICS] * len(calendar))
+
+
+@pytest.mark.parametrize("payloads", [True, False])
+def test_parts_the_stdlib_tree_holds_are_not_listed_again_from_a_boundary_clash(payloads):
+    """The stdlib parser takes ``C`` for the outer boundary and mail-parser ``C D``, so only that one sees a clash."""
+    middle = b"Content-Type: multipart/mixed; boundary=mid\r\n\r\n"
+    raw = (
+        _ROOT + b"Content-Type: multipart/mixed; boundary=C D\r\n\r\n--C\r\n" + middle + b"--C D\r\n" + middle
+        + b'--mid\r\nContent-Type: multipart/mixed; boundary="C D--"\r\n\r\n--C D--\r\n' + _PDF
+        + b"\r\n--C D--\r\n" + _FORWARD + b"\r\n--C D----\r\n--mid--\r\n--C--\r\n"
+    )
+    parsed = parse_eml_bytes(raw, source="held.eml", include_attachment_payloads=payloads)
+    assert sorted(name.rpartition(".")[2] for name in parsed.attachments) == ["eml", "pdf"]
+    assert len(parsed.embedded_messages) == 1
+
+
+def test_text_of_a_digest_behind_a_boundary_clash_is_not_shown(tmp_path):
+    raw = _boundary_clash(_CALENDAR, _plain(b"INNER"), _PDF).replace(b'mixed; boundary="b--"', b'digest; boundary="b--"')
+    _, _, _, body = _bundle(tmp_path, raw)
+    assert body == ""
+
+
+@pytest.mark.parametrize("tree", [None, "", [], [None] * 9, "truncated"])
+def test_late_parts_are_kept_when_the_replaced_tree_does_not_describe_them(monkeypatch, tree):
+    """The slots come from mail-parser's own tree; the other one gives body roles only."""
+    from dead_letter.core import mime
+
+    known = mime._without_known_late_parts
+    seen = []
+
+    def replaced(candidates, parsed, texts, **options):
+        entries = parsed.mime_tree[:2] if tree == "truncated" else tree
+        seen.append(known(candidates, parsed, mime._BodyTexts([], [], [], entries), **options))
+        return known(candidates, parsed, texts, **options)
+
+    monkeypatch.setattr(mime, "_without_known_late_parts", replaced)
+    parse_eml_bytes(_late(_MD, late=[_NAMED_PDF, _PDF, _CSV_TEXT]), source="late.eml")
+    assert [c.part.get_content_type() for c in seen[0] if c.late] == ["application/pdf", "text/csv"]
+
+
+@pytest.mark.parametrize("tree", ["", [], [None] * 9])
+def test_late_parts_are_kept_without_a_usable_attachment_tree(tree):
+    from types import SimpleNamespace
+
+    from dead_letter.core import mime
+
+    part = mime._text_part("csv", "x")
+    late = mime._StdlibAttachmentCandidate(3, part, "", "", "", late=True)
+    parsed = SimpleNamespace(mime_tree=tree)
+    assert mime._without_known_late_parts([late], parsed, mime._BodyTexts([], [], [], tree), other_text_shown=True) == [late]
+
+
+@pytest.mark.parametrize("payloads", [True, False])
+@pytest.mark.parametrize("part", [_NAMED_PDF, _PDF, _CSV_TEXT], ids=["named-pdf", "unnamed-pdf", "unnamed-csv"])
+@pytest.mark.parametrize("mode", ["late", "clash"])
+def test_equal_independent_siblings_beside_a_divergent_recovered_multipart_both_survive(mode, part, payloads):
+    divergent = _divergent_multipart(b"C D", b"C", part)
+    raw = _late(_COVER, late=[divergent, part]) if mode == "late" else _boundary_clash(_COVER, divergent, part)
+    parsed = parse_eml_bytes(raw, source="sib.eml", include_attachment_payloads=payloads)
+    assert len(parsed.attachments) == 2
+    if part is _NAMED_PDF:
+        assert parsed.attachments == ["a.pdf", "a.pdf"]
+
+
+@pytest.mark.parametrize("payloads", [True, False])
+@pytest.mark.parametrize("wrap", _READINGS.values(), ids=_READINGS)
+@pytest.mark.parametrize("ctype", ["application/pdf", "text/rtf"])
+def test_padded_and_unpadded_base64_of_same_bytes_in_divergent_readings_keep_one_attachment(wrap, ctype, payloads):
+    padded = f"Content-Type: {ctype}\r\nContent-Transfer-Encoding: base64\r\n\r\nQUI=".encode()
+    unpadded = f"Content-Type: {ctype}\r\nContent-Transfer-Encoding: base64\r\n\r\nQUI".encode()
+    inner = _divergent_multipart(b"C D", b"C", padded) + b"\r\n--C D\r\n" + unpadded + b"\r\n--C D--"
+    parsed = parse_eml_bytes(wrap(inner), source="b64.eml", include_attachment_payloads=payloads)
+    assert len(parsed.attachments) == 1
+    if payloads:
+        assert [part.payload for part in parsed.attachment_parts] == [b"AB"]
+
+
+@pytest.mark.parametrize("other_wire", [b"Q", b"QUI=junk"], ids=["undecodable", "trailing-garbage"])
+def test_undecodable_or_defective_base64_stays_distinct_in_divergent_readings(tmp_path, other_wire):
+    valid = b"Content-Type: application/pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nQUI="
+    other = b"Content-Type: application/pdf\r\nContent-Transfer-Encoding: base64\r\n\r\n" + other_wire
+    inner = _divergent_multipart(b"C D", b"C", valid) + b"\r\n--C D\r\n" + other + b"\r\n--C D--"
+    result, diag, _, _ = _bundle(tmp_path, _late(_COVER, late=[inner]))
+    assert diag["attachments"]["referenced"] == 2
+    assert any(warning["code"] == "mime_defect" for warning in diag["warnings"])
+    assert b"AB" in _payloads(result)
+
+
+@pytest.mark.parametrize("wrap", _READINGS.values(), ids=_READINGS)
+@pytest.mark.parametrize("base", [_FORWARD, _REPORT], ids=["forward", "report"])
+def test_isolated_parts_in_divergent_readings_reconcile_by_content_id(wrap, base):
+    cid_one = b"Content-ID: <one>\r\n" + base
+    cid_two = b"Content-ID: <two>\r\n" + base
+    cid_one_extra = b"X-Note: extra\r\nContent-ID: <one>\r\n" + base
+    distinct = _divergent_multipart(b"C D", b"C", cid_one) + b"\r\n--C D\r\n" + cid_two + b"\r\n--C D--"
+    equal = _divergent_multipart(b"C D", b"C", cid_one) + b"\r\n--C D\r\n" + cid_one + b"\r\n--C D--"
+    equal_extra = _divergent_multipart(b"C D", b"C", cid_one) + b"\r\n--C D\r\n" + cid_one_extra + b"\r\n--C D--"
+    assert len(parse_eml_bytes(wrap(distinct), source="iso.eml").attachments) == 2
+    assert len(parse_eml_bytes(wrap(equal), source="iso.eml").attachments) == 1
+    assert len(parse_eml_bytes(wrap(equal_extra), source="iso.eml").attachments) == 1
+
+
+@pytest.mark.parametrize("retained", [True, False])
+@pytest.mark.parametrize("boundary", [(b"dig", b"dig"), _ONLY_MAIL_PARSER_SPLITS["latin-1"]], ids=["ascii", "latin-1"])
+@pytest.mark.parametrize("mode", ["clash", "late"])
+def test_reconstructed_digest_inside_divergent_boundary_never_leaks_into_outer_body(monkeypatch, mode, boundary, retained):
+    if not retained:
+        monkeypatch.setattr("dead_letter.core.mime._retained_parts", lambda parsed: {})
+    digest = _divergent_multipart(*boundary, _plain(b"HIDDEN"), _PDF).replace(b"multipart/mixed", b"multipart/digest", 1)
+    raw = _boundary_clash(_CALENDAR, digest) if mode == "clash" else _late(_CALENDAR, late=[digest])
+    parsed = parse_eml_bytes(raw, source="dig.eml")
+    assert parsed.text_body == ""
+    assert len(parsed.attachments) == (2 if retained or boundary == (b"dig", b"dig") else 1)
+
+    outer_boundary = (b"mix", b"mix") if boundary == (b"dig", b"dig") else (b'"M\xe9"', b"M\xe9")
+    mixed = _divergent_multipart(*outer_boundary, _plain(b"VISIBLE"), digest)
+    mixed_raw = _boundary_clash(_CALENDAR, mixed) if mode == "clash" else _late(_CALENDAR, late=[mixed])
+    assert parse_eml_bytes(mixed_raw, source="mix.eml").text_body == "VISIBLE"
+
+
+def test_names_only_unmatched_quoted_printable_part_does_not_decode_unrelated_files(monkeypatch):
+    qp_pdf = b"Content-Type: application/pdf\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n=25PDF"
+    qp_pdf2 = b"Content-Type: application/pdf\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n=25PDF2"
+    qp_json = b"Content-Type: application/json\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n=7B=7D"
+
+    # Without a same-entity header collision, nothing is decoded.
+    calls = _count_part_decodes(monkeypatch)
+    parsed = _parse_names_only(_late(_COVER, late=[_divergent_multipart(b"C D", b"C", qp_pdf), qp_json, _CALENDAR]))
+    assert len(parsed.attachments) == 3
+    assert calls == {}
+
+    # With a same-entity PDF collision, only the colliding PDFs decode; unrelated JSON and calendar do not.
+    calls.clear()
+    colliding = _divergent_multipart(b"C D", b"C", qp_pdf) + b"\r\n--C D\r\n" + qp_pdf2 + b"\r\n--C D--"
+    parsed_col = _parse_names_only(_late(_COVER, late=[colliding, qp_json, _CALENDAR]))
+    assert len(parsed_col.attachments) == 4
+    assert {kind for _, kind in calls} == {"application/pdf"}
