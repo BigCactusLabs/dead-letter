@@ -79,6 +79,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Preserve unnamed parts recovered after a closing MIME boundary or behind a
+  boundary clash—including binary attachments, calendars, unnamed `text/*`
+  parts, nested multiparts, isolated `message/*` parts, and divergent parser
+  readings—instead of silently dropping them (#418), while keeping
+  `multipart/digest` text isolated from the outer body and avoiding unnecessary
+  payload decodes in names-only mode.
 - Redact MCP diagnostics returned by `get_diagnostics` and
   `convert_eml_to_bundle`: map warning codes to fixed, reviewed messages (with a
   generic `diagnostic_warning` fallback for unknown codes) and omit
