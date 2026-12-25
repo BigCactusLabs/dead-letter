@@ -100,3 +100,17 @@ def test_email_bench_windows_job_is_a_required_gate():
     step = gate["steps"][0]
     assert step["env"]["EMAIL_BENCH_WINDOWS"] == "${{ needs.email-bench-windows.result }}"
     assert '"$EMAIL_BENCH_WINDOWS"' in step["run"]
+
+
+def test_ci_caches_uv_downloads_for_plugin_launcher_smoke():
+    steps = yaml.safe_load(CI_PATH.read_text(encoding="utf-8"))["jobs"]["plugin"]["steps"]
+    cache_step = next(step for step in steps if step.get("name") == "Restore uv cache for the plugin launcher smoke")
+    smoke_step = next(step for step in steps if step.get("run") == "python3 scripts/smoke_plugin_launcher.py")
+    assert steps.index(cache_step) < steps.index(smoke_step)
+    assert cache_step["uses"] == "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9"
+    assert cache_step["with"] == {
+        "path": "${{ runner.temp }}/plugin-smoke-uv-cache",
+        "key": "plugin-smoke-uv-${{ runner.os }}-${{ hashFiles('plugin/uv.lock') }}",
+    }
+    assert "restore-keys" not in cache_step["with"]
+    assert smoke_step.get("env", {}).get("DEAD_LETTER_SMOKE_UV_CACHE_DIR") == "${{ runner.temp }}/plugin-smoke-uv-cache"

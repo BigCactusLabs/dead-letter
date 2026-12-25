@@ -1321,3 +1321,51 @@ def test_check_skips_sigterm_teardown_only_on_windows(monkeypatch, tmp_path, win
         assert result["sigterm_teardown"] == "passed"
         assert "sigterm_teardown_reason" not in result
         assert result["descendant_pids"]["sigterm"] == 1
+
+
+def test_resolve_cache_dirs_defaults_to_separate_empty_temp_caches(tmp_path):
+    cache, concurrent_cache = smoke.resolve_cache_dirs(tmp_path, env={})
+    assert cache == tmp_path / "cache"
+    assert concurrent_cache == tmp_path / "concurrent-cache"
+    assert cache.is_dir() and concurrent_cache.is_dir()
+    assert cache != concurrent_cache
+
+
+def test_resolve_cache_dirs_reuses_shared_cache_env_and_creates_it(tmp_path):
+    shared = tmp_path / "nested" / "plugin-smoke-uv-cache"
+    cache, concurrent_cache = smoke.resolve_cache_dirs(tmp_path, env={"DEAD_LETTER_SMOKE_UV_CACHE_DIR": str(shared)})
+    assert cache == shared and concurrent_cache == shared
+    assert shared.is_dir()
+
+
+def test_resolve_cache_dirs_treats_blank_env_as_unset(tmp_path):
+    cache, concurrent_cache = smoke.resolve_cache_dirs(tmp_path, env={"DEAD_LETTER_SMOKE_UV_CACHE_DIR": "   "})
+    assert cache == tmp_path / "cache"
+    assert concurrent_cache == tmp_path / "concurrent-cache"
+
+
+def test_main_passes_shared_cache_while_keeping_fresh_data_dirs(monkeypatch, tmp_path):
+    plugin = tmp_path / "plugin"
+    plugin.mkdir()
+    (plugin / "marker.txt").write_text("ok", encoding="utf-8")
+    shared = tmp_path / "shared-uv-cache"
+    seen = {}
+
+    def fake_check(plugin_dir, cache, data, concurrent_cache, concurrent_data):
+        seen.update(
+            plugin_dir=plugin_dir,
+            cache=cache,
+            data=data,
+            concurrent_cache=concurrent_cache,
+            concurrent_data=concurrent_data,
+        )
+        return {"ok": True}
+
+    monkeypatch.setenv("DEAD_LETTER_SMOKE_UV_CACHE_DIR", str(shared))
+    monkeypatch.setattr(smoke, "check", fake_check)
+    assert smoke.main(["--plugin-dir", str(plugin)]) == 0
+    assert seen["cache"] == shared
+    assert seen["concurrent_cache"] == shared
+    assert seen["data"] != seen["concurrent_data"]
+    assert seen["data"].parent == seen["plugin_dir"].parent
+    assert seen["concurrent_data"].parent == seen["plugin_dir"].parent

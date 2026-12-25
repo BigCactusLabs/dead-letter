@@ -9,9 +9,11 @@ failure, killed by group. The project environment must be built at the
 version-keyed path under a separate plugin data directory, and a second launch
 must reuse it. A third launch sends SIGTERM to the uv parent, keeping stdin
 open, and requires the server under it to exit too; on Windows that check is
-reported as skipped. Two sessions then start cold at once against a fresh cache
-and data directory and must both pass. Prints a JSON result. No Claude client,
-private mail, or app dependencies needed.
+reported as skipped. Two sessions then start cold at once against a fresh data directory (and a
+fresh cache unless DEAD_LETTER_SMOKE_UV_CACHE_DIR is set to reuse downloaded
+wheels between CI runs without inflating public PyPI download counts) and must
+both pass. Prints a JSON result. No Claude client, private mail, or app
+dependencies needed.
 
 Usage: uv run python scripts/smoke_plugin_launcher.py [--plugin-dir plugin/]
 """
@@ -573,6 +575,22 @@ def check(plugin_dir: Path, cache: Path, data_dir: Path, concurrent_cache: Path,
             "concurrent_launch_seconds": [round(result["seconds"], 3) for result in results]}
 
 
+def resolve_cache_dirs(root: Path, env: Mapping[str, str] | None = None) -> tuple[Path, Path]:
+    """Return (cache, concurrent_cache); reuse DEAD_LETTER_SMOKE_UV_CACHE_DIR when set."""
+    source = os.environ if env is None else env
+    shared = source.get("DEAD_LETTER_SMOKE_UV_CACHE_DIR", "").strip()
+    if shared:
+        cache = Path(shared)
+        cache.mkdir(parents=True, exist_ok=True)
+        return cache, cache
+    cache = root / "cache"
+    cache.mkdir()
+    # Without a shared wheel cache, the concurrent check starts from its own empty cache.
+    concurrent_cache = root / "concurrent-cache"
+    concurrent_cache.mkdir()
+    return cache, concurrent_cache
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plugin-dir", type=Path, default=ROOT / "plugin")
@@ -582,14 +600,10 @@ def main(argv: list[str] | None = None) -> int:
             root = Path(temporary)
             plugin = root / "plugin"
             shutil.copytree(args.plugin_dir, plugin)
-            cache = root / "cache"
-            cache.mkdir()
+            cache, concurrent_cache = resolve_cache_dirs(root)
             # Claude keeps plugin data outside the (possibly read-only) installed plugin copy.
             data = root / "data"
             data.mkdir()
-            # The concurrent check starts from its own empty cache and data directory.
-            concurrent_cache = root / "concurrent-cache"
-            concurrent_cache.mkdir()
             concurrent_data = root / "concurrent-data"
             concurrent_data.mkdir()
             try:

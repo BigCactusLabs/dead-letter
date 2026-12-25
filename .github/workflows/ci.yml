@@ -112,7 +112,18 @@ jobs:
         run: python scripts/verify.py full --suite plugin
         env:
           GH_TOKEN: ${{ github.token }}
+      # Reuse downloaded wheels across CI runs so repeated plugin checks do not
+      # inflate public PyPI download counts. Both sequential and concurrent
+      # checks still build fresh project environments under temp data dirs.
+      # No restore-keys: each plugin/uv.lock change starts from an empty cache.
+      - name: Restore uv cache for the plugin launcher smoke
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/plugin-smoke-uv-cache
+          key: plugin-smoke-uv-${{ runner.os }}-${{ hashFiles('plugin/uv.lock') }}
       - name: Smoke test the shipped plugin launcher
+        env:
+          DEAD_LETTER_SMOKE_UV_CACHE_DIR: ${{ runner.temp }}/plugin-smoke-uv-cache
         run: python3 scripts/smoke_plugin_launcher.py
       # Plugin adoption may intentionally lag. The canonical metadata helper
       # reports that warning without turning independent versions into an error.
