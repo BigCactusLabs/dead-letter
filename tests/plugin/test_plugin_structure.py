@@ -36,7 +36,11 @@ def test_mcp_json_runs_shipped_lock_in_versioned_data_environment():
     assert data["mcpServers"]["dead-letter"] == {
         "command": "uv",
         "args": ["run", "--frozen", "--project", "${CLAUDE_PLUGIN_ROOT}", "dead-letter-mcp"],
-        "env": {"UV_PROJECT_ENVIRONMENT": f"${{CLAUDE_PLUGIN_DATA}}/venv-{version}"},
+        "env": {
+            "UV_PROJECT_ENVIRONMENT": f"${{CLAUDE_PLUGIN_DATA}}/venv-{version}",
+            # The plugin ships its own skill; the server must not add the portable one.
+            "DEAD_LETTER_MCP_DISABLE_SKILLS": "1",
+        },
     }
 
 

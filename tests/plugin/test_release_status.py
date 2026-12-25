@@ -114,7 +114,23 @@ def hosted_ard_payload(version=VERSION, *, include_extra=False):
     return {"entries": entries}
 
 
-def fixture(pin=VERSION, tap_version=VERSION, launcher="dead-letter", ard_version=VERSION):
+def uvx_launcher(package="dead-letter", pin=VERSION):
+    return {"command": "uvx", "args": ["--from", f"{package}=={pin}"]}
+
+
+def add_plugin(client, version, launcher, pin=VERSION):
+    """Publish one plugin version whose tag, marketplace entry and manifest agree."""
+    client.responses[f"{e.API}{e.REPO}/git/ref/tags/plugin-v{version}"] = {"object": {"sha": SHA, "type": "commit"}}
+    client.add_file(e.MARKETPLACE, ".claude-plugin/marketplace.json", json.dumps({"plugins": [{
+        "name": "dead-letter", "version": version, "source": {
+            "source": "git-subdir", "url": f"https://github.com/{e.REPO}.git", "path": "plugin",
+            "ref": f"plugin-v{version}", "sha": SHA}}]}))
+    client.add_file(e.REPO, "plugin/.claude-plugin/plugin.json", json.dumps({"version": version}))
+    client.add_file(e.REPO, "plugin/.mcp.json", json.dumps({"mcpServers": {"dead-letter": launcher}}))
+    client.add_file(e.REPO, "plugin/pyproject.toml", f'[project]\ndependencies = ["dead-letter=={pin}"]\n')
+
+
+def fixture(pin=VERSION, tap_version=VERSION, ard_version=VERSION):
     client = MemoryClient()
     r = client.responses
     r[PYPI] = python_release()
@@ -144,13 +160,9 @@ def fixture(pin=VERSION, tap_version=VERSION, launcher="dead-letter", ard_versio
         r[GITHUB]["assets"].append({"name": name, "browser_download_url": url, "size": len(body), "state": "uploaded"})
         r[url] = (body, {})
     r[s.REGISTRY + VERSION] = {"server": deepcopy(server), "_meta": {"io.modelcontextprotocol.registry/official": {"status": "active"}}}
-    for repo, ref in ((e.MARKETPLACE, "heads/main"), (e.TAP, "heads/main"), (e.REPO, "heads/release"), (e.REPO, "tags/plugin-v9.0.0")):
+    for repo, ref in ((e.MARKETPLACE, "heads/main"), (e.TAP, "heads/main"), (e.REPO, "heads/release")):
         r[f"{e.API}{repo}/git/ref/{ref}"] = {"object": {"sha": SHA, "type": "commit"}}
-    marketplace = {"plugins": [{"name": "dead-letter", "version": "9.0.0", "source": {
-        "source": "git-subdir", "url": f"https://github.com/{e.REPO}.git", "path": "plugin", "ref": "plugin-v9.0.0", "sha": SHA}}]}
-    client.add_file(e.MARKETPLACE, ".claude-plugin/marketplace.json", json.dumps(marketplace))
-    client.add_file(e.REPO, "plugin/.claude-plugin/plugin.json", json.dumps({"version": "9.0.0"}))
-    client.add_file(e.REPO, "plugin/.mcp.json", json.dumps({"mcpServers": {"dead-letter": {"command": "uvx", "args": ["--from", f"{launcher}=={pin}"]}}}))
+    add_plugin(client, "9.0.0", LAUNCHER, pin)
     client.add_file(e.TAP, "Formula/dead-letter.rb", formula_text(tap_version))
     r[e.HOSTED_ARD] = hosted_ard_payload(ard_version)
     return client, checksums, image_digest
@@ -259,7 +271,7 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(row["evidence"]["plugin_version"], "9.0.0")
 
     def test_pre_lock_extra_launcher_pin_is_still_recognized(self):
-        self.client, _, _ = fixture(launcher="dead-letter[mcp]")
+        add_plugin(self.client, "0.4.0", uvx_launcher("dead-letter[mcp]"))
         self.assertEqual(self.report()["channels"]["plugin-marketplace"]["status"], "verified")
 
     def test_locked_project_launcher_reads_the_published_project_pin(self):
@@ -282,11 +294,30 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(row["evidence"]["error_type"], "Unavailable")
         self.assertEqual(row["evidence"]["error"], "HTTP 503")
 
-    def test_released_isolated_launcher_is_still_recognized(self):
-        launcher = {"command": "uv", "args": s.ISOLATED_PLUGIN_ARGS}
-        self.client.add_file(e.REPO, "plugin/.mcp.json", json.dumps({"mcpServers": {"dead-letter": launcher}}))
-        self.client.add_file(e.REPO, "plugin/pyproject.toml", f'[project]\ndependencies = ["dead-letter=={VERSION}"]\n')
-        self.assertEqual(self.report()["channels"]["plugin-marketplace"]["status"], "verified")
+    def test_each_launcher_form_is_accepted_only_for_the_versions_that_shipped_it(self):
+        def current(version):
+            return {**s.PLUGIN_LAUNCHER, "env": s.plugin_environment(version)}
+
+        def legacy(version):
+            return {**s.PLUGIN_LAUNCHER, "env": {"UV_PROJECT_ENVIRONMENT": f"${{CLAUDE_PLUGIN_DATA}}/venv-{version}"}}
+
+        def isolated(version):
+            return {"command": "uv", "args": s.ISOLATED_PLUGIN_ARGS}
+
+        def uvx(version):
+            return uvx_launcher()
+
+        for form, verified, conflicting in (
+            (current, ("0.4.18", "0.10.0", "9.0.0"), ("0.4.13", "0.4.15", "0.4.17")),
+            (legacy, ("0.4.16", "0.4.17"), ("0.4.13", "0.4.15", "0.4.18", "0.10.0", "9.0.0")),
+            (isolated, ("0.4.14", "0.4.15"), ("0.4.13", "0.4.16", "0.4.17", "0.4.18", "9.0.0")),
+            (uvx, ("0.2.0", "0.4.13"), ("0.4.14", "0.4.17", "0.4.18", "9.0.0")),
+        ):
+            for version in (*verified, *conflicting):
+                with self.subTest(form=form.__name__, version=version):
+                    add_plugin(self.client, version, form(version))
+                    row = self.report()["channels"]["plugin-marketplace"]
+                    self.assertEqual(row["status"], "verified" if version in verified else "conflicting")
 
     def test_locked_project_launcher_requires_supported_environment(self):
         unfrozen = deepcopy(LAUNCHER)
@@ -295,6 +326,8 @@ class StatusTests(unittest.TestCase):
             unfrozen,
             {**s.PLUGIN_LAUNCHER},
             {**s.PLUGIN_LAUNCHER, "env": s.plugin_environment("8.0.0")},
+            {**s.PLUGIN_LAUNCHER, "env": s.legacy_plugin_environment("8.0.0")},
+            {**s.PLUGIN_LAUNCHER, "env": {**s.plugin_environment("9.0.0"), "DEAD_LETTER_MCP_DISABLE_SKILLS": "0"}},
             {**s.PLUGIN_LAUNCHER, "env": {"UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_ROOT}/.venv"}},
             {"command": "uv", "args": s.ISOLATED_PLUGIN_ARGS, "env": s.plugin_environment("9.0.0")},
         ):

@@ -21,6 +21,15 @@ second email converter.
 Normal installs do not require Docker. Installing a skill does not install the Claude plugin; installing the plugin
 does not install the portable skill.
 
+Unreleased, on `main`: an MCP server you add directly will also serve the
+portable skill to clients that support the `io.modelcontextprotocol/skills`
+extension, from the next package release; see
+[Skills over MCP](agent-discovery.md#skills-over-mcp). The next plugin release
+will set `DEAD_LETTER_MCP_DISABLE_SKILLS=1` for its server, so the plugin
+neither exposes the portable skill nor bypasses the gating of its slash
+commands. The current `plugin-v0.4.17` pins 0.4.21, which predates Skills over
+MCP.
+
 The CLI and Python API routes above can also convert a Gmail Takeout `.mbox`
 export, not only `.eml` files or folders; see
 [Gmail Takeout / MBOX](gmail-takeout.md) and

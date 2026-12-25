@@ -204,6 +204,14 @@ def test_image_build_contract():
     ignore = [line for line in (ROOT / ".dockerignore").read_text().splitlines()
               if line and not line.startswith("#")]
     assert ignore[0] == "**"
+    # The wheel build needs the hook and the one portable skill, nothing else from skills/.
+    assert "COPY pyproject.toml uv.lock README.md LICENSE setup.py MANIFEST.in ./" in dockerfile
+    assert "COPY skills/dead-letter/SKILL.md ./skills/dead-letter/SKILL.md" in dockerfile
+    assert dockerfile.index("COPY skills/") < dockerfile.index("uv build --wheel")
+    assert {"!setup.py", "!MANIFEST.in"} <= set(ignore)
+    assert [line for line in ignore if "skills" in line] == [
+        "!skills/", "skills/*", "!skills/dead-letter/", "skills/dead-letter/*", "!skills/dead-letter/SKILL.md",
+    ]
     assert "!uv.lock" in ignore and "**/*.[eE][mM][lL]" in ignore and "**/.env*" in ignore
 
 
@@ -345,6 +353,72 @@ def test_invalid_tool_inventory_fails(tools):
     ])
     with pytest.raises(smoke.SmokeFailure):
         client.initialize()
+
+
+def skill_client(*, extensions=None, uris=(smoke.SKILL_URI,), text="skill →\n"):
+    client = client_for([
+        response({"skills": [{"uri": uri} for uri in uris]}),
+        response({"contents": [{"uri": smoke.SKILL_URI, "text": text}]}, 2),
+    ])
+    client.capabilities = {"extensions": {smoke.SKILLS_EXTENSION: {}} if extensions is None else extensions}
+    return client
+
+
+def test_image_must_serve_exactly_the_portable_skill():
+    client = skill_client()
+    smoke.check_skills(client, "skill →\n".encode())
+    sent = [json.loads(line) for line in client.process.stdin.getvalue().splitlines()]
+    assert [(m["method"], m["params"]) for m in sent] == [
+        ("skills/list", {}), ("resources/read", {"uri": smoke.SKILL_URI}),
+    ]
+    assert smoke.SKILL_FILE == ROOT / "skills" / "dead-letter" / "SKILL.md"
+    assert smoke.SKILL_FILE.is_file()
+
+
+@pytest.mark.parametrize(("change", "message"), [
+    ({"extensions": {}}, "does not advertise"),
+    ({"uris": ()}, "unexpected MCP skills"),
+    ({"uris": (smoke.SKILL_URI, "skill://dead-letter-context/SKILL.md")}, "unexpected MCP skills"),
+    ({"text": "stale\n"}, "differs from"),
+])
+def test_missing_extra_or_stale_image_skill_fails(change, message):
+    with pytest.raises(smoke.SmokeFailure, match=message):
+        smoke.check_skills(skill_client(**change), "skill →\n".encode())
+
+
+@pytest.mark.parametrize(("skills_payload", "contents_payload", "message"), [
+    ([{"uri": smoke.SKILL_URI}, None], [{"uri": smoke.SKILL_URI, "text": "skill →\n"}], "unexpected MCP skills"),
+    ([{"uri": smoke.SKILL_URI}], [{"uri": "skill://other/SKILL.md", "text": "skill →\n"}], "did not return exactly one"),
+    ([{"uri": smoke.SKILL_URI}], [{"uri": smoke.SKILL_URI, "text": None}], "did not return exactly one"),
+])
+def test_malformed_image_skill_responses_fail(skills_payload, contents_payload, message):
+    client = client_for([
+        response({"skills": skills_payload}),
+        response({"contents": contents_payload}, 2),
+    ])
+    client.capabilities = {"extensions": {smoke.SKILLS_EXTENSION: {}}}
+    with pytest.raises(smoke.SmokeFailure, match=message):
+        smoke.check_skills(client, "skill →\n".encode())
+
+
+def test_skills_are_checked_on_the_image_and_not_on_the_pypi_reference(tmp_path, monkeypatch):
+    """A released reference may predate Skills over MCP; the image under test may not."""
+    tools = [tool(name) for name in sorted(smoke.EXPECTED_TOOLS)]
+    handshake = [
+        response({"protocolVersion": "2025-06-18", "serverInfo": {}, "capabilities": {"tools": {}}}),
+        response({"tools": tools}, 2),
+    ]
+    with pytest.raises(smoke.SmokeFailure, match="does not advertise"):
+        smoke.exercise(client_for(handshake), tmp_path, tmp_path)
+
+    reference = client_for([*handshake, response({"content": [{"type": "text", "text": smoke.MARKER}]}, 3)])
+
+    @smoke.contextlib.contextmanager
+    def fake_session(command, timeout, *, stderr_lines=None):
+        yield reference
+
+    monkeypatch.setattr(smoke, "session", fake_session)
+    smoke.verify_pypi_reference("0.4.21", {t["name"]: t for t in tools}, tmp_path / "m.eml", 30.0)
 
 
 def test_unexpected_tool_error_fails():

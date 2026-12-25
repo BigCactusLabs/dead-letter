@@ -13,7 +13,7 @@ and [agent install guide](../../llms-install.md).
 | Audience | Hosts that support Agent Skills | Claude Code and Cowork |
 | Spec | [agentskills.io](https://agentskills.io/specification) | Claude plugin skill |
 | Content | MCP tools and the `uvx` CLI path | Slash commands and Cowork runtime conventions |
-| Distribution | GitHub skills CLI, compatible installers, manual copy | BCL plugin marketplace |
+| Distribution | GitHub skills CLI, compatible installers, manual copy; [MCP server](#skills-over-mcp) (unreleased) | BCL plugin marketplace |
 
 Keep `/dead-letter:` commands, Cowork, and its `uploads/` conventions out of
 the portable skill. `tests/plugin/test_portable_skill.py` enforces that split.
@@ -80,6 +80,33 @@ Confirm the chosen host's skill directory and behavior. A successful copy does
 not prove loading, task selection, or converter availability. This repository
 does not ship a `.cursor-plugin/marketplace.json`; do not confuse a portable
 skill install with Cursor's native plugin-marketplace import.
+
+## Skills over MCP
+
+> **Unreleased.** This is on `main`, pending the next package release and, for
+> the plugin opt-out, the next plugin release. Until then every client needs one
+> of the [installs](#install) above: the published 0.4.21, which
+> `plugin-v0.4.17` pins, predates Skills over MCP.
+
+On `main`, the dead-letter MCP server also delivers `skills/dead-letter/`
+itself, so a client that supports the MCP Skills extension needs no separate
+skill install. It is the same file, byte for byte; the
+[MCP contract](contracts-mcp.md#skills-over-mcp) covers the protocol, the
+opt-out and client support.
+
+- **Direct servers only.** The next plugin release sets
+  `DEAD_LETTER_MCP_DISABLE_SKILLS=1`, so its server serves tools and the plugin
+  keeps its own `dead-letter-context` skill.
+- **Approval stays with the client.** Claude Code asks before Claude loads an
+  MCP skill. A rule for all skills of one server is `Skill(mcp__<server>__*)`,
+  for example `Skill(mcp__dead-letter__*)`. An `allow` rule does not work for
+  servers from `.mcp.json` or plugins
+  ([Claude Code docs](https://code.claude.com/docs/en/mcp#approvals-for-mcp-skills)).
+- **Avoid duplicates.** With the skill also installed as files, a client can
+  list it twice. Keep one copy, or set the opt-out variable on the server.
+- **Coverage is partial.** Other hosts still need one of the
+  [installs](#install) above. Vendor documentation is not a recorded host test;
+  the evidence rules under [Local validation](#local-validation) apply here too.
 
 ## Local validation
 

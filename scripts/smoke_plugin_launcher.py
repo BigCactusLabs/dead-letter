@@ -1,8 +1,9 @@
 """Smoke-test the shipped plugin launcher with a read-only copy and empty uv cache.
 
 Speaks initialize / tools/list over stdio, requiring every stdout line through
-EOF to be a JSON-RPC 2.0 message, checks the exact package version, then closes
-stdin and checks clean exit with no surviving process under the launcher. Each
+EOF to be a JSON-RPC 2.0 message, checks the exact package version and that MCP
+skills are off (the plugin ships its own skill), then closes stdin and checks
+clean exit with no surviving process under the launcher. Each
 launch runs in its own process group on POSIX, so leftovers are found and, on
 failure, killed by group. The project environment must be built at the
 version-keyed path under a separate plugin data directory, and a second launch
@@ -37,6 +38,7 @@ from release import launcher_pin
 from smoke_mcpb import PUBLISHED_TOOLS, SmokeFailure, StdioClient
 
 ROOT = Path(__file__).resolve().parents[1]
+SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
 
 
 def launcher_command(plugin_dir: Path, data_dir: PurePath) -> tuple[list[str], dict[str, str]]:
@@ -425,6 +427,9 @@ def launch(command: list[str], environment: dict[str, str], cwd: Path, pin: str,
         version = initialized.get("serverInfo", {}).get("version")
         if version != pin:
             raise SmokeFailure(f"serverInfo version {version!r} does not match plugin pin {pin}")
+        # The plugin has its own gated skill, so its server must never offer the portable one.
+        if SKILLS_EXTENSION in ((initialized.get("capabilities") or {}).get("extensions") or {}):
+            raise SmokeFailure(f"plugin launcher advertises {SKILLS_EXTENSION}; it must keep MCP skills off")
         client.notify("notifications/initialized")
         tools = {tool["name"] for tool in client.request("tools/list").get("tools", [])}
         elapsed = time.monotonic() - started

@@ -7,6 +7,13 @@
 !uv.lock
 !README.md
 !LICENSE
+!setup.py
+!MANIFEST.in
+!skills/
+skills/*
+!skills/dead-letter/
+skills/dead-letter/*
+!skills/dead-letter/SKILL.md
 !src/
 !src/**
 !docker/

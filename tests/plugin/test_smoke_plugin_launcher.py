@@ -167,6 +167,7 @@ FAKE_LAUNCHER = textwrap.dedent("""
         parser.add_argument("--detach-group", action="store_true")
         parser.add_argument("--close-stdout-after-tools", action="store_true")
         parser.add_argument("--detached-helper", action="store_true")
+        parser.add_argument("--capabilities", type=json.loads)
         parser.add_argument("--record")
         args = parser.parse_args(argv)
         if args.detach_group and hasattr(os, "setpgid"):
@@ -199,6 +200,8 @@ FAKE_LAUNCHER = textwrap.dedent("""
                     except FileExistsError:
                         pass
                 result = {"serverInfo": {"name": "fake", "version": args.version}}
+                if args.capabilities is not None:
+                    result["capabilities"] = args.capabilities
             else:
                 result = {"tools": [{"name": name} for name in TOOLS]}
             print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
@@ -1088,6 +1091,20 @@ def test_clean_exit_sends_no_signal_during_cleanup(monkeypatch, process_tree, fa
     smoke.launch(fake_launcher(PIN, *server_args), dict(os.environ), tmp_path, PIN, timeout_s=5, sigterm=sigterm)
     # Only the SIGTERM under test, if any; the reaped launcher's pid and group are never signalled again.
     assert sent == ([("kill", signal.SIGTERM)] if sigterm else [])
+
+
+def test_launch_rejects_a_server_that_advertises_mcp_skills(process_tree, fake_launcher, tmp_path):
+    capabilities = json.dumps({"tools": {}, "extensions": {"io.modelcontextprotocol/skills": {"directoryRead": True}}})
+    with pytest.raises(smoke.SmokeFailure, match="advertises io.modelcontextprotocol/skills"):
+        smoke.launch(fake_launcher(PIN, "--capabilities", capabilities), dict(os.environ), tmp_path, PIN, timeout_s=5)
+
+
+@POSIX_ONLY
+@pytest.mark.parametrize("capabilities", [{"tools": {}}, {"extensions": {}}, {"extensions": {"example/other": {}}}])
+def test_launch_accepts_capabilities_without_mcp_skills(process_tree, fake_launcher, tmp_path, capabilities):
+    result = smoke.launch(fake_launcher(PIN, "--capabilities", json.dumps(capabilities)), dict(os.environ),
+                          tmp_path, PIN, timeout_s=5)
+    assert result["version"] == PIN
 
 
 def test_launch_rejects_wrong_server_version(process_tree, fake_launcher, tmp_path):
