@@ -1,10 +1,10 @@
 # Recipe demo: before/after, quick trial, and capture record
 
-Real output from released dead-letter 0.4.21 on the synthetic
+Real output from released dead-letter 0.5.0 on the synthetic
 [showcase email](../fixtures/showcase/renewal-quote.eml) (`dead-letter convert
 renewal-quote.eml`, default options, `o200k_base` token counts):
 
-![Before and after running dead-letter convert renewal-quote.eml with released dead-letter 0.4.21: a 6.1 KB (3,455 tokens) raw .eml with RFC 2047 headers, HTML table, hidden display:none text, quoted reply, and base64 PDF becomes a 432 B (134 tokens, -96%) Markdown file with YAML front matter, Markdown table, and indexed attachment](dead-letter-before-after.png)
+![Before and after running dead-letter convert renewal-quote.eml with released dead-letter 0.5.0: a 6.1 KB (3,455 tokens) raw .eml with RFC 2047 headers, HTML table, hidden display:none text, quoted reply, and base64 PDF becomes a 432 B (134 tokens, -96%) Markdown file with YAML front matter, Markdown table, and indexed attachment](dead-letter-before-after.png)
 
 ## Try the EML conversion in 30 seconds
 
@@ -14,7 +14,7 @@ synthetic order email from the recipe inbox and convert it:
 
 ```bash
 mkdir demo-trial && cd demo-trial
-curl -fsSLO https://raw.githubusercontent.com/BigCactusLabs/dead-letter/v0.4.21/docs/recipes/fixtures/inbox/clients/order-update.eml
+curl -fsSLO https://raw.githubusercontent.com/BigCactusLabs/dead-letter/v0.5.0/docs/recipes/fixtures/inbox/clients/order-update.eml
 uvx --python 3.12 dead-letter convert order-update.eml --output out/
 ```
 
@@ -38,8 +38,8 @@ Already installed `dead-letter`? Drop the `uvx --python 3.12` prefix.
 
 | File | Format | Size |
 | --- | --- | --- |
-| [`dead-letter-before-after.png`](dead-letter-before-after.png) | Before/after card, PNG, 2560×1280 (2×) | 329,801 bytes |
-| [`dead-letter-social-1280x640.png`](dead-letter-social-1280x640.png) | Social card, PNG, 1280×640 | 129,989 bytes |
+| [`dead-letter-before-after.png`](dead-letter-before-after.png) | Before/after card, PNG, 2560×1280 (2×) | 329,636 bytes |
+| [`dead-letter-social-1280x640.png`](dead-letter-social-1280x640.png) | Social card, PNG, 1280×640 | 130,010 bytes |
 | [`captions.json`](captions.json) | Reviewed captions and alt text for the files here | — |
 | [`capture.json`](capture.json) | Commands, full outputs, resolved packages, host tools | — |
 
@@ -51,8 +51,8 @@ or source, checked on 2026-11-04.
 
 | File | Dimensions | Bytes | Use it for | Caption keys |
 | --- | --- | ---: | --- | --- |
-| [`dead-letter-before-after.png`](dead-letter-before-after.png) | 2560×1280 | 329,801 | README and PyPI through an absolute `https` URL, the recipes index, a blog post. Shows real `dead-letter convert` before/after output and `o200k_base` token counts. | `before_after_alt` |
-| [`dead-letter-social-1280x640.png`](dead-letter-social-1280x640.png) | 1280×640 | 129,989 | GitHub repository social preview (1280×640, under 1 MB). `og:image` and `twitter:image` (`summary_large_image`, 2:1, under 5 MB) on a site page. | `title`, `card_description`, `social_alt` |
+| [`dead-letter-before-after.png`](dead-letter-before-after.png) | 2560×1280 | 329,636 | README and PyPI through an absolute `https` URL, the recipes index, a blog post. Shows real `dead-letter convert` before/after output and `o200k_base` token counts. | `before_after_alt` |
+| [`dead-letter-social-1280x640.png`](dead-letter-social-1280x640.png) | 1280×640 | 130,010 | GitHub repository social preview (1280×640, under 1 MB). `og:image` and `twitter:image` (`summary_large_image`, 2:1, under 5 MB) on a site page. | `title`, `card_description`, `social_alt` |
 | [`readme-logo.png`](../../brand/production/readme-logo.png) | 512×512 | 150,851 | Icon fields: Agent Finder (static PNG, at most 256 KiB and 512 px), Smithery (at most 1 MB), MCP Registry icons (PNG or JPEG by `https` URL), Cline (PNG or SVG). Do not make a new icon. | `title`, `one_liner` |
 
 Both cards are rendered in the same run from real command output. The logo is
@@ -85,20 +85,20 @@ must stay within the strictest limit of the places it goes;
 
 ## Capture
 
-Captured on 2026-12-22 with uv 0.14.0, CPython 3.12.12, and Node v26.15.1
+Captured on 2026-12-25 with uv 0.14.0, CPython 3.12.12, and Node v26.15.1
 (Playwright Chromium) on macOS 27.2.1 arm64.
 
-- **Package:** `dead-letter==0.4.21`, installed from PyPI with
+- **Package:** `dead-letter==0.5.0`, installed from PyPI with
   `uv venv --python 3.12` and then
-  `uv pip install --exclude-newer 2026-12-23T00:00:00Z dead-letter==0.4.21`.
+  `uv pip install --exclude-newer 2026-12-26T00:00:00Z dead-letter==0.5.0`.
   This installs into a temporary virtual environment, not the checkout. The
-  script checks that `import dead_letter` reports `0.4.21` and resolves outside
+  script checks that `import dead_letter` reports `0.5.0` and resolves outside
   the repository.
-- **Resolution:** 0.4.21 was uploaded to PyPI on 2026-12-22. The
+- **Resolution:** 0.5.0 was uploaded to PyPI on 2026-12-25. The
   `--exclude-newer` cutoff keeps its dependencies at versions that existed then.
   `capture.json` lists every package that was resolved. The published wheel's
   SHA-256 on PyPI is
-  `bba3983f1f0eee3a1de6463547c7443a01fdb57ffaabac17c0b57ad5d8d2ffe5`. The
+  `98a23eef26ac80f075718c4bfab05dac0a593a8ec0204c58357c01d06ffeddc3`. The
   script does not re-hash the wheel it installs.
 - **Commands:** the commands below ran with `bash -c` in a temporary copy of
   the fixtures, with the venv's `bin/` first on `PATH`. For the exact output of

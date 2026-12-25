@@ -37,9 +37,9 @@ SHOWCASE_FIXTURE = (
 FAVICON = ROOT / "docs" / "brand" / "production" / "favicon-32x32.png"
 LOGO = ROOT / "docs" / "brand" / "production" / "readme-logo.png"
 DEFAULT_OUT = ROOT / "docs" / "recipes" / "demo"
-DEFAULT_VERSION = "0.4.21"
-# Resolve dependencies as of the day after 0.4.21 reached PyPI (2026-12-22).
-DEFAULT_EXCLUDE_NEWER = "2026-12-23T00:00:00Z"
+DEFAULT_VERSION = "0.5.0"
+# Resolve dependencies as of the day after 0.5.0 reached PyPI (2026-12-25).
+DEFAULT_EXCLUDE_NEWER = "2026-12-26T00:00:00Z"
 CLIENT = "inbox/clients/order-update.eml"
 SHOWCASE_REL = "showcase/renewal-quote.eml"
 

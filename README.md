@@ -13,77 +13,57 @@
 
 **Turn `.eml` and `.mbox` email exports into clean, local, LLM-ready Markdown.**
 
-dead-letter converts `.eml` files and `.mbox` archives, including Gmail Takeout downloads, into clean Markdown with YAML front matter — threads split, signatures stripped, attachments extracted, calendars parsed. One file or ten thousand.
+dead-letter converts `.eml` files, `.mbox` archives, and Gmail Takeout downloads into clean Markdown with YAML front matter — threads split, signatures and hidden text stripped, attachments indexed or extracted, calendars summarized. One file or ten thousand.
 
-Use it to build a readable email archive, move messages into Markdown-based knowledge systems, or prepare email for RAG and LLM pipelines without feeding raw MIME and base64 into your context window. No account, upload, or API key required.
+Use it to build a readable email archive, move mail into Obsidian or local search, or prepare email for RAG and agent pipelines without feeding raw MIME and base64 into your context window. Runs locally; no account, upload, or API key required.
 
 <p align="center">
-  <a href="https://github.com/BigCactusLabs/dead-letter/blob/main/docs/recipes/demo/README.md"><img src="https://raw.githubusercontent.com/BigCactusLabs/dead-letter/main/docs/recipes/demo/dead-letter-before-after.png" width="840" alt="Before and after running dead-letter convert renewal-quote.eml with released dead-letter 0.4.21: a 6.1 KB (3,455 tokens) raw .eml with RFC 2047 headers, HTML table, hidden display:none text, quoted reply, and base64 PDF becomes a 432 B (134 tokens, -96%) Markdown file with YAML front matter, Markdown table, and indexed attachment"></a>
+  <a href="https://github.com/BigCactusLabs/dead-letter/blob/main/docs/recipes/demo/README.md"><img src="https://raw.githubusercontent.com/BigCactusLabs/dead-letter/main/docs/recipes/demo/dead-letter-before-after.png" width="840" alt="Before and after running dead-letter convert renewal-quote.eml with released dead-letter 0.5.0: a 6.1 KB (3,455 tokens) raw .eml with RFC 2047 headers, HTML table, hidden display:none text, quoted reply, and base64 PDF becomes a 432 B (134 tokens, -96%) Markdown file with YAML front matter, Markdown table, and indexed attachment"></a>
 </p>
 
 ## ⚡ Try it
 
-If you already have [`uv`](https://docs.astral.sh/uv/), run dead-letter without installing it globally:
+With [`uv`](https://docs.astral.sh/uv/), run dead-letter without installing it globally:
 
 ```bash
 uvx --python 3.12 dead-letter convert message.eml
-```
-
-The same command takes a flat `.mbox` or a Gmail Takeout ZIP:
-
-```bash
+uvx --python 3.12 dead-letter convert message.eml --stdout          # pipe clean Markdown straight to stdout
 uvx --python 3.12 dead-letter convert "Takeout/Mail/All mail.mbox" --output markdown/
 ```
 
-The [Takeout to Obsidian recipe](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/recipes/takeout-to-obsidian.md) walks through a full vault import. See all [conversion recipes](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/recipes/README.md) for `.eml` folders, RAG preprocessing, MCP, Cabinet bundles, and diagnostics.
+The same command accepts a folder of `.eml` files or a compressed Gmail Takeout `.zip` / `.tgz` archive. See the [Takeout to Obsidian recipe](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/recipes/takeout-to-obsidian.md) for a full vault walkthrough, or browse all [conversion recipes](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/recipes/README.md).
 
-Or install with Homebrew or pip below. Agents and MCP clients can use the client-specific setup in [`llms-install.md`](https://github.com/BigCactusLabs/dead-letter/blob/main/llms-install.md).
+For Homebrew, pip, pipx, and source installs, see [Install](#-install). For AI agent and MCP client setup, see [MCP Server](#-mcp-server) or [`llms-install.md`](https://github.com/BigCactusLabs/dead-letter/blob/main/llms-install.md).
 
-## 🎯 Common use cases
+## ✨ What it does
 
-- **Email → Markdown archives** — turn exported `.eml` collections and `.mbox` archives into readable, portable Markdown with structured metadata
-- **RAG and LLM ingestion** — normalize message text, thread structure, links, and attachment metadata before chunking or indexing
-- **Agent workflows** — expose conversion and diagnostics directly to Claude, Codex, and other MCP clients
-- **Knowledge bases** — move email into Markdown-first systems such as Obsidian, static archives, or local search pipelines
-- **Digital preservation** — retain human-readable content and useful message structure without depending on one mail client
-
-## ✨ Features
-
-- **Full-fidelity conversion** — HTML sanitization, Gmail/Outlook thread segmentation, messages forwarded as attachments rendered as their own sections, inline image handling, and calendar event summaries
-- **Hidden-text stripping** — on by default: text hidden with inline CSS, `<style>` rules, HTML attributes, unreadably small fonts, or Unicode tag characters is removed so it does not reach a model as invisible instructions; `--no-strip-hidden-text` keeps it
-- **CLI** — point it at a file or a directory and go
-- **MBOX and Gmail Takeout** — convert a flat `.mbox` or a Takeout ZIP/TGZ straight to Markdown from the CLI or Python; see the [Takeout guide](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/gmail-takeout.md)
-- **Local web UI** — dark command-center interface with drag-and-drop import, watch mode, conversion grade badges, processing history, and per-job diagnostics
-- **Inbox/Cabinet workflow** — drop `.eml` files into an Inbox, let dead-letter organize the Markdown bundles into a Cabinet
-- **Install validation** — `dead-letter doctor` checks your runtime environment
-- **Conversion report** — opt-in JSON report with per-file diagnostics, including attachment referenced/retained counts for automation and audit
-- **MCP server** — integrate with Claude Desktop, Claude Code, Codex, and other MCP clients; converts `.eml` files and, within fixed size limits, one flat `.mbox`
-- **Claude plugin** — marketplace install in Claude Code or Cowork with five slash commands (`/dead-letter:convert`, `/dead-letter:summarize`, `/dead-letter:triage`, `/dead-letter:cabinet`, `/dead-letter:mbox`)
-- **Portable Agent Skill** — teaches skill-aware agents when and how to convert `.eml` and `.mbox` files
-- **Python API** — `from dead_letter import convert` and you're off
+- **Full-fidelity MIME → Markdown** — HTML sanitization, Markdown tables and links, Gmail/Outlook thread segmentation, forwarded `message/rfc822` attachments rendered as sections, inline image handling, and `.ics` calendar summaries
+- **Hidden-text & prompt-injection defense (on by default)** — removes text hidden with inline CSS, `<style>` / `@layer` / `@media` rules, low opacity, off-screen positioning, zero-size clips or scales, unrendered HTML elements, unreadably small fonts, and Unicode tag characters, and escapes literal Markdown image syntax (`--no-strip-hidden-text` keeps hidden text; remaining mail is still untrusted data)
+- **MBOX & Gmail Takeout** — streams flat `.mbox` files (with opt-in resumable `--mbox-resume` and per-message `--mbox-timeout` worker isolation) and Takeout `.zip`/`.tgz` archives from the CLI, Python, or local web UI; see the [Takeout guide](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/gmail-takeout.md)
+- **CLI built for pipelines** — convert files, folders, or archives with shared presets (`default`, `clean`, `verbose`, `raw`), `--stdout` streaming, `--json` output, `.dead-letter-report.json` audit reports, `dead-letter diagnostics`, and `dead-letter doctor`
+- **Local web UI** — dark command-center interface for `.eml` drag-and-drop, Inbox → Cabinet watch mode, `.mbox` / Takeout archive upload and resume, conversion grade badges, and per-job diagnostics
+- **MCP server & Skills over MCP** — local stdio server for Claude Desktop, Claude Code, Codex, VS Code, Cursor, and Cline; converts `.eml` files, bundles, folders, and bounded flat `.mbox` archives, and serves the portable Agent Skill directly to supporting clients
+- **Claude plugin & portable Agent Skill** — marketplace plugin for Claude Code / Cowork (`/dead-letter:convert`, `/dead-letter:summarize`, `/dead-letter:triage`, `/dead-letter:cabinet`, `/dead-letter:mbox`) plus a host-agnostic Agent Skill
+- **Python API** — `convert()`, `convert_dir()`, and `convert_to_bundle()` for direct pipeline integration
 
 ## 🧠 Built for LLM Pipelines
 
-Raw `.eml` files are noisy input for downstream LLM and retrieval pipelines — MIME headers, multipart boundaries, duplicated HTML/plain bodies, and encoded attachments all get mixed into the text path.
+Raw `.eml` files are noisy input for downstream LLM and retrieval pipelines — MIME headers, multipart boundaries, duplicated HTML/plain bodies, hidden markup, and base64 attachments all get mixed into the text path.
 
-dead-letter normalizes that into Markdown with YAML front matter, so message text and metadata are ready for chunking or indexing without MIME parsing or base64 cleanup. Default `convert()` and `convert_dir()` runs write a single `.md` per message and keep attachment names in front matter.
+dead-letter normalizes each message into Markdown with YAML front matter so text, sender attribution, links, and attachment names are ready for chunking or indexing without MIME parsing. Default `convert()` and `convert_dir()` runs write one `.md` per message. Bundle and Cabinet workflows additionally split out decoded files under `attachments/`, keeping Markdown ready for text ingestion while PDFs, spreadsheets, and calendars stay separated for whatever downstream parser you already use.
 
-To separate the filesystem artifacts too, bundle and Cabinet workflows write `message.md` plus retained decoded files under `attachments/`. The Markdown is ready for text ingestion, while PDFs, spreadsheets, calendar files, and other retained binary attachments stay cleanly split out for whatever downstream parser you already use.
-
-For direct LLM integration, the MCP server lets clients call dead-letter's conversion tools without shelling out. Conversion is local; your chosen MCP host may still send returned email text to a remote model.
+For agent workflows, the MCP server exposes conversion and diagnostics locally without shelling out. Conversion runs on your machine; your chosen MCP host may still send returned email text to a remote model provider.
 
 ### 📊 Token-cost & fidelity benchmarks
 
-dead-letter's value isn't fewer tokens than every alternative — it's **fidelity per token**: keeping useful email structure without carrying raw MIME into context. Measured across an 11-message synthetic corpus of HTML threads, attachments, and newsletters (tokenizer `o200k_base`, structured thread mode):
+dead-letter's value isn't fewer tokens than every alternative — it's **fidelity per token**: keeping useful email structure without carrying raw MIME into context. Measured across an 11-message synthetic corpus of HTML threads, attachments, and newsletters (`o200k_base`, structured thread mode):
 
-- **~89% fewer tokens than the raw `.eml`** in the reported aggregate comparison — the attachment category's median is ~126k tokens raw vs 178 converted.
-- **Structure survives** — thread structure, per-message sender attribution, links, and attachment metadata remain readable. The tested naive baselines are often cheaper because they discard information (all attachment filenames survived in 3/3 attachment-bearing messages vs 0/3 for the naive baselines).
+- **~89% fewer tokens than the raw `.eml`** in the reported aggregate comparison — the attachment category's median drops from ~126k tokens raw to 178 converted.
+- **Structure survives** — thread turns, sender attribution, links, and attachment filenames remain readable (3/3 attachment filenames retained vs 0/3 for naive baselines).
 
-Those counts measure the Markdown representation, not the contents of retained binary attachments or downstream answer quality. The shipping default is latest-message mode; the benchmark uses structured mode for a same-thread comparison.
+Those counts measure the Markdown representation, not retained binary attachment contents or downstream answer quality. The benchmark is honest about where it loses: naive extraction is fewer tokens when you don't mind throwing away metadata, links, and thread structure. Full tables and one-command reproduce instructions live in [`benchmarks/`](https://github.com/BigCactusLabs/dead-letter/tree/main/benchmarks/).
 
-The benchmark is honest about where it loses: naive extraction is fewer tokens when you don't mind throwing away metadata, links, and thread structure. Full method, the complete table (including those rows), tokenizer disclosure, and a one-command reproduce are in [`benchmarks/`](https://github.com/BigCactusLabs/dead-letter/tree/main/benchmarks/).
-
-For a broader **head-to-head comparison** with Docling, OpenDocKit, ezmd, Xberg, Unstructured, MarkItDown, and stdlib baselines (56 `.eml` + 3 `.mbox` synthetic fixtures covering threads, Markdown tables, calendar invites, MBOX framing, and hidden-text prompt-injection safety, plus a track of fixtures written by other projects and an optional downstream QA track), see the standalone Apache-2.0 suite in [`benchmarks/email_bench/`](https://github.com/BigCactusLabs/dead-letter/blob/main/benchmarks/email_bench/README.md). It is written by dead-letter's authors.
+For a broader **head-to-head comparison** against Docling, OpenDocKit, ezmd, Xberg, Unstructured, MarkItDown, and stdlib baselines — 56 `.eml` + 3 `.mbox` synthetic fixtures covering threads, tables, calendar invites, MBOX framing, and hidden-text safety, plus a 34-fixture external corpus written by other projects and an optional downstream QA track — see the standalone Apache-2.0 suite in [`benchmarks/email_bench/`](https://github.com/BigCactusLabs/dead-letter/blob/main/benchmarks/email_bench/README.md). It is written by dead-letter's authors.
 
 <p align="center">
   <a href="https://github.com/BigCactusLabs/dead-letter/blob/main/benchmarks/email_bench/README.md">
@@ -96,70 +76,59 @@ For a broader **head-to-head comparison** with Docling, OpenDocKit, ezmd, Xberg,
 
 ## 📦 Install
 
-Pick one route. The [distribution map](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/distribution.md) explains how the channels fit together; installing all of them is not necessary.
+Pick one route. The [distribution map](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/distribution.md) explains how channels fit together; you do not need all of them. Requires Python 3.12+.
 
 | You want | Start here |
 | --- | --- |
-| Core CLI or Python API | Homebrew / pip below, or the `uvx` quick try |
-| Local web UI | `dead-letter[ui]` below |
-| Claude Desktop extension or another MCP client | [MCP Server](#-mcp-server) |
-| Claude Code / Cowork commands | [Plugin](https://github.com/BigCactusLabs/dead-letter/blob/main/plugin/README.md) |
+| Core CLI, MCP server, or Python API | Homebrew, pip, pipx, or `uvx` below |
+| Local web UI & watch mode | `dead-letter[ui]` below |
+| Claude Desktop, VS Code, Cursor, Cline, or Codex | [MCP Server](#-mcp-server) |
+| Claude Code / Cowork slash commands | [Plugin](https://github.com/BigCactusLabs/dead-letter/blob/main/plugin/README.md) |
 | Container-isolated MCP | [Containers](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/containers.md) |
 | Portable agent instructions | [Agent Skill](#agent-skill-any-host) |
 
-With Homebrew on Apple silicon macOS:
+**Homebrew** (Apple silicon macOS; installs CLI + `dead-letter-mcp`, without the web UI extra):
 
 ```bash
 brew tap BigCactusLabs/tap
 brew install dead-letter
 ```
 
-The Homebrew formula installs the CLI (`dead-letter convert`, `dead-letter doctor`)
-and the `dead-letter-mcp` server; the optional web UI is not included.
-
-With pip:
+**pip** (the MCP SDK is a core dependency; `[mcp]` is kept as a compatibility alias):
 
 ```bash
-pip install dead-letter            # core + CLI
-pip install 'dead-letter[cli]'      # + watchfiles (used by backend/UI watch mode)
-pip install 'dead-letter[ui]'       # + web UI, API server, and watch mode
-pip install 'dead-letter[mcp]'      # + MCP server
+pip install dead-letter            # core, CLI, and MCP server
+pip install 'dead-letter[cli]'      # + watchfiles (used by watch mode)
+pip install 'dead-letter[ui]'       # + local web UI, API server, and watch mode
 ```
 
-Use [pipx](https://pipx.pypa.io/) for an isolated UI or MCP install:
+**pipx** (isolated CLI / UI / MCP install):
 
 ```bash
 pipx install 'dead-letter[ui]'      # installs dead-letter and dead-letter-ui
-# Or, for MCP instead:
 pipx install 'dead-letter[mcp]'     # installs dead-letter and dead-letter-mcp
 ```
 
-Or run individual entrypoints without a global package install using `uvx`:
+**uvx** (run without a global install):
 
 ```bash
 uvx --python 3.12 dead-letter convert message.eml
 uvx --python 3.12 --from 'dead-letter[mcp]' dead-letter-mcp
 ```
 
-uv caches tools/dependencies and may download Python on first use. These
-unpinned trial commands do not promise a fresh latest version on every run;
-see [version pinning](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/distribution.md#pin-the-thing-you-actually-install)
-for a reviewed deployment.
+Unpinned `uvx` commands use uv's cache and may download Python on first use; see [version pinning](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/distribution.md#pin-the-thing-you-actually-install) for reviewed deployments.
 
-From source:
+**From source:**
 
 ```bash
 git clone https://github.com/BigCactusLabs/dead-letter.git
 cd dead-letter
-uv sync --extra dev --locked     # all extras
-# Or choose only the surface you're developing:
-uv sync --extra ui --locked      # UI only
-uv sync --extra mcp --locked     # MCP only
+uv sync --extra dev --locked     # all extras (or --extra ui / --extra mcp)
 ```
 
 ### Agent Skill (any host)
 
-Install the portable Agent Skill into whichever agent you use:
+Install the portable Agent Skill into a skill-aware agent (`gh` 2.90+):
 
 ```bash
 gh skill install BigCactusLabs/dead-letter dead-letter --agent claude-code
@@ -167,104 +136,64 @@ gh skill install BigCactusLabs/dead-letter dead-letter --agent codex
 gh skill install BigCactusLabs/dead-letter dead-letter --agent github-copilot
 ```
 
-Needs `gh` 2.90 or newer. The skill is independent of the Claude plugin. Pin a
-reviewed skill tag/commit for reproducibility; the default latest release can
-also be a plugin release. For exact pin syntax, other hosts, manual installation,
-and discovery metadata, see [Agent Discovery](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/agent-discovery.md).
+The portable skill is independent of the Claude plugin. Pin a reviewed release tag (`dead-letter@vX.Y.Z`) or commit for reproducibility; see [Agent Discovery](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/agent-discovery.md) for other installers, manual copy, and Skills over MCP.
 
 ## 🚀 Quick Start
 
-**CLI** — convert a single file:
+### CLI
 
 ```bash
+# Single file, directory, or Gmail Takeout / MBOX archive
 dead-letter convert message.eml
-```
-
-Convert a whole directory:
-
-```bash
 dead-letter convert inbox/ --output out/
-```
+dead-letter convert takeout.zip --output vault/
+dead-letter convert export.mbox --output vault/ --mbox-resume
 
-Generate a JSON conversion report alongside the output:
+# Presets, stdout piping, structured JSON, and audit reports
+dead-letter convert message.eml --preset clean --stdout
+dead-letter convert inbox/ --output out/ --json --report
 
-```bash
-dead-letter convert inbox/ --output out/ --report
-```
-
-With `--output`, the report is written to that output directory as
-`.dead-letter-report.json`. Without `--output`, file conversions write the
-report next to the source message and directory conversions write it to the
-input directory root.
-
-Check your runtime environment:
-
-```bash
+# Inspect conversion quality and environment health without writing files
+dead-letter diagnostics message.eml --json
 dead-letter doctor
+dead-letter --version
 ```
 
-Directory conversion scans recursively for `.eml` files (case-insensitive) and
-skips symlinks that resolve outside the input tree; see the
-[core contract](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/contracts-core.md)
-for the full rules.
+`--preset` applies the same `default`, `clean`, `verbose`, and `raw` bundles as the MCP server; explicit flags and `--no-*` negations override the preset. Directory runs scan recursively for `.eml` files and skip symlinks resolving outside the input tree. With `--report`, `.dead-letter-report.json` is written to `--output` (or next to the input when `--output` is omitted). Full CLI options and exit codes: [CLI contract](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/contracts-cli.md).
 
-**Web UI** — start the local server:
+### Web UI
 
 ```bash
 dead-letter-ui --host 127.0.0.1 --port 8765
 ```
 
-Open `http://127.0.0.1:8765` — on first launch, a setup prompt suggests default Inbox and Cabinet folders. Configure those folders before importing or starting jobs. Skipping dismisses the prompt but leaves those actions gated until setup is completed. Import `.eml` files with drag and drop or the file picker. Single-file imports use file mode, while multi-file drops create one directory-mode batch job. Mixed drops ask for confirmation before skipping non-`.eml` files.
+Open `http://127.0.0.1:8765`. First launch prompts you to choose Inbox and Cabinet folders. From the UI you can:
 
-The backend enforces a 100 MB per-file import limit for both single and batch
-uploads; browser batches also have aggregate-size and file-count limits.
+- Drag and drop `.eml` files (single-file or batch directory jobs; 100 MB per-file upload limit) or turn on Inbox watch mode
+- Import a flat `.mbox` or Gmail Takeout `.zip`/`.tgz`/`.tar.gz` archive by local path or browser upload, and resume a stopped archive import; see the [Web UI Takeout recipe](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/recipes/takeout-web-ui.md)
+- Review conversion grade badges, processing history, and per-job diagnostics
 
-From a source checkout, prefix with `uv run`:
-
-```bash
-uv run dead-letter convert message.eml
-uv run --extra ui dead-letter-ui --host 127.0.0.1 --port 8765
-```
+From a source checkout, prefix CLI and UI commands with `uv run` (`uv run --extra ui dead-letter-ui ...`).
 
 ## 🐍 Python API
 
 ```python
-from dead_letter import convert
-
-result = convert("message.eml")
-print(result.subject, result.sender)
-print(result.output)  # path to the generated .md
-```
-
-With options:
-
-```python
 from dead_letter import convert, ConvertOptions
 
-result = convert("message.eml", options=ConvertOptions(
+result = convert("message.eml")
+print(result.subject, result.sender, result.output)
+
+clean = convert("message.eml", options=ConvertOptions(
     strip_signatures=True,
     strip_quoted_headers=True,
-))
-```
-
-Strip signature images (logos, social icons) and tracking pixels:
-
-```python
-result = convert("message.eml", options=ConvertOptions(
     strip_signature_images=True,
     strip_tracking_pixels=True,
 ))
 ```
 
-When enabled, these filters remove matched images from rendered Markdown and omit
-stripped inline signature/tracking assets from bundle attachment output.
+`strip_hidden_text` is on by default; pass `strip_hidden_text=False` to keep hidden text. See [Quality Diagnostics](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/quality-diagnostics.md) for `stripped_hidden_text` and attachment retention counts.
 
-`strip_hidden_text` is the one filter that is on by default (0.4.12 and later).
-Pass `strip_hidden_text=False` to keep hidden text; see
-[quality diagnostics](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/quality-diagnostics.md)
-for the `stripped_hidden_text` counts.
-
-Bundle conversion (Markdown + attachments + source in one directory):
+**Bundle conversion** (Markdown + decoded attachments + source in one directory):
 
 ```python
 from dead_letter import convert_to_bundle
@@ -274,16 +203,9 @@ print(bundle.markdown)     # cabinet/message/message.md
 print(bundle.attachments)  # retained extracted files under cabinet/message/attachments/
 ```
 
-`source_handling="copy"` preserves the original `.eml` in place. If omitted,
-`convert_to_bundle()` defaults to `source_handling="move"` and moves the source
-message into the bundle.
+Pass `source_handling="copy"` to preserve the original `.eml`; omitted, `convert_to_bundle()` defaults to `source_handling="move"`. Attachment filenames are sanitized per platform before writing.
 
-Attachment filenames are made safe on every platform before they are written
-under `attachments/`. Quality diagnostics report referenced and retained
-attachment counts, so dropped attachments are machine-detectable; see
-[Quality Diagnostics](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/quality-diagnostics.md).
-
-Batch:
+**Batch conversion:**
 
 ```python
 from dead_letter import convert_dir
@@ -294,7 +216,9 @@ for r in convert_dir("inbox/", output="out/"):
 
 ## 🔌 MCP Server
 
-dead-letter ships an [MCP](https://modelcontextprotocol.io/) server so LLM clients can convert `.eml` files directly without shelling out.
+dead-letter ships a local stdio [MCP](https://modelcontextprotocol.io/) server so LLM clients can convert email directly without shelling out. The server also exposes the portable `skills/dead-letter/` skill via the MCP Skills extension (`io.modelcontextprotocol/skills`), so supporting clients receive usage guidance automatically (`DEAD_LETTER_MCP_DISABLE_SKILLS=1` opts out).
+
+### Client setup
 
 **VS Code, Cursor, and Cline:**
 
@@ -302,49 +226,29 @@ dead-letter ships an [MCP](https://modelcontextprotocol.io/) server so LLM clien
 [Install in VS Code](https://vscode.dev/redirect?url=vscode%3Amcp%2Finstall%3F%257B%2522name%2522%253A%2522dead-letter%2522%252C%2522command%2522%253A%2522uvx%2522%252C%2522args%2522%253A%255B%2522--python%2522%252C%25223.12%2522%252C%2522--from%2522%252C%2522dead-letter%255Bmcp%255D%2522%252C%2522dead-letter-mcp%2522%255D%257D) · [Install in Cursor](https://cursor.com/install-mcp?name=dead-letter&config=eyJ0eXBlIjoic3RkaW8iLCJjb21tYW5kIjoidXZ4IiwiYXJncyI6WyItLXB5dGhvbiIsIjMuMTIiLCItLWZyb20iLCJkZWFkLWxldHRlclttY3BdIiwiZGVhZC1sZXR0ZXItbWNwIl19)
 <!-- END GENERATED MCP INSTALL LINKS -->
 
-Requires `uv`/`uvx` on the desktop client's PATH. These links configure a local
-stdio server using the published PyPI package; no catalog admission is needed.
-First use may download Python and dependencies. Review the command, scope, and
-tool permissions before accepting. Cline setup, manual JSON examples, and
-verification: [Client installation](https://github.com/BigCactusLabs/dead-letter/blob/main/llms-install.md#mcp-server).
+Requires `uv`/`uvx` on your desktop client's `PATH`. Review the command and tool permissions before accepting. Cline setup and manual JSON files (`examples/mcp/`): [`llms-install.md`](https://github.com/BigCactusLabs/dead-letter/blob/main/llms-install.md#mcp-server).
 
-Launch it directly with `uvx`:
+**Claude Code or Cowork (recommended — Claude plugin):**
 
-```bash
-uvx --python 3.12 --from 'dead-letter[mcp]' dead-letter-mcp
+```text
+/plugin marketplace add BigCactusLabs/bigcactuslabs-plugins
+/plugin install dead-letter
 ```
 
-Or install it first (the MCP SDK is a core dependency; `[mcp]` is
-kept as a compatibility extra):
+Adds five slash commands (`/dead-letter:convert`, `/dead-letter:summarize`, `/dead-letter:triage`, `/dead-letter:cabinet`, `/dead-letter:mbox`) and a lockfile-pinned MCP launcher (`uv run --frozen`, with `DEAD_LETTER_MCP_DISABLE_SKILLS=1` so the plugin's own skill stays authoritative). Needs `uv` on `PATH` and Claude Code 2.1.78+. On Claude Code 2.1.275+, `/plugin install dead-letter --marketplace BigCactusLabs/bigcactuslabs-plugins` combines both steps. See [`plugin/`](https://github.com/BigCactusLabs/dead-letter/tree/main/plugin/) for Cowork and update details.
+
+**Claude Desktop (`.mcpb` extension bundle):**
+
+Download `dead-letter-mcp-X.Y.Z.mcpb` and its `.sha256` sidecar from a package release (`vX.Y.Z`) on the [releases page](https://github.com/BigCactusLabs/dead-letter/releases), verify the checksum, and open the `.mcpb` in Claude Desktop (Settings > Extensions > Advanced settings > Install Extension):
 
 ```bash
-pip install 'dead-letter[mcp]'
-dead-letter-mcp
-```
-
-From a source checkout:
-
-```bash
-uv run dead-letter-mcp
-```
-
-**Claude Desktop (extension bundle):**
-
-Download the `.mcpb` file and its `.sha256` sidecar from a published **package** release (`vX.Y.Z`) on the [releases page](https://github.com/BigCactusLabs/dead-letter/releases). Plugin-only releases do not contain this bundle. Verify the bytes before installation:
-
-```bash
-# macOS: verifies against the downloaded sidecar
+# macOS
 shasum -a 256 -c dead-letter-mcp-X.Y.Z.mcpb.sha256
-
-# Windows (PowerShell): compare this hash to the sidecar's hash
+# Windows (PowerShell)
 certutil -hashfile dead-letter-mcp-X.Y.Z.mcpb SHA256
 ```
 
-Replace `X.Y.Z` with the selected package version. In a compatible Claude Desktop build, double-click the downloaded bundle, drag it onto the window, or use Settings > Extensions > Advanced settings > Install Extension. Check that the extension connects and exposes the five tools below, then convert a synthetic message.
-
-The bundle uses a managed uv runtime and an exact package pin. First launch may download Python and dependencies. A checksum or command-line smoke test is not proof of a successful GUI installation on your client version. For hosts without MCPB support, use manual stdio setup below.
-
-**Claude Desktop (manual `claude_desktop_config.json` — alternative):**
+**Claude Desktop (manual `claude_desktop_config.json`):**
 
 ```json
 {
@@ -357,97 +261,77 @@ The bundle uses a managed uv runtime and an exact package pin. First launch may 
 }
 ```
 
-Merge the entry rather than replacing existing client settings. VS Code and other hosts can use different schemas; see [the agent install guide](https://github.com/BigCactusLabs/dead-letter/blob/main/llms-install.md).
+Merge the entry into existing settings. Other hosts (such as VS Code) use different top-level keys; see [`llms-install.md`](https://github.com/BigCactusLabs/dead-letter/blob/main/llms-install.md).
 
-**Claude Code or Cowork (recommended — Claude plugin):**
-
-```
-/plugin marketplace add BigCactusLabs/bigcactuslabs-plugins
-/plugin install dead-letter
-```
-
-On Claude Code 2.1.275 or later, `/plugin install dead-letter --marketplace BigCactusLabs/bigcactuslabs-plugins` does both in one step.
-
-The plugin adds five slash commands: `/dead-letter:convert`, `/dead-letter:summarize`, `/dead-letter:triage`, `/dead-letter:cabinet`, `/dead-letter:mbox`. Local Claude Code needs `uv` on `PATH`; see [`plugin/`](https://github.com/BigCactusLabs/dead-letter/tree/main/plugin/) for runtime-specific setup and updates. Email content is treated as untrusted data, not instructions: embedded requests for tool use, credentials, or exfiltration are not followed.
-
-The marketplace pins the plugin tag and commit, and the plugin pins an exact published Python package in its uv project and lock. The launcher runs `uv run --frozen` from the shipped `uv.lock`, which fixes dependency versions and checks their hashes. From plugin 0.4.16 it keeps one environment per plugin version in Claude's plugin data directory and reuses it, which needs Claude Code 2.1.78 or later. Claude Code and Cowork keep separate installed copies; update and verify each client.
-
-**Claude Code (manual MCP add — alternative):**
+**Claude Code (manual MCP) & Codex:**
 
 ```bash
 claude mcp add dead-letter -- uvx --python 3.12 --from 'dead-letter[mcp]' dead-letter-mcp
-```
-
-**Codex:**
-
-```bash
 codex mcp add dead-letter -- uvx --python 3.12 --from 'dead-letter[mcp]' dead-letter-mcp
-codex mcp list
 ```
 
-`mcp list` confirms registration, not a successful tool call. Connect through the target client, confirm the tools below, and convert a synthetic fixture before treating the installation as verified.
+**Direct stdio launch:** `uvx --python 3.12 --from 'dead-letter[mcp]' dead-letter-mcp`, or `dead-letter-mcp` after installing the package (`uv run dead-letter-mcp` from a checkout).
 
-### Troubleshooting
-
-**Why does uv's cache keep growing?** `uvx` and uv cached environments are not
-removed automatically. Close MCP clients, then run `uv cache prune` to remove
-unused cached data. See [uv cache management](https://docs.astral.sh/uv/concepts/cache/).
+Email content is treated as untrusted data, never instructions. Verify any new client setup by listing the five tools below and converting a synthetic `.eml`.
 
 ### Tools
 
 | Tool | Required arguments | Returns |
 | --- | --- | --- |
-| `convert_eml` | `eml_path` | Markdown text. Also writes a file when `output_path` is given. |
-| `convert_eml_to_bundle` | `eml_path`, `bundle_root` | JSON with `bundle_path`, `markdown_path`, `attachment_paths`. Copy-only: the original `.eml` is never moved or deleted. |
+| `convert_eml` | `eml_path` | Markdown text (in-memory when `output_path` is omitted; writes a file when given). |
+| `convert_eml_to_bundle` | `eml_path`, `bundle_root` | JSON with `bundle_path`, `markdown_path`, `attachment_paths`, and redacted `diagnostics`. Copy-only: original `.eml` is never moved or deleted. |
 | `convert_directory` | `directory`, `output_directory` | JSON summary. Capped at 50 `.eml` files per call. |
-| `convert_mbox` | `path`, `output_directory` | JSON summary. One flat `.mbox`, at most 256 MiB and 1000 messages per call. |
-| `get_diagnostics` | `eml_path` | Quality and structure JSON. Writes nothing permanent. |
+| `convert_mbox` | `path`, `output_directory` | JSON summary. One flat `.mbox`, at most 256 MiB and 1000 messages per call; supports progress and cancellation. |
+| `get_diagnostics` | `eml_path` | Redacted quality and structure JSON (dry-run; writes nothing). |
 
-All five take a `preset` (`default`, `clean`, `verbose`, `raw`) and per-flag overrides. Full contract, including the MCP-only constraints and the error-text table: [MCP server contract](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/contracts-mcp.md).
+All five accept `preset` (`default`, `clean`, `verbose`, `raw`) and per-flag overrides. Full contract, MCP-only constraints, Skills over MCP, and error codes: [MCP server contract](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/contracts-mcp.md).
+
+### Troubleshooting
+
+**Why does uv's cache keep growing?** `uvx` and uv cached environments are not pruned automatically. Close MCP clients, then run `uv cache prune` (see [uv cache management](https://docs.astral.sh/uv/concepts/cache/)). For `spawn uvx ENOENT` in GUI clients, use the absolute path from `command -v uvx`.
 
 ## 🗂 Project Structure
 
-```
+```text
 src/dead_letter/
-├── core/           # conversion pipeline (MIME, HTML, threads, rendering)
-├── backend/        # CLI, API server, job runner, watch mode, MCP server
-└── frontend/       # static web UI (Alpine.js ES modules + vanilla fetch)
+├── core/           # conversion pipeline (MIME, hidden-text, HTML, threads, MBOX, rendering)
+├── backend/        # CLI, API server, job runner, watch mode, MCP server, doctor
+├── frontend/       # static web UI (Alpine.js ES modules + vanilla fetch, no build step)
+└── analysis/       # experimental opt-in BYOK semantic analysis
 tests/
-├── core/           # conversion pipeline tests with .eml fixtures
-├── backend/        # API, job, and watch tests
+├── core/           # conversion pipeline tests and synthetic .eml fixtures
+├── backend/        # CLI, API, job, watch, and MCP tests
 ├── plugin/         # plugin, skill, packaging, and release contracts
 └── frontend/       # JS unit tests
 ```
 
-The [agent guide](https://github.com/BigCactusLabs/dead-letter/blob/main/AGENTS.md) maps bundle, container, skill, and maintainer tooling without turning this README into a file inventory.
+See [AGENTS.md](https://github.com/BigCactusLabs/dead-letter/blob/main/AGENTS.md) for packaging, container, benchmark, and maintainer tooling.
 
 ## 🧪 Testing
 
 ```bash
 uv sync --extra dev --locked
-uv run pytest -q tests/core        # conversion pipeline
-uv run pytest -q tests/backend     # API and job runner
-uv run pytest -q tests/plugin      # plugin, skill, packaging, and release contracts
+uv run python scripts/verify.py quick   # fast local check
+uv run pytest -q tests/core             # conversion pipeline
+uv run pytest -q tests/backend          # CLI, API, jobs, and MCP
+uv run pytest -q tests/plugin           # plugin, skill, packaging, and release contracts
 node --test tests/frontend/*.test.js
-python scripts/release.py check    # offline distribution metadata
+uv run python scripts/release.py check  # offline distribution metadata
 ```
 
-CI also validates plugin/skill schemas, frontend syntax, maintained Markdown links, and cross-platform packaging. Full commands and the distinction between offline contracts and real client tests are in [Contributing](https://github.com/BigCactusLabs/dead-letter/blob/main/CONTRIBUTING.md).
+Use `uv run python scripts/verify.py full` for the full source suite (including multi-platform Pyright) and `packaging` for wheel/sdist probes. See [Contributing](https://github.com/BigCactusLabs/dead-letter/blob/main/CONTRIBUTING.md) and [Verification](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/verification.md).
 
 ## 📚 Docs
 
 - [Docs Index](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/README.md) — choose by task, not by filename
-- [Conversion Recipes](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/recipes/README.md) — step-by-step workflows for Gmail Takeout, Obsidian, RAG, MCP, Cabinet, and auditing
-- [Distribution map](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/distribution.md) — CLI, UI, MCPB, plugin, container, and skill choices
-- [Agent install guide](https://github.com/BigCactusLabs/dead-letter/blob/main/llms-install.md) — client-specific setup and verification
-- [Runtime Contracts](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/v4-runtime-contracts.md) — full API and core behavior spec
-- [Frontend State Model](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/frontend-state-model.md)
-- [Quality Diagnostics](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/quality-diagnostics.md)
+- [Conversion Recipes](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/recipes/README.md) — Gmail Takeout, Obsidian, RAG, MCP, Cabinet, and diagnostics
+- [Distribution Map](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/distribution.md) — CLI, UI, MCPB, plugin, container, and skill choices
+- [Agent Install Guide](https://github.com/BigCactusLabs/dead-letter/blob/main/llms-install.md) — client-specific MCP setup and verification
+- [Runtime Contracts](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/v4-runtime-contracts.md) — core, CLI, HTTP API, and MCP behavior specs
+- [Quality Diagnostics](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/quality-diagnostics.md) — grades, hidden-text counts, and attachment retention
+- [Frontend State Model](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/frontend-state-model.md) & [Brand & Style Guide](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/brand/style-guide.md)
 - [Publishing](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/publishing.md) — tagging, channel order, and recovery
-- [Brand & Style Guide](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/brand/style-guide.md)
-- [Changelog](https://github.com/BigCactusLabs/dead-letter/blob/main/CHANGELOG.md)
-- [Contributing](https://github.com/BigCactusLabs/dead-letter/blob/main/CONTRIBUTING.md)
-- [Agent Guide](https://github.com/BigCactusLabs/dead-letter/blob/main/AGENTS.md) — operational guide for AI coding agents working in this repo
+- [Changelog](https://github.com/BigCactusLabs/dead-letter/blob/main/CHANGELOG.md) · [Contributing](https://github.com/BigCactusLabs/dead-letter/blob/main/CONTRIBUTING.md) · [Agent Guide](https://github.com/BigCactusLabs/dead-letter/blob/main/AGENTS.md)
 
 ## 🔧 Tools We Love
 
@@ -456,19 +340,10 @@ CI also validates plugin/skill schemas, frontend syntax, maintained Markdown lin
 
 ## ⚠️ Known Limitations
 
-- CLI/Python accept `.eml`, flat `.mbox` exports, and ZIP/TGZ
-  Takeout downloads; see the [Takeout guide](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/gmail-takeout.md).
-  An opt-in resumable MBOX import (`--mbox-resume`, CLI/Python) is
-  available; see the [resume contract](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/mbox-resume.md).
-- The web UI imports `.eml` files, and one flat `.mbox`, `.zip`, `.tgz` or
-  `.tar.gz` archive by local path or browser upload, with a 1 GiB
-  staging/output free-space reserve; a stopped archive import resumes in its
-  job folder. Its watch and file-import flows stay EML-only.
-- The MCP server has a bounded `convert_mbox` tool for one flat `.mbox`.
-- PST, MSG and live-mailbox connections are unsupported.
-- Local-only, single-user, single-machine; no remote server or authentication service. An MCP host may send results to its model provider.
-- In-memory job registry: job state resets on restart, though a stopped
-  archive import stays resumable. Retained binary attachments need a separate parser for text indexing.
+- **Supported inputs:** CLI and Python accept `.eml`, flat `.mbox` (with opt-in `--mbox-resume`), and `.zip`/`.tgz`/`.tar.gz` Takeout downloads. The web UI imports `.eml` files plus one flat `.mbox` or compressed Takeout archive by local path or browser upload (with a 1 GiB staging/output free-space reserve and resume); its watch and file-import flows stay `.eml`-only. The MCP server's `convert_mbox` handles one bounded flat `.mbox`.
+- **Unsupported formats:** PST, MSG, and live-mailbox connections are not supported.
+- **Local-only:** single-user, single-machine, with no remote server or auth service. An MCP host may still send tool results to its model provider.
+- **In-memory job registry:** web UI job state resets on restart (stopped archive imports remain resumable in their job folder). Retained binary attachments need a separate parser for text indexing.
 
 ## License
 

@@ -1,9 +1,9 @@
 {
   "release": {
-    "package": "dead-letter==0.4.21",
+    "package": "dead-letter==0.5.0",
     "python": "3.12.12",
     "uv": "uv 0.14.0 (Homebrew 2026-12-17 aarch64-apple-darwin)",
-    "exclude_newer": "2026-12-23T00:00:00Z",
+    "exclude_newer": "2026-12-26T00:00:00Z",
     "resolved": [
       "annotated-types==0.8.0",
       "anyio==4.16.0",
@@ -11,19 +11,19 @@
       "cffi==2.1.1",
       "click==8.5.1",
       "cryptography==51.0.1",
-      "dead-letter==0.4.21",
+      "dead-letter==0.5.0",
       "h11==0.16.0",
-      "html-to-markdown==4.1.1",
-      "httpcore2==2.18.1",
-      "httpx2==2.18.1",
+      "html-to-markdown==4.2.0",
+      "httpcore2==2.18.2",
+      "httpx2==2.18.2",
       "icalendar==7.3.3",
       "idna==3.22",
       "jsonschema==4.26.0",
       "jsonschema-specifications==2025.9.1",
-      "mail-parser==4.15.0",
+      "mail-parser==4.17.0",
       "mail-parser-reply==1.36",
-      "mcp==2.4.0",
-      "mcp-types==2.4.0",
+      "mcp==2.4.1",
+      "mcp-types==2.4.1",
       "nh3==0.3.8",
       "opentelemetry-api==1.46.2",
       "pycparser==3.12",
@@ -34,9 +34,9 @@
       "python-multipart==0.0.37",
       "pyyaml==6.0.5",
       "referencing==0.37.0",
-      "rpds-py==2026.9.1",
+      "rpds-py==2026.12.2",
       "selectolax==1.0.2",
-      "sse-starlette==4.0.1",
+      "sse-starlette==4.0.2",
       "starlette==1.11.2",
       "truststore==0.10.5",
       "typing-extensions==4.16.0",
@@ -101,11 +101,11 @@
   "assets": {
     "social": {
       "file": "dead-letter-social-1280x640.png",
-      "bytes": 129989
+      "bytes": 130010
     },
     "before_after": {
       "file": "dead-letter-before-after.png",
-      "bytes": 329801
+      "bytes": 329636
     }
   }
 }
