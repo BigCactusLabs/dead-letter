@@ -13,7 +13,7 @@ and [agent install guide](../../llms-install.md).
 | Audience | Hosts that support Agent Skills | Claude Code and Cowork |
 | Spec | [agentskills.io](https://agentskills.io/specification) | Claude plugin skill |
 | Content | MCP tools and the `uvx` CLI path | Slash commands and Cowork runtime conventions |
-| Distribution | GitHub skills CLI, compatible installers, manual copy; [MCP server](#skills-over-mcp) (unreleased) | BCL plugin marketplace |
+| Distribution | GitHub skills CLI, compatible installers, manual copy; [MCP server](#skills-over-mcp) (0.5.0+) | BCL plugin marketplace |
 
 Keep `/dead-letter:` commands, Cowork, and its `uploads/` conventions out of
 the portable skill. `tests/plugin/test_portable_skill.py` enforces that split.
@@ -83,16 +83,12 @@ skill install with Cursor's native plugin-marketplace import.
 
 ## Skills over MCP
 
-> **Unreleased.** This is on `main`, pending the next package release and, for
-> the plugin opt-out, the next plugin release. Until then every client needs one
-> of the [installs](#install) above: the published 0.4.21, which
-> `plugin-v0.4.17` pins, predates Skills over MCP.
-
-On `main`, the dead-letter MCP server also delivers `skills/dead-letter/`
-itself, so a client that supports the MCP Skills extension needs no separate
-skill install. It is the same file, byte for byte; the
-[MCP contract](contracts-mcp.md#skills-over-mcp) covers the protocol, the
-opt-out and client support.
+From package `0.5.0`, the dead-letter MCP server also delivers
+`skills/dead-letter/` itself, so a client that supports the MCP Skills
+extension needs no separate skill install. It is the same file, byte for byte;
+the [MCP contract](contracts-mcp.md#skills-over-mcp) covers the protocol, the
+opt-out and client support. The current `plugin-v0.4.17` still pins `0.4.21`,
+which predates Skills over MCP.
 
 - **Direct servers only.** The next plugin release sets
   `DEAD_LETTER_MCP_DISABLE_SKILLS=1`, so its server serves tools and the plugin

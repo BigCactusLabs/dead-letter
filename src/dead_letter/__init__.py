@@ -26,7 +26,7 @@ __all__ = [
     "convert_dir",
     "convert_to_bundle",
 ]
-__version__ = "0.4.21"
+__version__ = "0.5.0"
 
 
 def __getattr__(name: str) -> Any:
