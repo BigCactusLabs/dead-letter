@@ -190,16 +190,14 @@ These differ from the CLI and the Python API:
 
 ### Skills over MCP
 
-> **Unreleased.** This section describes `main`. Skills over MCP is pending the
-> next package release, and the plugin opt-out is pending the next plugin
-> release. The published package, 0.4.21, has neither the extension nor the
-> variable; `plugin-v0.4.17` pins it and so serves tools only.
-
-On `main`, the server also serves the portable
+From package `0.5.0`, the server also serves the portable
 [Agent Skill](agent-discovery.md#skills-over-mcp) through the MCP Skills
 extension, `io.modelcontextprotocol/skills`
 ([SEP-2640](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2640)).
 It is instructions only: it adds no tool and changes no tool, limit or preset.
+The current `plugin-v0.4.17` pins `0.4.21` (which predates both the extension
+and the opt-out variable), and the next plugin release sets
+`DEAD_LETTER_MCP_DISABLE_SKILLS=1`.
 
 - **One static file.** The catalog holds exactly `skill://dead-letter/SKILL.md`
   (`text/markdown`). Its bytes, size and `sha256:` digest are those of

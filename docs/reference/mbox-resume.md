@@ -301,7 +301,7 @@ Real multi-GB Takeout acceptance remains
   `EXTRA` adds a directory sync after rollback-journal unlink in `DELETE` mode.
 - [Python file operations](https://docs.python.org/3/library/os.html#os.link):
   hard links and Windows rename behavior; ordinary Unix rename can replace destinations.
-- [Linux rename](https://man7.org/linux/man-pages/man2/rename.2.html):
+- [Linux rename](https://manpages.debian.org/bookworm/manpages-dev/rename.2.en.html):
   `RENAME_NOREPLACE` requires filesystem support.
 - [Apple XNU rename manual](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/man/man2/rename.2):
   `RENAME_EXCL` rejects an existing destination.
