@@ -47,7 +47,15 @@ PLUGIN_ENVIRONMENT = re.compile(r'"\$\{CLAUDE_PLUGIN_DATA\}/venv-[^"\n]+"')
 
 
 def plugin_environment(plugin_version: str) -> dict[str, str]:
-    """One persistent uv project environment per plugin version, outside the plugin root."""
+    """One persistent uv project environment per plugin version, outside the plugin root.
+
+    The plugin ships its own skill, so its server must not serve the portable one.
+    """
+    return {**legacy_plugin_environment(plugin_version), "DEAD_LETTER_MCP_DISABLE_SKILLS": "1"}
+
+
+def legacy_plugin_environment(plugin_version: str) -> dict[str, str]:
+    """Plugin releases 0.4.16 and 0.4.17, before the server could serve a skill."""
     return {"UV_PROJECT_ENVIRONMENT": f"${{CLAUDE_PLUGIN_DATA}}/venv-{plugin_version}"}
 
 

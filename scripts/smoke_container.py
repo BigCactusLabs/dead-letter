@@ -2,6 +2,7 @@
 
 Checks every tool with synthetic mail under a read-only input mount, verifies
 output persistence, rejects destructive requests, and uses --network=none.
+The image must also serve exactly this checkout's portable skill over MCP.
 Optionally compares complete advertised tool schemas against the released
 PyPI package. This script never reads user mail.
 """
@@ -25,6 +26,9 @@ from pathlib import Path
 
 EXPECTED_TOOLS = {"convert_eml", "convert_eml_to_bundle", "convert_directory", "get_diagnostics", "convert_mbox"}
 SERVER_NAME = "io.github.BigCactusLabs/dead-letter"
+SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
+SKILL_URI = "skill://dead-letter/SKILL.md"
+SKILL_FILE = Path(__file__).resolve().parents[1] / "skills" / "dead-letter" / "SKILL.md"
 MESSAGE = (
     "From: sender@example.invalid\nTo: recipient@example.invalid\n"
     "Subject: Container smoke fixture\nDate: Thu, 17 Sep 2026 12:00:00 +0000\n"
@@ -45,6 +49,7 @@ class StdioClient:
         self.timeout = timeout
         self.next_id = 0
         self.received_jsonrpc = False
+        self.capabilities: dict = {}
         self.lines: queue.Queue[str | None] = queue.Queue()
         threading.Thread(target=self._pump, daemon=True).start()
 
@@ -107,6 +112,7 @@ class StdioClient:
         })
         if not result.get("protocolVersion") or "serverInfo" not in result:
             raise SmokeFailure("initialize did not return protocol/server metadata")
+        self.capabilities = result.get("capabilities") or {}
         self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
         tools: dict[str, dict] = {}
         cursor = None
@@ -300,8 +306,30 @@ def persisted_path(value: str, output: Path) -> Path:
     return result
 
 
+def check_skills(client: StdioClient, expected: bytes) -> None:
+    """The image serves the portable skill, byte for byte, and no other skill.
+
+    Only for the image: a PyPI reference may predate Skills over MCP.
+    """
+    if SKILLS_EXTENSION not in (client.capabilities.get("extensions") or {}):
+        raise SmokeFailure(f"image does not advertise {SKILLS_EXTENSION}")
+    skills = client.request("skills/list").get("skills")
+    if (not isinstance(skills, list) or len(skills) != 1
+            or not isinstance(skills[0], dict) or skills[0].get("uri") != SKILL_URI):
+        raise SmokeFailure(f"unexpected MCP skills: {skills!r}")
+    contents = client.request("resources/read", {"uri": SKILL_URI}).get("contents")
+    if (not isinstance(contents, list) or len(contents) != 1
+            or not isinstance(contents[0], dict)
+            or contents[0].get("uri") != SKILL_URI
+            or not isinstance(contents[0].get("text"), str)):
+        raise SmokeFailure("resources/read did not return exactly one SKILL.md")
+    if contents[0]["text"].encode("utf-8") != expected:
+        raise SmokeFailure("MCP skill differs from skills/dead-letter/SKILL.md")
+
+
 def exercise(client: StdioClient, source: Path, output: Path) -> dict[str, dict]:
     tools = client.initialize()
+    check_skills(client, SKILL_FILE.read_bytes())
     text = result_text(client.call("convert_eml", {"eml_path": "/input/message.eml"}))
     if not text.lstrip().startswith("---") or MARKER not in text:
         raise SmokeFailure("convert_eml did not return the expected Markdown")
@@ -428,7 +456,7 @@ def main() -> int:
     except (SmokeFailure, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(f"FAIL: {error}", file=sys.stderr)
         return 1
-    print(f"PASS: {args.image} ({args.platform}); five tools, offline mounts, destructive-operation rejection")
+    print(f"PASS: {args.image} ({args.platform}); five tools, portable skill, offline mounts, destructive-operation rejection")
     return 0
 
 

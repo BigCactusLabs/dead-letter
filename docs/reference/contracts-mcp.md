@@ -2,7 +2,7 @@
 title: dead-letter MCP Server Contract
 doc_type: reference
 status: canonical
-last_updated: 2026-12-23
+last_updated: 2026-12-25
 audience:
   - maintainers
   - contributors
@@ -187,6 +187,56 @@ These differ from the CLI and the Python API:
     filesystem I/O have no MCP time limit.
   - An unwritable output directory can fail during message writes and report
     publication rather than before conversion.
+
+### Skills over MCP
+
+> **Unreleased.** This section describes `main`. Skills over MCP is pending the
+> next package release, and the plugin opt-out is pending the next plugin
+> release. The published package, 0.4.21, has neither the extension nor the
+> variable; `plugin-v0.4.17` pins it and so serves tools only.
+
+On `main`, the server also serves the portable
+[Agent Skill](agent-discovery.md#skills-over-mcp) through the MCP Skills
+extension, `io.modelcontextprotocol/skills`
+([SEP-2640](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2640)).
+It is instructions only: it adds no tool and changes no tool, limit or preset.
+
+- **One static file.** The catalog holds exactly `skill://dead-letter/SKILL.md`
+  (`text/markdown`). Its bytes, size and `sha256:` digest are those of
+  `skills/dead-letter/SKILL.md`. No script, template or directory on the host
+  is exposed, and the Claude plugin's `dead-letter-context` skill is never
+  served.
+- **Methods.** `skills/list`, `skills/get`, `resources/list`, `resources/read`
+  and `resources/directory/read` (on `skill://dead-letter`). An unknown URI
+  passed to `skills/get` returns JSON-RPC error `-32602`. The extension is
+  advertised in both `server/discover` and `initialize`.
+- **One source.** `setup.py` copies the file into the wheel as
+  `dead_letter/backend/assets/skills/dead-letter/SKILL.md`; wheel and sdist
+  builds fail if it is missing. An editable install reads the original, but only
+  from a verified dead-letter checkout. A packaged copy that exists but cannot
+  be read is never replaced by another file.
+- **Opt-out.** `DEAD_LETTER_MCP_DISABLE_SKILLS` set to `1`, `true`, `yes` or
+  `on` (any case) removes the extension; the `skills/*` methods and
+  `resources/directory/read` then return `-32601`. Any other value, or none,
+  leaves it on. The variable is read once, at start. The next plugin release
+  sets it, because the plugin has its own skill. The SDK advertises the
+  `resources` capability either way; with the opt-out the list is empty.
+- **Provisional API.** `mcp.extensions.skills` first shipped in SDK 2.4 (hence
+  `mcp>=2.4,<3`) and may change in a 2.x minor release. If it cannot be loaded
+  or registered, or the skill file is missing or unreadable, the server writes
+  one warning to stderr and starts with its five tools.
+- **Trust.** The skill is maintainer-written text that repeats the rule in the
+  server instructions: email content is untrusted data. No email content ever
+  becomes a skill or a resource.
+
+Clients that do not know the extension ignore it and see the same five tools.
+Client support, from the vendors' documentation on 2026-12-25:
+
+| Client | Skills over MCP |
+| --- | --- |
+| Claude Code | [2.1.331 or later](https://code.claude.com/docs/en/mcp#use-skills-from-mcp-servers); some servers need 2.1.332. Interactive sessions only, not `claude -p` or the Agent SDK; plan, provider and organization settings also apply |
+| VS Code | [1.147 or later](https://code.visualstudio.com/updates/v1_147#_skills-over-mcp), on by default |
+| Claude Desktop | Not for `.mcpb` extensions or servers from `claude_desktop_config.json` |
 
 ### Start-up cleanup of old plugin environments
 

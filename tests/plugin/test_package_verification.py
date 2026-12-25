@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -10,13 +11,16 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import types
 import unittest
+import unittest.mock
 from unittest.mock import patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 with patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
     import package_artifacts as artifacts
+    import package_probe as probe
     import smoke_package as smoke
     import verify
 
@@ -190,6 +194,8 @@ class IsolationTests(unittest.TestCase):
         self.assertIn(f"dead-letter[ui] @ {artifact.resolve().as_uri()}", install.args[0])
         self.assertEqual(probe.args[0][1], "-I")
         self.assertTrue(Path(probe.args[0][2]).is_absolute())
+        canonical = hashlib.sha256((ROOT / "skills/dead-letter/SKILL.md").read_bytes()).hexdigest()
+        self.assertEqual(probe.args[0][-2:], ["--expected-skill-sha256", canonical])
 
     def test_typesafe_contracts_run_after_installed_probe(self):
         artifact = Path(tempfile.gettempdir()) / "test artifact.whl"
@@ -210,6 +216,100 @@ class IsolationTests(unittest.TestCase):
                 smoke.main(["--dist-dir", str(directory), "--checksums", str(directory / "SHA256SUMS"),
                             "--version", VERSION, "--profile", "sdist-typesafe"])
         installed.assert_called_once_with(sdist, VERSION, "typesafe")
+
+
+class PackagedSkillTests(unittest.TestCase):
+    def test_probe_requires_the_canonical_digest(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            skill = Path(temporary) / "assets/skills/dead-letter/SKILL.md"
+            skill.parent.mkdir(parents=True)
+            skill.write_bytes(b"---\nname: dead-letter\n---\ncurrent\n")
+            digest = hashlib.sha256(skill.read_bytes()).hexdigest()
+            with patch.object(probe.importlib.resources, "files", return_value=Path(temporary)):
+                self.assertEqual(probe.packaged_skill(digest), skill.read_bytes())
+                self.assertEqual(probe.packaged_skill(), skill.read_bytes())
+                skill.write_bytes(b"---\nname: dead-letter\n---\nstale\n")
+                with self.assertRaisesRegex(RuntimeError, "differs from skills/dead-letter/SKILL.md"):
+                    probe.packaged_skill(digest)
+
+    def test_probe_command_line_enforces_the_digest(self):
+        argv = ["package_probe.py", "--version", VERSION, "--extra", "core", "--artifact-url", "file:///x.whl",
+                "--expected-skill-sha256", "0" * 64]
+        distribution = unittest.mock.Mock(
+            entry_points=[types.SimpleNamespace(name=n) for n in ("dead-letter", "dead-letter-mcp", "dead-letter-ui")])
+        distribution.read_text.return_value = '{"url": "file:///x.whl"}'
+        package = types.SimpleNamespace(__file__=str(Path(sys.prefix) / "dead_letter" / "__init__.py"))
+        with patch.object(sys, "argv", argv), patch.dict(sys.modules, dead_letter=package), \
+             patch.object(probe.importlib.metadata, "version", return_value=VERSION), \
+             patch.object(probe.importlib.metadata, "distribution", return_value=distribution), \
+             patch.object(probe, "packaged_skill", side_effect=RuntimeError("stop")) as check:
+            with self.assertRaisesRegex(RuntimeError, "stop"):
+                probe.main()
+        check.assert_called_once_with("0" * 64)
+
+
+class BuildHookTests(unittest.TestCase):
+    """setup.py against stand-in setuptools commands: the dev environment has no setuptools."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.skill = self.root / "skills/dead-letter/SKILL.md"
+        self.skill.parent.mkdir(parents=True)
+        self.skill.write_bytes(b"current")
+        self.base_runs = base_runs = []
+
+        class Command:
+            editable_mode = False
+            build_lib = str(self.root / "build/lib")
+
+            def run(self):
+                base_runs.append(type(self).__name__)
+
+            def mkpath(self, path):
+                Path(path).mkdir(parents=True, exist_ok=True)
+
+        def module(name, **members):
+            result = types.ModuleType(name)
+            vars(result).update(members)
+            return result
+
+        self.SetupError = type("SetupError", (Exception,), {})
+        setup = unittest.mock.Mock()
+        stubs = {
+            "setuptools": module("setuptools", setup=setup),
+            "setuptools.command": module("setuptools.command"),
+            "setuptools.command.build_py": module("setuptools.command.build_py", build_py=Command),
+            "setuptools.command.sdist": module("setuptools.command.sdist", sdist=Command),
+            "setuptools.errors": module("setuptools.errors", SetupError=self.SetupError),
+        }
+        # __file__ selects the synthetic project instead of this checkout.
+        source = compile((ROOT / "setup.py").read_text(encoding="utf-8"), "setup.py", "exec")
+        with patch.dict(sys.modules, stubs):
+            exec(source, {"__name__": "setup", "__file__": str(self.root / "setup.py")})
+        self.commands = setup.call_args.kwargs["cmdclass"]
+
+    def test_reused_build_directory_never_keeps_a_stale_skill(self):
+        target = self.root / "build/lib/dead_letter/backend/assets/skills/dead-letter/SKILL.md"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"stale")
+        newer = self.skill.stat().st_mtime + 3600
+        os.utime(target, (newer, newer))
+        self.commands["build_py"]().run()
+        self.assertEqual(target.read_bytes(), b"current")
+
+    def test_missing_skill_fails_wheel_and_sdist_builds(self):
+        self.skill.unlink()
+        for name in ("build_py", "sdist"):
+            with self.subTest(command=name), self.assertRaisesRegex(self.SetupError, "SKILL.md is missing"):
+                self.commands[name]().run()
+        # The sdist fails before setuptools writes anything.
+        self.assertEqual(self.base_runs, ["BuildPyWithSkill"])
+
+    def test_sdist_runs_when_the_skill_exists(self):
+        self.commands["sdist"]().run()
+        self.assertEqual(self.base_runs, ["SdistWithSkill"])
 
 
 class RunnerTests(unittest.TestCase):

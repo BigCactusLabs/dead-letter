@@ -11,8 +11,9 @@ ENV UV_PYTHON_DOWNLOADS=never \
     UV_PROJECT_ENVIRONMENT=/opt/venv \
     UV_NO_CACHE=1
 WORKDIR /build
-COPY pyproject.toml uv.lock README.md LICENSE ./
+COPY pyproject.toml uv.lock README.md LICENSE setup.py MANIFEST.in ./
 COPY docker/build-constraints.txt ./build-constraints.txt
+COPY skills/dead-letter/SKILL.md ./skills/dead-letter/SKILL.md
 COPY src ./src
 ARG SOURCE_DATE_EPOCH=0
 # Project sync does not accept a build-constraint file. Install only locked

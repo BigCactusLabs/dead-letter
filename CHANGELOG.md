@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Serve the portable `skills/dead-letter/SKILL.md` directly from the stdio MCP
+  server via the MCP Skills extension (`io.modelcontextprotocol/skills`,
+  `mcp>=2.4,<3`) with byte-for-byte SHA-256 parity across editable checkouts,
+  wheels, sdists, and container builds (#420). Set
+  `DEAD_LETTER_MCP_DISABLE_SKILLS=1` to advertise tools only; the Claude plugin
+  sets this opt-out in `plugin/.mcp.json` so its own `dead-letter-context`
+  skill remains authoritative in the next plugin release.
 - `dead-letter --version` prints the installed version and exits `0`.
 - `dead-letter convert --preset {default,clean,verbose,raw}` applies the same
   flag bundles as the MCP server. `--preset default` strips more than the bare

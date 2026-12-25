@@ -13,7 +13,8 @@ from urllib.parse import quote
 
 from release_evidence import (API, HOSTED_ARD, IMAGE, MARKETPLACE, REPO, SERVER, TAP, Client, Conflict,
                               Missing, Unavailable, digest, formula, object_json, pypi_files, read_checksums, stable)
-from release import ISOLATED_PLUGIN_ARGS, PLUGIN_LAUNCHER, launcher_pin, plugin_environment
+from release import (ISOLATED_PLUGIN_ARGS, PLUGIN_LAUNCHER, launcher_pin, legacy_plugin_environment,
+                     plugin_environment)
 
 STATES = ("verified", "missing", "deferred", "conflicting", "unable-to-verify")
 REGISTRY = "https://registry.modelcontextprotocol.io/v0.1/servers/" + quote(SERVER, safe="") + "/versions/"
@@ -216,16 +217,24 @@ def plugin(client: Client, version: str) -> dict:
         raise Conflict("plugin manifest version disagrees with marketplace")
     launcher = object_json(client.file(REPO, "plugin/.mcp.json", sha))
     runtime = launcher["mcpServers"]["dead-letter"]
+    # Each launcher form is valid only for the plugin versions that shipped it:
+    # uvx (<0.4.14), isolated uv (0.4.14–0.4.15), legacy env (0.4.16–0.4.17),
+    # and current env with skills opt-out (>=0.4.18).
+    asset_tuple = tuple(map(int, asset_version.split(".")))
     try:
-        if runtime.get("command") == "uv":
-            current = runtime == {**PLUGIN_LAUNCHER, "env": plugin_environment(asset_version)}
-            isolated = runtime == {"command": "uv", "args": ISOLATED_PLUGIN_ARGS}
-            if not (current or isolated):
+        if runtime.get("command") == "uv" or asset_tuple >= (0, 4, 14):
+            current = (asset_tuple >= (0, 4, 18)
+                       and runtime == {**PLUGIN_LAUNCHER, "env": plugin_environment(asset_version)})
+            legacy = ((0, 4, 16) <= asset_tuple < (0, 4, 18)
+                      and runtime == {**PLUGIN_LAUNCHER, "env": legacy_plugin_environment(asset_version)})
+            isolated = ((0, 4, 14) <= asset_tuple < (0, 4, 16)
+                        and runtime == {"command": "uv", "args": ISOLATED_PLUGIN_ARGS})
+            if not (current or legacy or isolated):
                 raise Conflict("plugin launcher does not run the shipped lock in a supported environment")
             project = tomllib.loads(client.file(REPO, "plugin/pyproject.toml", sha))
             pin = launcher_pin(project)
         else:
-            # Historical uvx releases pinned either the bare package or [mcp].
+            # Historical uvx releases (before 0.4.14) pinned either the bare package or [mcp].
             args = runtime["args"]
             pins = [args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "--from"]
             prefixes = [p for p in ("dead-letter==", "dead-letter[mcp]==") if isinstance(pins[0], str) and pins[0].startswith(p)] if len(pins) == 1 else []

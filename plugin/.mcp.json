@@ -10,7 +10,8 @@
         "dead-letter-mcp"
       ],
       "env": {
-        "UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_DATA}/venv-0.4.17"
+        "UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_DATA}/venv-0.4.17",
+        "DEAD_LETTER_MCP_DISABLE_SKILLS": "1"
       }
     }
   }

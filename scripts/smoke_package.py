@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -61,8 +62,10 @@ def smoke(artifact: Path, version: str, extra: str) -> None:
         subprocess.run(["uv", "--no-config", "venv", "--python", sys.executable, str(venv)], cwd=work, env=env, check=True, timeout=120)
         requirement = f"dead-letter{f'[{extra}]' if extra != 'core' else ''} @ {artifact.as_uri()}"
         subprocess.run(["uv", "--no-config", "pip", "install", "--python", str(python), "--no-sources", requirement], cwd=work, env=env, check=True, timeout=600)
+        skill = hashlib.sha256((ROOT / "skills" / "dead-letter" / "SKILL.md").read_bytes()).hexdigest()
         subprocess.run([str(python), "-I", str(ROOT / "scripts/package_probe.py"), "--extra", extra,
-                        "--version", version, "--artifact-url", artifact.as_uri()],
+                        "--version", version, "--artifact-url", artifact.as_uri(),
+                        "--expected-skill-sha256", skill],
                        cwd=work, env=env, check=True, timeout=180)
         if extra == "typesafe":
             sdk_contracts(python, work, env)

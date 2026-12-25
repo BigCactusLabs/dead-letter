@@ -4,7 +4,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import builtins
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import asynccontextmanager, redirect_stderr, redirect_stdout
+import hashlib
 import importlib
 import importlib.metadata
 import importlib.resources
@@ -20,6 +21,14 @@ from unittest.mock import patch
 
 BODY = "Packaged installation preserves this synthetic message."
 TOOLS = {"convert_eml", "convert_eml_to_bundle", "convert_directory", "get_diagnostics", "convert_mbox"}
+SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
+SKILL_URI = "skill://dead-letter/SKILL.md"
+DISABLE_SKILLS = "DEAD_LETTER_MCP_DISABLE_SKILLS"
+MODERN = {"_meta": {
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+    "io.modelcontextprotocol/clientInfo": {"name": "dead-letter-package-smoke", "version": "1"},
+    "io.modelcontextprotocol/clientCapabilities": {},
+}}
 
 
 def require(condition: bool, message: str) -> None:
@@ -134,10 +143,29 @@ def cli_probe(fixture: Path) -> None:
     require(BODY in output.read_text(encoding="utf-8"), "CLI conversion lost the body")
 
 
-async def mcp_probe(fixture: Path) -> None:
+def packaged_skill(expected_sha256: str | None = None) -> bytes:
+    """Return the skill bytes shipped inside the installed package, never a checkout copy.
+
+    ``expected_sha256`` is the digest of the canonical source file, so a stale copy fails.
+    """
+    resource = importlib.resources.files("dead_letter.backend").joinpath("assets/skills/dead-letter/SKILL.md")
+    require(resource.is_file(), "package is missing the portable SKILL.md")
+    content = resource.read_bytes()
+    text = content.decode("utf-8")
+    require(text.splitlines()[:2] == ["---", "name: dead-letter"], "packaged SKILL.md has the wrong front matter")
+    require("/dead-letter:" not in text, "packaged SKILL.md is the Claude plugin skill")
+    require(expected_sha256 is None or hashlib.sha256(content).hexdigest() == expected_sha256,
+            "packaged SKILL.md differs from skills/dead-letter/SKILL.md")
+    return content
+
+
+@asynccontextmanager
+async def mcp_server(**variables: str):
+    """Start the installed server; yield ``send`` and a ``request`` that returns the raw reply."""
+    env = {key: value for key, value in os.environ.items() if key != DISABLE_SKILLS}
     process = await asyncio.create_subprocess_exec(
         executable("dead-letter-mcp"), stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE, stderr=None,
+        stdout=asyncio.subprocess.PIPE, stderr=None, env={**env, **variables},
     )
     try:
         async def send(message: dict) -> None:
@@ -154,23 +182,11 @@ async def mcp_probe(fixture: Path) -> None:
                 message = json.loads(raw)
                 require(message.get("jsonrpc") == "2.0", "non-JSON-RPC stdout")
                 if message.get("id") == identifier:
-                    require("error" not in message, f"MCP {method} failed")
-                    return message["result"]
+                    return message
             raise RuntimeError("MCP response exceeded notification budget")
 
         async with asyncio.timeout(90):
-            initialized = await request(1, "initialize", {
-                "protocolVersion": "2025-06-18", "capabilities": {},
-                "clientInfo": {"name": "dead-letter-package-smoke", "version": "1"},
-            })
-            require(bool(initialized.get("protocolVersion")), "missing MCP protocol version")
-            await send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-            listing = await request(2, "tools/list", {})
-            require({tool["name"] for tool in listing["tools"]} == TOOLS, "unexpected MCP tools")
-            result = await request(3, "tools/call", {"name": "convert_eml", "arguments": {"eml_path": str(fixture)}})
-            require(not result.get("isError"), "MCP conversion failed")
-            text = "".join(block.get("text", "") for block in result.get("content", []))
-            require(BODY in text, "MCP conversion lost the message body")
+            yield send, request
     finally:
         if process.stdin is not None:
             process.stdin.close()
@@ -182,11 +198,69 @@ async def mcp_probe(fixture: Path) -> None:
             await process.wait()
 
 
+def successful(reply: dict, method: str) -> dict:
+    require("error" not in reply, f"MCP {method} failed")
+    return reply["result"]
+
+
+async def mcp_probe(fixture: Path) -> None:
+    async with mcp_server() as (send, request):
+        initialized = successful(await request(1, "initialize", {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "dead-letter-package-smoke", "version": "1"},
+        }), "initialize")
+        require(bool(initialized.get("protocolVersion")), "missing MCP protocol version")
+        await send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        listing = successful(await request(2, "tools/list", {}), "tools/list")
+        require({tool["name"] for tool in listing["tools"]} == TOOLS, "unexpected MCP tools")
+        await convert_probe(request, 3, {}, fixture)
+    await skills_probe(packaged_skill())
+    await disabled_skills_probe(fixture)
+
+
+async def convert_probe(request, identifier: int, envelope: dict, fixture: Path) -> None:
+    result = successful(await request(identifier, "tools/call", {
+        "name": "convert_eml", "arguments": {"eml_path": str(fixture)}, **envelope}), "tools/call")
+    require(not result.get("isError"), "MCP conversion failed")
+    text = "".join(block.get("text", "") for block in result.get("content", []))
+    require(BODY in text, "MCP conversion lost the message body")
+
+
+async def skills_probe(content: bytes) -> None:
+    """The installed server must serve exactly the packaged skill bytes."""
+    async with mcp_server() as (_, request):
+        discovered = successful(await request(1, "server/discover", MODERN), "server/discover")
+        require(SKILLS_EXTENSION in discovered["capabilities"].get("extensions", {}), "skills extension is not advertised")
+        skills = successful(await request(2, "skills/list", MODERN), "skills/list")["skills"]
+        require([skill["uri"] for skill in skills] == [SKILL_URI], "unexpected MCP skills")
+        require(skills[0]["resources"] == [{
+            "uri": SKILL_URI, "digest": "sha256:" + hashlib.sha256(content).hexdigest(), "size": len(content),
+        }], "MCP skill manifest does not match the packaged SKILL.md")
+        fetched = successful(await request(3, "skills/get", {"uri": SKILL_URI, **MODERN}), "skills/get")
+        require(fetched["skill"] == skills[0], "skills/get disagrees with skills/list")
+        read = successful(await request(4, "resources/read", {"uri": SKILL_URI, **MODERN}), "resources/read")
+        require([item["text"].encode("utf-8") for item in read["contents"]] == [content],
+                "MCP resource does not match the packaged SKILL.md")
+
+
+async def disabled_skills_probe(fixture: Path) -> None:
+    """The Claude plugin's opt-out must remove the extension and leave every tool."""
+    async with mcp_server(**{DISABLE_SKILLS: "1"}) as (_, request):
+        discovered = successful(await request(1, "server/discover", MODERN), "server/discover")
+        require(SKILLS_EXTENSION not in discovered["capabilities"].get("extensions", {}), "opt-out still advertises skills")
+        refused = await request(2, "skills/list", MODERN)
+        require(refused.get("error", {}).get("code") == -32601, "opt-out still answers skills/list")
+        listing = successful(await request(3, "tools/list", MODERN), "tools/list")
+        require({tool["name"] for tool in listing["tools"]} == TOOLS, "opt-out changed the MCP tools")
+        await convert_probe(request, 4, MODERN, fixture)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version")
     parser.add_argument("--extra", choices=("core", "cli", "mcp", "ui", "benchmark", "typesafe"))
     parser.add_argument("--artifact-url")
+    parser.add_argument("--expected-skill-sha256", help="hex digest the packaged SKILL.md must have")
     parser.add_argument("--check-typesafe-only", action="store_true")
     args = parser.parse_args()
     if args.check_typesafe_only:
@@ -205,6 +279,8 @@ def main() -> int:
     require(not direct.get("dir_info", {}).get("editable"), "editable installation is not a packaging test")
     for point in ("dead-letter", "dead-letter-mcp", "dead-letter-ui"):
         require(any(ep.name == point for ep in distribution.entry_points), f"missing entry point: {point}")
+
+    packaged_skill(args.expected_skill_sha256)
 
     fixture = Path.cwd() / "synthetic.eml"
     content = ("From: sender@example.invalid\nTo: recipient@example.invalid\n"
