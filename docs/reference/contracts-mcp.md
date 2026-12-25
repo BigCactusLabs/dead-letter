@@ -195,9 +195,9 @@ From package `0.5.0`, the server also serves the portable
 extension, `io.modelcontextprotocol/skills`
 ([SEP-2640](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2640)).
 It is instructions only: it adds no tool and changes no tool, limit or preset.
-The current `plugin-v0.4.17` pins `0.4.21` (which predates both the extension
-and the opt-out variable), and the next plugin release sets
-`DEAD_LETTER_MCP_DISABLE_SKILLS=1`.
+The Claude plugin (`plugin-v0.4.18`, pinning `0.5.0`) sets
+`DEAD_LETTER_MCP_DISABLE_SKILLS=1` so its server serves tools only while its
+own `dead-letter-context` skill stays authoritative.
 
 - **One static file.** The catalog holds exactly `skill://dead-letter/SKILL.md`
   (`text/markdown`). Its bytes, size and `sha256:` digest are those of
@@ -216,9 +216,10 @@ and the opt-out variable), and the next plugin release sets
 - **Opt-out.** `DEAD_LETTER_MCP_DISABLE_SKILLS` set to `1`, `true`, `yes` or
   `on` (any case) removes the extension; the `skills/*` methods and
   `resources/directory/read` then return `-32601`. Any other value, or none,
-  leaves it on. The variable is read once, at start. The next plugin release
-  sets it, because the plugin has its own skill. The SDK advertises the
-  `resources` capability either way; with the opt-out the list is empty.
+  leaves it on. The variable is read once, at start. The Claude plugin
+  (`plugin-v0.4.18+`) sets it, because the plugin has its own skill. The SDK
+  advertises the `resources` capability either way; with the opt-out the list
+  is empty.
 - **Provisional API.** `mcp.extensions.skills` first shipped in SDK 2.4 (hence
   `mcp>=2.4,<3`) and may change in a 2.x minor release. If it cannot be loaded
   or registered, or the skill file is missing or unreadable, the server writes

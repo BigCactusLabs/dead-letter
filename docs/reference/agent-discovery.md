@@ -87,10 +87,11 @@ From package `0.5.0`, the dead-letter MCP server also delivers
 `skills/dead-letter/` itself, so a client that supports the MCP Skills
 extension needs no separate skill install. It is the same file, byte for byte;
 the [MCP contract](contracts-mcp.md#skills-over-mcp) covers the protocol, the
-opt-out and client support. The current `plugin-v0.4.17` still pins `0.4.21`,
-which predates Skills over MCP.
+opt-out and client support. The Claude plugin (`plugin-v0.4.18`, pinning
+`0.5.0`) sets `DEAD_LETTER_MCP_DISABLE_SKILLS=1` so its own skill remains
+authoritative.
 
-- **Direct servers only.** The next plugin release sets
+- **Direct servers only.** The Claude plugin (`plugin-v0.4.18+`) sets
   `DEAD_LETTER_MCP_DISABLE_SKILLS=1`, so its server serves tools and the plugin
   keeps its own `dead-letter-context` skill.
 - **Approval stays with the client.** Claude Code asks before Claude loads an

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Claude plugin 0.4.18 pins package 0.5.0 (`dead-letter==0.5.0`), moves its
+  persistent launcher environment to `${CLAUDE_PLUGIN_DATA}/venv-0.4.18`, sets
+  `DEAD_LETTER_MCP_DISABLE_SKILLS=1` so the plugin's own `dead-letter-context`
+  skill remains authoritative, and relocks `plugin/uv.lock`. Plugin users get
+  automatic pruning of older plugin environments at MCP server start,
+  `convert_mbox` cancellation/progress, redacted MCP diagnostics, and the
+  0.5.0 MIME, hidden-text, and Markdown-escaping fixes.
+
 ## [0.5.0] - 2026-12-25
 
 ### Added
