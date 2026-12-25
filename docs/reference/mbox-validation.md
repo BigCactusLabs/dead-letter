@@ -373,7 +373,7 @@ Reviewed September 19, 2026.
   motivates fresh processes, multiple samples and explicit noise caveats. This
   helper is an integration/audit probe, not a reimplementation of pyperf's
   calibrated statistical runner, and adds no pyperf dependency.
-- [Linux man-pages getrusage contract](https://man7.org/linux/man-pages/man2/getrusage.2.html)
+- [Linux man-pages getrusage contract](https://manpages.debian.org/bookworm/manpages-dev/getrusage.2.en.html)
   specifies KiB for `ru_maxrss` and explicitly distinguishes the largest child's
   high-water mark from the process-tree peak. This is why the metrics are
   separate and why unsupported platform measurements are null.
