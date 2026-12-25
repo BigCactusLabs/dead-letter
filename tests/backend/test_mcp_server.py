@@ -1496,9 +1496,11 @@ def test_mcp_extra_requires_supported_sdk_major():
     )
 
     assert Version("1.29.0") not in mcp_requirement.specifier
-    # 2.1 is the first SDK that masks unanticipated tool exceptions.
+    # 2.4 is the first SDK that ships mcp.extensions.skills (and retains 2.1+
+    # masking of unanticipated tool exceptions).
     assert Version("2.0.0") not in mcp_requirement.specifier
-    assert Version("2.1.0") in mcp_requirement.specifier
+    assert Version("2.3.0") not in mcp_requirement.specifier
+    assert Version("2.4.0") in mcp_requirement.specifier
     assert Version("3.0.0") not in mcp_requirement.specifier
 
 
