@@ -122,3 +122,51 @@ def test_all_lone_surrogates_are_safe_for_reports(tmp_path, value):
 def test_valid_unicode_and_surrogateescaped_utf8_keep_existing_semantics():
     assert sanitize_string("Caf\u00e9 \U0001f600") == "Caf\u00e9 \U0001f600"
     assert sanitize_string("\udcc3\udca9") == "\u00e9"
+
+
+@pytest.mark.parametrize("close_raises", [False, True])
+def test_finish_closes_fd_and_unlinks_temp_when_fdopen_raises(tmp_path, monkeypatch, close_raises):
+    import errno
+    import os
+
+    closed: list[int] = []
+    real_close = os.close
+
+    def tracking_close(fd: int) -> None:
+        closed.append(fd)
+        if close_raises:
+            raise OSError(errno.EBADF, "already closed")
+        real_close(fd)
+
+    def failing_fdopen(_fd: int, *_args, **_kwargs):
+        raise OSError("injected fdopen failure")
+
+    monkeypatch.setattr(stream_report.os, "fdopen", failing_fdopen)
+    monkeypatch.setattr(stream_report.os, "close", tracking_close)
+
+    # Track the fd mkstemp returned if close_raises skips real_close so we don't leak it in the test.
+    allocated_fds: list[int] = []
+    real_mkstemp = stream_report.tempfile.mkstemp
+
+    def tracking_mkstemp(*args, **kwargs):
+        fd, name = real_mkstemp(*args, **kwargs)
+        allocated_fds.append(fd)
+        return fd, name
+
+    monkeypatch.setattr(stream_report.tempfile, "mkstemp", tracking_mkstemp)
+
+    try:
+        with StreamingReport() as report:
+            report.append({"source": "one", "output": "one.md", "success": True})
+            with pytest.raises(OSError, match="injected fdopen failure"):
+                finish(report, tmp_path)
+    finally:
+        if close_raises:
+            for fd in allocated_fds:
+                try:
+                    real_close(fd)
+                except OSError:
+                    pass
+
+    assert closed == allocated_fds
+    assert list(tmp_path.iterdir()) == []
