@@ -224,3 +224,108 @@ async def test_same_origin_import_accepts_session_token(tmp_path: Path) -> None:
 
     assert response.status_code == 202
     assert len(manager.requests) == 1
+
+
+async def _raw_http_get(app, path: str, raw_headers: list[tuple[bytes, bytes]]) -> tuple[int, dict[str, list[str]], bytes]:
+    status = 0
+    response_headers: dict[str, list[str]] = {}
+    body = bytearray()
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        nonlocal status
+        if message["type"] == "http.response.start":
+            status = message["status"]
+            for key, value in message.get("headers", []):
+                response_headers.setdefault(key.decode("latin-1").lower(), []).append(value.decode("latin-1"))
+        elif message["type"] == "http.response.body":
+            body.extend(message.get("body", b""))
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode("ascii"),
+        "query_string": b"",
+        "headers": raw_headers,
+        "client": ("127.0.0.1", 12345),
+        "server": ("127.0.0.1", 8765),
+    }
+    await app(scope, receive, send)
+    return status, response_headers, bytes(body)
+
+
+@pytest.mark.anyio
+async def test_api_rejects_userinfo_host_header(tmp_path: Path) -> None:
+    app = create_app(
+        browser=FilesystemBrowser(root=tmp_path),
+        settings_path=tmp_path / "settings.json",
+        worker_count=1,
+    )
+    status, _headers, body = await _raw_http_get(
+        app, "/api/session", [(b"host", b"evil.com@127.0.0.1:8765")],
+    )
+    assert status == 403
+    assert b"host_validation_failed" in body
+
+
+@pytest.mark.anyio
+async def test_api_rejects_duplicate_and_missing_host_headers(tmp_path: Path) -> None:
+    app = create_app(
+        browser=FilesystemBrowser(root=tmp_path),
+        settings_path=tmp_path / "settings.json",
+        worker_count=1,
+    )
+    dup_status, _headers, dup_body = await _raw_http_get(
+        app,
+        "/api/session",
+        [(b"host", b"127.0.0.1:8765"), (b"host", b"evil.example:8765")],
+    )
+    missing_status, _headers, missing_body = await _raw_http_get(app, "/api/session", [])
+
+    assert dup_status == 403
+    assert b"host_validation_failed" in dup_body
+    assert missing_status == 403
+    assert b"host_validation_failed" in missing_body
+
+
+@pytest.mark.anyio
+async def test_root_rejects_untrusted_host() -> None:
+    from dead_letter.backend.ui_server import create_ui_app
+
+    app = create_ui_app(frontend_root=Path("src/dead_letter/frontend"))
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://attacker.example:8765") as client:
+        response = await client.get("/")
+
+    assert response.status_code == 403
+    assert response.json()["errors"][0]["code"] == "host_validation_failed"
+
+
+@pytest.mark.anyio
+async def test_security_headers_present_without_duplicates() -> None:
+    from dead_letter.backend.ui_server import create_ui_app
+
+    expected = {
+        "x-content-type-options": "nosniff",
+        "x-frame-options": "DENY",
+        "referrer-policy": "no-referrer",
+        "permissions-policy": "camera=(), microphone=(), geolocation=(), usb=(), payment=()",
+        "content-security-policy": (
+            "default-src 'self'; script-src 'self' 'unsafe-eval'; "
+            "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+            "font-src 'self'; connect-src 'self'; frame-ancestors 'none'; "
+            "object-src 'none'; base-uri 'self'"
+        ),
+    }
+    app = create_ui_app(frontend_root=Path("src/dead_letter/frontend"))
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1:8765") as client:
+        for path in ("/", "/api/about"):
+            response = await client.get(path)
+            assert response.status_code == 200
+            for header, value in expected.items():
+                assert response.headers.get_list(header) == [value]

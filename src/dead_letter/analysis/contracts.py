@@ -20,6 +20,16 @@ MAX_STATE_BYTES = 24_000
 MAX_STATE_AND_QUESTION_BYTES = 28_000
 MAX_REQUEST_BYTES = 48_000
 _IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
+SAFE_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}\Z")
+
+
+def reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate key")
+        result[key] = value
+    return result
 
 
 class AnalysisError(ValueError):
@@ -95,7 +105,7 @@ def validate_base_url(value: str) -> str:
                 not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
                 for label in host.split(".")
             ):
-                raise ValueError
+                raise ValueError from None
             loopback = host == "localhost"
         else:
             loopback = address.is_loopback
@@ -209,8 +219,7 @@ def prepare_request(
 ) -> PreparedRequest:
     """Build a candidate request locally, with explicit limits and no truncation.
 
-    NormalizedMessage is caller-supplied evidence, not a claim that EML snapshot
-    integration already exists. Environment variables are deliberately not read.
+    Environment variables are deliberately not read.
     """
     if not isinstance(message, NormalizedMessage):
         raise AnalysisError("invalid_normalized_message")
@@ -233,4 +242,8 @@ def prepare_request(
         raise AnalysisError("state_byte_limit_exceeded")
     if state_bytes + longest > MAX_STATE_AND_QUESTION_BYTES or total > MAX_REQUEST_BYTES:
         raise AnalysisError("request_byte_limit_exceeded")
+    # Record the exact immutable inputs validated here so providers skip re-measuring bytes.
+    request._digests["validated_inputs"] = (
+        request.state_json, request.profile.sha256, request.model, request.base_url,
+    )
     return request

@@ -29,6 +29,7 @@ from mcp.types import Icon, ToolAnnotations
 
 from dead_letter import __version__
 from dead_letter.backend._plugin_environments import start_environment_cleanup
+from dead_letter.backend._report_publish import publish_collision_safe_report
 from dead_letter.backend.filesystem import (
     check_directory_destination,
     expand_user_path,
@@ -46,7 +47,6 @@ from dead_letter.core._pipeline import (
     render_eml_to_markdown,
 )
 from dead_letter.core.mbox import MboxCancelled, MboxLimits
-from dead_letter.core.mbox_import import convert_mbox as _convert_mbox_records
 from dead_letter.core.presets import BARE_FLAGS, resolve_preset_flags
 from dead_letter.core.presets import PRESETS as PRESETS
 from dead_letter.core.stream_report import StreamingReport
@@ -531,15 +531,11 @@ def convert_mbox(
         raise ToolError(f"MBOX conversion failed: {_mcp_mbox_error(exc)}") from exc
 
 
-def _publish_mcp_report(report: StreamingReport, root: Path, **kwargs: object) -> Path:
+def _publish_mcp_report(report: StreamingReport, root: Path, **kwargs: Any) -> Path:
     """Publish under a reserved collision-safe name; never leave the placeholder."""
-    handle, reserved = _open_collision_safe_output(root / ".dead-letter-report.json")
-    try:
-        handle.close()
-        return report.finish(root, filename=reserved.name, job_id="mcp", **kwargs)  # type: ignore[arg-type]
-    except BaseException:
-        reserved.unlink(missing_ok=True)
-        raise
+    return publish_collision_safe_report(
+        report, root, reserve_fn=_open_collision_safe_output, job_id="mcp", **kwargs,
+    )
 
 
 class _McpMboxLimitError(Exception):
@@ -711,7 +707,10 @@ def _run_mcp_mbox(
         try:
             # Close the importer inside the failure/report boundary. In
             # particular, early-stop cleanup must finish before success is saved.
-            with closing(_convert_mbox_records(
+            convert_mbox_records = globals().get("_convert_mbox_records")
+            if convert_mbox_records is None:
+                from dead_letter.core.mbox_import import convert_mbox as convert_mbox_records
+            with closing(convert_mbox_records(
                 source, output=root, options=options, limits=limits, bundles=bundles,
                 cancel_requested=call.cancel_requested,
             )) as results:
@@ -990,10 +989,24 @@ def _new_server(extensions: list[Extension] | None) -> MCPServer:
     )
 
 
-mcp = create_server()
+if TYPE_CHECKING:
+    mcp: MCPServer
+
+
+def __getattr__(name: str) -> Any:
+    if name == "mcp":
+        server = create_server()
+        globals()["mcp"] = server
+        return server
+    if name == "_convert_mbox_records":
+        from dead_letter.core.mbox_import import convert_mbox as convert_mbox_records
+
+        globals()["_convert_mbox_records"] = convert_mbox_records
+        return convert_mbox_records
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def main() -> None:
     """Entry point for the dead-letter-mcp console script."""
     start_environment_cleanup()
-    mcp.run()
+    __getattr__("mcp").run()

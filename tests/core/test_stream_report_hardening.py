@@ -122,3 +122,66 @@ def test_all_lone_surrogates_are_safe_for_reports(tmp_path, value):
 def test_valid_unicode_and_surrogateescaped_utf8_keep_existing_semantics():
     assert sanitize_string("Caf\u00e9 \U0001f600") == "Caf\u00e9 \U0001f600"
     assert sanitize_string("\udcc3\udca9") == "\u00e9"
+
+
+@pytest.mark.parametrize("close_raises", [False, True])
+def test_finish_closes_fd_and_unlinks_temp_when_fdopen_raises(tmp_path, monkeypatch, close_raises):
+    import errno
+    import os
+
+    closed: list[int] = []
+    real_close = os.close
+
+    def tracking_close(fd: int) -> None:
+        closed.append(fd)
+        real_close(fd)
+        if close_raises:
+            raise OSError(errno.EBADF, "already closed")
+
+    def failing_fdopen(_fd: int, *_args, **_kwargs):
+        raise OSError("injected fdopen failure")
+
+    monkeypatch.setattr(stream_report.os, "fdopen", failing_fdopen)
+    monkeypatch.setattr(stream_report.os, "close", tracking_close)
+
+    allocated_fds: list[int] = []
+    real_mkstemp = stream_report.tempfile.mkstemp
+
+    def tracking_mkstemp(*args, **kwargs):
+        fd, name = real_mkstemp(*args, **kwargs)
+        allocated_fds.append(fd)
+        return fd, name
+
+    monkeypatch.setattr(stream_report.tempfile, "mkstemp", tracking_mkstemp)
+
+    try:
+        with StreamingReport() as report:
+            report.append({"source": "one", "output": "one.md", "success": True})
+            with pytest.raises(OSError, match="injected fdopen failure"):
+                finish(report, tmp_path)
+    finally:
+        for fd in allocated_fds:
+            if fd not in closed:
+                try:
+                    real_close(fd)
+                except OSError:
+                    pass
+
+    assert closed == allocated_fds
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_finish_does_not_mask_original_error_when_unlink_fails(tmp_path, monkeypatch):
+    def failing_fdopen(_fd: int, *_args, **_kwargs):
+        raise OSError("injected fdopen failure")
+
+    def failing_unlink(self, *args, **kwargs):
+        raise PermissionError("file in use")
+
+    monkeypatch.setattr(stream_report.os, "fdopen", failing_fdopen)
+    monkeypatch.setattr(stream_report.Path, "unlink", failing_unlink)
+
+    with StreamingReport() as report:
+        report.append({"source": "one", "output": "one.md", "success": True})
+        with pytest.raises(OSError, match="injected fdopen failure"):
+            finish(report, tmp_path)

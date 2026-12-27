@@ -540,7 +540,7 @@ requires-dist = [
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.100" },
     { name = "icalendar", specifier = ">=7.3.1" },
     { name = "idna", specifier = ">=3.10" },
-    { name = "mail-parser", specifier = ">=4.12.0" },
+    { name = "mail-parser", specifier = ">=4.19.0" },
     { name = "mail-parser-reply", specifier = ">=1.36,<1.37" },
     { name = "markdown-it-py", marker = "extra == 'dev'", specifier = ">=4.0.0" },
     { name = "mcp", specifier = ">=2.4,<3" },
@@ -904,11 +904,11 @@ wheels = [
 
 [[package]]
 name = "mail-parser"
-version = "4.15.0"
+version = "4.19.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/77/fb/0ed63c3e700535c2041264f028382231d42431cb9ccb887acc1dfb988751/mail_parser-4.15.0.tar.gz", hash = "sha256:b5210ae649e2c19a88a811c333f55fd8cbb1bbfa14683476c36cdf040748487a", size = 3202937, upload-time = "2026-12-09T23:14:20.898Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/5d/9e/c0c795778d8f3c1f4e6dd56b19e5bf63be7a7a7951790750ad7f96523aa3/mail_parser-4.19.0.tar.gz", hash = "sha256:ca8403d92086f656c6dac42d78392f9ba88264ad25d3129cd268c99c252a712e", size = 3251333, upload-time = "2026-12-26T22:50:28.717Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/15/a1/71c314ea0f556c2f29694d341c389c135c2b378bcb41081ae8cf24deaf02/mail_parser-4.15.0-py3-none-any.whl", hash = "sha256:77d6bae2ec66049cdc3cf22ea38ddbe2197a40d87846d477248422b0566a05b1", size = 124905, upload-time = "2026-12-09T23:14:19.717Z" },
+    { url = "https://files.pythonhosted.org/packages/7d/bf/00bec6f18de6a4ea164faf9711ee336369c216bfb2448fdf910c54665b09/mail_parser-4.19.0-py3-none-any.whl", hash = "sha256:a35c65984f78b7b1c1d0434969c9994a4fe8d8267bfde1b982815a2aa15e6985", size = 132919, upload-time = "2026-12-26T22:50:26.97Z" },
 ]
 
 [[package]]

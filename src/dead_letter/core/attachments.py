@@ -137,6 +137,15 @@ _DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
 _UNSAFE_FILENAME_CHARS_RE = re.compile(
     r'[<>:"|?*\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069\U000e0000-\U000e007f]'
 )
+# Default-ignorable invisible characters and non-emoji variation selectors
+# that can smuggle hidden text into attachment filenames while rendering blank.
+# Keeps ZWJ (U+200D) for emoji sequences, ZWNJ (U+200C) for Persian/Indic text,
+# soft hyphen (U+00AD), and emoji presentation selectors (U+FE0E/U+FE0F) after
+# non-ASCII base characters.
+_HIDDEN_FILENAME_INVISIBLES_RE = re.compile(
+    r'[\u034f\u200b\u2060-\u2064\ufe00-\ufe0d\ufeff\U000e0100-\U000e01ef]'
+    r'|(?<=[\x00-\x7f])[\ufe0e\ufe0f]+'
+)
 _RESERVED_DEVICE_STEMS = frozenset(
     {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
     | {f"{device}{digit}" for device in ("COM", "LPT") for digit in "0123456789\u00b9\u00b2\u00b3"}
@@ -166,6 +175,7 @@ def _sanitize_attachment_filename(raw_name: object, *, fallback: str = "attachme
     if not parts:
         return fallback
     name = _DRIVE_PREFIX_RE.sub("", parts[-1])
+    name = _HIDDEN_FILENAME_INVISIBLES_RE.sub("", name)
     name = _shorten_filename(_UNSAFE_FILENAME_CHARS_RE.sub("_", name).lstrip(" ").rstrip(". "))
     if not name:
         return fallback

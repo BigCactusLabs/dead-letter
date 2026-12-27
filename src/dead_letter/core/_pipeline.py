@@ -174,7 +174,7 @@ def _open_collision_safe_output(target: Path):
             return candidate.open("x", encoding="utf-8", newline="\n"), candidate
         except FileExistsError:
             if index > _MAX_COLLISION_INDEX:
-                raise RuntimeError(f"collision-safe output naming exhausted for {target}")
+                raise RuntimeError(f"collision-safe output naming exhausted for {target}") from None
             candidate = target.with_name(f"{stem}-{index}{suffix}")
             index += 1
 
@@ -203,7 +203,7 @@ def _collision_safe_bundle_dir(target: Path) -> Path:
             return candidate
         except FileExistsError:
             if index > _MAX_COLLISION_INDEX:
-                raise RuntimeError(f"collision-safe output naming exhausted for {target}")
+                raise RuntimeError(f"collision-safe output naming exhausted for {target}") from None
             candidate = target.with_name(f"{target.name}-{index}")
             index += 1
 
@@ -516,6 +516,7 @@ def _exclude_stripped_inline_attachments(
             for cid, data_uri in parsed.inline_cid_to_data_uri.items()
             if cid not in stripped_cids
         },
+        _source_resolved=True,
     )
 
 
@@ -582,6 +583,7 @@ def _clean_content_ids(
             for cid, uri in parsed.inline_cid_to_data_uri.items()
             if cleaned_ids[cid] not in ambiguous
         },
+        _source_resolved=True,
     )
 
 
@@ -1043,7 +1045,11 @@ def _build_pipeline_snapshot(
     if include_attachment_payloads and len(parsed.attachment_parts) != referenced_attachments:
         # Keep the original reference count for discard diagnostics, but only
         # list files for which the parser actually recovered bytes.
-        parsed = replace(parsed, attachments=[part.filename for part in parsed.attachment_parts])
+        parsed = replace(
+            parsed,
+            attachments=[part.filename for part in parsed.attachment_parts],
+            _source_resolved=True,
+        )
 
     stripped_images: list[StrippedImage] = []
     filtered_html_body = parsed.html_body
@@ -1071,7 +1077,7 @@ def _build_pipeline_snapshot(
     if hidden_text_stats is not None and parsed.text_body:
         cleaned_text_body = clean_text(parsed.text_body, hidden_text_stats, context="body")
         if cleaned_text_body != parsed.text_body:
-            parsed = replace(parsed, text_body=cleaned_text_body)
+            parsed = replace(parsed, text_body=cleaned_text_body, _source_resolved=True)
     if hidden_text_stats is not None:
         # Every reader of subject, sender and headers (front matter, output
         # name, snapshot and analysis request) reads this parsed object.
@@ -1082,7 +1088,13 @@ def _build_pipeline_snapshot(
         cleaned_subject = clean_text(parsed.subject, context="header")
         cleaned_sender = clean_text(parsed.sender, context="header")
         if (cleaned_headers, cleaned_subject, cleaned_sender) != (parsed.headers, parsed.subject, parsed.sender):
-            parsed = replace(parsed, headers=cleaned_headers, subject=cleaned_subject, sender=cleaned_sender)
+            parsed = replace(
+                parsed,
+                headers=cleaned_headers,
+                subject=cleaned_subject,
+                sender=cleaned_sender,
+                _source_resolved=True,
+            )
     # Name each stripped or surviving reference by the Content-ID it matches,
     # so "CID:" and "%40" spellings remove or keep the right part.
     content_ids = _message_content_ids(parsed)
@@ -1336,6 +1348,7 @@ def _build_pipeline_snapshot(
         success=True,
         error=None,
         dry_run=options.dry_run,
+        _source_resolved=source is parsed.source,
     )
     if diagnostics is not None and stripped_images:
         diagnostics["stripped_images"] = [
@@ -1839,7 +1852,7 @@ def _render_source(
     if read is None:
         return None
     raw, opened = read
-    parsed = parse_eml_bytes(raw, source=source, **_parse_options(options, False))
+    parsed = parse_eml_bytes(raw, source=source, _source_resolved=True, **_parse_options(options, False))
     del raw, read
     result, markdown_document = _run_pipeline(source, options, parsed)
     return result, markdown_document, opened
@@ -1967,7 +1980,7 @@ def convert_to_bundle_with_diagnostics(
         with _open_regular_file(source) as (handle, opened):
             raw = handle.read()
             attrs = _source_xattrs(handle.fileno()) if copying else {}
-        parsed = parse_eml_bytes(raw, source=source, **_parse_options(opts, True))
+        parsed = parse_eml_bytes(raw, source=source, _source_resolved=True, **_parse_options(opts, True))
         # Only a copy keeps the bytes: the artifact is what was parsed, not a re-read.
         source_bytes = raw if copying else None
         del raw

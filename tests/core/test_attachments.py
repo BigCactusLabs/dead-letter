@@ -216,6 +216,11 @@ def test_sanitize_attachment_filename_property_stays_inside_attachments_dir(raw:
         ("invoice\U000e0069\U000e0067.pdf", "invoice__.pdf"),
         ("\U000e0000tag\U000e007f.txt", "_tag_.txt"),
         ("flag\U0001f3f4\U000e0067\U000e007f.png", "flag\U0001f3f4__.png"),
+        ("in\u200bvoice\u2060.pdf", "invoice.pdf"),
+        ("pay\u2061\u2062\u2063\u2064load.pdf", "payload.pdf"),
+        ("\ufeffreport\u034f.txt", "report.txt"),
+        ("a\ufe00\ufe0db\U000e0100\U000e01ef.txt", "ab.txt"),
+        ("a\ufe0f\ufe0eb.txt", "ab.txt"),
         ("...", "attachment"),
         ("C:", "attachment"),
         # Lookalikes of reserved names are ordinary names.

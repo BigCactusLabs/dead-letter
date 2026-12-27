@@ -312,18 +312,20 @@ async def test_worker_failure_still_records_the_other_workers_started_conversion
 ) -> None:
     conversions = _Conversions("a", "b")
     monkeypatch.setattr(jobs, "run_bundle_conversion", conversions)
-    original_convert_options = jobs.ConvertOptions
-    calls = 0
+    original_resolve_files = JobManager._resolve_files
 
-    def broken_on_third(**kwargs):
-        nonlocal calls
-        calls += 1
-        if calls == 3:
-            raise ValueError("options exploded on third file")
-        return original_convert_options(**kwargs)
+    class _ExplodingOnThird(list[Path]):
+        def __iter__(self):
+            for idx, item in enumerate(super().__iter__(), 1):
+                if idx == 3:
+                    raise ValueError("options exploded on third file")
+                yield item
+
+    def resolve_with_failure(request, *, cabinet_root: Path):
+        return _ExplodingOnThird(original_resolve_files(request, cabinet_root=cabinet_root))
 
     # A failure outside the per-file conversion guard ends that worker: the job-failure path.
-    monkeypatch.setattr(jobs, "ConvertOptions", broken_on_third)
+    monkeypatch.setattr(JobManager, "_resolve_files", staticmethod(resolve_with_failure))
     manager = _manager(tmp_path, worker_count=2)
     batch = _batch(tmp_path, "a", "b", "c", "d")
     job_id, task, record = await _start(manager, "directory", batch, report=True)

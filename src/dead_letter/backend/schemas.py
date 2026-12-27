@@ -136,7 +136,7 @@ class QualityDiagnostics(BaseModel):
     attachments: AttachmentCounts | None = None
 
 
-class JobOptions(BaseModel):
+class _ConversionOptionsBase(BaseModel):
     strip_signatures: bool = False
     strip_disclaimers: bool = False
     strip_quoted_headers: bool = False
@@ -149,10 +149,13 @@ class JobOptions(BaseModel):
     no_calendar_summary: bool = False
     allow_fallback_on_html_error: bool = False
     allow_html_repair_on_panic: bool = False
-    delete_eml: bool = False
-    dry_run: bool = False
     thread_mode: ThreadMode = ThreadMode.LATEST
     thread_order: ThreadOrder = ThreadOrder.OLDEST_FIRST
+
+
+class JobOptions(_ConversionOptionsBase):
+    delete_eml: bool = False
+    dry_run: bool = False
     report: bool = False
 
     model_config = ConfigDict(extra="ignore")
@@ -166,23 +169,9 @@ class JobCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class MboxJobOptions(BaseModel):
+class MboxJobOptions(_ConversionOptionsBase):
     """Copy-only archive options; source deletion and output paths are not inputs."""
 
-    strip_signatures: bool = False
-    strip_disclaimers: bool = False
-    strip_quoted_headers: bool = False
-    strip_signature_images: bool = False
-    strip_tracking_pixels: bool = False
-    strip_hidden_text: bool = True
-    embed_inline_images: bool = False
-    include_all_headers: bool = False
-    include_raw_html: bool = False
-    no_calendar_summary: bool = False
-    allow_fallback_on_html_error: bool = False
-    allow_html_repair_on_panic: bool = False
-    thread_mode: ThreadMode = ThreadMode.LATEST
-    thread_order: ThreadOrder = ThreadOrder.OLDEST_FIRST
     member: RequestText | None = Field(default=None, max_length=1024)
     timeout_seconds: float = Field(default=30.0, gt=0, le=300, allow_inf_nan=False, strict=True)
 

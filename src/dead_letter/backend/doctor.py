@@ -216,6 +216,7 @@ def run_doctor(*, json_output: bool = False) -> int:
     errors = sum(1 for c in checks if c.status == "err")
     if json_output:
         data = {
+            "schema_version": 1,
             "version": __version__,
             "python": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
             "platform": sys.platform,
@@ -225,7 +226,7 @@ def run_doctor(*, json_output: bool = False) -> int:
                 for c in checks
             ],
         }
-        text = json.dumps(data, indent=2)
+        text = json.dumps(data, indent=2, ensure_ascii=True, allow_nan=False, sort_keys=True)
     else:
         lines = ["", "dead-letter doctor", ""]
         for c in checks:

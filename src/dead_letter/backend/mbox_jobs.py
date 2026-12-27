@@ -32,6 +32,10 @@ from dead_letter.core.mbox import MboxCancelled, MboxLimits
 from dead_letter.core.mbox_archive import ArchiveLimits, convert_mbox_archive
 from dead_letter.core.mbox_import import MboxConversion, convert_mbox
 from dead_letter.core.mbox_resume import MboxResumeError, supports_bundle_resume
+from dead_letter.backend._report_publish import (
+    RECOVERY_STATUSES as _RECOVERY_STATUSES,
+    reserve_collision_safe_path,
+)
 from dead_letter.core.mbox_resume import _lock as _exclusive_lock
 from dead_letter.core.stream_report import StreamingReport
 from dead_letter.core.types import ConvertOptions
@@ -48,7 +52,6 @@ MBOX_JOB_DESCRIPTOR = ".dead-letter-web-job.json"
 MBOX_JOB_LOCK = ".dead-letter-web-job.lock"
 _MAX_DESCRIPTOR_BYTES = 64 * 1024
 _JOB_ID = re.compile(r"[0-9a-f]{32}\Z")
-_RECOVERY_STATUSES = ("new", "reused", "recovered", "retried")
 # Stops that leave nothing for a rerun to distrust: the journal retries the
 # record in progress. Source changes, report and journal failures do not resume.
 _RESUMABLE_STOP_CODES = frozenset({"mbox_disk_reserve", "mbox_storage_error"})
@@ -664,8 +667,6 @@ class MboxJobRunner:
         fatal: bool,
         started: float,
     ) -> MboxJobOutcome:
-        from dead_letter.core._pipeline import _open_collision_safe_output
-
         with self._lock:
             self._progress.phase = "publishing"
             busy = "mbox_resume_busy" in self._fatal_codes
@@ -678,8 +679,7 @@ class MboxJobRunner:
         # A resumed job keeps every earlier report: the next free name is
         # reserved as an empty file and replaced only by this job's report.
         try:
-            handle, target = _open_collision_safe_output(self.output / ".dead-letter-report.json")
-            handle.close()
+            target = reserve_collision_safe_path(self.output)
         except (OSError, RuntimeError):
             self._failure(
                 "mbox_report_error",
@@ -830,7 +830,7 @@ class MboxJobRunner:
                 if not stat.S_ISDIR(self.output.lstat().st_mode) or self.output.is_junction():
                     raise OSError("MBOX job folder is not a directory")
             else:
-                self.output.mkdir(exist_ok=False)
+                self.output.mkdir(mode=0o700, exist_ok=False)
                 self._resume_supported = supports_bundle_resume(self.output)
             try:
                 owner.enter_context(_exclusive_lock(self.output / MBOX_JOB_LOCK))

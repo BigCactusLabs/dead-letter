@@ -346,16 +346,18 @@ Exit codes:
   In the second case stderr gets one `doctor: cannot write to stdout: ...` line,
   or with `--json` one JSON error with `error_code` `doctor_failed`
 
-`--json` emits structured output:
+`--json` emits canonical (`sort_keys=True`, ASCII-escaped, `allow_nan=False`),
+schema-versioned structured output:
 
 ```json
 {
-  "version": "x.y.z",
-  "python": "3.12.8",
-  "platform": "darwin",
   "checks": [
     {"name": "python_version", "status": "ok", "message": "..."},
     {"name": "cabinet_path", "status": "err", "message": "...", "fix": "..."}
-  ]
+  ],
+  "platform": "darwin",
+  "python": "3.12.8",
+  "schema_version": 1,
+  "version": "x.y.z"
 }
 ```

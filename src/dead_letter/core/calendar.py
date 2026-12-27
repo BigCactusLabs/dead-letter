@@ -76,6 +76,8 @@ def _read_date(value: object) -> tuple[str | None, bool]:
 # Calendar parts are untrusted mail. icalendar parses in Python, so a part over
 # this many decoded bytes is not summarized (it stays listed as an attachment).
 MAX_CALENDAR_PARSE_BYTES = 2 * 1024 * 1024
+MAX_CALENDAR_EVENTS = 250
+MAX_CALENDAR_SUMMARY_CHARS = 500
 
 
 def summarize_calendar_parts(parts: list[str]) -> list[str]:
@@ -120,12 +122,18 @@ def summarize_calendar_parts_with_skips(
         except Exception:
             continue
 
+        event_count = 0
         for component in cal.walk("VEVENT"):
+            if event_count >= MAX_CALENDAR_EVENTS:
+                break
+            event_count += 1
             summary = str(_first_value(component.get("SUMMARY")) or "")
             if hidden_text_stats is not None:
                 # Decoding the value can put characters next to each other.
                 summary = clean_text(summary, hidden_text_stats, context="header")
             summary = (summary or "(no summary)").strip()
+            if len(summary) > MAX_CALENDAR_SUMMARY_CHARS:
+                summary = summary[:MAX_CALENDAR_SUMMARY_CHARS].rstrip()
             start, start_failed = _read_date(component.get("DTSTART"))
             end, end_failed = _read_date(component.get("DTEND"))
             unreadable_dates += start_failed + end_failed

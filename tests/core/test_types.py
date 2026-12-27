@@ -234,3 +234,82 @@ def test_public_core_package_exports_thread_enums() -> None:
     assert CoreThreadOrder is TopThreadOrder
     assert CoreThreadMode.LATEST.value == "latest"
     assert CoreThreadOrder.OLDEST_FIRST.value == "oldest-first"
+
+
+def test_source_resolved_initvar_preserves_public_and_skips_internal_resolve(monkeypatch, tmp_path: Path) -> None:
+    from dataclasses import asdict
+
+    from dead_letter.core import mime, types
+    from dead_letter.core.types import ParsedEmail
+
+    rel = Path("fixtures/mail.eml")
+    resolved = rel.resolve()
+
+    # Public callers still resolve relative paths automatically.
+    public_parsed = ParsedEmail(
+        source=rel,
+        subject="Hi",
+        sender="a@example.com",
+        date=None,
+        text_body="body",
+        html_body=None,
+        headers={},
+        attachments=[],
+    )
+    public_result = ConvertResult(
+        source=rel,
+        output=None,
+        subject="Hi",
+        sender="a@example.com",
+        date=None,
+        attachments=[],
+        success=True,
+        error=None,
+        dry_run=True,
+    )
+    public_bytes = mime.parse_eml_bytes(b"Subject: Hi\r\n\r\nbody\r\n", source=rel)
+    assert public_parsed.source == resolved
+    assert public_result.source == resolved
+    assert public_bytes.source == resolved
+
+    # InitVar stays out of fields() / asdict() / repr().
+    assert "_source_resolved" not in [f.name for f in fields(ParsedEmail)]
+    assert "_source_resolved" not in [f.name for f in fields(ConvertResult)]
+    assert "_source_resolved" not in asdict(public_result)
+    assert "_source_resolved" not in repr(public_result)
+
+    # Internal callers passing _source_resolved=True skip resolve().
+    def fail_resolve(*_args, **_kwargs):
+        raise AssertionError("unexpected Path.resolve() / resolve_path() call")
+
+    monkeypatch.setattr(Path, "resolve", fail_resolve)
+    monkeypatch.setattr(types, "resolve_path", fail_resolve)
+
+    internal_parsed = ParsedEmail(
+        source=resolved,
+        subject="Hi",
+        sender="a@example.com",
+        date=None,
+        text_body="body",
+        html_body=None,
+        headers={},
+        attachments=[],
+        _source_resolved=True,
+    )
+    internal_result = ConvertResult(
+        source=resolved,
+        output=None,
+        subject="Hi",
+        sender="a@example.com",
+        date=None,
+        attachments=[],
+        success=True,
+        error=None,
+        dry_run=True,
+        _source_resolved=True,
+    )
+    eml_path = tmp_path / "mail.eml"
+    internal_bytes = mime.parse_eml_bytes(b"Subject: Hi\r\n\r\nbody\r\n", source=eml_path, _source_resolved=True)
+    assert internal_parsed == public_parsed
+    assert internal_result == public_result
+    assert internal_bytes.source is eml_path

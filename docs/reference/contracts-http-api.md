@@ -2,7 +2,7 @@
 title: dead-letter HTTP API Contract
 doc_type: reference
 status: canonical
-last_updated: 2026-12-16
+last_updated: 2026-12-26
 audience:
   - maintainers
   - contributors
@@ -78,8 +78,9 @@ Response (`200`):
 Rules:
 
 - The token is generated once per `create_app()` process and changes after the local server restarts.
-- All `/api/*` requests, including `GET /api/session`, require a trusted loopback `Host` (`localhost`, `127.0.0.1`, or `::1`).
+- All HTTP requests (both `/api/*` and UI/static routes) require a single trusted loopback `Host` header (`localhost`, `127.0.0.1`, or `::1`), parsed strictly with `starlette.middleware.trustedhost.parse_host_header` (rejecting userinfo syntax such as `evil.com@127.0.0.1`, duplicate `Host` headers, or missing `Host`).
 - Untrusted `Host` failures use the standard error envelope with `code="host_validation_failed"`.
+- All HTTP responses include defensive security headers (`Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Permissions-Policy`).
 - `GET`, `HEAD`, and `OPTIONS` `/api/*` requests are not gated by CSRF.
 - Every non-safe `/api/*` request (`POST`, `PUT`, `DELETE`, etc.) must include `X-Dead-Letter-CSRF: <csrf_token>`.
 - Browser requests with `Sec-Fetch-Site: cross-site` are rejected with `403`.
@@ -168,7 +169,7 @@ Rules:
 - Both paths must be absolute after home-directory expansion. Empty or relative paths, paths that begin with a `~` or `~user` whose home directory cannot be determined, and paths the operating system refuses as a folder (a symlink loop, a name too long, a file in the way) return `400 invalid_request` naming the field, and leave the saved settings unchanged. The same applies to a path that resolves, for example through a symlink, to a name that is not valid UTF-8, because the settings file could not be loaded again. Both paths are checked before either folder is created. Other filesystem errors while saving return `500 backend_error`.
 - Inbox and Cabinet must resolve to separate directories, and neither may be nested inside the other.
 - The separation checks recognize symlink aliases and filesystem aliases such as differently cased names on case-insensitive volumes. When a directory cannot be examined, the checks use the nearest ancestor they can inspect and compare the remaining components case-exactly. On a volume that reports no inode numbers, only the comparison of resolved paths applies. Saving settings checks separation again once the Inbox exists, so a rejected save can leave a newly created Inbox directory in place.
-- Missing directories are created on save.
+- Missing directories are created on save. The settings parent directory is created with POSIX mode `0o700`, and `settings.json` is written atomically via a temporary file + `fsync` + `os.replace`.
 - A filesystem error while creating folders or writing the file returns `500 backend_error`.
 
 ### `POST /api/jobs`
@@ -850,6 +851,7 @@ Rules:
 - Only `.eml` filenames are accepted. Filenames containing ASCII control characters (including NUL and DEL) are rejected before staging with `400 invalid_request` and `path="file"`.
 - Invalid `options` payloads return `400` with the standard error envelope and `path="options"`.
 - Uploaded files larger than 100 MB are rejected with `413`.
+- Upload reads time out after 60 seconds of inactivity, returning `408 import_upload_timeout` and removing any unchanged staged file.
 - The upload is streamed into a hidden `.upload-<id>.part` file in Inbox and published as `name.eml`, `name-2.eml`, … as described in [Staged upload publication](#staged-upload-publication).
 - Import immediately creates a file-mode job using the imported Inbox path and the provided options.
 - If an active watcher already covers the imported path and supports suppression, that path is suppressed in the same step that publishes it, before the import job is created, so Watch does not also submit it. If no job is created, the suppression is withdrawn.
@@ -892,6 +894,7 @@ Rules:
 - Filenames containing ASCII control characters (including NUL and DEL) are rejected before staging with `400 invalid_request` and `path="files"`.
 - Every uploaded filename must end with `.eml`; any non-`.eml` filename is rejected with `422`.
 - Uploaded files larger than 100 MB are rejected with `413`.
+- Upload reads time out after 60 seconds of inactivity, returning `408 import_upload_timeout`.
 - The aggregate staged batch payload is capped at 100 MB. If the total exceeds the cap after staging a file, the reserved `_batch-*` directory is removed and the endpoint returns `413`.
 - Uploaded files are streamed through hidden part files into `Inbox/_batch-<uuid>/` and published as in [Staged upload publication](#staged-upload-publication).
 - Import immediately creates one directory-mode job using the reserved batch directory and the provided options. File discovery follows the [`convert_dir`](contracts-core.md#convert_dirdirectory--outputnone-optionsnone---listconvertresult) rules, including the AppleDouble sidecar skip.
@@ -904,7 +907,8 @@ Rules:
 
 `POST /api/import`, `POST /api/import-batch` and `POST /api/mbox/uploads`
 stream each body into a hidden `.upload-*.part` file, created exclusively in
-the target folder, which neither Watch nor directory scans pick up. When the
+the target folder (with POSIX mode `0o600`; staging, batch, and job directories
+use POSIX mode `0o700`), which neither Watch nor directory scans pick up. When the
 body is complete, the server publishes it under the first free name
 (`<stem><suffix>`, `<stem>-2<suffix>`, `<stem>-3<suffix>`, …) without
 replacing an existing file. After 10,000 taken names the request fails with
@@ -1054,7 +1058,7 @@ Response (`200`):
 Rules:
 
 - The Cabinet directory is created if it does not already exist.
-- This endpoint has a local OS side effect: macOS launches `open`, Windows launches `explorer`, and Linux/other Unix launches `xdg-open`.
+- This endpoint has a local OS side effect: macOS launches `open`, Windows launches `explorer`, and Linux/other Unix launches `xdg-open`, with subprocess stdio redirected to `DEVNULL`. Unsafe targets — including Windows drive/root/UNC paths and reserved device stems plus macOS `.app` bundles — are refused before launching a viewer.
 - If Cabinet creation or file-manager launch fails, the endpoint returns `500` with `backend_error`.
 
 ## Error Taxonomy
@@ -1063,7 +1067,7 @@ Common error codes:
 
 - `validation_error`: request schema validation failure.
 - `invalid_request`: semantic input validation failure.
-- `host_validation_failed`: `/api/*` request used an untrusted non-loopback `Host`.
+- `host_validation_failed`: HTTP request used a missing, duplicate, malformed, or untrusted non-loopback `Host`.
 - `csrf_validation_failed`: mutating `/api/*` request failed CSRF, cross-site, or cross-origin validation.
 - `backend_error`: unhandled API layer failure.
 - `backend_exception`: worker-side exception around core conversion call.
@@ -1091,9 +1095,9 @@ Common error codes:
 - `200`: session, about, settings get/put, job snapshot, job history, resumable archive list, filesystem list, watch get/start/stop, open Cabinet folder
 - `202`: job create (`POST /api/jobs`, `POST /api/mbox/jobs`), MBOX upload, MBOX resume, retry, import and batch import accepted, cancel accepted
 - `400`: request rejected (schema or semantic validation), or an MBOX upload whose declared lengths disagree or whose body ended early
-- `403`: untrusted API `Host`, CSRF validation failure, hostile browser-origin signal, filesystem/watch path escaping the configured browser root, or an `<Inbox>/mbox-uploads` entry that is a symlink, not a folder, or outside the Inbox
+- `403`: untrusted HTTP `Host`, CSRF validation failure, hostile browser-origin signal, filesystem/watch path escaping the configured browser root, or an `<Inbox>/mbox-uploads` entry that is a symlink, not a folder, or outside the Inbox
 - `404`: unknown or evicted job id, or missing browse/watch target
-- `408`: an MBOX upload sent no data for 60 seconds (`mbox_upload_timeout`)
+- `408`: an upload sent no data for 60 seconds (`mbox_upload_timeout` on `POST /api/mbox/uploads`, or `import_upload_timeout` on `POST /api/import` / `POST /api/import-batch`)
 - `409`: workflow settings missing, or invalid lifecycle/watch conflict, including an occupied archive slot (`mbox_busy`) and an archive job that cannot be resumed (`mbox_resume_unavailable`, `mbox_source_changed`)
 - `411`: an MBOX upload without `Content-Length` or with a chunked body
 - `413`: import payload exceeds the 100 MB per-file limit, the 100-file batch limit, or the 100 MB aggregate batch limit; an MBOX archive or upload exceeds 16 GiB (`mbox_too_large`) or sends more than it declared (`mbox_upload_too_long`); or any API request body exceeds the app-wide 110 MiB backstop (16 GiB + 1 MiB on `POST /api/mbox/uploads`). The backstop answers before the route reads the rest of the body, with Starlette's plain `Content Too Large` (`{"detail": "Content Too Large"}` for a body without `Content-Length`) rather than the error envelope
