@@ -2,7 +2,7 @@
 title: dead-letter v4 Frontend State Model
 doc_type: reference
 status: canonical
-last_updated: 2026-12-16
+last_updated: 2026-12-26
 audience:
   - maintainers
   - frontend contributors
@@ -56,7 +56,7 @@ Priority order is fixed:
     - Output: `no_calendar_summary`
     - Behavior: `allow_fallback_on_html_error`, `delete_eml`, `dry_run`, `report`
     - Thread (non-boolean enum options, not part of the Strip junk / Verbose output meta toggles): `thread_mode` (`"latest"` default, or `"structured"`) and `thread_order` (`"oldest-first"` default, or `"latest-first"`; only meaningful when `thread_mode === "structured"`, and the row is hidden in the UI otherwise)
-  - `_savedOptions`: snapshot of `options` captured when settings panel opens; restored on Cancel or Escape
+  - `_savedOptions`: snapshot of `options` captured when settings panel opens; restored together with saved folder paths via `cancelSettings()` on Cancel, `×`, or Escape
 - workspace interaction state (component-local on `deadLetterApp`):
   - `dragActive`
   - `dragDepth`
@@ -95,7 +95,7 @@ Priority order is fixed:
   - `reportPath`: `string | null`
   - `cancelRequested`
   - `resumable`, `resumableImports`, `resumeError`, `resumeErrorId`, `resumedRun`: see [Resume Stopped Archive Import](#resume-stopped-archive-import)
-  - `upload`: `{name, loaded, total, sent} | null` for an archive upload in flight, with `activeUpload` and `uploadCancelled`; **Cancel upload** is disabled once `sent` is true, because the server may already be creating the job
+  - `upload`: `{name, loaded, total, sent} | null` for an archive upload in flight, with `activeUpload`, `activeUploadProgressTimer`, and `uploadCancelled`; **Cancel upload** is disabled once `sent` is true, because the server may already be creating the job
   - `progress`: `{total, completed, failed, current}`
   - `summary`: `{written, skipped, errors}`
   - `errors`
@@ -108,6 +108,7 @@ Priority order is fixed:
 - polling control (`$store.job`):
   - `pollHandle`
   - `pollPaused`: polling is wanted but its timer is stopped while the page is hidden
+  - `pollingStopped`: polling stopped after repeated transient failures and can be manually resumed via **Resume Polling**
   - `pollSessionId`
   - `pollInFlight`
   - `pollErrorCount`
@@ -202,11 +203,11 @@ All mutating `/api/*` requests are sent through `static/lib/api.js`. The helper 
 - Cabinet paths are rejected by backend.
 - Settings remain the place for editing watch path override and conversion options; the status-strip card only starts or stops watch.
 - `GET /api/watch` updates active state, resolved path, counters, last error, and latest watch-created job metadata.
-- When a latest watch job appears and no foreground job is running, the frontend adopts it into the main workspace polling flow. A watch job that is already terminal is fetched once (`refreshFinished()`) without starting a poll timer.
+- When a latest watch job appears and no foreground job is running, the frontend adopts it into the main workspace polling flow (resetting prior job state, including stale resumable archive state, via `$store.job.resetState()`). A watch job that is already terminal is fetched once (`refreshFinished()`) without starting a poll timer.
 - When a foreground job is still running, the latest watch job is queued and adopted after the foreground job reaches a terminal state.
 - Session guards prevent stale start/stop/poll responses from overwriting current watch state.
 - Failed stop requests preserve the current watch state, surface an operation error, and resume polling until the backend confirms the watcher has stopped.
-- `destroy()` aborts active poll/watch/cancel controllers, clears timers, and removes the `visibilitychange` listener to avoid stale async writes after teardown.
+- `destroy()` aborts active poll/watch/cancel controllers, aborts any in-flight archive upload and clears its progress timer (`$store.job.clearActiveUpload()`), clears timers, and removes the `visibilitychange` listener to avoid stale async writes after teardown.
 - Watch status polls every 2000ms while the page is visible and pauses with the job poll when it is hidden (see Poll Job).
 
 ### Poll Job
@@ -233,7 +234,7 @@ Terminal statuses:
 
 - Network and 5xx failures use bounded retry (3 attempts). A one-off fetch with no poll timer (`refreshFinished()`) reports the failure without a retry.
 - Non-retryable errors (missing keys, 404, 409) stop polling immediately.
-- Manual `resumePolling()` re-enables polling for non-terminal jobs.
+- When polling stops after repeated transient failures, `$store.job.pollingStopped` becomes `true` and the converting and done panels render a **Resume Polling** button wired to `resumePolling()`. Manual `resumePolling()` re-enables polling for non-terminal jobs.
 
 ### Cancel Job
 
@@ -288,7 +289,7 @@ Terminal statuses:
 - `settings`:
   - settings takeover replaces other workspace content
   - two-column layout for paths/watch and options/manual job controls
-  - Cancel button and Escape key revert conversion options to the snapshot captured on open
+  - Cancel button, `×` button, and Escape key call `cancelSettings()`, reverting both conversion options and folder paths to the saved snapshot
   - Escape closes takeover
 - Setup modal overlay (outside `<main>`):
   - full-page overlay with onboarding blurb, editable path fields, and error display
