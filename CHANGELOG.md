@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Close file descriptors cleanly if `os.fstat` fails while publishing analysis
+  sidecars, create analysis output subdirectories with `0o700` on POSIX, and
+  keep `CooldownGate` task tracking weak-referenced so failed tasks do not
+  retain references.
 - Web UI: clear stale resumable MBOX state when adopting a Watch job, surface
   structured `413` and `422` MBOX creation errors instead of a generic backend
   error, render the `Resume Polling` recovery button when polling stops after

@@ -18,7 +18,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, cast
 
-from dead_letter.analysis.contracts import DEFAULT_MODEL, AnalysisError, canonical_json, digest
+from dead_letter.analysis.contracts import (
+    DEFAULT_MODEL, SAFE_ID_RE as _ID, AnalysisError, canonical_json, digest,
+    reject_duplicate_keys as _pairs,
+)
 from dead_letter.analysis.eml import PreparedEmail, prepare_eml
 from dead_letter.analysis.profiles import get_profile
 from dead_letter.analysis.providers.typesafe import (
@@ -28,7 +31,6 @@ from dead_letter.analysis.responses import validate_response
 from dead_letter.analysis.service import RESULT_SCHEMA_VERSION, _result_envelope, analyze_prepared
 
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
-_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}\Z")
 _LINK_UNSUPPORTED = {errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EPERM}
 _MAX_SIDECAR_BYTES = 1_000_000
 
@@ -311,7 +313,11 @@ def _publish(path: Path, result: dict) -> None:
             # No hard links: exclusive creation still prevents clobber, but readers
             # can observe an incomplete file until close. Never treat it as reusable.
             target_fd = os.open(path, flags, 0o600)
-            owned = os.fstat(target_fd)
+            try:
+                owned = os.fstat(target_fd)
+            except BaseException:
+                os.close(target_fd)
+                raise
             try:
                 _write_file(target_fd, data)
             except BaseException:
@@ -330,15 +336,6 @@ def _publish(path: Path, result: dict) -> None:
             tmp.unlink()
         except FileNotFoundError:
             pass
-
-
-def _pairs(pairs: list) -> dict:
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate key")
-        result[key] = value
-    return result
 
 
 def _shape(value: object, template: object) -> None:
@@ -362,7 +359,8 @@ def _timestamp(value: object) -> datetime:
     if not isinstance(value, str):
         raise ValueError("invalid timestamp")
     parsed = datetime.fromisoformat(value)
-    if parsed.utcoffset() is None or parsed.utcoffset().total_seconds() != 0:  # pyright: ignore[reportOptionalMemberAccess]  # Fixed offset from fromisoformat().
+    offset = parsed.utcoffset()
+    if offset is None or offset.total_seconds() != 0:
         raise ValueError("timestamp must be UTC")
     return parsed
 
