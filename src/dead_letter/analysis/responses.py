@@ -8,10 +8,9 @@ owns execution/assessment records; this module never fabricates missing answers.
 from __future__ import annotations
 
 import math
-import re
 from typing import cast
 
-from dead_letter.analysis.contracts import AnalysisError, PreparedRequest
+from dead_letter.analysis.contracts import SAFE_ID_RE as _METADATA_ID, AnalysisError, PreparedRequest
 
 # TypeSafe returns probabilities and Scores at two-decimal precision. Sums are
 # usually exactly 1 but can miss by 0.01, and a Score can miss its weighted
@@ -30,7 +29,6 @@ def probability_sum_tolerance(options: int) -> float:
 def score_tolerance(levels: int) -> float:
     """Each level's rounding error scales by its index; the Score adds one more."""
     return WIRE_HALF_UNIT * (sum(range(levels)) + 1) + _FLOAT_SLACK
-_METADATA_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}\Z")
 
 
 def _number(value: object, *, maximum: float = 1.0) -> float:
