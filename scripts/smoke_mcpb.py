@@ -9,6 +9,7 @@ Usage: uv run python scripts/smoke_mcpb.py dist/dead-letter-mcp-<version>.mcpb
 
 import argparse
 from collections import deque
+from collections.abc import Collection
 import json
 import queue
 import subprocess
@@ -38,7 +39,7 @@ EXPECTED_TOOLS = {*PUBLISHED_TOOLS}
 READ_TIMEOUT_SECONDS = 60.0
 
 
-class SmokeFailure(Exception):
+class SmokeFailure(RuntimeError):
     """Raised when the bundle does not behave as expected."""
 
 
@@ -89,21 +90,21 @@ def _parse_strict_jsonrpc(line: str) -> dict:
     try:
         message = json.loads(line, parse_constant=_reject_json_constant)
     except (json.JSONDecodeError, ValueError):
-        raise RuntimeError(f"non-JSON line on server stdout: {line[:200]!r}") from None
+        raise SmokeFailure(f"non-JSON line on server stdout: {line[:200]!r}") from None
     if not isinstance(message, dict):
-        raise RuntimeError(f"non-object JSON on server stdout: {line[:200]!r}")
+        raise SmokeFailure(f"non-object JSON on server stdout: {line[:200]!r}")
     if not _is_valid_jsonrpc_message(message):
-        raise RuntimeError(f"JSON object on server stdout is not JSON-RPC 2.0: {line[:200]!r}")
+        raise SmokeFailure(f"JSON object on server stdout is not JSON-RPC 2.0: {line[:200]!r}")
     return message
 
 
 def _parse_strict_jsonrpc_frame(raw: str) -> dict:
     """Parse one newline-terminated, non-blank stdout line as a JSON-RPC 2.0 message."""
     if not raw.endswith("\n"):
-        raise RuntimeError(f"unterminated line on server stdout: {raw[:200]!r}")
+        raise SmokeFailure(f"unterminated line on server stdout: {raw[:200]!r}")
     line = raw[:-1]
     if not line.strip():
-        raise RuntimeError(f"blank line on server stdout: {raw[:200]!r}")
+        raise SmokeFailure(f"blank line on server stdout: {raw[:200]!r}")
     return _parse_strict_jsonrpc(line)
 
 
@@ -117,10 +118,19 @@ class _StreamError:
 class StdioClient:
     """Minimal newline-delimited JSON-RPC client over a subprocess's stdio."""
 
-    def __init__(self, process: subprocess.Popen[str], strict_stdout: bool = False) -> None:
+    def __init__(
+        self,
+        process: subprocess.Popen[str],
+        strict_stdout: bool = False,
+        *,
+        timeout: float = READ_TIMEOUT_SECONDS,
+    ) -> None:
         self._process = process
         # Strict mode treats any stdout line that is not JSON-RPC 2.0 as a protocol violation.
         self._strict_stdout = strict_stdout
+        self.timeout = timeout
+        self.received_jsonrpc = False
+        self.capabilities: dict = {}
         self._next_id = 0
         self._eof = False
         self._stream_error: _StreamError | None = None
@@ -132,6 +142,14 @@ class StdioClient:
         self._lines: queue.Queue[str | _StreamError | None] = queue.Queue()
         self._reader = threading.Thread(target=self._pump, daemon=True)
         self._reader.start()
+
+    @property
+    def process(self) -> subprocess.Popen[str]:
+        return self._process
+
+    def close(self, timeout: float = 1.0) -> None:
+        """Join the stdout reader thread after the subprocess streams are closed."""
+        self._reader.join(timeout=timeout)
 
     def _pump(self) -> None:
         assert self._process.stdout is not None
@@ -148,9 +166,10 @@ class StdioClient:
         self._send({"jsonrpc": "2.0", "method": method, "params": params or {}})
 
     def request(self, method: str, params: dict | None = None, *,
-                timeout: float = READ_TIMEOUT_SECONDS) -> dict:
+                timeout: float | None = None) -> dict:
+        effective_timeout = self.timeout if timeout is None else timeout
         # One deadline for the whole request: interleaved notifications cannot extend it.
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + effective_timeout
         self._next_id += 1
         request_id = self._next_id
         self._send(
@@ -162,11 +181,79 @@ class StdioClient:
             }
         )
         while True:
-            message = self._read(deadline, timeout)
+            message = self._read(deadline, effective_timeout)
+            if "id" not in message and "method" in message:
+                continue
+            if self._strict_stdout and (message.get("id") != request_id or "method" in message):
+                raise SmokeFailure(f"unexpected JSON-RPC message during {method}")
             if message.get("id") == request_id and "method" not in message:
                 if "error" in message:
                     raise SmokeFailure(f"{method} returned error: {message['error']}")
                 return message.get("result", {})
+
+    def initialize(
+        self,
+        *,
+        client_name: str = "dead-letter-smoke",
+        expected_tools: Collection[str] | None = None,
+        protocol_version: str = "2025-06-18",
+        timeout: float | None = None,
+    ) -> dict[str, dict]:
+        result = self.request(
+            "initialize",
+            {
+                "protocolVersion": protocol_version,
+                "capabilities": {},
+                "clientInfo": {"name": client_name, "version": "1"},
+            },
+            timeout=timeout,
+        )
+        if not result.get("protocolVersion") or "serverInfo" not in result:
+            raise SmokeFailure("initialize did not return protocol/server metadata")
+        capabilities = result.get("capabilities")
+        self.capabilities = capabilities if isinstance(capabilities, dict) else {}
+        self.notify("notifications/initialized")
+        tools: dict[str, dict] = {}
+        cursor = None
+        seen: set[str] = set()
+        for _ in range(20):
+            page = self.request("tools/list", {"cursor": cursor} if cursor else {}, timeout=timeout)
+            entries = page.get("tools")
+            if not isinstance(entries, list):
+                raise SmokeFailure("tools/list returned no tools array")
+            for tool in entries:
+                if not isinstance(tool, dict):
+                    raise SmokeFailure("tools/list returned a non-object tool")
+                name = tool.get("name")
+                if not isinstance(name, str) or name in tools:
+                    raise SmokeFailure("tools/list returned an invalid or duplicate tool")
+                if not isinstance(tool.get("inputSchema"), dict):
+                    raise SmokeFailure(f"{name} has no input schema")
+                tools[name] = tool
+            cursor = page.get("nextCursor")
+            if not cursor:
+                break
+            if not isinstance(cursor, str) or cursor in seen:
+                raise SmokeFailure("tools/list repeated or invalid pagination cursor")
+            seen.add(cursor)
+        else:
+            raise SmokeFailure("tools/list exceeded the page limit")
+        if expected_tools is not None and set(tools) != set(expected_tools):
+            raise SmokeFailure(f"unexpected tools: {sorted(tools)}")
+        return tools
+
+    def call(
+        self,
+        name: str,
+        arguments: dict,
+        *,
+        error: bool = False,
+        timeout: float | None = None,
+    ) -> dict:
+        result = self.request("tools/call", {"name": name, "arguments": arguments}, timeout=timeout)
+        if bool(result.get("isError")) != error:
+            raise SmokeFailure(f"{name}: expected isError={error}, got {result!r}")
+        return result
 
     def drain_strict(self, timeout: float = 10.0) -> None:
         """Consume server stdout through EOF; every remaining frame must be newline-terminated JSON-RPC 2.0."""
@@ -184,8 +271,11 @@ class StdioClient:
 
     def _send(self, message: dict) -> None:
         assert self._process.stdin is not None
-        self._process.stdin.write(json.dumps(message) + "\n")
-        self._process.stdin.flush()
+        try:
+            self._process.stdin.write(json.dumps(message) + "\n")
+            self._process.stdin.flush()
+        except (OSError, ValueError) as error:
+            raise SmokeFailure("server closed stdin before the request") from error
 
     def _next_line(self, deadline: float) -> str | None:
         """The next stdout line, or None at EOF; queue.Empty once the deadline has passed."""
@@ -208,34 +298,42 @@ class StdioClient:
         while True:
             if not self._strict_stdout and self._pending_segments:
                 if time.monotonic() >= deadline:
-                    raise SmokeFailure(f"no reply from server within {timeout:g}s")
+                    raise SmokeFailure(f"no reply from server within {timeout:g}s deadline")
                 line = self._pending_segments.popleft().strip()
                 if not line:
                     continue
                 try:
-                    return json.loads(line)
+                    message = json.loads(line)
                 except json.JSONDecodeError:
                     # Servers may log to stdout; ignore anything that is not JSON-RPC.
                     continue
+                if isinstance(message, dict) and message.get("jsonrpc") == "2.0":
+                    self.received_jsonrpc = True
+                return message
             try:
                 raw = self._next_line(deadline)
             except queue.Empty:
-                raise SmokeFailure(f"no reply from server within {timeout:g}s") from None
+                raise SmokeFailure(f"no reply from server within {timeout:g}s deadline") from None
             if raw is None:
                 raise SmokeFailure("server closed stdout before replying")
             if self._strict_stdout:
-                return _parse_strict_jsonrpc_frame(raw)
+                message = _parse_strict_jsonrpc_frame(raw)
+                self.received_jsonrpc = True
+                return message
             line = raw.strip()
             if not line:
                 continue
             try:
-                return json.loads(line)
+                message = json.loads(line)
             except json.JSONDecodeError:
                 # In permissive mode, fall back to splitting on lone CR for progress banners
                 # written ahead of an LF-terminated JSON-RPC reply.
                 if "\r" in raw:
                     self._pending_segments.extend(raw.split("\r"))
                 continue
+            if isinstance(message, dict) and message.get("jsonrpc") == "2.0":
+                self.received_jsonrpc = True
+            return message
 
 
 def manifest_tools(bundle_dir: Path) -> set[str]:
@@ -337,6 +435,7 @@ def check(bundle_dir: Path, fixture: Path) -> None:
                 process.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 process.kill()
+                process.wait()
 
 
 def main() -> int:

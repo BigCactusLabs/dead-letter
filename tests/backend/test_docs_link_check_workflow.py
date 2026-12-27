@@ -31,8 +31,13 @@ def test_docs_link_check_workflow_configuration(tmp_path: Path) -> None:
         "plugin/README.md", "plugin/skills/context/SKILL.md",
         "skills/dead-letter/SKILL.md", "mcpb/README.md", "docker/readme.md",
         ".github/PULL_REQUEST_TEMPLATE.md", "benchmarks/README.md",
+        "benchmarks/email_bench/README.md",
+        "benchmarks/email_bench/external/README.md",
+        "benchmarks/email_bench/qa/README.md",
+        "benchmarks/analysis_eval/README.md",
+        "benchmarks/discovery_probe/README.md",
     ]
-    excluded = ["tests/core/fixtures/message.md", "benchmarks/fixtures/output.md"]
+    excluded = ["tests/core/fixtures/message.md", "benchmarks/fixtures/output.md", "benchmarks/fixtures/README.md"]
     for name in included + excluded:
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)

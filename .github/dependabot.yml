@@ -16,6 +16,16 @@ updates:
         patterns:
           - "*"
 
+  - package-ecosystem: "uv"
+    directory: "/plugin"
+    schedule:
+      interval: "daily"
+    open-pull-requests-limit: 5
+    groups:
+      plugin-uv-dependencies:
+        patterns:
+          - "*"
+
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

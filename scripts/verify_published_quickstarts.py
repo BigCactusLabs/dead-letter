@@ -498,7 +498,7 @@ def verify_webui_takeout_quickstart(
                 with urllib.request.urlopen(f"{base}/api/about", timeout=2) as resp:
                     about = json.loads(resp.read().decode("utf-8"))
                     break
-            except Exception:
+            except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
                 time.sleep(0.25)
         require(
             about is not None,

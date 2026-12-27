@@ -31,7 +31,13 @@ jobs:
           import sys
           roots = {"docs", "plugin", "skills", "mcpb", "docker", ".github"}
           files = [line.rstrip("\n") for line in sys.stdin]
-          docs = [p for p in files if "/" not in p or p.split("/")[0] in roots or p == "benchmarks/README.md"]
+          docs = [
+              p for p in files
+              if "/" not in p
+              or p.split("/")[0] in roots
+              or p == "benchmarks/README.md"
+              or (p.startswith("benchmarks/") and not p.startswith("benchmarks/fixtures/") and p.endswith("/README.md"))
+          ]
           if not docs:
               raise SystemExit("No maintained documentation found")
           print("\n".join(docs))

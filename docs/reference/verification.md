@@ -17,7 +17,7 @@ python scripts/verify.py workflows
 
 | Mode | Checks |
 | --- | --- |
-| `quick` | Core, backend, frontend entrypoint syntax |
+| `quick` | Core, backend, frontend JS syntax |
 | `full` | Core, backend, plugin contracts, pinned plugin schema validator, Agent Skill dry run, frontend tests/syntax, Pyright for Linux, macOS and Windows, offline release metadata |
 | `packaging` | Build wheel/sdist once, check embedded README metadata and checksums, `twine check --strict`, eight isolated installed-package probes |
 | `workflows` | `actionlint -color` (requires `shellcheck`), pinned `zizmor==1.30.1`, and `tests/plugin/test_workflow_security.py` |

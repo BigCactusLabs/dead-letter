@@ -6,7 +6,6 @@
   "excludeFolders": [
     "docs/project",
     "docs/brand",
-    "docs/superpowers",
     "docs/recipes/fixtures",
     "docs/recipes/takeout-sample",
     "tests",

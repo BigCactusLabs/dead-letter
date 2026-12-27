@@ -41,11 +41,14 @@ PRESET_LISTS = (
 CAP_DOCS = (
     "README.md",
     "llms-install.md",
+    "context7.json",
+    "mcpb/manifest.json",
     "skills/dead-letter/SKILL.md",
     "plugin/skills/dead-letter-context/SKILL.md",
     "plugin/commands/mbox.md",
     "plugin/commands/triage.md",
     "plugin/README.md",
+    "docs/reference/contracts-mcp.md",
     "docs/recipes/local-agent-mcp.md",
     "docker/mcp-registry/readme.md",
 )

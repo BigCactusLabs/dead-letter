@@ -305,3 +305,22 @@ def test_lock_staged_bundle_does_not_retry_local_source_or_non_lag_errors(tmp_pa
     assert len(calls) == 2
     assert calls[1][-2:] == ["--refresh-package", "dead-letter"]
     assert sleeps == []
+
+
+def test_lock_staged_bundle_forwards_exclude_newer(tmp_path, monkeypatch):
+    calls: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout="Resolved 10 packages\n", stderr="")
+
+    monkeypatch.setattr(build_mcpb.shutil, "which", lambda name: "/usr/bin/uv")
+    monkeypatch.setattr(build_mcpb.subprocess, "run", fake_run)
+
+    cutoff = "2026-12-26T00:00:00Z"
+    build_mcpb.lock_staged_bundle(tmp_path, local_source=None, exclude_newer=cutoff)
+    build_mcpb.lock_staged_bundle(tmp_path, local_source=None)
+
+    assert len(calls) == 2
+    assert calls[0][-2:] == ["--exclude-newer", cutoff]
+    assert "--exclude-newer" not in calls[1]

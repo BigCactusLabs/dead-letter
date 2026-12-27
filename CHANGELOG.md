@@ -33,6 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `"schema_version": 1` and canonical JSON serialization (`sort_keys`,
   ASCII-safe, `allow_nan=False`) to `dead-letter doctor --json`, and defer MCP
   server construction in `dead_letter.backend.mcp_server` until first access.
+- Harden CI and release supply chain: monitor `plugin/uv.lock` in Dependabot,
+  audit exported root and plugin lockfiles with pinned `pip-audit` in
+  `dependency-refresh.yml`, forward `--exclude-newer` from `release.yml` into
+  `scripts/build_mcpb.py`, exclude legacy `frontend/style-guide.html` from
+  built wheels, expand `frontend-syntax` verification to check every authored
+  frontend JavaScript module, and add `docs/reference/enterprise-security.md`.
 
 ### Fixed
 

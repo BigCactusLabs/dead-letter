@@ -38,6 +38,15 @@ jobs:
       - name: Refresh lockfile
         run: uv lock --upgrade
 
+      - name: Audit lockfiles for known vulnerabilities
+        run: |
+          req_dir=$(mktemp -d)
+          trap 'rm -rf "$req_dir"' EXIT
+          uv export --frozen --no-hashes --all-extras --no-emit-project --output-file "$req_dir/root.txt"
+          uv export --directory plugin --frozen --no-hashes --no-emit-project --output-file "$req_dir/plugin.txt"
+          uv tool run --from pip-audit==2.10.1 pip-audit --no-deps --disable-pip --requirement "$req_dir/root.txt"
+          uv tool run --from pip-audit==2.10.1 pip-audit --no-deps --disable-pip --requirement "$req_dir/plugin.txt"
+
       - name: Sync workspace
         run: uv sync --extra dev
 
@@ -51,7 +60,10 @@ jobs:
         run: node --test tests/frontend/*.test.js
 
       - name: Frontend syntax
-        run: node --check src/dead_letter/frontend/static/app.js
+        run: |
+          mapfile -t js_files < <(find src/dead_letter/frontend/static -path '*/vendor/*' -prune -o -name '*.js' -print | sort)
+          test "${#js_files[@]}" -gt 0
+          for f in "${js_files[@]}"; do node --check "$f"; done
 
       - name: Create pull request
         id: pr
