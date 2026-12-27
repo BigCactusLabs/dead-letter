@@ -1400,22 +1400,13 @@ async def test_watch_ignores_dot_underscore_vanishing_before_stat_in_stability_c
         if False:  # pragma: no cover - async generator marker
             yield set()
 
-    real_is_file = Path.is_file
     real_stat = Path.stat
     real_process = WatchManager._process_candidate
-    checked_is_file = False
     raised_in_stat = False
-
-    def observed_is_file(self: Path, *args: object, **kwargs: object) -> bool:
-        nonlocal checked_is_file
-        result = real_is_file(self, *args, **kwargs)
-        if self == ghost and result:
-            checked_is_file = True
-        return result
 
     def vanishing_stat(self: Path, *args: object, **kwargs: object):
         nonlocal raised_in_stat
-        if self == ghost and checked_is_file and not raised_in_stat:
+        if self == ghost and not raised_in_stat:
             ghost.unlink(missing_ok=True)
             raised_in_stat = True
             raise FileNotFoundError(self)
@@ -1429,7 +1420,6 @@ async def test_watch_ignores_dot_underscore_vanishing_before_stat_in_stability_c
                 processed.set()
 
     monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
-    monkeypatch.setattr(Path, "is_file", observed_is_file)
     monkeypatch.setattr(Path, "stat", vanishing_stat)
     monkeypatch.setattr(WatchManager, "_process_candidate", observed_process)
 

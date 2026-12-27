@@ -311,7 +311,10 @@ def test_run_doctor_json_output(capsys) -> None:
     rc = run_doctor(json_output=True)
     assert rc == 0
     output = capsys.readouterr().out
+    assert output.isascii()
     data = json.loads(output)
+    assert data["schema_version"] == 1
+    assert list(data.keys()) == sorted(data.keys())
     assert "checks" in data
     assert "version" in data
     assert "python" in data

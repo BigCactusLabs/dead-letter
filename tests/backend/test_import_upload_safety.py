@@ -933,11 +933,12 @@ async def test_copy_worker_keeps_watch_reservation_until_close(tmp_path, monkeyp
 
 @pytest.mark.anyio
 async def test_close_error_reports_retained_copy_without_retry(tmp_path, monkeypatch):
+    import dead_letter.backend._upload_publish as publish_mod
+
     monkeypatch.setattr(api_mod.os, "link", _no_links(errno.ENOTSUP))
     monkeypatch.setattr(api_mod, "rename_noreplace", _no_exclusive_rename("ENOTSUP"))
     inbox = tmp_path / "Inbox"
     candidate = inbox.resolve() / "hello.eml"
-    real_open = Path.open
     closes = []
 
     class DelayedError:
@@ -955,11 +956,13 @@ async def test_close_error_reports_retained_copy_without_retry(tmp_path, monkeyp
             closes.append(True)
             raise OSError(errno.EIO, "delayed write error")
 
-    def delayed_open(path, *args, **kwargs):
-        handle = real_open(path, *args, **kwargs)
-        return DelayedError(handle) if path == candidate and args == ("xb",) else handle
+    real_open_exclusive = publish_mod.open_exclusive_private
 
-    monkeypatch.setattr(Path, "open", delayed_open)
+    def delayed_open(path: Path):
+        handle = real_open_exclusive(path)
+        return DelayedError(handle) if path == candidate else handle
+
+    monkeypatch.setattr(publish_mod, "open_exclusive_private", delayed_open)
     settings = WorkflowSettings(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
     published = []
     with pytest.raises(OSError, match=r"hello\.eml.*delayed write error"):
@@ -1071,11 +1074,12 @@ async def test_posix_link_file_exists_retries_without_fallback_rename(
 async def test_close_error_with_fileno_quarantines_partial_copy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    import dead_letter.backend._upload_publish as publish_mod
+
     monkeypatch.setattr(api_mod.os, "link", _no_links(errno.ENOTSUP))
     monkeypatch.setattr(api_mod, "rename_noreplace", _no_exclusive_rename("ENOTSUP"))
     inbox = tmp_path / "Inbox"
     candidate = inbox.resolve() / "hello.eml"
-    real_open = Path.open
 
     class DelayedErrorWithFileno:
         def __init__(self, handle) -> None:
@@ -1094,11 +1098,13 @@ async def test_close_error_with_fileno_quarantines_partial_copy(
             self.handle.close()
             raise OSError(errno.EIO, "delayed write error")
 
-    def delayed_open(path, *args, **kwargs):
-        handle = real_open(path, *args, **kwargs)
-        return DelayedErrorWithFileno(handle) if path == candidate and args == ("xb",) else handle
+    real_open_exclusive = publish_mod.open_exclusive_private
 
-    monkeypatch.setattr(Path, "open", delayed_open)
+    def delayed_open(path: Path):
+        handle = real_open_exclusive(path)
+        return DelayedErrorWithFileno(handle) if path == candidate else handle
+
+    monkeypatch.setattr(publish_mod, "open_exclusive_private", delayed_open)
     settings = WorkflowSettings(inbox_path=inbox, cabinet_path=tmp_path / "Cabinet")
 
     with pytest.raises(UploadPublishError, match=r"delayed write error") as caught:
@@ -1459,16 +1465,16 @@ async def test_pre_worker_failure_closes_target_and_quarantines_empty_file(
     inbox = tmp_path / "Inbox"
     inbox.mkdir(parents=True)
     candidate = inbox.resolve() / "hello.eml"
-    real_open = Path.open
+    real_open_exclusive = publish_mod.open_exclusive_private
     opened_targets: list[Any] = []
 
-    def spy_open(self: Path, mode: str = "r", *args: object, **kwargs: object):
-        handle = real_open(self, mode, *args, **kwargs)
-        if self == candidate and mode == "xb":
+    def spy_open(path: Path):
+        handle = real_open_exclusive(path)
+        if path == candidate:
             opened_targets.append(handle)
         return handle
 
-    monkeypatch.setattr(Path, "open", spy_open)
+    monkeypatch.setattr(publish_mod, "open_exclusive_private", spy_open)
 
     if failure_point == "run_in_executor":
         loop = asyncio.get_running_loop()

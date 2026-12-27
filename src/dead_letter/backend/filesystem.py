@@ -8,7 +8,7 @@ import posixpath
 import stat
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Literal
 
 from dead_letter.core._paths import resolve_path as resolve_path
@@ -119,6 +119,11 @@ class FilesystemBrowser:
         if raw in {"", "."}:
             return ""
 
+        if raw.startswith(("\\\\", "//")):
+            raise PermissionError(f"absolute or UNC paths are not allowed: {relative_path}")
+        win_path = PureWindowsPath(raw)
+        if win_path.drive or win_path.root:
+            raise PermissionError(f"absolute or drive-relative paths are not allowed: {relative_path}")
         candidate_path = Path(raw)
         if candidate_path.is_absolute():
             raise PermissionError(f"absolute paths are not allowed: {relative_path}")
@@ -157,33 +162,37 @@ class FilesystemBrowser:
             raise ValueError(f"path is not a directory: {relative_path}")
 
         entries: list[FsEntry] = []
-        for item in target.iterdir():
-            if item.name.startswith("."):
-                continue
-
-            try:
-                is_dir = item.is_dir()
-                if not is_dir and filter_ext and item.suffix.lower() != filter_ext.lower():
+        filter_lower = filter_ext.lower() if filter_ext else None
+        with os.scandir(target) as scan:
+            for dirent in scan:
+                name = dirent.name
+                if name.startswith("."):
                     continue
 
-                stat = item.stat()
-                input_path = str(item.resolve())
-                if not Path(input_path).is_relative_to(self._root):
-                    raise PermissionError(f"path escapes configured root: {item}")
-                entry_path = item.name if normalized_path == "" else f"{normalized_path}/{item.name}"
-            except (OSError, PermissionError, ValueError):
-                continue
+                try:
+                    is_dir = dirent.is_dir()
+                    if not is_dir and filter_lower and Path(name).suffix.lower() != filter_lower:
+                        continue
 
-            entries.append(
-                FsEntry(
-                    name=item.name,
-                    path=entry_path,
-                    input_path=input_path,
-                    type="directory" if is_dir else "file",
-                    size=0 if is_dir else stat.st_size,
-                    modified=datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat(),
+                    stat = dirent.stat()
+                    item = Path(dirent.path)
+                    input_path = str(item.resolve())
+                    if not Path(input_path).is_relative_to(self._root):
+                        raise PermissionError(f"path escapes configured root: {item}")
+                    entry_path = name if normalized_path == "" else f"{normalized_path}/{name}"
+                except (OSError, PermissionError, ValueError):
+                    continue
+
+                entries.append(
+                    FsEntry(
+                        name=name,
+                        path=entry_path,
+                        input_path=input_path,
+                        type="directory" if is_dir else "file",
+                        size=0 if is_dir else stat.st_size,
+                        modified=datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat(),
+                    )
                 )
-            )
 
         entries.sort(key=lambda entry: (0 if entry.type == "directory" else 1, entry.name.lower()))
         return entries

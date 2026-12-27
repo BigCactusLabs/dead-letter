@@ -282,11 +282,14 @@ class WatchManager:
         wall_time_ns: Callable[[], int] = time_ns,
         max_concurrent_checks: int = 32,
         max_pending_paths: int = 1024,
+        max_recent_paths: int = 4096,
     ) -> None:
         if max_concurrent_checks < 1:
             raise ValueError("max_concurrent_checks must be at least 1")
         if max_pending_paths < max_concurrent_checks:
             raise ValueError("max_pending_paths must be at least max_concurrent_checks")
+        if max_recent_paths < 1:
+            raise ValueError("max_recent_paths must be at least 1")
         self._browser = browser
         self._dedupe_window_seconds = dedupe_window_seconds
         self._stable_poll_interval = stable_poll_interval
@@ -296,12 +299,14 @@ class WatchManager:
         self._wall_time_ns = wall_time_ns
         self._max_concurrent_checks = max_concurrent_checks
         self._max_pending_paths = max_pending_paths
+        self._max_recent_paths = max_recent_paths
         self._task: asyncio.Task[None] | None = None
         self._stop_event: asyncio.Event | None = None
         self._status = WatchStatus()
         self._file_filter = _EmlFilter()
         self._root: _WatchRoot | None = None
         self._upload_paths: Counter[Path] = Counter()
+        self._upload_path_keys: Counter[Path] = Counter()
         self._recent_paths: OrderedDict[Path, tuple[float, _FileSignature | None]] = OrderedDict()
         self._dot_underscore_paths: set[Path] = set()
         self._snapshot_dot_underscore: set[Path] = set()
@@ -320,15 +325,26 @@ class WatchManager:
     @contextmanager
     def reserve_upload(self, path: Path) -> Iterator[None]:
         """Cover a visible upload for the entire copy, even across Watch startup."""
+        key = self._key(path)
         self._upload_paths[path] += 1
+        self._upload_path_keys[key] += 1
         try:
             yield
         finally:
             self._upload_paths[path] -= 1
             if not self._upload_paths[path]:
                 del self._upload_paths[path]
+            self._upload_path_keys[key] -= 1
+            if not self._upload_path_keys[key]:
+                del self._upload_path_keys[key]
             # A final change may still be in the filesystem event queue.
             self._remember_recent_path(path)
+
+    def _reindex_upload_path_keys(self) -> None:
+        reindexed: Counter[Path] = Counter()
+        for upload_path, count in self._upload_paths.items():
+            reindexed[self._key(upload_path)] += count
+        self._upload_path_keys = reindexed
 
     def _key(self, path: Path) -> Path:
         """Spell a path below the active Watch root as the watcher reports it."""
@@ -338,9 +354,7 @@ class WatchManager:
         return path if key is None else key
 
     def _is_reserved_upload(self, key: Path) -> bool:
-        # Reservations keep the spelling they were made with: one made before
-        # start() registered the Watch root is matched by its key here.
-        return key in self._upload_paths or any(self._key(path) == key for path in self._upload_paths)
+        return key in self._upload_paths or key in self._upload_path_keys
 
     def suppress_path(self, path: str | Path) -> None:
         resolved = Path(path).expanduser().resolve()
@@ -374,6 +388,7 @@ class WatchManager:
         # the user's spelling, which the UI compares with the saved Inbox.
         watch_dir = _registration_path(resolved)
         self._root = _WatchRoot(watch_dir, resolved)
+        self._reindex_upload_path_keys()
         self._file_filter = _EmlFilter(self._root, job_manager)
         self._recent_paths.clear()
         self._dot_underscore_paths.clear()
@@ -403,7 +418,7 @@ class WatchManager:
         if task is not None:
             try:
                 await asyncio.wait_for(task, timeout=5.0)
-            except (asyncio.TimeoutError, asyncio.CancelledError):
+            except (TimeoutError, asyncio.CancelledError):
                 task.cancel()
                 try:
                     await task
@@ -480,7 +495,7 @@ class WatchManager:
                 if ordinary is not None:
                     self._record_failure(None, ordinary)
                 if fatal is not None:
-                    raise fatal
+                    raise fatal from None
         except Exception as exc:  # pragma: no cover - defensive watcher guard
             self._record_failure(None, exc)
         finally:
@@ -627,28 +642,27 @@ class WatchManager:
         while monotonic() < deadline:
             if self._stop_event is not None and self._stop_event.is_set():
                 return None
-            if not path.exists() or not path.is_file():
-                previous_signature = None
-                stable_observations = 0
-                await asyncio.sleep(self._stable_poll_interval)
-                continue
-
             try:
-                stat = path.stat()
-                signature = _signature(stat)
+                file_stat = path.stat()
+                if not stat.S_ISREG(file_stat.st_mode):
+                    previous_signature = None
+                    stable_observations = 0
+                    await asyncio.sleep(self._stable_poll_interval)
+                    continue
+                signature = _signature(file_stat)
                 if signature == previous_signature:
                     stable_observations += 1
                     # A matching second sample can use time already spent
                     # quiet before this worker picked up the file.
                     if (
                         stable_observations >= self._stable_observations_required
-                        or self._wall_time_ns() - stat.st_mtime_ns >= self._quiet_period_ns
+                        or self._wall_time_ns() - file_stat.st_mtime_ns >= self._quiet_period_ns
                     ):
                         return path.resolve()
                 else:
                     previous_signature = signature
                     stable_observations = 1
-            except FileNotFoundError:
+            except OSError:
                 previous_signature = None
                 stable_observations = 0
                 await asyncio.sleep(self._stable_poll_interval)
@@ -773,6 +787,8 @@ class WatchManager:
         key = self._key(path)
         self._recent_paths[key] = (now, signature)
         self._recent_paths.move_to_end(key)
+        while len(self._recent_paths) > self._max_recent_paths:
+            self._recent_paths.popitem(last=False)
         return signature
 
     def _active_root(self) -> _WatchRoot | None:

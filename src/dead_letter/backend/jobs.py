@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import functools
 import logging
 import os
@@ -53,6 +54,7 @@ from dead_letter.backend.schemas import (
 )
 from dead_letter.backend.settings import path_is_within
 from dead_letter.core import convert_to_bundle as core_convert_to_bundle
+from dead_letter.core.report import ReportEntry
 from dead_letter.core._pipeline import (
     _bundle_slug,
     convert_to_bundle_with_diagnostics as core_convert_to_bundle_with_diagnostics,
@@ -230,10 +232,13 @@ def _resolve_job_input(input_path: str) -> Path:
     return resolve_path(expanded)
 
 
-def report_source_for_path(path: Path, *, input_path: str, mode: str) -> str:
+def report_source_for_path(
+    path: Path, *, input_path: str, mode: str, base: Path | None = None,
+) -> str:
     if mode == "directory":
         try:
-            return path.relative_to(_resolve_job_input(input_path)).as_posix()
+            resolved_base = base if base is not None else _resolve_job_input(input_path)
+            return path.relative_to(resolved_base).as_posix()
         except ValueError:
             pass
     return path.name
@@ -346,7 +351,16 @@ class JobManager:
         self._jobs: dict[str, _JobRecord] = {}
         self._tasks: set[asyncio.Task[None]] = set()
         self._mbox_tasks: set[asyncio.Task[None]] = set()
+        self._eml_executor: concurrent.futures.ThreadPoolExecutor | None = None
         self._lock = asyncio.Lock()
+
+    def _get_eml_executor(self) -> concurrent.futures.ThreadPoolExecutor:
+        if self._eml_executor is None:
+            self._eml_executor = concurrent.futures.ThreadPoolExecutor(
+                max_workers=self._worker_count,
+                thread_name_prefix="dead-letter-eml",
+            )
+        return self._eml_executor
 
     @property
     def cabinet_root(self) -> Path:
@@ -547,15 +561,16 @@ class JobManager:
             mbox_runner=runner,
         )
         previous: _JobRecord | None = None
+        if resume_of is not None:
+            # Read the descriptor outside self._lock so disk I/O does not stall polling.
+            current_descriptor = await asyncio.to_thread(read_job_descriptor, runner.output)
+            if current_descriptor != resume_of:
+                raise MboxResumeUnavailableError(
+                    "This archive import changed while resuming; reload and try again"
+                )
         async with self._lock:
             if resume_of is not None:
                 self._refuse_active_mbox_job_locked(job_id)
-                # A concurrent resume may have run since this request read the
-                # descriptor; act only on the stop it saw.
-                if await asyncio.to_thread(read_job_descriptor, runner.output) != resume_of:
-                    raise MboxResumeUnavailableError(
-                        "This archive import changed while resuming; reload and try again"
-                    )
                 previous = self._jobs.get(job_id)
             if reservation is None:
                 # Reserve before the worker can create an output directory or spool.
@@ -729,6 +744,27 @@ class JobManager:
             tasks = list(self._mbox_tasks)
         if tasks:
             await asyncio.gather(*(asyncio.shield(task) for task in tasks), return_exceptions=True)
+
+    async def shutdown_all_jobs(self) -> None:
+        """Stop archive admission, cancel active jobs, and wait for all workers/reports."""
+        async with self._lock:
+            self._mbox_shutting_down = True
+            for record in self._jobs.values():
+                if record.status in TERMINAL_STATUSES:
+                    continue
+                if record.mbox_runner is not None:
+                    if record.mbox_runner.request_cancel():
+                        record.cancel_requested = True
+                elif not record.eml_cancellation_sealed:
+                    record.cancel_requested = True
+                    record.cancel_event.set()
+            tasks = list(self._tasks | self._mbox_tasks)
+        if tasks:
+            await asyncio.gather(*(asyncio.shield(task) for task in tasks), return_exceptions=True)
+        executor = self._eml_executor
+        self._eml_executor = None
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
 
     async def get_job(self, job_id: str) -> JobStatusResponse | None:
         async with self._lock:
@@ -982,20 +1018,10 @@ class JobManager:
             if runner.request_cancel():
                 record.cancel_requested = True
 
-        @asynccontextmanager
-        async def locked():
-            # A direct Task.cancel during a lock wait must not strand a queued
-            # job or skip committing an already-finished worker's real outcome.
-            while True:
-                try:
-                    await self._lock.acquire()
-                    break
-                except asyncio.CancelledError:
-                    request_cancel()
-            try:
-                yield
-            finally:
-                self._lock.release()
+        # A direct Task.cancel during a lock wait must not strand a queued
+        # job or skip committing an already-finished worker's real outcome.
+        def locked() -> AbstractAsyncContextManager[None]:
+            return self._locked_through_cancel(request_cancel)
 
         try:
             async with locked():
@@ -1046,13 +1072,14 @@ class JobManager:
             self._transition(record, "failed")
 
     @staticmethod
-    def _safe_report_source(record: _JobRecord, item: Path) -> str:
+    def _safe_report_source(record: _JobRecord, item: Path, *, report_base: Path | None = None) -> str:
         try:
             request = cast(JobCreateRequest, record.request)
             return report_source_for_path(
                 item,
                 input_path=request.input_path,
                 mode=request.mode,
+                base=report_base,
             )
         except Exception as exc:
             logger.warning(
@@ -1068,7 +1095,9 @@ class JobManager:
             return item.name
 
     @staticmethod
-    def _record_conversion_exception_locked(record: _JobRecord, item: Path, exc: Exception) -> None:
+    def _record_conversion_exception_locked(
+        record: _JobRecord, item: Path, exc: Exception, *, report_base: Path | None = None,
+    ) -> None:
         record.progress.failed += 1
         record.summary.errors += 1
         record.errors.append(
@@ -1081,9 +1110,8 @@ class JobManager:
         )
         request = cast(JobCreateRequest, record.request)
         if request.options.report:
-            from dead_letter.core.report import ReportEntry
             record.report_entries.append(ReportEntry(
-                source=JobManager._safe_report_source(record, item),
+                source=JobManager._safe_report_source(record, item, report_base=report_base),
                 output=None,
                 success=False,
                 error={"code": "backend_exception", "message": str(exc), "stage": "backend"},
@@ -1091,7 +1119,12 @@ class JobManager:
 
     @staticmethod
     def _record_conversion_result_locked(
-        record: _JobRecord, item: Path, result: BundleResult, diagnostics: dict[str, object] | None,
+        record: _JobRecord,
+        item: Path,
+        result: BundleResult,
+        diagnostics: dict[str, object] | None,
+        *,
+        report_base: Path | None = None,
     ) -> None:
         request = cast(JobCreateRequest, record.request)
         if request.mode == "file":
@@ -1106,10 +1139,9 @@ class JobManager:
             if request.mode == "file" and result.bundle is not None:
                 record.output_location.bundle_path = str(result.bundle)
             if request.options.report:
-                from dead_letter.core.report import ReportEntry
                 diag_dict = diagnostics if isinstance(diagnostics, dict) else None
                 record.report_entries.append(ReportEntry(
-                    source=JobManager._safe_report_source(record, item),
+                    source=JobManager._safe_report_source(record, item, report_base=report_base),
                     output=(
                         None
                         if result.dry_run or result.bundle is None
@@ -1123,9 +1155,8 @@ class JobManager:
             record.summary.errors += 1
             record.errors.append(bundle_result_to_error(result))
             if request.options.report:
-                from dead_letter.core.report import ReportEntry
                 record.report_entries.append(ReportEntry(
-                    source=JobManager._safe_report_source(record, item),
+                    source=JobManager._safe_report_source(record, item, report_base=report_base),
                     output=None,
                     success=False,
                     error={"code": result.error_code or "unknown", "message": result.error or "", "stage": "core"},
@@ -1194,6 +1225,17 @@ class JobManager:
         pending = iter(record.files)
         abort = False
         stop_event = threading.Event()
+        job_request = cast(JobCreateRequest, record.request)
+        core_options = ConvertOptions(**job_request.options.model_dump())
+        source_handling: Literal["move", "copy", "delete"] = (
+            "delete" if job_request.options.delete_eml else "move"
+        )
+        report_base: Path | None = None
+        if job_request.options.report and job_request.mode == "directory":
+            try:
+                report_base = _resolve_job_input(job_request.input_path)
+            except Exception:
+                report_base = None
 
         def run_if_active(
             item: Path,
@@ -1235,20 +1277,14 @@ class JobManager:
                             if item is None:
                                 return
                             record.progress.current = str(item)
-                            request = cast(JobCreateRequest, record.request)
                     except asyncio.CancelledError:
                         # Cancelled before taking a file, so none was started.
                         request_cancel()
                         raise
 
-                    core_options = ConvertOptions(**request.options.model_dump())
-                    source_handling: Literal["move", "copy", "delete"] = (
-                        "delete" if request.options.delete_eml else "move"
-                    )
-
                     try:
                         conversion = loop.run_in_executor(
-                            None,
+                            self._get_eml_executor(),
                             copy_context().run,
                             functools.partial(
                                 run_if_active,
@@ -1268,7 +1304,7 @@ class JobManager:
                         result, diagnostics = outcome  # type: ignore[misc]
                     except Exception as exc:
                         async with self._locked_through_cancel(worker_cancel):
-                            self._record_conversion_exception_locked(record, item, exc)
+                            self._record_conversion_exception_locked(record, item, exc, report_base=report_base)
                     except BaseException as exc:
                         if isinstance(exc, asyncio.CancelledError):
                             raise
@@ -1278,14 +1314,16 @@ class JobManager:
                         stop_event.set()
                         async with self._locked_through_cancel(worker_cancel):
                             self._record_conversion_exception_locked(
-                                record, item, RuntimeError(str(exc) or type(exc).__name__),
+                                record, item, RuntimeError(str(exc) or type(exc).__name__), report_base=report_base,
                             )
                         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
                             raise
                         return
                     else:
                         async with self._locked_through_cancel(worker_cancel):
-                            self._record_conversion_result_locked(record, item, result, diagnostics)
+                            self._record_conversion_result_locked(
+                                record, item, result, diagnostics, report_base=report_base,
+                            )
                     if worker_cancelled:
                         raise asyncio.CancelledError
             except BaseException as exc:

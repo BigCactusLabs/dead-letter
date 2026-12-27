@@ -16,6 +16,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   automatic pruning of older plugin environments at MCP server start,
   `convert_mbox` cancellation/progress, redacted MCP diagnostics, and the
   0.5.0 MIME, hidden-text, and Markdown-escaping fixes.
+- Add `"schema_version": 1` and canonical JSON serialization (`sort_keys`,
+  ASCII-safe, `allow_nan=False`) to `dead-letter doctor --json`, and defer MCP
+  server construction in `dead_letter.backend.mcp_server` until first access.
+
+### Fixed
+
+- Local web UI & API security hardening: enforce strict single-header loopback
+  `Host` parsing via Starlette's `parse_host_header` across all HTTP routes
+  (rejecting userinfo syntax such as `evil.com@127.0.0.1` and duplicate `Host`
+  headers), add `Content-Security-Policy`, `X-Content-Type-Options: nosniff`,
+  `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and
+  `Permissions-Policy` headers, enforce POSIX `0o600`/`0o700` owner-only
+  permissions on upload staging files and config/staging/batch/job
+  directories, reject Windows drive/root/UNC paths and reserved device stems
+  plus macOS `.app` launches in `open_folder`, warn on non-loopback `--host`,
+  sanitize non-JSON `mbox_cli` stderr output, add 60s upload read timeouts,
+  isolate EML jobs onto a dedicated bounded executor, and LRU-cap
+  `WatchManager._recent_paths`.
+- Write `settings.json` atomically via temp file + `fsync` + `os.replace`,
+  await in-flight EML jobs alongside MBOX jobs on web UI server shutdown, avoid
+  holding the job manager lock across MBOX descriptor reads, fix multi-step
+  disk-space recheck advancement in MBOX uploads, sanitize uploaded `.eml`
+  filenames consistently, and redirect stdio on folder-viewer launches.
 
 ## [0.5.0] - 2026-12-25
 
