@@ -17,6 +17,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `convert_mbox` cancellation/progress, redacted MCP diagnostics, and the
   0.5.0 MIME, hidden-text, and Markdown-escaping fixes.
 
+### Fixed
+
+- Hidden-text, terminal-safety, and filename hardening: strip ANSI escape
+  sequences (CSI/OSC/DCS/8-bit C1) and dangerous C0/DEL/C1 controls (preserving
+  tabs, newlines, and `\x85` NEL), strip zero-area CSS Shapes 1
+  `clip-path: xywh(...)` and `rect(...)`, fully transparent gradient
+  `mask` / `mask-image` / `-webkit-mask*` layers, off-screen `transform`
+  translations and negative margins, solid uniform gradients, unambiguous
+  CSS Color 5 `light-dark()` / `color-mix()`, and invisible/variation-selector
+  smuggling characters in attachment filenames (while preserving emoji ZWJ,
+  emoji VS16, Persian ZWNJ, and soft hyphens).
+
 ## [0.5.0] - 2026-12-25
 
 ### Added

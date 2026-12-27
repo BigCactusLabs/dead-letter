@@ -1532,3 +1532,48 @@ def test_url_path_keeps_valid_joiner_next_to_dropped_tag() -> None:
     second = HiddenTextStats()
     assert clean_url(cleaned, second) == cleaned
     assert second.count == 0
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("\x1b[31mRED\x1b[0m", "RED"),
+        ("line\x1b[2Kcleared", "linecleared"),
+        ("\x1b]8;;https://evil.example\x07click\x1b]8;;\x07", "click"),
+        ("\x1b]0;title\x1b\\body", "body"),
+        ("a\x1bPignored\x1b\\b", "ab"),
+        ("a\x1b_ignored\x1b\\b", "ab"),
+        ("a\x1bMb", "ab"),
+        ("\x9b31mRED\x9b0m", "RED"),
+        ("\x9d8;;https://evil.example\x9cclick\x9d8;;\x9c", "click"),
+        ("a\x1bb", "ab"),
+        ("a\x00b\x07c\x08d\x7fe", "abcde"),
+        ("a\x80b\x9fc", "abc"),
+    ],
+)
+def test_ansi_and_control_sequences_stripped(raw: str, expected: str) -> None:
+    stats = HiddenTextStats()
+    assert uh.clean_text(raw, stats, context="body") == expected
+    assert stats.count > 0
+    assert stats.reasons == {REASON_UNICODE_INVISIBLE_FORMAT}
+    assert uh.has_invisible_candidates(raw)
+    second = HiddenTextStats()
+    assert uh.clean_text(expected, second, context="body") == expected
+    assert second.count == 0
+
+
+def test_ansi_html_entity_stripped() -> None:
+    stats = HiddenTextStats()
+    cleaned = uh.clean_html("<p>&#27;[31mRED&#27;[0m</p>", stats)
+    assert cleaned == "<p>RED</p>"
+    assert stats.count > 0
+    assert stats.reasons == {REASON_UNICODE_INVISIBLE_FORMAT}
+
+
+def test_ansi_preserves_whitespace_and_nel() -> None:
+    safe = "a\tb\nc\rd\x85e"
+    stats = HiddenTextStats()
+    assert uh.clean_text(safe, stats, context="header") == safe
+    assert uh.clean_text(safe, stats, context="body") == safe
+    assert stats.count == 0
+    assert not uh.has_invisible_candidates(safe)

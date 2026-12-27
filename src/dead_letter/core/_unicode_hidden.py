@@ -125,6 +125,29 @@ _ANNOTATION_DELIMITERS = frozenset("\ufff9\ufffa\ufffb")
 # Raw HTML that may hold an annotation delimiter, as a character or a
 # numeric character reference (none of the three has a named reference).
 _HTML_ANNOTATION_RE = re.compile(r"[\ufff9-\ufffb]|&#(?:[xX]0*[fF]{3}[9aAbB]|0*6552[789])")
+# 7-bit/8-bit ANSI escape sequences (CSI, OSC, DCS/APC/PM/SOS, 2-byte ESC)
+# and dangerous C0/DEL/C1 control characters. Preserves \t (\x09), \n (\x0a),
+# \r (\x0d), \x85 (NEL), and \x0b/\x0c/\x1c (line-separator handling pinned in
+# tests/core/test_render.py).
+_ANSI_CONTROL_RE = re.compile(
+    r"(?:"
+    r"\x1b\[[0-?]*[ -/]*[@-~]"
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
+    r"|\x1b[PX^_][^\x1b]*\x1b\\"
+    r"|\x1b[@-Z\\-_]"
+    r"|\x9b[0-?]*[ -/]*[@-~]"
+    r"|\x9d[^\x07\x9c]*[\x07\x9c]"
+    r"|[\x00-\x08\x0e-\x1a\x1b\x1d-\x1f\x7f\x80-\x84\x86-\x9f]"
+    r")+"
+)
+# Fast single-character-class pre-check covering every starter byte of
+# _ANSI_CONTROL_RE (avoids running the 7-branch alternation on clean text).
+_ANSI_CONTROL_CHAR_RE = re.compile(r"[\x00-\x08\x0e-\x1b\x1d-\x1f\x7f-\x84\x86-\x9f]")
+# Numeric character references that lexbor decodes into stripped C0/DEL/C1 bytes.
+_HTML_ANSI_CANDIDATE_RE = re.compile(
+    r"&#(?:0*(?:[0-8]|1[4-9]|2[0-9]|3[01]|12[7-9]|13[0-2]|13[4-9]|1[45][0-9])"
+    r"|[xX]0*(?:[0-8]|[eEfF]|1[0-9a-fA-F]|7[fF]|8[0-46-9a-fA-F]|9[0-9a-fA-F]));"
+)
 # What a split delimiter becomes before sanitization: a character the pass
 # always removes, with the same reason, so the count and the adjacency rules
 # see a removed character where the delimiter was.
@@ -446,14 +469,29 @@ def _join(text: str, kept: list[int]) -> str:
     return "".join(text[kept[index]:kept[index + 1]] for index in range(0, len(kept), 2))
 
 
+def _strip_ansi_controls(text: str, counts: dict[str, int]) -> str:
+    """Remove ANSI escape sequences and dangerous C0/DEL/C1 control characters."""
+    if _ANSI_CONTROL_CHAR_RE.search(text) is None:
+        return text
+    cleaned, removed = _ANSI_CONTROL_RE.subn("", text)
+    if removed:
+        counts[REASON_UNICODE_INVISIBLE_FORMAT] = counts.get(REASON_UNICODE_INVISIBLE_FORMAT, 0) + removed
+    return cleaned
+
+
 def _clean(text: str, header: bool, drop_annotations: bool, counts: dict[str, int]) -> str:
+    text = _strip_ansi_controls(text, counts)
     spans = _annotation_spans(text) if drop_annotations else None
     return _join(*_scan(text, header, spans, counts))
 
 
 def has_invisible_candidates(text: str) -> bool:
     """Fast pre-check: whether ``text`` contains any code point the Unicode pass inspects."""
-    return bool(text) and _HEADER_RUN_RE.search(text) is not None
+    if not text:
+        return False
+    if text.isascii():
+        return _ANSI_CONTROL_CHAR_RE.search(text) is not None
+    return _HEADER_RUN_RE.search(text) is not None or _ANSI_CONTROL_CHAR_RE.search(text) is not None
 
 
 def clean_text(text: str, stats: _Stats | None = None, *, context: Context = "body") -> str:
@@ -466,10 +504,19 @@ def clean_text(text: str, stats: _Stats | None = None, *, context: Context = "bo
     if not text:
         return text
     header = context == "header"
-    if (_HEADER_RUN_RE if header else _BODY_ANY_RE).search(text) is None:
+    has_ansi = _ANSI_CONTROL_CHAR_RE.search(text) is not None
+    has_unicode = (
+        False
+        if text.isascii()
+        else (_HEADER_RUN_RE if header else _BODY_ANY_RE).search(text) is not None
+    )
+    if not has_ansi and not has_unicode:
         return text
     counts: dict[str, int] = {}
-    cleaned = _clean(text, header, True, counts)
+    cleaned = _strip_ansi_controls(text, counts) if has_ansi else text
+    if has_unicode:
+        spans = _annotation_spans(cleaned)
+        cleaned = _join(*_scan(cleaned, header, spans, counts))
     _record(stats, counts)
     return cleaned if cleaned != text else text
 
@@ -483,7 +530,10 @@ def clean_identifier(value: str, stats: _Stats | None = None) -> str:
     inside a list: a reply's ``References`` still pairs with its parent's
     ``Message-ID``, and a ``cid:`` reference with its part's Content-ID.
     """
-    if not value or _HEADER_RUN_RE.search(value) is None:
+    if not value or (
+        _ANSI_CONTROL_CHAR_RE.search(value) is None
+        and (value.isascii() or _HEADER_RUN_RE.search(value) is None)
+    ):
         return value
     counts: dict[str, int] = {}
     cleaned = _clean(value, True, False, counts)
@@ -500,7 +550,10 @@ def clean_reference(value: str, stats: _Stats | None = None) -> str:
     every candidate character such as U+034F), while ``cid:`` values clean as
     their Content-ID does.
     """
-    if not value or _HEADER_RUN_RE.search(value) is None:
+    if not value or (
+        _ANSI_CONTROL_CHAR_RE.search(value) is None
+        and (value.isascii() or _HEADER_RUN_RE.search(value) is None)
+    ):
         return value
     work = _whatwg_preprocess(value)
     parts = _url_parts(work)
@@ -833,15 +886,28 @@ def _clean_text_run(nodes: list[Any], counts: dict[str, int]) -> bool:
     kept character stays in the node it came from.
     """
     texts = [node.text_content or "" for node in nodes]
-    if not any(_BODY_ANY_RE.search(text) for text in texts):
+    has_ansi = any(_ANSI_CONTROL_CHAR_RE.search(text) is not None for text in texts)
+    has_unicode = any(not text.isascii() and _BODY_ANY_RE.search(text) for text in texts)
+    if not has_ansi and not has_unicode:
         return False
+    changed = False
+    if has_ansi:
+        cleaned_texts: list[str] = []
+        for node, text in zip(nodes, texts):
+            cleaned_text = _strip_ansi_controls(text, counts)
+            cleaned_texts.append(cleaned_text)
+            if cleaned_text != text:
+                node.replace_with(cleaned_text)
+                changed = True
+        texts = cleaned_texts
+    if not has_unicode:
+        return changed
     spans: dict[int, int] = {}
     offset = 0
     for text in texts:
         _annotation_spans(text, offset, spans)
         offset += len(text)
     joined, kept = _scan("".join(texts), False, spans, counts)
-    changed = False
     pair = 0
     node_start = 0
     for node, text in zip(nodes, texts):
@@ -864,10 +930,15 @@ def _clean_text_run(nodes: list[Any], counts: dict[str, int]) -> bool:
 def _clean_element_attributes(node: Any, counts: dict[str, int]) -> bool:
     changed = False
     for name, value in node.attributes.items():
-        if not value or _HEADER_RUN_RE.search(value) is None:
+        if not value or (
+            _ANSI_CONTROL_CHAR_RE.search(value) is None
+            and (value.isascii() or _HEADER_RUN_RE.search(value) is None)
+        ):
             continue
         cleaned: str | None
         if name in _URL_ATTRIBUTES:
+            if value.isascii() or _HEADER_RUN_RE.search(value) is None:
+                continue
             cleaned = _clean_url(value, counts)
         else:
             cleaned = _clean(value, False, True, counts)
@@ -893,7 +964,11 @@ def clean_html(html: str, stats: _Stats | None = None) -> str:
     Entities are already decoded here, so text that is literally
     ``&#xFE0F;`` stays text. The caller re-sanitizes a changed result.
     """
-    if not html or _HEADER_RUN_RE.search(html) is None:
+    if not html or (
+        _ANSI_CONTROL_CHAR_RE.search(html) is None
+        and (html.isascii() or _HEADER_RUN_RE.search(html) is None)
+        and ("&#" not in html or _HTML_ANSI_CANDIDATE_RE.search(html) is None)
+    ):
         return html
     tree = _html_parser.parse_html(html)
     body = tree.body
