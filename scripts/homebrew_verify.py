@@ -239,7 +239,7 @@ def _check_mcp_stdio(bin_dir: Path, *, env: Mapping[str, str]) -> dict:
                 except OSError:
                     pass
         if client is not None:
-            client._reader.join(timeout=1.0)
+            client.close(timeout=1.0)
 
 
 def _check_synthetic_convert(

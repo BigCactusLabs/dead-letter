@@ -20,6 +20,7 @@ runtime contracts and historical design notes serve different purposes.
 | Install or update the Claude plugin | [Plugin README](../plugin/README.md) |
 | Install a portable skill or understand discovery | [Agent Discovery](reference/agent-discovery.md) |
 | Run isolated MCP with selected mounts | [Containers](reference/containers.md) |
+| Review data residency, threat model, supply chain, and licenses | [Enterprise security](reference/enterprise-security.md) |
 | Interpret conversion quality and retained attachments | [Quality Diagnostics](reference/quality-diagnostics.md) |
 | Reproduce token/fidelity or runtime/memory benchmarks | [Benchmarks](../benchmarks/README.md) |
 | Compare converters on the standalone email-to-Markdown and hidden-text safety suite | [email_bench](../benchmarks/email_bench/README.md) |

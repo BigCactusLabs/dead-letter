@@ -10,12 +10,12 @@ PyPI package. This script never reads user mail.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Collection
 import contextlib
 import csv
 import io
 import json
 import os
-import queue
 import subprocess
 import sys
 import tempfile
@@ -23,6 +23,17 @@ import threading
 import time
 import uuid
 from pathlib import Path
+
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from build_mcpb import is_pypi_lag_error  # noqa: E402, F401
+from smoke_mcpb import (  # noqa: E402
+    SmokeFailure,
+    StdioClient as _BaseStdioClient,
+    result_text,
+)
 
 EXPECTED_TOOLS = {"convert_eml", "convert_eml_to_bundle", "convert_directory", "get_diagnostics", "convert_mbox"}
 SERVER_NAME = "io.github.BigCactusLabs/dead-letter"
@@ -39,119 +50,26 @@ MESSAGE = (
 MARKER = "The container smoke fixture was converted locally."
 
 
-class SmokeFailure(RuntimeError):
-    """The executable image did not satisfy the distribution contract."""
+class StdioClient(_BaseStdioClient):
+    """Strict-stdout JSON-RPC client with container smoke defaults."""
 
+    def __init__(self, process: subprocess.Popen[str], timeout: float = 60.0) -> None:
+        super().__init__(process, strict_stdout=True, timeout=timeout)
 
-class StdioClient:
-    def __init__(self, process: subprocess.Popen[str], timeout: float = 60) -> None:
-        self.process = process
-        self.timeout = timeout
-        self.next_id = 0
-        self.received_jsonrpc = False
-        self.capabilities: dict = {}
-        self.lines: queue.Queue[str | None] = queue.Queue()
-        threading.Thread(target=self._pump, daemon=True).start()
-
-    def _pump(self) -> None:
-        assert self.process.stdout is not None
-        try:
-            for line in self.process.stdout:
-                self.lines.put(line)
-        except (OSError, ValueError):
-            pass  # The subprocess may be closed while the reader is unwinding.
-        finally:
-            self.lines.put(None)
-
-    def send(self, message: dict) -> None:
-        assert self.process.stdin is not None
-        try:
-            self.process.stdin.write(json.dumps(message) + "\n")
-            self.process.stdin.flush()
-        except (OSError, ValueError) as error:
-            raise SmokeFailure("server closed stdin before the request") from error
-
-    def request(self, method: str, params: dict | None = None) -> dict:
-        self.next_id += 1
-        request_id = self.next_id
-        self.send({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params or {}})
-        deadline = time.monotonic() + self.timeout
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise SmokeFailure(f"{method} exceeded its {self.timeout:g}s deadline")
-            try:
-                raw = self.lines.get(timeout=remaining)
-            except queue.Empty:
-                raise SmokeFailure(f"{method} exceeded its {self.timeout:g}s deadline") from None
-            if raw is None:
-                raise SmokeFailure(f"server closed stdout during {method}")
-            try:
-                message = json.loads(raw)
-            except json.JSONDecodeError as error:
-                # Logging on stdout violates stdio MCP; do not hide it.
-                raise SmokeFailure("server emitted non-JSON data on stdout") from error
-            if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
-                raise SmokeFailure("server emitted an invalid JSON-RPC envelope")
-            self.received_jsonrpc = True
-            if "id" not in message and "method" in message:
-                continue  # A notification cannot extend the request deadline.
-            if message.get("id") != request_id or "method" in message:
-                raise SmokeFailure(f"unexpected JSON-RPC message during {method}")
-            if "error" in message:
-                raise SmokeFailure(f"{method} returned a JSON-RPC error: {message['error']!r}")
-            result = message.get("result")
-            if not isinstance(result, dict):
-                raise SmokeFailure(f"{method} returned no result object")
-            return result
-
-    def initialize(self) -> dict[str, dict]:
-        result = self.request("initialize", {
-            "protocolVersion": "2025-06-18", "capabilities": {},
-            "clientInfo": {"name": "dead-letter-container-smoke", "version": "1"},
-        })
-        if not result.get("protocolVersion") or "serverInfo" not in result:
-            raise SmokeFailure("initialize did not return protocol/server metadata")
-        self.capabilities = result.get("capabilities") or {}
-        self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
-        tools: dict[str, dict] = {}
-        cursor = None
-        seen = set()
-        for _ in range(20):
-            page = self.request("tools/list", {"cursor": cursor} if cursor else {})
-            entries = page.get("tools")
-            if not isinstance(entries, list):
-                raise SmokeFailure("tools/list returned no tools array")
-            for tool in entries:
-                if not isinstance(tool, dict):
-                    raise SmokeFailure("tools/list returned a non-object tool")
-                name = tool.get("name")
-                if not isinstance(name, str) or name in tools:
-                    raise SmokeFailure("tools/list returned an invalid or duplicate tool")
-                if not isinstance(tool.get("inputSchema"), dict):
-                    raise SmokeFailure(f"{name} has no input schema")
-                tools[name] = tool
-            cursor = page.get("nextCursor")
-            if not cursor:
-                break
-            if not isinstance(cursor, str) or cursor in seen:
-                raise SmokeFailure("tools/list repeated or invalid pagination cursor")
-            seen.add(cursor)
-        else:
-            raise SmokeFailure("tools/list exceeded the page limit")
-        if set(tools) != EXPECTED_TOOLS:
-            raise SmokeFailure(f"unexpected tools: {sorted(tools)}")
-        return tools
-
-    def call(self, name: str, arguments: dict, *, error: bool = False) -> dict:
-        result = self.request("tools/call", {"name": name, "arguments": arguments})
-        if bool(result.get("isError")) != error:
-            raise SmokeFailure(f"{name}: expected isError={error}, got {result!r}")
-        return result
-
-
-def result_text(result: dict) -> str:
-    return "".join(block.get("text", "") for block in result.get("content", []) if block.get("type") == "text")
+    def initialize(
+        self,
+        *,
+        client_name: str = "dead-letter-container-smoke",
+        expected_tools: Collection[str] | None = EXPECTED_TOOLS,
+        protocol_version: str = "2025-06-18",
+        timeout: float | None = None,
+    ) -> dict[str, dict]:
+        return super().initialize(
+            client_name=client_name,
+            expected_tools=expected_tools,
+            protocol_version=protocol_version,
+            timeout=timeout,
+        )
 
 
 @contextlib.contextmanager
@@ -175,8 +93,10 @@ def session(command: list[str], timeout: float, *, stderr_lines: list[str] | Non
 
         stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
         stderr_thread.start()
+    client: StdioClient | None = None
     try:
-        yield StdioClient(process, timeout)
+        client = StdioClient(process, timeout)
+        yield client
     finally:
         if process.stdin is not None:
             with contextlib.suppress(OSError, ValueError):
@@ -196,6 +116,8 @@ def session(command: list[str], timeout: float, *, stderr_lines: list[str] | Non
             process.stderr.close()
         if process.stdout is not None:
             process.stdout.close()
+        if client is not None:
+            client.close(timeout=1.0)
 
 
 def mount(source: Path, target: str, *, readonly: bool = False) -> str:
@@ -364,12 +286,6 @@ def exercise(client: StdioClient, source: Path, output: Path) -> dict[str, dict]
     if list(source.iterdir()) != [source / "message.eml"]:
         raise SmokeFailure("the input mount was modified")
     return tools
-
-
-def is_pypi_lag_error(output: str) -> bool:
-    """Return True when `uvx` output indicates the new release is not yet on PyPI."""
-    lowered = output.lower()
-    return "no version of dead-letter" in lowered or "no solution found" in lowered
 
 
 def verify_pypi_reference(

@@ -68,9 +68,29 @@ def run_check(name: str, command: list[str], *, cwd: Path = ROOT, timeout: int =
     return result
 
 
+def _authored_frontend_js() -> list[str]:
+    static = ROOT / "src/dead_letter/frontend/static"
+    return [
+        p.relative_to(ROOT).as_posix()
+        for p in sorted(static.rglob("*.js"))
+        if "vendor" not in p.relative_to(static).parts
+    ]
+
+
 def source_commands(mode: str, suites: list[str] | None = None) -> list[tuple[str, list[str]]]:
     pytest = ["uv", "run", "--locked", "--no-sync", "pytest", "-n", "auto", "--dist=worksteal", "-q"]
     pyright = ["uv", "run", "--locked", "--no-sync", "pyright", "--pythonplatform"]
+    frontend_js_check = (
+        "const { execFileSync } = require('node:child_process');"
+        " const files = process.argv.slice(1);"
+        " if (files.length === 0) { console.error('no frontend JS files found'); process.exit(1); }"
+        " let ok = true;"
+        " for (const file of files) {"
+        "   try { execFileSync(process.execPath, ['--check', file], { stdio: 'inherit' }); }"
+        "   catch { ok = false; }"
+        " }"
+        " process.exit(ok ? 0 : 1);"
+    )
     groups = {
         "core": [("core", pytest + ["tests/core"])],
         "backend": [("backend", pytest + ["tests/backend"])],
@@ -81,7 +101,7 @@ def source_commands(mode: str, suites: list[str] | None = None) -> list[tuple[st
         ],
         "frontend": [
             ("frontend-tests", ["node", "--test", *[str(p.relative_to(ROOT)) for p in sorted((ROOT / "tests/frontend").glob("*.test.js"))]]),
-            ("frontend-syntax", ["node", "--check", "src/dead_letter/frontend/static/app.js"]),
+            ("frontend-syntax", ["node", "-e", frontend_js_check, *_authored_frontend_js()]),
         ],
         # Pyright assumes the host platform; name each one so every host reports the same errors.
         "types": [

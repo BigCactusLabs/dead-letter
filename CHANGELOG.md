@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   automatic pruning of older plugin environments at MCP server start,
   `convert_mbox` cancellation/progress, redacted MCP diagnostics, and the
   0.5.0 MIME, hidden-text, and Markdown-escaping fixes.
+- Harden CI and release supply chain: monitor `plugin/uv.lock` in Dependabot,
+  audit exported root and plugin lockfiles with pinned `pip-audit` in
+  `dependency-refresh.yml`, forward `--exclude-newer` from `release.yml` into
+  `scripts/build_mcpb.py`, exclude legacy `frontend/style-guide.html` from
+  built wheels, expand `frontend-syntax` verification to check every authored
+  frontend JavaScript module, and add `docs/reference/enterprise-security.md`.
 
 ## [0.5.0] - 2026-12-25
 

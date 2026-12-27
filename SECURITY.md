@@ -48,3 +48,9 @@ include:
 
 Security fixes are applied to the latest release only. There is no backport
 policy for older versions at this time.
+
+## Enterprise & Procurement Reference
+
+For data-residency guarantees, untrusted-email defenses, filesystem and
+container sandboxing, supply-chain verification, and runtime dependency
+licenses, see [docs/reference/enterprise-security.md](docs/reference/enterprise-security.md).

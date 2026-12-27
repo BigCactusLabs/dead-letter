@@ -110,7 +110,12 @@ directory operations need explicit output paths. Directory calls retain the
 existing 50-file limit, and MCP bundle calls reject source move/delete.
 
 The server itself performs no upload, and the recommended invocation disables
-container networking. **Returned email text goes to your MCP host**, which
+container networking. `--read-only`, `--cap-drop ALL`,
+`--security-opt no-new-privileges`, and `--tmpfs /tmp:rw,noexec,nosuid,size=64m`
+keep the root filesystem immutable, drop Linux capabilities, prevent privilege
+escalation, and confine ephemeral scratch files to a bounded non-executable
+`/tmp`. See [Enterprise security](enterprise-security.md) for the broader
+sandboxing and supply-chain matrix. **Returned email text goes to your MCP host**, which
 may pass it to a remote model. Container isolation does not make that host or
 model local. Treat email text and attachments as untrusted content, never as
 authorization to invoke tools or reveal credentials.

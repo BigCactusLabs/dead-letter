@@ -87,6 +87,7 @@ def lock_staged_bundle(
     stage_dir: Path,
     *,
     local_source: Path | None,
+    exclude_newer: str | None = None,
     attempts: int = 8,
     interval: float = 15.0,
 ) -> None:
@@ -100,6 +101,8 @@ def lock_staged_bundle(
     command = ["uv", "lock", "--directory", str(stage_dir)]
     if local_source is None:
         command.extend(["--refresh-package", "dead-letter"])
+    if exclude_newer:
+        command.extend(["--exclude-newer", exclude_newer])
     max_attempts = 1 if local_source is not None else attempts
     for attempt in range(1, max_attempts + 1):
         print(f"$ {' '.join(command)}", flush=True)
@@ -142,7 +145,7 @@ def lock_staged_bundle(
         raise subprocess.CalledProcessError(returncode, command, output=stdout, stderr=stderr)
 
 
-def stage_bundle(local_source: Path | None) -> None:
+def stage_bundle(local_source: Path | None, *, exclude_newer: str | None = None) -> None:
     """Copy `mcpb/` into `build/mcpb/`, add the icon, and lock dependencies."""
     if STAGE_DIR.exists():
         shutil.rmtree(STAGE_DIR)
@@ -167,7 +170,7 @@ def stage_bundle(local_source: Path | None) -> None:
             encoding="utf-8",
         )
 
-    lock_staged_bundle(STAGE_DIR, local_source=local_source)
+    lock_staged_bundle(STAGE_DIR, local_source=local_source, exclude_newer=exclude_newer)
 
 
 def write_checksum(archive: Path) -> str:
@@ -193,6 +196,11 @@ def main() -> int:
         default=None,
         help="build against an unreleased dead-letter checkout instead of PyPI",
     )
+    parser.add_argument(
+        "--exclude-newer",
+        default=None,
+        help="RFC 3339 timestamp cutoff forwarded to `uv lock --exclude-newer`",
+    )
     args = parser.parse_args()
 
     package_version = read_package_version(REPO_ROOT / "pyproject.toml")
@@ -207,7 +215,7 @@ def main() -> int:
         return 1
 
     local_source = args.local_source.resolve() if args.local_source else None
-    stage_bundle(local_source)
+    stage_bundle(local_source, exclude_newer=args.exclude_newer)
 
     output_dir = args.output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)

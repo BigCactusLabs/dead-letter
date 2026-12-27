@@ -207,7 +207,21 @@ jobs:
               (cd dist && sha256sum "$asset" > "$asset.sha256")
             fi
           else
-            python scripts/build_mcpb.py
+            v="${GITHUB_REF_NAME#v}"
+            pypi_meta=$(mktemp)
+            trap 'rm -f "$pypi_meta"' EXIT
+            curl --connect-timeout 10 --max-time 120 --retry 5 --retry-all-errors --retry-delay 10 -fsSL \
+              "https://pypi.org/pypi/dead-letter/${v}/json" -o "$pypi_meta"
+            cutoff=$(python3 - "$pypi_meta" <<'PY'
+          import json
+          import sys
+          sys.path.insert(0, "scripts")
+          from release import registry_cutoff
+          with open(sys.argv[1], encoding="utf-8") as source:
+              print(registry_cutoff(json.load(source)))
+          PY
+            )
+            python scripts/build_mcpb.py --exclude-newer "$cutoff"
           fi
       - name: Smoke test the bundle against PyPI
         run: python scripts/smoke_mcpb.py "dist/dead-letter-mcp-${GITHUB_REF_NAME#v}.mcpb"

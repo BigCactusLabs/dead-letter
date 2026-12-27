@@ -11,7 +11,6 @@ build/
 htmlcov/
 
 .worktrees/
-.superpowers/
 .uv-cache/
 docs/superpowers/
 # Completed plans and audit records, kept locally; published copies are at tag v0.4.12.
@@ -19,8 +18,8 @@ docs/archive/
 *.egg-info/
 
 # Keep committed vendor assets for frontend runtime.
-!src/frontend/static/vendor/
-!src/frontend/static/vendor/**
+!src/dead_letter/frontend/static/vendor/
+!src/dead_letter/frontend/static/vendor/**
 
 # Local Claude Code state
 .claude/

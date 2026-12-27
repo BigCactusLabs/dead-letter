@@ -50,6 +50,7 @@ jobs:
       - name: Sync development and exact optional SDK dependencies from lock
         run: uv sync --extra dev --extra typesafe --locked
       - name: Require the tested SDK (do not silently skip the suite)
-        run: uv run --locked --no-sync python -c "import typesafe_sdk, httpx2; from importlib.metadata import version; assert version('typesafe-sdk') == '0.7.6'"
+        run: |
+          uv run --locked --no-sync python -c "import tomllib, typesafe_sdk, httpx2; from importlib.metadata import version; from pathlib import Path; pins = tomllib.loads(Path('pyproject.toml').read_text(encoding='utf-8'))['project']['optional-dependencies']['typesafe']; expected = next(p.split('==', 1)[1] for p in pins if p.startswith('typesafe-sdk==')); actual = version('typesafe-sdk'); assert actual == expected, f'{actual} != {expected}'"
       - name: SDK, EML and directory contract tests with fake HTTP only
         run: uv run --locked --no-sync pytest -n auto --dist=worksteal -q tests/backend/test_typesafe_provider.py tests/backend/test_analysis_contracts.py tests/backend/test_analysis_eml.py tests/backend/test_analysis_directory.py
