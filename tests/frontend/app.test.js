@@ -670,3 +670,22 @@ test("unconfigured banner mentions unusable saved settings", () => {
   const banner = html.slice(html.indexOf('class="setup-banner"'), html.indexOf("Set up now"));
   assert.match(banner, /\$store\.settings\.loadError \? 'Saved workspace settings could not be used' : 'Workspace not configured'/);
 });
+
+test("Resume Polling button is wired to pollingStopped and resumePolling()", () => {
+  const html = readHtml();
+  assert.match(html, /x-show="\$store\.job\.pollingStopped"[\s\S]*?@click="\$store\.job\.resumePolling\(\)"[\s\S]*?>Resume Polling</);
+});
+
+test("cancelSettings() restores options and settings form and is wired to Cancel, close, and Escape", () => {
+  const html = readHtml();
+  const app = readApp();
+  assert.match(html, /class="settings-close" @click="cancelSettings\(\)"/);
+  assert.match(html, /class="btn-ghost" @click="cancelSettings\(\)">Cancel<\/button>/);
+  assert.match(app, /if \(this\.settingsOpen\) \{\s*this\.cancelSettings\(\);\s*\}/);
+  assert.match(app, /cancelSettings\(\) \{[\s\S]*?_savedForm[\s\S]*?this\.settingsOpen = false;/);
+});
+
+test("destroy() calls clearActiveUpload()", () => {
+  const app = readApp();
+  assert.match(app, /destroy\(\) \{[\s\S]*?this\.\$store\.job\.clearActiveUpload\?\.\(\);/);
+});

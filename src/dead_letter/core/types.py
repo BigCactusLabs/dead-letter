@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
@@ -202,9 +202,11 @@ class ParsedEmail:
     # For an attached message (an entry of ``embedded_messages``): the attachment
     # of the enclosing message that holds it.
     attachment_ref: AttachmentRef | None = None
+    _source_resolved: InitVar[bool] = False
 
-    def __post_init__(self) -> None:
-        self.source = self.source.resolve()
+    def __post_init__(self, _source_resolved: bool) -> None:
+        if not _source_resolved:
+            self.source = self.source.resolve()
         self.headers = dict(self.headers)
         self.attachments = list(self.attachments)
         self.attachment_parts = list(self.attachment_parts)
@@ -215,15 +217,6 @@ class ParsedEmail:
         self.defects = list(self.defects)
         self.embedded_messages = list(self.embedded_messages)
         self.report_parts = list(self.report_parts)
-
-
-@dataclass(slots=True)
-class NormalizedContent:
-    """Normalized textual representation consumed by thread/zoning logic."""
-
-    plain_text: str
-    markdown_from_html: str | None
-    raw_html: str | None
 
 
 @dataclass(slots=True)
@@ -309,9 +302,11 @@ class ConvertResult:
     error_code: str | None = None
     plain_text_fallback_available: bool | None = None
     html_repair_available: bool | None = None
+    _source_resolved: InitVar[bool] = False
 
-    def __post_init__(self) -> None:
-        self.source = resolve_path(self.source)
+    def __post_init__(self, _source_resolved: bool) -> None:
+        if not _source_resolved:
+            self.source = resolve_path(self.source)
         self.output = None if self.output is None else resolve_path(self.output)
         self.attachments = list(self.attachments)
 

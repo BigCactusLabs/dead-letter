@@ -126,6 +126,7 @@ Alpine.data("deadLetterApp", () => ({
       document.removeEventListener("visibilitychange", this._onVisibilityChange);
     }
     this.$store.job.stopPolling();
+    this.$store.job.clearActiveUpload?.();
     this.$store.watch.cancelRequests();
     if (job.activeCancelController) {
       job.activeCancelController.abort();
@@ -710,6 +711,17 @@ Alpine.data("deadLetterApp", () => ({
     );
   },
 
+  cancelSettings() {
+    if (this._savedOptions) this.options = { ...this._savedOptions };
+    const settingsStore = this.$store.settings;
+    if (settingsStore?._savedForm) {
+      settingsStore.form = { ...settingsStore._savedForm };
+    }
+    if (settingsStore) settingsStore.errors = [];
+    this.formErrors = [];
+    this.settingsOpen = false;
+  },
+
   handleEscape() {
     if (this.$store.settings.showSetupModal) {
       this.$store.settings.dismissSetup();
@@ -720,8 +732,7 @@ Alpine.data("deadLetterApp", () => ({
       return;
     }
     if (this.settingsOpen) {
-      if (this._savedOptions) this.options = { ...this._savedOptions };
-      this.settingsOpen = false;
+      this.cancelSettings();
     }
   },
 

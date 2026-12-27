@@ -578,10 +578,6 @@ body {
   color: var(--err);
 }
 
-.count-warn {
-  color: var(--warn);
-}
-
 .count-clickable {
   cursor: pointer;
 }
@@ -958,6 +954,10 @@ body {
   font-size: var(--font-size-sm);
   color: var(--muted);
   margin-bottom: var(--space-1);
+}
+
+.op-resume-btn {
+  margin-top: var(--space-2);
 }
 
 .op-notice-item {
@@ -1677,17 +1677,6 @@ input[type="checkbox"]:checked {
 .btn-cancel:disabled {
   opacity: 0.5;
   cursor: default;
-}
-
-/* ===== Status Badge ===== */
-
-.status-badge {
-  font-family: var(--mono);
-  font-size: var(--font-size-2xs);
-  font-weight: 600;
-  text-transform: uppercase;
-  padding: 0.1rem 0.35rem;
-  border: 1px solid currentColor;
 }
 
 /* ===== Form Errors ===== */

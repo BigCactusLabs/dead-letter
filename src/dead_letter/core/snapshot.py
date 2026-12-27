@@ -107,7 +107,7 @@ def _options() -> ConvertOptions:
     )
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _dependency_versions() -> tuple[tuple[str, str | None], ...]:
     versions: list[tuple[str, str | None]] = []
     for package in _RUNTIME_PACKAGES:
@@ -170,6 +170,7 @@ def read_snapshot(
         parsed = parse_eml_bytes(
             raw, source=source, include_attachment_payloads=False,
             include_inline_data_uris=False, include_calendar_parts=False,
+            _source_resolved=True,
         )
         del raw
         options = _options()

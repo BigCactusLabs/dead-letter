@@ -111,8 +111,10 @@ class StreamingReport:
         directory.mkdir(parents=True, exist_ok=True)
         target = directory / filename
         fd, temporary = tempfile.mkstemp(prefix=".dead-letter-report-", suffix=".tmp", dir=directory)
+        out = None
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out = os.fdopen(fd, "w", encoding="utf-8")
+            with out:
                 # Remove only the closing object brace, then stream the array.
                 out.write(json.dumps(report, ensure_ascii=False, indent=2)[:-1])
                 out.write(',\n"results": [\n')
@@ -124,6 +126,14 @@ class StreamingReport:
                 os.fsync(out.fileno())
             os.replace(temporary, target)
         except BaseException:
-            Path(temporary).unlink(missing_ok=True)
+            if out is None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            try:
+                Path(temporary).unlink(missing_ok=True)
+            except OSError:
+                pass
             raise
         return target

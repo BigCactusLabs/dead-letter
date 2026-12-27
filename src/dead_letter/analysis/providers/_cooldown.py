@@ -11,6 +11,7 @@ import asyncio
 import math
 import random as _random
 import time
+import weakref
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 
@@ -66,7 +67,8 @@ class CooldownGate:
         self.resume_at = -math.inf
         self.generation = 0
         self.exceeded = False
-        self._joined: dict = {}
+        self._joined: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+        self._strong_joined: dict = {}
 
     def ticket(self) -> int:
         return self.generation
@@ -82,12 +84,18 @@ class CooldownGate:
                 self.resume_at = max(self.resume_at, self._clock() + delay)
                 cooldown = ticket + 1
                 self.generation = max(self.generation, cooldown)
-        self._joined[owner] = cooldown
+        try:
+            self._joined[owner] = cooldown
+        except TypeError:
+            self._strong_joined[owner] = cooldown
         return cooldown
 
     def joined(self, owner) -> int | None:
         """The cooldown joined by the owner's latest response, read once."""
-        return self._joined.pop(owner, None)
+        try:
+            return self._joined.pop(owner, None)
+        except TypeError:
+            return self._strong_joined.pop(owner, None)
 
     async def wait(self) -> None:
         """Return once the cooldown has passed, plus per-waiter jitter."""

@@ -1002,3 +1002,46 @@ def test_epilogue_nested_restoration_preserves_siblings_raw_bytes_and_alternativ
     assert g2_04.attachments == ["outer.eml"]
 
 
+def test_mail_policy_header_fetch_parse_cache_parity_and_bypasses(monkeypatch):
+    from dead_letter.core import charset_labels
+
+    charset_labels._cached_mail_policy_fetch.cache_clear()
+    baseline = policy.default
+
+    # Cache preserves header name casing, defects, params, and string value.
+    for name, value in (
+        ("Content-Type", "text/plain; charset=utf-8"),
+        ("content-type", "text/plain; charset=utf-8"),
+        ("Content-Disposition", 'attachment; filename="report.pdf"'),
+        ("Content-Transfer-Encoding", "quoted-printable"),
+        ("Content-Type", "text/plain; badparam"),
+    ):
+        expected = baseline.header_fetch_parse(name, value)
+        first = MAIL_POLICY.header_fetch_parse(name, value)
+        second = MAIL_POLICY.header_fetch_parse(name, value)
+        assert first == expected
+        assert second is first
+        assert first.name == expected.name == name
+        assert [(type(d), str(d)) for d in first.defects] == [(type(d), str(d)) for d in expected.defects]
+        assert getattr(first, "params", None) == getattr(expected, "params", None)
+
+    # _BoundedValue must never hit or populate the plain-str cache.
+    before = charset_labels._cached_mail_policy_fetch.cache_info()
+    bounded = charset_labels._BoundedValue("text/plain; charset=utf-8", "text/plain; charset=utf-8; x=y")
+    parsed_bounded = MAIL_POLICY.header_fetch_parse("Content-Type", bounded)
+    after = charset_labels._cached_mail_policy_fetch.cache_info()
+    assert after == before
+    assert parsed_bounded == baseline.header_fetch_parse("Content-Type", str(bounded))
+
+    # LookupError/ValueError fallback returns _unfolded(value) identically through cache.
+    def fail_fetch(_self, _name, _value):
+        raise LookupError("unknown codec")
+
+    monkeypatch.setattr(policy.EmailPolicy, "header_fetch_parse", fail_fetch)
+    charset_labels._cached_mail_policy_fetch.cache_clear()
+    bad_value = "text/plain;\r\n charset=no-such-charset"
+    assert MAIL_POLICY.header_fetch_parse("Content-Type", bad_value) == charset_labels._unfolded(bad_value)
+    assert MAIL_POLICY.header_fetch_parse("Content-Type", bad_value) == charset_labels._unfolded(bad_value)
+    assert charset_labels._cached_mail_policy_fetch.cache_info().hits == 1
+
+
