@@ -412,7 +412,7 @@ async def test_storage_exhaustion_outside_the_writes_is_507_and_cleans_up(
 ) -> None:
     app = _app(tmp_path)
     staging_name = uploads.MBOX_UPLOAD_STAGING_DIRNAME
-    real_mkdir, real_open = Path.mkdir, Path.open
+    real_mkdir, real_open_exclusive = Path.mkdir, publish_mod.open_exclusive_private
     real_link, real_rename, real_copyfileobj = os.link, publish_mod.rename_noreplace, publish_mod.shutil.copyfileobj
 
     def full() -> OSError:
@@ -423,11 +423,11 @@ async def test_storage_exhaustion_outside_the_writes_is_507_and_cleans_up(
             raise full()
         return real_mkdir(self, *args, **kwargs)
 
-    def open_(self, mode="r", *args, **kwargs):
-        if mode == "xb" and self.parent.name == staging_name:
-            if (step, self.suffix) in {("part-file", ".part"), ("copy-open", ".mbox")}:
+    def open_exclusive(path: Path):
+        if path.parent.name == staging_name:
+            if (step, path.suffix) in {("part-file", ".part"), ("copy-open", ".mbox")}:
                 raise full()
-        return real_open(self, mode, *args, **kwargs)
+        return real_open_exclusive(path)
 
     def link(src, dst, *args, **kwargs):
         if step == "link" and Path(dst).suffix == ".mbox":
@@ -451,7 +451,8 @@ async def test_storage_exhaustion_outside_the_writes_is_507_and_cleans_up(
         return real_copyfileobj(src, dst, length)
 
     monkeypatch.setattr(Path, "mkdir", mkdir)
-    monkeypatch.setattr(Path, "open", open_)
+    monkeypatch.setattr(publish_mod, "open_exclusive_private", open_exclusive)
+    monkeypatch.setattr(uploads._upload_publish, "open_exclusive_private", open_exclusive)
     monkeypatch.setattr(publish_mod.os, "link", link)
     monkeypatch.setattr(publish_mod, "rename_noreplace", rename_fallback)
     monkeypatch.setattr(publish_mod.shutil, "copyfileobj", copyfileobj)

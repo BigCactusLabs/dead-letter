@@ -3,21 +3,38 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
 import uvicorn
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from dead_letter.backend.api import create_app
+from dead_letter.backend.api import _TRUSTED_API_HOSTS, create_app
 
 
-class _NoCacheMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request, call_next):
-        response = await call_next(request)
-        response.headers["Cache-Control"] = "no-store"
-        return response
+class _NoCacheMiddleware:
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_no_cache(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = [
+                    (key, value)
+                    for key, value in message.get("headers", [])
+                    if key.lower() != b"cache-control"
+                ]
+                headers.append((b"cache-control", b"no-store"))
+                message["headers"] = headers
+            await send(message)
+
+        await self.app(scope, receive, send_with_no_cache)
 
 
 def _default_frontend_root() -> Path:
@@ -51,6 +68,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    normalized_host = args.host.strip().strip("[]").rstrip(".").lower()
+    if normalized_host not in _TRUSTED_API_HOSTS:
+        print(
+            f"Warning: binding dead-letter-ui to non-loopback host {args.host!r} is unsupported; "
+            "/api/* and UI routes reject non-loopback Host headers.",
+            file=sys.stderr,
+        )
 
     uvicorn.run(create_ui_app(), host=args.host, port=args.port)
     return 0

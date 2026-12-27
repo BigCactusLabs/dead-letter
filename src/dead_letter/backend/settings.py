@@ -8,6 +8,7 @@ import logging
 import os
 import stat
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -233,8 +234,8 @@ class SettingsStore:
         # The Inbox now has a physical identity even if both names were new.
         validate_workflow_paths(inbox_path=settings.inbox_path, cabinet_path=settings.cabinet_path)
         _prepare_folder(settings.cabinet_path, "Cabinet", create=True)
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(
+        self._path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        encoded = (
             json.dumps(
                 {
                     "inbox_path": str(settings.inbox_path),
@@ -243,7 +244,28 @@ class SettingsStore:
                 indent=2,
                 sort_keys=True,
             )
-            + "\n",
-            encoding="utf-8",
+            + "\n"
+        ).encode("utf-8")
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".settings-", suffix=".tmp", dir=self._path.parent,
         )
+        handle = None
+        try:
+            handle = os.fdopen(fd, "wb")
+            with handle:
+                handle.write(encoded)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp_name, self._path)
+        except BaseException:
+            if handle is None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
         return settings

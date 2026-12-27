@@ -14,7 +14,12 @@ from pathlib import Path
 from time import monotonic
 from typing import Any, ParamSpec
 
-from dead_letter.backend.cli import _format_json, _print_json_error, _suppress_json_logging
+from dead_letter.backend._report_publish import (
+    RECOVERY_INDEX as _RECOVERY_INDEX,
+    RECOVERY_STATUSES as _RECOVERY_STATUSES,
+    publish_collision_safe_report,
+)
+from dead_letter.backend.cli import _format_json, _print_json_error, _printable_line, _suppress_json_logging
 from dead_letter.backend.filesystem import resolve_path
 from dead_letter.core.mbox import MboxLimits, UnescapeMode
 from dead_letter.core.mbox_import import convert_mbox
@@ -27,8 +32,6 @@ P = ParamSpec("P")
 
 # An archive can hold any number of failures; --json lists only the first ones.
 CLI_MAX_MBOX_JSON_FAILURES = 20
-_RECOVERY_STATUSES = ("new", "reused", "recovered", "retried")
-_RECOVERY_INDEX = {name: idx for idx, name in enumerate(_RECOVERY_STATUSES)}
 # Main-thread flag used only while writing the single terminal JSON result so a
 # POSIX termination signal records itself for re-delivery without splitting the write.
 _DEFER_TERMINATION_SIGNAL = False
@@ -37,14 +40,7 @@ _DEFER_TERMINATION_SIGNAL = False
 def _finish_report(report: StreamingReport, root: Path, *, resume: bool, **kwargs) -> Path:
     if not resume:
         return report.finish(root, **kwargs)
-    from dead_letter.core._pipeline import _open_collision_safe_output
-    handle, reserved = _open_collision_safe_output(root / ".dead-letter-report.json")
-    try:
-        handle.close()
-        return report.finish(root, filename=reserved.name, **kwargs)
-    except BaseException:
-        reserved.unlink(missing_ok=True)
-        raise
+    return publish_collision_safe_report(report, root, **kwargs)
 
 
 @contextmanager
@@ -294,8 +290,14 @@ def run_mbox(
                     state = (next_written, next_skipped, next_failures, next_fatal, next_samples, next_recovery)
 
                     if item.error is not None and not json_output:
-                        label = json.dumps(item.source, ensure_ascii=True) if archive_input else item.source
-                        print(f"{label}: {item.error['code']}: {item.error['message']}", file=sys.stderr)
+                        label = (
+                            json.dumps(item.source, ensure_ascii=True)
+                            if archive_input
+                            else _printable_line(item.source, stream=sys.stderr)
+                        )
+                        code = _printable_line(str(item.error["code"]), stream=sys.stderr)
+                        message = _printable_line(str(item.error["message"]), stream=sys.stderr)
+                        print(f"{label}: {code}: {message}", file=sys.stderr)
                     if report is not None:
                         report.append(entry)
         except KeyboardInterrupt:
@@ -309,7 +311,11 @@ def run_mbox(
                     "Check --output and the MBOX limits; run again without --json to see the details.",
                 )
                 return 1
-            message = json.dumps(str(exc), ensure_ascii=True) if archive_input else str(exc)
+            message = (
+                json.dumps(str(exc), ensure_ascii=True)
+                if archive_input
+                else _printable_line(str(exc), stream=sys.stderr)
+            )
             print(f"MBOX import failed: {message}", file=sys.stderr)
             return 1
         if report is not None:

@@ -27,6 +27,7 @@ from dead_letter.backend._upload_publish import (
     publish_upload,
 )
 from dead_letter.backend.schemas import MboxJobOptions
+from dead_letter.core.attachments import has_reserved_device_stem
 
 MBOX_UPLOAD_STAGING_DIRNAME = "mbox-uploads"
 MBOX_UPLOAD_FILENAME_HEADER = "x-dead-letter-filename"
@@ -168,6 +169,8 @@ def _parse_filename(raw: str | None) -> tuple[str, str]:
     stem = "".join("_" if char in _UNSAFE_NAME_CHARS else char for char in name[: -len(suffix)])
     stem = stem.encode("utf-8")[:_MAX_STEM_BYTES].decode("utf-8", errors="ignore")
     stem = stem.lstrip(". ").rstrip(" ") or "upload"
+    if has_reserved_device_stem(stem):
+        stem = f"_{stem}"[:_MAX_STEM_BYTES]
     return name, stem
 
 
@@ -210,7 +213,7 @@ def prepare_staging_dir(inbox_root: Path) -> Path:
     )
     try:
         with _storage_errors():
-            staging.mkdir(parents=True, exist_ok=True)
+            staging.mkdir(mode=0o700, parents=True, exist_ok=True)
     except FileExistsError as exc:
         raise unsafe from exc
     if staging.is_symlink() or staging.resolve() != staging:
@@ -270,7 +273,7 @@ async def stage_mbox_upload_with_identity(
         # Creating the part file, writing, closing and publishing can each hit
         # a full disk or quota (bytes or inodes).
         with _storage_errors():
-            with part.open("xb") as handle:
+            with _upload_publish.open_exclusive_private(part) as handle:
                 part_created = True
                 part_identity = _upload_publish.fd_identity(handle)
                 if part_identity is None:
@@ -294,16 +297,6 @@ async def stage_mbox_upload_with_identity(
                     _upload_publish.unlink_if_unchanged(PublishedUpload(part, part_identity))
                 else:
                     part.unlink(missing_ok=True)
-
-
-async def stage_mbox_upload(
-    request: Request, *, staging_dir: Path, stem: str, length: int, suffix: str = ".mbox",
-) -> Path:
-    """Stream the body to a private part file, then publish it without overwriting."""
-    published = await stage_mbox_upload_with_identity(
-        request, staging_dir=staging_dir, stem=stem, length=length, suffix=suffix,
-    )
-    return published.path
 
 
 async def _receive_body(
@@ -343,7 +336,7 @@ async def _receive_body(
             data, pending = pending, bytearray()
             await asyncio.to_thread(_write_chunk, handle, data)
             written += len(data)
-        if received >= next_space_check:
+        while received >= next_space_check:
             next_space_check += _SPACE_RECHECK_BYTES
             ensure_upload_space(staging_dir, length - written)
     if received != length:

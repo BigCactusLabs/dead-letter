@@ -76,3 +76,20 @@ def test_list_dir_preserves_in_root_symlink_paths(sample_tree: Path) -> None:
 
     nested_entries = browser.list_dir("mail/alias")
     assert nested_entries[0].path == "mail/alias/deep.eml"
+
+
+@pytest.mark.parametrize(
+    "raw_path",
+    [
+        "C:foo",
+        "C:/foo",
+        r"C:\foo",
+        r"\Windows\win.ini",
+        r"\\server\share\file.eml",
+        "//server/share/file.eml",
+    ],
+)
+def test_normalize_relative_rejects_windows_drive_root_and_unc(sample_tree: Path, raw_path: str) -> None:
+    browser = FilesystemBrowser(root=sample_tree)
+    with pytest.raises(PermissionError):
+        browser.normalize_relative(raw_path)

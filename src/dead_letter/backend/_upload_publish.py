@@ -149,6 +149,17 @@ def copy_upload(
 _DEFAULT_COPY_UPLOAD = copy_upload
 
 
+def _private_file_opener(path: str, flags: int) -> int:
+    return os.open(path, flags, 0o600)
+
+
+def open_exclusive_private(path: Path) -> BufferedWriter:
+    """Exclusively create a binary file with owner-only permissions on POSIX."""
+    if os.name == "posix":
+        return open(path, "xb", opener=_private_file_opener)
+    return path.open("xb")
+
+
 def _claim_upload(
     part: Path,
     candidate: Path,
@@ -202,7 +213,7 @@ def _claim_upload(
             raise
     else:
         return None, True
-    return candidate.open("xb"), False
+    return open_exclusive_private(candidate), False
 
 
 async def _finish_upload_copy(
@@ -356,6 +367,171 @@ def _format_publish_error(
     return f"{prefix}; {artifact} retained at {candidate}: {exc}"
 
 
+async def _copy_claimed_upload(
+    part: Path,
+    candidate: Path,
+    target: BufferedWriter,
+    *,
+    reserve_copy: Callable[[Path], AbstractContextManager[None]] | None,
+    sync: bool,
+    rename_unsupported_errnos: frozenset[int] | None,
+    rename_fn: Callable[[Path, Path], None] | None,
+    copy_fn: Callable[[Path, BufferedWriter], None] | None,
+    check_space: Callable[[int], None] | None,
+    space_recheck_bytes: int,
+    cleanup_partial_on_no_space: bool,
+) -> PublishedUpload:
+    copy_identity = fd_identity(target)
+    entered = False
+    worker_started = False
+    pre_copy_space_failed = False
+    mid_copy_space_exc: BaseException | None = None
+
+    def _set_worker_started(started: bool) -> None:
+        nonlocal worker_started
+        worker_started = started
+
+    def _wrapped_check_space(remaining: int) -> None:
+        assert check_space is not None
+        try:
+            check_space(remaining)
+        except BaseException as space_exc:
+            nonlocal mid_copy_space_exc
+            mid_copy_space_exc = space_exc
+            raise
+
+    def _handle_failure(exc: BaseException) -> UploadPublishError | None:
+        if not worker_started:
+            with suppress(OSError):
+                target.close()
+        is_direct_mid_copy_no_space = (
+            exc is mid_copy_space_exc and getattr(exc, "status_code", None) == 507
+        )
+        cause = exc.__cause__ if isinstance(exc, asyncio.CancelledError) else None
+        is_cause_mid_copy_no_space = (
+            cause is not None
+            and cause is mid_copy_space_exc
+            and getattr(cause, "status_code", None) == 507
+        )
+        is_no_space = (
+            is_direct_mid_copy_no_space
+            or is_cause_mid_copy_no_space
+            or (isinstance(exc, OSError) and exc.errno in _NO_SPACE_ERRNOS)
+            or (isinstance(cause, OSError) and cause.errno in _NO_SPACE_ERRNOS)
+        )
+        retained_path, state = _quarantine_partial_copy(
+            candidate,
+            copy_identity,
+            rename_fn=rename_fn,
+            rename_unsupported_errnos=rename_unsupported_errnos,
+        )
+        if (
+            cleanup_partial_on_no_space
+            and is_no_space
+            and state == "quarantined"
+            and retained_path is not None
+        ):
+            try:
+                removed = unlink_if_unchanged(PublishedUpload(retained_path, copy_identity))
+            except OSError:
+                removed = False
+            if removed:
+                retained_path = None
+                state = "cleaned"
+            else:
+                try:
+                    st = retained_path.lstat()
+                except FileNotFoundError:
+                    retained_path = None
+                    state = "cleaned"
+                except OSError:
+                    pass
+                else:
+                    if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != copy_identity:
+                        retained_path = None
+                        state = "replaced"
+        if isinstance(exc, OSError) or is_direct_mid_copy_no_space:
+            err_no = (
+                (exc.errno or errno.EIO)
+                if isinstance(exc, OSError)
+                else errno.ENOSPC
+            )
+            detail = _format_publish_error(
+                candidate,
+                retained_path,
+                state,
+                exc,
+                started_copy=worker_started,
+            )
+            return UploadPublishError(
+                err_no,
+                detail,
+                retained_path=retained_path,
+                state=state,
+            )
+        return None
+
+    try:
+        with reserve_copy(candidate) if reserve_copy else nullcontext():
+            entered = True
+            try:
+                part_size = part.stat().st_size
+                if check_space is not None:
+                    try:
+                        check_space(part_size)
+                    except BaseException:
+                        pre_copy_space_failed = True
+                        with suppress(OSError):
+                            target.close()
+                        removed = False
+                        with suppress(OSError):
+                            removed = unlink_if_unchanged(
+                                PublishedUpload(candidate, copy_identity)
+                            )
+                        if not removed:
+                            _quarantine_partial_copy(
+                                candidate,
+                                copy_identity,
+                                rename_fn=rename_fn,
+                                rename_unsupported_errnos=rename_unsupported_errnos,
+                            )
+                        raise
+                await _finish_upload_copy(
+                    part,
+                    target,
+                    sync=sync,
+                    copy_fn=copy_fn,
+                    check_space=_wrapped_check_space if check_space is not None else None,
+                    space_recheck_bytes=space_recheck_bytes,
+                    total_bytes=part_size,
+                    on_worker_state=_set_worker_started,
+                )
+            except BaseException as exc:
+                if pre_copy_space_failed:
+                    raise
+                wrapped = _handle_failure(exc)
+                if wrapped is not None:
+                    raise wrapped from exc
+                raise
+            # Zero-inode filesystems (copy_identity is None) skip mid-copy
+            # swap verification for EML fallback copies; MBOX uploads reject
+            # zero-inode staging filesystems before calling publish_upload.
+            if copy_identity is not None and stat_identity(candidate) != copy_identity:
+                raise UploadPublishError(
+                    errno.EEXIST,
+                    f"Upload destination {candidate} was replaced during copy and left untouched",
+                    retained_path=None,
+                    state="replaced",
+                )
+    except BaseException as exc:
+        if not entered:
+            wrapped = _handle_failure(exc)
+            if wrapped is not None:
+                raise wrapped from exc
+        raise
+    return PublishedUpload(candidate, copy_identity)
+
+
 async def publish_upload(
     part: Path,
     target_for_index: Callable[[int], Path],
@@ -398,155 +574,19 @@ async def publish_upload(
         if target is None:
             published = PublishedUpload(candidate, part_identity, part_consumed=part_consumed)
         else:
-            copy_identity = fd_identity(target)
-            entered = False
-            worker_started = False
-            pre_copy_space_failed = False
-            mid_copy_space_exc: BaseException | None = None
-
-            def _set_worker_started(started: bool) -> None:
-                nonlocal worker_started
-                worker_started = started
-
-            def _wrapped_check_space(remaining: int) -> None:
-                assert check_space is not None
-                try:
-                    check_space(remaining)
-                except BaseException as space_exc:
-                    nonlocal mid_copy_space_exc
-                    mid_copy_space_exc = space_exc
-                    raise
-
-            def _handle_failure(exc: BaseException) -> UploadPublishError | None:
-                if not worker_started:
-                    with suppress(OSError):
-                        target.close()
-                is_direct_mid_copy_no_space = (
-                    exc is mid_copy_space_exc and getattr(exc, "status_code", None) == 507
-                )
-                cause = exc.__cause__ if isinstance(exc, asyncio.CancelledError) else None
-                is_cause_mid_copy_no_space = (
-                    cause is not None
-                    and cause is mid_copy_space_exc
-                    and getattr(cause, "status_code", None) == 507
-                )
-                is_no_space = (
-                    is_direct_mid_copy_no_space
-                    or is_cause_mid_copy_no_space
-                    or (isinstance(exc, OSError) and exc.errno in _NO_SPACE_ERRNOS)
-                    or (isinstance(cause, OSError) and cause.errno in _NO_SPACE_ERRNOS)
-                )
-                retained_path, state = _quarantine_partial_copy(
-                    candidate,
-                    copy_identity,
-                    rename_fn=rename_fn,
-                    rename_unsupported_errnos=rename_unsupported_errnos,
-                )
-                if (
-                    cleanup_partial_on_no_space
-                    and is_no_space
-                    and state == "quarantined"
-                    and retained_path is not None
-                ):
-                    try:
-                        removed = unlink_if_unchanged(PublishedUpload(retained_path, copy_identity))
-                    except OSError:
-                        removed = False
-                    if removed:
-                        retained_path = None
-                        state = "cleaned"
-                    else:
-                        try:
-                            st = retained_path.lstat()
-                        except FileNotFoundError:
-                            retained_path = None
-                            state = "cleaned"
-                        except OSError:
-                            pass
-                        else:
-                            if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != copy_identity:
-                                retained_path = None
-                                state = "replaced"
-                if isinstance(exc, OSError) or is_direct_mid_copy_no_space:
-                    err_no = (
-                        (exc.errno or errno.EIO)
-                        if isinstance(exc, OSError)
-                        else errno.ENOSPC
-                    )
-                    detail = _format_publish_error(
-                        candidate,
-                        retained_path,
-                        state,
-                        exc,
-                        started_copy=worker_started,
-                    )
-                    return UploadPublishError(
-                        err_no,
-                        detail,
-                        retained_path=retained_path,
-                        state=state,
-                    )
-                return None
-
-            try:
-                with reserve_copy(candidate) if reserve_copy else nullcontext():
-                    entered = True
-                    try:
-                        part_size = part.stat().st_size
-                        if check_space is not None:
-                            try:
-                                check_space(part_size)
-                            except BaseException:
-                                pre_copy_space_failed = True
-                                with suppress(OSError):
-                                    target.close()
-                                removed = False
-                                with suppress(OSError):
-                                    removed = unlink_if_unchanged(
-                                        PublishedUpload(candidate, copy_identity)
-                                    )
-                                if not removed:
-                                    _quarantine_partial_copy(
-                                        candidate,
-                                        copy_identity,
-                                        rename_fn=rename_fn,
-                                        rename_unsupported_errnos=rename_unsupported_errnos,
-                                    )
-                                raise
-                        await _finish_upload_copy(
-                            part,
-                            target,
-                            sync=sync,
-                            copy_fn=copy_fn,
-                            check_space=_wrapped_check_space if check_space is not None else None,
-                            space_recheck_bytes=space_recheck_bytes,
-                            total_bytes=part_size,
-                            on_worker_state=_set_worker_started,
-                        )
-                    except BaseException as exc:
-                        if pre_copy_space_failed:
-                            raise
-                        wrapped = _handle_failure(exc)
-                        if wrapped is not None:
-                            raise wrapped from exc
-                        raise
-                    # Zero-inode filesystems (copy_identity is None) skip mid-copy
-                    # swap verification for EML fallback copies; MBOX uploads reject
-                    # zero-inode staging filesystems before calling publish_upload.
-                    if copy_identity is not None and stat_identity(candidate) != copy_identity:
-                        raise UploadPublishError(
-                            errno.EEXIST,
-                            f"Upload destination {candidate} was replaced during copy and left untouched",
-                            retained_path=None,
-                            state="replaced",
-                        )
-            except BaseException as exc:
-                if not entered:
-                    wrapped = _handle_failure(exc)
-                    if wrapped is not None:
-                        raise wrapped from exc
-                raise
-            published = PublishedUpload(candidate, copy_identity)
+            published = await _copy_claimed_upload(
+                part,
+                candidate,
+                target,
+                reserve_copy=reserve_copy,
+                sync=sync,
+                rename_unsupported_errnos=rename_unsupported_errnos,
+                rename_fn=rename_fn,
+                copy_fn=copy_fn,
+                check_space=check_space,
+                space_recheck_bytes=space_recheck_bytes,
+                cleanup_partial_on_no_space=cleanup_partial_on_no_space,
+            )
 
         if on_publish is not None:
             on_publish(published.path)

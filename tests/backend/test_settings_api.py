@@ -191,3 +191,30 @@ async def test_open_folder_returns_error_envelope_when_cabinet_mkdir_fails(
             }
         ]
     }
+
+
+def test_settings_save_writes_atomically_and_cleans_temp_on_replace_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    from dead_letter.backend.settings import SettingsStore
+
+    settings_path = tmp_path / "settings.json"
+    store = SettingsStore(settings_path)
+    inbox_a = tmp_path / "InboxA"
+    cabinet_a = tmp_path / "CabinetA"
+    inbox_b = tmp_path / "InboxB"
+    cabinet_b = tmp_path / "CabinetB"
+
+    store.save(inbox_path=inbox_a, cabinet_path=cabinet_a)
+    original_bytes = settings_path.read_bytes()
+
+    def failing_replace(_src: str | os.PathLike[str], _dst: str | os.PathLike[str]) -> None:
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(os, "replace", failing_replace)
+    with pytest.raises(OSError, match="replace failed"):
+        store.save(inbox_path=inbox_b, cabinet_path=cabinet_b)
+
+    assert settings_path.read_bytes() == original_bytes
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".settings-")] == []
