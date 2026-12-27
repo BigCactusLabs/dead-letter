@@ -42,8 +42,14 @@ from dead_letter.core._hidden_css_math import (
     _substituted,
 )
 from dead_letter.core._hidden_css_color import (
+    _background_attachment_state,
     _background_color,
     _background_layers,
+    _background_position_axis_state,
+    _background_position_state,
+    _background_repeat_state,
+    _background_shorthand_coverage,
+    _background_size_state,
     _clip_boxes,
     _foreground_color,
     _valid_color,
@@ -150,11 +156,17 @@ def _parsed_properties(name: str, value: str, *, validator: Any = None) -> tuple
             # Only the final layer of a background shorthand may declare a colour.
             final_layer = _split_css(value, ",")[-1]
             color_source = next((word for word in _component_words(final_layer) if _valid_color(word)), "")
+        sizes, repeats, pos_x, pos_y, attachments = _background_shorthand_coverage(value)
         return (
             ("background-layers", _background_layers(value)),
             ("background-color", _background_color(color_source)),
             ("author-background", value != "revert"),
             ("background-clip", _clip_boxes(value)),
+            ("background-size", sizes),
+            ("background-repeat", repeats),
+            ("background-position-x", pos_x),
+            ("background-position-y", pos_y),
+            ("background-attachment", attachments),
         )
     if name == "background-image":
         return (("background-layers", _background_layers(value)),)
@@ -162,6 +174,19 @@ def _parsed_properties(name: str, value: str, *, validator: Any = None) -> tuple
         return ((name, _background_color(value)), ("author-background", value != "revert"))
     if name == "background-clip":
         return ((name, tuple(box.strip(_ASCII_WHITESPACE) for box in value.split(","))),)
+    if name == "background-size":
+        return ((name, _background_size_state(value)),)
+    if name == "background-repeat":
+        return ((name, _background_repeat_state(value)),)
+    if name == "background-position":
+        px, py = _background_position_state(value)
+        return (("background-position-x", px), ("background-position-y", py))
+    if name == "background-position-x":
+        return ((name, _background_position_axis_state(value, "x")),)
+    if name == "background-position-y":
+        return ((name, _background_position_axis_state(value, "y")),)
+    if name == "background-attachment":
+        return ((name, _background_attachment_state(value)),)
     if name in _INSET_SIDES:
         sides = _INSET_SIDES[name]
         words = [value] if single else _component_words(value)
@@ -314,8 +339,31 @@ def _resolved_style(props: dict[str, Any]) -> _Style:
 
     clips = get("background-clip") or ("border-box",)
     images = get("background-layers") or (None,)
-    clipped_images = tuple(image for i, image in enumerate(images) if clips[i % len(clips)] == "text")
-    bg_layers = tuple(image for i, image in enumerate(images) if clips[i % len(clips)] != "text")
+    sizes = get("background-size") or (True,)
+    repeats = get("background-repeat") or ("repeat",)
+    pos_x = get("background-position-x") or (True,)
+    pos_y = get("background-position-y") or (True,)
+    attachments = get("background-attachment") or (True,)
+    effective_images = tuple(
+        "image"
+        if isinstance(image, tuple)
+        and not (
+            sizes[i % len(sizes)]
+            and (
+                repeats[i % len(repeats)] == "repeat"
+                or (
+                    repeats[i % len(repeats)] == "no-repeat"
+                    and pos_x[i % len(pos_x)]
+                    and pos_y[i % len(pos_y)]
+                    and attachments[i % len(attachments)]
+                )
+            )
+        )
+        else image
+        for i, image in enumerate(images)
+    )
+    clipped_images = tuple(image for i, image in enumerate(effective_images) if clips[i % len(clips)] == "text")
+    bg_layers = tuple(image for i, image in enumerate(effective_images) if clips[i % len(clips)] != "text")
     top_bg_layer = next((layer for layer in bg_layers if layer is not None), None)
     bg_color = get("background-color", _NOCHANGE)
     if isinstance(top_bg_layer, tuple):

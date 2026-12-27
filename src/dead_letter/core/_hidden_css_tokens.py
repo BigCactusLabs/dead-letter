@@ -284,7 +284,9 @@ _SCREEN_QUERIES = frozenset({"all", "screen", "only all", "only screen", "not pr
 # Properties the hiding checks read; other sheet declarations are dropped.
 _SHEET_PROPS = frozenset({
     "display", "mso-hide", "opacity", "visibility", "font", "font-size", "color",
-    "background", "background-color", "background-image", "clip", "clip-path",
+    "background", "background-color", "background-image", "background-size",
+    "background-repeat", "background-position", "background-position-x",
+    "background-position-y", "background-attachment", "clip", "clip-path",
     "position", "text-indent", "white-space", "overflow", "overflow-x",
     "overflow-y", "max-height", "height", "width", "max-width", "left", "top",
     "transform", "scale", "translate", "rotate", "float", "zoom", "right", "bottom",
@@ -326,9 +328,14 @@ _EXPANDED_PROPS = {
     "margin": _MARGIN_PROPS,
     "-webkit-text-stroke": ("-webkit-text-stroke-width", "-webkit-text-stroke-color"),
     "color": ("color", "author-color"),
-    "background": ("background-layers", "background-color", "author-background", "background-clip"),
+    "background": (
+        "background-layers", "background-color", "author-background", "background-clip",
+        "background-size", "background-repeat", "background-position-x",
+        "background-position-y", "background-attachment",
+    ),
     "background-image": ("background-layers",),
     "background-color": ("background-color", "author-background"),
+    "background-position": ("background-position-x", "background-position-y"),
     "mask": ("mask-image",),
     "mask-image": ("mask-image",),
     **{prop: tuple(state for side in sides for state in (side, side + "-set"))

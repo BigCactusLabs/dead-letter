@@ -126,17 +126,20 @@ _ANNOTATION_DELIMITERS = frozenset("\ufff9\ufffa\ufffb")
 # numeric character reference (none of the three has a named reference).
 _HTML_ANNOTATION_RE = re.compile(r"[\ufff9-\ufffb]|&#(?:[xX]0*[fF]{3}[9aAbB]|0*6552[789])")
 # 7-bit/8-bit ANSI escape sequences (CSI, OSC, DCS/APC/PM/SOS, 2-byte ESC)
-# and dangerous C0/DEL/C1 control characters. Preserves \t (\x09), \n (\x0a),
-# \r (\x0d), \x85 (NEL), and \x0b/\x0c/\x1c (line-separator handling pinned in
-# tests/core/test_render.py).
+# and dangerous C0/DEL/C1 control characters. Possessive quantifiers and
+# excluding all string-sequence starters (\x1b\x90\x98\x9d\x9e\x9f) from
+# negated payload classes keep matching strictly O(N) on unterminated runs.
+# Preserves \t (\x09), \n (\x0a), \r (\x0d), \x85 (NEL), and \x0b/\x0c/\x1c
+# (line-separator handling pinned in tests/core/test_render.py).
 _ANSI_CONTROL_RE = re.compile(
     r"(?:"
-    r"\x1b\[[0-?]*[ -/]*[@-~]"
-    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
-    r"|\x1b[PX^_][^\x1b]*\x1b\\"
+    r"\x1b\[[0-?]*+[ -/]*+[@-~]"
+    r"|\x1b\][^\x07\x1b\x90\x98\x9c\x9d\x9e\x9f]*+(?:\x07|\x1b\\|\x9c)"
+    r"|\x1b[PX^_][^\x1b\x90\x98\x9c\x9d\x9e\x9f]*+(?:\x1b\\|\x9c)"
     r"|\x1b[@-Z\\-_]"
-    r"|\x9b[0-?]*[ -/]*[@-~]"
-    r"|\x9d[^\x07\x9c]*[\x07\x9c]"
+    r"|\x9b[0-?]*+[ -/]*+[@-~]"
+    r"|\x9d[^\x07\x1b\x90\x98\x9c\x9d\x9e\x9f]*+(?:\x07|\x9c|\x1b\\)"
+    r"|[\x90\x98\x9e\x9f][^\x1b\x90\x98\x9c\x9d\x9e\x9f]*+(?:\x9c|\x1b\\)"
     r"|[\x00-\x08\x0e-\x1a\x1b\x1d-\x1f\x7f\x80-\x84\x86-\x9f]"
     r")+"
 )

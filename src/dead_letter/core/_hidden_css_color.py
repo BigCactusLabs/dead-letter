@@ -39,6 +39,7 @@ from dead_letter.core._hidden_css_tokens import (
     _split_arguments,
     _split_css,
     _value_components,
+    _zero_mantissa,
 )
 from dead_letter.core._hidden_css_math import (
     _constant_math,
@@ -47,6 +48,7 @@ from dead_letter.core._hidden_css_math import (
     _is_number,
     _math_call,
     _nonnegative_size,
+    _substituted,
 )
 
 
@@ -423,7 +425,8 @@ def _background_color(value: str) -> Any:
     if "url(" in value or "image(" in value:
         return _UNKNOWN
     if "gradient" in value:
-        uniform = _uniform_gradient_color(value)
+        words = _component_words(value)
+        uniform = _uniform_gradient_color(words[0]) if len(words) == 1 else None
         return _painted_background(uniform) if uniform is not None else _UNKNOWN
     if value in _INHERIT_KEYWORDS or value in ("none", "transparent", ""):
         return _NOCHANGE
@@ -818,6 +821,232 @@ def _position_words(words: list[str]) -> bool:
         else:
             edges.append(axis)
     return len(edges) == 2 and (edges[0][0] != edges[1][0] or edges[0][0] == "c")
+
+
+_BG_REPEATS = frozenset({"repeat", "no-repeat", "space", "round"})
+_BG_POSITIONS = frozenset({"left", "right", "top", "bottom", "center"})
+_BG_ATTACHMENTS = frozenset({"scroll", "fixed", "local"})
+_BG_POS_X_EDGES = frozenset({"left", "right", "x-start", "x-end"})
+_BG_POS_Y_EDGES = frozenset({"top", "bottom", "y-start", "y-end"})
+
+
+def _valid_background_repeat(value: str) -> bool:
+    for layer in _split_css(_ascii_lower(value), ","):
+        words = _component_words(layer)
+        if len(words) == 1 and (words[0] in _BG_REPEATS or words[0] in ("repeat-x", "repeat-y")):
+            continue
+        if len(words) == 2 and all(w in _BG_REPEATS for w in words):
+            continue
+        return False
+    return True
+
+
+def _valid_background_size(value: str) -> bool:
+    for layer in _split_css(_ascii_lower(value), ","):
+        words = _component_words(layer)
+        if words in (["cover"], ["contain"]):
+            continue
+        if 1 <= len(words) <= 2 and all(w == "auto" or _nonnegative_size(w) for w in words):
+            continue
+        return False
+    return True
+
+
+def _valid_background_position(value: str) -> bool:
+    return all(_position_words(_component_words(layer)) for layer in _split_css(_ascii_lower(value), ","))
+
+
+def _valid_background_position_axis(value: str, axis: str) -> bool:
+    edges = _BG_POS_X_EDGES if axis == "x" else _BG_POS_Y_EDGES
+    for layer in _split_css(_ascii_lower(value), ","):
+        words = _component_words(layer)
+        if len(words) == 1:
+            if words[0] == "center" or words[0] in edges or _is_length(words[0], percentage=True):
+                continue
+            return False
+        if len(words) == 2 and words[0] in edges and _is_length(words[1], percentage=True):
+            continue
+        return False
+    return True
+
+
+def _valid_background_attachment(value: str) -> bool:
+    for layer in _split_css(_ascii_lower(value), ","):
+        words = _component_words(layer)
+        if len(words) != 1 or words[0] not in _BG_ATTACHMENTS:
+            return False
+    return True
+
+
+def _size_words_cover(words: list[str]) -> bool:
+    """Whether a layer's ``background-size`` fills 100% x 100% of its positioning area."""
+    return words in (
+        ["auto"], ["auto", "auto"], ["cover"],
+        ["100%"], ["100%", "100%"], ["100%", "auto"], ["auto", "100%"],
+    )
+
+
+def _repeat_words_kind(words: list[str]) -> str:
+    if words in (["repeat"], ["repeat", "repeat"]):
+        return "repeat"
+    if words in (["no-repeat"], ["no-repeat", "no-repeat"]):
+        return "no-repeat"
+    return "other"
+
+
+def _is_zero_offset(token: str) -> bool:
+    match = _CSS_DIMENSION_RE.fullmatch(token)
+    return match is not None and _zero_mantissa(match.group(1))
+
+
+def _position_words_origin(words: list[str]) -> tuple[bool, bool]:
+    """Return ``(x_is_0, y_is_0)`` for a validated ``<bg-position>`` token list."""
+    if len(words) == 1:
+        word = words[0]
+        if word == "left" or _is_zero_offset(word):
+            return (True, False)
+        if word == "top":
+            return (False, True)
+        return (False, False)
+    if len(words) == 2:
+        first, second = words
+        if first in ("top", "bottom") or second in ("left", "right"):
+            x_tok, y_tok = second, first
+        else:
+            x_tok, y_tok = first, second
+        return (
+            x_tok == "left" or _is_zero_offset(x_tok),
+            y_tok == "top" or _is_zero_offset(y_tok),
+        )
+    # 3 or 4 tokens: edge + optional offset pairs.
+    x_ok = False
+    y_ok = False
+    i = 0
+    while i < len(words):
+        edge = words[i]
+        i += 1
+        offset = "0"
+        if i < len(words) and words[i] not in _BG_POSITIONS:
+            offset = words[i]
+            i += 1
+        if edge in ("left", "right"):
+            x_ok = edge == "left" and _is_zero_offset(offset)
+        elif edge in ("top", "bottom"):
+            y_ok = edge == "top" and _is_zero_offset(offset)
+    return (x_ok, y_ok)
+
+
+def _background_size_state(value: str) -> tuple[bool, ...]:
+    if value in ("initial", "unset", "revert"):
+        return (True,)
+    if value == "inherit" or _substituted(value):
+        return (False,)
+    return tuple(_size_words_cover(_component_words(layer)) for layer in _split_css(value, ","))
+
+
+def _background_repeat_state(value: str) -> tuple[str, ...]:
+    if value in ("initial", "unset", "revert"):
+        return ("repeat",)
+    if value == "inherit" or _substituted(value):
+        return ("other",)
+    return tuple(_repeat_words_kind(_component_words(layer)) for layer in _split_css(value, ","))
+
+
+def _background_position_state(value: str) -> tuple[tuple[bool, ...], tuple[bool, ...]]:
+    if value in ("initial", "unset", "revert"):
+        return ((True,), (True,))
+    if value == "inherit" or _substituted(value):
+        return ((False,), (False,))
+    pairs = [_position_words_origin(_component_words(layer)) for layer in _split_css(value, ",")]
+    return (tuple(x for x, _ in pairs), tuple(y for _, y in pairs))
+
+
+def _background_position_axis_state(value: str, axis: str) -> tuple[bool, ...]:
+    if value in ("initial", "unset", "revert"):
+        return (True,)
+    if value == "inherit" or _substituted(value):
+        return (False,)
+    edge = "left" if axis == "x" else "top"
+    results: list[bool] = []
+    for layer in _split_css(value, ","):
+        words = _component_words(layer)
+        if len(words) == 1:
+            results.append(words[0] == edge or _is_zero_offset(words[0]))
+        elif len(words) == 2:
+            results.append(words[0] == edge and _is_zero_offset(words[1]))
+        else:
+            results.append(False)
+    return tuple(results)
+
+
+def _background_attachment_state(value: str) -> tuple[bool, ...]:
+    if value in ("initial", "unset", "revert"):
+        return (True,)
+    if value == "inherit" or _substituted(value):
+        return (False,)
+    return tuple(_component_words(layer) != ["fixed"] for layer in _split_css(value, ","))
+
+
+def _background_shorthand_coverage(
+    value: str,
+) -> tuple[tuple[bool, ...], tuple[str, ...], tuple[bool, ...], tuple[bool, ...], tuple[bool, ...]]:
+    """Extract per-layer ``(size_covers, repeat_kind, pos_x_0, pos_y_0, not_fixed)`` from ``background``."""
+    if value in ("initial", "unset", "revert"):
+        return ((True,), ("repeat",), (True,), (True,), (True,))
+    if value == "inherit" or _substituted(value):
+        return ((False,), ("other",), (False,), (False,), (False,))
+    sizes: list[bool] = []
+    repeats: list[str] = []
+    pos_x: list[bool] = []
+    pos_y: list[bool] = []
+    attachments: list[bool] = []
+    layers = _split_css(value, ",")
+    for layer_index, layer in enumerate(layers):
+        words = _component_words(layer)
+        size_ok = True
+        rep = "repeat"
+        px_ok = True
+        py_ok = True
+        att_ok = True
+        i = 0
+        while i < len(words):
+            word = words[i]
+            i += 1
+            if word in _BACKGROUND_BOXES:
+                continue
+            if layer_index == len(layers) - 1 and _valid_color(word):
+                continue
+            if _image_token(word):
+                continue
+            if word in _BG_ATTACHMENTS:
+                att_ok = word != "fixed"
+            elif word in _BG_REPEATS or word in ("repeat-x", "repeat-y"):
+                rep_words = [word]
+                if word in _BG_REPEATS and i < len(words) and words[i] in _BG_REPEATS:
+                    rep_words.append(words[i])
+                    i += 1
+                rep = _repeat_words_kind(rep_words)
+            elif word in _BG_POSITIONS or _is_length(word, percentage=True):
+                start = i - 1
+                while i < len(words) and (words[i] in _BG_POSITIONS or _is_length(words[i], percentage=True)):
+                    i += 1
+                px_ok, py_ok = _position_words_origin(words[start:i])
+                if i < len(words) and words[i] == "/":
+                    i += 1
+                    if i < len(words) and words[i] in ("cover", "contain"):
+                        size_ok = words[i] == "cover"
+                        i += 1
+                    else:
+                        size_start = i
+                        while i < len(words) and (words[i] == "auto" or _nonnegative_size(words[i])):
+                            i += 1
+                        size_ok = _size_words_cover(words[size_start:i])
+        sizes.append(size_ok)
+        repeats.append(rep)
+        pos_x.append(px_ok)
+        pos_y.append(py_ok)
+        attachments.append(att_ok)
+    return (tuple(sizes), tuple(repeats), tuple(pos_x), tuple(pos_y), tuple(attachments))
 
 
 def _valid_background(value: str) -> bool:

@@ -82,12 +82,17 @@ from dead_letter.core._hidden_css_math import (
 )
 from dead_letter.core._hidden_css_color import (
     _image_token,
+    _mask_transparent,
     _outline_color,
     _position_words,
     _valid_background,
+    _valid_background_attachment,
+    _valid_background_position,
+    _valid_background_position_axis,
+    _valid_background_repeat,
+    _valid_background_size,
     _valid_color,
     _valid_mask,
-    _mask_transparent,
 )
 
 
@@ -185,6 +190,45 @@ def _clip_rect_hidden(value: str) -> bool:
     return _coord_le(right, right_u, left, left_u) or _coord_le(bottom, bottom_u, top, top_u)
 
 
+def _strip_valid_round_radii(tokens: list[str]) -> list[str] | None:
+    """Strip and validate an optional ``round <border-radius>`` tail; None if invalid."""
+    if "round" not in tokens:
+        return tokens
+    index = tokens.index("round")
+    radii, head = tokens[index + 1:], tokens[:index]
+    slash = radii.index("/") if "/" in radii else len(radii)
+    if not 1 <= slash <= 4 or (slash < len(radii) and not 1 <= len(radii) - slash - 1 <= 4):
+        return None
+    if not all(_nonnegative_size(x) for x in radii[:slash] + radii[slash + 1:]):
+        return None
+    return head
+
+
+def _valid_xywh_args(inner: str) -> list[str] | None:
+    """Validate CSS Shapes 1 ``xywh(x y w h [round <border-radius>]?)`` and return the 4 coords."""
+    coords = _strip_valid_round_radii(_component_words(inner))
+    if coords is None or len(coords) != 4:
+        return None
+    if not (
+        _is_length(coords[0], percentage=True)
+        and _is_length(coords[1], percentage=True)
+        and _nonnegative_size(coords[2])
+        and _nonnegative_size(coords[3])
+    ):
+        return None
+    return coords
+
+
+def _valid_rect_shape_args(inner: str) -> list[str] | None:
+    """Validate CSS Shapes 1 ``rect(t r b l [round <border-radius>]?)`` and return the 4 coords."""
+    coords = _strip_valid_round_radii(_component_words(inner))
+    if coords is None or len(coords) != 4:
+        return None
+    if not all(token == "auto" or _is_length(token, percentage=True) for token in coords):
+        return None
+    return coords
+
+
 def _clip_path_hidden(value: str) -> bool:
     parts = _value_components(value) or []
     for part in parts:
@@ -195,37 +239,35 @@ def _clip_path_hidden(value: str) -> bool:
                 radii = radii[:radii.index("at")]
             return any(_is_zero(radius) for radius in radii)
         if shape == "xywh" and part.endswith(")"):
-            tokens = _value_components(inner[:-1]) or []
-            if "round" in tokens:
-                tokens = tokens[:tokens.index("round")]
-            if len(tokens) == 4:
-                return _is_zero(tokens[2]) or _is_zero(tokens[3])
-            return False
+            if _substituted(part):
+                return False
+            coords = _valid_xywh_args(inner[:-1])
+            if coords is None:
+                return False
+            return _is_zero(coords[2]) or _is_zero(coords[3])
         if shape == "rect" and part.endswith(")"):
-            tokens = _value_components(inner[:-1]) or []
-            if "round" in tokens:
-                tokens = tokens[:tokens.index("round")]
-            if len(tokens) == 4:
-                defaults = ((0.0, ""), (100.0, "%"), (100.0, "%"), (0.0, ""))
-                coords: list[tuple[float, str]] = []
-                for token, default in zip(tokens, defaults, strict=True):
-                    if token == "auto":
-                        coords.append(default)
-                        continue
-                    parsed = _number_unit(token)
-                    if parsed is None:
-                        return False
-                    coords.append(parsed)
-                (top, top_u), (right, right_u), (bottom, bottom_u), (left, left_u) = coords
-                return _coord_le(right, right_u, left, left_u) or _coord_le(bottom, bottom_u, top, top_u)
-            return False
+            if _substituted(part):
+                return False
+            coords_raw = _valid_rect_shape_args(inner[:-1])
+            if coords_raw is None:
+                return False
+            defaults = ((0.0, ""), (100.0, "%"), (100.0, "%"), (0.0, ""))
+            parsed_coords: list[tuple[float, str]] = []
+            for token, default in zip(coords_raw, defaults, strict=True):
+                if token == "auto":
+                    parsed_coords.append(default)
+                    continue
+                parsed = _number_unit(token)
+                if parsed is None:
+                    return False
+                parsed_coords.append(parsed)
+            (top, top_u), (right, right_u), (bottom, bottom_u), (left, left_u) = parsed_coords
+            return _coord_le(right, right_u, left, left_u) or _coord_le(bottom, bottom_u, top, top_u)
     arguments = next((p[6:-1] for p in parts if p.startswith("inset(") and p.endswith(")")), None)
     if arguments is None:
         return False
-    tokens = _value_components(arguments) or []
-    if "round" in tokens:
-        tokens = tokens[:tokens.index("round")]
-    if not 1 <= len(tokens) <= 4:
+    tokens = _strip_valid_round_radii(_component_words(arguments))
+    if tokens is None or not 1 <= len(tokens) <= 4:
         return False
     numbers = []
     for token in tokens:
@@ -941,6 +983,18 @@ def _valid_declaration(name: str, value: str) -> bool:
         return all(_image_token(layer.strip(_ASCII_WHITESPACE)) for layer in _split_css(value, ","))
     if name == "background":
         return _valid_background(value)
+    if name == "background-size":
+        return _valid_background_size(value)
+    if name == "background-repeat":
+        return _valid_background_repeat(value)
+    if name == "background-position":
+        return _valid_background_position(value)
+    if name == "background-position-x":
+        return _valid_background_position_axis(value, "x")
+    if name == "background-position-y":
+        return _valid_background_position_axis(value, "y")
+    if name == "background-attachment":
+        return _valid_background_attachment(value)
     if name == "mask-image":
         return all(_image_token(layer.strip(_ASCII_WHITESPACE)) for layer in _split_css(value, ","))
     if name == "mask":
@@ -992,8 +1046,12 @@ def _valid_declaration(name: str, value: str) -> bool:
                 tokens = tokens[:at]
             return not tokens or (len(tokens) == (1 if shape == "circle" else 2) and
                                    all(t in ("closest-side", "farthest-side") or _nonnegative_size(t) for t in tokens))
-        if shape in ("shape", "path", "rect", "xywh"):
+        if shape in ("shape", "path"):
             return _nonempty_arguments(args[:-1])
+        if shape == "xywh":
+            return _valid_xywh_args(args[:-1]) is not None
+        if shape == "rect":
+            return _valid_rect_shape_args(args[:-1]) is not None
         if shape == "polygon":
             points = _split_arguments(args[:-1])
             if points and "round" in _component_words(points[0]):
@@ -1003,16 +1061,8 @@ def _valid_declaration(name: str, value: str) -> bool:
             return bool(points) and all(len(coords) == 2 and all(_is_length(c, percentage=True) for c in coords)
                                         for coords in (_component_words(point) for point in points))
         if shape == "inset":
-            lengths = _component_words(args[:-1])
-            if "round" in lengths:
-                i = lengths.index("round")
-                radii, lengths = lengths[i+1:], lengths[:i]
-                slash = radii.index("/") if "/" in radii else len(radii)
-                if not 1 <= slash <= 4 or slash < len(radii) and not 1 <= len(radii) - slash - 1 <= 4:
-                    return False
-                if not all(_nonnegative_size(x) for x in radii[:slash] + radii[slash+1:]):
-                    return False
-            return 1 <= len(lengths) <= 4 and all(_is_length(x, percentage=True) for x in lengths)
+            lengths = _strip_valid_round_radii(_component_words(args[:-1]))
+            return lengths is not None and 1 <= len(lengths) <= 4 and all(_is_length(x, percentage=True) for x in lengths)
         return False
     if name == "white-space":
         if value in {"normal", "pre", "pre-wrap", "pre-line", "nowrap", "break-spaces"}:

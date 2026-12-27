@@ -1577,3 +1577,24 @@ def test_ansi_preserves_whitespace_and_nel() -> None:
     assert uh.clean_text(safe, stats, context="body") == safe
     assert stats.count == 0
     assert not uh.has_invisible_candidates(safe)
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "\x9d",
+        "\x9dabc",
+        "\x1b]abc",
+        "\x90abc",
+        "\x9fabc",
+        "\x1b]\x9d",
+    ],
+)
+def test_unterminated_ansi_c1_sequences_scale_linearly(unit: str) -> None:
+    small = unit * (16_000 // len(unit))
+    large = unit * (64_000 // len(unit))
+    assert _scaling(uh.clean_text, small, large) < 8
+    stats = HiddenTextStats()
+    cleaned = uh.clean_text(small, stats, context="body")
+    assert "\x9d" not in cleaned and "\x1b" not in cleaned
+    assert stats.count > 0

@@ -1240,6 +1240,9 @@ def test_benign_transform_and_margin_kept(html: str) -> None:
 
 @pytest.mark.parametrize("style", [
     "background:linear-gradient(white, white);color:white",
+    "background:linear-gradient(white, white) no-repeat;color:white",
+    "background:linear-gradient(white, white) no-repeat 0 0 / 100% 100%;color:white",
+    "background-size:1px 1px;background:linear-gradient(white, white);color:white",
     "background-image:linear-gradient(#ffffff, #fefefe);color:#fff",
     "background-color:white;color:light-dark(white, white)",
     "background-color:white;color:color-mix(in srgb, white 100%, black 0%)",
@@ -1256,6 +1259,15 @@ def test_uniform_gradient_and_unambiguous_color5_hidden(style: str) -> None:
 
 @pytest.mark.parametrize("style", [
     "background:linear-gradient(red, blue);color:red",
+    "background:linear-gradient(white, white) no-repeat center / 1px 1px black;color:white",
+    "background:linear-gradient(white, white) no-repeat 50px 0 black;color:white",
+    "background:linear-gradient(white, white) 0 0 / 0 0 black;color:white",
+    "background-color:black;background-image:linear-gradient(white, white);background-size:1px 1px;background-repeat:no-repeat;color:white",
+    "background:linear-gradient(white, white) black;background-size:0 0;color:white",
+    "background-image:linear-gradient(white, white);background-repeat:repeat-x;background-color:black;color:white",
+    "background-image:linear-gradient(white, white);background-repeat:no-repeat;background-position-x:20px;background-color:black;color:white",
+    "background-image:linear-gradient(white, white);background-repeat:no-repeat;background-attachment:fixed;background-color:black;color:white",
+    "background-image:linear-gradient(white, white);background-size:var(--sz);background-color:black;color:white",
     "background-color:white;color:light-dark(white, black)",
     "background-color:white;color:color-mix(in srgb, red, blue)",
     "background-color:white;color:color-mix(in srgb, white 50%, black 50%)",
@@ -1266,3 +1278,36 @@ def test_ambiguous_gradient_and_color5_kept(style: str) -> None:
     assert PAYLOAD in cleaned
     assert KEEP in cleaned
     assert stats.count == 0
+
+
+@pytest.mark.parametrize("style", [
+    "clip-path:xywh(garbage garbage 0 0)",
+    "clip-path:xywh(0 0 -1px 0)",
+    "clip-path:xywh(0 0 0 0 round garbage)",
+    "clip-path:xywh(0 0 0 0 round)",
+    "clip-path:xywh(0 0 0 0 round 4px /)",
+    "clip-path:xywh(0 0 0 0 round -2px)",
+    "clip-path:rect(0 0 0 0 round garbage)",
+    "clip-path:rect(0 0 0 0 round 4px / 2px / 1px)",
+    "clip-path:rect(0, 0, 0, 0)",
+    "clip-path:xywh(0 0 var(--w) 0)",
+])
+def test_malformed_xywh_and_rect_clip_path_kept(style: str) -> None:
+    cleaned, stats = _strip(f'<p>{KEEP}</p><div style="{style}">{PAYLOAD}</div>')
+    assert PAYLOAD in cleaned
+    assert KEEP in cleaned
+    assert stats.count == 0
+
+
+@pytest.mark.parametrize("style", [
+    "clip-path:xywh(0 0 0 0 round 4px)",
+    "clip-path:xywh(10px 20% 0px 50px round 4px / 2px)",
+    "clip-path:rect(0 0 0 0 round 4px)",
+    "clip-path:rect(10px 5px 50px 10px round 2px 4px)",
+])
+def test_valid_rounded_xywh_and_rect_clip_path_hidden(style: str) -> None:
+    html = f'<p>{KEEP}</p><div style="{style}">{PAYLOAD}</div>'
+    cleaned, stats = _strip(html)
+    assert PAYLOAD not in cleaned
+    assert KEEP in cleaned
+    assert stats.count > 0
