@@ -49,6 +49,8 @@ export function registerJobStore(Alpine) {
     pollHandle: null,
     // Polling is wanted but its timer is stopped while the page is hidden.
     pollPaused: false,
+    // Polling stopped after repeated transient failures and can be manually resumed.
+    pollingStopped: false,
     pollSessionId: 0,
     pollInFlight: false,
     activePollController: null,
@@ -63,6 +65,7 @@ export function registerJobStore(Alpine) {
     // An archive upload in flight: { name, loaded, total, sent }. No job exists until the server accepts it.
     upload: null,
     activeUpload: null,
+    activeUploadProgressTimer: null,
     // Set by cancelUpload() for the whole upload, including the CSRF token fetches before any request exists.
     uploadCancelled: false,
 
@@ -127,6 +130,7 @@ export function registerJobStore(Alpine) {
       this.timestamps = { created_at: null, started_at: null, finished_at: null };
       this.pendingWatchJobId = "";
       this.pendingWatchJobStatus = "";
+      this.pollingStopped = false;
     },
 
     applyStarted(payload, invalidResponseMessage, origin = "manual") {
@@ -160,6 +164,7 @@ export function registerJobStore(Alpine) {
         this.setOpError(`${message} Retrying (${this.pollErrorCount}/${MAX_TRANSIENT_POLL_ERRORS - 1}).`);
         return;
       }
+      this.pollingStopped = true;
       this.setOpError("Polling stopped after repeated failures. Use Resume Polling to retry.");
       this.stopPolling();
     },
@@ -270,6 +275,9 @@ export function registerJobStore(Alpine) {
             clearTimeout(progressTimer);
             progressTimer = null;
           }
+          if (this.activeUploadProgressTimer !== null) {
+            this.activeUploadProgressTimer = null;
+          }
           if (!pendingProgress) return;
           const { loaded, total } = pendingProgress;
           pendingProgress = null;
@@ -284,6 +292,7 @@ export function registerJobStore(Alpine) {
             flushProgress();
           } else if (progressTimer === null) {
             progressTimer = setTimeout(flushProgress, wait);
+            this.activeUploadProgressTimer = progressTimer;
           }
         };
         xhr.upload.onload = () => {
@@ -314,9 +323,25 @@ export function registerJobStore(Alpine) {
       });
     },
 
+    clearActiveUpload() {
+      if (this.activeUploadProgressTimer !== null) {
+        clearTimeout(this.activeUploadProgressTimer);
+        this.activeUploadProgressTimer = null;
+      }
+      if (this.activeUpload) {
+        this.uploadCancelled = true;
+        this.activeUpload.abort();
+        this.activeUpload = null;
+      }
+    },
+
     cancelUpload() {
       if (!this.upload || this.upload.sent) return;
       this.uploadCancelled = true;
+      if (this.activeUploadProgressTimer !== null) {
+        clearTimeout(this.activeUploadProgressTimer);
+        this.activeUploadProgressTimer = null;
+      }
       this.activeUpload?.abort();
     },
 
@@ -329,14 +354,20 @@ export function registerJobStore(Alpine) {
     async handleStartFailure(response) {
       const payload = await response.json().catch(() => ({}));
 
-      if (response.status === 400) {
+      if (response.status === 400 || response.status === 422) {
         const errors = normalizeErrors(payload);
         return {
           ok: false,
           formErrors: errors.length
             ? errors.map((item) => `${item.path || "request"}: ${item.message}`)
-            : ["Invalid request payload."],
+            : [firstErrorMessage(payload, "Invalid request payload.")],
         };
+      }
+
+      if (response.status === 413) {
+        const message = firstErrorMessage(payload, "Archive exceeds the maximum allowed size.");
+        this.setOpError(message);
+        return { ok: false, formErrors: [message] };
       }
 
       if (response.status === 404 || response.status === 409) {
@@ -351,6 +382,7 @@ export function registerJobStore(Alpine) {
     startPolling() {
       this.stopPolling();
       this.pollErrorCount = 0;
+      this.pollingStopped = false;
       this.poll(this.pollSessionId);
       this.schedulePolling();
     },
@@ -447,6 +479,7 @@ export function registerJobStore(Alpine) {
         }
 
         this.pollErrorCount = 0;
+        this.pollingStopped = false;
         this.opErrors = [];
         const missing = REQUIRED_JOB_KEYS.filter((key) => !(key in payload));
         if (missing.length) {

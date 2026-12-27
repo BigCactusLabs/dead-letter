@@ -29,12 +29,6 @@ if TYPE_CHECKING:
     from selectolax.lexbor import LexborNode
 
 
-def _body_text(tree: LexborHTMLParser) -> str:
-    if tree.body is not None:
-        return tree.body.text(separator="\n", strip=True)
-    return tree.text(separator="\n", strip=True)
-
-
 def _body_html(tree: LexborHTMLParser) -> str:
     if tree.body is not None and tree.body.html:
         return tree.body.html
@@ -442,26 +436,26 @@ def _line_span(line: _Line, lines: _Lines, wrapper_orders: list[int]) -> list:
 
 def _preceding_attribution(
     quote, parent, wrappers, lines: _Lines, wrapper_orders: list[int]
-) -> tuple[list, _Line | None]:
+) -> list:
     """Take at most one adjacent attribution unit from this parent's content."""
     previous = quote.prev
     line: _Line | None = None
     while previous is not None:
         # A nested wrapper is an ownership boundary, including an empty one.
         if previous.tag == "blockquote" or previous.mem_id in wrappers:
-            return [], None
+            return []
         line = lines.last.get(previous.mem_id)
         if line is not None:
             break
         previous = previous.prev
     if previous is None:
-        return [], None
+        return []
     if previous.tag == "div" and "gmail_attr" in _class_tokens(previous):
         # An attribution element already holding planned history is not a unit.
         if _holds_wrapper(previous, lines, wrapper_orders):
-            return [], None
+            return []
         label = _preceding_label(previous, parent, wrappers, lines, wrapper_orders)
-        return [*label, previous], None
+        return [*label, previous]
     line = cast(_Line, line)
     container = cast("LexborNode", line.container)
     direct = container.mem_id == parent.mem_id
@@ -471,18 +465,18 @@ def _preceding_attribution(
         and container.mem_id not in wrappers
     )
     if not (direct or child_block) or not _recognized_attribution(line.text):
-        return [], None
+        return []
     if child_block and lines.first.get(container.mem_id) is line:
         # A block already holding planned history is never taken whole.
         if _holds_wrapper(container, lines, wrapper_orders):
-            return [], None
+            return []
         selected = [container]
     else:
         selected = _line_span(line, lines, wrapper_orders)
         if not selected:
-            return [], None
+            return []
     label = _preceding_label(selected[0], parent, wrappers, lines, wrapper_orders)
-    return label + selected, None
+    return label + selected
 
 
 _BLANK_GAP_TAGS = frozenset({"br", "div", "p", "span"})
@@ -536,13 +530,13 @@ def _preceding_label(
 
 def _reply_parts(
     wrapper: _Wrapper, wrappers, lines: _Lines, wrapper_orders: list[int]
-) -> tuple[list, _Line | None]:
+) -> list:
     """Select the first direct quote and one adjacent, locally owned attribution."""
     quote = wrapper.node if wrapper.node.tag == "blockquote" else wrapper.quotes[0]
-    selected, leading = _preceding_attribution(
+    selected = _preceding_attribution(
         quote, quote.parent, wrappers, lines, wrapper_orders
     )
-    return [*selected, quote], leading
+    return [*selected, quote]
 
 
 def _outlook_scope(node, root, wrappers: dict[int, _Wrapper]):
@@ -593,7 +587,7 @@ def _plan_extraction(root, wrappers: dict[int, _Wrapper], lines: _Lines):
                 and owner.node.tag != "blockquote"
             ):
                 skipped.add(node.mem_id)
-                replies.append((owner, [node], None))
+                replies.append((owner, [node]))
                 continue
         if wrapper is not None:
             if wrapper.kind == "forward":
@@ -627,13 +621,13 @@ def _plan_extraction(root, wrappers: dict[int, _Wrapper], lines: _Lines):
                 if (
                     node.tag == "blockquote" or wrapper.quotes
                 ) and wrapper.hint != "front":
-                    selected, leading = _reply_parts(wrapper, wrappers, lines, wrapper_orders)
+                    selected = _reply_parts(wrapper, wrappers, lines, wrapper_orders)
                     skipped.update(child.mem_id for child in selected)
-                    replies.append((wrapper, selected, leading))
+                    replies.append((wrapper, selected))
                     if node.tag == "blockquote":
                         continue
                 else:
-                    replies.append((wrapper, [node], None))
+                    replies.append((wrapper, [node]))
                     continue
             elif forward_line is None:
                 body_wrappers.append(node)
@@ -925,11 +919,11 @@ def segment_html_conversation(
         root, wrappers, lines
     )
     rules = list(dict.fromkeys(f"{item.hint}_forward" for item in forwards))
-    rules.extend(dict.fromkeys(item.rule for item, _, _ in replies))
+    rules.extend(dict.fromkeys(item.rule for item, _ in replies))
     for item in [*(item for item, _ in scoped_outlooks), outlook]:
         if item is not None and item.rule not in rules:
             rules.append(item.rule)
-    history = [(lines.order[selected[0].mem_id], item.hint) for item, selected, _ in replies]
+    history = [(lines.order[selected[0].mem_id], item.hint) for item, selected in replies]
     history.extend((lines.order[item.node.mem_id], item.hint) for item, _ in scoped_outlooks)
     hint = (
         min(history)[1]
@@ -958,7 +952,7 @@ def segment_html_conversation(
         forwarded.append(_extract_quote_html(wrapper.node) or "")
     forwarded.reverse()
 
-    for wrapper, selected, leading in replies:
+    for wrapper, selected in replies:
         order = lines.order[selected[0].mem_id]
         bare_quote = wrapper.node.tag == "blockquote"
         if len(selected) == 1 and selected[0].mem_id == wrapper.node.mem_id:

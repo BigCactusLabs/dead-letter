@@ -12,7 +12,6 @@ import http.cookiejar
 import importlib
 import json
 import os
-import re
 import sys
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -24,8 +23,8 @@ from urllib.parse import urlsplit
 
 from dead_letter.analysis.contracts import (
     DEFAULT_BASE_URL, MAX_REQUEST_BYTES, MAX_STATE_BYTES,
-    MAX_STATE_AND_QUESTION_BYTES, AnalysisError, PreparedRequest,
-    canonical_json, validate_base_url,
+    MAX_STATE_AND_QUESTION_BYTES, SAFE_ID_RE as _SAFE_ID, AnalysisError,
+    PreparedRequest, canonical_json, reject_duplicate_keys, validate_base_url,
 )
 from dead_letter.analysis.profiles import get_profile
 from dead_letter.analysis.responses import validate_response
@@ -42,7 +41,6 @@ if TYPE_CHECKING:
 ADAPTER_VERSION = "typesafe-sdk-0.7.6-v1"
 SYSTEM_ONE_PATH = "/v1/systemone"
 MAX_RESPONSE_BYTES = 512_000
-_SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}\Z")
 _RUNTIME = None  # (sdk, httpx2, wire projection), imported once per process.
 
 
@@ -155,15 +153,20 @@ def _validate_request(request: PreparedRequest, config: TypeSafeConfig) -> dict:
         state = payload["state"]
         if state["request_scope"] not in {"recipient_group", "focus_identity"}:
             raise AnalysisError("invalid_analysis_input")
-        state_bytes = len(canonical_json(state).encode("utf-8"))
-        longest = max(len(canonical_json(q).encode("utf-8"))
-                      for q in payload["questions"].values())
-        if state_bytes > MAX_STATE_BYTES:
-            raise AnalysisError("state_byte_limit_exceeded")
-        if state_bytes + longest > MAX_STATE_AND_QUESTION_BYTES or len(
-            canonical_json(payload).encode("utf-8")
-        ) > MAX_REQUEST_BYTES:
-            raise AnalysisError("request_byte_limit_exceeded")
+        # Skip re-measuring byte limits when prepare_request() already validated these exact fields.
+        validated_inputs = (
+            request.state_json, request.profile.sha256, request.model, request.base_url,
+        )
+        if request._digests.get("validated_inputs") != validated_inputs:
+            state_bytes = len(canonical_json(state).encode("utf-8"))
+            longest = max(len(canonical_json(q).encode("utf-8"))
+                          for q in payload["questions"].values())
+            if state_bytes > MAX_STATE_BYTES:
+                raise AnalysisError("state_byte_limit_exceeded")
+            if state_bytes + longest > MAX_STATE_AND_QUESTION_BYTES or len(
+                canonical_json(payload).encode("utf-8")
+            ) > MAX_REQUEST_BYTES:
+                raise AnalysisError("request_byte_limit_exceeded")
         return payload
     except AnalysisError:
         raise
@@ -179,17 +182,10 @@ def _safe_id(value: object, key: str) -> str | None:
 
 def _strict_json(data: bytes) -> None:
     """Reject duplicate answer keys and non-JSON numbers before SDK decoding."""
-    def pairs(items):
-        result = {}
-        for key, value in items:
-            if key in result:
-                raise ValueError
-            result[key] = value
-        return result
     def constant(value):
         raise ValueError
     try:
-        json.loads(data, object_pairs_hook=pairs, parse_constant=constant)
+        json.loads(data, object_pairs_hook=reject_duplicate_keys, parse_constant=constant)
     except (ValueError, UnicodeError, RecursionError):
         raise AnalysisError("invalid_provider_response") from None
 

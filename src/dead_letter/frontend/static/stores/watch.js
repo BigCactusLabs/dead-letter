@@ -66,29 +66,11 @@ export function registerWatchStore(Alpine) {
         return;
       }
       jobStore?.stopPolling?.();
-      if (jobStore?.activeCancelController) {
-        jobStore.activeCancelController.abort();
-        jobStore.activeCancelController = null;
-      }
-      jobStore.cancelInFlight = false;
-      jobStore?.clearOpMessages?.();
+      jobStore?.resetState?.();
       jobStore.id = jobId;
       jobStore.origin = "watch";
       jobStore.kind = "eml";
-      jobStore.mbox = null;
       jobStore.status = typeof initialStatus === "string" ? initialStatus : "";
-      jobStore.outputLocation = null;
-      jobStore.diagnostics = null;
-      jobStore.reportPath = null;
-      jobStore.recoveryActions = [];
-      jobStore.diagnosticsOpen = false;
-      jobStore.cancelRequested = false;
-      jobStore.progress = { total: 0, completed: 0, failed: 0, current: null };
-      jobStore.summary = { written: 0, skipped: 0, errors: 0 };
-      jobStore.errors = [];
-      jobStore.timestamps = { created_at: null, started_at: null, finished_at: null };
-      jobStore.pendingWatchJobId = "";
-      jobStore.pendingWatchJobStatus = "";
       jobStore?.setOpInfo?.("New watch job detected.");
       if (isTerminalStatus(initialStatus)) {
         // A finished job needs one fetch for its details, not a poll timer.
@@ -204,6 +186,18 @@ export function registerWatchStore(Alpine) {
       const controller = new AbortController();
       this.activeActionController = controller;
       this.actionInFlight = true;
+      const rollback = (message) => {
+        this.active = previousState.active;
+        this.path = previousState.path;
+        this.stats = { ...previousState.stats };
+        this.lastError = previousState.lastError;
+        this.latestJobId = previousState.latestJobId;
+        this.latestJobStatus = previousState.latestJobStatus;
+        jobStore?.setOpError?.(message);
+        if (this.active) {
+          this.startPolling(sessionId);
+        }
+      };
       try {
         const response = await apiFetch("/api/watch", { method: "DELETE", signal: controller.signal });
         if (sessionId !== this.sessionId) {
@@ -223,16 +217,7 @@ export function registerWatchStore(Alpine) {
           if (sessionId !== this.sessionId) {
             return;
           }
-          this.active = previousState.active;
-          this.path = previousState.path;
-          this.stats = { ...previousState.stats };
-          this.lastError = previousState.lastError;
-          this.latestJobId = previousState.latestJobId;
-          this.latestJobStatus = previousState.latestJobStatus;
-          jobStore?.setOpError?.(firstErrorMessage(payload, "Failed to stop watch. Watch is still active."));
-          if (this.active) {
-            this.startPolling(sessionId);
-          }
+          rollback(firstErrorMessage(payload, "Failed to stop watch. Watch is still active."));
         }
       } catch (err) {
         if (err && err.name === "AbortError") {
@@ -241,16 +226,7 @@ export function registerWatchStore(Alpine) {
         if (sessionId !== this.sessionId) {
           return;
         }
-        this.active = previousState.active;
-        this.path = previousState.path;
-        this.stats = { ...previousState.stats };
-        this.lastError = previousState.lastError;
-        this.latestJobId = previousState.latestJobId;
-        this.latestJobStatus = previousState.latestJobStatus;
-        jobStore?.setOpError?.("Network error while stopping watch. Watch is still active.");
-        if (this.active) {
-          this.startPolling(sessionId);
-        }
+        rollback("Network error while stopping watch. Watch is still active.");
       } finally {
         if (this.activeActionController === controller) {
           this.activeActionController = null;

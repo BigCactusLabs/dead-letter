@@ -16,18 +16,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   automatic pruning of older plugin environments at MCP server start,
   `convert_mbox` cancellation/progress, redacted MCP diagnostics, and the
   0.5.0 MIME, hidden-text, and Markdown-escaping fixes.
+- Speed up MIME conversion, bundle extraction, and MBOX streaming by bounding
+  a cache on repeated `Content-Type` / `Content-Disposition` /
+  `Content-Transfer-Encoding` header parses in `MAIL_POLICY`, skipping
+  throwaway `Message` construction in filename extraction when headers lack
+  filename parameters, caching the `mail-parser` template policy, pre-stubbing
+  verified large binary base64 attachment payloads in both Markdown and bundle
+  modes (restoring exact attachment bytes from raw spans when requested), and
+  avoiding redundant `Path.resolve()` calls per message.
+- Raise the `mail-parser` minimum version to `>=4.19.0`, picking up fixes for
+  comments in `Content-Transfer-Encoding` (`GHSA-q694-pvcf-885p`) and
+  `Content-Type` (`GHSA-8fcv-4xh6-pph7`), multi-uuencode attachment recovery,
+  and un-normalized body text decoding.
+- Cap parsed calendar events at `250` per part and summaries at `500`
+  characters.
 
 ### Fixed
 
+- Close the temp file descriptor cleanly if `os.fdopen` fails while finalizing
+  a streaming MBOX report.
+- Close file descriptors cleanly if `os.fstat` fails while publishing analysis
+  sidecars, create analysis output subdirectories with `0o700` on POSIX, and
+  keep `CooldownGate` task tracking weak-referenced so failed tasks do not
+  retain references.
+- Web UI: clear stale resumable MBOX state when adopting a Watch job, surface
+  structured `413` and `422` MBOX creation errors instead of a generic backend
+  error, render the `Resume Polling` recovery button when polling stops after
+  repeated failures, abort in-flight XHR uploads on teardown, and restore both
+  options and folder paths when dismissing Settings via Cancel, `×`, or Escape.
 - Hidden-text, terminal-safety, and filename hardening: strip ANSI escape
   sequences (CSI/OSC/DCS/8-bit C1) and dangerous C0/DEL/C1 controls (preserving
   tabs, newlines, and `\x85` NEL), strip zero-area CSS Shapes 1
   `clip-path: xywh(...)` and `rect(...)`, fully transparent gradient
   `mask` / `mask-image` / `-webkit-mask*` layers, off-screen `transform`
-  translations and negative margins, solid uniform gradients, unambiguous
-  CSS Color 5 `light-dark()` / `color-mix()`, and invisible/variation-selector
-  smuggling characters in attachment filenames (while preserving emoji ZWJ,
-  emoji VS16, Persian ZWNJ, and soft hyphens).
+  translations and negative margins, full-coverage solid uniform gradients,
+  unambiguous CSS Color 5 `light-dark()` / `color-mix()`, and
+  invisible/variation-selector smuggling characters in attachment filenames
+  (while preserving emoji ZWJ, emoji VS16, Persian ZWNJ, and soft hyphens).
 
 ## [0.5.0] - 2026-12-25
 

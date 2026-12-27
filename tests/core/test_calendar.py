@@ -390,3 +390,37 @@ def test_calendar_line_in_directory_and_mbox_conversion(tmp_path: Path) -> None:
         assert result.output is not None
         front = yaml.safe_load(result.output.read_text(encoding="utf-8").split("---\n", 2)[1])
         assert front["calendar"] == ["Meeting (2024-01-01T10:00:00+00:00)"]
+
+
+def test_calendar_event_bomb_capped() -> None:
+    from dead_letter.core import calendar as calendar_module
+
+    def _many_events(count: int) -> str:
+        events = "".join(
+            f"BEGIN:VEVENT\r\nUID:{i}\r\nSUMMARY:Event {i}\r\nEND:VEVENT\r\n"
+            for i in range(count)
+        )
+        return f"BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{events}END:VCALENDAR\r\n"
+
+    cap = calendar_module.MAX_CALENDAR_EVENTS
+    assert cap == 250
+    exact = summarize_calendar_parts([_many_events(cap)])
+    assert len(exact) == cap
+    assert exact[0] == "Event 0" and exact[-1] == f"Event {cap - 1}"
+
+    bomb = summarize_calendar_parts([_many_events(500)])
+    assert len(bomb) == cap
+    assert bomb[-1] == f"Event {cap - 1}"
+
+
+def test_calendar_huge_summary_truncated() -> None:
+    from dead_letter.core import calendar as calendar_module
+
+    cap = calendar_module.MAX_CALENDAR_SUMMARY_CHARS
+    assert cap == 500
+    ics = (
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:1\r\n"
+        f"SUMMARY:{'X' * 2000}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    summaries = summarize_calendar_parts([ics])
+    assert summaries == ["X" * cap]

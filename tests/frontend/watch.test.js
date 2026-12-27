@@ -72,7 +72,35 @@ async function createWatchStore(fetchImpl, requestLog = null) {
     opInfo: [],
     stopPolling() {},
     startPolling() {},
-    resetState() {},
+    resetState() {
+      if (this.activeCancelController) {
+        this.activeCancelController.abort();
+        this.activeCancelController = null;
+      }
+      this.cancelInFlight = false;
+      this.clearOpMessages();
+      this.id = "";
+      this.origin = "";
+      this.kind = "eml";
+      this.mbox = null;
+      this.status = "";
+      this.outputLocation = null;
+      this.diagnostics = null;
+      this.recoveryActions = [];
+      this.diagnosticsOpen = false;
+      this.reportPath = null;
+      this.cancelRequested = false;
+      this.resumable = false;
+      this.resumeError = "";
+      this.resumeErrorId = "";
+      this.resumedRun = false;
+      this.progress = { total: 0, completed: 0, failed: 0, current: null };
+      this.summary = { written: 0, skipped: 0, errors: 0 };
+      this.errors = [];
+      this.timestamps = { created_at: null, started_at: null, finished_at: null };
+      this.pendingWatchJobId = "";
+      this.pendingWatchJobStatus = "";
+    },
     clearOpMessages() {},
     setOpError(message) {
       this.opErrors = [message];
@@ -518,4 +546,45 @@ test("a visible page does not restart watch polling that was stopped", async (t)
   await settleWatch();
   assert.equal(requests.length, 0);
   assert.equal(intervals.size, 0);
+});
+
+test("adoptWatchJob() delegates reset to jobStore.resetState() so stale resumable state cannot leak", async () => {
+  const { watch, stores } = await createWatchStore();
+  let resetCalls = 0;
+  let startedPolling = 0;
+  stores.job.id = "mbox-old";
+  stores.job.kind = "mbox";
+  stores.job.status = "failed";
+  stores.job.resumable = true;
+  stores.job.resumeError = "disk full";
+  stores.job.resumeErrorId = "mbox-old";
+  stores.job.resumedRun = true;
+  stores.job.resetState = function resetState() {
+    resetCalls += 1;
+    this.id = "";
+    this.origin = "";
+    this.kind = "eml";
+    this.mbox = null;
+    this.status = "";
+    this.resumable = false;
+    this.resumeError = "";
+    this.resumeErrorId = "";
+    this.resumedRun = false;
+    this.pendingWatchJobId = "";
+    this.pendingWatchJobStatus = "";
+  };
+  stores.job.startPolling = () => { startedPolling += 1; };
+
+  watch.adoptWatchJob("watch-new", "queued");
+
+  assert.equal(resetCalls, 1);
+  assert.equal(stores.job.id, "watch-new");
+  assert.equal(stores.job.origin, "watch");
+  assert.equal(stores.job.kind, "eml");
+  assert.equal(stores.job.status, "queued");
+  assert.equal(stores.job.resumable, false);
+  assert.equal(stores.job.resumeError, "");
+  assert.equal(stores.job.resumeErrorId, "");
+  assert.equal(stores.job.resumedRun, false);
+  assert.equal(startedPolling, 1);
 });
