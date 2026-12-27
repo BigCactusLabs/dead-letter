@@ -131,6 +131,9 @@ class StreamingReport:
                     os.close(fd)
                 except OSError:
                     pass
-            Path(temporary).unlink(missing_ok=True)
+            try:
+                Path(temporary).unlink(missing_ok=True)
+            except OSError:
+                pass
             raise
         return target

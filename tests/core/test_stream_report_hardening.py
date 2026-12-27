@@ -134,9 +134,9 @@ def test_finish_closes_fd_and_unlinks_temp_when_fdopen_raises(tmp_path, monkeypa
 
     def tracking_close(fd: int) -> None:
         closed.append(fd)
+        real_close(fd)
         if close_raises:
             raise OSError(errno.EBADF, "already closed")
-        real_close(fd)
 
     def failing_fdopen(_fd: int, *_args, **_kwargs):
         raise OSError("injected fdopen failure")
@@ -144,7 +144,6 @@ def test_finish_closes_fd_and_unlinks_temp_when_fdopen_raises(tmp_path, monkeypa
     monkeypatch.setattr(stream_report.os, "fdopen", failing_fdopen)
     monkeypatch.setattr(stream_report.os, "close", tracking_close)
 
-    # Track the fd mkstemp returned if close_raises skips real_close so we don't leak it in the test.
     allocated_fds: list[int] = []
     real_mkstemp = stream_report.tempfile.mkstemp
 
@@ -161,8 +160,8 @@ def test_finish_closes_fd_and_unlinks_temp_when_fdopen_raises(tmp_path, monkeypa
             with pytest.raises(OSError, match="injected fdopen failure"):
                 finish(report, tmp_path)
     finally:
-        if close_raises:
-            for fd in allocated_fds:
+        for fd in allocated_fds:
+            if fd not in closed:
                 try:
                     real_close(fd)
                 except OSError:
@@ -170,3 +169,19 @@ def test_finish_closes_fd_and_unlinks_temp_when_fdopen_raises(tmp_path, monkeypa
 
     assert closed == allocated_fds
     assert list(tmp_path.iterdir()) == []
+
+
+def test_finish_does_not_mask_original_error_when_unlink_fails(tmp_path, monkeypatch):
+    def failing_fdopen(_fd: int, *_args, **_kwargs):
+        raise OSError("injected fdopen failure")
+
+    def failing_unlink(self, *args, **kwargs):
+        raise PermissionError("file in use")
+
+    monkeypatch.setattr(stream_report.os, "fdopen", failing_fdopen)
+    monkeypatch.setattr(stream_report.Path, "unlink", failing_unlink)
+
+    with StreamingReport() as report:
+        report.append({"source": "one", "output": "one.md", "success": True})
+        with pytest.raises(OSError, match="injected fdopen failure"):
+            finish(report, tmp_path)
