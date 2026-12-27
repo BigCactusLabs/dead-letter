@@ -1440,3 +1440,54 @@ async def test_watch_ignores_dot_underscore_vanishing_before_stat_in_stability_c
     assert status.failed_events == 0
     assert status.last_error is None
     assert status.jobs_created == 0
+
+
+@pytest.mark.anyio
+async def test_reserve_upload_releases_reindexed_key_after_watch_start(
+    browser: FilesystemBrowser, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import dead_letter.backend.watch as watch_mod
+
+    mail = (browser.root / "mail").resolve()
+    alias_root = browser.root / "mail-alias"
+    alias_root.symlink_to(mail)
+    upload = mail / "reindexed.eml"
+    other = mail / "other.eml"
+
+    async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
+        await stop_event.wait()
+        if False:  # pragma: no cover - async generator marker
+            yield set()
+
+    # Force _registration_path to return the symlink spelling so Watch startup
+    # reindexes reserved uploads to a different key spelling than Path.resolve().
+    monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
+    monkeypatch.setattr(watch_mod, "_registration_path", lambda _resolved: alias_root)
+
+    manager = WatchManager(browser=browser)
+    old_key = upload
+    new_key = alias_root / "reindexed.eml"
+    assert old_key != new_key
+
+    with manager.reserve_upload(other):
+        with manager.reserve_upload(upload):
+            assert manager._is_reserved_upload(old_key)
+            await manager.start("mail", {}, _NoopJobManager())
+            try:
+                assert manager._is_reserved_upload(new_key)
+            except BaseException:
+                await manager.stop()
+                raise
+        # After the inner reservation exits, only `other` remains reserved;
+        # neither old_key nor new_key stays stuck in _upload_path_keys.
+        assert not manager._is_reserved_upload(new_key)
+        assert not manager._is_reserved_upload(old_key)
+        assert old_key not in manager._upload_path_keys
+        assert new_key not in manager._upload_path_keys
+        assert manager._is_reserved_upload(alias_root / "other.eml")
+
+    try:
+        assert not manager._upload_paths
+        assert not manager._upload_path_keys
+    finally:
+        await manager.stop()

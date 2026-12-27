@@ -325,18 +325,22 @@ class WatchManager:
     @contextmanager
     def reserve_upload(self, path: Path) -> Iterator[None]:
         """Cover a visible upload for the entire copy, even across Watch startup."""
-        key = self._key(path)
         self._upload_paths[path] += 1
-        self._upload_path_keys[key] += 1
+        self._upload_path_keys[self._key(path)] += 1
         try:
             yield
         finally:
             self._upload_paths[path] -= 1
             if not self._upload_paths[path]:
                 del self._upload_paths[path]
-            self._upload_path_keys[key] -= 1
-            if not self._upload_path_keys[key]:
-                del self._upload_path_keys[key]
+            if not self._upload_paths:
+                self._upload_path_keys.clear()
+            else:
+                current_key = self._key(path)
+                if self._upload_path_keys[current_key] <= 1:
+                    self._upload_path_keys.pop(current_key, None)
+                else:
+                    self._upload_path_keys[current_key] -= 1
             # A final change may still be in the filesystem event queue.
             self._remember_recent_path(path)
 
