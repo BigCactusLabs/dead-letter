@@ -1520,3 +1520,65 @@ test("upload progress waiting in the throttle is applied before an error or abor
     assert.equal(assigned.length, count, `no timer fires after ${finish}`);
   }
 });
+
+test("handleStartFailure() surfaces structured 413 and 422 MBOX errors", async () => {
+  const { job } = await createUploadStore();
+
+  const res413 = await job.handleStartFailure({
+    status: 413,
+    async json() {
+      return { errors: [{ path: "archive.mbox", code: "mbox_too_large", message: "Archive exceeds 16 GiB limit" }] };
+    },
+  });
+  assert.deepEqual(res413, { ok: false, formErrors: ["archive.mbox: Archive exceeds 16 GiB limit"] });
+  assert.deepEqual(job.opErrors, ["archive.mbox: Archive exceeds 16 GiB limit"]);
+
+  job.clearOpMessages();
+  const res422 = await job.handleStartFailure({
+    status: 422,
+    async json() {
+      return { errors: [{ path: "options.member", code: "invalid_request", message: "member only applies to compressed archives" }] };
+    },
+  });
+  assert.deepEqual(res422, {
+    ok: false,
+    formErrors: ["options.member: member only applies to compressed archives"],
+  });
+});
+
+test("pollingStopped tracks repeated transient poll failures and clears on resumePolling()", async () => {
+  const { job } = await createUploadStore();
+  job.id = "job-123";
+  job.status = "running";
+  job.pollHandle = 1;
+  assert.equal(job.pollingStopped, false);
+
+  job.noteTransientPollFailure("Temporary outage.");
+  assert.equal(job.pollingStopped, false);
+  job.noteTransientPollFailure("Temporary outage.");
+  assert.equal(job.pollingStopped, false);
+  job.noteTransientPollFailure("Temporary outage.");
+  assert.equal(job.pollingStopped, true);
+  assert.equal(job.pollHandle, null);
+  assert.match(job.opErrors[0], /Resume Polling/);
+
+  job.startPolling = () => { job.pollingStopped = false; };
+  job.resumePolling();
+  assert.equal(job.pollingStopped, false);
+});
+
+test("clearActiveUpload() aborts active XHR and clears pending progressTimer", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const { job } = await createUploadStore();
+  const pending = job.uploadMbox(ARCHIVE_FILE, {});
+  const xhr = await nextXhr();
+  xhr.upload.onprogress({ loaded: 1, total: 10, lengthComputable: true });
+  xhr.upload.onprogress({ loaded: 4, total: 10, lengthComputable: true });
+  assert.notEqual(job.activeUploadProgressTimer, null);
+
+  job.clearActiveUpload();
+  assert.equal(xhr.aborted, true);
+  assert.equal(job.activeUploadProgressTimer, null);
+  assert.equal(job.activeUpload, null);
+  assert.deepEqual(await pending, { ok: false, cancelled: true });
+});
