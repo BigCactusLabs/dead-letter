@@ -159,7 +159,7 @@ async def analyze_directory(
     items = [{"source": path.relative_to(source).as_posix(),
               "output": target.relative_to(output).as_posix(),
               "outcome": "not_started", "error_code": None}
-             for path, target in zip(files, targets)]
+             for path, target in zip(files, targets, strict=True)]
     summary = {
         "schema_version": 1, "artifact_type": "directory_analysis",
         "status": "completed", "stop_reason": None,
@@ -336,7 +336,7 @@ async def analyze_directory(
                 # Re-check just before the first filesystem touch for this item.
                 if _contained_parent(targets[index], root, source) is None:
                     raise AnalysisError("analysis_output_outside_root")
-                targets[index].parent.mkdir(parents=True, exist_ok=True)
+                targets[index].parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 result = await analyze_to_sidecar(
                     files[index], targets[index], provider=provider, allow_remote=True,
                     profile_name=profile_name, focus_identity=focus_identity,

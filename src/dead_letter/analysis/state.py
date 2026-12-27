@@ -1,7 +1,7 @@
 """Deterministic state assembly from already-normalized, caller-supplied evidence.
 
-This module is not an EML parser and does not read files. The future core snapshot
-adapter must supply these records from the existing normalization pipeline.
+This module is not an EML parser and does not read files. Callers (including
+``dead_letter.analysis.eml``) supply these records from the normalization pipeline.
 """
 
 from __future__ import annotations

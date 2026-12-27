@@ -1133,3 +1133,44 @@ def test_output_computation_oserror_is_safe_error(
     assert json.loads(captured.err)["error_code"] == "analysis_output_invalid"
     assert "PRIVATE_DESTINATION_DETAIL" not in captured.err
     assert not calls
+
+
+def test_publish_fallback_closes_target_fd_when_fstat_fails(tmp_path, monkeypatch):
+    import os
+
+    target = tmp_path / "out.analysis.json"
+    opened_fds: list[int] = []
+    closed_fds: list[int] = []
+    real_open = os.open
+    real_fstat = os.fstat
+    real_close = os.close
+
+    def deny_link(_src, _dst):
+        raise OSError(errno.ENOTSUP, "no hard links")
+
+    def track_open(path, flags, mode=0o777):
+        fd = real_open(path, flags, mode)
+        if str(path) == str(target):
+            opened_fds.append(fd)
+        return fd
+
+    def fail_target_fstat(fd):
+        if fd in opened_fds:
+            raise OSError(errno.EIO, "fstat failed")
+        return real_fstat(fd)
+
+    def track_close(fd):
+        if fd in opened_fds:
+            closed_fds.append(fd)
+        return real_close(fd)
+
+    monkeypatch.setattr(os, "link", deny_link)
+    monkeypatch.setattr(os, "open", track_open)
+    monkeypatch.setattr(os, "fstat", fail_target_fstat)
+    monkeypatch.setattr(os, "close", track_close)
+
+    with pytest.raises(OSError, match="fstat failed"):
+        sidecar._publish(target, {"ok": True})
+
+    assert len(opened_fds) == 1
+    assert closed_fds == opened_fds
