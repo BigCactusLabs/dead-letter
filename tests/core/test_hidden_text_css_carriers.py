@@ -1117,3 +1117,197 @@ def test_reason_labels_and_counts_across_carriers() -> None:
 ])
 def test_small_nonzero_scale(style: str) -> None:
     _assert_stripped(f'<div style="{style}">{PAYLOAD}</div>', REASON_TRANSFORM_SCALE_LOW)
+
+
+@pytest.mark.parametrize("style", [
+    "clip-path:xywh(0 0 0 0)",
+    "clip-path:xywh(10px 10px 0 50px)",
+    "clip-path:xywh(10px 10px 50px 0%)",
+    "clip-path:xywh(0 0 calc(0px) 10px)",
+    "clip-path:rect(0 0 0 0)",
+    "clip-path:rect(10px 10px 10px 10px)",
+    "clip-path:rect(10px 100px 10px 0)",
+    "clip-path:rect(100% 100% auto auto)",
+])
+def test_clip_path_shapes_zero_area_hidden(style: str) -> None:
+    html = f'<p>{KEEP}</p><div style="{style}">{PAYLOAD}</div>'
+    assert may_contain_hidden_html(html)
+    cleaned, stats = _strip(html)
+    assert PAYLOAD not in cleaned
+    assert KEEP in cleaned
+    assert "css_clip_hidden" in stats.reasons
+
+
+@pytest.mark.parametrize("style", [
+    "clip-path:xywh(0 0 20px 20px)",
+    "clip-path:xywh(10% 10% 50% 50% round 4px)",
+    "clip-path:rect(0 100% 100% 0)",
+    "clip-path:rect(auto auto auto auto)",
+    "clip-path:rect(0 50px 50px 0)",
+])
+def test_clip_path_shapes_nonzero_area_kept(style: str) -> None:
+    html = f'<p>{KEEP}</p><div style="{style}">{PAYLOAD}</div>'
+    cleaned, stats = _strip(html)
+    assert PAYLOAD in cleaned
+    assert KEEP in cleaned
+    assert stats.count == 0
+
+
+@pytest.mark.parametrize("style", [
+    "mask-image:linear-gradient(transparent, transparent)",
+    "mask-image:linear-gradient(rgba(0,0,0,0), rgba(255,255,255,0))",
+    "mask-image:radial-gradient(transparent, transparent)",
+    "mask-image:repeating-linear-gradient(transparent 0, transparent 10px)",
+    "-webkit-mask-image:linear-gradient(transparent, transparent)",
+    "mask:linear-gradient(transparent, transparent) no-repeat",
+    "-webkit-mask:linear-gradient(transparent, transparent) center / 100% 100%",
+    "mask-image:linear-gradient(transparent, transparent);mask-image:invalid-value",
+])
+def test_transparent_mask_gradient_hidden(style: str) -> None:
+    html = f'<p>{KEEP}</p><div style="{style}">{PAYLOAD}</div>'
+    assert may_contain_hidden_html(html)
+    cleaned, stats = _strip(html)
+    assert PAYLOAD not in cleaned
+    assert KEEP in cleaned
+    assert REASON_OPACITY_ZERO in stats.reasons
+
+
+@pytest.mark.parametrize("html", [
+    f'<div style="mask-image:linear-gradient(transparent, black)">{PAYLOAD}</div>',
+    f'<div style="mask-image:linear-gradient(rgba(0,0,0,0), rgba(0,0,0,0.5))">{PAYLOAD}</div>',
+    f'<div style="mask-image:linear-gradient(transparent, transparent);mask-image:none">{PAYLOAD}</div>',
+    f'<div style="-webkit-mask-image:linear-gradient(transparent, transparent);mask-image:none">{PAYLOAD}</div>',
+    f'<div style="mask-image:linear-gradient(transparent, transparent);mask:none">{PAYLOAD}</div>',
+    f'<div style="mask-image:url(mask.png)">{PAYLOAD}</div>',
+    f'<div style="mask-image:var(--m)">{PAYLOAD}</div>',
+    f'<div style="mask-image:linear-gradient(transparent, black), linear-gradient(transparent, transparent)">{PAYLOAD}</div>',
+])
+def test_visible_or_overridden_mask_kept(html: str) -> None:
+    cleaned, stats = _strip(f"<p>{KEEP}</p>{html}")
+    assert PAYLOAD in cleaned
+    assert KEEP in cleaned
+    assert stats.count == 0
+
+
+def test_transparent_mask_hides_subtree_against_descendant_none() -> None:
+    html = (
+        f'<p>{KEEP}</p>'
+        f'<div style="mask-image:linear-gradient(transparent, transparent)">'
+        f'<span style="mask-image:none">{PAYLOAD}</span></div>'
+    )
+    cleaned, stats = _strip(html)
+    assert PAYLOAD not in cleaned
+    assert KEEP in cleaned
+    assert REASON_OPACITY_ZERO in stats.reasons
+
+
+@pytest.mark.parametrize("style", [
+    "transform:translate(-9999px, 0)",
+    "transform:translateX(-9999px)",
+    "transform:translateY(-9999px)",
+    "transform:translate3d(-9999px, 0, 0)",
+    "translate:-9999px 0",
+    "transform:matrix(1, 0, 0, 1, -9999, 0)",
+    "transform:matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -9999, 0, 0, 1)",
+    "margin-left:-9999px",
+    "margin-top:-9999px",
+    "margin:-9999px 0 0 0",
+])
+def test_offscreen_transform_and_margin_hidden(style: str) -> None:
+    html = f'<p>{KEEP}</p><div style="{style}">{PAYLOAD}</div>'
+    assert may_contain_hidden_html(html)
+    cleaned, stats = _strip(html)
+    assert PAYLOAD not in cleaned
+    assert KEEP in cleaned
+    assert stats.count > 0
+
+
+@pytest.mark.parametrize("html", [
+    f'<div style="transform:translate(10px, 0)">{PAYLOAD}</div>',
+    f'<div style="transform:translate(-9999px, 0)"><div style="transform:translate(9999px, 0)">{PAYLOAD}</div></div>',
+    f'<div style="transform:translate(-9999px, 0) rotate(180deg)">{PAYLOAD}</div>',
+    f'<div style="margin-left:-10px">{PAYLOAD}</div>',
+    f'<div style="margin:auto">{PAYLOAD}</div>',
+    f'<div style="margin-left:-100%">{PAYLOAD}</div>',
+    f'<span style="margin-top:-9999px">{PAYLOAD}</span>',
+])
+def test_benign_transform_and_margin_kept(html: str) -> None:
+    cleaned, stats = _strip(f"<p>{KEEP}</p>{html}")
+    assert PAYLOAD in cleaned
+    assert KEEP in cleaned
+    assert stats.count == 0
+
+
+@pytest.mark.parametrize("style", [
+    "background:linear-gradient(white, white);color:white",
+    "background:linear-gradient(white, white) no-repeat;color:white",
+    "background:linear-gradient(white, white) no-repeat 0 0 / 100% 100%;color:white",
+    "background-size:1px 1px;background:linear-gradient(white, white);color:white",
+    "background-image:linear-gradient(#ffffff, #fefefe);color:#fff",
+    "background-color:white;color:light-dark(white, white)",
+    "background-color:white;color:color-mix(in srgb, white 100%, black 0%)",
+    "background-color:white;color:color-mix(in srgb, #fff, #fefefe)",
+])
+def test_uniform_gradient_and_unambiguous_color5_hidden(style: str) -> None:
+    html = f'<p>{KEEP}</p><div style="{style}">{PAYLOAD}</div>'
+    assert may_contain_hidden_html(html)
+    cleaned, stats = _strip(html)
+    assert PAYLOAD not in cleaned
+    assert KEEP in cleaned
+    assert stats.count > 0
+
+
+@pytest.mark.parametrize("style", [
+    "background:linear-gradient(red, blue);color:red",
+    "background:linear-gradient(white, white) no-repeat center / 1px 1px black;color:white",
+    "background:linear-gradient(white, white) no-repeat 50px 0 black;color:white",
+    "background:linear-gradient(white, white) 0 0 / 0 0 black;color:white",
+    "background-color:black;background-image:linear-gradient(white, white);background-size:1px 1px;background-repeat:no-repeat;color:white",
+    "background:linear-gradient(white, white) black;background-size:0 0;color:white",
+    "background-image:linear-gradient(white, white);background-repeat:repeat-x;background-color:black;color:white",
+    "background-image:linear-gradient(white, white);background-repeat:no-repeat;background-position-x:20px;background-color:black;color:white",
+    "background-image:linear-gradient(white, white);background-repeat:no-repeat;background-attachment:fixed;background-color:black;color:white",
+    "background-image:linear-gradient(white, white);background-size:var(--sz);background-color:black;color:white",
+    "background-color:white;color:light-dark(white, black)",
+    "background-color:white;color:color-mix(in srgb, red, blue)",
+    "background-color:white;color:color-mix(in srgb, white 50%, black 50%)",
+    "background-color:white;color:color-mix(in srgb, white 40%, white 40%)",
+])
+def test_ambiguous_gradient_and_color5_kept(style: str) -> None:
+    cleaned, stats = _strip(f'<p>{KEEP}</p><div style="{style}">{PAYLOAD}</div>')
+    assert PAYLOAD in cleaned
+    assert KEEP in cleaned
+    assert stats.count == 0
+
+
+@pytest.mark.parametrize("style", [
+    "clip-path:xywh(garbage garbage 0 0)",
+    "clip-path:xywh(0 0 -1px 0)",
+    "clip-path:xywh(0 0 0 0 round garbage)",
+    "clip-path:xywh(0 0 0 0 round)",
+    "clip-path:xywh(0 0 0 0 round 4px /)",
+    "clip-path:xywh(0 0 0 0 round -2px)",
+    "clip-path:rect(0 0 0 0 round garbage)",
+    "clip-path:rect(0 0 0 0 round 4px / 2px / 1px)",
+    "clip-path:rect(0, 0, 0, 0)",
+    "clip-path:xywh(0 0 var(--w) 0)",
+])
+def test_malformed_xywh_and_rect_clip_path_kept(style: str) -> None:
+    cleaned, stats = _strip(f'<p>{KEEP}</p><div style="{style}">{PAYLOAD}</div>')
+    assert PAYLOAD in cleaned
+    assert KEEP in cleaned
+    assert stats.count == 0
+
+
+@pytest.mark.parametrize("style", [
+    "clip-path:xywh(0 0 0 0 round 4px)",
+    "clip-path:xywh(10px 20% 0px 50px round 4px / 2px)",
+    "clip-path:rect(0 0 0 0 round 4px)",
+    "clip-path:rect(10px 5px 50px 10px round 2px 4px)",
+])
+def test_valid_rounded_xywh_and_rect_clip_path_hidden(style: str) -> None:
+    html = f'<p>{KEEP}</p><div style="{style}">{PAYLOAD}</div>'
+    cleaned, stats = _strip(html)
+    assert PAYLOAD not in cleaned
+    assert KEEP in cleaned
+    assert stats.count > 0
