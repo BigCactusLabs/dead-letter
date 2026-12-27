@@ -18,9 +18,9 @@ capability in user-facing docs.
 
 ## Repo map
 
-- `src/dead_letter/core/` — MIME parse → sanitize → thread/zone → Markdown render; `mbox*.py` and `stream_report.py` stream `.mbox` imports through the same pipeline; `snapshot.py` exposes a read-only parsed snapshot for analysis; `hidden_text.py` strips hidden HTML and Unicode-tag text before sanitization (default on)
+- `src/dead_letter/core/` — MIME parse (`mime.py`, `_mime_source.py`, `_mime_epilogue.py`, `_mime_stub.py`) → sanitize → thread/zone → Markdown render; `mbox*.py` and `stream_report.py` stream `.mbox` imports through the same pipeline; `snapshot.py` exposes a read-only parsed snapshot for analysis; `hidden_text.py` (backed by `_hidden_css_*.py` and `_unicode_hidden.py`) strips hidden HTML, ANSI/control sequences, and invisible Unicode carriers before sanitization (default on)
 - `src/dead_letter/analysis/` — experimental BYOK semantic analysis: normalized evidence, profiles, result envelopes, and the opt-in TypeSafe provider; see [Experimental analysis](docs/reference/experimental-analysis.md) before widening it
-- `src/dead_letter/backend/` — CLI (`mbox_cli.py` for MBOX, `analysis_cli.py` for `analyze`), FastAPI API, upload publication (`_upload_publish.py`, `uploads.py`), job runner, watch, MCP, doctor
+- `src/dead_letter/backend/` — CLI (`mbox_cli.py` for MBOX, `analysis_cli.py` for `analyze`), FastAPI API (`api.py`, `_api_routes.py`), upload and report publication (`_upload_publish.py`, `uploads.py`, `_report_publish.py`), job runner, watch, MCP, doctor
 - `src/dead_letter/frontend/` — static Alpine.js ES modules; no build step
 - `benchmarks/` — token-cost benchmark (`run.py`) and manual runtime/memory benchmark (`perf.py`); `email_bench/` is the standalone Apache-2.0 head-to-head suite (its reports, raw engine outputs, and charts are committed: after changing its scorer or charts, run `python -m benchmarks.email_bench rescore` and `render --update-readme`, and keep `rescore --check` passing), `discovery_probe/` the opt-in AI discovery probe (offline `--dry-run` by default), `analysis_eval/` the offline analysis-profile evaluation
 - `plugin/` — Claude manifest, commands, context skill, exact MCP launcher pin
@@ -185,6 +185,7 @@ mechanics belong in the publishing guide.
 ## Pointers
 
 - [Runtime Contracts](docs/reference/v4-runtime-contracts.md) — hub for the core, HTTP API, CLI, and MCP contract pages (`docs/reference/contracts-*.md`)
+- [Enterprise Security](docs/reference/enterprise-security.md) — data residency, threat model, sandboxing, supply chain, and runtime dependency licenses
 - [Agent Discovery](docs/reference/agent-discovery.md) — portable skill, ARD, submissions
 - [Plugin testing](plugin/TESTING.md) — manual Claude Code/Cowork checks
 - [Brand & Style Guide](docs/brand/style-guide.md) — frontend design language
