@@ -246,6 +246,14 @@
           </div>
           <p class="mbox-note" x-show="$store.job.kind === 'mbox'" x-text="progressView.detail" x-cloak></p>
           <p class="mbox-note" x-show="mboxNotice" x-text="mboxNotice" x-cloak></p>
+          <div class="op-error-list" x-show="$store.job.opErrors.length" x-cloak>
+            <template x-for="(msg, idx) in $store.job.opErrors" :key="`conv-operr-${idx}`">
+              <div class="op-error-item" x-text="msg"></div>
+            </template>
+            <button type="button" class="btn-ghost op-resume-btn"
+                    x-show="$store.job.pollingStopped"
+                    @click="$store.job.resumePolling()">Resume Polling</button>
+          </div>
           <div class="converting-footer">
             <div class="result-counts" :class="{ 'is-hidden': $store.job.upload }">
               <span class="count-ok" x-text="`${$store.job.summary.written} written`"></span>
@@ -350,6 +358,9 @@
                 <template x-for="(msg, idx) in $store.job.opErrors" :key="`operr-${idx}`">
                   <div class="op-error-item" x-text="msg"></div>
                 </template>
+                <button type="button" class="btn-ghost op-resume-btn"
+                        x-show="$store.job.pollingStopped"
+                        @click="$store.job.resumePolling()">Resume Polling</button>
               </div>
               <div class="op-notice-list" x-show="$store.job.opInfo.length">
                 <template x-for="(msg, idx) in $store.job.opInfo" :key="`opinfo-${idx}`">
@@ -537,7 +548,7 @@
              :aria-hidden="(workspaceState !== 'settings').toString()">
           <div class="settings-header">
             <span class="settings-title">Settings</span>
-            <button class="settings-close" @click="settingsOpen = false">&#10005;</button>
+            <button class="settings-close" @click="cancelSettings()">&#10005;</button>
           </div>
 
           <div class="settings-grid">
@@ -763,7 +774,7 @@
           </div>
 
           <div class="settings-footer">
-            <button class="btn-ghost" @click="if (_savedOptions) options = { ..._savedOptions }; settingsOpen = false">Cancel</button>
+            <button class="btn-ghost" @click="cancelSettings()">Cancel</button>
             <button class="btn-primary"
                     :class="{ 'btn-primary--dirty': settingsDirty }"
                     @click="$store.settings.save().then(() => { if (!$store.settings.errors.length) { _savedOptions = { ...options }; _saveOptions() } })"

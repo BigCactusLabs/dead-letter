@@ -17,6 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `convert_mbox` cancellation/progress, redacted MCP diagnostics, and the
   0.5.0 MIME, hidden-text, and Markdown-escaping fixes.
 
+### Fixed
+
+- Web UI: clear stale resumable MBOX state when adopting a Watch job, surface
+  structured `413` and `422` MBOX creation errors instead of a generic backend
+  error, render the `Resume Polling` recovery button when polling stops after
+  repeated failures, abort in-flight XHR uploads on teardown, and restore both
+  options and folder paths when dismissing Settings via Cancel, `×`, or Escape.
+
 ## [0.5.0] - 2026-12-25
 
 ### Added
