@@ -180,7 +180,7 @@ _WHITESPACE_RE = re.compile(r"\s+")
 
 def normalize_marker_text(text: str) -> str:
     """Replace no-break spaces with spaces; string length is unchanged."""
-    return text.replace(" ", " ")
+    return text.replace("\u00a0", " ")
 
 
 def is_forward_marker_line(line: str) -> bool:

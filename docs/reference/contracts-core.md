@@ -2,7 +2,7 @@
 title: dead-letter Core Conversion Contract
 doc_type: reference
 status: canonical
-last_updated: 2026-12-17
+last_updated: 2026-12-26
 audience:
   - maintainers
   - contributors
@@ -128,7 +128,7 @@ its [cancellation limits](contracts-mcp.md#mcp-server-dead_letterbackendmcp_serv
 - `embed_inline_images`
 - `include_all_headers`
 - `include_raw_html`
-- `no_calendar_summary` — omits the front matter `calendar` summaries of `text/calendar` and `application/ics` parts, including unnamed invites in `multipart/alternative`; their payloads are then not decoded. Calendar parts stay listed (and written in bundles) as attachments either way. With summaries enabled, a part larger than 2 MiB (2,097,152 decoded bytes) is not parsed or summarized, and diagnostics add a `calendar_summary_skipped` warning. When an event's `DTSTART` cannot be read as a date, the event is summarized without dates (a readable `DTEND` is not shown on its own); when only its `DTEND` cannot be read, the start is kept. Both cases add a `calendar_date_unreadable` warning. A repeated `DTSTART` or `DTEND`, or a value that is not a single date (such as `VALUE=PERIOD`), is left out of the summary without that warning. A repeated `SUMMARY` uses its first value. Calendar text is decoded with the part's `charset` parameter; a missing, unknown or non-text charset decodes as UTF-8 with replacement characters. With `strip_hidden_text`, invisible characters are removed from the calendar text by the rules for header values before it is parsed, and those in every `SUMMARY`, `DTSTART` and `DTEND` line of an event, also a repeated one that is not shown, are counted in `stripped_hidden_text`. None of these cases fails the conversion.
+- `no_calendar_summary` — omits the front matter `calendar` summaries of `text/calendar` and `application/ics` parts, including unnamed invites in `multipart/alternative`; their payloads are then not decoded. Calendar parts stay listed (and written in bundles) as attachments either way. With summaries enabled, a part larger than 2 MiB (2,097,152 decoded bytes) is not parsed or summarized, and diagnostics add a `calendar_summary_skipped` warning. Each calendar part summarizes at most 250 `VEVENT` components (`MAX_CALENDAR_EVENTS`), and each `SUMMARY` value is truncated to at most 500 characters (`MAX_CALENDAR_SUMMARY_CHARS`). When an event's `DTSTART` cannot be read as a date, the event is summarized without dates (a readable `DTEND` is not shown on its own); when only its `DTEND` cannot be read, the start is kept. Both cases add a `calendar_date_unreadable` warning. A repeated `DTSTART` or `DTEND`, or a value that is not a single date (such as `VALUE=PERIOD`), is left out of the summary without that warning. A repeated `SUMMARY` uses its first value. Calendar text is decoded with the part's `charset` parameter; a missing, unknown or non-text charset decodes as UTF-8 with replacement characters. With `strip_hidden_text`, invisible characters are removed from the calendar text by the rules for header values before it is parsed, and those in every `SUMMARY`, `DTSTART` and `DTEND` line of an event, also a repeated one that is not shown, are counted in `stripped_hidden_text`. None of these cases fails the conversion.
 - `allow_fallback_on_html_error`
 - `allow_html_repair_on_panic`
 - `delete_eml`

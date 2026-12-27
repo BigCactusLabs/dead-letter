@@ -7,7 +7,7 @@ import re
 from email import policy
 from email.message import Message
 from email.policy import Policy
-from functools import cache
+from functools import cache, lru_cache
 
 # Python lists these with its text codecs, but no mail text is in one: two encode
 # domain names and one refuses all input. Decoding punycode, unlike every other
@@ -23,6 +23,8 @@ _MAX_PARAMETERS = 50
 
 _WORD_LABEL_RE = re.compile(r"=\?([^?]*)\?(?=[bBqQ]\?)")
 _PARAMETER_HEADERS = frozenset({"content-type", "content-disposition"})
+_CACHEABLE_FETCH_HEADERS = frozenset({"content-type", "content-disposition", "content-transfer-encoding"})
+_MAX_CACHED_FETCH_LEN = 256
 # One parameter with the ";" before it, split where Message.get_params() splits.
 _PARAMETER_RE = re.compile(r"""(?:^|;)(?:[^;"\\]|\\"?|"(?:[^"\\]|\\"?)*+"?)*+""")
 _COMMENT_MARK_RE = re.compile(r'\\.|["()]', re.DOTALL)
@@ -223,6 +225,14 @@ def _unfolded(value: str) -> str:
     return text if text.isascii() else text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
+@lru_cache(maxsize=512)
+def _cached_mail_policy_fetch(name: str, value: str) -> str:
+    try:
+        return policy.EmailPolicy.header_fetch_parse(MAIL_POLICY, name, value)  # pyright: ignore[reportArgumentType]  # MAIL_POLICY inherits EmailPolicy.
+    except (LookupError, ValueError):
+        return _unfolded(value)
+
+
 class _BoundingPolicy(Policy):
     """Mixin: bound header values as they are parsed, and write them back as they were.
 
@@ -234,6 +244,13 @@ class _BoundingPolicy(Policy):
         return name, bounded_header(name, value)
 
     def header_fetch_parse(self, name: str, value: str) -> str:
+        if (
+            self is MAIL_POLICY
+            and type(value) is str
+            and len(value) <= _MAX_CACHED_FETCH_LEN
+            and name.lower() in _CACHEABLE_FETCH_HEADERS
+        ):
+            return _cached_mail_policy_fetch(name, value)
         if isinstance(self, policy.EmailPolicy) and len(value) > _MAX_HEADER and not hasattr(value, "name"):
             # The header parser of these policies copies the rest of the value for each word.
             return _unfolded(value)
