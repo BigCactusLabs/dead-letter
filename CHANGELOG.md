@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Python `convert_bytes()` and `convert_stream()` convert one message in memory.
+  They never open, stat, create or delete a message, output or temporary file;
+  the Python runtime can still load its own data, such as codecs or `zoneinfo`.
+  They return a `ConversionOutput` with the Markdown, structured `metadata`
+  (addresses, date, message IDs, Gmail labels), diagnostics and, on request,
+  attachment bytes. Input is limited to 64 MiB by default. A message that cannot be converted returns an `error_code` instead of
+  raising. Address and message-ID lists are bounded; a longer one adds a
+  `metadata_truncated` warning. A malformed or ambiguous address keeps its text
+  as `name` and never gives an `address`. Encoded words labeled `punycode`, `idna`
+  or `undefined` are read as UTF-8, as in the subject.
+- `ConvertOptions.from_preset()` applies the presets of the CLI and MCP server in
+  Python, with strictly typed overrides. `ConvertOptions()` defaults are
+  unchanged.
+- `iter_convert_dir()` yields the results of `convert_dir()` one file at a time.
+  Stopping early leaves the remaining files untouched. The directory is listed at
+  the call, which also reads the first 4 bytes of each `._*.eml` file. A file
+  replaced since then is neither read nor deleted. On a filesystem without inode
+  numbers only a changed path is noticed, so `delete_eml=True` is refused there.
+  As in `convert()`, the check before a deletion and the deletion are not atomic.
+- `dead-letter convert - --stdout` reads one `.eml` message from stdin. MBOX and
+  archive data on stdin is refused after a check of its signature or of a first
+  `From ` line of up to 64 KiB, and `-` without `--stdout` exits `2`.
+
 ### Security
 
 - Tighten `embed_inline_images=True` `data:` URI rewriting across both `img`

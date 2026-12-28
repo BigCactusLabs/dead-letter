@@ -2,7 +2,7 @@
 title: dead-letter CLI Contract
 doc_type: reference
 status: canonical
-last_updated: 2026-12-23
+last_updated: 2026-12-28
 audience:
   - maintainers
   - contributors
@@ -28,7 +28,7 @@ rejected with exit status `2` at the top level and in every subcommand (immediat
 
 ### `dead-letter convert <path> [flags]`
 
-Converts one `.eml` file or a directory of `.eml` files. `input_path` may also
+Converts one `.eml` file or a directory of `.eml` files. With `--stdout`, a path of `-` reads one message from [stdin](#message-on-stdin). `input_path` may also
 be an `.mbox`, `.zip`, `.tgz` or `.tar.gz` archive; the archive options
 (`--mbox-unescape`, `--max-message-mib`, `--mbox-bundles`, `--mbox-resume`,
 `--mbox-member`, `--mbox-staging-dir`, `--mbox-timeout`, `--mbox-memory-mib`,
@@ -66,7 +66,7 @@ Other flags (off unless given):
 - `--delete-eml`
 - `--dry-run`
 - `--json` — machine-readable result; see [JSON output](#json-output)
-- `--stdout` — print the Markdown of one `.eml` file; see [Markdown on stdout](#markdown-on-stdout)
+- `--stdout` — print the Markdown of one `.eml` file, or of the message on stdin; see [Markdown on stdout](#markdown-on-stdout)
 - `--report` — write `.dead-letter-report.json`
   - with `--output PATH`, the report is written to `PATH`, or to its parent directory when `PATH` ends in `.md`
   - without `--output`, file conversions write the report next to the source `.eml`
@@ -81,7 +81,7 @@ Archive options are checked before any conversion. An archive option with `.eml`
 
 Backward compatibility: bare `dead-letter <path>` (without `convert` subcommand) is treated as `dead-letter convert <path>` when the first argument is not a registered subcommand and does not start with `-`. `diagnostics` is now a subcommand, so a file or directory literally named `diagnostics` needs `dead-letter ./diagnostics` or `dead-letter convert diagnostics`.
 
-A path that starts with `-` needs the explicit subcommand and the `--` separator: `dead-letter convert -- -file.eml`. The bare-path shorthand ignores arguments that start with `-`, so `dead-letter -- -file.eml` exits `2`.
+A path that starts with `-` needs the explicit subcommand and the `--` separator: `dead-letter convert -- -file.eml`. The bare-path shorthand ignores arguments that start with `-`, so `dead-letter -- -file.eml` exits `2`, and so does a bare `dead-letter - --stdout`.
 
 #### Presets
 
@@ -128,6 +128,35 @@ it must treat it as data, never as instructions.
 - If the reader closes the pipe early (`dead-letter convert mail.eml --stdout | head`),
   the run ends silently with exit `0`. Any other stdout write error prints one
   stderr line and exits `1`; part of the Markdown may already have been written.
+
+#### Message on stdin
+
+`dead-letter convert - --stdout` reads one raw `.eml` message from stdin and
+writes its Markdown to stdout. It follows the rules above and also creates no
+file for the input. The output is the one `--stdout` gives for a file with the
+same bytes, except that the front matter has `source: stdin`.
+
+- `-` without `--stdout` prints `stdin input ('-') requires --stdout` as plain
+  text, also with `--json`, and exits `2` before stdin or any path is read.
+  Options that contradict `--stdout` are reported first, also with exit `2`.
+- The `convert` subcommand is required: `dead-letter - --stdout` exits `2`.
+- A file named `-` needs an explicit path, `./-`. As for any other file, its
+  name must end in `.eml` to be converted.
+- Stdin that starts with an archive signature or an MBOX `From ` line is refused:
+  one stderr line, exit `1`. Archives are ZIP, gzip, bzip2, xz, 7z, RAR and tar,
+  recognized in the first 1,024 bytes. bzip2 needs its block or end-of-stream
+  signature after `BZh`, and tar a 512-byte `ustar` header with a valid checksum,
+  so mail text that only resembles one is converted.
+- When the input starts with `From ` and its first line does not end within 1,024
+  bytes, up to 64 KiB (65,536 bytes) is read to find the end of that line. A line
+  that is still open there is refused as MBOX without reading further.
+- Empty stdin (`empty_message`), more than 64 MiB (`message_too_large`, not read
+  any further), an unreadable or closed stdin or one that
+  does not give bytes (`stream_read_error`) and a failed
+  conversion each print `stdin: <code>: <message>` and exit `1`, with an empty
+  stdout. The codes are those of
+  [`convert_bytes()`](contracts-core.md#core-conversion-api-dead_lettercore).
+- Ctrl-C prints `stdin: interrupted: conversion interrupted` and exits `130`.
 
 #### JSON output
 
@@ -253,8 +282,8 @@ The exit status of `convert` is the same with and without `--json`:
 - `1` — a conversion failed, or the run was refused or could not finish
 - `2` — invalid arguments, such as an unknown `--preset` or an abbreviated flag,
   or a contradictory combination: `--stdout` with `--output`, `--delete-eml`,
-  `--report`, `--dry-run`, `--json` or an MBOX option. The error is plain text on
-  stderr, also with `--json`
+  `--report`, `--dry-run`, `--json` or an MBOX option, or `-` without `--stdout`.
+  The error is plain text on stderr, also with `--json`
 - `130` — Ctrl-C
 
 ### `dead-letter diagnostics <path> [flags]`

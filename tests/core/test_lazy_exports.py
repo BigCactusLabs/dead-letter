@@ -27,14 +27,20 @@ CORE_EXPORTS = {
     "ArchiveLimits": "mbox_archive",
     "convert_mbox": "mbox_import",
     "convert_mbox_archive": "mbox_archive",
+    "AddressEntry": "types",
     "BundleResult": "types",
+    "ConversionOutput": "types",
     "ConvertOptions": "types",
     "ConvertResult": "types",
+    "EmailMetadata": "types",
     "ThreadMode": "types",
     "ThreadOrder": "types",
     "convert": "_pipeline",
+    "convert_bytes": "_pipeline",
     "convert_dir": "_pipeline",
+    "convert_stream": "_pipeline",
     "convert_to_bundle": "_pipeline",
+    "iter_convert_dir": "_pipeline",
 }
 
 
@@ -54,6 +60,8 @@ def _run_fresh(code: str) -> str:
         "import dead_letter.backend.cli; dead_letter.backend.cli.build_parser()",
         "from dead_letter.core.types import ConvertOptions",
         "from dead_letter import ConvertOptions, ThreadMode",
+        "from dead_letter import ConversionOutput, ConvertOptions",
+        "from dead_letter import ConvertOptions; ConvertOptions.from_preset('clean')",
     ],
 )
 def test_import_does_not_load_the_pipeline(statement: str) -> None:
@@ -110,6 +118,10 @@ def test_package_exports_match_core() -> None:
         else:
             assert value is getattr(dead_letter.core, name)
             assert vars(dead_letter)[name] is value  # cached
+
+
+def test_in_memory_and_streaming_api_is_exported_at_the_top_level() -> None:
+    assert {"ConversionOutput", "convert_bytes", "convert_stream", "iter_convert_dir"} <= set(dead_letter.__all__)
 
 
 @pytest.mark.parametrize("module", [dead_letter, dead_letter.core])

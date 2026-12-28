@@ -15,7 +15,7 @@ from collections.abc import Container, Generator, Iterator
 from dataclasses import dataclass, field, replace
 from html import unescape
 from pathlib import Path, PurePath, PureWindowsPath
-from typing import Any, Literal, cast
+from typing import Any, BinaryIO, Literal, cast
 from urllib.parse import unquote
 
 from dead_letter.core._html_parser import parse_html
@@ -32,6 +32,7 @@ from dead_letter.core.code_fences import CodeFenceVault, may_contain_fence
 from dead_letter.core.forwarding import split_forward_marker
 from dead_letter.core.html import html_has_italic_nodes, html_to_markdown, pre_only_text, unwrap_italic_tags
 from dead_letter.core._unicode_hidden import (
+    clean_header_value,
     clean_headers,
     clean_html,
     clean_identifier,
@@ -50,6 +51,7 @@ from dead_letter.core.html_to_markdown_adapter import _serialize_tree
 from dead_letter.core.image_filter import cid_url_target, filter_images_with_remaining_cids
 from dead_letter.core.mime import (
     CandidateChangedError,
+    _UNADDRESSABLE_RE,
     NotRegularFileError,
     _open_regular_file,
     is_appledouble_sidecar,
@@ -68,12 +70,18 @@ from dead_letter.core.slugs import slugify_subject
 from dead_letter.core.text_conversation import parse_email_replies
 from dead_letter.core.threads import build_zones
 from dead_letter.core.types import (
+    DEFAULT_MAX_MESSAGE_BYTES,
+    MAX_METADATA_ADDRESSES,
+    MAX_METADATA_MESSAGE_IDS,
+    AddressEntry,
     AttachmentPart,
     AttachmentRef,
     BundleResult,
     ConversationZone,
+    ConversionOutput,
     ConvertOptions,
     ConvertResult,
+    EmailMetadata,
     ParsedEmail,
     RenderedMarkdown,
     ReportPart,
@@ -82,6 +90,7 @@ from dead_letter.core.types import (
     ThreadMode,
     Zone,
     ZoneKind,
+    _empty_metadata,
 )
 from dead_letter.core.zone_cleanup import cleanup_zones
 
@@ -1460,6 +1469,17 @@ def _attachment_discarded_with_source_deleted_warning() -> dict[str, str]:
     }
 
 
+def _metadata_truncated_warning() -> dict[str, str]:
+    return {
+        "code": "metadata_truncated",
+        "message": (
+            f"an address header listed more than {MAX_METADATA_ADDRESSES} mailboxes or held overlong text, or a "
+            f"message-ID header listed more than {MAX_METADATA_MESSAGE_IDS} identifiers; metadata keeps the first ones"
+        ),
+        "severity": "warning",
+    }
+
+
 def _convert_error_metadata(exc: Exception) -> tuple[str | None, bool | None, bool | None]:
     if isinstance(exc, HtmlMarkdownFailure):
         return "html_markdown_failed", exc.plain_text_fallback_available, exc.html_repair_available
@@ -2412,6 +2432,258 @@ def _render_source(
     return result, markdown_document, opened
 
 
+_STREAM_CHUNK_BYTES = 65_536
+_MAX_SOURCE_NAME_LENGTH = 255
+
+
+def _checked_source_name(name: str) -> str:
+    """Refuse a name that is not one plain path component on every platform.
+
+    Checked as a string: a display name must never reach the filesystem.
+    """
+    if not name.strip():
+        raise ValueError("source_name must not be empty")
+    if len(name) > _MAX_SOURCE_NAME_LENGTH:
+        raise ValueError(f"source_name must be at most {_MAX_SOURCE_NAME_LENGTH} characters")
+    if name in {".", ".."} or any(char in name for char in "\x00/\\:\r\n"):
+        raise ValueError("source_name must be a plain file name without separators, ':', NUL or line breaks")
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("source_name must not contain surrogates") from None
+    return name
+
+
+def _memory_request(
+    source_name: str,
+    options: ConvertOptions | None,
+    preset: str | None,
+    max_bytes: int,
+    include_attachment_payloads: bool,
+) -> tuple[Path, ConvertOptions]:
+    """Check the arguments of an in-memory conversion; return its source label and options."""
+    if options is not None and not isinstance(options, ConvertOptions):
+        raise TypeError("options must be a ConvertOptions instance")
+    if options is not None and preset is not None:
+        raise ValueError(
+            "Pass either options or preset, not both; use ConvertOptions.from_preset(preset, ...) "
+            "to combine a preset with overrides."
+        )
+    if preset is not None:
+        options = ConvertOptions.from_preset(preset)
+    # Nothing is written or deleted, whatever the caller's options say.
+    effective = replace(options or ConvertOptions(), delete_eml=False, dry_run=False, report=False)
+    if type(max_bytes) is not int or max_bytes < 1:
+        raise ValueError("max_bytes must be a positive integer")
+    if type(include_attachment_payloads) is not bool:
+        raise TypeError("include_attachment_payloads must be a bool")
+    if type(source_name) is not str:
+        raise TypeError("source_name must be a str")
+    name = _checked_source_name(source_name)
+    if effective.strip_hidden_text:
+        # Removing characters can leave nothing, or a name such as "..".
+        name = _checked_source_name(clean_text(name, context="header").strip())
+    return Path(name), effective
+
+
+def _utf8_safe(text: str) -> str:
+    """``text`` with "?" for each lone surrogate, so it always encodes as UTF-8."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def _output_metadata(raw: dict[str, Any], parsed: ParsedEmail, options: ConvertOptions) -> EmailMetadata:
+    """Clean the structured headers by the rules front matter uses."""
+
+    def clean(name: str, value: str) -> str:
+        if options.strip_hidden_text:
+            value = clean_header_value(name, value)
+        return _utf8_safe(value).strip()
+
+    def addresses(name: str) -> list[AddressEntry]:
+        entries: list[AddressEntry] = []
+        for entry in raw[name]:
+            display, address = clean(name, entry["name"]), clean(name, entry["address"])
+            user, _, domain = address.rpartition("@")
+            # Cleaning can empty one side. Only a quoted local part holds white space or "@".
+            if (
+                not (user and domain)
+                or _UNADDRESSABLE_RE.search(domain)
+                or not user.startswith('"') and ("@" in user or _UNADDRESSABLE_RE.search(user))
+            ):
+                address = ""
+            if display or address:
+                entries.append({"name": display, "address": address})
+        return entries
+
+    def identifiers(key: str, name: str) -> list[str]:
+        return [token for value in raw[key] if (token := clean(name, value))]
+
+    return {
+        "from": addresses("from"),
+        "to": addresses("to"),
+        "cc": addresses("cc"),
+        "date": None if parsed.date is None else _utf8_safe(parsed.date),
+        "subject": _utf8_safe(parsed.subject),
+        "message_id": clean("message-id", raw["message_id"] or "") or None,
+        "in_reply_to": identifiers("in_reply_to", "in-reply-to"),
+        "references": identifiers("references", "references"),
+        "gmail_labels": clean("x-gmail-labels", raw["gmail_labels"] or "") or None,
+        "gmail_thread_id": clean("x-gm-thrid", raw["gmail_thread_id"] or "") or None,
+    }
+
+
+def _output_attachment_parts(parts: list[AttachmentPart], options: ConvertOptions) -> list[AttachmentPart]:
+    """Attachments with the names and labels a sender controls cleaned; payloads are exact."""
+    if not options.strip_hidden_text:
+        return parts
+    return [
+        replace(
+            part,
+            filename=_utf8_safe(part.filename),  # Its hidden characters went when the name was made safe.
+            content_type=_utf8_safe(clean_text(part.content_type, context="header")),
+            disposition=_utf8_safe(clean_text(part.disposition, context="header")),
+            # Rendering cleaned only the Content-IDs the outer message can refer to.
+            content_id=_utf8_safe(clean_identifier(part.content_id)) if part.content_id else None,
+        )
+        for part in parts
+    ]
+
+
+def _failed_output(
+    options: ConvertOptions, error_code: str, error: str, failure: HtmlMarkdownFailure | None = None,
+) -> ConversionOutput:
+    return ConversionOutput(
+        markdown=None,
+        metadata=_empty_metadata(),
+        attachments=[],
+        attachment_parts=[],
+        diagnostics=None,
+        hidden_text_stripped=options.strip_hidden_text,
+        success=False,
+        error=error,
+        error_code=error_code,
+        plain_text_fallback_available=None if failure is None else failure.plain_text_fallback_available,
+        html_repair_available=None if failure is None else failure.html_repair_available,
+    )
+
+
+def _too_large_output(options: ConvertOptions, max_bytes: int) -> ConversionOutput:
+    return _failed_output(options, "message_too_large", f"message exceeds max_bytes limit ({max_bytes} bytes)")
+
+
+def _convert_in_memory(
+    raw: bytes, source: Path, options: ConvertOptions, *, max_bytes: int, include_attachment_payloads: bool,
+) -> ConversionOutput:
+    """Convert already-checked input without using any message, output or temporary file."""
+    if not raw:
+        return _failed_output(options, "empty_message", "message input is empty")
+    if len(raw) > max_bytes:
+        return _too_large_output(options, max_bytes)
+    try:
+        parsed = parse_eml_bytes(
+            raw, source=source, _source_resolved=True, include_header_metadata=True,
+            clean_header_metadata=options.strip_hidden_text, **_parse_options(options, include_attachment_payloads),
+        )
+        raw_metadata = parsed.raw_header_metadata
+        assert raw_metadata is not None  # Requested above.
+        _result, parsed, rendered, diagnostics = _build_rendered_markdown(
+            source, options, include_attachment_payloads=include_attachment_payloads, parsed=parsed,
+        )
+        markdown = serialize_markdown(rendered)
+        # ``convert`` fails on text its UTF-8 file cannot hold, such as a lone surrogate.
+        markdown.encode("utf-8")
+        metadata = _output_metadata(raw_metadata, parsed, options)
+        if raw_metadata["truncated"] and diagnostics is not None:
+            warnings = [*(diagnostics.get("warnings") or []), _metadata_truncated_warning()]
+            diagnostics["warnings"] = warnings
+            diagnostics["state"] = _quality_state(
+                confidence=str(diagnostics.get("confidence") or "medium"), warnings=warnings,
+            )
+        return ConversionOutput(
+            markdown=markdown,
+            metadata=metadata,
+            attachments=parsed.attachments,
+            attachment_parts=(
+                _output_attachment_parts(parsed.attachment_parts, options) if include_attachment_payloads else []
+            ),
+            diagnostics=diagnostics,
+            hidden_text_stripped=options.strip_hidden_text,
+            success=True,
+        )
+    except HtmlMarkdownFailure as exc:
+        return _failed_output(options, "html_markdown_failed", str(exc), exc)
+    except Exception as exc:
+        # The bytes are untrusted: whatever a parser raises is this message's failure.
+        return _failed_output(options, "conversion_failed", str(exc) or type(exc).__name__)
+
+
+def convert_bytes(
+    raw: bytes,
+    *,
+    source_name: str = "message.eml",
+    options: ConvertOptions | None = None,
+    preset: str | None = None,
+    max_bytes: int = DEFAULT_MAX_MESSAGE_BYTES,
+    include_attachment_payloads: bool = False,
+) -> ConversionOutput:
+    """Convert one message held in memory, without using any message, output or temporary file.
+
+    ``source_name`` is a display name for the front matter, never opened. Wrong
+    arguments raise; a message that cannot be converted returns a failed output
+    with an ``error_code``. The Markdown and metadata are untrusted email content.
+    """
+    if type(raw) is not bytes:
+        raise TypeError("raw must be bytes")
+    source, effective = _memory_request(source_name, options, preset, max_bytes, include_attachment_payloads)
+    return _convert_in_memory(
+        raw, source, effective, max_bytes=max_bytes, include_attachment_payloads=include_attachment_payloads,
+    )
+
+
+def convert_stream(
+    stream: BinaryIO,
+    *,
+    source_name: str = "message.eml",
+    options: ConvertOptions | None = None,
+    preset: str | None = None,
+    max_bytes: int = DEFAULT_MAX_MESSAGE_BYTES,
+    include_attachment_payloads: bool = False,
+) -> ConversionOutput:
+    """Convert one message read from a binary stream, as ``convert_bytes`` does.
+
+    Reads to the end of the stream but never asks for more than ``max_bytes + 1``
+    bytes in total, and never seeks or closes it. A larger chunk from a stream
+    that ignores the requested size is refused without a copy.
+    """
+    if not callable(getattr(stream, "read", None)):
+        raise TypeError("stream must provide a readable binary read() method")
+    source, effective = _memory_request(source_name, options, preset, max_bytes, include_attachment_payloads)
+    buffer = bytearray()
+    while True:
+        try:
+            chunk: Any = stream.read(min(_STREAM_CHUNK_BYTES, max_bytes + 1 - len(buffer)))
+        except (OSError, ValueError) as exc:
+            return _failed_output(effective, "stream_read_error", str(exc) or type(exc).__name__)
+        if chunk is None:
+            return _failed_output(effective, "stream_read_error", "stream returned no data (would block)")
+        if isinstance(chunk, str):
+            raise TypeError("stream must yield bytes, not str")
+        if not isinstance(chunk, (bytes, bytearray, memoryview)):
+            raise TypeError(f"stream must yield bytes, not {type(chunk).__name__}")
+        length = chunk.nbytes if isinstance(chunk, memoryview) else len(chunk)
+        if not length:
+            break
+        if len(buffer) + length > max_bytes:
+            return _too_large_output(effective, max_bytes)
+        # Only a C-contiguous view can be appended directly; Fortran-ordered or strided views need tobytes().
+        buffer += chunk.tobytes() if isinstance(chunk, memoryview) and not chunk.c_contiguous else chunk
+    raw = bytes(buffer)
+    del buffer
+    return _convert_in_memory(
+        raw, source, effective, max_bytes=max_bytes, include_attachment_payloads=include_attachment_payloads,
+    )
+
+
 def _failed_result(source: Path, options: ConvertOptions, exc: Exception) -> ConvertResult:
     error_code, plain_text_fallback_available, html_repair_available = _convert_error_metadata(exc)
     return ConvertResult(
@@ -2653,6 +2925,68 @@ def convert_dir(
         results.append(result)
 
     return results
+
+
+def iter_convert_dir(
+    directory: str | Path,
+    *,
+    output: str | Path | None = None,
+    options: ConvertOptions | None = None,
+) -> Iterator[ConvertResult]:
+    """Convert the .eml files of a directory tree one at a time, as they are consumed.
+
+    The directory is checked and listed before this returns, in the order and
+    by the rules of ``convert_dir``. Each file is converted only when its result
+    is requested, so stopping early leaves the remaining files untouched. A file
+    that was replaced since the listing is a per-file failure and is not read.
+    Without an inode number to compare, only a changed path is noticed, and
+    ``delete_eml`` refuses the file.
+    """
+    source_dir = resolve_path(Path(directory).expanduser())
+    if not source_dir.exists():
+        raise FileNotFoundError(str(source_dir))
+    if not source_dir.is_dir():
+        raise ValueError(f"Expected a directory: {source_dir}")
+    output_root = Path(output).expanduser() if output is not None else None
+    # A copy: the caller may change its options while it consumes the results.
+    opts = replace(options or ConvertOptions())
+    identities: dict[Path, tuple[int, int]] = {}
+    retained = _scan_eml_paths(source_dir, identities=identities)
+    files = sorted((listed, resolved, identities[resolved]) for resolved, listed in retained.items())
+    return _iter_admitted_files(source_dir, files, output_root, opts)
+
+
+def _iter_admitted_files(
+    source_dir: Path,
+    files: list[tuple[Path, Path, tuple[int, int]]],
+    output_root: Path | None,
+    options: ConvertOptions,
+) -> Generator[ConvertResult, None, None]:
+    for file_path, admitted, identity in files:
+        if identity[1] == 0 and options.delete_eml and not options.dry_run:
+            # Nothing can show that the file read and deleted later is the listed one.
+            yield _admitted_file_failure(
+                source_dir, file_path, options, error=f"Cannot verify source identity before deletion: {file_path}",
+            )
+            continue
+        error: str | None = None
+        try:
+            resolved = file_path.resolve()
+            if resolved == admitted and resolved.is_relative_to(source_dir) and resolved.is_file():
+                result = _convert(
+                    resolved,
+                    output=_dir_file_output(source_dir, file_path, output_root),
+                    options=options,
+                    # A filesystem without inode numbers has no identity to compare, only the path.
+                    admission=_Admission(source_dir, file_path, identity) if identity[1] != 0 else None,
+                )
+            else:
+                result = None
+        except OSError:
+            result = None
+        except (ValueError, RuntimeError) as exc:
+            result, error = None, str(exc)
+        yield result if result is not None else _admitted_file_failure(source_dir, file_path, options, error=error)
 
 
 def _dir_file_output(source_dir: Path, file_path: Path, output_root: Path | None) -> str | None:

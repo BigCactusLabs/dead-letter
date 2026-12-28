@@ -162,6 +162,36 @@ def test_convert_result_exposes_structured_error_metadata() -> None:
     assert result.plain_text_fallback_available is True
 
 
+def test_conversion_output_contract_fields() -> None:
+    from dead_letter.core.types import ConversionOutput, EmailMetadata
+
+    assert [field.name for field in fields(ConversionOutput)] == [
+        "markdown",
+        "metadata",
+        "attachments",
+        "attachment_parts",
+        "diagnostics",
+        "hidden_text_stripped",
+        "success",
+        "error",
+        "error_code",
+        "plain_text_fallback_available",
+        "html_repair_available",
+    ]
+    assert list(EmailMetadata.__annotations__) == [
+        "from", "to", "cc", "date", "subject", "message_id", "in_reply_to", "references", "gmail_labels",
+        "gmail_thread_id",
+    ]
+
+
+def test_parsed_email_header_metadata_is_optional() -> None:
+    from dead_letter.core.types import ParsedEmail
+
+    (field,) = [field for field in fields(ParsedEmail) if field.name == "raw_header_metadata"]
+    assert field.kw_only is True
+    assert field.default is None
+
+
 def test_zone_kind_supports_forward_and_candidate_kinds() -> None:
     assert ZoneKind.FORWARD_HEADER.value == "forward_header"
     assert ZoneKind.FORWARDED_BODY.value == "forwarded_body"

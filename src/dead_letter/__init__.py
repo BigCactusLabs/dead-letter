@@ -6,25 +6,33 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from dead_letter.core import (
         BundleResult,
+        ConversionOutput,
         ConvertOptions,
         ConvertResult,
         ThreadMode,
         ThreadOrder,
         convert,
+        convert_bytes,
         convert_dir,
+        convert_stream,
         convert_to_bundle,
+        iter_convert_dir,
     )
 
 __all__ = [
     "__version__",
     "BundleResult",
+    "ConversionOutput",
     "ConvertOptions",
     "ConvertResult",
     "ThreadMode",
     "ThreadOrder",
     "convert",
+    "convert_bytes",
     "convert_dir",
+    "convert_stream",
     "convert_to_bundle",
+    "iter_convert_dir",
 ]
 __version__ = "0.5.0"
 

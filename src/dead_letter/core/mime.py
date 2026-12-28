@@ -14,9 +14,11 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from email.errors import InvalidHeaderDefect
 from email.message import EmailMessage, Message
 from email.parser import BytesParser
 from email.policy import Policy
+from email.policy import default as _DEFAULT_POLICY
 from email.utils import collapse_rfc2231_value
 from pathlib import Path
 from types import MappingProxyType
@@ -59,6 +61,11 @@ from dead_letter.core._mime_stub import (
     stub_large_binary_attachments,
     stub_large_binary_attachments_with_spans,
 )
+from dead_letter.core._unicode_hidden import (
+    _ANSI_CONTROL_RE,
+    _annotation_spans,
+    clean_header_value,
+)
 from dead_letter.core.attachments import (
     CALENDAR_TYPES,
     FORWARDED_TYPES,
@@ -78,6 +85,7 @@ from dead_letter.core.attachments import (
 )
 from dead_letter.core.charset_labels import (
     MAIL_POLICY,
+    _relabel_words,
     as_sent,
     bounded_header,
     decode_labelled,
@@ -87,11 +95,27 @@ from dead_letter.core.charset_labels import (
     bounding,
     has_bounded_parameters,
 )
-from dead_letter.core.header_parser import parse_date, parse_subject
+from dead_letter.core.header_parser import (
+    _ENCODED_WORD_RE,
+    _HEADER_SPACE,
+    _ascii_word,
+    _decode_words,
+    _is_malformed_word,
+    parse_date,
+    parse_subject,
+)
 from dead_letter.core.hidden_text import HiddenTextStats, strip_hidden_html
 from dead_letter.core.mime_selection import build_mime_model, select_body_candidate
 from dead_letter.core.slugs import slugify_subject
-from dead_letter.core.types import AttachmentRef, ParsedEmail, PartDefect, ReportPart
+from dead_letter.core.types import (
+    MAX_METADATA_ADDRESSES,
+    MAX_METADATA_MESSAGE_IDS,
+    AddressEntry,
+    AttachmentRef,
+    ParsedEmail,
+    PartDefect,
+    ReportPart,
+)
 
 _FORWARDED_TYPES = FORWARDED_TYPES
 # mail-parser defect categories recorded when it rebuilt parts from an epilogue.
@@ -106,17 +130,387 @@ MAX_EMBEDDED_MESSAGES = 16
 MAX_EMBEDDED_MESSAGE_DEPTH = 3
 
 
+def _wire_octets(value: str) -> bytes:
+    """The unfolded octets of a raw header value, before any bounding."""
+    return as_sent(value).replace("\r", "").replace("\n", "").encode("ascii", "surrogateescape")
+
+
 def _wire_subject(message: Message) -> str:
     """Decode each original Subject once, including duplicate fields."""
     subjects = []
     for name, value in message.raw_items():
         if name.lower() != "subject":
             continue
-        raw = as_sent(value).replace("\r", "").replace("\n", "").encode("ascii", "surrogateescape")
-        subject = parse_subject(raw)
+        subject = parse_subject(_wire_octets(value))
         if subject:
             subjects.append(subject)
     return ", ".join(subjects)
+
+
+_MESSAGE_ID_RE = re.compile(r"<[^<>\s]+>")
+_TOKEN_RE = re.compile(r"\S+")
+_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_UNADDRESSABLE_RE = re.compile(r"[\s\x00-\x1f\x7f-\x9f]")
+_ADDRESS_MARK_RE = re.compile(r'\\.|["()<>@\[\],;:]', re.DOTALL)
+_GROUP_PREFIX_MARK_RE = re.compile(r'\\.|["()@<>]', re.DOTALL)
+_QUOTE_COMMENT_MARK_RE = re.compile(r'\\.|["()]', re.DOTALL)
+_METADATA_HEADERS = frozenset({
+    "from", "to", "cc", "message-id", "in-reply-to", "references", "x-gmail-labels", "x-gm-thrid",
+})
+# The time the email package needs grows with the square of the length of an
+# address: up to 13 ms for one of this many octets.
+_MAX_ADDRESS_OCTETS = 2_000
+# Bounds the time for one header field over all its copies. It leaves 256 octets
+# for each address a list can hold; a short address counts as the minimum, so
+# text that gives no entry, such as "(),(),", is bounded too.
+_MAX_ADDRESS_FIELD_OCTETS = MAX_METADATA_ADDRESSES * 256
+_MIN_ADDRESS_COST = 64
+
+
+def _octets_read(text: str) -> str:
+    """``text`` with the raw octets the email package escaped read as UTF-8."""
+    if text.isascii():
+        return text
+    try:
+        return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    except UnicodeEncodeError:
+        # A surrogate that a sender's charset decoded to, not an escaped octet.
+        return text
+
+
+def _non_quoted_spans(text: str) -> list[tuple[bool, str]]:
+    """Split ``text`` into quoted strings (outside comments) vs non-quoted spans."""
+    spans: list[tuple[bool, str]] = []
+    start = comments = 0
+    quoted = False
+    for mark in _QUOTE_COMMENT_MARK_RE.finditer(text):
+        token = mark[0]
+        if token == '"':
+            if not comments:
+                if not quoted:
+                    if mark.start() > start:
+                        spans.append((False, text[start:mark.start()]))
+                    start = mark.start()
+                    quoted = True
+                else:
+                    spans.append((True, text[start:mark.end()]))
+                    start = mark.end()
+                    quoted = False
+        elif quoted:
+            continue
+        elif token == "(":
+            comments += 1
+        elif token == ")":
+            comments = max(0, comments - 1)
+    if start < len(text):
+        spans.append((quoted, text[start:]))
+    return spans
+
+
+def _segment_address_encoded_words(text: str) -> list[tuple[bool, str]]:
+    """Decode RFC 2047 encoded words outside quoted strings, tagging which segments came from them."""
+    segments: list[tuple[bool, str]] = []
+    for is_quoted, chunk in _non_quoted_spans(text):
+        if is_quoted or "=?" not in chunk:
+            if chunk:
+                segments.append((False, chunk))
+            continue
+        words: list[str] = []
+        end = 0
+        for word in _ENCODED_WORD_RE.finditer(chunk):
+            if _is_malformed_word(word):
+                continue
+            between = chunk[end:word.start()]
+            if not words or between.strip(_HEADER_SPACE):
+                if words:
+                    segments.append((True, _decode_words(words)))
+                    words = []
+                if between:
+                    segments.append((False, between))
+            words.append(_ascii_word(word))
+            end = word.end()
+        if words:
+            segments.append((True, _decode_words(words)))
+        if end < len(chunk):
+            segments.append((False, chunk[end:]))
+    return segments
+
+
+def _clean_address_header_text(field_name: str, text: str) -> str:
+    """Clean hidden sequences across raw text and decoded RFC 2047 words before splitting.
+
+    Preserves decoded display-name punctuation (commas, colons, angle brackets)
+    by re-encoding surviving encoded-word runs as base64 RFC 2047 words.
+    """
+    if "=?" not in text:
+        return clean_header_value(field_name, text)
+    segments = _segment_address_encoded_words(text)
+    if not any(is_ew for is_ew, _ in segments):
+        return clean_header_value(field_name, text)
+    joined = "".join(content for _, content in segments)
+    if clean_header_value(field_name, joined) == joined:
+        return text
+    removed = bytearray(len(joined))
+    for match in _ANSI_CONTROL_RE.finditer(joined):
+        removed[match.start():match.end()] = b"\x01" * (match.end() - match.start())
+    for sep, end in _annotation_spans(joined).items():
+        removed[sep:end] = b"\x01" * (end - sep)
+    surviving: list[tuple[bool, str]] = []
+    pos = 0
+    for is_ew, content in segments:
+        length = len(content)
+        mask = removed[pos:pos + length]
+        pos += length
+        if 1 not in mask:
+            kept = content
+        elif 0 not in mask:
+            continue
+        else:
+            kept = "".join(char for char, flag in zip(content, mask, strict=True) if not flag)
+        cleaned = clean_header_value(field_name, kept)
+        if not cleaned:
+            continue
+        if is_ew and surviving and surviving[-1][0]:
+            # Merge adjacent encoded words when intervening text was removed.
+            surviving[-1] = (True, surviving[-1][1] + cleaned)
+        else:
+            surviving.append((is_ew, cleaned))
+    rebuilt: list[str] = []
+    for index, (is_ew, content) in enumerate(surviving):
+        if is_ew:
+            if rebuilt and not rebuilt[-1][-1:].isspace() and rebuilt[-1][-1:] not in "([":
+                rebuilt.append(" ")
+            encoded = base64.b64encode(content.encode("utf-8")).decode("ascii")
+            rebuilt.append(f"=?utf-8?b?{encoded}?=")
+            if index + 1 < len(surviving) and not surviving[index + 1][1][:1].isspace() and surviving[index + 1][1][:1] not in ")],;":
+                rebuilt.append(" ")
+        else:
+            rebuilt.append(content)
+    return "".join(rebuilt)
+
+
+def _is_group_prefix(prefix: str) -> bool:
+    """Whether ``prefix`` before ``:`` can name an address group (no unquoted @, <, or >)."""
+    if not prefix.strip():
+        return False
+    comments = 0
+    quoted = False
+    for mark in _GROUP_PREFIX_MARK_RE.finditer(prefix):
+        token = mark[0]
+        if token == '"':
+            quoted ^= not comments
+        elif quoted:
+            continue
+        elif token == "(":
+            comments += 1
+        elif token == ")":
+            comments = max(0, comments - 1)
+        elif comments:
+            continue
+        elif token in "@<>":
+            return False
+    return True
+
+
+def _address_texts(text: str) -> Iterator[str]:
+    """Split an address header at its list separators, without the names of its groups.
+
+    One pass, so a caller can stop at a limit and one malformed address does
+    not make the email package refuse the ones next to it.
+    """
+    start = comments = 0
+    quoted = False
+    in_group = False
+    closer = ""  # Ends the open "<...>" or "[...]".
+    after_at: int | None = None  # Position after "@" (or a comment following "@").
+    last_semicolon = text.rfind(";")
+    for mark in _ADDRESS_MARK_RE.finditer(text):
+        token = mark[0]
+        if token == '"':
+            quoted ^= not comments
+            if not comments:
+                after_at = None
+        elif quoted:
+            continue
+        elif token == "(":
+            if not comments and after_at is not None and text[after_at:mark.start()].strip():
+                after_at = None
+            comments += 1
+        elif token == ")":
+            comments = max(0, comments - 1)
+            if not comments and after_at is not None:
+                after_at = mark.end()
+        elif comments:
+            continue
+        elif closer:
+            if token == closer:
+                closer = ""
+        elif token == "<":
+            closer = ">"
+            after_at = None
+        elif token == "@":
+            after_at = mark.end()
+        elif token == "[":
+            if after_at is not None and not text[after_at:mark.start()].strip():
+                closer = "]"
+            after_at = None
+        elif token == ",":
+            yield text[start:mark.start()].strip()
+            start = mark.end()
+            after_at = None
+        elif token == ";":
+            if in_group:
+                yield text[start:mark.start()].strip()
+                start = mark.end()
+                in_group = False
+            after_at = None
+        elif token == ":":
+            if not in_group and mark.end() <= last_semicolon and _is_group_prefix(text[start:mark.start()]):
+                in_group = True
+                start = mark.end()
+            after_at = None
+    yield text[start:].strip()
+
+
+def _usable_address(item: Any) -> str:
+    """The address of a mailbox the email package read, or "" when it is not usable."""
+    user = _octets_read((item.username or "").strip())
+    domain = _octets_read((item.domain or "").strip())
+    if not (user and domain) or _CONTROL_RE.search(user + domain) or _UNADDRESSABLE_RE.search(domain):
+        return ""
+    addr_spec = _octets_read(item.addr_spec)
+    if _CONTROL_RE.search(addr_spec):
+        return ""
+    if addr_spec.startswith('"'):
+        return addr_spec
+    if user.startswith(".") or user.endswith(".") or ".." in user:
+        # Address.addr_spec drops quotes around dot-atom-invalid dot runs; restore them.
+        escaped = user.replace("\\", "\\\\").replace('"', '\\"')
+        return f'"{escaped}"@{domain}'
+    if "@" not in user and not _UNADDRESSABLE_RE.search(user):
+        return addr_spec
+    return ""
+
+
+def _member_entries(field_name: str, member: str) -> list[AddressEntry]:
+    """The entries of one member of an address list, read as RFC 5322 defines it.
+
+    Only a member without a syntax error gives an address. Any other keeps its
+    display name or text: an address in it could be one the sender only shows.
+    """
+    octets = member.encode("utf-8")
+    if len(octets) > _MAX_ADDRESS_OCTETS:
+        name = parse_subject(member[:_MAX_ADDRESS_OCTETS].encode("utf-8"))
+        return [{"name": name, "address": ""}] if name else []
+    names: list[str] = []
+    try:
+        # As escaped octets, the form in which it reads them in encoded words too.
+        header: Any = _DEFAULT_POLICY.header_fetch_parse(
+            field_name, _relabel_words(octets.decode("ascii", "surrogateescape")),
+        )
+        mailboxes = header.addresses
+        names = [name for item in mailboxes if (name := _octets_read((item.display_name or "").strip()))]
+        if not any(isinstance(defect, InvalidHeaderDefect) for defect in header.defects):
+            if not mailboxes:
+                return []  # A comment alone.
+            entries: list[AddressEntry] = []
+            for item in mailboxes:
+                name, address = _octets_read((item.display_name or "").strip()), _usable_address(item)
+                if name or address:
+                    entries.append({"name": name, "address": address})
+            if entries:
+                return entries
+    except Exception:
+        # It recurses on nested comments and has raised other errors on hostile
+        # input. One unreadable address must not fail the conversion.
+        pass
+    name = " ".join(names)
+    if not name and any(char.isalnum() for char in member):
+        name = parse_subject(octets)
+    return [{"name": name, "address": ""}] if name else []
+
+
+def _address_metadata(
+    field_name: str, values: list[str], *, strip_hidden_text: bool,
+) -> tuple[list[AddressEntry], bool]:
+    """Every mailbox of every copy of a header up to the limits, and whether any text was left out."""
+    entries: list[AddressEntry] = []
+    truncated = False
+    budget = _MAX_ADDRESS_FIELD_OCTETS
+    for value in values:
+        text = _wire_octets(value).decode("utf-8", "replace")
+        if strip_hidden_text:
+            # Before the split, or an address inside a hidden sequence would become an entry.
+            text = _clean_address_header_text(field_name, text)
+        for member in _address_texts(text):
+            if not member:
+                continue
+            length = len(member.encode("utf-8"))
+            overlong = length > _MAX_ADDRESS_OCTETS  # Cut, and never given to the email package.
+            cost = _MIN_ADDRESS_COST if overlong else max(_MIN_ADDRESS_COST, length)
+            if cost > budget:
+                return entries, True
+            budget -= cost
+            for entry in _member_entries(field_name, member):
+                if len(entries) == MAX_METADATA_ADDRESSES:
+                    return entries, True
+                entries.append(entry)
+                truncated |= overlong
+    return entries, truncated
+
+
+def _message_id_metadata(
+    field_name: str, values: list[str], *, strip_hidden_text: bool,
+) -> tuple[list[str], bool]:
+    """Message identifiers of every copy of a header up to the limit, and whether more were left out."""
+    identifiers: list[str] = []
+    for value in values:
+        text = parse_subject(_wire_octets(value))
+        if strip_hidden_text:
+            # Before the search, or text inside a hidden sequence would become an identifier.
+            text = clean_header_value(field_name, text)
+        pattern = _MESSAGE_ID_RE if _MESSAGE_ID_RE.search(text) else _TOKEN_RE
+        for token in pattern.finditer(text):
+            if len(identifiers) == MAX_METADATA_MESSAGE_IDS:
+                return identifiers, True
+            identifiers.append(token[0])
+    return identifiers, False
+
+
+def _first_header_text(values: list[str]) -> str | None:
+    """The first copy of a header. A blank one is None and never falls through to a later copy."""
+    return parse_subject(_wire_octets(values[0])) or None if values else None
+
+
+def _header_metadata(message: Message, *, strip_hidden_text: bool) -> dict[str, Any]:
+    """Structured address and threading headers of a message.
+
+    With ``strip_hidden_text``, the headers that hold a list are cleaned before
+    they are split; the caller cleans every value once more.
+    """
+    # Unparsed values: ``get_all`` would parse every copy before a limit applies.
+    values: dict[str, list[str]] = {name: [] for name in _METADATA_HEADERS}
+    for name, value in message.raw_items():
+        if (name := name.lower()) in values:
+            values[name].append(value)
+    metadata: dict[str, Any] = {
+        "message_id": _first_header_text(values["message-id"]),
+        "gmail_labels": _first_header_text(values["x-gmail-labels"]),
+        "gmail_thread_id": _first_header_text(values["x-gm-thrid"]),
+    }
+    truncated = False
+    for field_name in ("from", "to", "cc"):
+        metadata[field_name], more = _address_metadata(
+            field_name, values[field_name], strip_hidden_text=strip_hidden_text,
+        )
+        truncated |= more
+    for key, field_name in (("in_reply_to", "in-reply-to"), ("references", "references")):
+        metadata[key], more = _message_id_metadata(
+            field_name, values[field_name], strip_hidden_text=strip_hidden_text,
+        )
+        truncated |= more
+    metadata["truncated"] = truncated
+    return metadata
 
 
 def _normalize_header_value(value: Any) -> str:
@@ -2752,6 +3146,8 @@ def parse_eml_bytes(
     include_attachment_payloads: bool = True,
     include_inline_data_uris: bool = True,
     include_calendar_parts: bool = True,
+    include_header_metadata: bool = False,
+    clean_header_metadata: bool = False,
     _embedded_depth: int = 0,
     _shown_texts: Counter[tuple[str, bytes]] | None = None,
     _listed_parts: _ListedParts | None = None,
@@ -2764,7 +3160,10 @@ def parse_eml_bytes(
     read of a potentially changing file or a second MIME implementation.
     ``include_calendar_parts=False`` skips decoding calendar payloads
     for callers that will not summarize them; the parts stay listed as
-    attachments. ``_shown_texts`` collects the unnamed other text shown as body
+    attachments. ``include_header_metadata=True`` also reads the structured
+    address and threading headers, which only the in-memory API returns, and
+    ``clean_header_metadata`` removes hidden text from them before lists are
+    split. ``_shown_texts`` collects the unnamed other text shown as body
     here or in an attached message, which the enclosing message must not list.
     ``_listed_parts`` holds the unnamed other parts of attached messages that the
     outermost message lists, so a section leaves out only what is kept there.
@@ -3044,5 +3443,9 @@ def parse_eml_bytes(
         empty_html_alternative=empty_html_alternative,
         empty_html_only=empty_html_only,
         fallback_text_body=fallback_text_body,
+        raw_header_metadata=(
+            _header_metadata(stdlib_message, strip_hidden_text=clean_header_metadata)
+            if include_header_metadata and _embedded_depth == 0 else None
+        ),
         _source_resolved=True,
     )

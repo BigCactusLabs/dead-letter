@@ -4,13 +4,23 @@ from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from dead_letter.core._pipeline import convert, convert_dir, convert_to_bundle
+    from dead_letter.core._pipeline import (
+        convert,
+        convert_bytes,
+        convert_dir,
+        convert_stream,
+        convert_to_bundle,
+        iter_convert_dir,
+    )
     from dead_letter.core.mbox_archive import ArchiveLimits, convert_mbox_archive
     from dead_letter.core.mbox_import import convert_mbox
     from dead_letter.core.types import (
+        AddressEntry,
         BundleResult,
+        ConversionOutput,
         ConvertOptions,
         ConvertResult,
+        EmailMetadata,
         ThreadMode,
         ThreadOrder,
     )
@@ -19,14 +29,20 @@ __all__ = [
     "ArchiveLimits",
     "convert_mbox",
     "convert_mbox_archive",
+    "AddressEntry",
     "BundleResult",
+    "ConversionOutput",
     "ConvertOptions",
     "ConvertResult",
+    "EmailMetadata",
     "ThreadMode",
     "ThreadOrder",
     "convert",
+    "convert_bytes",
     "convert_dir",
+    "convert_stream",
     "convert_to_bundle",
+    "iter_convert_dir",
 ]
 
 # Defining module of each export. Importing this package must stay cheap: the
@@ -35,14 +51,20 @@ _EXPORT_MODULES = {
     "ArchiveLimits": "mbox_archive",
     "convert_mbox": "mbox_import",
     "convert_mbox_archive": "mbox_archive",
+    "AddressEntry": "types",
     "BundleResult": "types",
+    "ConversionOutput": "types",
     "ConvertOptions": "types",
     "ConvertResult": "types",
+    "EmailMetadata": "types",
     "ThreadMode": "types",
     "ThreadOrder": "types",
     "convert": "_pipeline",
+    "convert_bytes": "_pipeline",
     "convert_dir": "_pipeline",
+    "convert_stream": "_pipeline",
     "convert_to_bundle": "_pipeline",
+    "iter_convert_dir": "_pipeline",
 }
 
 
