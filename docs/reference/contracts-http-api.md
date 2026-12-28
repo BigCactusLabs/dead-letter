@@ -2,7 +2,7 @@
 title: dead-letter HTTP API Contract
 doc_type: reference
 status: canonical
-last_updated: 2026-12-26
+last_updated: 2026-12-28
 audience:
   - maintainers
   - contributors
@@ -648,7 +648,7 @@ Response (`200`):
     "segmentation_path": "html|plain_fallback",
     "client_hint": "gmail|outlook|front|proton|yahoo|generic|null",
     "confidence": "high|medium|low",
-    "fallback_used": "plain_text_reply_parser|html_failure_plain_text_fallback|html_markdown_panic_repaired|null",
+    "fallback_used": "plain_text_reply_parser|html_failure_plain_text_fallback|html_markdown_panic_repaired|empty_visible_html_plain_text_fallback|null",
     "warnings": [{"code": "string", "message": "string", "severity": "warning"}],
     "stripped_images": [{"category": "signature_image|tracking_pixel", "reason": "string", "reference": "string"}],
     "stripped_hidden_text": {"count": 0, "reasons": ["string"]},

@@ -94,3 +94,25 @@ def test_quality_diagnostics_attachments_default_none() -> None:
         confidence="high",
     )
     assert diag.attachments is None
+
+
+def test_quality_diagnostics_accepts_empty_visible_html_fallback() -> None:
+    diag = QualityDiagnostics.model_validate(
+        {
+            "state": "review_recommended",
+            "selected_body": "html",
+            "segmentation_path": "plain_fallback",
+            "client_hint": "generic",
+            "confidence": "low",
+            "fallback_used": "empty_visible_html_plain_text_fallback",
+            "warnings": [
+                {
+                    "code": "empty_visible_html_plain_text_fallback",
+                    "message": "selected HTML body produced no visible Markdown; rendered the text/plain alternative instead",
+                    "severity": "warning",
+                }
+            ],
+        }
+    )
+    assert diag.fallback_used == "empty_visible_html_plain_text_fallback"
+    assert diag.state == "review_recommended"

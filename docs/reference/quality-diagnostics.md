@@ -2,7 +2,7 @@
 title: Quality Diagnostics
 doc_type: reference
 status: canonical
-last_updated: 2026-12-23
+last_updated: 2026-12-28
 audience:
   - operators
   - maintainers
@@ -29,10 +29,11 @@ This summary is intended for operator review. It is not the raw internal convers
   - `plain_fallback` means the final zoning path was plain text. This can be a normal outcome for plain-text mail, not just an error fallback.
 - `client_hint`: `gmail | outlook | front | proton | yahoo | generic | null`
 - `confidence`: `high | medium | low`
-- `fallback_used`: `plain_text_reply_parser | html_failure_plain_text_fallback | html_markdown_panic_repaired | null`
+- `fallback_used`: `plain_text_reply_parser | html_failure_plain_text_fallback | html_markdown_panic_repaired | empty_visible_html_plain_text_fallback | null`
   - `plain_text_reply_parser` means the plain-text conversation parser was used for the final zoning step.
   - `html_failure_plain_text_fallback` means HTML rendering failed and the operator-enabled override allowed the job to continue on the plain-text path.
   - `html_markdown_panic_repaired` means HTML rendering initially panicked, then succeeded on the explicit repair retry path with reduced markup fidelity.
+  - `empty_visible_html_plain_text_fallback` means the selected HTML body produced no visible Markdown (for example, blank/whitespace HTML or HTML whose content was entirely hidden or stripped), so conversion rendered the `text/plain` alternative instead with `confidence="low"` (`state="review_recommended"`).
   - Strict-mode HTML failures that do not convert do not emit diagnostics; eligible single-file failures instead expose a retry action through `GET /api/jobs/{id}`.
 - `warnings`: list of `code`, `message`, `severity`. MCP responses use a fixed `message` for each code, and `diagnostic_warning` for a code the server does not recognize
 - `stripped_images`: list of `{category, reason, reference}` objects for images removed by `strip_signature_images` or `strip_tracking_pixels`. The job-status API returns `[]` when nothing was stripped; MCP responses and per-job reports omit the key.
@@ -86,6 +87,9 @@ Warning codes emitted by the pipeline:
 - `html_content_skipped` — the renderer reported truncated input, so block-separated text was used
 - `html_markdown_failed` — HTML-to-Markdown conversion panicked; plain-text fallback was used
 - `html_markdown_repaired` — HTML-to-Markdown conversion initially panicked, then succeeded on the explicit repair retry path
+- `empty_visible_html_plain_text_fallback` — the selected HTML body produced no visible Markdown (blank HTML or all content hidden/stripped), so the `text/plain` alternative was rendered instead; escalates confidence to `low` (`review_recommended`)
+- `attached_message_empty_visible_html_plain_text_fallback` — one or more rendered attached (or nested attached) `message/rfc822` sections had an HTML body with no visible Markdown and rendered their `text/plain` alternative instead; preserves the outer body's fields while escalating document confidence to `low` (`review_recommended`)
+- `inline_image_embed_skipped` — with `embed_inline_images=True`, one or more surviving rendered inline `cid:` targets were not embedded as `data:` URIs (disallowed non-raster media type, magic-byte mismatch, undecodable payload, duplicate or ambiguous Content-ID, or per-image/cumulative/repeat/occurrence output budget exceeded); the `cid:` references remain unchanged and recoverable attachment bytes are unaffected (subject to independent image filtering or MIME decode defects)
 
 Warnings are additive. The pipeline prefers preserving extra content over deleting potentially authored content.
 

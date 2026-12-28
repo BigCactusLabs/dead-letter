@@ -1335,6 +1335,7 @@ def convert_html_to_markdown(
     *,
     warnings: list[dict[str, str]] | None = None,
     parsed_tree: LexborHTMLParser | None = None,
+    fallback_used: list[bool] | None = None,
 ) -> str:
     """Convert sanitized HTML to Markdown using dead-letter's stable options.
 
@@ -1399,6 +1400,8 @@ def convert_html_to_markdown(
         if not roles:
             if warnings is not None:
                 warnings.append(_skipped_content_warning("truncated_input"))
+            if fallback_used is not None:
+                fallback_used.append(True)
             return _text_preserving_fallback(source)
         sentinels = roles
     elif less_than and free:
@@ -1460,6 +1463,8 @@ def convert_html_to_markdown(
     if skipping:
         if warnings is not None:
             warnings.extend(_skipped_content_warning(kind) for kind in sorted(skipping))
+        if fallback_used is not None:
+            fallback_used.append(True)
         return _text_preserving_fallback(source, sentinels={char: _ROLES[role] for role, char in sentinels.items()})
     # CommonMark ends a line at "\r" too; give later passes the same lines.
     markdown = _markdown_content(result).replace("\r\n", "\n").replace("\r", "\n")

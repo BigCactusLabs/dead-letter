@@ -107,6 +107,7 @@ class AttachmentPart:
     payload: bytes
     content_id: str | None = None
     disposition: str = "attachment"
+    from_attached_message: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         self.payload = bytes(self.payload)
@@ -202,6 +203,12 @@ class ParsedEmail:
     # For an attached message (an entry of ``embedded_messages``): the attachment
     # of the enclosing message that holds it.
     attachment_ref: AttachmentRef | None = None
+    inline_cid_skip_reasons: dict[str, str] = field(default_factory=dict, kw_only=True)
+    ambiguous_inline_cids: frozenset[str] = field(default_factory=frozenset, kw_only=True)
+    outer_body_cids: frozenset[str] = field(default_factory=frozenset, kw_only=True)
+    empty_html_alternative: bool = field(default=False, kw_only=True)
+    empty_html_only: bool = field(default=False, kw_only=True)
+    fallback_text_body: str | None = field(default=None, kw_only=True)
     _source_resolved: InitVar[bool] = False
 
     def __post_init__(self, _source_resolved: bool) -> None:
@@ -212,6 +219,9 @@ class ParsedEmail:
         self.attachment_parts = list(self.attachment_parts)
         self.inline_cid_to_filename = dict(self.inline_cid_to_filename)
         self.inline_cid_to_data_uri = dict(self.inline_cid_to_data_uri)
+        self.inline_cid_skip_reasons = dict(self.inline_cid_skip_reasons)
+        self.ambiguous_inline_cids = frozenset(self.ambiguous_inline_cids)
+        self.outer_body_cids = frozenset(self.outer_body_cids)
         self.calendar_parts = list(self.calendar_parts)
         self.body_candidates = list(self.body_candidates)
         self.defects = list(self.defects)

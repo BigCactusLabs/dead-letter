@@ -16,6 +16,7 @@ class HtmlConversionResult:
     quote_patterns: set[str]
     raw_html: str | None
     warnings: list[dict[str, str]] = field(default_factory=list)
+    used_text_fallback: bool = False
 
 
 def html_to_markdown(
@@ -30,22 +31,31 @@ def html_to_markdown(
     patterns: set[str] = set()
     markdown = ""
     warnings: list[dict[str, str]] = []
+    fallback_flag: list[bool] = []
     if cleaned:
         if detect_quotes:
             # Parse once: detect quotes on the unmutated DOM, then flatten deep HTML if needed.
             tree = parse_html(cleaned)
             patterns = detect_quote_patterns_from_tree(tree)
             markdown = convert_html_to_markdown(
-                cleaned, warnings=warnings, parsed_tree=tree
+                cleaned,
+                warnings=warnings,
+                parsed_tree=tree,
+                fallback_used=fallback_flag,
             )
         else:
-            markdown = convert_html_to_markdown(cleaned, warnings=warnings)
+            markdown = convert_html_to_markdown(
+                cleaned,
+                warnings=warnings,
+                fallback_used=fallback_flag,
+            )
 
     return HtmlConversionResult(
         markdown=markdown,
         quote_patterns=patterns,
         raw_html=cleaned if include_raw_html else None,
         warnings=warnings,
+        used_text_fallback=bool(fallback_flag),
     )
 
 

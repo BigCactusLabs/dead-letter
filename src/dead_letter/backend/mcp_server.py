@@ -223,6 +223,16 @@ _MCP_DIAGNOSTIC_WARNING_MESSAGES: dict[str, str] = {
     "html_content_skipped": "HTML rendering reported truncated input; text was kept with reduced formatting",
     "html_markdown_failed": "HTML-to-Markdown conversion failed; the plain-text fallback was used",
     "html_markdown_repaired": "HTML-to-Markdown conversion succeeded after an HTML repair retry",
+    "empty_visible_html_plain_text_fallback": (
+        "Selected HTML body produced no visible Markdown; the plain-text alternative was rendered instead"
+    ),
+    "attached_message_empty_visible_html_plain_text_fallback": (
+        "One or more attached messages had an HTML body with no visible Markdown "
+        "and rendered their plain-text alternative instead"
+    ),
+    "inline_image_embed_skipped": (
+        "One or more inline cid: references were not embedded as data URIs; cid: references remain unchanged"
+    ),
 }
 _MCP_UNKNOWN_WARNING_CODE = "diagnostic_warning"
 _MCP_UNKNOWN_WARNING_MESSAGE = "The conversion reported a quality warning"

@@ -77,7 +77,7 @@ def _mixed_stdlib_fallback_eml_bytes() -> bytes:
     message["Date"] = "Mon, 28 Sep 2026 12:00:00 +0000"
     message.set_content('<p>Body <img src="cid:logo1"></p>', subtype="html")
     message.add_related(
-        b"PNGDATA",
+        b"\x89PNG\r\n\x1a\nPNGDATA",
         maintype="image",
         subtype="png",
         cid="<logo1>",
@@ -319,8 +319,9 @@ def test_core02_stdlib_fallback_decodes_only_needed_payloads(
         include_inline_data_uris=True,
     )
     assert with_cids.attachment_parts == []
+    expected_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\nPNGDATA").decode("ascii")
     assert with_cids.inline_cid_to_data_uri == {
-        "logo1": f"data:image/png;base64,{base64.b64encode(b'PNGDATA').decode('ascii')}"
+        "logo1": f"data:image/png;base64,{expected_b64}"
     }
     assert decoded_files == ["logo.png", "invite.ics"]
 
@@ -333,7 +334,7 @@ def test_core02_stdlib_fallback_decodes_only_needed_payloads(
         include_inline_data_uris=False,
     )
     assert [(part.filename, part.payload) for part in full.attachment_parts] == [
-        ("logo.png", b"PNGDATA"),
+        ("logo.png", b"\x89PNG\r\n\x1a\nPNGDATA"),
         ("empty.bin", b""),
         ("report.bin", b"regular-bytes"),
         ("invite.ics", full.calendar_parts[0].encode("utf-8")),

@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Tighten `embed_inline_images=True` `data:` URI rewriting across both `img`
+  and `a` `cid:` targets to outer-scope parts matching an explicit raster-image
+  allowlist (`image/png`, `image/jpeg`, `image/gif`, `image/webp`) with leading
+  magic-byte consistency checks, exact-first RFC 2392 resolution,
+  duplicate/ambiguous Content-ID rejection, attached-message CID isolation,
+  collision-hardened destination tagging, and per-image (2 MiB), cumulative
+  (4 MiB), per-CID repeat (16), and total occurrence (64) output budgets
+  (scoped to surviving zones in `latest` mode). Disallowed active types (such
+  as `image/svg+xml`, `text/html`, and `application/*`), spoofed payloads,
+  ambiguous CIDs, and over-budget references keep their `cid:` references
+  unchanged without altering recoverable attachment bytes and emit
+  `inline_image_embed_skipped` warnings (redacted to fixed text in MCP
+  diagnostics).
+- Eliminate silent empty-HTML to `text/plain` substitution across top-level,
+  nested `multipart/alternative`, multi-HTML-alternative, and attached
+  `message/rfc822` sections: when a selected HTML body produces no visible
+  Markdown (blank/whitespace HTML or HTML whose content was entirely hidden or
+  stripped) and falls back to a `text/plain` alternative, conversion preserves
+  fallback compatibility while recording `confidence="low"`
+  (`state="review_recommended"`), `fallback_used="empty_visible_html_plain_text_fallback"`,
+  and `empty_visible_html_plain_text_fallback` (or
+  `attached_message_empty_visible_html_plain_text_fallback` for attached
+  messages) across core, CLI, HTTP API, and redacted MCP diagnostics.
+
 ### Changed
 
 - Claude plugin 0.4.18 pins package 0.5.0 (`dead-letter==0.5.0`), moves its

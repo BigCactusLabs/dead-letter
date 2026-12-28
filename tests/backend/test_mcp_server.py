@@ -1186,6 +1186,9 @@ CORE_WARNING_CODES = (
     "html_content_skipped",
     "html_markdown_failed",
     "html_markdown_repaired",
+    "empty_visible_html_plain_text_fallback",
+    "attached_message_empty_visible_html_plain_text_fallback",
+    "inline_image_embed_skipped",
 )
 
 BASE_DIAGNOSTICS = {
@@ -1366,6 +1369,122 @@ def test_mcp_diagnostics_redact_successful_html_recovery_warnings(
     assert diagnostics["warnings"] == [{
         "code": expected_code,
         "message": mcp_server._MCP_DIAGNOSTIC_WARNING_MESSAGES[expected_code],
+        "severity": "warning",
+    }]
+
+
+@pytest.mark.parametrize("tool_name", ["get_diagnostics", "convert_eml_to_bundle"])
+def test_mcp_diagnostics_expose_redacted_empty_visible_html_and_cid_skip_warnings(
+    tmp_path: Path, tool_name: str
+):
+    eml_path = tmp_path / "divergent_and_svg.eml"
+    eml_path.write_text(
+        "From: attacker@example.com\n"
+        "To: victim@example.com\n"
+        "Subject: Review\n"
+        "MIME-Version: 1.0\n"
+        'Content-Type: multipart/alternative; boundary="alt"\n'
+        "\n"
+        "--alt\n"
+        "Content-Type: text/plain; charset=utf-8\n"
+        "\n"
+        "SECRET-PLAIN-SUBSTITUTION-TEXT\n"
+        "--alt\n"
+        "Content-Type: text/html; charset=utf-8\n"
+        "\n"
+        '<html><body><div style="display:none">SECRET-HIDDEN-HTML</div></body></html>\n'
+        "--alt--\n",
+        encoding="utf-8",
+    )
+    if tool_name == "get_diagnostics":
+        text = mcp_server.get_diagnostics(str(eml_path))
+        diagnostics = json.loads(text)
+    else:
+        text = mcp_server.convert_eml_to_bundle(str(eml_path), str(tmp_path / "cabinet"))
+        diagnostics = json.loads(text)["diagnostics"]
+
+    assert "SECRET-HIDDEN-HTML" not in text
+    assert diagnostics["state"] == "review_recommended"
+    assert diagnostics["selected_body"] == "html"
+    assert diagnostics["segmentation_path"] == "plain_fallback"
+    assert diagnostics["confidence"] == "low"
+    assert diagnostics["fallback_used"] == "empty_visible_html_plain_text_fallback"
+    assert diagnostics["warnings"] == [{
+        "code": "empty_visible_html_plain_text_fallback",
+        "message": mcp_server._MCP_DIAGNOSTIC_WARNING_MESSAGES["empty_visible_html_plain_text_fallback"],
+        "severity": "warning",
+    }]
+
+    svg_path = tmp_path / "svg_inline.eml"
+    svg_path.write_text(
+        "From: attacker@example.com\n"
+        "To: victim@example.com\n"
+        "Subject: SVG inline\n"
+        "MIME-Version: 1.0\n"
+        'Content-Type: multipart/related; boundary="rel"\n'
+        "\n"
+        "--rel\n"
+        "Content-Type: text/html; charset=utf-8\n"
+        "\n"
+        '<p>Look</p><img alt="pic" src="cid:SECRET-SVG-CID@example.com">\n'
+        "--rel\n"
+        "Content-Type: image/svg+xml\n"
+        "Content-ID: <SECRET-SVG-CID@example.com>\n"
+        'Content-Disposition: inline; filename="SECRET-NAME.svg"\n'
+        "Content-Transfer-Encoding: base64\n"
+        "\n"
+        "PHN2ZyBvbmxvYWQ9YWxlcnQoMSk+PC9zdmc+\n"
+        "--rel--\n",
+        encoding="utf-8",
+    )
+    if tool_name == "get_diagnostics":
+        svg_text = mcp_server.get_diagnostics(str(svg_path), embed_inline_images=True)
+        svg_diag = json.loads(svg_text)
+    else:
+        svg_text = mcp_server.convert_eml_to_bundle(
+            str(svg_path), str(tmp_path / "cabinet-svg"), embed_inline_images=True
+        )
+        svg_diag = json.loads(svg_text)["diagnostics"]
+
+    if tool_name == "get_diagnostics":
+        assert "SECRET-SVG-CID" not in svg_text
+        assert "SECRET-NAME" not in svg_text
+    assert svg_diag["state"] == "degraded"
+    assert svg_diag["warnings"] == [{
+        "code": "inline_image_embed_skipped",
+        "message": mcp_server._MCP_DIAGNOSTIC_WARNING_MESSAGES["inline_image_embed_skipped"],
+        "severity": "warning",
+    }]
+
+    from email.message import EmailMessage
+
+    inner_msg = EmailMessage()
+    inner_msg["From"] = "inner@example.com"
+    inner_msg["Subject"] = "SECRET-INNER-SUBJECT"
+    inner_msg.set_content("SECRET-INNER-PLAIN")
+    inner_msg.add_alternative("   ", subtype="html")
+    outer_msg = EmailMessage()
+    outer_msg["From"] = "outer@example.com"
+    outer_msg["Subject"] = "Outer"
+    outer_msg.set_content("Outer plain")
+    outer_msg.add_alternative("<p>Outer HTML</p>", subtype="html")
+    outer_msg.add_attachment(inner_msg)
+    att_path = tmp_path / "attached_fallback.eml"
+    att_path.write_bytes(outer_msg.as_bytes())
+    if tool_name == "get_diagnostics":
+        att_text = mcp_server.get_diagnostics(str(att_path))
+        att_diag = json.loads(att_text)
+        assert "SECRET-INNER" not in att_text
+    else:
+        att_text = mcp_server.convert_eml_to_bundle(str(att_path), str(tmp_path / "cabinet-att"))
+        att_diag = json.loads(att_text)["diagnostics"]
+    assert att_diag["state"] == "review_recommended"
+    assert att_diag["fallback_used"] is None
+    assert att_diag["warnings"] == [{
+        "code": "attached_message_empty_visible_html_plain_text_fallback",
+        "message": mcp_server._MCP_DIAGNOSTIC_WARNING_MESSAGES[
+            "attached_message_empty_visible_html_plain_text_fallback"
+        ],
         "severity": "warning",
     }]
 

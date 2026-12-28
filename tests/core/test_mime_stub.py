@@ -109,7 +109,7 @@ def test_nested_multipart_stubs_only_qualifying_attachment(tmp_path: Path) -> No
     msg.set_content("Outer plain.")
     msg.add_alternative('<p>Outer <img src="cid:logo1"></p>', subtype="html")
     msg.get_payload()[1].add_related(
-        b"PNGDATA",
+        b"\x89PNG\r\n\x1a\nPNGDATA",
         maintype="image",
         subtype="png",
         cid="<logo1>",
@@ -138,8 +138,9 @@ def test_nested_multipart_stubs_only_qualifying_attachment(tmp_path: Path) -> No
         include_inline_data_uris=True,
     )
     assert parsed.attachments == ["logo.png", "report.pdf"]
+    expected_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\nPNGDATA").decode("ascii")
     assert parsed.inline_cid_to_data_uri == {
-        "logo1": f"data:image/png;base64,{base64.b64encode(b'PNGDATA').decode('ascii')}"
+        "logo1": f"data:image/png;base64,{expected_b64}"
     }
 
 

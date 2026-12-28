@@ -2,7 +2,7 @@
 title: Enterprise Security & Procurement Reference
 doc_type: reference
 status: canonical
-last_updated: 2026-12-27
+last_updated: 2026-12-28
 audience:
   - security
   - procurement
@@ -57,8 +57,21 @@ or filesystem writes outside the requested destination.
   [CLI contract — Presets](contracts-cli.md#presets)). Strips hidden HTML CSS
   carriers, Unicode tag characters, bidi overrides, ANSI escapes, and C0/C1
   control sequences before HTML sanitization.
-- **HTML sanitization:** Uses `nh3` allowlist sanitization prior to Markdown
-  rendering and escapes Markdown output.
+- **HTML sanitization and inline `cid:` hardening:** Uses `nh3` allowlist
+  sanitization prior to Markdown rendering and escapes Markdown output. When
+  `embed_inline_images=True`, `cid:` data URI rewriting across both `img` and
+  `a` targets is restricted to outer-scope `image/png`, `image/jpeg`,
+  `image/gif`, and `image/webp` parts with leading magic-byte consistency
+  checks, duplicate/ambiguous Content-ID rejection, exact-first RFC 2392
+  resolution, and per-image (2 MiB), cumulative (4 MiB), per-CID repeat (16),
+  and total occurrence (64) output budgets, emitting
+  `inline_image_embed_skipped` warnings while keeping `cid:` references
+  unchanged and recoverable attachment bytes unaffected. When a selected HTML
+  body (or an attached `message/rfc822` section) yields no visible Markdown
+  and falls back to a `text/plain` alternative, diagnostics explicitly record
+  `empty_visible_html_plain_text_fallback` /
+  `attached_message_empty_visible_html_plain_text_fallback` and escalate to
+  `state="review_recommended"` rather than substituting silently.
 - **Calendar, upload, and MBOX resource limits:** Calendar extraction caps
   events (`MAX_CALENDAR_EVENTS = 250`) and summary length
   (`MAX_CALENDAR_SUMMARY_CHARS = 500`). Streaming MBOX imports enforce bounded

@@ -111,6 +111,9 @@ def test_directory_dry_run_does_not_create_output_or_delete_sources(tmp_path: Pa
     assert source.read_bytes() == raw
 
 
+_CHART_PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(256))
+
+
 def _write_inline_message(path: Path, *, shared_signature: bool = False, only_signature: bool = False) -> bytes:
     message = EmailMessage(policy=policy.SMTP)
     message["From"] = "sender@example.com"
@@ -123,7 +126,7 @@ def _write_inline_message(path: Path, *, shared_signature: bool = False, only_si
         html += '<div class="gmail_signature"><img src="cid:chart" alt="Signature"></div>'
     message.set_content(html, subtype="html")
     message.add_related(
-        bytes(range(256)), maintype="image", subtype="png", cid="<chart>",
+        _CHART_PNG, maintype="image", subtype="png", cid="<chart>",
         filename="chart.png", disposition="inline", cte="base64",
     )
     raw = message.as_bytes()
@@ -152,7 +155,7 @@ def test_bundle_keeps_visible_inline_image_when_embedding_and_filtering(
     )
     assert result.success, result.error
     assert [(path.name, path.read_bytes()) for path in result.attachments] == [
-        ("chart.png", bytes(range(256))),
+        ("chart.png", _CHART_PNG),
     ]
     assert result.markdown is not None
     markdown = result.markdown.read_text(encoding="utf-8")
@@ -174,11 +177,11 @@ def test_signature_image_sharing_a_cid_does_not_remove_body_image(tmp_path: Path
     )
     assert result.success, result.error
     assert len(result.attachments) == 1
-    assert result.attachments[0].read_bytes() == bytes(range(256))
+    assert result.attachments[0].read_bytes() == _CHART_PNG
     assert result.markdown is not None
     markdown = result.markdown.read_text(encoding="utf-8")
     destination = (
-        "data:image/png;base64," + base64.b64encode(bytes(range(256))).decode("ascii")
+        "data:image/png;base64," + base64.b64encode(_CHART_PNG).decode("ascii")
         if embed else "cid:chart"
     )
     assert f"({destination})" in markdown

@@ -12,7 +12,7 @@ import shutil
 import stat
 from collections import Counter, deque
 from collections.abc import Container, Generator, Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from html import unescape
 from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any, Literal, cast
@@ -20,7 +20,12 @@ from urllib.parse import unquote
 
 from dead_letter.core._html_parser import parse_html
 from dead_letter.core._paths import resolve_path
-from dead_letter.core.attachments import has_reserved_device_stem
+from dead_letter.core.attachments import (
+    MAX_EMBEDDED_INLINE_IMAGE_BYTES,
+    MAX_EMBEDDED_INLINE_IMAGE_OCCURRENCES,
+    MAX_EMBEDDED_INLINE_IMAGE_REPEATS,
+    has_reserved_device_stem,
+)
 from dead_letter.core.attribution import annotate_quoted_zones
 from dead_letter.core.calendar import MAX_CALENDAR_PARSE_BYTES, summarize_calendar_parts_with_skips
 from dead_letter.core.code_fences import CodeFenceVault, may_contain_fence
@@ -243,10 +248,65 @@ def _content_id_for(target: str, content_ids: Container[str]) -> str:
 
 
 def _message_content_ids(parsed: ParsedEmail) -> set[str]:
-    """Every Content-ID a ``cid:`` reference in this message can name."""
-    content_ids = {part.content_id for part in parsed.attachment_parts if part.content_id}
-    content_ids.update(parsed.inline_cid_to_filename, parsed.inline_cid_to_data_uri)
+    """Every outer-scope Content-ID a ``cid:`` reference in this message can name."""
+    content_ids = {
+        part.content_id
+        for part in parsed.attachment_parts
+        if part.content_id and not part.from_attached_message
+    }
+    content_ids.update(
+        parsed.inline_cid_to_filename,
+        parsed.inline_cid_to_data_uri,
+        parsed.inline_cid_skip_reasons,
+        parsed.ambiguous_inline_cids,
+        parsed.outer_body_cids,
+    )
     return content_ids
+
+
+def _data_uri_decoded_size(data_uri: str) -> int:
+    """Exact decoded byte count for a canonical base64 data URI, or URI length."""
+    comma = data_uri.find(",")
+    if comma == -1:
+        return len(data_uri)
+    b64_len = len(data_uri) - comma - 1
+    padding = (
+        2 if b64_len >= 2 and data_uri.endswith("==")
+        else (1 if b64_len >= 1 and data_uri.endswith("=") else 0)
+    )
+    return max(0, (b64_len * 3) // 4 - padding)
+
+
+@dataclass(slots=True)
+class _InlineEmbedBudget:
+    """Per-message budget and omission tracker for ``embed_inline_images=True``."""
+
+    max_bytes: int = MAX_EMBEDDED_INLINE_IMAGE_BYTES
+    max_occurrences: int = MAX_EMBEDDED_INLINE_IMAGE_OCCURRENCES
+    max_repeats: int = MAX_EMBEDDED_INLINE_IMAGE_REPEATS
+    embedded_bytes: int = 0
+    embedded_occurrences: int = 0
+    per_cid_counts: Counter[str] = field(default_factory=Counter)
+    skipped_reasons: Counter[str] = field(default_factory=Counter)
+
+    def record_skip(self, reason: str) -> None:
+        self.skipped_reasons[reason] += 1
+
+    def try_embed(self, cid: str, data_uri: str) -> bool:
+        if self.embedded_occurrences >= self.max_occurrences:
+            self.skipped_reasons["occurrence_limit_exceeded"] += 1
+            return False
+        if self.per_cid_counts[cid] >= self.max_repeats:
+            self.skipped_reasons["repeat_limit_exceeded"] += 1
+            return False
+        size = _data_uri_decoded_size(data_uri)
+        if self.embedded_bytes + size > self.max_bytes:
+            self.skipped_reasons["payload_budget_exceeded"] += 1
+            return False
+        self.embedded_occurrences += 1
+        self.per_cid_counts[cid] += 1
+        self.embedded_bytes += size
+        return True
 
 
 def _cid_reference_matches(
@@ -317,11 +377,14 @@ def _follows_escape(text: str, start: int) -> bool:
 
 def _rewrite_inline_image_refs(
     markdown: str,
-    parsed: ParsedEmail,
+    parsed: ParsedEmail | None,
     *,
     embed_inline_images: bool,
     stripped_cids: set[str] | None = None,
     cid_tag: str = "",
+    slot_map: dict[str, str] | None = None,
+    embed_budget: _InlineEmbedBudget | None = None,
+    preserve_unrewritten_tags: bool = False,
 ) -> str:
     _stripped = stripped_cids or set()
     data_uris = (
@@ -330,30 +393,70 @@ def _rewrite_inline_image_refs(
             for cid, data_uri in parsed.inline_cid_to_data_uri.items()
             if cid not in _stripped
         }
-        if embed_inline_images
+        if embed_inline_images and parsed is not None
         else {}
     )
-    if not (data_uris or _stripped):
+    skip_map = (
+        {
+            cid: reason
+            for cid, reason in parsed.inline_cid_skip_reasons.items()
+            if cid not in _stripped and cid not in data_uris
+        }
+        if embed_inline_images and parsed is not None
+        else {}
+    )
+    if not (data_uris or _stripped or (skip_map and cid_tag)):
         return markdown
     if cid_tag:
-        prefix = f"{_CID_SCHEME}:{re.escape(cid_tag)}"
+        if slot_map is not None:
+            tag_pat = rf"{re.escape(cid_tag)}(?P<slot>[0-9]+)-"
+            img_tag_pat = rf"{re.escape(cid_tag)}(?P<image_slot>[0-9]+)-"
+        else:
+            tag_pat = re.escape(cid_tag)
+            img_tag_pat = re.escape(cid_tag)
+        prefix = rf"(?P<scheme>{_CID_SCHEME}):{tag_pat}"
         target_re = re.compile(rf"\({prefix}(?P<cid>[^()\s]*)(?P<title>{_CID_TITLE})\)")
         reference_re = re.compile(
-            rf"(?P<image>!\[(?:\\.|[^\]\\])*+\]\({prefix}(?P<image_cid>[^()\s]*){_CID_TITLE}\)\s*)"
+            rf"(?P<image>!\[(?:\\.|[^\]\\])*+\]\({_CID_SCHEME}:{img_tag_pat}(?P<image_cid>[^()\s]*){_CID_TITLE}\)\s*)"
             rf"|\({prefix}(?P<cid>[^()\s]*)(?P<title>{_CID_TITLE})\)"
         )
-        start_re = re.compile(rf"!\[|(?<!\\)(?:\\\\)*+\]|\({prefix}")
+        start_re = re.compile(rf"!\[|(?<!\\)(?:\\\\)*+\]|\({_CID_SCHEME}:{re.escape(cid_tag)}")
     else:
         target_re = _CID_TARGET_RE
         reference_re = _CID_REFERENCE_RE
         start_re = _CID_REFERENCE_START_RE
     if not target_re.search(markdown):
         return markdown
-    content_ids = data_uris.keys() | _stripped
+    # Legacy untagged callers resolve against the complete outer CID inventory
+    # before percent-decoding; tagged callers use pre-resolved per-slot IDs.
+    content_ids = data_uris.keys() | _stripped | skip_map.keys()
+
+    def _resolve(match: re.Match[str], *, is_image: bool) -> str | None:
+        if slot_map is not None:
+            slot = match.group("image_slot" if is_image else "slot")
+            return slot_map.get(slot)
+        cid_raw = match.group("image_cid" if is_image else "cid")
+        return _content_id_for(cid_raw, content_ids)
+
+    def _preserve_match(match: re.Match[str]) -> str:
+        if cid_tag and not preserve_unrewritten_tags:
+            return f"({match.group('scheme')}:{match.group('cid')}{match.group('title')})"
+        return match.group(0)
 
     def embed(match: re.Match[str]) -> str:
-        data_uri = data_uris.get(_content_id_for(match.group("cid"), content_ids))
-        return match.group(0) if data_uri is None else f"({data_uri}{match.group('title')})"
+        resolved = _resolve(match, is_image=False)
+        if resolved is None:
+            return _preserve_match(match)
+        data_uri = data_uris.get(resolved)
+        if data_uri is not None:
+            if embed_budget is not None and not embed_budget.try_embed(resolved, data_uri):
+                return _preserve_match(match)
+            return f"({data_uri}{match.group('title')})"
+        if embed_inline_images and resolved in skip_map:
+            if embed_budget is not None:
+                embed_budget.record_skip(skip_map[resolved])
+            return _preserve_match(match)
+        return _preserve_match(match)
 
     def substitute(match: re.Match[str]) -> str:
         image = match.group("image")
@@ -361,12 +464,14 @@ def _rewrite_inline_image_refs(
             return embed(match)
         # "\![x](cid:a)" is a "!" and a link: only an image is removed.
         if (
-            _content_id_for(match.group("image_cid"), content_ids) in _stripped
+            _resolve(match, is_image=True) in _stripped
             and not _follows_escape(markdown, match.start())
         ):
             return ""
-        # Not stripped: its alt text and target are still embedding candidates.
-        return target_re.sub(embed, image) if data_uris else image
+        # Not stripped: its alt text and target are still embedding/skip candidates.
+        if preserve_unrewritten_tags and not (data_uris or skip_map):
+            return image
+        return target_re.sub(embed, image) if (data_uris or skip_map or cid_tag) else image
 
     # One pass over the original text with dict lookups: a spliced data URI is
     # never searched again, so a value containing ``(cid:`` cannot cascade.
@@ -384,50 +489,142 @@ def _tag_cid_elements(
     *,
     data_uris: dict[str, str],
     stripped_cids: set[str],
-) -> tuple[str, str]:
+    skipped_cids: dict[str, str] | None = None,
+    all_outer_cids: set[str] | None = None,
+) -> tuple[str, str, dict[str, str]]:
     """Tag real ``img[src]`` and ``a[href]`` ``cid:`` destinations before Markdown conversion.
 
-    Inserts a pure-ASCII token (unused anywhere in *html*, its decoded text, or
-    any embedded data URI) immediately after ``cid:`` on matching elements so
-    only real element destinations are rewritten or stripped afterwards.
+    Inserts a pure-ASCII per-element token (unused anywhere in *html*, its
+    decoded text, or any embedded data URI) immediately after ``cid:`` on
+    matching elements and binds each slot to its pre-resolved outer Content-ID.
+    Rewriting and skip accounting therefore operate only on real destinations
+    that survive Markdown conversion, without re-resolving renderer-encoded URLs.
     """
     img_cids = data_uris.keys() | stripped_cids
-    if not img_cids:
-        return html, ""
+    skip_map = skipped_cids or {}
+    all_cids = img_cids | skip_map.keys() | (all_outer_cids or set())
+    if not (img_cids or skip_map):
+        return html, "", {}
     tree = parse_html(html)
     root = tree.root
     if root is None:
-        return html, ""
-    targets: list[tuple[Any, str, str, str]] = []
-    text_parts: list[str] = []
+        return html, "", {}
+    targets: list[tuple[Any, str, str, str, str]] = []
+    text_only_parts: list[str] = []
+    attr_parts: list[str] = []
     for node in root.traverse(include_text=True):
         if node.tag == "-text":
             if node.text_content:
-                text_parts.append(node.text_content)
+                text_only_parts.append(node.text_content)
         elif node.tag in ("img", "a"):
             for value in node.attributes.values():
                 if value:
-                    text_parts.append(value)
+                    attr_parts.append(value)
             url_attr = "src" if node.tag == "img" else "href"
             url_value = node.attributes.get(url_attr) or ""
             match = _CID_URL_START_RE.match(url_value)
             if match is None:
                 continue
-            valid_cids = img_cids if node.tag == "img" else data_uris
-            if _content_id_for(match.group("target").strip(), valid_cids) in valid_cids:
-                targets.append((node, url_attr, match.group("scheme"), match.group("target")))
+            target_raw = match.group("target").strip()
+            # Resolve once against the complete outer CID inventory so an exact
+            # skipped CID (for example ``a%40b``) is never percent-decoded onto
+            # a different eligible part (``a@b``), and later URL percent-encoding
+            # by the Markdown converter cannot retarget a different sibling CID.
+            resolved = _content_id_for(target_raw, all_cids)
+            valid_cids = (
+                img_cids | skip_map.keys()
+                if node.tag == "img"
+                else data_uris.keys() | skip_map.keys()
+            )
+            if resolved in valid_cids:
+                targets.append((node, url_attr, match.group("scheme"), match.group("target"), resolved))
     if not targets:
-        return html, ""
+        return html, "", {}
+    # Scan concatenated text-only nodes separately from attributes so dropped
+    # empty elements (e.g. ``dlcid0<a title="noise"></a>-``) cannot hide a
+    # token collision behind an attribute value.
     used: set[str] = set()
-    for haystack in (html, unescape(html), "".join("".join(text_parts).split()), *data_uris.values()):
+    for haystack in (
+        html,
+        unescape(html),
+        "".join("".join(text_only_parts).split()),
+        "".join("".join(attr_parts).split()),
+        *data_uris.values(),
+    ):
         used.update(_CID_TAG_RE.findall(haystack))
     index = 0
     while str(index) in used:
         index += 1
     tag = f"dlcid{index}-"
-    for node, url_attr, scheme, rest in targets:
-        node.attrs[url_attr] = f"{scheme}:{tag}{rest}"
-    return _serialize_tree(tree, html), tag
+    slot_map: dict[str, str] = {}
+    for slot_idx, (node, url_attr, scheme, rest, resolved) in enumerate(targets):
+        slot_id = str(slot_idx)
+        slot_map[slot_id] = resolved
+        node.attrs[url_attr] = f"{scheme}:{tag}{slot_id}-{rest}"
+    return _serialize_tree(tree, html), tag, slot_map
+
+
+def _cid_tag_prefix_re(tag: str) -> re.Pattern[str]:
+    return re.compile(rf"(?P<scheme>{_CID_SCHEME}):{re.escape(tag)}(?:[0-9]+-)?")
+
+
+def _convert_html_with_tagged_cids(
+    html: str,
+    parsed: ParsedEmail,
+    options: ConvertOptions,
+    stripped_cids: set[str],
+    *,
+    include_raw_html: bool,
+    already_sanitized: bool,
+    detect_quotes: bool,
+) -> tuple[Any, str, dict[str, str]]:
+    """Convert HTML to Markdown with real ``cid:`` destinations tagged by slot."""
+    data_uris = (
+        {
+            cid: data_uri
+            for cid, data_uri in parsed.inline_cid_to_data_uri.items()
+            if cid not in stripped_cids
+        }
+        if options.embed_inline_images
+        else {}
+    )
+    skipped_cids = (
+        {
+            cid: reason
+            for cid, reason in parsed.inline_cid_skip_reasons.items()
+            if cid not in stripped_cids and cid not in data_uris
+        }
+        if options.embed_inline_images
+        else {}
+    )
+    needs_cid_scan = bool(data_uris or stripped_cids or (skipped_cids and "cid:" in html.lower()))
+    source, tag, slot_map = (
+        _tag_cid_elements(
+            html,
+            data_uris=data_uris,
+            stripped_cids=stripped_cids,
+            skipped_cids=skipped_cids,
+            all_outer_cids=_message_content_ids(parsed),
+        )
+        if needs_cid_scan
+        else (html, "", {})
+    )
+    result = _call_with_optional_flags(
+        html_to_markdown,
+        _DEFAULT_HTML_TO_MARKDOWN,
+        source,
+        fixed_kwargs={"include_raw_html": include_raw_html},
+        already_sanitized=already_sanitized,
+        detect_quotes=detect_quotes,
+    )
+    if tag and result.raw_html is not None:
+        tag_prefix_re = _cid_tag_prefix_re(tag)
+        result.raw_html = html if already_sanitized else tag_prefix_re.sub(r"\g<scheme>:", result.raw_html)
+    if getattr(result, "used_text_fallback", False):
+        # Text-preserving fallback emits escaped text only (never genuine
+        # Markdown image/link destinations), so never rewrite or strip tags in it.
+        return result, "", {}
+    return result, tag, slot_map
 
 
 def _html_to_markdown_with_cids(
@@ -439,41 +636,167 @@ def _html_to_markdown_with_cids(
     include_raw_html: bool,
     already_sanitized: bool,
     detect_quotes: bool,
+    embed_budget: _InlineEmbedBudget | None = None,
+    deferred_cid_state: dict[str, Any] | None = None,
 ) -> Any:
     """Convert HTML to Markdown and rewrite the inline references of its elements."""
-    data_uris = (
-        {
-            cid: data_uri
-            for cid, data_uri in parsed.inline_cid_to_data_uri.items()
-            if cid not in stripped_cids
-        }
-        if options.embed_inline_images
-        else {}
+    active_budget = (
+        embed_budget
+        if embed_budget is not None
+        else (_InlineEmbedBudget() if options.embed_inline_images else None)
     )
-    source, tag = (
-        _tag_cid_elements(html, data_uris=data_uris, stripped_cids=stripped_cids)
-        if (data_uris or stripped_cids)
-        else (html, "")
-    )
-    result = _call_with_optional_flags(
-        html_to_markdown,
-        _DEFAULT_HTML_TO_MARKDOWN,
-        source,
-        fixed_kwargs={"include_raw_html": include_raw_html},
+    result, tag, slot_map = _convert_html_with_tagged_cids(
+        html,
+        parsed,
+        options,
+        stripped_cids,
+        include_raw_html=include_raw_html,
         already_sanitized=already_sanitized,
         detect_quotes=detect_quotes,
     )
+    if deferred_cid_state is not None:
+        if tag and stripped_cids:
+            result.markdown = _rewrite_inline_image_refs(
+                result.markdown,
+                parsed,
+                embed_inline_images=False,
+                stripped_cids=stripped_cids,
+                cid_tag=tag,
+                slot_map=slot_map,
+                preserve_unrewritten_tags=options.embed_inline_images,
+            )
+            if not options.embed_inline_images:
+                result.markdown = _cid_tag_prefix_re(tag).sub(r"\g<scheme>:", result.markdown)
+                tag, slot_map = "", {}
+        deferred_cid_state["tag"] = tag
+        deferred_cid_state["slot_map"] = slot_map
+        return result
     if tag:
-        result.markdown = _rewrite_inline_image_refs(
+        tag_prefix_re = _cid_tag_prefix_re(tag)
+        rewritten = _rewrite_inline_image_refs(
             result.markdown,
             parsed,
             embed_inline_images=options.embed_inline_images,
             stripped_cids=stripped_cids,
             cid_tag=tag,
-        ).replace(tag, "")
-        if result.raw_html is not None:
-            result.raw_html = html if already_sanitized else result.raw_html.replace(tag, "")
+            slot_map=slot_map,
+            embed_budget=active_budget,
+        )
+        # Strip any remaining marker only directly after a ``cid:`` scheme so
+        # literal prose outside destinations is never altered.
+        result.markdown = tag_prefix_re.sub(r"\g<scheme>:", rewritten)
     return result
+
+
+def _rewrite_threaded_cids(
+    threaded: ThreadedContent,
+    parsed: ParsedEmail,
+    options: ConvertOptions,
+    *,
+    cid_tag: str,
+    slot_map: dict[str, str],
+) -> tuple[ThreadedContent, Counter[str]]:
+    """Apply Path B CID embedding and skip accounting after zoning selects kept zones."""
+    if not cid_tag:
+        return threaded, Counter()
+    tag_prefix_re = _cid_tag_prefix_re(cid_tag)
+
+    def _strip_only(text: str) -> str:
+        return tag_prefix_re.sub(r"\g<scheme>:", text)
+
+    def _apply(text: str, budget: _InlineEmbedBudget | None) -> str:
+        rewritten = _rewrite_inline_image_refs(
+            text,
+            parsed,
+            embed_inline_images=options.embed_inline_images,
+            stripped_cids=set(),
+            cid_tag=cid_tag,
+            slot_map=slot_map,
+            embed_budget=budget,
+        )
+        return _strip_only(rewritten)
+
+    def _is_head_zone(zone: Zone) -> bool:
+        return zone.kind is not ZoneKind.QUOTED or bool(zone.metadata.get("inline_quote"))
+
+    has_head = any(zone.content.strip() and _is_head_zone(zone) for zone in threaded.zones)
+    budget = _InlineEmbedBudget() if options.embed_inline_images else None
+    new_zones: list[Zone | None] = [None] * len(threaded.zones)
+
+    if options.thread_mode is ThreadMode.LATEST:
+        for idx, zone in enumerate(threaded.zones):
+            meta = dict(zone.metadata)
+            quoted_orig = meta.get("_quoted_original")
+            if has_head:
+                if _is_head_zone(zone):
+                    content = _apply(zone.content, budget)
+                else:
+                    content = _strip_only(zone.content)
+                if isinstance(quoted_orig, str):
+                    meta["_quoted_original"] = _strip_only(quoted_orig)
+            else:
+                if zone.kind is ZoneKind.QUOTED:
+                    if isinstance(quoted_orig, str) and quoted_orig.strip():
+                        meta["_quoted_original"] = _apply(quoted_orig, budget)
+                        content = _strip_only(zone.content)
+                    else:
+                        content = _apply(zone.content, budget)
+                        if isinstance(quoted_orig, str):
+                            meta["_quoted_original"] = _strip_only(quoted_orig)
+                else:
+                    content = _strip_only(zone.content)
+                    if isinstance(quoted_orig, str):
+                        meta["_quoted_original"] = _strip_only(quoted_orig)
+            new_zones[idx] = Zone(
+                kind=zone.kind,
+                content=content,
+                metadata=meta,
+                source_kind=zone.source_kind,
+            )
+    else:
+        if has_head:
+            zone_order = (
+                [i for i, z in enumerate(threaded.zones) if _is_head_zone(z)]
+                + [i for i, z in enumerate(threaded.zones) if not _is_head_zone(z)]
+            )
+            for idx in zone_order:
+                zone = threaded.zones[idx]
+                meta = dict(zone.metadata)
+                quoted_orig = meta.get("_quoted_original")
+                content = _apply(zone.content, budget)
+                if isinstance(quoted_orig, str):
+                    meta["_quoted_original"] = _strip_only(quoted_orig)
+                new_zones[idx] = Zone(
+                    kind=zone.kind,
+                    content=content,
+                    metadata=meta,
+                    source_kind=zone.source_kind,
+                )
+        else:
+            for idx, zone in enumerate(threaded.zones):
+                meta = dict(zone.metadata)
+                quoted_orig = meta.get("_quoted_original")
+                if zone.kind is ZoneKind.QUOTED:
+                    if isinstance(quoted_orig, str) and quoted_orig.strip():
+                        meta["_quoted_original"] = _apply(quoted_orig, budget)
+                        content = _strip_only(zone.content)
+                    else:
+                        content = _apply(zone.content, budget)
+                        if isinstance(quoted_orig, str):
+                            meta["_quoted_original"] = _strip_only(quoted_orig)
+                else:
+                    content = _strip_only(zone.content)
+                    if isinstance(quoted_orig, str):
+                        meta["_quoted_original"] = _strip_only(quoted_orig)
+                new_zones[idx] = Zone(
+                    kind=zone.kind,
+                    content=content,
+                    metadata=meta,
+                    source_kind=zone.source_kind,
+                )
+
+    final_zones = [zone for zone in new_zones if zone is not None]
+    return ThreadedContent(zones=final_zones), (budget.skipped_reasons if budget is not None else Counter())
 
 
 def _exclude_stripped_inline_attachments(
@@ -481,11 +804,12 @@ def _exclude_stripped_inline_attachments(
     *,
     stripped_cids: set[str],
 ) -> ParsedEmail:
-    if not stripped_cids:
+    removable_cids = stripped_cids - parsed.ambiguous_inline_cids
+    if not removable_cids:
         return parsed
 
     stripped_name_counts: Counter[str] = Counter()
-    for cid in stripped_cids:
+    for cid in removable_cids:
         filename = parsed.inline_cid_to_filename.get(cid)
         if filename:
             stripped_name_counts[filename] += 1
@@ -504,17 +828,26 @@ def _exclude_stripped_inline_attachments(
         attachment_parts=[
             part
             for part in parsed.attachment_parts
-            if not (part.content_id and part.content_id in stripped_cids)
+            if not (
+                not part.from_attached_message
+                and part.content_id
+                and part.content_id in removable_cids
+            )
         ],
         inline_cid_to_filename={
             cid: filename
             for cid, filename in parsed.inline_cid_to_filename.items()
-            if cid not in stripped_cids
+            if cid not in removable_cids
         },
         inline_cid_to_data_uri={
             cid: data_uri
             for cid, data_uri in parsed.inline_cid_to_data_uri.items()
-            if cid not in stripped_cids
+            if cid not in removable_cids
+        },
+        inline_cid_skip_reasons={
+            cid: reason
+            for cid, reason in parsed.inline_cid_skip_reasons.items()
+            if cid not in removable_cids
         },
         _source_resolved=True,
     )
@@ -537,8 +870,11 @@ def _extract_html_cids(html: str) -> set[str]:
             continue
         for attr in ("src", "href"):
             val = attrs.get(attr)
-            if val and val.lower().startswith("cid:"):
-                cids.add(val[4:])
+            if not val:
+                continue
+            match = _CID_URL_START_RE.match(val)
+            if match is not None:
+                cids.add(match.group("target").strip())
     return cids
 
 
@@ -549,40 +885,81 @@ def _clean_content_ids(
 ) -> ParsedEmail:
     """Content-IDs cleaned as the HTML pass cleans the ``cid:`` references naming them.
 
-    Two different Content-IDs (or an unresolved ``cid:`` reference and a part's
-    Content-ID) can clean to the same value. A reference to that value no longer
-    says which part it named, so neither part is embedded or matched by it: the
-    wrong image is never substituted.
+    Two different outer Content-IDs (or an unresolved ``cid:`` reference that
+    acquires or changes its match after identifier cleaning) become ambiguous:
+    neither part is embedded or matched by that ID so the wrong image is never
+    substituted.
     """
-    raw_part_ids = {part.content_id for part in parsed.attachment_parts if part.content_id}
-    raw_part_ids.update(parsed.inline_cid_to_filename, parsed.inline_cid_to_data_uri)
-    all_raw_ids = set(raw_part_ids)
+    raw_part_ids = {
+        part.content_id
+        for part in parsed.attachment_parts
+        if part.content_id and not part.from_attached_message
+    }
+    raw_part_ids.update(
+        parsed.inline_cid_to_filename,
+        parsed.inline_cid_to_data_uri,
+        parsed.inline_cid_skip_reasons,
+        parsed.ambiguous_inline_cids,
+        parsed.outer_body_cids,
+    )
+    cleaned_part_map = {raw: clean_identifier(raw) for raw in raw_part_ids}
+    cleaned_part_ids = set(cleaned_part_map.values())
+    part_sources = Counter(cleaned_part_map.values())
+    ambiguous = {cleaned for cleaned, count in part_sources.items() if count > 1}
+    raw_html_changed = False
     if raw_html_cids:
-        all_raw_ids.update(raw_html_cids)
-    cleaned_ids = {raw: clean_identifier(raw) for raw in all_raw_ids}
-    if all(cleaned == raw for raw, cleaned in cleaned_ids.items()):
+        for raw_cid in raw_html_cids:
+            cleaned_cid = clean_identifier(raw_cid)
+            if cleaned_cid != raw_cid:
+                raw_html_changed = True
+            pre_resolved = _content_id_for(raw_cid, raw_part_ids)
+            pre_target = cleaned_part_map[pre_resolved] if pre_resolved in raw_part_ids else None
+            post_resolved = _content_id_for(cleaned_cid, cleaned_part_ids)
+            post_target = post_resolved if post_resolved in cleaned_part_ids else None
+            if post_target is not None and post_target != pre_target:
+                ambiguous.add(post_target)
+    if (
+        not raw_html_changed
+        and not ambiguous
+        and all(cleaned == raw for raw, cleaned in cleaned_part_map.items())
+    ):
         return parsed
-    sources = Counter(cleaned_ids.values())
-    ambiguous = {cleaned for cleaned, count in sources.items() if count > 1}
+    cleaned_ambiguous = {cleaned_part_map[cid] for cid in parsed.ambiguous_inline_cids} | ambiguous
     parts = [
-        replace(part, content_id=cleaned_ids[part.content_id])
-        if part.content_id and cleaned_ids[part.content_id] != part.content_id
+        replace(part, content_id=cleaned_part_map[part.content_id])
+        if not part.from_attached_message
+        and part.content_id
+        and cleaned_part_map[part.content_id] != part.content_id
         else part
         for part in parsed.attachment_parts
     ]
+    cleaned_data_uris = {
+        cleaned_part_map[cid]: uri
+        for cid, uri in parsed.inline_cid_to_data_uri.items()
+        if cleaned_part_map[cid] not in cleaned_ambiguous
+    }
+    cleaned_skip_reasons = {
+        cleaned_part_map[cid]: reason
+        for cid, reason in parsed.inline_cid_skip_reasons.items()
+        if cleaned_part_map[cid] not in cleaned_ambiguous
+        and cleaned_part_map[cid] not in cleaned_data_uris
+    }
+    for cid in parsed.inline_cid_to_data_uri.keys() | parsed.inline_cid_skip_reasons.keys():
+        cleaned = cleaned_part_map[cid]
+        if cleaned in cleaned_ambiguous:
+            cleaned_skip_reasons[cleaned] = "ambiguous_content_id"
     return replace(
         parsed,
         attachment_parts=parts,
         inline_cid_to_filename={
-            cleaned_ids[cid]: name
+            cleaned_part_map[cid]: name
             for cid, name in parsed.inline_cid_to_filename.items()
-            if cleaned_ids[cid] not in ambiguous
+            if cleaned_part_map[cid] not in cleaned_ambiguous
         },
-        inline_cid_to_data_uri={
-            cleaned_ids[cid]: uri
-            for cid, uri in parsed.inline_cid_to_data_uri.items()
-            if cleaned_ids[cid] not in ambiguous
-        },
+        inline_cid_to_data_uri=cleaned_data_uris,
+        inline_cid_skip_reasons=cleaned_skip_reasons,
+        ambiguous_inline_cids=frozenset(cleaned_ambiguous),
+        outer_body_cids=frozenset(cleaned_part_map[cid] for cid in parsed.outer_body_cids),
         _source_resolved=True,
     )
 
@@ -657,10 +1034,24 @@ def _threaded_content_from_conversation(
     # Convert HTML zones to markdown text before cleanup so that
     # plaintext-based strip patterns (signatures, disclaimers, etc.) can match.
     render_warnings: list[dict[str, str]] = []
-    converted: list[tuple[ConversationZone, str]] = []
-    for zone in conversation.zones:
+    split_latest_budgets = options.embed_inline_images and options.thread_mode is ThreadMode.LATEST
+    body_embed_budget = _InlineEmbedBudget() if options.embed_inline_images else None
+    quoted_embed_budget = _InlineEmbedBudget() if split_latest_budgets else body_embed_budget
+    converted_slots: list[tuple[ConversationZone, str] | None] = [None] * len(conversation.zones)
+    # In LATEST mode convert non-quoted zones before quoted zones so dropped
+    # history neither consumes the latest body's embedding budget nor emits
+    # skip warnings unless the message falls back to quoted content.
+    zone_order = (
+        [i for i, z in enumerate(conversation.zones) if z.kind is not ZoneKind.QUOTED]
+        + [i for i, z in enumerate(conversation.zones) if z.kind is ZoneKind.QUOTED]
+        if split_latest_budgets
+        else list(range(len(conversation.zones)))
+    )
+    for idx in zone_order:
+        zone = conversation.zones[idx]
         content = zone.content
         if zone.source_kind == "html":
+            zone_budget = quoted_embed_budget if zone.kind is ZoneKind.QUOTED else body_embed_budget
             # Zone fragments were reconstructed via DOM slicing/wrapping; always re-sanitize.
             # Quote patterns are discarded by Path A, so skip quote-pattern traversal.
             html_result = _html_to_markdown_with_cids(
@@ -671,10 +1062,12 @@ def _threaded_content_from_conversation(
                 include_raw_html=False,
                 already_sanitized=False,
                 detect_quotes=False,
+                embed_budget=zone_budget,
             )
             content = html_result.markdown
             render_warnings.extend(html_result.warnings)
-        converted.append((zone, content))
+        converted_slots[idx] = (zone, content)
+    converted = [slot for slot in converted_slots if slot is not None]
 
     # Fenced code in converted zones is hidden from every splitting and
     # cleanup pass below and restored afterwards. A message whose code cannot
@@ -766,6 +1159,21 @@ def _threaded_content_from_conversation(
     if not zones:
         return None, None, None
 
+    if body_embed_budget is not None:
+        if split_latest_budgets:
+            has_rendered_non_quoted = any(
+                zone.kind is not ZoneKind.QUOTED or bool(zone.metadata.get("inline_quote"))
+                for zone in zones
+            )
+            active_reasons = (
+                body_embed_budget.skipped_reasons
+                if has_rendered_non_quoted
+                else (quoted_embed_budget.skipped_reasons if quoted_embed_budget is not None else Counter())
+            )
+        else:
+            active_reasons = body_embed_budget.skipped_reasons
+        if active_reasons:
+            render_warnings.append(_inline_image_embed_skipped_warning(active_reasons))
     if html_warnings is not None:
         html_warnings.extend(render_warnings)
     raw_html = sanitized_html_body if options.include_raw_html else None
@@ -945,12 +1353,13 @@ def _build_diagnostics_summary(
     confidence: str,
     fallback_used: str | None = None,
     warnings: list[dict[str, str]] | None = None,
+    selected_body: str | None = None,
 ) -> dict[str, Any]:
     summary_warnings = list(warnings or [])
     summary_warnings.extend(_defect_warnings(parsed))
     return {
         "state": _quality_state(confidence=confidence, warnings=summary_warnings),
-        "selected_body": parsed.selected_body_kind or "plain",
+        "selected_body": selected_body or parsed.selected_body_kind or "plain",
         "segmentation_path": segmentation_path,
         "client_hint": client_hint,
         "confidence": confidence,
@@ -971,6 +1380,38 @@ def _html_repair_warning(message: str) -> dict[str, str]:
     return {
         "code": "html_markdown_repaired",
         "message": message,
+        "severity": "warning",
+    }
+
+
+def _inline_image_embed_skipped_warning(reasons: Counter[str]) -> dict[str, str]:
+    total = sum(reasons.values())
+    reason_list = ", ".join(sorted(reasons))
+    return {
+        "code": "inline_image_embed_skipped",
+        "message": (
+            f"{total} inline cid: reference(s) were not embedded as data URIs "
+            f"({reason_list}); cid: references remain unchanged and recoverable attachment bytes are unaffected"
+        ),
+        "severity": "warning",
+    }
+
+
+def _empty_visible_html_fallback_warning() -> dict[str, str]:
+    return {
+        "code": "empty_visible_html_plain_text_fallback",
+        "message": "selected HTML body produced no visible Markdown; rendered the text/plain alternative instead",
+        "severity": "warning",
+    }
+
+
+def _attached_empty_visible_html_fallback_warning(count: int) -> dict[str, str]:
+    return {
+        "code": "attached_message_empty_visible_html_plain_text_fallback",
+        "message": (
+            f"{count} attached message(s) had an HTML body with no visible Markdown "
+            "and rendered their text/plain alternative instead"
+        ),
         "severity": "warning",
     }
 
@@ -1076,8 +1517,21 @@ def _build_pipeline_snapshot(
         filtered_html_body = strip_hidden_html(filtered_html_body, hidden_text_stats)
     if hidden_text_stats is not None and parsed.text_body:
         cleaned_text_body = clean_text(parsed.text_body, hidden_text_stats, context="body")
-        if cleaned_text_body != parsed.text_body:
-            parsed = replace(parsed, text_body=cleaned_text_body, _source_resolved=True)
+        cleaned_fallback_text = (
+            clean_text(parsed.fallback_text_body, context="body")
+            if parsed.fallback_text_body is not None
+            else None
+        )
+        if (
+            cleaned_text_body != parsed.text_body
+            or cleaned_fallback_text != parsed.fallback_text_body
+        ):
+            parsed = replace(
+                parsed,
+                text_body=cleaned_text_body,
+                fallback_text_body=cleaned_fallback_text,
+                _source_resolved=True,
+            )
     if hidden_text_stats is not None:
         # Every reader of subject, sender and headers (front matter, output
         # name, snapshot and analysis request) reads this parsed object.
@@ -1117,13 +1571,12 @@ def _build_pipeline_snapshot(
     sanitized_html_body = sanitize_html(filtered_html_body) if filtered_html_body else filtered_html_body
     if hidden_text_stats is not None:
         # The HTML pass cleans each ``cid:`` reference with identifier rules;
-        # Content-IDs get the same rules so inline images still resolve, while
-        # raw ``cid:`` references in the HTML prevent an unresolved reference
-        # from colliding onto a different part's cleaned Content-ID. Skip
-        # parsing the HTML when neither the HTML nor any Content-ID carries
-        # invisible candidates.
-        part_cids = {part.content_id for part in parsed.attachment_parts if part.content_id}
-        part_cids.update(parsed.inline_cid_to_filename, parsed.inline_cid_to_data_uri)
+        # outer Content-IDs get the same rules so inline images still resolve,
+        # while raw ``cid:`` references in the HTML prevent an unresolved
+        # reference from colliding onto a different part's cleaned Content-ID.
+        # Skip parsing the HTML when neither the HTML nor any outer Content-ID
+        # carries invisible candidates.
+        part_cids = _message_content_ids(parsed)
         needs_cid_clean = bool(sanitized_html_body and has_invisible_candidates(sanitized_html_body)) or any(
             has_invisible_candidates(cid) for cid in part_cids
         )
@@ -1176,66 +1629,84 @@ def _build_pipeline_snapshot(
 
     if threaded is None:
         quote_patterns: set[str] = set()
+        fallback_plain_text = (
+            parsed.fallback_text_body if parsed.fallback_text_body is not None else parsed.text_body
+        )
         text_for_threading = parsed.text_body
         threading_source_kind = "plain"
         segmentation_path = "plain_fallback"
         client_hint = "generic"
         confidence = "medium"
         fallback_used = "plain_text_reply_parser" if parsed.selected_body_kind != "html" else None
+        diagnostics_selected_body: str | None = None
         diagnostics_warnings: list[dict[str, str]] = []
         html_repair_available = False
         repaired_html_after_panic = False
+        path_b_cid_tag = ""
+        path_b_slot_map: dict[str, str] = {}
 
         if pre_text is not None:
             text_for_threading = pre_text
             raw_html = sanitized_html_body if options.include_raw_html else None
-        elif filtered_html_body:
+        elif parsed.selected_body_kind == "html":
             html_result = None
             sanitized_for_fallback = sanitized_html_body or ""
-            if html_failure_message is None:
-                try:
-                    html_result = _html_to_markdown_with_cids(
-                        sanitized_for_fallback,
-                        parsed,
-                        options,
-                        stripped_cids,
-                        include_raw_html=options.include_raw_html,
-                        already_sanitized=True,
-                        detect_quotes=True,
-                    )
-                except RuntimeError as exc:
-                    html_failure_message = str(exc)
-            if html_failure_message is not None:
-                html_repair_available = _call_with_optional_flags(
-                    html_has_italic_nodes,
-                    _DEFAULT_HTML_HAS_ITALIC_NODES,
-                    sanitized_for_fallback,
-                    already_sanitized=True,
-                )
-            if html_failure_message is not None and options.allow_html_repair_on_panic and html_repair_available:
-                original_failure_message = html_failure_message
-                try:
-                    repaired_html = _call_with_optional_flags(
-                        unwrap_italic_tags,
-                        _DEFAULT_UNWRAP_ITALIC_TAGS,
+            if filtered_html_body:
+                if html_failure_message is None:
+                    deferred_cid_state: dict[str, Any] = {}
+                    try:
+                        html_result = _html_to_markdown_with_cids(
+                            sanitized_for_fallback,
+                            parsed,
+                            options,
+                            stripped_cids,
+                            include_raw_html=options.include_raw_html,
+                            already_sanitized=True,
+                            detect_quotes=True,
+                            deferred_cid_state=deferred_cid_state,
+                        )
+                    except RuntimeError as exc:
+                        html_failure_message = str(exc)
+                    else:
+                        path_b_cid_tag = str(deferred_cid_state.get("tag") or "")
+                        path_b_slot_map = dict(deferred_cid_state.get("slot_map") or {})
+                if html_failure_message is not None:
+                    html_repair_available = _call_with_optional_flags(
+                        html_has_italic_nodes,
+                        _DEFAULT_HTML_HAS_ITALIC_NODES,
                         sanitized_for_fallback,
                         already_sanitized=True,
                     )
-                    html_result = _html_to_markdown_with_cids(
-                        repaired_html,
-                        parsed,
-                        options,
-                        stripped_cids,
-                        include_raw_html=options.include_raw_html,
-                        already_sanitized=False,
-                        detect_quotes=True,
-                    )
-                except RuntimeError:
-                    pass
-                else:
-                    html_failure_message = None
-                    repaired_html_after_panic = True
-                    diagnostics_warnings.append(_html_repair_warning(original_failure_message))
+                if html_failure_message is not None and options.allow_html_repair_on_panic and html_repair_available:
+                    original_failure_message = html_failure_message
+                    path_b_cid_tag = ""
+                    path_b_slot_map = {}
+                    deferred_cid_state = {}
+                    try:
+                        repaired_html = _call_with_optional_flags(
+                            unwrap_italic_tags,
+                            _DEFAULT_UNWRAP_ITALIC_TAGS,
+                            sanitized_for_fallback,
+                            already_sanitized=True,
+                        )
+                        html_result = _html_to_markdown_with_cids(
+                            repaired_html,
+                            parsed,
+                            options,
+                            stripped_cids,
+                            include_raw_html=options.include_raw_html,
+                            already_sanitized=False,
+                            detect_quotes=True,
+                            deferred_cid_state=deferred_cid_state,
+                        )
+                    except RuntimeError:
+                        pass
+                    else:
+                        html_failure_message = None
+                        repaired_html_after_panic = True
+                        path_b_cid_tag = str(deferred_cid_state.get("tag") or "")
+                        path_b_slot_map = dict(deferred_cid_state.get("slot_map") or {})
+                        diagnostics_warnings.append(_html_repair_warning(original_failure_message))
 
             if html_failure_message is not None:
                 plain_text_available = bool(parsed.text_body.strip())
@@ -1250,13 +1721,16 @@ def _build_pipeline_snapshot(
                 confidence = "low"
                 fallback_used = "html_failure_plain_text_fallback"
                 diagnostics_warnings.append(_html_failure_warning(html_failure_message))
-            elif html_result is not None:
-                diagnostics_warnings.extend(html_result.warnings)
-                if html_result.markdown.strip():
+            else:
+                if html_result is not None:
+                    diagnostics_warnings.extend(html_result.warnings)
+                    raw_html = html_result.raw_html
+                elif options.include_raw_html:
+                    raw_html = sanitized_for_fallback
+                if html_result is not None and html_result.markdown.strip():
                     text_for_threading = html_result.markdown
                     threading_source_kind = "html"
                     quote_patterns = html_result.quote_patterns
-                    raw_html = html_result.raw_html
                     if quote_patterns:
                         segmentation_path = "plain_fallback"
                         client_hint = _client_hint_from_quote_patterns(quote_patterns)
@@ -1269,6 +1743,55 @@ def _build_pipeline_snapshot(
                         client_hint = "generic"
                         confidence = "medium"
                         fallback_used = "html_markdown_panic_repaired" if repaired_html_after_panic else None
+                elif fallback_plain_text.strip():
+                    # Selected HTML produced no visible Markdown (blank HTML or
+                    # all content hidden/stripped) while a text/plain alternative
+                    # exists. Preserve fallback compatibility while explicitly
+                    # reporting the rendered-source substitution.
+                    text_for_threading = fallback_plain_text
+                    threading_source_kind = "plain"
+                    segmentation_path = "plain_fallback"
+                    client_hint = "generic"
+                    confidence = "low"
+                    fallback_used = "empty_visible_html_plain_text_fallback"
+                    diagnostics_warnings.append(_empty_visible_html_fallback_warning())
+                else:
+                    text_for_threading = ""
+                    threading_source_kind = "html"
+                    segmentation_path = "html"
+                    client_hint = "generic"
+                    confidence = "medium"
+                    fallback_used = "html_markdown_panic_repaired" if repaired_html_after_panic else None
+        elif parsed.empty_html_alternative:
+            # A multipart/alternative message selected an empty or whitespace-
+            # only text/html part; render only the selected branch's plain
+            # fallback (never an unselected alternative branch).
+            diagnostics_selected_body = "html"
+            if fallback_plain_text.strip():
+                text_for_threading = fallback_plain_text
+                segmentation_path = "plain_fallback"
+                client_hint = "generic"
+                confidence = "low"
+                fallback_used = "empty_visible_html_plain_text_fallback"
+                diagnostics_warnings.append(_empty_visible_html_fallback_warning())
+            else:
+                text_for_threading = ""
+                threading_source_kind = "html"
+                segmentation_path = "html"
+                client_hint = "generic"
+                confidence = "medium"
+                fallback_used = None
+        elif parsed.empty_html_only:
+            # Selected MIME body was HTML-only and whitespace-only with no
+            # non-empty text/plain alternative; keep HTML provenance without
+            # claiming a plain-text fallback.
+            diagnostics_selected_body = "html"
+            text_for_threading = ""
+            threading_source_kind = "html"
+            segmentation_path = "html"
+            client_hint = "generic"
+            confidence = "medium"
+            fallback_used = None
 
         if threading_source_kind == "html":
             threaded = _html_markdown_zones(
@@ -1276,6 +1799,16 @@ def _build_pipeline_snapshot(
                 options,
                 quote_patterns=quote_patterns,
             )
+            if path_b_cid_tag:
+                threaded, path_b_skipped = _rewrite_threaded_cids(
+                    threaded,
+                    parsed,
+                    options,
+                    cid_tag=path_b_cid_tag,
+                    slot_map=path_b_slot_map,
+                )
+                if path_b_skipped:
+                    diagnostics_warnings.append(_inline_image_embed_skipped_warning(path_b_skipped))
         else:
             threaded = build_zones(
                 text_for_threading,
@@ -1291,6 +1824,7 @@ def _build_pipeline_snapshot(
                 confidence=confidence,
                 fallback_used=fallback_used,
                 warnings=diagnostics_warnings,
+                selected_body=diagnostics_selected_body,
             )
 
     calendar_summaries: list[str] = []
@@ -1331,12 +1865,21 @@ def _build_pipeline_snapshot(
     # Attached messages and report parts render after everything derived from
     # the outer body, so their text never takes part in the outer message's
     # attachment retention or reference checks. The attachments are final here.
+    is_outer = _reports is None
     if _reports is None:
         names = _AttachmentNames(parsed.attachment_parts if include_attachment_payloads else None)
         _reports = _ReportContext(ReportBudget(), names)
     attached_sections = _attached_message_sections(source, options, parsed, hidden_text_stats, _reports)
     if attached_sections:
         rendered.body = "\n\n".join([rendered.body, *attached_sections]).strip()
+    if is_outer and diagnostics is not None and _reports.attached_empty_html_fallbacks[0] > 0:
+        summary_warnings = list(diagnostics.get("warnings") or [])
+        summary_warnings.append(
+            _attached_empty_visible_html_fallback_warning(_reports.attached_empty_html_fallbacks[0])
+        )
+        diagnostics["warnings"] = summary_warnings
+        diagnostics["confidence"] = "low"
+        diagnostics["state"] = _quality_state(confidence="low", warnings=summary_warnings)
 
     result = ConvertResult(
         source=source,
@@ -1412,6 +1955,7 @@ class _ReportContext:
     budget: ReportBudget
     names: _AttachmentNames
     enclosing: str | None = None
+    attached_empty_html_fallbacks: list[int] = field(default_factory=lambda: [0])
 
 
 def _attached_message_sections(
@@ -1468,23 +2012,33 @@ def _attached_message_section(
 ) -> str | None:
     budget = reports.budget
     left = budget.sections, budget.text_bytes
+    prev_fallbacks = reports.attached_empty_html_fallbacks[0]
     try:
         _result, inner, rendered, diagnostics, _threaded = _build_pipeline_snapshot(
             source,
-            replace(options, include_raw_html=False, include_all_headers=False),
+            replace(
+                options,
+                include_raw_html=False,
+                include_all_headers=False,
+                embed_inline_images=False,
+            ),
             include_attachment_payloads=False,
             parsed=embedded,
             _reports=reports,
         )
     except (RuntimeError, ValueError):
-        # Report text of a message that is not shown is not charged.
+        # Report text and fallback counts of a message that is not shown are not charged.
         budget.sections, budget.text_bytes = left
+        reports.attached_empty_html_fallbacks[0] = prev_fallbacks
         return None
-    if hidden_text_stats is not None and diagnostics is not None:
-        stripped = diagnostics.get("stripped_hidden_text")
-        if stripped:
-            hidden_text_stats.count += int(stripped["count"])
-            hidden_text_stats.reasons.update(stripped["reasons"])
+    if diagnostics is not None:
+        if diagnostics.get("fallback_used") == "empty_visible_html_plain_text_fallback":
+            reports.attached_empty_html_fallbacks[0] += 1
+        if hidden_text_stats is not None:
+            stripped = diagnostics.get("stripped_hidden_text")
+            if stripped:
+                hidden_text_stats.count += int(stripped["count"])
+                hidden_text_stats.reasons.update(stripped["reasons"])
     if hidden_text_stats is not None:
         sender = clean_text(_attached_message_sender(embedded), context="header")
         subject = clean_text(inner.subject, context="header")
