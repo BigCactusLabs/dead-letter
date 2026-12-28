@@ -238,6 +238,30 @@ nor traced, so the timed and traced region is the `convert_mbox()` call only.
 The public API does not expose bytes written to temporary storage, so
 the harness does not report them.
 
+## Stage-level profiler
+
+[`profile_stages.py`](profile_stages.py) is an opt-in manual profiler (not part
+of CI timing or `scripts/verify.py`) that breaks down exclusive/inclusive wall
+time, CPU time, call counts, peak RSS, optional `tracemalloc` peak, and disk
+totals across pipeline stages (MBOX framing/staging, MIME parsing, hidden-text
+and image filtering, HTML sanitization, HTML-to-Markdown, zoning, rendering,
+output writes, fresh-worker isolation, and SQLite resume journal) without
+modifying runtime code in `src/dead_letter/`.
+
+```bash
+uv run python benchmarks/profile_stages.py --single-message --markdown
+uv run python benchmarks/profile_stages.py --profile message-dense --messages 1000 --markdown
+uv run python benchmarks/profile_stages.py --profile attachment-heavy --messages 200 --bundles --markdown
+uv run python benchmarks/profile_stages.py --profile message-dense --messages 500 --resume rerun --markdown
+uv run python benchmarks/profile_stages.py --archive /local/path/export.mbox --mode worker --bundles --markdown
+```
+
+Synthetic corpus generation and timed trials run in separate fresh child
+processes so `importer_peak_rss_bytes` excludes corpus generation. `--archive`
+is an explicit read-only opt-in for local archives; its JSON and Markdown
+outputs record only aggregate metrics and withhold mail text, headers, names,
+and file paths.
+
 ## Offline profile evaluation
 
 The separate [analysis evaluation corpus](analysis_eval/README.md) contains
