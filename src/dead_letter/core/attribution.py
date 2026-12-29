@@ -248,11 +248,10 @@ def annotate_quoted_zones(
 def _annotate_forwarded_zone(zone: ConversationZone) -> ConversationZone:
     """Record a forward's From/Date/Subject as metadata.
 
-    Content is left intact: snapshot readers see the full forwarded header
+    Content is left intact: the pipeline zone keeps the full forwarded header
     block, and the renderer removes the heading lines when it builds the
     structured section. Uses ``forward_*`` keys, not ``attribution_*``:
-    snapshot readers take ``attribution_from`` as a segment author, and
-    forwarded authors stay unknown there.
+    those name the author of a QUOTED zone, and a forward is not one.
     """
     parsed = parse_forward_headers(zone.content, markdown=zone.source_kind == "html")
     if parsed is None:

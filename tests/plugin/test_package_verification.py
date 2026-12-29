@@ -170,7 +170,6 @@ class ArtifactTests(unittest.TestCase):
 class IsolationTests(unittest.TestCase):
     def test_host_python_paths_and_project_overrides_removed(self):
         variables = {key: "HOST" for key in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "UV_PROJECT", "UV_PROJECT_ENVIRONMENT", "UV_WORKING_DIRECTORY")}
-        variables.update(TYPESAFE_API_KEY="PRIVATE_KEY", TYPESAFE_BASE_URL="https://private.example")
         with patch.dict(os.environ, variables):
             env = smoke.isolated_environment()
         for key in variables:
@@ -197,25 +196,18 @@ class IsolationTests(unittest.TestCase):
         canonical = hashlib.sha256((ROOT / "skills/dead-letter/SKILL.md").read_bytes()).hexdigest()
         self.assertEqual(probe.args[0][-2:], ["--expected-skill-sha256", canonical])
 
-    def test_typesafe_contracts_run_after_installed_probe(self):
-        artifact = Path(tempfile.gettempdir()) / "test artifact.whl"
-        with patch.object(smoke.subprocess, "run") as run, patch.object(smoke, "sdk_contracts") as contracts:
-            smoke.smoke(artifact, VERSION, "typesafe")
-        self.assertEqual(run.call_count, 3)
-        self.assertIn("dead-letter[typesafe]", run.call_args_list[1].args[0][-1])
-        self.assertEqual(run.call_args_list[2].args[0][1], "-I")
-        contracts.assert_called_once()
-
-    def test_sdist_typesafe_selects_sdist_and_extra(self):
+    def test_sdist_profile_installs_the_sdist_as_core(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             wheel = directory / "package.whl"
             sdist = directory / "package.tar.gz"
-            with patch.object(smoke, "validate", return_value=[wheel, sdist]), \
-                 patch.object(smoke, "verify_checksums"), patch.object(smoke, "smoke") as installed:
-                smoke.main(["--dist-dir", str(directory), "--checksums", str(directory / "SHA256SUMS"),
-                            "--version", VERSION, "--profile", "sdist-typesafe"])
-        installed.assert_called_once_with(sdist, VERSION, "typesafe")
+            for profile, expected in (("sdist", (sdist, VERSION, "core")), ("core", (wheel, VERSION, "core")),
+                                      ("cli", (wheel, VERSION, "cli"))):
+                with self.subTest(profile=profile), patch.object(smoke, "validate", return_value=[wheel, sdist]), \
+                     patch.object(smoke, "verify_checksums"), patch.object(smoke, "smoke") as installed:
+                    smoke.main(["--dist-dir", str(directory), "--checksums", str(directory / "SHA256SUMS"),
+                                "--version", VERSION, "--profile", profile])
+                installed.assert_called_once_with(*expected)
 
 
 class PackagedSkillTests(unittest.TestCase):
@@ -367,9 +359,17 @@ class RunnerTests(unittest.TestCase):
 
     def test_removed_ui_has_no_suite_or_profile(self):
         self.assertEqual(verify.SUITES, ("core", "backend", "plugin", "types", "metadata"))
-        self.assertEqual(verify.PROFILES, ("core", "cli", "mcp", "benchmark", "sdist", "typesafe", "sdist-typesafe"))
+        self.assertEqual(verify.PROFILES, ("core", "cli", "mcp", "benchmark", "sdist"))
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             verify.main(["full", "--suite", "frontend"])
+
+    def test_removed_typesafe_profiles_are_rejected(self):
+        for profile in ("typesafe", "sdist-typesafe"):
+            stderr = io.StringIO()
+            with self.subTest(profile=profile), contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as caught:
+                smoke.main(["--dist-dir", "unused", "--checksums", "unused", "--version", VERSION, "--profile", profile])
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn("invalid choice", stderr.getvalue())
 
     def test_stdout_is_single_json_with_exit_codes(self):
         for statuses, expected in ((["passed"], 0), (["could-not-run"], 2), (["failed", "could-not-run"], 1)):
@@ -387,7 +387,7 @@ class RunnerTests(unittest.TestCase):
             (directory / "p.tar.gz").touch()
             with patch.object(verify.shutil, "which", return_value="/bin/uv"), patch.object(verify, "run_check", side_effect=lambda name, command: {"name": name, "command": command, "status": "passed"}) as run:
                 results = verify.packaging_checks(directory, directory / "SHA256SUMS", build=False, version=VERSION)
-        self.assertEqual(len(results), 9)
+        self.assertEqual(len(results), 7)
         self.assertNotIn("build", [r["name"] for r in results])
         self.assertIn("verify", run.call_args_list[0].args[1])
         self.assertNotIn("record", run.call_args_list[0].args[1])

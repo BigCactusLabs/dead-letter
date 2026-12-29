@@ -58,8 +58,3 @@ def test_shell_scripts_are_checked_out_with_lf(pattern: str, sample: str) -> Non
     ).stdout
     parsed = dict(line.split(": ", 2)[1:] for line in out.splitlines() if line)
     assert parsed == {"text": "set", "eol": "lf"}
-
-
-def test_generated_analysis_labels_are_checked_out_verbatim() -> None:
-    labels = "benchmarks/analysis_eval/labels.json"
-    assert _checkout_attrs(labels) == {labels: "-text"}

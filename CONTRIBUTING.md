@@ -51,7 +51,6 @@ Individual commands remain useful for focused debugging:
 | Core | `uv run pytest -q tests/core` |
 | Backend | `uv run pytest -q tests/backend` |
 | Plugin, skill, packaging, release contracts | `uv run pytest -q tests/plugin` |
-| Analysis SDK contracts, locked optional extra, fake HTTP | `uv run --locked --extra typesafe pytest -q tests/backend/test_typesafe_provider.py tests/backend/test_analysis_contracts.py tests/backend/test_analysis_eml.py tests/backend/test_analysis_directory.py` |
 | Plugin schema | `npx --yes @anthropic-ai/claude-code@2.1.295 plugin validate plugin/` |
 | Agent Skill validation | `gh skill publish --dry-run` |
 | Distribution metadata, offline | `python scripts/release.py check` |
@@ -65,8 +64,7 @@ Individual commands remain useful for focused debugging:
 | Advisory lint | `uv run ruff check .` |
 
 The skill command needs `gh` with skill support (2.90+); the dry run publishes
-nothing. The analysis command installs the optional SDK into `.venv`; restore
-SDK-free development with `uv sync --extra dev --locked` after testing it.
+nothing.
 The exclusive-rename tests auto-skip when the OS confirms the test volume lacks
 exclusive rename (for example macOS FAT/exFAT or Linux NFS/9p/eCryptfs), and
 fail by default otherwise; set `DEAD_LETTER_TESTS_ALLOW_NO_EXCLUSIVE_RENAME=1`

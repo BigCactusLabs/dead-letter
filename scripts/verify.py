@@ -20,7 +20,7 @@ import time
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-PROFILES = ("core", "cli", "mcp", "benchmark", "sdist", "typesafe", "sdist-typesafe")
+PROFILES = ("core", "cli", "mcp", "benchmark", "sdist")
 SUITES = ("core", "backend", "plugin", "types", "metadata")
 _STDERR_LOCK = threading.Lock()
 _THREAD_STATE = threading.local()
@@ -177,9 +177,9 @@ def packaging_checks(directory: Path, manifest: Path, *, build: bool, version: s
         finally:
             _THREAD_STATE.buffer_output = False
 
-    # Start the heaviest profiles first so they overlap with lighter ones, while
-    # preserving canonical PROFILES order in the JSON output.
-    schedule = sorted(PROFILES, key=lambda p: (0 if "typesafe" in p else 1, PROFILES.index(p)))
+    # The sdist profile also builds a wheel, so start it first to overlap with the
+    # others. The JSON output keeps canonical PROFILES order.
+    schedule = sorted(PROFILES, key=lambda p: p != "sdist")
     workers = min(4, len(PROFILES), os.cpu_count() or 1)
     with ThreadPoolExecutor(max_workers=workers) as executor:
         by_profile = dict(zip(schedule, executor.map(run_profile, schedule), strict=True))

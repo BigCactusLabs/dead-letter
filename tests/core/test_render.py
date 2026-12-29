@@ -1118,17 +1118,35 @@ def test_attached_message_with_one_pre_body_converts_as_plain(tmp_path: Path) ->
     assert _FENCE + "\n" not in bodies[0]
 
 
-def test_analysis_corpus_long_message_quotes_history_again() -> None:
-    from dead_letter.core.snapshot import read_snapshot
+def test_long_single_pre_html_message_quotes_history_again(tmp_path: Path) -> None:
+    text = (
+        "Please secure the harp frame immediately and confirm it is stable. I will bring straps by noon.\n\n"
+        "On Monday, Mira <mira@example.test> wrote:\n"
+        + "".join(
+            f"> Archive entry {index}: The wind harp ledger used pale paper. The shelf number was {index + 30}.\n"
+            for index in range(70)
+        )
+    )
+    message = EmailMessage()
+    message["From"] = "Sender <sender@example.test>"
+    message["To"] = "Recipient <recipient@example.test>"
+    message["Subject"] = "Re: Harp frame"
+    message["Date"] = "Tue, 03 Mar 2026 09:00:00 +0000"
+    message.set_content(text)
+    message.add_alternative(f"<html><body><pre>{html.escape(text)}</pre></body></html>", subtype="html")
+    source = tmp_path / "wind-harp-long.eml"
+    source.write_bytes(bytes(message))
 
-    corpus = Path(__file__).resolve().parents[2] / "benchmarks/analysis_eval/corpus"
-    snapshot = read_snapshot(corpus / "wind-harp-long.eml")
+    _result, _parsed, _rendered, diagnostics, threaded = _pipeline._build_pipeline_snapshot(
+        source, ConvertOptions(dry_run=True, thread_mode=ThreadMode.STRUCTURED)
+    )
 
-    assert [zone.kind for zone in snapshot.zones] == ["body", "quoted"]
-    assert snapshot.zones[0].text.startswith("Please secure the harp frame")
-    assert sum(len(zone.text) for zone in snapshot.zones if zone.kind == "quoted") > 5000
-    assert all(zone.source_kind == "plain" for zone in snapshot.zones)
-    assert snapshot.diagnostics["selected_body"] == "html"
+    assert [zone.kind.value for zone in threaded.zones] == ["body", "quoted"]
+    assert threaded.zones[0].content.startswith("Please secure the harp frame")
+    assert sum(len(zone.content) for zone in threaded.zones if zone.kind is ZoneKind.QUOTED) > 5000
+    assert all(zone.source_kind == "plain" for zone in threaded.zones)
+    assert diagnostics is not None
+    assert diagnostics["selected_body"] == "html"
 
 
 # ---------------------------------------------------------------------------

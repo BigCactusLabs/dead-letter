@@ -46,6 +46,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   command, the `[ui]` extra, the packaged `frontend/` assets and the macOS UI
   launcher scripts. Use `dead-letter watch` for a watched folder, and
   `dead-letter convert` for files and `.mbox` or Takeout archives.
+- **Breaking:** the experimental BYOK semantic analysis: the
+  `dead_letter.analysis` package (`src/dead_letter/analysis/`), the
+  `dead-letter analyze` command, the `[typesafe]` extra with its `typesafe-sdk`
+  dependency, `src/dead_letter/core/snapshot.py` with `read_snapshot()`, and the
+  `benchmarks/analysis_eval/` corpus and harness. Invoking `dead-letter analyze`
+  now exits `2` with a fixed migration message without echoing arguments (use
+  `dead-letter ./analyze` or `dead-letter convert analyze` for a literal path
+  named `analyze`). To analyze mail downstream, pass the Markdown and metadata
+  of `convert_bytes()`, or the output of `dead-letter convert - --stdout`, to
+  your own pipeline. The old code stays in tag
+  [`v0.5.0`](https://github.com/BigCactusLabs/dead-letter/tree/v0.5.0).
 
 ### Security
 
@@ -77,9 +88,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking:** `watch` is now a CLI subcommand: to convert a path with that
   exact name, use `dead-letter ./watch` or `dead-letter convert watch`.
-- `dead-letter doctor` checks only the Python version, core dependencies, the
-  `cli` extra and the experimental analysis setup. The checks of the UI extra
-  and of the saved Inbox and Cabinet paths are gone.
+- `dead-letter doctor` checks only the Python version, core dependencies and the
+  `cli` extra. The checks of the UI extra, of the saved Inbox and Cabinet paths
+  and of the experimental analysis setup are gone.
 - Claude plugin 0.4.18 pins package 0.5.0 (`dead-letter==0.5.0`), moves its
   persistent launcher environment to `${CLAUDE_PLUGIN_DATA}/venv-0.4.18`, sets
   `DEAD_LETTER_MCP_DISABLE_SKILLS=1` so the plugin's own `dead-letter-context`
@@ -1592,7 +1603,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `analyze_to_sidecar`: no-clobber writes, separate failure/skip attempts, strict
   source/effective-input binding, validated offline reuse, alias-age limits and
   concurrent-winner checks. Sources remain unchanged; saved results contain no
-  body/attachment text. See the [contract](docs/reference/experimental-analysis.md)
+  body/attachment text. See the [contract](https://github.com/BigCactusLabs/dead-letter/blob/v0.5.0/docs/reference/experimental-analysis.md)
   for filesystem durability limits (#164).
 - Five [conversion recipes](docs/recipes/README.md) for Markdown/Obsidian,
   RAG preprocessing, local MCP conversion, Cabinet archiving, and report/quality
@@ -1615,7 +1626,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   records and versioned result envelopes keep failures distinct from predictions.
   `doctor` reports SDK/key presence without contacting the provider. Dry-run and
   ordinary conversion remain local; batches remain pending. See
-  [experimental analysis](docs/reference/experimental-analysis.md).
+  [experimental analysis](https://github.com/BigCactusLabs/dead-letter/blob/v0.5.0/docs/reference/experimental-analysis.md).
 - Optional `typesafe` extra with the exact SDK pin in `uv.lock`, plus isolated
   wheel/sdist checks for offline previews and real-SDK fake-HTTP contracts.
   Base installs and the UI launcher remain SDK-free; installing the extra does

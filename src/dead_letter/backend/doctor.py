@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import importlib
-import importlib.util
 import json
-import os
 import sys
 from dataclasses import dataclass
 from typing import Literal
@@ -90,24 +88,6 @@ def check_cli_extras() -> CheckResult:
     return _check_extras("cli_extras", CLI_EXTRAS, "dead-letter[cli]")
 
 
-def check_typesafe_analysis() -> CheckResult:
-    """Report presence only: no SDK import, endpoint probe or credential echo.
-
-    Installed/configured does not establish SDK compatibility, valid credentials,
-    provider availability or consent. Absence is normal for local-only installs.
-    """
-    try:
-        installed = importlib.util.find_spec("typesafe_sdk") is not None
-    except (ImportError, ValueError):
-        installed = False
-    configured = bool(os.environ.get("TYPESAFE_API_KEY", "").strip())
-    return CheckResult(
-        "typesafe_analysis", "ok" if installed and configured else "skip",
-        f"TypeSafe: installed={str(installed).lower()}, "
-        f"configured={str(configured).lower()}; not contacted",
-    )
-
-
 def run_doctor(*, json_output: bool = False) -> int:
     from dead_letter import __version__
 
@@ -115,7 +95,6 @@ def run_doctor(*, json_output: bool = False) -> int:
         check_python_version(),
         check_core_dependencies(),
         check_cli_extras(),
-        check_typesafe_analysis(),
     ]
 
     errors = sum(1 for c in checks if c.status == "err")

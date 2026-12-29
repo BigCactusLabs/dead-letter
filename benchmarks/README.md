@@ -262,19 +262,6 @@ is an explicit read-only opt-in for local archives; its JSON and Markdown
 outputs record only aggregate metrics and withhold mail text, headers, names,
 and file paths.
 
-## Offline profile evaluation
-
-The separate [analysis evaluation corpus](analysis_eval/README.md) contains
-synthetic, unreviewed model pre-labels for the two experimental triage profiles.
-The offline corpus and harness are implemented and tested, and run locally
-without credentials. Every label is a `model_prelabel` with
-`human_review_status: unreviewed`, so these are not gold labels. A September
-2026 live probe against those pre-labels is recorded in issues
-[#196](https://github.com/BigCactusLabs/dead-letter/issues/196) and
-[#197](https://github.com/BigCactusLabs/dead-letter/issues/197); its result
-trees are not bundled, and it does not establish human agreement or reviewed
-quality.
-
 ## Standalone email-to-Markdown & safety benchmark
 
 [`email_bench/`](email_bench/README.md) is a standalone, **Apache-2.0**

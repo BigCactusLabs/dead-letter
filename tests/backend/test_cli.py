@@ -321,19 +321,8 @@ def test_closed_stdout_keeps_usage_errors(
     assert sys.stdout is stream
 
 
-def test_closed_stdout_keeps_analysis_argument_errors(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
-) -> None:
-    stream = _close_stdout(monkeypatch)
-    assert cli.main(["analyze", "private-name.eml"]) == 2
-    (line,) = capsys.readouterr().err.splitlines()
-    assert json.loads(line)["error_code"] == "invalid_analysis_arguments"
-    assert sys.stdout is stream
-
-
 @pytest.mark.parametrize(("argv", "expected"), [
     ([], "usage: dead-letter"), (["--help"], "usage: dead-letter"), (["--version"], f"dead-letter {__version__}"),
-    (["analyze", "--help"], "usage: dead-letter analyze"),
 ])
 def test_closed_stdout_sends_help_and_version_to_stderr(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], argv: list[str], expected: str,
@@ -434,22 +423,57 @@ def test_dash_prefixed_path_needs_convert_and_separator(
     assert "-file.eml" in capsys.readouterr().err
 
 
-def test_analyze_help_keeps_analysis_flags(capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises(SystemExit) as exc_info:
-        cli.main(["analyze", "--help"])
-    assert exc_info.value.code == 0
-    output = capsys.readouterr().out
-    for flag in ("--provider", "--profile", "--identity", "--dry-run", "--show-state", "--output-dir", "--jobs"):
-        assert flag in output
-    assert "analyze" in cli.build_parser().format_help()
+def test_removed_analyze_command_is_not_listed() -> None:
+    assert "analyze" not in cli.SUBCOMMANDS
+    assert "analyze" not in cli.build_parser().format_help()
 
 
-def test_double_dash_analyze_does_not_echo_private_args_on_stderr(capsys: pytest.CaptureFixture[str]) -> None:
-    rc = cli.main(["--", "analyze", "synthetic.eml", "--provider", "typesafe", "--identity", "SYNTH", "--dry-run"])
-    assert rc == 0
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["analyze", "private.eml", "--provider", "typesafe", "--identity", "secret@example.test", "--api-key", "SECRET_TOKEN"],
+        ["--", "analyze", "private.eml", "--identity", "secret@example.test"],
+        ["analyze", "--help"],
+    ],
+)
+def test_removed_analyze_command_exits_two_without_echoing_arguments(
+    argv: list[str], capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(argv) == 2
     captured = capsys.readouterr()
-    assert "synthetic.eml" not in captured.err
-    assert "SYNTH" not in captured.err
+    assert captured.out == ""
+    assert "removed" in captured.err
+    assert "usage: dead-letter convert" not in captured.err
+    for leaked in ("private.eml", "typesafe", "secret@example.test", "SECRET_TOKEN"):
+        assert leaked not in captured.err
+
+
+def test_removed_analyze_command_works_with_closed_stdout(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    stream = _close_stdout(monkeypatch)
+    assert cli.main(["analyze", "private.eml"]) == 2
+    captured = capsys.readouterr()
+    assert "removed" in captured.err
+    assert "private.eml" not in captured.err
+    assert sys.stdout is stream
+
+
+def test_literal_analyze_path_still_converts_explicitly(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    Path("analyze").write_text("placeholder", encoding="utf-8")
+    captured: list[Path] = []
+
+    def fake_convert(path, *, output=None, options=None):
+        captured.append(Path(path))
+        return _ok_result(Path(path))
+
+    monkeypatch.setattr(cli, "core_convert", fake_convert)
+    assert cli.main(["convert", "analyze"]) == 0
+    assert cli.main(["./analyze"]) == 0
+    assert [path.name for path in captured] == ["analyze", "analyze"]
 
 
 def test_core_wrappers_convert_with_the_real_pipeline(tmp_path: Path) -> None:

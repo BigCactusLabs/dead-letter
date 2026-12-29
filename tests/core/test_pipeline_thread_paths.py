@@ -308,3 +308,58 @@ def test_outlook_2003_wrapped_header_block_is_one_section(tmp_path: pathlib.Path
         "## From Alexander L [mailto:abc@example.com] (Friday, June 27, 2014 12:06 PM) — Test message\n\n"
         "Hello! How are you?\n\nSasha."
     ) in markdown
+
+
+def _html_eml(tmp_path: pathlib.Path, body: str) -> pathlib.Path:
+    source = tmp_path / "reply.eml"
+    source.write_bytes(
+        b"From: Carol <carol@example.com>\r\nTo: bob@example.com\r\nSubject: Re: thread test\r\n"
+        b"MIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + body.encode() + b"\r\n"
+    )
+    return source
+
+
+def test_pipeline_zones_keep_latest_and_quoted_text_apart(tmp_path: pathlib.Path) -> None:
+    source = _html_eml(
+        tmp_path,
+        '<div>Done, thanks.</div><div class="gmail_quote">'
+        "<div>On Thu, Mar 5, 2026 at 10:23 AM Alice &lt;alice@example.com&gt; wrote:</div>"
+        "<blockquote>Please pay the earlier invoice.</blockquote></div>",
+    )
+    *_, threaded = pipeline_module._build_pipeline_snapshot(
+        source, ConvertOptions(dry_run=True, thread_mode=ThreadMode.STRUCTURED)
+    )
+    body = [zone for zone in threaded.zones if zone.kind is ZoneKind.BODY]
+    quoted = [zone for zone in threaded.zones if zone.kind is ZoneKind.QUOTED]
+    assert any("Done, thanks." in zone.content for zone in body)
+    assert any("earlier invoice" in zone.content for zone in quoted)
+    assert all("earlier invoice" not in zone.content for zone in body)
+    assert all("carol@example.com" not in str(zone.metadata.get("attribution_from") or "") for zone in quoted)
+
+
+def test_quote_only_pipeline_zones_stay_quoted_without_an_author(tmp_path: pathlib.Path) -> None:
+    source = _html_eml(
+        tmp_path, '<div class="gmail_quote"><blockquote>Earlier request only.</blockquote></div>'
+    )
+    _result, _parsed, rendered, _diagnostics, threaded = pipeline_module._build_pipeline_snapshot(
+        source, ConvertOptions(dry_run=True, thread_mode=ThreadMode.STRUCTURED)
+    )
+    assert "Earlier request only." in rendered.body
+    assert threaded.zones
+    assert all(zone.kind is ZoneKind.QUOTED for zone in threaded.zones)
+    assert all(zone.metadata.get("attribution_from") is None for zone in threaded.zones)
+
+
+@pytest.mark.parametrize("thread_mode", [ThreadMode.LATEST, ThreadMode.STRUCTURED])
+def test_rendered_markdown_wrapper_matches_the_pipeline(tmp_path: pathlib.Path, thread_mode: ThreadMode) -> None:
+    source = tmp_path / "reply.eml"
+    source.write_bytes(
+        b"From: carol@example.com\r\nTo: bob@example.com\r\nSubject: Re: thread test\r\n\r\n"
+        b"Current message.\r\n\r\nOn Thu, Mar 5, 2026 at 10:23 AM Alice <alice@example.com> wrote:\r\n"
+        b"> Earlier message.\r\n"
+    )
+    options = ConvertOptions(thread_mode=thread_mode)
+    rendered = pipeline_module._build_rendered_markdown(source, options, include_attachment_payloads=False)
+    pipeline = pipeline_module._build_pipeline_snapshot(source, options, include_attachment_payloads=False)
+    assert len(pipeline) == 5
+    assert rendered == pipeline[:4]

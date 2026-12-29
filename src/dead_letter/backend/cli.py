@@ -28,7 +28,7 @@ from dead_letter.core.presets import PRESET_NAMES, resolve_preset_flags
 from dead_letter.core.report import ReportEntry, build_report, write_report
 from dead_letter.core.types import BundleResult, ConversionOutput, ConvertOptions, ConvertResult, ThreadMode, ThreadOrder
 
-SUBCOMMANDS = frozenset({"convert", "watch", "doctor", "analyze", "diagnostics"})
+SUBCOMMANDS = frozenset({"convert", "watch", "doctor", "diagnostics"})
 
 _CONVERT_EXAMPLES = """\
 Examples:
@@ -315,12 +315,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     doctor_parser = subs.add_parser("doctor", help="Check runtime environment", allow_abbrev=False)
     doctor_parser.add_argument("--json", action="store_true", help="Output as JSON")
-    from dead_letter.backend.analysis_cli import add_arguments
-    analyze_parser = subs.add_parser(
-        "analyze", help="Experimental BYOK message analysis or offline preview",
-        allow_abbrev=False,
-    )
-    add_arguments(analyze_parser)
     return parser
 
 
@@ -1119,11 +1113,16 @@ def _run_doctor(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     argv = argv if argv is not None else sys.argv[1:]
 
-    # Use a dedicated error path: argparse must not echo a mistakenly supplied
-    # credential or private identity when rejecting analysis arguments.
-    if argv and argv[0] == "analyze":
-        from dead_letter.backend.analysis_cli import main as analysis_main
-        return analysis_main(argv[1:])
+    # Reject the retired `analyze` subcommand before argparse or implicit convert
+    # so filenames, identities, or mistakenly supplied credentials are never echoed.
+    if argv and (argv[0] == "analyze" or (len(argv) >= 2 and argv[0] == "--" and argv[1] == "analyze")):
+        print(
+            "dead-letter: the experimental 'analyze' subcommand was removed; "
+            "use 'dead-letter convert - --stdout' or Python convert_bytes() instead "
+            "(use 'dead-letter convert analyze' or './analyze' for a path named 'analyze').",
+            file=sys.stderr,
+        )
+        return 2
 
     # Backward compat: bare path → implicit convert
     if argv and argv[0] not in SUBCOMMANDS and not argv[0].startswith("-"):

@@ -1,4 +1,4 @@
-"""Regression tests for CORE-01, CORE-02, CORE-12, and CORE-13 optimizations."""
+"""Regression tests for CORE-01, CORE-02, and CORE-12 optimizations."""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import base64
 from email import policy
 from email.message import EmailMessage, Message
 from email.parser import BytesParser
-from importlib import metadata
 from pathlib import Path
 import re
 import time
@@ -17,10 +16,8 @@ import yaml
 
 import dead_letter.core.mime as mime_module
 import dead_letter.core.render as render_module
-import dead_letter.core.snapshot as snapshot_module
 from dead_letter.core.mime import parse_eml_bytes
 from dead_letter.core.render import render_markdown, serialize_markdown
-from dead_letter.core.snapshot import _RUNTIME_PACKAGES, _normalization_json, _options, read_snapshot
 from dead_letter.core.text_conversation import (
     _INDENT_SENTINEL_PREFIX,
     _INDENT_SENTINEL_SUFFIX,
@@ -368,48 +365,6 @@ def test_core02_embedded_rfc822_outer_body_isolation_preserved(tmp_path: Path) -
     assert parsed.attachment_parts[0].content_type == "message/rfc822"
 
 
-# --- CORE-13: Cached runtime package versions in snapshot normalization ---
-
-
-def test_core13_normalization_json_caches_package_version_lookups(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    eml_path = tmp_path / "snap.eml"
-    eml_path.write_bytes(
-        b"From: alice@example.com\r\n"
-        b"To: bob@example.com\r\n"
-        b"Subject: Snapshot cache test\r\n"
-        b"Date: Tue, 02 Jan 2001 10:30:00 -0500\r\n"
-        b"\r\n"
-        b"Hello snapshot.\r\n"
-    )
-
-    calls: list[str] = []
-    real_version = metadata.version
-
-    def spy_version(package_name: str) -> str:
-        calls.append(package_name)
-        if package_name == "selectolax":
-            raise metadata.PackageNotFoundError(package_name)
-        return real_version(package_name)
-
-    snapshot_module._dependency_versions.cache_clear()
-    monkeypatch.setattr(snapshot_module.metadata, "version", spy_version)
-    try:
-        opts = _options()
-        first_json = _normalization_json(opts)
-        second_json = _normalization_json(opts)
-        snap1 = read_snapshot(eml_path)
-        snap2 = read_snapshot(eml_path)
-
-        assert calls == list(_RUNTIME_PACKAGES)
-        assert first_json == second_json == snap1.normalization_json == snap2.normalization_json
-        assert snap1.normalization["runtime_packages"]["selectolax"] is None
-        assert set(snap1.normalization["runtime_packages"]) == set(_RUNTIME_PACKAGES)
-    finally:
-        snapshot_module._dependency_versions.cache_clear()
-
-
 # --- CORE-12: CSafeDumper front matter serialization parity ---
 
 
@@ -579,27 +534,6 @@ def test_i321_oversized_calendar_keeps_attachment_and_warns(tmp_path: Path) -> N
     codes = [warning["code"] for warning in diagnostics["warnings"]]
     assert codes == ["calendar_summary_skipped"]
     assert diagnostics["state"] == "degraded"
-
-
-def test_i321_snapshot_skips_calendar_decode(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    source = tmp_path / "invite.eml"
-    source.write_bytes(_calendar_eml_bytes(_SMALL_ICS))
-    calls: list[int] = []
-    original = mime_module.extract_calendar_parts
-
-    def spy(raw_attachments):
-        calls.append(len(raw_attachments))
-        return original(raw_attachments)
-
-    monkeypatch.setattr(mime_module, "extract_calendar_parts", spy)
-
-    snapshot = read_snapshot(source)
-
-    assert calls == []
-    assert snapshot.attachment_count == 1
-    assert "Sync" not in snapshot.diagnostics_json
 
 
 # --- CORE-12 L1: C fast path must stay byte-identical to yaml.safe_dump ---

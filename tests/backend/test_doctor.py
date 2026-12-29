@@ -16,7 +16,6 @@ from dead_letter.backend.doctor import (
     check_cli_extras,
     check_core_dependencies,
     check_python_version,
-    check_typesafe_analysis,
     run_doctor,
 )
 
@@ -140,24 +139,14 @@ def test_core_imports_cover_pyproject_dependencies() -> None:
     assert sorted(doctor_mod.CORE_IMPORTS) == sorted(CORE_DISTRIBUTIONS.values())
 
 
-def test_every_optional_extra_is_accounted_for(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_every_optional_extra_is_accounted_for() -> None:
     extras = {name: _names(items) for name, items in _project()["optional-dependencies"].items()}
 
     assert extras == {
         "cli": set(CLI_DISTRIBUTIONS),
-        "typesafe": {"typesafe-sdk"},
         **UNPROBED_EXTRAS,
     }
     assert sorted(doctor_mod.CLI_EXTRAS) == sorted(CLI_DISTRIBUTIONS.values())
-
-    probed: list[str] = []
-
-    def record_find_spec(name: str) -> None:
-        probed.append(name)
-
-    monkeypatch.setattr(doctor_mod.importlib.util, "find_spec", record_find_spec)
-    check_typesafe_analysis()
-    assert probed == ["typesafe_sdk"]
 
 
 def test_run_doctor_exit_zero() -> None:
@@ -200,7 +189,7 @@ def test_run_doctor_json_output(capsys) -> None:
     assert data["schema_version"] == 1
     assert list(data.keys()) == sorted(data.keys())
     assert [c["name"] for c in data["checks"]] == [
-        "python_version", "core_dependencies", "cli_extras", "typesafe_analysis",
+        "python_version", "core_dependencies", "cli_extras",
     ]
     assert "version" in data
     assert "python" in data

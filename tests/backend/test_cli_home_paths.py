@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import re
 import sys
 import zipfile
 from pathlib import Path
@@ -75,25 +73,3 @@ def test_convert_real_unknown_user_lookup_prints_one_error_line(
     assert capsys.readouterr().err.splitlines() == [
         "a.eml: conversion_error: --output names a home directory that cannot be determined",
     ]
-
-
-ANALYZE_CASES = [
-    (["analyze", f"{UNKNOWN_USER}/x.eml", "--provider", "typesafe", "--dry-run"], "invalid_analysis_arguments", 2),
-    (["analyze", "a.eml", "--provider", "typesafe", "--output", f"{UNKNOWN_USER}/o.json"],
-     "analysis_output_invalid", 2),
-    (["analyze", "d", "--provider", "typesafe", "--output-dir", f"{UNKNOWN_USER}/o"], "invalid_analysis_directory", 1),
-]
-
-
-@pytest.mark.parametrize(("argv", "code", "status"), ANALYZE_CASES)
-def test_analyze_unknown_home_keeps_its_json_error_line(
-    workdir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
-    argv: list[str], code: str, status: int,
-) -> None:
-    monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
-
-    assert cli.main(argv) == status
-
-    (line,) = capsys.readouterr().err.splitlines()
-    assert json.loads(line)["error_code"] == code
-    assert not re.search(r"Traceback|RuntimeError", line)

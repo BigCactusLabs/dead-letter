@@ -18,7 +18,7 @@ import mailparser
 import pytest
 import yaml
 
-from dead_letter.core import ConvertOptions, convert, mime
+from dead_letter.core import ConvertOptions, convert, convert_bytes, mime
 from dead_letter.core._pipeline import convert_to_bundle_with_diagnostics
 from dead_letter.core.charset_labels import (
     MAIL_POLICY,
@@ -32,7 +32,6 @@ from dead_letter.core.charset_labels import (
 from dead_letter.core.header_parser import parse_subject
 from dead_letter.core.mbox_import import _first_header_values, convert_mbox
 from dead_letter.core.mime import parse_eml_bytes
-from dead_letter.core.snapshot import read_snapshot
 
 _DEFECT = "header field(s) are too long to be read in full"
 _LONG = "y" * 2_000
@@ -153,13 +152,13 @@ def test_unusable_label_in_an_mbox_record(tmp_path, surface, padding):
 
 
 @pytest.mark.parametrize("padding", ["", _LONG])
-def test_unusable_label_in_a_snapshot(tmp_path, padding):
-    source = tmp_path / "mail.eml"
-    source.write_bytes(_surfaces("punycode")["subject"].replace(b"-42?=", b"-42?= =?idna?b?!!?= " + padding.encode()))
-    snapshot = read_snapshot(source)
+def test_unusable_label_in_convert_bytes(padding):
+    raw = _surfaces("punycode")["subject"].replace(b"-42?=", b"-42?= =?idna?b?!!?= " + padding.encode())
+    out = convert_bytes(raw, source_name="mail.eml")
+    assert out.success, out.error
     # A malformed word is kept as sent, also in a long subject.
-    assert snapshot.subject == f"réunion-42 =?idna?b?!!?= {padding}".strip()
-    assert (_DEFECT in str(snapshot.diagnostics)) == bool(padding)
+    assert out.metadata["subject"] == f"réunion-42 =?idna?b?!!?= {padding}".strip()
+    assert (_DEFECT in str(out.diagnostics)) == bool(padding)
 
 
 _COST_SCRIPT = textwrap.dedent("""\
@@ -437,7 +436,7 @@ def test_malformed_word_in_a_subject_is_kept_as_sent(tmp_path, subject, slug, la
     subject = subject.replace("{}", label)
     source = tmp_path / "mail.eml"
     source.write_bytes(f"From: a@example.com\r\nSubject: {subject}\r\n\r\nx".encode())
-    assert read_snapshot(source).subject == subject
+    assert convert_bytes(source.read_bytes(), source_name=source.name).metadata["subject"] == subject
     result = convert(source, output=tmp_path / "out")
     assert label in result.output.name
     raw = f"Content-Type: message/rfc822\r\n\r\nSubject: {subject}\r\n\r\nx".encode()

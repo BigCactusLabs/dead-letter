@@ -18,10 +18,9 @@ capability in user-facing docs.
 
 ## Repo map
 
-- `src/dead_letter/core/` — MIME parse (`mime.py`, `_mime_source.py`, `_mime_epilogue.py`, `_mime_stub.py`) → sanitize → thread/zone → Markdown render; `mbox*.py` and `stream_report.py` stream `.mbox` imports through the same pipeline; `snapshot.py` exposes a read-only parsed snapshot for analysis; `hidden_text.py` (backed by `_hidden_css_*.py` and `_unicode_hidden.py`) strips hidden HTML, ANSI/control sequences, and invisible Unicode carriers before sanitization (default on)
-- `src/dead_letter/analysis/` — experimental BYOK semantic analysis: normalized evidence, profiles, result envelopes, and the opt-in TypeSafe provider; see [Experimental analysis](docs/reference/experimental-analysis.md) before widening it
-- `src/dead_letter/backend/` — CLI (`mbox_cli.py` for MBOX, `analysis_cli.py` for `analyze`), directory watching (`watch.py`, `watch_cli.py`), MCP, doctor
-- `benchmarks/` — token-cost benchmark (`run.py`), manual runtime/memory benchmark (`perf.py`), and manual stage-level conversion/MBOX profiler (`profile_stages.py`); `email_bench/` is the standalone Apache-2.0 head-to-head suite (its reports, raw engine outputs, and charts are committed: after changing its scorer or charts, run `python -m benchmarks.email_bench rescore` and `render --update-readme`, and keep `rescore --check` passing), `discovery_probe/` the opt-in AI discovery probe (offline `--dry-run` by default), `analysis_eval/` the offline analysis-profile evaluation
+- `src/dead_letter/core/` — MIME parse (`mime.py`, `_mime_source.py`, `_mime_epilogue.py`, `_mime_stub.py`) → sanitize → thread/zone → Markdown render; `mbox*.py` and `stream_report.py` stream `.mbox` imports through the same pipeline; `hidden_text.py` (backed by `_hidden_css_*.py` and `_unicode_hidden.py`) strips hidden HTML, ANSI/control sequences, and invisible Unicode carriers before sanitization (default on)
+- `src/dead_letter/backend/` — CLI (`mbox_cli.py` for MBOX), directory watching (`watch.py`, `watch_cli.py`), MCP, doctor
+- `benchmarks/` — token-cost benchmark (`run.py`), manual runtime/memory benchmark (`perf.py`), and manual stage-level conversion/MBOX profiler (`profile_stages.py`); `email_bench/` is the standalone Apache-2.0 head-to-head suite (its reports, raw engine outputs, and charts are committed: after changing its scorer or charts, run `python -m benchmarks.email_bench rescore` and `render --update-readme`, and keep `rescore --check` passing); `discovery_probe/` is the opt-in AI discovery probe (offline `--dry-run` by default)
 - `plugin/` — Claude manifest, commands, context skill, exact MCP launcher pin
   and its locked runtime (`pyproject.toml`, `uv.lock`)
 - `skills/dead-letter/` — portable Agent Skill; keep Claude slash commands and
@@ -107,13 +106,6 @@ gh skill publish --dry-run
 
 The skill dry run needs `gh` with skill support (2.90+); it publishes nothing.
 It covers the portable and Claude-specific skills.
-
-The separate `typesafe-contracts` workflow installs the locked optional `typesafe`
-extra and runs the analysis contract tests with fake HTTP only. The default
-source setup omits the SDK; `verify.py packaging` also runs these contracts
-against extra-enabled wheel/sdist installs. Locally:
-`uv run --locked --extra typesafe pytest -q tests/backend/test_typesafe_provider.py tests/backend/test_analysis_contracts.py tests/backend/test_analysis_eml.py tests/backend/test_analysis_directory.py`.
-Restore SDK-free development with `uv sync --extra dev --locked` afterward.
 
 CI also builds/smokes MCPB on Linux, macOS, and Windows. Container-related
 paths trigger native amd64/arm64 Docker checks. With no Docker daemon, run

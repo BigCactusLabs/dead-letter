@@ -287,8 +287,7 @@ All five accept `preset` (`default`, `clean`, `verbose`, `raw`) and per-flag ove
 ```text
 src/dead_letter/
 ├── core/           # conversion pipeline (MIME, hidden-text, HTML, threads, MBOX, rendering)
-├── backend/        # CLI, folder watching, MCP server, doctor
-└── analysis/       # experimental opt-in BYOK semantic analysis
+└── backend/        # CLI, folder watching, MCP server, doctor
 tests/
 ├── core/           # conversion pipeline tests and synthetic .eml fixtures
 ├── backend/        # CLI, watch, and MCP tests

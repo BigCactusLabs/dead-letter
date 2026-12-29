@@ -26,21 +26,22 @@ reviews. For vulnerability reporting and support scope, see
 
 - **Zero outbound network calls in core, CLI, and MCP.** Conversion
   runs locally on the files you pass in, with no telemetry, analytics, or
-  update checks. `scripts/package_probe.py` enforces this for packaging checks
-  by monkeypatching `socket` calls (`connect`, `connect_ex`, `sendto`,
-  `create_connection`, `getaddrinfo`) to raise if network access is attempted.
+  update checks. In core wheel and sdist packaging checks,
+  `scripts/package_probe.py` exercises an in-process `convert_bytes()` call
+  with `socket.socket`, `connect`, `connect_ex`, `sendto`,
+  `create_connection`, and `getaddrinfo` patched to raise if network access is
+  attempted.
 - **No remote runtime downloads for standard conversion.** All parsers and
   sanitizers are bundled in the installed package or
   container image.
-- **Explicit external boundaries.** Two opt-in paths cross a network boundary
-  when configured by the user:
-  - The experimental BYOK `typesafe` analysis extra (`dead-letter analyze`),
-    which is off unless installed and configured; see
-    [Experimental analysis](experimental-analysis.md).
-  - An MCP host client (such as a desktop app or IDE), which receives returned
-    Markdown from the local stdio server and may forward it to a remote LLM
-    provider. Running the server in a `--network none` container isolates the
-    converter, not the host client.
+- **Explicit external boundary.** `dead-letter` itself has no outbound network
+  client in core or in any optional extra. The only external boundary is an MCP
+  host client (such as a desktop app or IDE), which receives returned Markdown
+  from the local stdio server and may forward it to a remote LLM provider.
+  Running the server in a `--network none` container isolates the converter, not
+  the host client. The repository's token-count benchmark is a separate developer
+  tool: `tiktoken`, from the `benchmark` extra, can download its public encoding
+  data on first use, and conversion never loads it.
 
 ## Untrusted-email threat model and layered defenses
 
@@ -88,7 +89,7 @@ or filesystem writes outside the requested destination.
 
 | Surface | Key controls |
 | --- | --- |
-| Staging and state files (POSIX) | `0o600` files and `0o700` state, staging, and analysis directories in `mbox_resume.py`, `stream_report.py`, `analysis/directory.py`, and `analysis/sidecar.py` (with `O_NOFOLLOW` where used). |
+| Staging and state files (POSIX) | `0o600` files and `0o700` state and staging directories in `mbox_resume.py` and `stream_report.py` (with `O_NOFOLLOW` where used). |
 | Network listeners | None. The CLI, `dead-letter watch`, and the stdio MCP server open no listening port. |
 | `dead-letter watch` | Leaves sources in place unless `--delete-eml` or `--source-handling move` is given, refuses an `--output` that is or contains the watched directory, and ignores symlinks that resolve outside it ([CLI contract](contracts-cli.md#dead-letter-watch)). |
 | MCP vs Python API source handling | MCP bundle conversion is **copy-only** and rejects move/delete ([MCP contract](contracts-mcp.md)). Python `convert_to_bundle()` defaults to move; callers that must preserve sources pass `source_handling="copy"`. |
@@ -155,6 +156,3 @@ extra use permissive licenses (Apache-2.0, MIT, BSD-2-Clause, or BSD-3-Clause):
 | `mcp` | core | MIT |
 | `anyio` | core | MIT |
 | `watchfiles` | `cli` | MIT |
-
-The optional `typesafe` extra (`typesafe-sdk`) is excluded from default and
-container installs and is required only for opt-in external analysis.

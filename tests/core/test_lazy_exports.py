@@ -13,7 +13,6 @@ import dead_letter.core
 
 HEAVY_MODULES = (
     "dead_letter.core._pipeline",
-    "dead_letter.analysis",
     "mailparser",
     "nh3",
     "html_to_markdown",

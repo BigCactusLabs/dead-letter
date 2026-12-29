@@ -13,9 +13,10 @@ import pytest
 import yaml
 
 from dead_letter.core import ConvertOptions, convert, convert_mbox, convert_to_bundle
+from dead_letter.core._pipeline import _build_pipeline_snapshot
 from dead_letter.core.charset_labels import MAIL_POLICY
 from dead_letter.core.mime import _with_texts_as_sent, parse_eml_bytes, read_with_mailparser
-from dead_letter.core.snapshot import read_snapshot
+from dead_letter.core.types import ThreadMode
 
 HEAD = b"From: a@example.com\nTo: b@example.com\nSubject: t\nMIME-Version: 1.0\n"
 PDF = b'Content-Type: application/pdf; name="a.pdf"\nContent-Transfer-Encoding: base64\n\nJVBERg==\n'
@@ -246,11 +247,14 @@ def test_mbox_records_are_written_as_sent(tmp_path, place):
 
 
 @pytest.mark.parametrize("place", sorted(set(PLACES) - {"attached", "attached twice"}))
-def test_a_snapshot_reads_text_as_sent(tmp_path, place):
+def test_pipeline_zones_read_text_as_sent(tmp_path, place):
     def zones(body: str) -> str:
         source = tmp_path / "m.eml"
         source.write_bytes(PLACES[place]("html", _html(body)))
-        return "\n".join(zone.text for zone in read_snapshot(source).zones)
+        *_, threaded = _build_pipeline_snapshot(
+            source, ConvertOptions(dry_run=True, thread_mode=ThreadMode.STRUCTURED)
+        )
+        return "\n".join(zone.content for zone in threaded.zones)
 
     assert CHANGED_TEXTS["grave accents"] in zones(f"<p>{CHANGED_TEXTS['grave accents']}</p>")
     for body, shown in HIDDEN_OR_SHOWN.values():

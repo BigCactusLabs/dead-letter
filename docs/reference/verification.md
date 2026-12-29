@@ -19,15 +19,13 @@ python scripts/verify.py workflows
 | --- | --- |
 | `quick` | Core, backend |
 | `full` | Core, backend, plugin contracts, pinned plugin schema validator, Agent Skill dry run, Pyright for Linux, macOS and Windows, offline release metadata |
-| `packaging` | Build wheel/sdist once, check embedded README metadata and checksums, `twine check --strict`, seven isolated installed-package probes |
+| `packaging` | Build wheel/sdist once, check embedded README metadata and checksums, `twine check --strict`, five isolated installed-package probes |
 | `workflows` | `actionlint -color` (requires `shellcheck`), pinned `zizmor==1.30.1`, and `tests/plugin/test_workflow_security.py` |
 
 For a shared-interface or release-preparation change, run `full` **and**
 `packaging`. `full` is not an assertion that every possible distribution or
 client was tested. MCPB's three-OS matrix, native Docker architectures, docs
-links, the optional-SDK
-[analysis contract workflow](../../.github/workflows/typesafe-contracts.yml),
-and fresh GUI-client installation remain separate checks; workflow lint and
+links, and fresh GUI-client installation remain separate checks; workflow lint and
 security tests run through `workflows` rather than `full`.
 Missing a Docker daemon is not a passing container test; record it as unverified.
 
@@ -65,10 +63,9 @@ downloads a copy when none is on `PATH`.
 
 Schema/skill checks need Node/npm and `gh` with skill support (2.90+).
 Packaging resolves build/runtime dependencies and pinned `twine==7.0.0`, running
-the seven isolated profile probes up to four at a time while keeping
+the five isolated profile probes up to four at a time while keeping
 deterministic output order; it can require network access for installation. Runtime probes use
-synthetic local mail and fake HTTP for analysis; they make no live provider
-requests.
+synthetic local mail and make no live provider requests.
 
 ## Workflow syntax and security
 
@@ -188,9 +185,9 @@ non-Markdown descriptions, missing ownership markers, relative links/logos,
 and differing wheel/sdist README bodies. It reads archives without extracting
 or importing them. Keep `SHA256SUMS` outside the distribution directory.
 
-Each wheel profile gets its own clean venv: core only, `cli`, `mcp`,
-`benchmark`, and `typesafe`. Two further venvs install the sdist as core and
-with `typesafe`, checking that it can build/install independently too.
+Each wheel profile gets its own clean venv: core only, `cli`, `mcp`, and
+`benchmark`. A further venv installs the sdist as core, checking that it can
+build/install independently too.
 The installer receives a direct
 local artifact URL, not a package name that could resolve to PyPI. Transitive
 dependencies may still resolve from package indexes.
@@ -208,11 +205,10 @@ conversion (the MCP SDK is a core dependency); extras exercise watchfiles
 and a tokenizer without remote
 vocabulary downloads. A stdio handshake is not a GUI install test.
 
-Core and TypeSafe profiles check offline analysis previews and lazy SDK imports.
-The TypeSafe wheel/sdist profiles require the exact SDK before running the
-existing analysis contracts against the installed package with synthetic keys
-and fake HTTP. These checks establish packaging and transport behavior, not
-empirical profile quality. See [experimental analysis](experimental-analysis.md).
+Core, from both the wheel and the sdist, also converts the synthetic message
+with `convert_bytes()` while Python's `socket` entry points (`socket`, `connect`,
+`connect_ex`, `sendto`, `create_connection`, `getaddrinfo`) raise. Any call to
+them fails the probe, also when conversion handles the error itself.
 
 The README remains hand-written. Its logo and outbound repository links are
 absolute so PyPI does not interpret them relative to a project page. The

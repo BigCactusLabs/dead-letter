@@ -194,7 +194,7 @@ def _render_forward_section(zone: Zone) -> str:
         header = _FORWARD_FALLBACK_HEADER
     else:
         # The heading carries From/Date/Subject; drop those lines only here so
-        # zone content (and snapshot text) keeps the full header block.
+        # the pipeline zone content keeps the full header block.
         parsed = parse_forward_headers(content)
         if parsed is not None:
             content = parsed[1]

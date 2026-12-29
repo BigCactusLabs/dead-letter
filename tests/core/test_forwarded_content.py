@@ -12,6 +12,7 @@ import pytest
 from markdown_it import MarkdownIt
 
 from dead_letter.core import convert, text_conversation
+from dead_letter.core._pipeline import _build_pipeline_snapshot
 from dead_letter.core.forwarding import (
     FORWARD_MARKER_PATTERNS,
     FORWARD_MARKER_RE,
@@ -649,17 +650,17 @@ def test_empty_body_forward_keeps_heading_and_headers(
         ),
     ],
 )
-def test_snapshot_keeps_forwarded_header_text(name: str, expected: list[str]) -> None:
-    from dead_letter.core.snapshot import read_snapshot
-
-    snapshot = read_snapshot(FIXTURES / name)
-    forwarded = [zone for zone in snapshot.zones if zone.kind == "forwarded_body"]
+def test_pipeline_zones_keep_forwarded_header_text(name: str, expected: list[str]) -> None:
+    *_, threaded = _build_pipeline_snapshot(
+        FIXTURES / name, ConvertOptions(dry_run=True, thread_mode=ThreadMode.STRUCTURED)
+    )
+    forwarded = [zone for zone in threaded.zones if zone.kind is ZoneKind.FORWARDED_BODY]
 
     assert len(forwarded) == 1
-    text = forwarded[0].text.replace("\r\n", "\n")
+    text = forwarded[0].content.replace("\r\n", "\n")
     _positions(text, expected)
-    # Forwarded authors stay unknown to analysis readers.
-    assert forwarded[0].author is None
+    # A forward never carries the author key of a quoted zone.
+    assert forwarded[0].metadata.get("attribution_from") is None
 
 
 def test_french_gmail_forward_detected_structurally(tmp_path: Path) -> None:

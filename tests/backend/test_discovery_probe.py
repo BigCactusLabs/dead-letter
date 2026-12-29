@@ -429,10 +429,16 @@ def test_wilson_ci():
     assert report.wilson_ci(0, 0) == (None, None, None)
     with pytest.raises(ValueError):
         report.wilson_ci(3, 2)
-    with patch.object(sys, "path", [str(REPO), *sys.path]):
-        from benchmarks.analysis_eval.metrics import wilson
-    for k, n in [(0, 100), (7, 20), (100, 100)]:
-        assert list(report.wilson_ci(k, n)[1:]) == pytest.approx(wilson(k, n)["ci95"])
+    rate, lo, hi = report.wilson_ci(7, 20)
+    assert rate == 0.35
+    assert (lo, hi) == (pytest.approx(0.181192, abs=1e-6), pytest.approx(0.567146, abs=1e-6))
+    # By definition, each bound p solves (k/n - p)^2 = z^2 * p * (1 - p) / n.
+    z = 1.959963984540054
+    for k, n in [(0, 100), (7, 20), (50, 100), (100, 100)]:
+        rate, lo, hi = report.wilson_ci(k, n)
+        assert lo < hi and lo <= rate <= hi
+        for p in (lo, hi):
+            assert (rate - p) ** 2 == pytest.approx(z * z * p * (1 - p) / n, abs=1e-12)
 
 
 def _result(engine, search, group, text, ok=True, search_ran=True, citations=()):

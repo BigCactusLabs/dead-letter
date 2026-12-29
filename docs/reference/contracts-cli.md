@@ -36,8 +36,7 @@ be an `.mbox`, `.zip`, `.tgz` or `.tar.gz` archive; the archive options
 `--mbox-member`, `--mbox-staging-dir`, `--mbox-timeout`, `--mbox-memory-mib`,
 `--mbox-cpu-seconds`, `--mbox-max-output-mib`) are listed with their defaults in
 [Gmail Takeout / MBOX](gmail-takeout.md#cli-options) and specified there, [resumable imports](mbox-resume.md)
-and [MBOX Workers](mbox-workers.md). The separate `dead-letter analyze`
-subcommand is specified in [Experimental analysis](experimental-analysis.md).
+and [MBOX Workers](mbox-workers.md).
 
 Options:
 
@@ -81,7 +80,7 @@ A failed `.eml` conversion prints one line to stderr as `<name>: <code>: <messag
 
 Archive options are checked before any conversion. An archive option with `.eml` input, `--mbox-member` or `--mbox-staging-dir` with a flat `.mbox`, or `--delete-eml` with any archive input prints one stderr line and exits `1`. A symlink loop as the archive source is an archive-level error (`mbox_archive_error`, exit `1`, also in a dry run). As `--output` it fails each message and exits `1`, except in a dry run without `--report`, which does not use the destination; with `--report`, a dry run still writes the report there, so it prints one stderr line and exits `1`. Both give the same output on every supported Python version. Archive runs report their own exit status; see [Gmail Takeout / MBOX](gmail-takeout.md).
 
-Backward compatibility: bare `dead-letter <path>` (without `convert` subcommand) is treated as `dead-letter convert <path>` when the first argument is not a registered subcommand and does not start with `-`. `diagnostics` is now a subcommand, so a file or directory literally named `diagnostics` needs `dead-letter ./diagnostics` or `dead-letter convert diagnostics`. `watch` is now a subcommand too: use `dead-letter ./watch` or `dead-letter convert watch` for a file or directory literally named `watch`.
+Backward compatibility: bare `dead-letter <path>` (without `convert` subcommand) is treated as `dead-letter convert <path>` when the first argument is not a registered subcommand and does not start with `-`. `diagnostics` is now a subcommand, so a file or directory literally named `diagnostics` needs `dead-letter ./diagnostics` or `dead-letter convert diagnostics`. `watch` is now a subcommand too: use `dead-letter ./watch` or `dead-letter convert watch` for a file or directory literally named `watch`. Invoking the retired `analyze` name (`dead-letter analyze ...` or `dead-letter -- analyze ...`) exits `2` with a fixed migration notice on stderr without echoing arguments; use `dead-letter ./analyze` or `dead-letter convert analyze` for a literal path named `analyze`.
 
 A path that starts with `-` needs the explicit subcommand and the `--` separator: `dead-letter convert -- -file.eml`. The bare-path shorthand ignores arguments that start with `-`, so `dead-letter -- -file.eml` exits `2`, and so does a bare `dead-letter - --stdout`.
 
@@ -520,7 +519,6 @@ Validates runtime environment. Checks:
 1. Python version (>= 3.12 required)
 2. Core dependencies importable (mail-parser, nh3, html-to-markdown, selectolax, icalendar, idna, pyyaml, mail-parser-reply, mcp, anyio)
 3. CLI extras (`cli_extras`): whether `watchfiles`, needed by [`dead-letter watch`](#dead-letter-watch), can be imported; `skip` when it cannot
-4. Experimental analysis (`typesafe_analysis`): whether the TypeSafe SDK is installed and `TYPESAFE_API_KEY` is set. Presence only; the provider is never contacted, and the check is `skip` unless both are present
 
 The first two checks are `python_version` and `core_dependencies` in `--json` output.
 

@@ -68,7 +68,6 @@ cli = ["watchfiles>=1.0.0"]
 # Compatibility alias: the MCP SDK is a core dependency since 0.4.7.
 mcp = []
 benchmark = ["tiktoken>=0.8.0"]
-typesafe = ["typesafe-sdk==0.7.6"]
 dev = [
   "dead-letter[cli,mcp,benchmark]",
   "hypothesis>=6.100",

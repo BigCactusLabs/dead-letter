@@ -1556,7 +1556,7 @@ def _build_pipeline_snapshot(
     parsed: ParsedEmail | None = None,
     _reports: _ReportContext | None = None,
 ) -> tuple[ConvertResult, ParsedEmail, RenderedMarkdown, dict[str, Any] | None, ThreadedContent]:
-    """Run normalization once, retaining the pre-render zones for local readers.
+    """Run normalization once, also returning the pre-render zones.
 
     A supplied ParsedEmail comes from the shared MIME parser. Conversion callers
     still use the four-value compatibility wrapper below. Neither path writes.
@@ -1616,7 +1616,7 @@ def _build_pipeline_snapshot(
             )
     if hidden_text_stats is not None:
         # Every reader of subject, sender and headers (front matter, output
-        # name, snapshot and analysis request) reads this parsed object.
+        # name, conversion result) reads this parsed object.
         # Runs are counted once, in the headers they were decoded from.
         # Threading keys (Message-ID, In-Reply-To, References) get identifier
         # rules, so a reply and its parent still pair after cleaning.
