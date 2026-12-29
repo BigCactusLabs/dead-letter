@@ -324,8 +324,8 @@ boundary:
   the core omits them.
 - Any other key the core may add is not returned.
 
-The redaction applies only to these two MCP responses. Core diagnostics, the
-HTTP API and JSON reports, including the report `convert_mbox` writes to
+The redaction applies only to these two MCP responses. Core diagnostics,
+`dead-letter diagnostics` and JSON reports, including the report `convert_mbox` writes to
 `output_directory`, keep the full details. The bundle paths, which contain
 attachment filenames, and the converted Markdown are still returned.
 

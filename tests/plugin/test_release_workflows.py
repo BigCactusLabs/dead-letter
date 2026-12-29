@@ -90,18 +90,19 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_source_ci_suites_cannot_hide_each_other(self):
         jobs = workflow("ci.yml")["jobs"]
-        for name in ("core", "backend", "plugin", "frontend", "types"):
+        for name in ("core", "backend", "plugin", "types"):
             self.assertNotIn("needs", jobs[name])
             scripts = "\n".join(step.get("run", "") for step in jobs[name]["steps"])
             self.assertIn(f"python scripts/verify.py full --suite {name}", scripts)
-            if name not in ("frontend", "types"):  # neither imports the package
+            if name != "types":  # does not import the package
                 self.assertIn("scripts/ci_provenance.py", scripts)
+        self.assertNotIn("frontend", jobs)
         self.assertNotIn("needs", jobs["packaging"])
         self.assertIn("python scripts/verify.py packaging", "\n".join(step.get("run", "") for step in jobs["packaging"]["steps"]))
         self.assertEqual(jobs["test"]["if"], "always()")
         self.assertEqual(
             set(jobs["test"]["needs"]),
-            {"core", "backend", "plugin", "frontend", "types", "packaging", "email-bench-windows"},
+            {"core", "backend", "plugin", "types", "packaging", "email-bench-windows"},
         )
         # A job in `needs` only gates the merge if the loop also reads its result.
         gate = jobs["test"]["steps"][0]
@@ -111,6 +112,14 @@ class ReleaseWorkflowTests(unittest.TestCase):
             {f"${{{{ needs.{job}.result }}}}" for job in jobs["test"]["needs"]},
         )
         self.assertEqual(jobs["mcpb"]["strategy"]["matrix"]["os"], ["ubuntu-latest", "macos-latest", "windows-latest"])
+
+    def test_dependency_refresh_runs_the_python_suites_without_node(self):
+        steps = workflow("dependency-refresh.yml")["jobs"]["refresh"]["steps"]
+        scripts = "\n".join(step.get("run", "") for step in steps)
+        for suite in ("tests/core", "tests/backend"):
+            self.assertIn(suite, scripts)
+        self.assertNotIn("node ", scripts)
+        self.assertFalse(any("setup-node@" in step.get("uses", "") for step in steps))
 
     def test_package_assets_are_reused_and_never_clobbered(self):
         data = workflow("release.yml")

@@ -18,11 +18,9 @@ The runtime contracts are the canonical reference for core and backend behavior.
 | Surface | Contract |
 | --- | --- |
 | Python API: `convert`, `convert_bytes`, `convert_stream`, `convert_dir`, `iter_convert_dir`, `convert_to_bundle`, streaming MBOX, `ConvertOptions`, thread history, result types | [Core conversion](contracts-core.md) |
-| Web UI HTTP API: settings, jobs, MBOX jobs, uploads and resume, imports, watch, error taxonomy, HTTP status mapping | [HTTP API](contracts-http-api.md) |
-| `dead-letter convert`, `dead-letter diagnostics` and `dead-letter doctor` | [CLI](contracts-cli.md) |
+| `dead-letter convert`, `dead-letter diagnostics`, `dead-letter watch` and `dead-letter doctor` | [CLI](contracts-cli.md) |
 | MCP tools, presets, MCP-only limits, success JSON, error text | [MCP server](contracts-mcp.md) |
 | Diagnostics fields, states, warning codes | [Quality diagnostics](quality-diagnostics.md) |
-| Web UI stores, polling and request lifecycle | [Frontend state model](frontend-state-model.md) |
 
 Archive imports have their own reference pages: [Gmail Takeout / MBOX](gmail-takeout.md), [resumable imports](mbox-resume.md) and [MBOX workers](mbox-workers.md). `dead-letter analyze` is specified in [Experimental analysis](experimental-analysis.md).
 

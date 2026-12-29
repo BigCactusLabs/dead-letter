@@ -4,7 +4,6 @@ Manual verification tool (never run online inside offline pytest/CI). Exercises
 the exact commands readers run in:
 - `docs/recipes/demo/README.md` (30-second EML conversion)
 - `docs/recipes/takeout-to-obsidian.md` (5-message Takeout ZIP to vault bundles)
-- `docs/recipes/takeout-web-ui.md` (optional `--check-webui` loopback check)
 
 By default this downloads the synthetic sample files from the published git tag
 (default `v0.4.11`), runs the released package outside this checkout via `uvx`
@@ -17,20 +16,15 @@ the five converted bundles byte for byte against
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
-import signal
-import socket
 import subprocess
 import sys
 import tempfile
-import time
-import urllib.parse
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,7 +32,6 @@ REPO_SLUG = "BigCactusLabs/dead-letter"
 DEFAULT_TAG = "v0.4.11"
 DEFAULT_PACKAGE_SPEC = "dead-letter"
 DEFAULT_PYTHON_VERSION = "3.12"
-WEBUI_STARTUP_TIMEOUT_SECONDS = 120.0
 
 DEMO_EML_REL = "docs/recipes/fixtures/inbox/clients/order-update.eml"
 DEMO_EML_NAME = "order-update.eml"
@@ -96,19 +89,9 @@ def download_file(url: str, dest: Path, *, timeout: int = 30) -> None:
         dest.write_bytes(resp.read())
 
 
-def compare_bundle_trees(
-    actual_dir: Path,
-    expected_dir: Path,
-    *,
-    normalize_markdown: Callable[[str], str] | None = None,
-) -> list[str]:
-    """Compare bundle outputs byte for byte, ignoring report and web-resume metadata."""
-    ignored_top = {
-        ".dead-letter-report.json",
-        ".dead-letter-resume",
-        ".dead-letter-web-job.json",
-        ".dead-letter-web-job.lock",
-    }
+def compare_bundle_trees(actual_dir: Path, expected_dir: Path) -> list[str]:
+    """Compare bundle outputs byte for byte, ignoring report and resume metadata."""
+    ignored_top = {".dead-letter-report.json", ".dead-letter-resume"}
 
     def collect_files(base: Path) -> dict[str, Path]:
         found: dict[str, Path] = {}
@@ -130,11 +113,6 @@ def compare_bundle_trees(
             diffs.append(f"missing: {rel}")
         elif rel not in expected_files:
             diffs.append(f"unexpected: {rel}")
-        elif normalize_markdown is not None and rel.endswith("/message.md"):
-            actual_text = normalize_markdown(actual_files[rel].read_text(encoding="utf-8"))
-            expected_text = expected_files[rel].read_text(encoding="utf-8")
-            if actual_text != expected_text:
-                diffs.append(f"content differs: {rel}")
         elif actual_files[rel].read_bytes() != expected_files[rel].read_bytes():
             diffs.append(f"content differs: {rel}")
     return diffs
@@ -161,67 +139,11 @@ def validate_mbox_report(report_path: Path, *, expected_version: str) -> dict[st
     }
 
 
-def build_ui_package_spec(package_spec: str) -> str:
-    """Attach `[ui]` extra to a PEP 508 package spec if not already present."""
-    if "[ui]" in package_spec:
-        return package_spec
-    for sep in ("==", ">=", "<=", "~=", "!=", ">", "<", "@"):
-        idx = package_spec.find(sep)
-        if idx != -1:
-            name, rest = package_spec[:idx].strip(), package_spec[idx:]
-            if "[" in name:
-                return name.replace("]", ",ui]", 1) + rest
-            return f"{name}[ui]{rest}"
-    if "[" in package_spec:
-        return package_spec.replace("]", ",ui]", 1)
-    return f"{package_spec}[ui]"
-
-
 def _clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     env = os.environ.copy()
     env.pop("PYTHONPATH", None)
     if extra:
         env.update(extra)
-    return env
-
-
-def build_isolated_home_env(
-    temp_home: Path,
-    *,
-    base_env: dict[str, str] | None = None,
-    platform: str | None = None,
-) -> dict[str, str]:
-    """Redirect HOME/USERPROFILE to `temp_home` while preserving host uv caches/tools."""
-    env = dict(os.environ if base_env is None else base_env)
-    env.pop("PYTHONPATH", None)
-    plat = sys.platform if platform is None else platform
-    real_home = Path.home()
-
-    if plat == "win32":
-        local_appdata = Path(
-            env.get("LOCALAPPDATA") or (real_home / "AppData/Local")
-        )
-        env.setdefault("UV_CACHE_DIR", str(local_appdata / "uv/cache"))
-        env.setdefault("UV_PYTHON_INSTALL_DIR", str(local_appdata / "uv/python"))
-        env.setdefault("UV_TOOL_DIR", str(local_appdata / "uv/tools"))
-        appdata = temp_home / "AppData/Roaming"
-        appdata.mkdir(parents=True, exist_ok=True)
-        env["USERPROFILE"] = str(temp_home)
-        env["APPDATA"] = str(appdata)
-        drive, rest = os.path.splitdrive(str(temp_home))
-        if drive:
-            env["HOMEDRIVE"] = drive
-            env["HOMEPATH"] = rest or "\\"
-        env["HOME"] = str(temp_home)
-    else:
-        xdg_cache = Path(env.get("XDG_CACHE_HOME") or (real_home / ".cache"))
-        xdg_data = Path(env.get("XDG_DATA_HOME") or (real_home / ".local/share"))
-        env.setdefault("UV_CACHE_DIR", str(xdg_cache / "uv"))
-        env.setdefault("UV_PYTHON_INSTALL_DIR", str(xdg_data / "uv/python"))
-        env.setdefault("UV_TOOL_DIR", str(xdg_data / "uv/tools"))
-        env["HOME"] = str(temp_home)
-        if plat != "darwin":
-            env["XDG_CONFIG_HOME"] = str(temp_home / ".config")
     return env
 
 
@@ -244,39 +166,21 @@ def resolve_runner_commands(
     python_path: Path | None,
     package_spec: str,
     python_version: str,
-    check_webui: bool,
-) -> tuple[list[str], list[str], list[str] | None]:
-    """Return (python_cmd, cli_cmd, ui_cmd) for either --python or uvx."""
+) -> tuple[list[str], list[str]]:
+    """Return (python_cmd, cli_cmd) for either --python or uvx."""
     if python_path is not None:
         bin_dir = python_path.absolute().parent
         suffix = ".exe" if sys.platform == "win32" else ""
         cli = bin_dir / f"dead-letter{suffix}"
         require(python_path.is_file(), f"interpreter not found: {python_path}")
         require(cli.is_file(), f"dead-letter CLI not found beside interpreter: {cli}")
-        ui_cmd: list[str] | None = None
-        if check_webui:
-            ui_bin = bin_dir / f"dead-letter-ui{suffix}"
-            require(ui_bin.is_file(), f"dead-letter-ui not found: {ui_bin}")
-            ui_cmd = [str(ui_bin)]
-        return ([str(python_path)], [str(cli)], ui_cmd)
+        return ([str(python_path)], [str(cli)])
 
     if not shutil.which("uvx"):
         raise MissingToolError("uvx is not installed on PATH (or pass --python)")
     py_cmd = ["uvx", "--python", python_version, "--from", package_spec, "python"]
     cli_cmd = ["uvx", "--python", python_version, "--from", package_spec, "dead-letter"]
-    ui_cmd = (
-        [
-            "uvx",
-            "--python",
-            python_version,
-            "--from",
-            build_ui_package_spec(package_spec),
-            "dead-letter-ui",
-        ]
-        if check_webui
-        else None
-    )
-    return (py_cmd, cli_cmd, ui_cmd)
+    return (py_cmd, cli_cmd)
 
 
 def inspect_installed_package(
@@ -423,224 +327,13 @@ def verify_takeout_zip_quickstart(
     }
 
 
-def _tail_log(log_path: Path, max_chars: int = 2000) -> str:
-    if not log_path.is_file():
-        return ""
-    text = log_path.read_text(encoding="utf-8", errors="replace")
-    return text[-max_chars:].strip()
-
-
-def _stop_process_tree(proc: subprocess.Popen[str]) -> None:
-    if proc.poll() is not None:
-        return
-    if sys.platform != "win32":
-        try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGTERM)
-        except ProcessLookupError:
-            return
-    else:
-        proc.terminate()
-    try:
-        proc.wait(timeout=5)
-    except subprocess.TimeoutExpired:
-        if sys.platform != "win32":
-            try:
-                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-            except ProcessLookupError:
-                return
-        else:
-            proc.kill()
-        proc.wait(timeout=5)
-
-
-def verify_webui_takeout_quickstart(
-    ui_cmd: list[str],
-    *,
-    work_dir: Path,
-    zip_path: Path,
-    expected_version: str,
-    compare_vault: bool,
-) -> dict[str, object]:
-    home = work_dir / "webui-home"
-    downloads = home / "Downloads"
-    downloads.mkdir(parents=True)
-    local_zip = downloads / TAKEOUT_ZIP_NAME
-    shutil.copy2(zip_path, local_zip)
-    zip_bytes = local_zip.read_bytes()
-    zip_sha = sha256_file(local_zip)
-
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-
-    env = build_isolated_home_env(home)
-    log_path = work_dir / "dead-letter-ui.log"
-    with log_path.open("w", encoding="utf-8") as log_file:
-        proc = subprocess.Popen(
-            [*ui_cmd, "--host", "127.0.0.1", "--port", str(port)],
-            cwd=work_dir,
-            env=env,
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-            text=True,
-            start_new_session=(sys.platform != "win32"),
-        )
-    base = f"http://127.0.0.1:{port}"
-    try:
-        about: dict[str, object] | None = None
-        deadline = time.monotonic() + WEBUI_STARTUP_TIMEOUT_SECONDS
-        while time.monotonic() < deadline:
-            if proc.poll() is not None:
-                raise QuickstartFailure(
-                    f"dead-letter-ui exited early ({proc.returncode}): {_tail_log(log_path)}"
-                )
-            try:
-                with urllib.request.urlopen(f"{base}/api/about", timeout=2) as resp:
-                    about = json.loads(resp.read().decode("utf-8"))
-                    break
-            except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
-                time.sleep(0.25)
-        require(
-            about is not None,
-            f"dead-letter-ui did not respond within {WEBUI_STARTUP_TIMEOUT_SECONDS:.0f}s: "
-            f"{_tail_log(log_path)}",
-        )
-        require(
-            about.get("version") == expected_version,
-            f"web UI /api/about version {about!r} != {expected_version!r}",
-        )
-
-        with urllib.request.urlopen(f"{base}/api/session", timeout=10) as resp:
-            csrf = json.loads(resp.read().decode("utf-8"))["csrf_token"]
-
-        def api_json(method: str, path: str, body: dict[str, object]) -> dict[str, object]:
-            req = urllib.request.Request(
-                f"{base}{path}",
-                data=json.dumps(body).encode("utf-8"),
-                method=method,
-                headers={
-                    "Content-Type": "application/json",
-                    "x-dead-letter-csrf": csrf,
-                },
-            )
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-
-        def wait_job(job_id: str) -> dict[str, object]:
-            job_deadline = time.monotonic() + 60.0
-            while time.monotonic() < job_deadline:
-                with urllib.request.urlopen(f"{base}/api/jobs/{job_id}", timeout=10) as resp:
-                    job = json.loads(resp.read().decode("utf-8"))
-                if job["status"] in ("succeeded", "completed_with_errors", "failed", "cancelled"):
-                    return job
-                time.sleep(0.2)
-            raise QuickstartFailure(
-                f"web UI job {job_id} did not finish in time: {_tail_log(log_path)}"
-            )
-
-        api_json(
-            "PUT",
-            "/api/settings",
-            {"inbox_path": "~/letters/Inbox", "cabinet_path": "~/letters/Cabinet"},
-        )
-
-        # Flow A: browser upload (twice to verify -2 collision naming)
-        def do_upload() -> dict[str, object]:
-            url = f"{base}/api/mbox/uploads?options=" + urllib.parse.quote(
-                json.dumps({"timeout_seconds": 30})
-            )
-            req = urllib.request.Request(
-                url,
-                data=zip_bytes,
-                method="POST",
-                headers={
-                    "Content-Type": "application/octet-stream",
-                    "x-dead-letter-csrf": csrf,
-                    "X-Dead-Letter-Filename": urllib.parse.quote(TAKEOUT_ZIP_NAME),
-                    "X-Dead-Letter-Upload-Length": str(len(zip_bytes)),
-                },
-            )
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                created = json.loads(resp.read().decode("utf-8"))
-            return wait_job(str(created["id"]))
-
-        up1 = do_upload()
-        up2 = do_upload()
-        for label, job in (("upload-1", up1), ("upload-2", up2)):
-            require(job["status"] == "succeeded", f"{label} status: {job['status']}")
-            require(
-                job["summary"] == {"written": 5, "skipped": 0, "errors": 0},
-                f"{label} summary mismatch: {job['summary']}",
-            )
-        if compare_vault:
-            diffs1 = compare_bundle_trees(
-                Path(up1["output_location"]["job_path"]), TAKEOUT_EXPECTED_VAULT
-            )
-            require(not diffs1, f"upload-1 bundle diffs: {diffs1}")
-            # upload-2 is stored as takeout-20260921T120000Z-001-2.zip, so its
-            # message.md provenance records that suffixed archive basename; all
-            # other files (source.eml, attachments) and normalized notes match.
-            up2_dir = Path(up2["output_location"]["job_path"])
-            up2_notes = sorted(up2_dir.glob("*/message.md"))
-            require(len(up2_notes) == 5, f"upload-2 expected 5 notes, found {len(up2_notes)}")
-            for note in up2_notes:
-                require(
-                    "archive: takeout-20260921T120000Z-001-2.zip"
-                    in note.read_text(encoding="utf-8"),
-                    f"upload-2 provenance missing -2 archive basename in {note.relative_to(up2_dir)}",
-                )
-            diffs2 = compare_bundle_trees(
-                up2_dir,
-                TAKEOUT_EXPECTED_VAULT,
-                normalize_markdown=lambda s: s.replace(
-                    "takeout-20260921T120000Z-001-2.zip", TAKEOUT_ZIP_NAME
-                ),
-            )
-            require(not diffs2, f"upload-2 bundle diffs: {diffs2}")
-
-        uploads_dir = home / "letters/Inbox/mbox-uploads"
-        retained = sorted(p.name for p in uploads_dir.iterdir())
-        require(
-            retained == ["takeout-20260921T120000Z-001-2.zip", "takeout-20260921T120000Z-001.zip"],
-            f"unexpected retained uploads: {retained}",
-        )
-
-        # Flow B: local-path import
-        created_local = api_json(
-            "POST",
-            "/api/mbox/jobs",
-            {"input_path": f"Downloads/{TAKEOUT_ZIP_NAME}", "options": {"timeout_seconds": 30}},
-        )
-        local_job = wait_job(str(created_local["id"]))
-        require(local_job["status"] == "succeeded", f"local job status: {local_job['status']}")
-        require(
-            local_job["summary"] == {"written": 5, "skipped": 0, "errors": 0},
-            f"local job summary mismatch: {local_job['summary']}",
-        )
-        require(sha256_file(local_zip) == zip_sha, "local-path Takeout ZIP changed")
-        if compare_vault:
-            diffs = compare_bundle_trees(
-                Path(local_job["output_location"]["job_path"]), TAKEOUT_EXPECTED_VAULT
-            )
-            require(not diffs, f"local-path bundle diffs: {diffs}")
-
-        return {
-            "about_version": about["version"],
-            "upload_retained_files": retained,
-            "local_source_unchanged": True,
-            "vault_byte_match": True if compare_vault else None,
-        }
-    finally:
-        _stop_process_tree(proc)
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--python",
         type=Path,
         default=None,
-        help="Isolated interpreter path (uses sibling dead-letter/dead-letter-ui instead of uvx)",
+        help="Isolated interpreter path (uses the sibling dead-letter instead of uvx)",
     )
     parser.add_argument(
         "--package-spec",
@@ -672,11 +365,6 @@ def main(argv: list[str] | None = None) -> int:
         help="Skip byte-for-byte comparison against docs/recipes/takeout-sample/vault/",
     )
     parser.add_argument(
-        "--check-webui",
-        action="store_true",
-        help="Also run loopback dead-letter-ui upload + local-path Takeout checks",
-    )
-    parser.add_argument(
         "--allow-checkout",
         action="store_true",
         help="Allow dead_letter import to resolve inside this checkout (dev dry-runs only)",
@@ -686,11 +374,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if not args.local_fixtures:
             validate_tag(args.tag)
-        py_cmd, cli_cmd, ui_cmd = resolve_runner_commands(
+        py_cmd, cli_cmd = resolve_runner_commands(
             python_path=args.python,
             package_spec=args.package_spec,
             python_version=args.python_version,
-            check_webui=args.check_webui,
         )
         version, module_file = inspect_installed_package(
             py_cmd, allow_checkout=args.allow_checkout
@@ -718,14 +405,6 @@ def main(argv: list[str] | None = None) -> int:
                 "demo_eml": demo_result,
                 "takeout_zip": takeout_result,
             }
-            if args.check_webui and ui_cmd is not None:
-                payload["takeout_webui"] = verify_webui_takeout_quickstart(
-                    ui_cmd,
-                    work_dir=work_dir,
-                    zip_path=work_dir / "takeout-trial" / TAKEOUT_ZIP_NAME,
-                    expected_version=version,
-                    compare_vault=not args.no_compare_vault,
-                )
         print(json.dumps(payload, indent=2))
         return 0
     except MissingToolError as error:

@@ -28,7 +28,7 @@ from dead_letter.core.presets import PRESET_NAMES, resolve_preset_flags
 from dead_letter.core.report import ReportEntry, build_report, write_report
 from dead_letter.core.types import BundleResult, ConversionOutput, ConvertOptions, ConvertResult, ThreadMode, ThreadOrder
 
-SUBCOMMANDS = frozenset({"convert", "doctor", "analyze", "diagnostics"})
+SUBCOMMANDS = frozenset({"convert", "watch", "doctor", "analyze", "diagnostics"})
 
 _CONVERT_EXAMPLES = """\
 Examples:
@@ -41,6 +41,14 @@ Examples:
   dead-letter convert - --stdout < mail.eml > mail.md
   dead-letter convert export.mbox --output notes/ --mbox-bundles
   dead-letter convert -- -file.eml
+"""
+
+_WATCH_EXAMPLES = """\
+Examples:
+  dead-letter watch inbox/ --output notes/
+  dead-letter watch inbox/ --output cabinet/ --bundle
+  dead-letter watch inbox/ --output cabinet/ --bundle --source-handling move
+  dead-letter watch inbox/ --output notes/ --preset clean --no-existing --json
 """
 
 _DIAGNOSTICS_EXAMPLES = """\
@@ -260,6 +268,38 @@ def build_parser() -> argparse.ArgumentParser:
         allow_abbrev=False,
     )
     _add_convert_flags(convert_parser)
+
+    watch_parser = subs.add_parser(
+        "watch", help="Watch a directory and convert arriving .eml files (requires dead-letter[cli])",
+        epilog=_WATCH_EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    watch_parser.add_argument("input_dir", help="Directory to watch recursively for .eml files")
+    watch_exec = watch_parser.add_argument_group("Watch & output")
+    watch_exec.add_argument("--output", required=True, help="Output directory for converted Markdown or bundles")
+    watch_exec.add_argument(
+        "--bundle", action="store_true",
+        help="Write Cabinet-style bundles (message.md, source .eml, attachments/) instead of flat Markdown files",
+    )
+    watch_exec.add_argument(
+        "--source-handling", choices=("copy", "move"), default=None,
+        help="Bundle mode only: copy (default) or move each source .eml into its bundle",
+    )
+    watch_exec.add_argument(
+        "--no-existing", action="store_true",
+        help="Skip existing .eml files at startup and convert only newly arriving or modified files",
+    )
+    watch_exec.add_argument("--dry-run", action="store_true", help="Inspect arriving .eml files without writing outputs")
+    watch_exec.add_argument(
+        "--delete-eml", action="store_true",
+        help="Flat mode only: delete each source .eml after successful conversion",
+    )
+    watch_exec.add_argument(
+        "--json", action="store_true",
+        help="Emit one ASCII-escaped JSON event per line (NDJSON) on stdout, or one JSON error on stderr",
+    )
+    _add_cleanup_flags(watch_parser)
+    _add_formatting_flags(watch_parser)
 
     diagnostics_parser = subs.add_parser(
         "diagnostics", help="Inspect the conversion quality of one .eml file without writing files",
@@ -1066,6 +1106,11 @@ def _format_diagnostics(name: str, diagnostics: dict[str, Any]) -> str:
     return "".join(f"{key}: {_printable_line(value)}\n" for key, value in lines.items())
 
 
+def _run_watch(args: argparse.Namespace) -> int:
+    from dead_letter.backend.watch_cli import run_watch
+    return run_watch(args, options=_content_options(args))
+
+
 def _run_doctor(args: argparse.Namespace) -> int:
     from dead_letter.backend.doctor import run_doctor
     return run_doctor(json_output=args.json)
@@ -1090,6 +1135,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "convert":
         return _run_convert(args)
+    if args.command == "watch":
+        return _run_watch(args)
     if args.command == "diagnostics":
         return _run_diagnostics(args)
     if args.command == "doctor":

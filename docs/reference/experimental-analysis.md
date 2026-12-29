@@ -6,7 +6,7 @@ Tracking: [issue #110](https://github.com/BigCactusLabs/dead-letter/issues/110).
 Local EML preparation connects to an explicitly enabled TypeSafe SDK adapter.
 CLI and async Python consumers receive versioned JSON results. Neither candidate
 profile has empirical email-triage quality results. Ordinary conversion, bundles,
-MCP tools and UI remain local and do not enable analysis when a key is present.
+MCP tools and `dead-letter watch` remain local and do not enable analysis when a key is present.
 
 The package includes an optional `typesafe` extra, pinned to
 `typesafe-sdk==0.7.6` from 0.4.12. Base and normal development installs remain

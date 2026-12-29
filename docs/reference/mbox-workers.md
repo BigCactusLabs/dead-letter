@@ -79,10 +79,7 @@ errors use fixed messages and `stage: worker`:
 | `mbox_storage_error` | Conversion or worker bookkeeping encountered storage exhaustion (`ENOSPC`/`EDQUOT`), or the worker returned the reserved storage-failure exit status. Private exception text is not exposed. |
 
 The core yields these as record failures, allowing callers to decide whether
-later records should continue. The
-[web job runner](contracts-http-api.md#post-apimboxjobs) stops on
-`mbox_publish_failed` and `mbox_storage_error`; ordinary message errors,
-timeouts and generic crashes remain recoverable there. Empty/oversized records already
+later records should continue. Empty/oversized records already
 rejected by the scanner do not launch a worker and retain their existing error
 codes. An OS-level failure to launch a process is archive-fatal instead of
 repeatedly attempting the unavailable executable for every remaining message.
@@ -217,7 +214,7 @@ workspace still locked after that surfaces as an archive error. A worker that ex
 its own is not drained, because a launcher relays its interpreter's exit status
 and so exits after it. A failure to query, terminate or close the job is
 `mbox_budget_apply_failed`, except that a Ctrl-C, task cancellation or
-cooperative MBOX cancellation (`MboxCancelled`, as a web job uses) already in
+cooperative MBOX cancellation (`MboxCancelled`) already in
 progress is kept and carries the cleanup failure as an exception note.
 
 CPU exhaustion is established from the **signaled job object** after the worker

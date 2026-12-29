@@ -36,7 +36,6 @@ def test_provider_health_check_is_presence_only(monkeypatch, installed, configur
 
 
 def test_doctor_json_includes_presence_check(monkeypatch, capsys):
-    monkeypatch.setattr(doctor, "_load_settings_paths", lambda: (None, None))
     monkeypatch.setenv("TYPESAFE_API_KEY", "PRIVATE_SYNTHETIC_DOCTOR_KEY")
     assert doctor.run_doctor(json_output=True) == 0
     output = capsys.readouterr().out

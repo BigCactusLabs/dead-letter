@@ -19,11 +19,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "22"
-
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -55,15 +50,6 @@ jobs:
 
       - name: Backend tests
         run: uv run pytest -n auto --dist=worksteal -q tests/backend
-
-      - name: Frontend tests
-        run: node --test tests/frontend/*.test.js
-
-      - name: Frontend syntax
-        run: |
-          mapfile -t js_files < <(find src/dead_letter/frontend/static -path '*/vendor/*' -prune -o -name '*.js' -print | sort)
-          test "${#js_files[@]}" -gt 0
-          for f in "${js_files[@]}"; do node --check "$f"; done
 
       - name: Create pull request
         id: pr

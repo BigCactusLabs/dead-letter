@@ -1,4 +1,4 @@
-"""Paths the OS refuses at the point of use are invalid input, not a 500 or a traceback (#402).
+"""Paths the OS refuses at the point of use are invalid input, not a traceback (#402).
 
 ``resolve_path`` returns a path for a symlink loop or an overlong component on
 every supported Python, so the refusal shows up only when the folder is
@@ -16,20 +16,15 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from httpx import ASGITransport, AsyncClient
 from mcp.server.mcpserver.exceptions import ToolError
 
-from dead_letter.backend import cli, mcp_server
-from dead_letter.backend.api import create_app
+from dead_letter.backend import cli, mcp_server, watch
 from dead_letter.backend.filesystem import (
-    FilesystemBrowser,
     check_directory_destination,
     path_exists,
     path_is_dir,
     path_is_file,
 )
-
-from .helpers import csrf_headers
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink loop and NAME_MAX semantics")
 
@@ -44,103 +39,6 @@ def root(tmp_path: Path) -> Path:
     (root / "loop").symlink_to(root / "loop")
     (root / "afile").write_text("x")
     return root
-
-
-def _app(root: Path):
-    app = create_app(browser=FilesystemBrowser(root=root), settings_path=root / "settings.json", worker_count=1)
-    app.state.settings.save(inbox_path=root / "Inbox", cabinet_path=root / "Cabinet")
-    return app
-
-
-async def _send(app, method: str, url: str, body: dict) -> tuple[int, dict]:
-    async with AsyncClient(
-        transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://127.0.0.1:8765",
-    ) as client:
-        response = await client.request(method, url, headers=await csrf_headers(client), json=body)
-    assert response.headers["content-type"] == "application/json"
-    return response.status_code, response.json()
-
-
-# --- PUT /api/settings ----------------------------------------------------
-
-SETTINGS_CASES = [
-    ("loop", "inbox_path"),
-    ("loop/child", "inbox_path"),
-    (OVERLONG, "inbox_path"),
-    ("afile/child", "inbox_path"),
-    ("afile", "inbox_path"),
-    ("loop", "cabinet_path"),
-    (OVERLONG, "cabinet_path"),
-    ("afile", "cabinet_path"),
-]
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(("name", "field"), SETTINGS_CASES)
-async def test_settings_path_the_os_refuses_is_a_400_and_keeps_settings(
-    root: Path, name: str, field: str,
-) -> None:
-    app = _app(root)
-    saved = (root / "settings.json").read_text()
-    body = {"inbox_path": str(root / "NewInbox"), "cabinet_path": str(root / "NewCabinet")}
-    body[field] = str(root / name)
-
-    status, payload = await _send(app, "PUT", "/api/settings", body)
-
-    (error,) = payload["errors"]
-    assert status == 400
-    assert (error["code"], error["path"], error["stage"]) == ("invalid_request", field, "validation")
-    label = "Inbox" if field == "inbox_path" else "Cabinet"
-    # The reason is the OS's text, which varies by platform; the prefix is ours.
-    assert error["message"].startswith(f"{label} path cannot be used as a folder: ")
-    assert len(error["message"]) > len(f"{label} path cannot be used as a folder: ")
-    assert (root / "settings.json").read_text() == saved
-    # Both folders are checked before either is created.
-    assert not (root / "NewInbox").exists() and not (root / "NewCabinet").exists()
-
-
-@pytest.mark.anyio
-async def test_settings_unrelated_os_error_still_maps_to_500(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    app = _app(root)
-
-    def mkdir(self, *args, **kwargs):
-        raise OSError(errno.EIO, "Input/output error", str(self))
-
-    monkeypatch.setattr(Path, "mkdir", mkdir)
-    status, payload = await _send(
-        app, "PUT", "/api/settings", {"inbox_path": str(root / "I"), "cabinet_path": str(root / "C")},
-    )
-
-    assert status == 500
-    assert payload["errors"][0]["code"] == "backend_error"
-
-
-# --- other routes that take a caller path ---------------------------------
-
-ROUTE_CASES = [
-    ("POST", "/api/jobs", {"mode": "file", "input_path": "{root}/loop/a.eml"}, 400),
-    ("POST", "/api/jobs", {"mode": "file", "input_path": "{root}/" + OVERLONG + "/a.eml"}, 400),
-    ("POST", "/api/jobs", {"mode": "directory", "input_path": "{root}/loop"}, 400),
-    ("POST", "/api/jobs", {"mode": "directory", "input_path": "{root}/" + OVERLONG}, 400),
-    ("POST", "/api/watch", {"path": "{root}/loop"}, 404),
-    ("POST", "/api/watch", {"path": "{root}/" + OVERLONG}, 404),
-    ("POST", "/api/watch", {"path": "loop"}, 404),
-    ("POST", "/api/mbox/jobs", {"input_path": "loop/a.mbox"}, 400),
-    ("POST", "/api/mbox/jobs", {"input_path": OVERLONG + ".mbox"}, 400),
-]
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(("method", "url", "body", "expected"), ROUTE_CASES)
-async def test_routes_report_refused_caller_paths_without_a_500(
-    root: Path, method: str, url: str, body: dict, expected: int,
-) -> None:
-    body = {key: value.format(root=root) for key, value in body.items()}
-
-    status, payload = await _send(_app(root), method, url, body)
-
-    assert status == expected
-    assert payload["errors"][0]["code"] == "invalid_request"
 
 
 # --- predicates keep permission errors (R3) -------------------------------
@@ -160,30 +58,6 @@ def predicates_raise(monkeypatch: pytest.MonkeyPatch):
 
         monkeypatch.setattr(Path, name, predicate)
     return raised
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize(("url", "body"), [
-    ("/api/fs/list", None),
-    ("/api/watch", {"path": "locked/sub"}),
-    ("/api/watch", {"path": "{root}/locked/sub"}),
-])
-async def test_permission_error_from_a_probe_is_still_a_403(
-    root: Path, predicates_raise: dict, url: str, body: dict | None,
-) -> None:
-    (root / "locked" / "sub").mkdir(parents=True)
-    app = _app(root)
-    predicates_raise["error"] = PermissionError(errno.EACCES, "Permission denied", "locked")
-    async with AsyncClient(
-        transport=ASGITransport(app=app, raise_app_exceptions=False), base_url="http://127.0.0.1:8765",
-    ) as client:
-        if body is None:
-            response = await client.get(url, params={"path": "locked/sub"})
-        else:
-            body = {"path": body["path"].format(root=root)}
-            response = await client.post(url, headers=await csrf_headers(client), json=body)
-
-    assert response.status_code == 403
 
 
 @pytest.mark.parametrize("predicate", [path_exists, path_is_dir, path_is_file])
@@ -304,6 +178,86 @@ def test_cli_dry_run_does_not_check_an_unused_output(workdir: Path, capsys: pyte
     # Accepted: a dry run writes nothing, so its destination is not examined.
     assert cli.main(["convert", "a.eml", "--output", "loop/out", "--dry-run"]) == 0
     assert capsys.readouterr().err == ""
+
+
+# --- watch directories -----------------------------------------------------
+
+
+@pytest.fixture
+def no_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    def start(*_args, **_kwargs):
+        raise AssertionError("the watch started before its directories were checked")
+
+    monkeypatch.setattr(watch.WatchManager, "start", start)
+
+
+WATCH_INPUT_CASES = [
+    ("loop", "does not exist"),
+    ("loop/child", "does not exist"),
+    (OVERLONG, "does not exist"),
+    ("afile/child", "does not exist"),
+    ("missing", "does not exist"),
+    ("afile", "is not a directory"),
+]
+
+
+@pytest.mark.usefixtures("no_session")
+@pytest.mark.parametrize("json_output", [False, True])
+@pytest.mark.parametrize(("source", "reason"), WATCH_INPUT_CASES)
+def test_watch_refused_input_is_one_error_and_creates_nothing(
+    workdir: Path, capsys: pytest.CaptureFixture[str], source: str, reason: str, json_output: bool,
+) -> None:
+    before = sorted(workdir.rglob("*"))
+
+    assert cli.main(["watch", source, "--output", "out", *["--json"] * json_output]) == 1
+
+    captured = capsys.readouterr()
+    (line,) = captured.err.splitlines()
+    if json_output:
+        assert json.loads(line) == {
+            "stage": "watch", "error_code": "input_unusable", "hint": "Pass an existing readable directory to watch.",
+        }
+    else:
+        assert line.startswith("watch: input_unusable: ") and reason in line
+    assert captured.out == ""
+    assert sorted(workdir.rglob("*")) == before
+
+
+@pytest.mark.usefixtures("no_session")
+@pytest.mark.parametrize("extra", [[], ["--json"], ["--dry-run"], ["--bundle", "--json"]])
+@pytest.mark.parametrize("output", ["loop", "loop/out", OVERLONG, OVERLONG + "/out", "afile", "afile/out"])
+def test_watch_refused_output_is_one_error_and_creates_nothing(
+    workdir: Path, capsys: pytest.CaptureFixture[str], output: str, extra: list[str],
+) -> None:
+    before = sorted(workdir.rglob("*"))
+
+    assert cli.main(["watch", "d", "--output", output, *extra]) == 1
+
+    captured = capsys.readouterr()
+    (line,) = captured.err.splitlines()
+    if "--json" in extra:
+        assert json.loads(line) == {
+            "stage": "watch", "error_code": "output_unusable",
+            "hint": "Choose an --output directory that exists or can be created.",
+        }
+    else:
+        assert line.startswith("watch: output_unusable: --output cannot be used as a directory: ")
+    assert captured.out == ""
+    assert sorted(workdir.rglob("*")) == before
+
+
+@pytest.mark.usefixtures("no_session")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores directory permissions")
+def test_watch_unwritable_output_is_one_error(workdir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    locked = workdir / "locked"
+    locked.mkdir()
+    locked.chmod(0o500)
+    try:
+        assert cli.main(["watch", "d", "--output", "locked/out"]) == 1
+    finally:
+        locked.chmod(0o700)
+    (line,) = capsys.readouterr().err.splitlines()
+    assert line.startswith("watch: output_unusable: --output cannot be used as a directory: ")
 
 
 # --- MCP convert_directory (R5) -------------------------------------------

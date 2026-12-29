@@ -1,32 +1,40 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import pytest
 from watchfiles import Change
 
-from dead_letter.backend.filesystem import FilesystemBrowser
-from dead_letter.backend.schemas import ErrorItem, JobCreateRequest, JobOptions
-from dead_letter.backend.watch import WatchManager
+from dead_letter.backend.watch import WatchError, WatchManager, WatchStatus, _file_signature
+from dead_letter.core.types import ConvertOptions
 
 
 @pytest.fixture
-def browser(tmp_path: Path) -> FilesystemBrowser:
-    (tmp_path / "mail").mkdir()
-    return FilesystemBrowser(root=tmp_path)
+def mail(tmp_path: Path) -> Path:
+    path = tmp_path.resolve() / "mail"
+    path.mkdir()
+    return path
 
 
-class _NoopJobManager:
-    async def create_job(self, request: JobCreateRequest, *, origin: str = "manual") -> object:
-        _ = request
+def _patch_stability(monkeypatch: pytest.MonkeyPatch, check: Callable[..., Awaitable[Path | None]]) -> None:
+    """Replace the stability check with ``check``, which returns the path once it is stable."""
+    async def snapshot(self: WatchManager, path: Path):
+        stable = await check(self, path)
+        return None if stable is None else (stable, _file_signature(stable) or (0, 0, 0, 0))
+
+    monkeypatch.setattr(WatchManager, "_wait_for_stable_snapshot", snapshot)
+
+
+class _NoopProcessor:
+    async def process_file(self, path: Path, options: ConvertOptions) -> object:
         return object()
 
 
 @pytest.mark.anyio
 async def test_watch_manager_start_and_stop_uses_absolute_status_path(
-    browser: FilesystemBrowser, monkeypatch
+    mail: Path, monkeypatch
 ) -> None:
     stop_started = asyncio.Event()
 
@@ -40,13 +48,13 @@ async def test_watch_manager_start_and_stop_uses_absolute_status_path(
 
     monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
 
-    manager = WatchManager(browser=browser)
-    await manager.start("mail", {}, _NoopJobManager())
+    manager = WatchManager()
+    await manager.start(mail, ConvertOptions(), _NoopProcessor())
     await asyncio.wait_for(stop_started.wait(), timeout=1.0)
 
     status = manager.status()
     assert status.active is True
-    assert status.path == str((browser.root / "mail").resolve())
+    assert status.path == str(mail)
 
     await manager.stop()
     assert manager.status().active is False
@@ -54,16 +62,16 @@ async def test_watch_manager_start_and_stop_uses_absolute_status_path(
 
 @pytest.mark.anyio
 async def test_watch_manager_dedupes_duplicate_events_for_same_file(
-    browser: FilesystemBrowser, monkeypatch
+    mail: Path, monkeypatch
 ) -> None:
-    source = browser.root / "mail" / "new.eml"
+    source = mail / "new.eml"
     source.write_text("From: a@b\nSubject: hi\n\nHello\n", encoding="utf-8")
-    created: list[object] = []
+    created: list[Path] = []
     processed = asyncio.Event()
 
-    class JobManagerStub:
-        async def create_job(self, request: JobCreateRequest, *, origin: str = "manual") -> object:
-            created.append(request)
+    class ProcessorStub:
+        async def process_file(self, path: Path, options: ConvertOptions) -> object:
+            created.append(path)
             processed.set()
             return object()
 
@@ -81,33 +89,24 @@ async def test_watch_manager_dedupes_duplicate_events_for_same_file(
     import dead_letter.backend.watch as watch_mod
 
     monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
-    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+    _patch_stability(monkeypatch, fake_wait_for_stable_file)
 
-    manager = WatchManager(browser=browser, dedupe_window_seconds=60.0)
-    await manager.start("mail", {}, JobManagerStub())
+    manager = WatchManager(dedupe_window_seconds=60.0)
+    await manager.start(mail, ConvertOptions(), ProcessorStub())
     await asyncio.wait_for(processed.wait(), timeout=1.0)
     await manager.stop()
 
     assert len(created) == 1
-    assert created[0].mode == "file"
-    assert created[0].input_path == str(source.resolve())
+    assert created[0] == source.resolve()
     assert manager.status().files_detected == 1
-    assert manager.status().jobs_created == 1
+    assert manager.status().files_processed == 1
 
 
 @pytest.mark.anyio
-async def test_watch_manager_rejects_paths_outside_root(browser: FilesystemBrowser) -> None:
-    manager = WatchManager(browser=browser)
-
-    with pytest.raises(PermissionError):
-        await manager.start("../elsewhere", {}, _NoopJobManager())
-
-
-@pytest.mark.anyio
-async def test_watch_manager_resolves_symlink_target_path(browser: FilesystemBrowser, monkeypatch) -> None:
-    target_dir = browser.root / "mail" / "nested"
+async def test_watch_manager_resolves_symlink_target_path(mail: Path, monkeypatch) -> None:
+    target_dir = mail / "nested"
     target_dir.mkdir()
-    symlink_dir = browser.root / "mail" / "alias"
+    symlink_dir = mail / "alias"
     symlink_dir.symlink_to(target_dir, target_is_directory=True)
     stop_started = asyncio.Event()
 
@@ -121,8 +120,8 @@ async def test_watch_manager_resolves_symlink_target_path(browser: FilesystemBro
 
     monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
 
-    manager = WatchManager(browser=browser)
-    await manager.start("mail/alias", {}, _NoopJobManager())
+    manager = WatchManager()
+    await manager.start(mail / "alias", ConvertOptions(), _NoopProcessor())
     await asyncio.wait_for(stop_started.wait(), timeout=1.0)
 
     assert manager.status().path == str(target_dir.resolve())
@@ -132,20 +131,20 @@ async def test_watch_manager_resolves_symlink_target_path(browser: FilesystemBro
 
 @pytest.mark.anyio
 async def test_watch_manager_records_failures_and_keeps_watching(
-    browser: FilesystemBrowser, monkeypatch
+    mail: Path, monkeypatch
 ) -> None:
-    failed = browser.root / "mail" / "failed.eml"
-    succeeded = browser.root / "mail" / "succeeded.eml"
+    failed = mail / "failed.eml"
+    succeeded = mail / "succeeded.eml"
     failed.write_text("From: a@b\nSubject: failed\n\nHello\n", encoding="utf-8")
     succeeded.write_text("From: a@b\nSubject: ok\n\nHello\n", encoding="utf-8")
-    created: list[object] = []
+    created: list[Path] = []
     processed = asyncio.Event()
 
-    class JobManagerStub:
-        async def create_job(self, request: JobCreateRequest, *, origin: str = "manual") -> object:
-            if Path(request.input_path).name == failed.name:
+    class ProcessorStub:
+        async def process_file(self, path: Path, options: ConvertOptions) -> object:
+            if path.name == failed.name:
                 raise RuntimeError("boom")
-            created.append(request)
+            created.append(path)
             processed.set()
             return object()
 
@@ -160,22 +159,22 @@ async def test_watch_manager_records_failures_and_keeps_watching(
     import dead_letter.backend.watch as watch_mod
 
     monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
-    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+    _patch_stability(monkeypatch, fake_wait_for_stable_file)
 
-    manager = WatchManager(browser=browser, dedupe_window_seconds=60.0)
-    await manager.start("mail", {}, JobManagerStub())
+    manager = WatchManager(dedupe_window_seconds=60.0)
+    await manager.start(mail, ConvertOptions(), ProcessorStub())
     await asyncio.wait_for(processed.wait(), timeout=1.0)
 
     status = manager.status()
     assert status.active is True
     assert status.files_detected == 2
-    assert status.jobs_created == 1
+    assert status.files_processed == 1
     assert status.failed_events == 1
-    assert status.last_error == ErrorItem(
+    assert status.last_error == WatchError(
         path=str(failed.resolve()),
         code="watch_processing_error",
         message="boom",
-        stage="backend",
+        stage="watch",
     )
 
     await manager.stop()
@@ -183,19 +182,18 @@ async def test_watch_manager_records_failures_and_keeps_watching(
 
 @pytest.mark.anyio
 async def test_watch_manager_skips_files_that_resolve_outside_active_watch_root(
-    browser: FilesystemBrowser, monkeypatch
+    mail: Path, monkeypatch
 ) -> None:
-    inside_link = browser.root / "mail" / "escape.eml"
-    outside_target = browser.root / "outside.eml"
+    inside_link = mail / "escape.eml"
+    outside_target = mail.parent / "outside.eml"
     outside_target.write_text("From: a@b\nSubject: outside\n\nHello\n", encoding="utf-8")
     inside_link.symlink_to(outside_target)
     stop_started = asyncio.Event()
-    created: list[JobCreateRequest] = []
+    created: list[Path] = []
 
-    class JobManagerStub:
-        async def create_job(self, request: JobCreateRequest, *, origin: str = "manual") -> object:
-            _ = origin
-            created.append(request)
+    class ProcessorStub:
+        async def process_file(self, path: Path, options: ConvertOptions) -> object:
+            created.append(path)
             return object()
 
     async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
@@ -210,24 +208,24 @@ async def test_watch_manager_skips_files_that_resolve_outside_active_watch_root(
     import dead_letter.backend.watch as watch_mod
 
     monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
-    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+    _patch_stability(monkeypatch, fake_wait_for_stable_file)
 
-    manager = WatchManager(browser=browser)
-    await manager.start("mail", {}, _NoopJobManager())
+    manager = WatchManager()
+    await manager.start(mail, ConvertOptions(), _NoopProcessor())
     await asyncio.wait_for(stop_started.wait(), timeout=1.0)
 
-    await manager._process_candidate(inside_link.resolve(), {}, JobManagerStub())
+    await manager._process_candidate(inside_link.resolve(), ConvertOptions(), ProcessorStub())
 
     assert created == []
     assert manager.status().files_detected == 0
-    assert manager.status().jobs_created == 0
+    assert manager.status().files_processed == 0
 
     await manager.stop()
 
 
 @pytest.mark.anyio
 async def test_watch_manager_stop_clears_completed_task_state(
-    browser: FilesystemBrowser, monkeypatch
+    mail: Path, monkeypatch
 ) -> None:
     started = asyncio.Event()
 
@@ -240,8 +238,8 @@ async def test_watch_manager_stop_clears_completed_task_state(
 
     monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
 
-    manager = WatchManager(browser=browser)
-    await manager.start("mail", {}, _NoopJobManager())
+    manager = WatchManager()
+    await manager.start(mail, ConvertOptions(), _NoopProcessor())
     await asyncio.wait_for(started.wait(), timeout=1.0)
 
     for _ in range(100):
@@ -258,56 +256,22 @@ async def test_watch_manager_stop_clears_completed_task_state(
 
 
 @pytest.mark.anyio
-async def test_watch_manager_tracks_latest_created_job_id(
-    browser: FilesystemBrowser, monkeypatch
-) -> None:
-    source = browser.root / "mail" / "new.eml"
-    source.write_text("From: a@b\nSubject: hi\n\nHello\n", encoding="utf-8")
-    processed = asyncio.Event()
-
-    class JobManagerStub:
-        async def create_job(self, request: JobCreateRequest, *, origin: str = "manual") -> object:
-            _ = request
-            processed.set()
-            return type("_Job", (), {"id": "job-123"})()
-
-    async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
-        yield {(Change.added, str(source))}
-        await stop_event.wait()
-
-    async def fake_wait_for_stable_file(self, path: Path) -> Path:
-        return path
-
-    import dead_letter.backend.watch as watch_mod
-
-    monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
-    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
-
-    manager = WatchManager(browser=browser)
-    await manager.start("mail", {}, JobManagerStub())
-    await asyncio.wait_for(processed.wait(), timeout=1.0)
-    await manager.stop()
-
-    assert manager.status().latest_job_id == "job-123"
-
-
-@pytest.mark.anyio
 async def test_watch_manager_processes_existing_eml_files_on_start(
-    browser: FilesystemBrowser, monkeypatch
+    mail: Path, monkeypatch
 ) -> None:
-    existing = browser.root / "mail" / "existing.eml"
-    nested = browser.root / "mail" / "nested" / "older.eml"
-    ignored = browser.root / "mail" / "notes.txt"
+    existing = mail / "existing.eml"
+    nested = mail / "nested" / "older.eml"
+    ignored = mail / "notes.txt"
     existing.write_text("From: a@b\nSubject: existing\n\nHello\n", encoding="utf-8")
     nested.parent.mkdir()
     nested.write_text("From: a@b\nSubject: older\n\nHello\n", encoding="utf-8")
     ignored.write_text("notes", encoding="utf-8")
-    created: list[JobCreateRequest] = []
+    created: list[Path] = []
     processed = asyncio.Event()
 
-    class JobManagerStub:
-        async def create_job(self, request: JobCreateRequest, *, origin: str = "manual") -> object:
-            created.append(request)
+    class ProcessorStub:
+        async def process_file(self, path: Path, options: ConvertOptions) -> object:
+            created.append(path)
             if len(created) == 2:
                 processed.set()
             return object()
@@ -323,33 +287,30 @@ async def test_watch_manager_processes_existing_eml_files_on_start(
     import dead_letter.backend.watch as watch_mod
 
     monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
-    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+    _patch_stability(monkeypatch, fake_wait_for_stable_file)
 
-    manager = WatchManager(browser=browser, dedupe_window_seconds=60.0)
-    await manager.start("mail", {}, JobManagerStub())
+    manager = WatchManager(dedupe_window_seconds=60.0)
+    await manager.start(mail, ConvertOptions(), ProcessorStub())
     await asyncio.wait_for(processed.wait(), timeout=1.0)
     await manager.stop()
 
-    assert [request.input_path for request in created] == [
-        str(existing.resolve()),
-        str(nested.resolve()),
-    ]
+    assert created == [existing.resolve(), nested.resolve()]
     assert manager.status().files_detected == 2
-    assert manager.status().jobs_created == 2
+    assert manager.status().files_processed == 2
 
 
 @pytest.mark.anyio
 async def test_watch_manager_freezes_startup_snapshot_at_start_time(
-    browser: FilesystemBrowser, monkeypatch
+    mail: Path, monkeypatch
 ) -> None:
-    late = browser.root / "mail" / "late.eml"
-    created: list[JobCreateRequest] = []
+    late = mail / "late.eml"
+    created: list[Path] = []
     processed = asyncio.Event()
     emit_event = asyncio.Event()
 
-    class JobManagerStub:
-        async def create_job(self, request: JobCreateRequest, *, origin: str = "manual") -> object:
-            created.append(request)
+    class ProcessorStub:
+        async def process_file(self, path: Path, options: ConvertOptions) -> object:
+            created.append(path)
             processed.set()
             return object()
 
@@ -364,10 +325,10 @@ async def test_watch_manager_freezes_startup_snapshot_at_start_time(
     import dead_letter.backend.watch as watch_mod
 
     monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
-    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+    _patch_stability(monkeypatch, fake_wait_for_stable_file)
 
-    manager = WatchManager(browser=browser, dedupe_window_seconds=60.0)
-    await manager.start("mail", {}, JobManagerStub())
+    manager = WatchManager(dedupe_window_seconds=60.0)
+    await manager.start(mail, ConvertOptions(), ProcessorStub())
     late.write_text("From: a@b\nSubject: late\n\nHello\n", encoding="utf-8")
     await asyncio.sleep(0.05)
 
@@ -378,20 +339,19 @@ async def test_watch_manager_freezes_startup_snapshot_at_start_time(
     await manager.stop()
 
     assert len(created) == 1
-    assert created[0].input_path == str(late.resolve())
+    assert created[0] == late.resolve()
 
 def _write_eml(path: Path, subject: str) -> None:
     path.write_text(f"From: a@b\nSubject: {subject}\n\nHello\n", encoding="utf-8")
 
 
-class _RecordingJobManager:
+class _RecordingProcessor:
     def __init__(self) -> None:
         self.paths: list[str] = []
         self.changed = asyncio.Event()
 
-    async def create_job(self, request: JobCreateRequest, *, origin: str = "manual") -> object:
-        assert origin == "watch"
-        self.paths.append(request.input_path)
+    async def process_file(self, path: Path, options: ConvertOptions) -> object:
+        self.paths.append(str(path))
         self.changed.set()
         return object()
 
@@ -405,61 +365,64 @@ class _RecordingJobManager:
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("watch_backend", ["polling", "native"])
 async def test_watch_manager_sees_new_file_written_right_after_start_with_backlog(
-    browser: FilesystemBrowser,
+    mail: Path, monkeypatch: pytest.MonkeyPatch, watch_backend: str,
 ) -> None:
+    if watch_backend == "polling":
+        monkeypatch.setenv("WATCHFILES_FORCE_POLLING", "true")
+    else:
+        monkeypatch.delenv("WATCHFILES_FORCE_POLLING", raising=False)
     # Real watchfiles watcher. With 300 backlog files and one 20 ms stability
     # sleep per file, serial reconciliation before awatch() leaves a window of
     # about 6 s in which a new file produces no live event.
-    mail = browser.root / "mail"
     backlog = [mail / f"backlog-{index:03d}.eml" for index in range(300)]
     for index, path in enumerate(backlog):
         _write_eml(path, f"backlog {index}")
-    jobs = _RecordingJobManager()
-    manager = WatchManager(browser=browser, stable_poll_interval=0.02, dedupe_window_seconds=60.0)
+    processor = _RecordingProcessor()
+    manager = WatchManager(stable_poll_interval=0.02, dedupe_window_seconds=60.0)
 
-    await manager.start("mail", {}, jobs)
+    await manager.start(mail, ConvertOptions(), processor)
     arrival = mail / "arrival.eml"
     _write_eml(arrival, "arrival")
     try:
-        await jobs.wait_for_count(len(backlog) + 1, timeout=10.0)
+        await processor.wait_for_count(len(backlog) + 1, timeout=10.0)
         # Let any late or duplicate live event batch through before counting.
         await asyncio.sleep(0.6)
     finally:
         await manager.stop()
 
     expected = sorted(str(path.resolve()) for path in [*backlog, arrival])
-    assert sorted(jobs.paths) == expected
+    assert sorted(processor.paths) == expected
     status = manager.status()
     assert status.files_detected == len(expected)
-    assert status.jobs_created == len(expected)
+    assert status.files_processed == len(expected)
     assert status.failed_events == 0
 
 
 @pytest.mark.anyio
 async def test_watch_manager_stop_during_backlog_reconciliation_cancels_cleanly(
-    browser: FilesystemBrowser,
+    mail: Path,
 ) -> None:
-    mail = browser.root / "mail"
     backlog = [mail / f"backlog-{index:03d}.eml" for index in range(300)]
     for index, path in enumerate(backlog):
         _write_eml(path, f"backlog {index}")
-    jobs = _RecordingJobManager()
-    manager = WatchManager(browser=browser, stable_poll_interval=0.05)
+    processor = _RecordingProcessor()
+    manager = WatchManager(stable_poll_interval=0.05)
     tasks_before = asyncio.all_tasks()
 
-    await manager.start("mail", {}, jobs)
-    await jobs.wait_for_count(1, timeout=5.0)
+    await manager.start(mail, ConvertOptions(), processor)
+    await processor.wait_for_count(1, timeout=5.0)
     loop = asyncio.get_running_loop()
     stop_started = loop.time()
     await manager.stop()
     stop_elapsed = loop.time() - stop_started
-    submitted_at_stop = len(jobs.paths)
+    submitted_at_stop = len(processor.paths)
     await asyncio.sleep(0.3)
 
     assert stop_elapsed < 2.0
     assert 0 < submitted_at_stop < len(backlog)
-    assert len(jobs.paths) == submitted_at_stop
+    assert len(processor.paths) == submitted_at_stop
     assert manager.status().active is False
     assert manager._task is None
     assert manager._stop_event is None
@@ -468,9 +431,8 @@ async def test_watch_manager_stop_during_backlog_reconciliation_cancels_cleanly(
 
 @pytest.mark.anyio
 async def test_watch_manager_bounds_concurrent_stability_checks(
-    browser: FilesystemBrowser, monkeypatch
+    mail: Path, monkeypatch
 ) -> None:
-    mail = browser.root / "mail"
     for index in range(10):
         _write_eml(mail / f"backlog-{index}.eml", f"backlog {index}")
     in_flight = 0
@@ -495,11 +457,11 @@ async def test_watch_manager_bounds_concurrent_stability_checks(
     import dead_letter.backend.watch as watch_mod
 
     monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
-    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+    _patch_stability(monkeypatch, fake_wait_for_stable_file)
 
-    jobs = _RecordingJobManager()
-    manager = WatchManager(browser=browser, max_concurrent_checks=3, max_pending_paths=4)
-    await manager.start("mail", {}, jobs)
+    processor = _RecordingProcessor()
+    manager = WatchManager(max_concurrent_checks=3, max_pending_paths=4)
+    await manager.start(mail, ConvertOptions(), processor)
     for _ in range(50):
         if in_flight == 3:
             break
@@ -508,18 +470,18 @@ async def test_watch_manager_bounds_concurrent_stability_checks(
     assert peak == 3
 
     release.set()
-    await jobs.wait_for_count(10, timeout=2.0)
+    await processor.wait_for_count(10, timeout=2.0)
     await manager.stop()
 
     assert peak == 3
-    assert len(jobs.paths) == 10
+    assert len(processor.paths) == 10
 
 
 @pytest.mark.anyio
 async def test_watch_manager_merges_live_event_for_pending_startup_path(
-    browser: FilesystemBrowser, monkeypatch
+    mail: Path, monkeypatch
 ) -> None:
-    existing = browser.root / "mail" / "existing.eml"
+    existing = mail / "existing.eml"
     _write_eml(existing, "existing")
     checking = asyncio.Event()
     release = asyncio.Event()
@@ -541,28 +503,28 @@ async def test_watch_manager_merges_live_event_for_pending_startup_path(
     import dead_letter.backend.watch as watch_mod
 
     monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
-    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+    _patch_stability(monkeypatch, fake_wait_for_stable_file)
 
-    jobs = _RecordingJobManager()
+    processor = _RecordingProcessor()
     # No dedupe window: only the pending set can merge the live event.
-    manager = WatchManager(browser=browser, dedupe_window_seconds=0.0)
-    await manager.start("mail", {}, jobs)
+    manager = WatchManager(dedupe_window_seconds=0.0)
+    await manager.start(mail, ConvertOptions(), processor)
     await asyncio.wait_for(emitted.wait(), timeout=1.0)
     await asyncio.sleep(0.05)
     release.set()
-    await jobs.wait_for_count(1, timeout=1.0)
+    await processor.wait_for_count(1, timeout=1.0)
     await asyncio.sleep(0.05)
     await manager.stop()
 
     assert checks == [existing.resolve()]
-    assert jobs.paths == [str(existing.resolve())]
+    assert processor.paths == [str(existing.resolve())]
 
 
 @pytest.mark.anyio
 async def test_watch_manager_rechecks_path_modified_during_unsuccessful_check(
-    browser: FilesystemBrowser, monkeypatch
+    mail: Path, monkeypatch
 ) -> None:
-    source = browser.root / "mail" / "arrival.eml"
+    source = mail / "arrival.eml"
     _write_eml(source, "arrival")
     checking = asyncio.Event()
     release = asyncio.Event()
@@ -588,29 +550,29 @@ async def test_watch_manager_rechecks_path_modified_during_unsuccessful_check(
     import dead_letter.backend.watch as watch_mod
 
     monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
-    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+    _patch_stability(monkeypatch, fake_wait_for_stable_file)
 
-    jobs = _RecordingJobManager()
-    manager = WatchManager(browser=browser, dedupe_window_seconds=60.0)
-    await manager.start("mail", {}, jobs)
+    processor = _RecordingProcessor()
+    manager = WatchManager(dedupe_window_seconds=60.0)
+    await manager.start(mail, ConvertOptions(), processor)
     try:
         await asyncio.wait_for(emitted.wait(), timeout=1.0)
         await asyncio.sleep(0.05)
         release.set()
-        await jobs.wait_for_count(1, timeout=1.0)
+        await processor.wait_for_count(1, timeout=1.0)
         await asyncio.sleep(0.05)
     finally:
         await manager.stop()
 
     assert checks == [source.resolve(), source.resolve()]
-    assert jobs.paths == [str(source.resolve())]
+    assert processor.paths == [str(source.resolve())]
 
 
 @pytest.mark.anyio
 async def test_watch_manager_does_not_recheck_unstable_path_without_new_event(
-    browser: FilesystemBrowser, monkeypatch
+    mail: Path, monkeypatch
 ) -> None:
-    source = browser.root / "mail" / "partial.eml"
+    source = mail / "partial.eml"
     _write_eml(source, "partial")
     checks: list[Path] = []
     checked = asyncio.Event()
@@ -628,32 +590,31 @@ async def test_watch_manager_does_not_recheck_unstable_path_without_new_event(
     import dead_letter.backend.watch as watch_mod
 
     monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
-    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+    _patch_stability(monkeypatch, fake_wait_for_stable_file)
 
-    jobs = _RecordingJobManager()
-    manager = WatchManager(browser=browser)
-    await manager.start("mail", {}, jobs)
+    processor = _RecordingProcessor()
+    manager = WatchManager()
+    await manager.start(mail, ConvertOptions(), processor)
     await asyncio.wait_for(checked.wait(), timeout=1.0)
     await asyncio.sleep(0.1)
     await manager.stop()
 
     assert checks == [source.resolve()]
-    assert jobs.paths == []
+    assert processor.paths == []
 
 
 @pytest.mark.anyio
 async def test_watch_manager_start_during_unfinished_stop_raises_and_keeps_handles(
-    browser: FilesystemBrowser, monkeypatch
+    mail: Path, monkeypatch
 ) -> None:
-    source = browser.root / "mail" / "existing.eml"
+    source = mail / "existing.eml"
     _write_eml(source, "existing")
-    in_create = asyncio.Event()
+    in_process = asyncio.Event()
     release = asyncio.Event()
 
-    class SlowJobManager:
-        async def create_job(self, request: JobCreateRequest, *, origin: str = "manual") -> object:
-            _ = request, origin
-            in_create.set()
+    class SlowProcessor:
+        async def process_file(self, path: Path, options: ConvertOptions) -> object:
+            in_process.set()
             await release.wait()
             return object()
 
@@ -668,19 +629,19 @@ async def test_watch_manager_start_during_unfinished_stop_raises_and_keeps_handl
     import dead_letter.backend.watch as watch_mod
 
     monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
-    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+    _patch_stability(monkeypatch, fake_wait_for_stable_file)
 
-    manager = WatchManager(browser=browser)
-    await manager.start("mail", {}, SlowJobManager())
-    await asyncio.wait_for(in_create.wait(), timeout=1.0)
+    manager = WatchManager()
+    await manager.start(mail, ConvertOptions(), SlowProcessor())
+    await asyncio.wait_for(in_process.wait(), timeout=1.0)
 
-    # stop() now waits for the in-flight create_job of the first session.
+    # stop() now waits for the in-flight process_file of the first session.
     first_stop = asyncio.create_task(manager.stop())
     await asyncio.sleep(0.05)
     assert not first_stop.done()
 
     with pytest.raises(RuntimeError, match="watch session already active"):
-        await manager.start("mail", {}, _NoopJobManager())
+        await manager.start(mail, ConvertOptions(), _NoopProcessor())
 
     release.set()
     await asyncio.wait_for(first_stop, timeout=2.0)
@@ -688,7 +649,7 @@ async def test_watch_manager_start_during_unfinished_stop_raises_and_keeps_handl
     assert manager._stop_event is None
 
     # Once the first stop has finished, a new session starts and stays stoppable.
-    await manager.start("mail", {}, _NoopJobManager())
+    await manager.start(mail, ConvertOptions(), _NoopProcessor())
     second_task = manager._task
     assert second_task is not None
     assert manager.status().active is True
@@ -700,7 +661,7 @@ async def test_watch_manager_start_during_unfinished_stop_raises_and_keeps_handl
 
 @pytest.mark.anyio
 async def test_watch_manager_stop_does_not_clear_state_of_newer_session(
-    browser: FilesystemBrowser, monkeypatch
+    mail: Path, monkeypatch
 ) -> None:
     async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
         await stop_event.wait()
@@ -711,8 +672,8 @@ async def test_watch_manager_stop_does_not_clear_state_of_newer_session(
 
     monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
 
-    manager = WatchManager(browser=browser)
-    await manager.start("mail", {}, _NoopJobManager())
+    manager = WatchManager()
+    await manager.start(mail, ConvertOptions(), _NoopProcessor())
     first_task = manager._task
     assert first_task is not None
     second_start: list[asyncio.Task[None]] = []
@@ -723,7 +684,7 @@ async def test_watch_manager_stop_does_not_clear_state_of_newer_session(
         # pending stop() resumes. The eager task runs start() up to its first
         # suspension here, after it has installed the new session's state.
         second_start.append(
-            asyncio.eager_task_factory(loop, manager.start("mail", {}, _NoopJobManager()))
+            asyncio.eager_task_factory(loop, manager.start(mail, ConvertOptions(), _NoopProcessor()))
         )
 
     first_task.add_done_callback(start_second_session)
@@ -744,22 +705,21 @@ async def test_watch_manager_stop_does_not_clear_state_of_newer_session(
 
 
 @pytest.mark.anyio
-async def test_watch_manager_drops_event_suppressed_when_received_despite_queue_delay(
-    browser: FilesystemBrowser, monkeypatch
+async def test_watch_manager_drops_duplicate_judged_when_received_despite_queue_delay(
+    mail: Path, monkeypatch
 ) -> None:
-    mail = browser.root / "mail"
     blocker = mail / "blocker.eml"
-    uploaded = mail / "uploaded.eml"
+    repeated = mail / "repeated.eml"
     blocker_checking = asyncio.Event()
     release_blocker = asyncio.Event()
-    emit_upload = asyncio.Event()
-    upload_emitted = asyncio.Event()
+    emit_repeat = asyncio.Event()
+    repeat_emitted = asyncio.Event()
 
     async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
         yield {(Change.added, str(blocker))}
-        await emit_upload.wait()
-        yield {(Change.added, str(uploaded))}
-        upload_emitted.set()
+        await emit_repeat.wait()
+        yield {(Change.added, str(repeated))}
+        repeat_emitted.set()
         await stop_event.wait()
 
     async def fake_wait_for_stable_file(self, path: Path) -> Path:
@@ -771,30 +731,30 @@ async def test_watch_manager_drops_event_suppressed_when_received_despite_queue_
     import dead_letter.backend.watch as watch_mod
 
     monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
-    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+    _patch_stability(monkeypatch, fake_wait_for_stable_file)
 
-    jobs = _RecordingJobManager()
-    # One worker, so the upload event queues behind the blocker for longer than
+    processor = _RecordingProcessor()
+    # One worker, so the repeated event queues behind the blocker for longer than
     # the dedupe window.
     manager = WatchManager(
-        browser=browser, dedupe_window_seconds=0.2, max_concurrent_checks=1, max_pending_paths=2
+        dedupe_window_seconds=0.2, max_concurrent_checks=1, max_pending_paths=2
     )
-    await manager.start("mail", {}, jobs)
+    await manager.start(mail, ConvertOptions(), processor)
     try:
         await asyncio.wait_for(blocker_checking.wait(), timeout=1.0)
         _write_eml(blocker, "blocker")
-        _write_eml(uploaded, "uploaded")
-        manager.suppress_path(uploaded)
-        emit_upload.set()
-        await asyncio.wait_for(upload_emitted.wait(), timeout=1.0)
+        _write_eml(repeated, "repeated")
+        manager._remember_recent_path(repeated)
+        emit_repeat.set()
+        await asyncio.wait_for(repeat_emitted.wait(), timeout=1.0)
         await asyncio.sleep(0.35)
         release_blocker.set()
-        await jobs.wait_for_count(1, timeout=1.0)
+        await processor.wait_for_count(1, timeout=1.0)
         await asyncio.sleep(0.1)
     finally:
         await manager.stop()
 
-    assert jobs.paths == [str(blocker.resolve())]
+    assert processor.paths == [str(blocker.resolve())]
 
 
 
@@ -861,28 +821,28 @@ class _ChangingWhileChecked:
             return await files.check(path)
 
         monkeypatch.setattr(watch_mod, "awatch", self.awatch)
-        monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+        _patch_stability(monkeypatch, fake_wait_for_stable_file)
 
 
-async def _wait_for_job(jobs: _RecordingJobManager, path: Path, *, timeout: float) -> None:
+async def _wait_for_path(processor: _RecordingProcessor, path: Path, *, timeout: float) -> None:
     async def _wait() -> None:
-        while str(path.resolve()) not in jobs.paths:
-            jobs.changed.clear()
-            await jobs.changed.wait()
+        while str(path.resolve()) not in processor.paths:
+            processor.changed.clear()
+            await processor.changed.wait()
 
     await asyncio.wait_for(_wait(), timeout=timeout)
 
 
 @pytest.mark.anyio
-async def test_watch_uses_batch_arrival_time_when_resolving_paths(browser, monkeypatch):
+async def test_watch_uses_batch_arrival_time_when_resolving_paths(mail, monkeypatch):
     import dead_letter.backend.watch as watch_mod
 
     clock = _FakeClock()
-    imported = browser.root / "mail" / "a-imported.eml"
-    fresh = browser.root / "mail" / "b-fresh.eml"
+    imported = mail / "a-imported.eml"
+    fresh = mail / "b-fresh.eml"
     emit = asyncio.Event()
-    manager = WatchManager(browser=browser, dedupe_window_seconds=5, max_concurrent_checks=1, stable_poll_interval=0.001)
-    jobs = _RecordingJobManager()
+    manager = WatchManager(dedupe_window_seconds=5, max_concurrent_checks=1, stable_poll_interval=0.001)
+    processor = _RecordingProcessor()
 
     async def fake_awatch(_directory, *, stop_event, **kwargs):
         await emit.wait()
@@ -898,29 +858,28 @@ async def test_watch_uses_batch_arrival_time_when_resolving_paths(browser, monke
 
     monkeypatch.setattr(watch_mod, "monotonic", clock)
     monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
-    await manager.start("mail", {}, jobs)
+    await manager.start(mail, ConvertOptions(), processor)
     try:
         _write_eml(imported, "imported")
         _write_eml(fresh, "fresh")
-        manager.suppress_path(imported)
-        manager.suppress_path(fresh)
+        manager._remember_recent_path(imported)
+        manager._remember_recent_path(fresh)
         clock.now += 4
-        manager.suppress_path(imported)
-        clock.now += 1  # Only the renewed suppression is live at receipt.
+        manager._remember_recent_path(imported)
+        clock.now += 1  # Only the renewed entry is live at receipt.
         monkeypatch.setattr(Path, "resolve", slow_resolve)
         emit.set()
-        await _wait_for_job(jobs, fresh, timeout=2)
+        await _wait_for_path(processor, fresh, timeout=2)
     finally:
         await manager.stop()
 
-    assert jobs.paths == [str(fresh)]
+    assert processor.paths == [str(fresh)]
 
 
 @pytest.mark.anyio
-async def test_watch_manager_judges_suppression_for_whole_batch_before_waiting_for_queue_space(
-    browser: FilesystemBrowser, monkeypatch
+async def test_watch_manager_judges_duplicates_for_whole_batch_before_waiting_for_queue_space(
+    mail: Path, monkeypatch
 ) -> None:
-    mail = browser.root / "mail"
     held, queued, blocker, imported, last = (
         mail / name
         for name in ("a-held.eml", "b-queued.eml", "c-blocker.eml", "d-imported.eml", "e-last.eml")
@@ -953,36 +912,35 @@ async def test_watch_manager_judges_suppression_for_whole_batch_before_waiting_f
 
     monkeypatch.setattr(watch_mod, "monotonic", clock)
     monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
-    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+    _patch_stability(monkeypatch, fake_wait_for_stable_file)
 
-    jobs = _RecordingJobManager()
+    processor = _RecordingProcessor()
     manager = WatchManager(
-        browser=browser, dedupe_window_seconds=5.0, max_concurrent_checks=1, max_pending_paths=1
+        dedupe_window_seconds=5.0, max_concurrent_checks=1, max_pending_paths=1
     )
-    await manager.start("mail", {}, jobs)
+    await manager.start(mail, ConvertOptions(), processor)
     try:
         await asyncio.wait_for(held_checking.wait(), timeout=1.0)
         for path in (held, queued, blocker, imported, last):
             _write_eml(path, path.stem)
-        manager.suppress_path(imported)
+        manager._remember_recent_path(imported)
         emit_rest.set()
         await asyncio.wait_for(batch_received.wait(), timeout=1.0)
-        # The batch sits behind a full queue while the upload's suppression
-        # window ends.
+        # The batch sits behind a full queue while the imported file's
+        # dedupe window ends.
         clock.now += 10.0
         release_held.set()
-        await _wait_for_job(jobs, last, timeout=2.0)
+        await _wait_for_path(processor, last, timeout=2.0)
     finally:
         await manager.stop()
 
-    assert jobs.paths == [str(path.resolve()) for path in (held, queued, blocker, last)]
+    assert processor.paths == [str(path.resolve()) for path in (held, queued, blocker, last)]
 
 
 @pytest.mark.anyio
-async def test_watch_manager_judges_suppression_for_startup_snapshot_before_waiting_for_queue_space(
-    browser: FilesystemBrowser, monkeypatch
+async def test_watch_manager_judges_duplicates_for_startup_snapshot_before_waiting_for_queue_space(
+    mail: Path, monkeypatch
 ) -> None:
-    mail = browser.root / "mail"
     held, queued, blocker, imported, last = (
         mail / name
         for name in ("a-held.eml", "b-queued.eml", "c-blocker.eml", "d-imported.eml", "e-last.eml")
@@ -993,9 +951,9 @@ async def test_watch_manager_judges_suppression_for_startup_snapshot_before_wait
     release_held = asyncio.Event()
     original_snapshot = WatchManager._snapshot_existing_eml_files
 
-    def snapshot_during_upload(self, directory: Path) -> list[Path]:
-        # An upload is published, and suppressed, while the startup snapshot runs.
-        self.suppress_path(imported)
+    def snapshot_during_processing(self, directory: Path) -> list[Path]:
+        # A file is recorded as processed while the startup snapshot runs.
+        self._remember_recent_path(imported)
         return original_snapshot(self, directory)
 
     async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
@@ -1012,85 +970,82 @@ async def test_watch_manager_judges_suppression_for_startup_snapshot_before_wait
 
     monkeypatch.setattr(watch_mod, "monotonic", clock)
     monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
-    monkeypatch.setattr(WatchManager, "_snapshot_existing_eml_files", snapshot_during_upload)
-    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+    monkeypatch.setattr(WatchManager, "_snapshot_existing_eml_files", snapshot_during_processing)
+    _patch_stability(monkeypatch, fake_wait_for_stable_file)
 
-    jobs = _RecordingJobManager()
+    processor = _RecordingProcessor()
     manager = WatchManager(
-        browser=browser, dedupe_window_seconds=5.0, max_concurrent_checks=1, max_pending_paths=1
+        dedupe_window_seconds=5.0, max_concurrent_checks=1, max_pending_paths=1
     )
-    await manager.start("mail", {}, jobs)
+    await manager.start(mail, ConvertOptions(), processor)
     try:
         # The worker holds the first file, so the rest of the snapshot waits
-        # behind a full queue while the upload's suppression window ends.
+        # behind a full queue while the imported file's dedupe window ends.
         clock.now += 10.0
         release_held.set()
-        await _wait_for_job(jobs, last, timeout=2.0)
+        await _wait_for_path(processor, last, timeout=2.0)
     finally:
         await manager.stop()
 
-    assert jobs.paths == [str(path.resolve()) for path in (held, queued, blocker, last)]
+    assert processor.paths == [str(path.resolve()) for path in (held, queued, blocker, last)]
 
 
 @pytest.mark.anyio
 async def test_watch_manager_changing_file_does_not_starve_stable_file_with_one_worker(
-    browser: FilesystemBrowser, monkeypatch
+    mail: Path, monkeypatch
 ) -> None:
-    mail = browser.root / "mail"
     changing = mail / "a-changing.eml"
     stable = mail / "b-stable.eml"
     _write_eml(changing, "changing")
     _write_eml(stable, "stable")
-    jobs = _RecordingJobManager()
+    processor = _RecordingProcessor()
     # The changing file gets a live change during each of its checks until the
     # stable file queued behind it has been submitted.
-    files = _ChangingWhileChecked([changing], settled=lambda: str(stable.resolve()) in jobs.paths)
+    files = _ChangingWhileChecked([changing], settled=lambda: str(stable.resolve()) in processor.paths)
     files.install(monkeypatch)
 
-    manager = WatchManager(browser=browser, max_concurrent_checks=1, max_pending_paths=1)
-    await manager.start("mail", {}, jobs)
+    manager = WatchManager(max_concurrent_checks=1, max_pending_paths=1)
+    await manager.start(mail, ConvertOptions(), processor)
     try:
-        await jobs.wait_for_count(2, timeout=2.0)
+        await processor.wait_for_count(2, timeout=2.0)
     finally:
         await manager.stop()
 
-    assert jobs.paths == [str(stable.resolve()), str(changing.resolve())]
+    assert processor.paths == [str(stable.resolve()), str(changing.resolve())]
     assert files.checks == [changing.name, stable.name, changing.name]
 
 
 @pytest.mark.anyio
 async def test_watch_manager_reschedules_without_deadlock_when_every_worker_holds_a_changing_file(
-    browser: FilesystemBrowser, monkeypatch
+    mail: Path, monkeypatch
 ) -> None:
-    mail = browser.root / "mail"
     changing = [mail / "a-changing.eml", mail / "b-changing.eml"]
     stable = [mail / "c-stable.eml", mail / "d-stable.eml"]
     for path in (*changing, *stable):
         _write_eml(path, path.stem)
-    jobs = _RecordingJobManager()
-    stable_jobs = {str(path.resolve()) for path in stable}
-    files = _ChangingWhileChecked(changing, settled=lambda: stable_jobs <= set(jobs.paths))
+    processor = _RecordingProcessor()
+    stable_paths = {str(path.resolve()) for path in stable}
+    files = _ChangingWhileChecked(changing, settled=lambda: stable_paths <= set(processor.paths))
     files.install(monkeypatch)
 
     # Both workers hold a changing file while the stable files fill the queue,
     # so both failed checks reschedule into a full queue.
-    manager = WatchManager(browser=browser, max_concurrent_checks=2, max_pending_paths=2)
-    await manager.start("mail", {}, jobs)
+    manager = WatchManager(max_concurrent_checks=2, max_pending_paths=2)
+    await manager.start(mail, ConvertOptions(), processor)
     try:
-        await jobs.wait_for_count(4, timeout=2.0)
+        await processor.wait_for_count(4, timeout=2.0)
     finally:
         await manager.stop()
 
-    assert set(jobs.paths[:2]) == stable_jobs
-    assert sorted(jobs.paths) == sorted(str(path.resolve()) for path in (*changing, *stable))
+    assert set(processor.paths[:2]) == stable_paths
+    assert sorted(processor.paths) == sorted(str(path.resolve()) for path in (*changing, *stable))
     assert sorted(files.checks) == sorted(path.name for path in (*changing, *changing, *stable))
 
 
 @pytest.mark.anyio
 async def test_watch_manager_merges_live_event_for_rescheduled_path(
-    browser: FilesystemBrowser, monkeypatch
+    mail: Path, monkeypatch
 ) -> None:
-    mail = browser.root / "mail"
     changing = mail / "a-changing.eml"
     blocker = mail / "b-blocker.eml"
     last = mail / "c-last.eml"
@@ -1130,33 +1085,32 @@ async def test_watch_manager_merges_live_event_for_rescheduled_path(
     import dead_letter.backend.watch as watch_mod
 
     monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
-    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+    _patch_stability(monkeypatch, fake_wait_for_stable_file)
 
-    jobs = _RecordingJobManager()
+    processor = _RecordingProcessor()
     # No dedupe window: only the pending set can merge the event. One worker,
-    # so jobs follow queue order and the last file's job comes after any other;
-    # room in the queue for a second copy, so one would show up as a job.
+    # so files finish in queue order and the last file comes after any other;
+    # room in the queue for a second copy, so one would be processed twice.
     manager = WatchManager(
-        browser=browser, dedupe_window_seconds=0.0, max_concurrent_checks=1, max_pending_paths=3
+        dedupe_window_seconds=0.0, max_concurrent_checks=1, max_pending_paths=3
     )
-    await manager.start("mail", {}, jobs)
+    await manager.start(mail, ConvertOptions(), processor)
     try:
         await asyncio.wait_for(events_sent.wait(), timeout=1.0)
         release_blocker.set()
-        await _wait_for_job(jobs, last, timeout=2.0)
+        await _wait_for_path(processor, last, timeout=2.0)
     finally:
         await manager.stop()
 
-    assert jobs.paths == [str(path.resolve()) for path in (blocker, changing, last)]
+    assert processor.paths == [str(path.resolve()) for path in (blocker, changing, last)]
     assert checks == [changing.name, blocker.name, changing.name, last.name]
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("shutdown", ["stop", "cancel"])
 async def test_watch_manager_shuts_down_cleanly_with_rescheduled_candidates_queued(
-    browser: FilesystemBrowser, monkeypatch, shutdown: str
+    mail: Path, monkeypatch, shutdown: str
 ) -> None:
-    mail = browser.root / "mail"
     changing = [mail / "a-changing.eml", mail / "b-changing.eml"]
     stalled = [mail / "c-stalled.eml", mail / "d-stalled.eml"]
     for path in (*changing, *stalled):
@@ -1177,12 +1131,12 @@ async def test_watch_manager_shuts_down_cleanly_with_rescheduled_candidates_queu
         await self._stop_event.wait()
         return None
 
-    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", fake_wait_for_stable_file)
+    _patch_stability(monkeypatch, fake_wait_for_stable_file)
 
-    jobs = _RecordingJobManager()
+    processor = _RecordingProcessor()
     tasks_before = asyncio.all_tasks()
-    manager = WatchManager(browser=browser, max_concurrent_checks=2, max_pending_paths=2)
-    await manager.start("mail", {}, jobs)
+    manager = WatchManager(max_concurrent_checks=2, max_pending_paths=2)
+    await manager.start(mail, ConvertOptions(), processor)
     # Both changing files failed a check and were rescheduled into the queue,
     # behind the stalled files the workers now hold.
     await asyncio.wait_for(both_stalled.wait(), timeout=2.0)
@@ -1198,7 +1152,7 @@ async def test_watch_manager_shuts_down_cleanly_with_rescheduled_candidates_queu
     elapsed = loop.time() - started
 
     assert elapsed < 2.0
-    assert jobs.paths == []
+    assert processor.paths == []
     assert files.checks == [path.name for path in changing]
     assert manager.status().active is False
     assert manager._task is None
@@ -1207,29 +1161,27 @@ async def test_watch_manager_shuts_down_cleanly_with_rescheduled_candidates_queu
     assert leaked == set()
 
 @pytest.mark.anyio
-async def test_watch_skips_appledouble_but_accepts_mail_with_the_same_prefix(browser):
-    root = (browser.root / "mail").resolve()
-    manager = WatchManager(browser=browser, stable_observations_required=1, stable_poll_interval=0.001)
-    manager._status.path = str(root)
-    jobs = _NoopJobManager()
-    sidecar = root / "._hello.eml"
+async def test_watch_skips_appledouble_but_accepts_mail_with_the_same_prefix(mail):
+    manager = WatchManager(stable_observations_required=1, stable_poll_interval=0.001)
+    manager._status.path = str(mail)
+    processor = _NoopProcessor()
+    sidecar = mail / "._hello.eml"
     sidecar.write_bytes(b"\x00\x05\x16\x07\x00\x02\x00\x00" + bytes(32))
-    message = root / "._literal.eml"
+    message = mail / "._literal.eml"
     message.write_bytes(b"Subject: actual mail\n\nHello")
 
-    assert await manager._process_candidate(sidecar, JobOptions(), jobs)
-    assert manager.status().jobs_created == 0
-    assert await manager._process_candidate(message, JobOptions(), jobs)
-    assert manager.status().jobs_created == 1
+    assert await manager._process_candidate(sidecar, ConvertOptions(), processor)
+    assert manager.status().files_processed == 0
+    assert await manager._process_candidate(message, ConvertOptions(), processor)
+    assert manager.status().files_processed == 1
 
 
 @pytest.mark.anyio
 async def test_watch_ignores_vanished_appledouble_sidecar_without_recording_failure(
-    browser: FilesystemBrowser, monkeypatch: pytest.MonkeyPatch,
+    mail: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import dead_letter.backend.watch as watch_mod
 
-    mail = (browser.root / "mail").resolve()
     ghost = mail / "._vanished.eml"
     ghost.write_bytes(b"\x00\x05\x16\x07\x00\x02\x00\x00")
     mid_open = mail / "._vanished-mid-open.eml"
@@ -1248,15 +1200,15 @@ async def test_watch_ignores_vanished_appledouble_sidecar_without_recording_fail
         yield {(Change.added, str(swapped))}
         await stop_event.wait()
 
-    real_wait = WatchManager._wait_for_stable_file
+    real_wait = WatchManager._wait_for_stable_snapshot
     real_is_appledouble = watch_mod._is_appledouble
     real_process = WatchManager._process_candidate
 
-    async def vanishing_wait(self: WatchManager, path: Path) -> Path | None:
-        resolved = await real_wait(self, path)
-        if resolved == ghost:
+    async def vanishing_wait(self: WatchManager, path: Path):
+        snapshot = await real_wait(self, path)
+        if snapshot is not None and snapshot[0] == ghost:
             ghost.unlink()
-        return resolved
+        return snapshot
 
     def racing_is_appledouble(path: Path) -> bool:
         if path == mid_open:
@@ -1265,9 +1217,9 @@ async def test_watch_ignores_vanished_appledouble_sidecar_without_recording_fail
             raise OSError("Watch candidate changed before reading its header")
         return real_is_appledouble(path)
 
-    async def observed_process(self: WatchManager, candidate: Path, options: JobOptions, job_manager) -> bool:
+    async def observed_process(self: WatchManager, candidate: Path, options: ConvertOptions, processor) -> bool:
         try:
-            return await real_process(self, candidate, options, job_manager)
+            return await real_process(self, candidate, options, processor)
         finally:
             if candidate == ghost:
                 ghost_processed.set()
@@ -1275,11 +1227,11 @@ async def test_watch_ignores_vanished_appledouble_sidecar_without_recording_fail
                 mid_open_processed.set()
 
     monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
-    monkeypatch.setattr(WatchManager, "_wait_for_stable_file", vanishing_wait)
+    monkeypatch.setattr(WatchManager, "_wait_for_stable_snapshot", vanishing_wait)
     monkeypatch.setattr(WatchManager, "_process_candidate", observed_process)
     monkeypatch.setattr(watch_mod, "_is_appledouble", racing_is_appledouble)
 
-    manager = WatchManager(browser=browser, stable_observations_required=1, stable_poll_interval=0.001)
+    manager = WatchManager(stable_observations_required=1, stable_poll_interval=0.001)
     original_record_failure = manager._record_failure
 
     def observed_record_failure(path: Path | None, exc: Exception) -> None:
@@ -1289,7 +1241,7 @@ async def test_watch_ignores_vanished_appledouble_sidecar_without_recording_fail
 
     manager._record_failure = observed_record_failure  # type: ignore[method-assign]
 
-    await manager.start("mail", {}, _NoopJobManager())
+    await manager.start(mail, ConvertOptions(), _NoopProcessor())
     try:
         # Startup snapshot runs real _is_appledouble on ghost after it vanished before lstat().
         await asyncio.wait_for(ghost_processed.wait(), timeout=2.0)
@@ -1297,7 +1249,7 @@ async def test_watch_ignores_vanished_appledouble_sidecar_without_recording_fail
         assert status_after_ghost.failed_events == 0
         assert status_after_ghost.last_error is None
         assert status_after_ghost.files_detected == 0
-        assert status_after_ghost.jobs_created == 0
+        assert status_after_ghost.files_processed == 0
 
         mid_open.write_bytes(b"Subject: synthetic\n\nBody\n")
         emit_mid_open.set()
@@ -1306,7 +1258,7 @@ async def test_watch_ignores_vanished_appledouble_sidecar_without_recording_fail
         assert status_after_mid_open.failed_events == 0
         assert status_after_mid_open.last_error is None
         assert status_after_mid_open.files_detected == 0
-        assert status_after_mid_open.jobs_created == 0
+        assert status_after_mid_open.files_processed == 0
 
         swapped.write_bytes(b"\x00\x05\x16\x07\x00\x02\x00\x00")
         emit_swapped.set()
@@ -1314,19 +1266,18 @@ async def test_watch_ignores_vanished_appledouble_sidecar_without_recording_fail
         status_after_swapped = manager.status()
         assert status_after_swapped.failed_events == 1
         assert status_after_swapped.last_error is not None
-        assert status_after_swapped.jobs_created == 0
+        assert status_after_swapped.files_processed == 0
     finally:
         await manager.stop()
 
 
 @pytest.mark.anyio
 async def test_watch_skips_appledouble_symlink_via_dot_underscore_name_on_snapshot_and_live(
-    browser: FilesystemBrowser, monkeypatch: pytest.MonkeyPatch,
+    mail: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import dead_letter.backend.watch as watch_mod
 
-    mail = (browser.root / "mail").resolve()
-    metadata = mail / "metadata.bin"
+    metadata = mail / "metadata.eml"
     metadata.write_bytes(b"\x00\x05\x16\x07\x00\x02\x00\x00" + bytes(32))
     snapshot_link = mail / "._snapshot.eml"
     live_link = mail / "._live.eml"
@@ -1349,9 +1300,9 @@ async def test_watch_skips_appledouble_symlink_via_dot_underscore_name_on_snapsh
 
     real_process = WatchManager._process_candidate
 
-    async def observed_process(self: WatchManager, candidate: Path, options: JobOptions, job_manager) -> bool:
+    async def observed_process(self: WatchManager, candidate: Path, options: ConvertOptions, processor) -> bool:
         try:
-            return await real_process(self, candidate, options, job_manager)
+            return await real_process(self, candidate, options, processor)
         finally:
             if candidate == metadata.resolve() and not live_link.exists():
                 snapshot_processed.set()
@@ -1363,9 +1314,9 @@ async def test_watch_skips_appledouble_symlink_via_dot_underscore_name_on_snapsh
     monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
     monkeypatch.setattr(WatchManager, "_process_candidate", observed_process)
 
-    jobs = _RecordingJobManager()
-    manager = WatchManager(browser=browser, stable_observations_required=1, stable_poll_interval=0.001)
-    await manager.start("mail", {}, jobs)
+    processor = _RecordingProcessor()
+    manager = WatchManager(stable_observations_required=1, stable_poll_interval=0.001)
+    await manager.start(mail, ConvertOptions(), processor)
     try:
         await asyncio.wait_for(snapshot_processed.wait(), timeout=2.0)
         snapshot_link.unlink()
@@ -1377,20 +1328,19 @@ async def test_watch_skips_appledouble_symlink_via_dot_underscore_name_on_snapsh
     finally:
         await manager.stop()
 
-    assert jobs.paths == [str(real_mail.resolve())]
+    assert processor.paths == [str(real_mail.resolve())]
     status = manager.status()
-    assert status.jobs_created == 1
+    assert status.files_processed == 1
     assert status.failed_events == 0
     assert status.last_error is None
 
 
 @pytest.mark.anyio
 async def test_watch_ignores_dot_underscore_vanishing_before_stat_in_stability_check(
-    browser: FilesystemBrowser, monkeypatch: pytest.MonkeyPatch,
+    mail: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import dead_letter.backend.watch as watch_mod
 
-    mail = (browser.root / "mail").resolve()
     ghost = mail / "._vanish-before-stat.eml"
     ghost.write_bytes(b"\x00\x05\x16\x07\x00\x02\x00\x00")
     processed = asyncio.Event()
@@ -1412,9 +1362,9 @@ async def test_watch_ignores_dot_underscore_vanishing_before_stat_in_stability_c
             raise FileNotFoundError(self)
         return real_stat(self, *args, **kwargs)
 
-    async def observed_process(self: WatchManager, candidate: Path, options: JobOptions, job_manager) -> bool:
+    async def observed_process(self: WatchManager, candidate: Path, options: ConvertOptions, processor) -> bool:
         try:
-            return await real_process(self, candidate, options, job_manager)
+            return await real_process(self, candidate, options, processor)
         finally:
             if candidate == ghost:
                 processed.set()
@@ -1424,12 +1374,11 @@ async def test_watch_ignores_dot_underscore_vanishing_before_stat_in_stability_c
     monkeypatch.setattr(WatchManager, "_process_candidate", observed_process)
 
     manager = WatchManager(
-        browser=browser,
         stable_observations_required=2,
         stable_poll_interval=0.005,
         stable_timeout_seconds=0.03,
     )
-    await manager.start("mail", {}, _NoopJobManager())
+    await manager.start(mail, ConvertOptions(), _NoopProcessor())
     try:
         await asyncio.wait_for(processed.wait(), timeout=2.0)
     finally:
@@ -1439,55 +1388,214 @@ async def test_watch_ignores_dot_underscore_vanishing_before_stat_in_stability_c
     assert raised_in_stat is True
     assert status.failed_events == 0
     assert status.last_error is None
-    assert status.jobs_created == 0
+    assert status.files_processed == 0
+
+
+# --- the CLI-facing WatchManager API -----------------------------------------
+
+
+async def _idle_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
+    await stop_event.wait()
+    if False:  # pragma: no cover - async generator marker
+        yield set()
 
 
 @pytest.mark.anyio
-async def test_reserve_upload_releases_reindexed_key_after_watch_start(
-    browser: FilesystemBrowser, monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_start_refuses_unusable_directories_and_stays_idle(mail: Path) -> None:
+    regular = mail / "note.eml"
+    _write_eml(regular, "note")
+    manager = WatchManager()
+    for path, error, message in (
+        (mail / "missing", FileNotFoundError, "does not exist"),
+        (regular, ValueError, "not a directory"),
+    ):
+        with pytest.raises(error, match=message):
+            await manager.start(path, ConvertOptions(), _NoopProcessor())
+    for output in (mail, mail.parent):
+        with pytest.raises(ValueError, match="output directory"):
+            await manager.start(mail, ConvertOptions(), _NoopProcessor(), output_root=output)
+    assert manager.status() == WatchStatus()
+    await manager.wait()
+    await manager.stop()
+
+
+@pytest.mark.anyio
+async def test_nested_output_is_never_ingested_at_startup_or_live(mail: Path, monkeypatch) -> None:
     import dead_letter.backend.watch as watch_mod
 
-    mail = (browser.root / "mail").resolve()
-    alias_root = browser.root / "mail-alias"
-    alias_root.symlink_to(mail)
-    upload = mail / "reindexed.eml"
-    other = mail / "other.eml"
+    output = mail / "out"
+    (output / "bundle").mkdir(parents=True)
+    written, startup, live = output / "bundle" / "copy.eml", mail / "startup.eml", mail / "live.eml"
+    _write_eml(written, "copy")
+    _write_eml(startup, "startup")
 
-    async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
+    async def fake_awatch(_directory: Path, *, watch_filter, stop_event: asyncio.Event, **_kwargs):
+        await processor.wait_for_count(1, timeout=2.0)
+        _write_eml(live, "live")
+        yield {change for change in ((Change.added, str(written)), (Change.added, str(live))) if watch_filter(*change)}
         await stop_event.wait()
-        if False:  # pragma: no cover - async generator marker
-            yield set()
 
-    # Force _registration_path to return the symlink spelling so Watch startup
-    # reindexes reserved uploads to a different key spelling than Path.resolve().
     monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
-    monkeypatch.setattr(watch_mod, "_registration_path", lambda _resolved: alias_root)
-
-    manager = WatchManager(browser=browser)
-    old_key = upload
-    new_key = alias_root / "reindexed.eml"
-    assert old_key != new_key
-
-    with manager.reserve_upload(other):
-        with manager.reserve_upload(upload):
-            assert manager._is_reserved_upload(old_key)
-            await manager.start("mail", {}, _NoopJobManager())
-            try:
-                assert manager._is_reserved_upload(new_key)
-            except BaseException:
-                await manager.stop()
-                raise
-        # After the inner reservation exits, only `other` remains reserved;
-        # neither old_key nor new_key stays stuck in _upload_path_keys.
-        assert not manager._is_reserved_upload(new_key)
-        assert not manager._is_reserved_upload(old_key)
-        assert old_key not in manager._upload_path_keys
-        assert new_key not in manager._upload_path_keys
-        assert manager._is_reserved_upload(alias_root / "other.eml")
-
+    processor = _RecordingProcessor()
+    manager = WatchManager(stable_poll_interval=0.001)
+    await manager.start(mail, ConvertOptions(), processor, output_root=output)
     try:
-        assert not manager._upload_paths
-        assert not manager._upload_path_keys
+        assert manager.status().output_path == str(output)
+        await processor.wait_for_count(2, timeout=2.0)
+        await asyncio.sleep(0.05)
+        # The unfiltered path is refused as well, should an event slip through.
+        assert await manager._process_candidate(written, ConvertOptions(), processor)
     finally:
         await manager.stop()
+    assert processor.paths == [str(startup), str(live)]
+
+
+@pytest.mark.anyio
+async def test_without_existing_only_live_files_are_processed(mail: Path, monkeypatch) -> None:
+    import dead_letter.backend.watch as watch_mod
+
+    existing, arrival = mail / "existing.eml", mail / "arrival.eml"
+    _write_eml(existing, "existing")
+    emit = asyncio.Event()
+
+    async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
+        await emit.wait()
+        yield {(Change.added, str(arrival))}
+        await stop_event.wait()
+
+    monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
+    processor = _RecordingProcessor()
+    manager = WatchManager(stable_poll_interval=0.001)
+    await manager.start(mail, ConvertOptions(), processor, include_existing=False)
+    try:
+        _write_eml(arrival, "arrival")
+        emit.set()
+        await processor.wait_for_count(1, timeout=2.0)
+        await asyncio.sleep(0.05)
+    finally:
+        await manager.stop()
+    assert processor.paths == [str(arrival)]
+
+
+@pytest.mark.anyio
+async def test_unbounded_dedupe_converts_a_file_again_only_when_it_changes(mail: Path, monkeypatch) -> None:
+    import dead_letter.backend.watch as watch_mod
+
+    clock = _FakeClock()
+    source = mail / "note.eml"
+    _write_eml(source, "first")
+    versions: list[str] = []
+    changed = asyncio.Event()
+
+    class Reader:
+        async def process_file(self, path: Path, options: ConvertOptions) -> object:
+            versions.append(path.read_text(encoding="utf-8").splitlines()[1])
+            changed.set()
+            return object()
+
+    async def converted(count: int) -> None:
+        async with asyncio.timeout(2):
+            while len(versions) < count:
+                changed.clear()
+                await changed.wait()
+
+    async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
+        await converted(1)
+        # The source stays in place, so any later event can name it again.
+        for _ in range(3):
+            clock.now += 86_400
+            yield {(Change.modified, str(source))}
+            await asyncio.sleep(0.02)
+        assert versions == ["Subject: first"]
+        _write_eml(source, "modified")
+        yield {(Change.modified, str(source))}
+        await converted(2)
+        replacement = mail / "replacement.tmp"
+        _write_eml(replacement, "replaced")
+        replacement.replace(source)
+        yield {(Change.added, str(source))}
+        await converted(3)
+        yield {(Change.modified, str(source))}
+        await asyncio.sleep(0.02)
+        await stop_event.wait()
+
+    async def fake_wait_for_stable_file(self, path: Path) -> Path:
+        return path
+
+    monkeypatch.setattr(watch_mod, "monotonic", clock)
+    monkeypatch.setattr(watch_mod, "awatch", fake_awatch)
+    _patch_stability(monkeypatch, fake_wait_for_stable_file)
+    manager = WatchManager(dedupe_window_seconds=None)
+    await manager.start(mail, ConvertOptions(), Reader())
+    try:
+        await converted(3)
+        await asyncio.sleep(0.05)
+    finally:
+        await manager.stop()
+    assert versions == ["Subject: first", "Subject: modified", "Subject: replaced"]
+    assert manager.status().failed_events == 0
+
+
+@pytest.mark.anyio
+async def test_on_error_receives_each_failure_and_status_is_a_copy(mail: Path, monkeypatch) -> None:
+    import dead_letter.backend.watch as watch_mod
+
+    source = mail / "bad.eml"
+    _write_eml(source, "bad")
+    errors: list[WatchError] = []
+    reported = asyncio.Event()
+
+    def on_error(error: WatchError) -> None:
+        errors.append(error)
+        reported.set()
+
+    class Failing:
+        async def process_file(self, path: Path, options: ConvertOptions) -> object:
+            raise RuntimeError("boom")
+
+    monkeypatch.setattr(watch_mod, "awatch", _idle_awatch)
+    manager = WatchManager(stable_poll_interval=0.001, on_error=on_error)
+    await manager.start(mail, ConvertOptions(), Failing())
+    try:
+        await asyncio.wait_for(reported.wait(), timeout=2.0)
+    finally:
+        await manager.stop()
+    expected = WatchError(path=str(source), code="watch_processing_error", message="boom")
+    assert errors == [expected]
+    status = manager.status()
+    assert (status.files_detected, status.files_processed, status.failed_events) == (1, 0, 1)
+    assert status.last_error == expected
+    status.failed_events = 99
+    assert manager.status().failed_events == 1
+
+
+@pytest.mark.anyio
+async def test_wait_returns_after_request_stop_and_survives_cancellation(mail: Path, monkeypatch) -> None:
+    import dead_letter.backend.watch as watch_mod
+
+    monkeypatch.setattr(watch_mod, "awatch", _idle_awatch)
+    manager = WatchManager()
+    manager.request_stop()  # nothing to stop yet
+    await manager.start(mail, ConvertOptions(), _NoopProcessor())
+    waiter = asyncio.create_task(manager.wait())
+    await asyncio.sleep(0.02)
+    assert not waiter.done()
+    # Cancelling one waiter must not cancel the session it waits for.
+    waiter.cancel()
+    await asyncio.gather(waiter, return_exceptions=True)
+    assert manager.status().active
+    manager.request_stop()
+    await asyncio.wait_for(manager.wait(), timeout=2.0)
+    assert not manager.status().active
+    await manager.stop()
+
+
+@pytest.mark.parametrize(("kwargs", "message"), [
+    ({"dedupe_window_seconds": -1}, "dedupe_window_seconds"),
+    ({"max_concurrent_checks": 0}, "max_concurrent_checks"),
+    ({"max_concurrent_checks": 4, "max_pending_paths": 3}, "max_pending_paths"),
+    ({"max_recent_paths": 0}, "max_recent_paths"),
+])
+def test_invalid_limits_are_rejected(kwargs: dict, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        WatchManager(**kwargs)

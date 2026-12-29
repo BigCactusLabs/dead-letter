@@ -7,16 +7,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from httpx import AsyncClient
 
 # A ~user whose home directory cannot be determined, made so on every OS by
 # make_home_indeterminate (Windows would guess a sibling profile directory).
 UNKNOWN_USER = "~dead_letter_no_such_user_402"
-
-
-async def csrf_headers(client: AsyncClient) -> dict[str, str]:
-    response = await client.get("/api/session")
-    return {"X-Dead-Letter-CSRF": response.json()["csrf_token"]}
 
 
 def make_home_indeterminate(monkeypatch: pytest.MonkeyPatch, user: str = UNKNOWN_USER) -> None:

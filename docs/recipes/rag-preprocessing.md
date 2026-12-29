@@ -55,7 +55,7 @@ and Unicode tag characters by default; from 0.4.13 it also removes text hidden
 by `<style>` sheet rules or set at an unreadably small font size. This keeps one
 class of injected instructions out of the corpus. It does not catch every
 concealment technique, and the remaining text is still untrusted. MCP
-`get_diagnostics` and the web UI's per-job diagnostics report a
+`get_diagnostics` and `dead-letter diagnostics` report a
 `stripped_hidden_text` count and reason labels for an affected message; the
 `.eml` CLI `--report` does not include diagnostics (an MBOX `--report` has them
 per message).

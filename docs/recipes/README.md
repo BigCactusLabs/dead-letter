@@ -10,7 +10,6 @@ canonical [installation map](../reference/distribution.md) and
 | Goal | Guide |
 | --- | --- |
 | Move a Gmail Takeout ZIP or flat `.mbox` into an Obsidian vault, with labels and attachments | [Takeout to Obsidian](takeout-to-obsidian.md) |
-| Import a Takeout ZIP or `.mbox` in the local web UI, by upload or local path, with resume | [Takeout in the local web UI](takeout-web-ui.md) |
 | Check all CLI, Python, compressed ZIP/TGZ, resume, worker, and MCP MBOX rules | [Gmail Takeout / MBOX reference](../reference/gmail-takeout.md) |
 
 ## `.eml` folders & archival pipelines
@@ -19,6 +18,7 @@ canonical [installation map](../reference/distribution.md) and
 | --- | --- |
 | Put an `.eml` folder in an Obsidian vault or Markdown tree | [Folder to Markdown](folder-to-markdown.md) |
 | Keep Markdown, original `.eml`, and decoded attachments together | [Durable Cabinet](durable-cabinet.md) |
+| Convert `.eml` files as they arrive in a folder | [`dead-letter watch`](../reference/contracts-cli.md#dead-letter-watch) (CLI contract) |
 | Prepare `.eml` folders with structured thread history for a RAG pipeline | [RAG preprocessing](rag-preprocessing.md) |
 
 ## AI agents & auditing
@@ -47,7 +47,7 @@ counts). See the [quick trial and capture record](demo/README.md).*
   `.eml` MCP examples were exercised against released `0.4.0` (the MCP recipe
   also documents `convert_mbox`, added in `0.4.5`); stdio tests do not
   establish a named GUI client's install or model behavior.
-- **Five-message Takeout sample:** the CLI and web UI Takeout recipes share the
+- **Five-message Takeout sample:** the Takeout recipe uses the
   [synthetic Takeout sample](takeout-sample/) (a ZIP downloadable without
   cloning, the vault released `0.4.10` produces from it, and the conversion
   report), checked in Obsidian 1.12.4 and verified byte for byte on released

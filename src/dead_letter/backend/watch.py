@@ -1,4 +1,4 @@
-"""Watch manager for auto-creating jobs from stable `.eml` files."""
+"""Watch manager for converting stable `.eml` files arriving in a directory."""
 
 from __future__ import annotations
 
@@ -6,12 +6,9 @@ import asyncio
 import errno
 import os
 import stat
-import sys
-import unicodedata
-from collections import Counter, OrderedDict
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from time import monotonic, time_ns
 from typing import Protocol
@@ -19,83 +16,22 @@ from typing import Protocol
 from watchfiles import Change, DefaultFilter, awatch
 
 from dead_letter.backend.filesystem import (
-    FilesystemBrowser,
+    _os_canonical_path,
+    canonicalize_existing_prefix,
     expand_user_path,
+    is_link,
     path_exists,
     path_is_dir,
+    path_is_within,
     resolve_path,
 )
-from dead_letter.backend.schemas import ErrorItem
-from dead_letter.backend.schemas import JobCreateRequest, JobOptions
-from dead_letter.backend.settings import path_is_within
-from dead_letter.core.mime import is_appledouble_sidecar
+from dead_letter.core.mime import CandidateChangedError, NotRegularFileError, is_appledouble_sidecar
+from dead_letter.core.types import ConvertOptions
 
 
 def _is_appledouble(path: Path) -> bool:
     # The caller checked this resolved path against the watch root.
     return is_appledouble_sidecar(path)
-
-
-def _folded(name: str) -> str:
-    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
-
-
-def _requested_link(path: Path, reported: Path) -> Path:
-    """Return the canonical spelling of the link `path` names.
-
-    F_GETPATH may report any hard link of a file, whichever one was opened. An
-    upload being published has two (its `.part` name and its `.eml` name), and
-    another process opening the first is enough to make macOS report it.
-    """
-    real = Path(os.path.realpath(path, strict=True))
-    if reported == real:
-        return reported
-    parent = _os_canonical_path(real.parent, directory_only=True)
-    if reported.parent == parent and _folded(reported.name) == _folded(real.name):
-        return reported
-    return parent / real.name
-
-
-def _os_canonical_path(path: Path, *, directory_only: bool = False) -> Path:
-    """Return the filesystem's canonical spelling for an existing path."""
-    if sys.platform == "darwin":
-        try:
-            import fcntl
-
-            get_path = fcntl.F_GETPATH  # type: ignore[attr-defined]
-            # Open only directories and regular files: opening a FIFO or device
-            # can block the event loop (a FIFO with no writer never returns).
-            mode = os.stat(path).st_mode
-            if not (stat.S_ISDIR(mode) or (stat.S_ISREG(mode) and not directory_only)):
-                raise OSError(errno.EINVAL, "not a directory or regular file", str(path))
-            # O_NONBLOCK guards against the path being replaced after the stat.
-            flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOCTTY", 0)
-            if directory_only:
-                flags |= getattr(os, "O_DIRECTORY", 0)
-            fd = os.open(path, flags)
-        except (ImportError, AttributeError, OSError):
-            pass
-        else:
-            try:
-                # F_GETPATH fills a MAXPATHLEN (1024 byte) buffer and NUL-terminates it.
-                raw = fcntl.fcntl(fd, get_path, bytes(1024))
-                if b"\0" in raw:
-                    spelled = os.fsdecode(raw.split(b"\0", 1)[0])
-                    if spelled and Path(spelled).is_absolute():
-                        # RustNotify rejects surrogate-escaped non-UTF-8 strings.
-                        spelled.encode("utf-8")
-                        reported = Path(spelled)
-                        return _requested_link(path, reported) if stat.S_ISREG(mode) else reported
-            except (OSError, UnicodeEncodeError):
-                pass
-            finally:
-                os.close(fd)
-    try:
-        resolved = os.path.realpath(path, strict=True)
-        resolved.encode("utf-8")
-        return Path(resolved)
-    except (OSError, UnicodeEncodeError):
-        return path
 
 
 def _registration_path(resolved: Path) -> Path:
@@ -120,7 +56,7 @@ class _WatchRoot:
             root_stat: os.stat_result | None = registration.stat()
         except OSError:
             root_stat = None
-        # Volumes without inode information only get the lexical match.
+        # Volumes without inode information get the OS spelling instead.
         self._stat = root_stat if root_stat is not None and root_stat.st_ino else None
 
     def relative(self, candidate: Path) -> Path | None:
@@ -130,7 +66,8 @@ class _WatchRoot:
         if candidate.is_relative_to(self.display):
             return candidate.relative_to(self.display)
         if self._stat is None:
-            return None
+            canonical = canonicalize_existing_prefix(candidate)
+            return canonical.relative_to(self.registration) if canonical.is_relative_to(self.registration) else None
         for ancestor in (candidate, *candidate.parents):
             try:
                 if os.path.samestat(ancestor.stat(), self._stat):
@@ -152,7 +89,7 @@ class _WatchRoot:
         tail: list[str] = []
         current = joined
         while current != self.registration and current != current.parent:
-            if current.exists():
+            if os.path.exists(current):
                 canonical = _os_canonical_path(current)
                 if canonical.is_relative_to(self.registration):
                     return canonical.joinpath(*reversed(tail)) if tail else canonical
@@ -209,45 +146,66 @@ def _is_permission_error(exc: BaseException) -> bool:
     return False
 
 
-class _JobCreator(Protocol):
-    async def create_job(self, request: JobCreateRequest, *, origin: str = "manual") -> object: ...
+class _FileProcessor(Protocol):
+    async def process_file(self, path: Path, options: ConvertOptions) -> object: ...
 
 
 class _EmlFilter(DefaultFilter):
-    def __init__(self, root: Path | _WatchRoot | None = None, jobs: _JobCreator | None = None) -> None:
+    def __init__(self, root: Path | _WatchRoot | None = None, output_root: Path | None = None) -> None:
         super().__init__()
         self.root = root if root is None or isinstance(root, _WatchRoot) else _WatchRoot(root)
-        self.jobs = jobs
+        self.output_root = None if output_root is None else canonicalize_existing_prefix(output_root)
 
-    def in_cabinet(self, path: Path) -> bool:
-        cabinet = getattr(self.jobs, "cabinet_root", None)
-        return cabinet is not None and path_is_within(path, cabinet)
+    def in_output(self, path: Path) -> bool:
+        if self.output_root is None:
+            return False
+        if path.is_relative_to(self.output_root):
+            return True
+        # The root is fully resolved: a link there replaced the output
+        # directory, and its target is not the output.
+        return not is_link(self.output_root) and path_is_within(path, self.output_root)
+
+    def allows_resolved_target(self, resolved: Path, change: Change = Change.added) -> bool:
+        """Whether the file a candidate resolves to is itself selectable."""
+        if resolved.suffix.lower() != ".eml":
+            return False
+        target: Path | None = resolved
+        if self.root is not None:
+            # Ignored directory names above the watched directory do not count.
+            target = self.root.relative(resolved)
+            if target is None:
+                return False
+        return DefaultFilter.__call__(self, change, str(target)) and not self.in_output(resolved.parent)
 
     def __call__(self, change: Change, path: str) -> bool:
-        if not path.lower().endswith(".eml") or not super().__call__(change, path):
+        if not path.lower().endswith(".eml"):
             return False
         candidate = Path(path)
-        if self.root is not None:
-            relative = self.root.relative(candidate)
-            if relative is None:
+        try:
+            if self.root is not None:
+                relative = self.root.relative(candidate)
+                if relative is None or not super().__call__(change, str(relative)):
+                    return False
+            elif not super().__call__(change, path):
                 return False
-        else:
-            relative = candidate
-        if any(part.startswith("_batch-") for part in relative.parts[:-1]):
+            # Output is a directory. Inspect containing directories so an unstatable
+            # file entry cannot interrupt filtering of other mail.
+            if self.in_output(candidate.parent):
+                return False
+            return self.allows_resolved_target(resolve_path(candidate), change)
+        except (OSError, RuntimeError, ValueError):
             return False
-        # Cabinet is a directory. Inspect the containing directories so even
-        # an unstatable file entry cannot interrupt filtering of other mail.
-        if self.in_cabinet(candidate.parent):
-            return False
-        resolved = candidate.resolve()
-        return resolved.parent == candidate.parent or not self.in_cabinet(resolved.parent)
 
 
 _FileSignature = tuple[int, int, int, int]
 
 
-def _signature(stat: os.stat_result) -> _FileSignature:
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+# When a batch arrived, its canonical paths, and those reported as ``._*``.
+_LiveBatch = tuple[float, list[Path], set[Path]]
+
+
+def _signature(file_stat: os.stat_result) -> _FileSignature:
+    return file_stat.st_dev, file_stat.st_ino, file_stat.st_size, file_stat.st_mtime_ns
 
 
 def _file_signature(path: Path) -> _FileSignature | None:
@@ -257,15 +215,34 @@ def _file_signature(path: Path) -> _FileSignature | None:
         return None
 
 
+@dataclass(frozen=True, slots=True)
+class AdmittedOutcome:
+    """What ``process_admitted_file`` did with a source that was found stable."""
+
+    admitted: bool
+    result: object = None
+    # A refused source was replaced by another file that may still be converted.
+    recheck: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class WatchError:
+    path: str | None
+    code: str
+    message: str
+    stage: str = "watch"
+
+
 @dataclass(slots=True)
 class WatchStatus:
     active: bool = False
     path: str | None = None
+    output_path: str | None = None
     files_detected: int = 0
-    jobs_created: int = 0
+    files_processed: int = 0
     failed_events: int = 0
-    last_error: ErrorItem | None = None
-    latest_job_id: str | None = None
+    last_error: WatchError | None = None
+    watcher_failed: bool = False
 
 
 class WatchManager:
@@ -274,8 +251,7 @@ class WatchManager:
     def __init__(
         self,
         *,
-        browser: FilesystemBrowser,
-        dedupe_window_seconds: float = 5.0,
+        dedupe_window_seconds: float | None = None,
         stable_poll_interval: float = 0.2,
         stable_observations_required: int = 11,
         stable_timeout_seconds: float = 5.0,
@@ -283,6 +259,7 @@ class WatchManager:
         max_concurrent_checks: int = 32,
         max_pending_paths: int = 1024,
         max_recent_paths: int = 4096,
+        on_error: Callable[[WatchError], None] | None = None,
     ) -> None:
         if max_concurrent_checks < 1:
             raise ValueError("max_concurrent_checks must be at least 1")
@@ -290,7 +267,8 @@ class WatchManager:
             raise ValueError("max_pending_paths must be at least max_concurrent_checks")
         if max_recent_paths < 1:
             raise ValueError("max_recent_paths must be at least 1")
-        self._browser = browser
+        if dedupe_window_seconds is not None and dedupe_window_seconds < 0:
+            raise ValueError("dedupe_window_seconds must be non-negative")
         self._dedupe_window_seconds = dedupe_window_seconds
         self._stable_poll_interval = stable_poll_interval
         self._stable_observations_required = stable_observations_required
@@ -300,13 +278,12 @@ class WatchManager:
         self._max_concurrent_checks = max_concurrent_checks
         self._max_pending_paths = max_pending_paths
         self._max_recent_paths = max_recent_paths
+        self._on_error = on_error
         self._task: asyncio.Task[None] | None = None
         self._stop_event: asyncio.Event | None = None
         self._status = WatchStatus()
         self._file_filter = _EmlFilter()
         self._root: _WatchRoot | None = None
-        self._upload_paths: Counter[Path] = Counter()
-        self._upload_path_keys: Counter[Path] = Counter()
         self._recent_paths: OrderedDict[Path, tuple[float, _FileSignature | None]] = OrderedDict()
         self._dot_underscore_paths: set[Path] = set()
         self._snapshot_dot_underscore: set[Path] = set()
@@ -315,40 +292,13 @@ class WatchManager:
         return WatchStatus(
             active=self._status.active,
             path=self._status.path,
+            output_path=self._status.output_path,
             files_detected=self._status.files_detected,
-            jobs_created=self._status.jobs_created,
+            files_processed=self._status.files_processed,
             failed_events=self._status.failed_events,
-            last_error=self._status.last_error.model_copy(deep=True) if self._status.last_error else None,
-            latest_job_id=self._status.latest_job_id,
+            last_error=replace(self._status.last_error) if self._status.last_error else None,
+            watcher_failed=self._status.watcher_failed,
         )
-
-    @contextmanager
-    def reserve_upload(self, path: Path) -> Iterator[None]:
-        """Cover a visible upload for the entire copy, even across Watch startup."""
-        self._upload_paths[path] += 1
-        self._upload_path_keys[self._key(path)] += 1
-        try:
-            yield
-        finally:
-            self._upload_paths[path] -= 1
-            if not self._upload_paths[path]:
-                del self._upload_paths[path]
-            if not self._upload_paths:
-                self._upload_path_keys.clear()
-            else:
-                current_key = self._key(path)
-                if self._upload_path_keys[current_key] <= 1:
-                    self._upload_path_keys.pop(current_key, None)
-                else:
-                    self._upload_path_keys[current_key] -= 1
-            # A final change may still be in the filesystem event queue.
-            self._remember_recent_path(path)
-
-    def _reindex_upload_path_keys(self) -> None:
-        reindexed: Counter[Path] = Counter()
-        for upload_path, count in self._upload_paths.items():
-            reindexed[self._key(upload_path)] += count
-        self._upload_path_keys = reindexed
 
     def _key(self, path: Path) -> Path:
         """Spell a path below the active Watch root as the watcher reports it."""
@@ -357,50 +307,65 @@ class WatchManager:
         key = self._root.key(path)
         return path if key is None else key
 
-    def _is_reserved_upload(self, key: Path) -> bool:
-        return key in self._upload_paths or key in self._upload_path_keys
+    async def start(
+        self,
+        path: str | Path,
+        options: ConvertOptions,
+        processor: _FileProcessor,
+        *,
+        output_root: str | Path | None = None,
+        include_existing: bool = True,
+        on_started: Callable[[], None] | None = None,
+    ) -> None:
+        """Start watching ``path``.
 
-    def suppress_path(self, path: str | Path) -> None:
-        resolved = Path(path).expanduser().resolve()
-        if self._status.active and self._root is not None and self._root.relative(resolved) is None:
-            return
-        self._remember_recent_path(resolved)
-
-    def release_suppressed_path(self, path: str | Path) -> None:
-        """Withdraw a suppression whose upload did not become a job."""
-        self._recent_paths.pop(self._key(Path(path).expanduser().resolve()), None)
-
-    async def start(self, path: str, options: dict[str, object], job_manager: _JobCreator) -> None:
+        ``on_started`` is called once live monitoring is registered and before
+        any file is submitted; it is not called when startup fails or a stop
+        was already requested.
+        """
         # A previous session whose task is still shutting down (an unfinished
         # stop(), or awatch() ending on its own) still owns this manager's state.
         if self._status.active or (self._task is not None and not self._task.done()):
             raise RuntimeError("watch session already active")
 
-        raw_path = expand_user_path(path)
-        if raw_path.is_absolute():
-            resolved = resolve_path(raw_path)
-        else:
-            normalized_path = self._browser.normalize_relative(path)
-            resolved = self._browser.resolve_relative(normalized_path)
+        raw_path = expand_user_path(path, label="input directory")
+        resolved = resolve_path(raw_path)
         if not path_exists(resolved):
             raise FileNotFoundError(f"path does not exist: {path}")
         if not path_is_dir(resolved):
             raise ValueError(f"path is not a directory: {path}")
 
-        job_options = JobOptions.model_validate(options)
+        resolved_output: Path | None = None
+        if output_root is not None:
+            resolved_output = resolve_path(expand_user_path(output_root, label="output directory"))
+            if path_is_within(canonicalize_existing_prefix(resolved), canonicalize_existing_prefix(resolved_output)):
+                raise ValueError("watch directory cannot be the same as or inside the output directory")
+
         # Register and key paths with the spelling the OS reports; status keeps
-        # the user's spelling, which the UI compares with the saved Inbox.
+        # the user's resolved spelling.
         watch_dir = _registration_path(resolved)
         self._root = _WatchRoot(watch_dir, resolved)
-        self._reindex_upload_path_keys()
-        self._file_filter = _EmlFilter(self._root, job_manager)
+        self._file_filter = _EmlFilter(self._root, resolved_output)
         self._recent_paths.clear()
         self._dot_underscore_paths.clear()
         self._snapshot_dot_underscore.clear()
         self._stop_event = asyncio.Event()
-        self._status = WatchStatus(active=True, path=str(resolved))
+        self._status = WatchStatus(
+            active=True,
+            path=str(resolved),
+            output_path=None if resolved_output is None else str(resolved_output),
+        )
         snapshot_taken = asyncio.Event()
-        task = asyncio.create_task(self._watch_loop(watch_dir, job_options, job_manager, snapshot_taken))
+        task = asyncio.create_task(
+            self._watch_loop(
+                watch_dir,
+                options,
+                processor,
+                snapshot_taken,
+                include_existing=include_existing,
+                on_started=on_started,
+            )
+        )
         self._task = task
         # Return once live monitoring is registered and the startup snapshot has
         # been taken after it, so a file created after start() returns is seen by
@@ -410,6 +375,30 @@ class WatchManager:
             await asyncio.wait({snapshot_wait, task}, return_when=asyncio.FIRST_COMPLETED)
         finally:
             snapshot_wait.cancel()
+
+    async def wait(self) -> None:
+        """Wait until the active watch loop ends (via stop() or watcher exit)."""
+        task = self._task
+        if task is not None:
+            await asyncio.shield(task)
+
+    def request_stop(self) -> None:
+        """Signal the active watch loop to stop without awaiting teardown."""
+        if self._stop_event is not None:
+            self._stop_event.set()
+
+    def stop_requested(self) -> bool:
+        return self._stop_event is not None and self._stop_event.is_set()
+
+    def fail_session(self, exc: Exception) -> None:
+        """Record an error that no later file can recover from, and stop."""
+        self._record_fatal(exc)
+        self.request_stop()
+
+    def _record_fatal(self, exc: BaseException) -> None:
+        self._status.watcher_failed = True
+        self.request_stop()
+        self._record_failure(None, exc)
 
     async def stop(self) -> None:
         task = self._task
@@ -429,7 +418,7 @@ class WatchManager:
                 except asyncio.CancelledError:
                     pass
             except Exception as exc:  # pragma: no cover - defensive shutdown guard
-                self._record_failure(None, exc)
+                self._record_fatal(exc)
 
         # A newer session may have started while this stop() was awaiting the
         # old task; its state is not this stop()'s to clear.
@@ -442,9 +431,12 @@ class WatchManager:
     async def _watch_loop(
         self,
         directory: Path,
-        options: JobOptions,
-        job_manager: _JobCreator,
+        options: ConvertOptions,
+        processor: _FileProcessor,
         snapshot_taken: asyncio.Event,
+        *,
+        include_existing: bool,
+        on_started: Callable[[], None] | None = None,
     ) -> None:
         if self._stop_event is None:
             raise RuntimeError("watch stop event is not initialized")
@@ -454,7 +446,7 @@ class WatchManager:
         pending: set[Path] = set()
         in_flight: dict[Path, bool] = {}
         workers = [
-            asyncio.create_task(self._stability_worker(queue, pending, in_flight, options, job_manager))
+            asyncio.create_task(self._stability_worker(queue, pending, in_flight, options, processor))
             for _ in range(self._max_concurrent_checks)
         ]
         live_task: asyncio.Task[None] | None = None
@@ -467,8 +459,23 @@ class WatchManager:
             # set (or the task has ended) live monitoring is registered and the
             # startup snapshot below cannot miss a file the watcher also misses.
             live_started = asyncio.Event()
+            # Arrivals coalesce here (bounded to max_pending_paths) until
+            # startup files are queued ahead of them.
+            startup_released = asyncio.Event()
+            draining_buffered = asyncio.Event()
+            buffered_live: OrderedDict[Path, tuple[float, bool]] = OrderedDict()
             live_task = asyncio.create_task(
-                self._consume_live_events(directory, queue, pending, in_flight, stop_event, live_started)
+                self._consume_live_events(
+                    directory,
+                    queue,
+                    pending,
+                    in_flight,
+                    stop_event,
+                    live_started,
+                    startup_released,
+                    draining_buffered,
+                    buffered_live,
+                )
             )
             while not live_started.is_set() and not live_task.done():
                 await asyncio.sleep(0)
@@ -476,16 +483,36 @@ class WatchManager:
                 await live_task
                 return
 
-            startup_paths = await asyncio.to_thread(self._snapshot_existing_eml_files, directory)
-            snapshot_dot_underscore = self._snapshot_dot_underscore
+            startup_paths: list[Path] = []
+            if include_existing:
+                startup_paths = await asyncio.to_thread(self._snapshot_existing_eml_files, directory)
+            startup_dot_underscore = self._snapshot_dot_underscore
             self._snapshot_dot_underscore = set()
+            if live_task.done():
+                await live_task  # a watcher that already failed did not start
+            if on_started is not None and not stop_event.is_set():
+                on_started()
             snapshot_taken.set()
-            for candidate in self._drop_recent_duplicates(startup_paths, monotonic()):
-                if stop_event.is_set():
-                    break
-                if candidate in snapshot_dot_underscore:
-                    self._dot_underscore_paths.add(candidate)
-                await self._enqueue_candidate(candidate, queue, pending, in_flight)
+            # on_started may itself have requested a stop. Live events keep
+            # queueing while startup files convert, so this waits only for
+            # queue space, never for a conversion to finish.
+            if not stop_event.is_set():
+                await self._enqueue_batch(
+                    (monotonic(), startup_paths, startup_dot_underscore), queue, pending, in_flight, stop_event,
+                )
+                # Freeze the bounded buffer before draining so sustained live
+                # arrivals cannot prevent startup_released from being set.
+                draining_buffered.set()
+                while buffered_live and not stop_event.is_set():
+                    candidate, (received_at, is_dot_underscore) = buffered_live.popitem(last=False)
+                    await self._enqueue_batch(
+                        (received_at, [candidate], {candidate} if is_dot_underscore else set()),
+                        queue,
+                        pending,
+                        in_flight,
+                        stop_event,
+                    )
+                startup_released.set()
 
             await live_task
         except asyncio.CancelledError:
@@ -497,16 +524,27 @@ class WatchManager:
             if rest is not None:
                 ordinary, fatal = rest.split(Exception)
                 if ordinary is not None:
-                    self._record_failure(None, ordinary)
+                    self._record_fatal(ordinary)
                 if fatal is not None:
                     raise fatal from None
         except Exception as exc:  # pragma: no cover - defensive watcher guard
-            self._record_failure(None, exc)
+            self._record_fatal(exc)
         finally:
             status.active = False
             await self._shutdown_workers(queue, workers, live_task, cancel=cancelled)
             self._dot_underscore_paths.clear()
             self._snapshot_dot_underscore.clear()
+
+    async def _wait_for_startup_release(self, startup_released: asyncio.Event, stop_event: asyncio.Event) -> None:
+        if startup_released.is_set() or stop_event.is_set():
+            return
+        release_wait = asyncio.create_task(startup_released.wait())
+        stop_wait = asyncio.create_task(stop_event.wait())
+        try:
+            await asyncio.wait({release_wait, stop_wait}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            release_wait.cancel()
+            stop_wait.cancel()
 
     async def _consume_live_events(
         self,
@@ -516,6 +554,9 @@ class WatchManager:
         in_flight: dict[Path, bool],
         stop_event: asyncio.Event,
         started: asyncio.Event,
+        startup_released: asyncio.Event,
+        draining_buffered: asyncio.Event,
+        buffered: OrderedDict[Path, tuple[float, bool]],
     ) -> None:
         started.set()
         async for changes in awatch(
@@ -534,14 +575,54 @@ class WatchManager:
             received: list[Path] = []
             batch_dot_underscore: set[Path] = set()
             for raw_path in raw_paths:
-                resolved = self._key(raw_path.resolve())
+                try:
+                    resolved = self._key(resolve_path(raw_path))
+                except (OSError, RuntimeError, ValueError):
+                    continue
                 received.append(resolved)
                 if raw_path.name.startswith("._"):
                     batch_dot_underscore.add(resolved)
-            for candidate in self._drop_recent_duplicates(received, received_at):
-                if candidate in batch_dot_underscore:
-                    self._dot_underscore_paths.add(candidate)
-                await self._enqueue_candidate(candidate, queue, pending, in_flight)
+            if startup_released.is_set():
+                await self._enqueue_batch(
+                    (received_at, received, batch_dot_underscore), queue, pending, in_flight, stop_event,
+                )
+                continue
+            for idx, resolved in enumerate(received):
+                if stop_event.is_set():
+                    return
+                if not startup_released.is_set() and (
+                    draining_buffered.is_set()
+                    or (resolved not in buffered and len(buffered) >= self._max_pending_paths)
+                ):
+                    await self._wait_for_startup_release(startup_released, stop_event)
+                    if stop_event.is_set():
+                        return
+                if startup_released.is_set():
+                    remaining = received[idx:]
+                    await self._enqueue_batch(
+                        (received_at, remaining, batch_dot_underscore), queue, pending, in_flight, stop_event,
+                    )
+                    break
+                prev = buffered.get(resolved)
+                is_dot = resolved in batch_dot_underscore or (prev is not None and prev[1])
+                buffered[resolved] = (received_at, is_dot)
+
+    async def _enqueue_batch(
+        self,
+        batch: _LiveBatch,
+        queue: asyncio.Queue[Path | None],
+        pending: set[Path],
+        in_flight: dict[Path, bool],
+        stop_event: asyncio.Event,
+    ) -> None:
+        received_at, paths, dot_underscore = batch
+        # Judge the whole batch before waiting for queue space.
+        for candidate in self._drop_recent_duplicates(paths, received_at):
+            if stop_event.is_set():
+                return
+            if candidate in dot_underscore:
+                self._dot_underscore_paths.add(candidate)
+            await self._enqueue_candidate(candidate, queue, pending, in_flight)
 
     async def _enqueue_candidate(
         self,
@@ -550,8 +631,6 @@ class WatchManager:
         pending: set[Path],
         in_flight: dict[Path, bool],
     ) -> None:
-        # Callers have already judged suppression for the batch this path came
-        # in; the wait for queue space below does not judge it again.
         if candidate in pending:
             # A check already running may have sampled the file before this
             # change; flag it so the worker checks again if it does not submit.
@@ -566,8 +645,8 @@ class WatchManager:
         queue: asyncio.Queue[Path | None],
         pending: set[Path],
         in_flight: dict[Path, bool],
-        options: JobOptions,
-        job_manager: _JobCreator,
+        options: ConvertOptions,
+        processor: _FileProcessor,
     ) -> None:
         recheck: Path | None = None
         while True:
@@ -584,23 +663,18 @@ class WatchManager:
             if candidate is None:
                 return
             try:
-                # One check per dequeue. A check that ends without submitting
-                # runs again only if an event arrived during it, and then from
-                # the back of the queue (still pending, so never queued twice),
-                # so a file that keeps changing cannot hold this worker while
-                # other candidates wait. A failed check has already waited a
-                # poll interval after its last sample, so a recheck taken
-                # straight back off the queue does not sample any sooner.
                 in_flight[candidate] = False
                 if self._stop_event is None or self._stop_event.is_set():
                     continue
-                submitted = await self._process_candidate(candidate, options, job_manager)
+                submitted = await self._process_candidate(candidate, options, processor)
                 if not submitted and in_flight[candidate]:
                     recheck = candidate
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 self._record_failure(candidate, exc)
+                if in_flight.get(candidate) and not self.stop_requested():
+                    recheck = candidate
             finally:
                 in_flight.pop(candidate, None)
                 if recheck is None:
@@ -622,10 +696,6 @@ class WatchManager:
             for child in children:
                 child.cancel()
         else:
-            # Drop queued candidates, then let each worker finish its in-flight
-            # candidate (stability checks return early once stop is requested)
-            # and exit on a sentinel; a recheck it reschedules lands behind the
-            # sentinels and is dropped too.
             while not queue.empty():
                 queue.get_nowait()
             for _ in workers:
@@ -639,6 +709,11 @@ class WatchManager:
             raise
 
     async def _wait_for_stable_file(self, path: Path) -> Path | None:
+        snapshot = await self._wait_for_stable_snapshot(path)
+        return None if snapshot is None else snapshot[0]
+
+    async def _wait_for_stable_snapshot(self, path: Path) -> tuple[Path, _FileSignature] | None:
+        """Return the resolved path and the signature of the observation that found it stable."""
         deadline = monotonic() + self._stable_timeout_seconds
         previous_signature: _FileSignature | None = None
         stable_observations = 0
@@ -662,11 +737,11 @@ class WatchManager:
                         stable_observations >= self._stable_observations_required
                         or self._wall_time_ns() - file_stat.st_mtime_ns >= self._quiet_period_ns
                     ):
-                        return path.resolve()
+                        return resolve_path(path), signature
                 else:
                     previous_signature = signature
                     stable_observations = 1
-            except OSError:
+            except (OSError, RuntimeError, ValueError):
                 previous_signature = None
                 stable_observations = 0
                 await asyncio.sleep(self._stable_poll_interval)
@@ -679,25 +754,37 @@ class WatchManager:
     async def _process_candidate(
         self,
         candidate: Path,
-        options: JobOptions,
-        job_manager: _JobCreator,
+        options: ConvertOptions,
+        processor: _FileProcessor,
     ) -> bool:
         """Check one candidate; return True once it no longer needs a recheck."""
-        if self._is_recent_duplicate(candidate):
-            return True
+        done, replaced = await self._try_candidate(candidate, options, processor)
+        if replaced and not self.stop_requested():
+            # Another file took the path after the stability check. Its event may
+            # already have been consumed, so give it one check of its own.
+            done, _ = await self._try_candidate(candidate, options, processor)
+        return done
 
-        stable_path = await self._wait_for_stable_file(candidate)
-        if stable_path is None:
-            return False
-        stable_path = self._key(stable_path)
-        root = self._active_root()
-        relative = None if root is None else root.relative(stable_path)
-        if (
-            relative is None
-            or any(part.startswith("_batch-") for part in relative.parts[:-1])
-            or self._file_filter.in_cabinet(stable_path)
-        ):
-            return True
+    async def _try_candidate(
+        self,
+        candidate: Path,
+        options: ConvertOptions,
+        processor: _FileProcessor,
+    ) -> tuple[bool, bool]:
+        """Return whether ``candidate`` is done with, and whether another file replaced it."""
+        if self._is_recent_duplicate(candidate):
+            return True, False
+
+        snapshot = await self._wait_for_stable_snapshot(candidate)
+        if snapshot is None:
+            return False, False
+        resolved, signature = snapshot
+        try:
+            stable_path = self._key(resolved)
+            if not self._is_selectable(stable_path):
+                return True, False
+        except (OSError, RuntimeError, ValueError):
+            return False, False
         if (
             candidate.name.startswith("._")
             or stable_path.name.startswith("._")
@@ -705,28 +792,52 @@ class WatchManager:
         ):
             try:
                 if await asyncio.to_thread(_is_appledouble, stable_path):
-                    return True
+                    return True, False
             except FileNotFoundError:
-                return True
-        if self._is_recent_duplicate(stable_path):
-            return True
+                return True, False
+            except (CandidateChangedError, NotRegularFileError):
+                return False, False
+        if self._is_recent_duplicate(stable_path) or self.stop_requested():
+            return True, False
 
-        signature = self._remember_recent_path(stable_path)
+        display_path = self._display_path(stable_path)
+        process_admitted = getattr(processor, "process_admitted_file", None)
+        try:
+            if process_admitted is None:
+                outcome = AdmittedOutcome(True, await processor.process_file(display_path, options))
+            else:
+                outcome = await process_admitted(
+                    display_path, options, admitted_signature=signature, verify_source=self._verify_source,
+                )
+        except Exception:
+            self._status.files_detected += 1
+            raise
+        if not outcome.admitted:
+            return not outcome.recheck, outcome.recheck
         self._status.files_detected += 1
-        request = JobCreateRequest(
-            mode="file",
-            input_path=str(self._display_path(stable_path)),
-            options=options,
-        )
-        created_job = await job_manager.create_job(request, origin="watch")
-        self._status.jobs_created += 1
-        latest_job_id = getattr(created_job, "id", None)
-        if isinstance(latest_job_id, str) and latest_job_id:
-            self._status.latest_job_id = latest_job_id
-        # A new version may have arrived while admission was awaiting the
-        # job manager. Let its pending event schedule a fresh stability check.
+        self._status.files_processed += 1
+        # A failed file stays eligible, so an event that arrived during the
+        # attempt can schedule a retry instead of being dropped.
+        if getattr(outcome.result, "success", True):
+            self._remember_recent_path(stable_path, signature=signature)
+        else:
+            return False, False
+        # A new version may have arrived while admission was awaiting
+        # processing. Let its pending event schedule a fresh stability check.
         current = _file_signature(stable_path)
-        return current is None or current == signature
+        return current is None or current == signature, False
+
+    def _is_selectable(self, path: Path) -> bool:
+        root = self._active_root()
+        return root is not None and root.relative(path) is not None and self._file_filter.allows_resolved_target(path)
+
+    def _verify_source(self, resolved: Path) -> bool:
+        """Repeat the selection checks just before a queued source is read."""
+        try:
+            path = self._key(resolved)
+            return self._is_selectable(path) and not self._is_recent_duplicate(path, touch=False)
+        except (OSError, RuntimeError, ValueError):
+            return False
 
     def _snapshot_existing_eml_files(self, directory: Path) -> list[Path]:
         dir_filter = DefaultFilter()
@@ -739,14 +850,17 @@ class WatchManager:
             dirnames[:] = sorted(
                 name
                 for name in dirnames
-                if dir_filter(Change.added, str(root_path / name)) and not name.startswith("_batch-")
-                and not file_filter.in_cabinet(root_path / name)
+                if dir_filter(Change.added, str((root_path / name).relative_to(directory)))
+                and not file_filter.in_output(root_path / name)
             )
             for name in sorted(filenames):
                 candidate = root_path / name
                 if not file_filter(Change.added, str(candidate)):
                     continue
-                resolved = self._key(candidate.resolve())
+                try:
+                    resolved = self._key(resolve_path(candidate))
+                except (OSError, RuntimeError, ValueError):
+                    continue
                 if name.startswith("._"):
                     dot_underscore.add(resolved)
                 startup_paths.append(resolved)
@@ -755,17 +869,13 @@ class WatchManager:
         return startup_paths
 
     def _drop_recent_duplicates(self, paths: Iterable[Path], received_at: float) -> list[Path]:
-        """Judge a received batch: drop paths suppressed or inside the dedupe window.
-
-        Suppression (an upload /api/import already turned into a job) is judged
-        for every path of the batch before any of them waits for queue space, so
-        a path suppressed on receipt stays dropped even if its window ends while
-        an earlier path of the batch waits.
-        """
+        """Drop paths already processed with the same file signature."""
         self._expire_recent_paths(received_at)
         return [path for path in paths if not self._is_recent_duplicate(path, received_at)]
 
     def _expire_recent_paths(self, now: float) -> None:
+        if self._dedupe_window_seconds is None:
+            return
         # Entries are ordered by their latest observation, including renewals.
         while self._recent_paths:
             oldest, _ = next(iter(self._recent_paths.values()))
@@ -773,21 +883,34 @@ class WatchManager:
                 break
             self._recent_paths.popitem(last=False)
 
-    def _is_recent_duplicate(self, path: Path, received_at: float | None = None) -> bool:
+    def _is_recent_duplicate(
+        self, path: Path, received_at: float | None = None, *, touch: bool = True,
+    ) -> bool:
         key = self._key(path)
-        if self._is_reserved_upload(key):
-            return True
         entry = self._recent_paths.get(key)
         if entry is None:
             return False
         seen_at, signature = entry
-        now = monotonic() if received_at is None else received_at
-        return now - seen_at < self._dedupe_window_seconds and _file_signature(path) == signature
+        if signature is None:
+            return False
+        if self._dedupe_window_seconds is not None:
+            now = monotonic() if received_at is None else received_at
+            if now - seen_at >= self._dedupe_window_seconds:
+                return False
+        if _file_signature(path) != signature:
+            return False
+        if touch and self._dedupe_window_seconds is None:
+            # Timed entries stay ordered by age instead, for _expire_recent_paths.
+            self._recent_paths.move_to_end(key)
+        return True
 
-    def _remember_recent_path(self, path: Path) -> _FileSignature | None:
+    def _remember_recent_path(
+        self, path: Path, *, signature: _FileSignature | None = None,
+    ) -> _FileSignature | None:
         now = monotonic()
         self._expire_recent_paths(now)
-        signature = _file_signature(path)
+        if signature is None:
+            signature = _file_signature(path)
         key = self._key(path)
         self._recent_paths[key] = (now, signature)
         self._recent_paths.move_to_end(key)
@@ -799,7 +922,7 @@ class WatchManager:
         if self._status.path is None:
             return None
         if self._root is None or str(self._root.display) != self._status.path:
-            return _WatchRoot(Path(self._status.path).resolve())
+            return _WatchRoot(resolve_path(Path(self._status.path)))
         return self._root
 
     def _is_within_active_watch_root(self, path: Path) -> bool:
@@ -818,7 +941,10 @@ class WatchManager:
         leaves = list(_leaf_exceptions(exc)) or [exc]
         leaf = next((item for item in leaves if _is_permission_error(item)), leaves[0])
         if path is not None:
-            error_path: str | None = str(path.resolve())
+            try:
+                error_path: str | None = str(resolve_path(path))
+            except (OSError, RuntimeError, ValueError):
+                error_path = str(path)
         elif isinstance(leaf, OSError) and leaf.filename:
             error_path = str(leaf.filename)
         else:
@@ -834,10 +960,13 @@ class WatchManager:
         else:
             code = "watch_processing_error"
             message = detail
-        self._status.failed_events += 1
-        self._status.last_error = ErrorItem(
+        error = WatchError(
             path=error_path,
             code=code,
             message=message,
-            stage="backend",
+            stage="watch",
         )
+        self._status.failed_events += 1
+        self._status.last_error = error
+        if self._on_error is not None:
+            self._on_error(error)

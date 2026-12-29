@@ -2,7 +2,6 @@
 
 > **Looking for a step-by-step recipe instead of the full MBOX reference?**
 > - Guided Obsidian vault import with a 5-message synthetic sample: [Takeout to Obsidian](../recipes/takeout-to-obsidian.md)
-> - Local web UI walkthrough (browser upload and resume): [Takeout in the local web UI](../recipes/takeout-web-ui.md) (reference: [browser upload](#web-browser-upload), [local-path import](#web-local-path-import))
 > - All email conversion workflows (`.eml` folders, Cabinet, MCP, diagnostics): [Conversion recipes](../recipes/README.md)
 
 Install any CLI/Python route from the
@@ -11,12 +10,9 @@ installed, run the commands below without a `uv run` prefix. Keep `uv run` only
 when working from a development checkout.
 
 The CLI and Python read a flat `.mbox` or a compressed Takeout ZIP/TGZ. The
-local web UI imports the same files by [local path](#web-local-path-import) or
-[browser upload](#web-browser-upload) and can
-[resume a stopped import](#web-resume-a-stopped-import). The MCP server has a
-bounded [`convert_mbox` tool](#mcp-bounded-convert_mbox) for one small flat
-`.mbox`. Watch mode and recursive directory conversion are EML-only. No Google
-login, API key, or hosted email processing is needed.
+MCP server has a bounded [`convert_mbox` tool](#mcp-bounded-convert_mbox) for
+one small flat `.mbox`. `dead-letter watch` and recursive directory conversion
+are EML-only. No Google login, API key, or hosted email processing is needed.
 
 ## Convert an export
 
@@ -90,8 +86,7 @@ A rerun verifies completed outputs, finishes or retries incomplete records, and
 stops on modified or conflicting outputs instead of overwriting them. Timed
 workers and bundles are supported. The CLI resumes a flat `.mbox` only, so
 extract it from a ZIP/TGZ first; Python resumes compressed input with
-`convert_mbox_archive(..., resume=True)`, and web jobs resume in their job
-folder ([below](#web-resume-a-stopped-import)). Dry runs and MCP have no resume.
+`convert_mbox_archive(..., resume=True)`. Dry runs and MCP have no resume.
 Keep the same converter, options and output layout across runs. The
 [resume contract](mbox-resume.md) covers source binding, recovery statuses,
 filesystem requirements, locking and durability limits. The rest of this guide
@@ -99,8 +94,7 @@ describes default conversion unless noted.
 
 ## Compressed input
 
-The CLI, Python and the web UI/API accept these containers; MCP requires a
-flat `.mbox`.
+The CLI and Python accept these containers; MCP requires a flat `.mbox`.
 
 ```bash
 dead-letter convert takeout.zip --output markdown/ --report
@@ -467,102 +461,6 @@ were run. The rules follow Dovecot's [endpoint check](https://github.com/dovecot
 and are stricter than [mutt's](https://github.com/muttmua/mutt/blob/b74263bb9381b11dc0c08bc1fafa206ed1e53fda/mbox.c#L359-L425),
 which compares only five bytes to `From ` at the endpoint. Dialect names
 follow [de Boyne Pollard's MBOX survey](https://jdebp.uk/FGA/mail-mbox-formats.html).
-
-<a id="web-local-path-import-0410"></a>
-
-## Web: local-path import
-
-Configure
-Inbox/Cabinet, choose **Import a local MBOX archive**, and enter the archive's
-path relative to the server's filesystem-browser root (your home directory by
-default), for example `Downloads/Takeout/Mail/All mail.mbox`. The file must be
-on that server already. It also accepts the Takeout `.zip`,
-`.tgz` or `.tar.gz` directly; extraction is not needed. The 16 GiB cap applies
-to the selected file, including a compressed container. Use **Archive member**
-only to select an exact `.mbox` member name; it is required when more than one
-mailbox is present. Web member names are limited to 1024 characters, with no
-NUL or control characters; invalid names return HTTP 422. The form also accepts
-a per-message timeout (30 seconds by default, at most 300 seconds).
-
-Each job preserves the export and creates its own `mbox-<job-id>` folder in
-Cabinet, with one bundle per completed message and a streaming JSON report.
-The progress view shows archive bytes and processed messages without guessing
-the total message count. Cancelling waits for the active worker to stop and
-the partial report to finish; completed bundles stay available. The default
-server allows one queued/running archive job at a time.
-
-Allow disk space for temporary data, output bundles and the report. Web jobs
-enforce a 1 GiB free-space reserve on Cabinet and, for compressed
-input, the staging volume. Checks run before conversion, during staging at
-least every 64 MiB, and after each message result. A low reading or a failed
-measurement stops the job with `mbox_disk_reserve`; completed bundles and a
-partial report are kept. A cancel requested before the reserve failure is
-detected wins; a later cancel leaves the job failed. A report error always
-makes the job fail, even if cancellation was requested. This is a free-space
-reserve, not a total byte quota or process-memory limit. Compressed member staging is private under
-`<Inbox>/mbox-uploads/` and removed on completion, failure or cancellation.
-Admission creates that parent folder, including the Inbox if missing, and
-validates it before reserving a slot or creating Cabinet output. A symlink or
-non-folder is refused with a clear request error. Tasks cancelled before
-starting create no private member-staging directory. A stopped job can resume;
-see [Web: resume a stopped import](#web-resume-a-stopped-import). To send the
-file from the browser instead, see the next section. The EML file upload and
-watch flows accept only EML.
-
-For script clients, use `POST /api/mbox/jobs` with a root-relative `input_path`
-and the local CSRF session header, then reuse the existing status/history/cancel
-routes. See the [complete API contract](contracts-http-api.md#post-apimboxjobs)
-for option validation, path confinement, limits, partial reports and failures.
-
-<a id="web-browser-upload-0411"></a>
-
-## Web: browser upload
-
-**Upload archive** sits beside the path field in the same form. Choose one `.mbox`, `.zip`, `.tgz` or `.tar.gz` file of up to 16 GiB;
-Takeout archives can be uploaded directly. The browser sends it
-to the server, which saves a copy in `<Inbox>/mbox-uploads/` and then imports
-that copy exactly like a local-path archive. The copy stays there after the
-import as the job's source, so delete it yourself when you no longer need it.
-The Inbox needs room for the copy plus 1 GiB (on filesystems without hard links
-or atomic no-replace rename, publication also transiently copies the staged file
-while checking the same reserve), and the Cabinet needs room for
-the bundles plus the same 1 GiB reserve. Compressed jobs also need space for
-the decompressed member; only this temporary member staging is removed after
-the job. `mbox-uploads` must be a real folder inside the Inbox on a filesystem
-that reports nonzero inodes; the server
-refuses the upload when it is a symlink, for example to another disk. An
-interrupted upload cannot be resumed; it starts again from the beginning. When
-the archive is already on the machine running dead-letter, the local path is
-faster and needs no second copy.
-
-Script clients send the raw bytes to `POST /api/mbox/uploads`; see the
-[upload contract](contracts-http-api.md#post-apimboxuploads) for
-headers, limits and error codes.
-
-<a id="web-resume-a-stopped-import-0411"></a>
-
-## Web: resume a stopped import
-
-An archive import can continue where it stopped, in the same
-`<Cabinet>/mbox-<job-id>/` folder. This works when the import was cancelled,
-stopped because the disk filled or fell below the 1 GiB free-space reserve, or
-cut off because the server stopped or crashed. The done panel then shows **Resume import**, and the idle and done
-panels list stopped imports from the Cabinet, including ones from an earlier
-server run. Free some space first after a disk-space stop.
-
-Resume checks completed bundles and keeps them; nothing is converted twice or
-overwritten. The message that was in progress is converted again, and the run
-writes a new report beside the earlier ones (`.dead-letter-report-2.json` and
-so on). The source must be unchanged: the same file at the same path, with the
-same size and modification time. For an upload, that is the copy kept in
-`mbox-uploads/`. If the source was changed, moved or removed, or dead-letter
-was upgraded between runs, resume is refused; start a new import, which uses a
-new job folder. A completed import, or one that failed for another reason, such
-as a damaged archive or a report error, cannot be resumed.
-
-Script clients use `GET /api/mbox/resumable` and
-`POST /api/mbox/jobs/{id}/resume`; see the
-[job resume contract](contracts-http-api.md#mbox-job-resume).
 
 ## MCP: bounded `convert_mbox`
 

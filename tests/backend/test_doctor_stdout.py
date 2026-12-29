@@ -26,11 +26,6 @@ def _closed() -> io.StringIO:
     return stream
 
 
-@pytest.fixture(autouse=True)
-def isolated_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("dead_letter.backend.settings.default_settings_path", lambda: tmp_path / "settings.json")
-
-
 @pytest.mark.parametrize(("make_stdout", "reason"), [
     (lambda: None, "stdout is unavailable"), (_closed, "stdout is unavailable"),
     (_FullStdout, "No space left on device"),

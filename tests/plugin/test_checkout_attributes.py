@@ -43,11 +43,21 @@ def test_mail_files_are_checked_out_verbatim(pattern: str) -> None:
     assert {path: attr for path, attr in attrs.items() if attr != "-text"} == {}
 
 
-@pytest.mark.parametrize("pattern", ["*.sh", "*.command"])
-def test_shell_scripts_are_checked_out_with_lf(pattern: str) -> None:
+@pytest.mark.parametrize(("pattern", "sample"), [("*.sh", "synthetic.sh"), ("*.command", "synthetic.command")])
+def test_shell_scripts_are_checked_out_with_lf(pattern: str, sample: str) -> None:
     attrs = _checkout_attrs(pattern)
-    assert attrs, f"no tracked {pattern} files"
     assert {path: attr for path, attr in attrs.items() if attr != "text eol=lf"} == {}
+    git = shutil.which("git")
+    assert git is not None
+    out = subprocess.run(
+        [git, "check-attr", "text", "eol", "--", sample],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    parsed = dict(line.split(": ", 2)[1:] for line in out.splitlines() if line)
+    assert parsed == {"text": "set", "eol": "lf"}
 
 
 def test_generated_analysis_labels_are_checked_out_verbatim() -> None:

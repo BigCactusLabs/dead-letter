@@ -9,6 +9,8 @@ audience:
 scope:
   - src/dead_letter/backend/cli.py
   - src/dead_letter/backend/mbox_cli.py
+  - src/dead_letter/backend/watch_cli.py
+  - src/dead_letter/backend/watch.py
   - src/dead_letter/core/presets.py
   - src/dead_letter/backend/doctor.py
 ---
@@ -79,7 +81,7 @@ A failed `.eml` conversion prints one line to stderr as `<name>: <code>: <messag
 
 Archive options are checked before any conversion. An archive option with `.eml` input, `--mbox-member` or `--mbox-staging-dir` with a flat `.mbox`, or `--delete-eml` with any archive input prints one stderr line and exits `1`. A symlink loop as the archive source is an archive-level error (`mbox_archive_error`, exit `1`, also in a dry run). As `--output` it fails each message and exits `1`, except in a dry run without `--report`, which does not use the destination; with `--report`, a dry run still writes the report there, so it prints one stderr line and exits `1`. Both give the same output on every supported Python version. Archive runs report their own exit status; see [Gmail Takeout / MBOX](gmail-takeout.md).
 
-Backward compatibility: bare `dead-letter <path>` (without `convert` subcommand) is treated as `dead-letter convert <path>` when the first argument is not a registered subcommand and does not start with `-`. `diagnostics` is now a subcommand, so a file or directory literally named `diagnostics` needs `dead-letter ./diagnostics` or `dead-letter convert diagnostics`.
+Backward compatibility: bare `dead-letter <path>` (without `convert` subcommand) is treated as `dead-letter convert <path>` when the first argument is not a registered subcommand and does not start with `-`. `diagnostics` is now a subcommand, so a file or directory literally named `diagnostics` needs `dead-letter ./diagnostics` or `dead-letter convert diagnostics`. `watch` is now a subcommand too: use `dead-letter ./watch` or `dead-letter convert watch` for a file or directory literally named `watch`.
 
 A path that starts with `-` needs the explicit subcommand and the `--` separator: `dead-letter convert -- -file.eml`. The bare-path shorthand ignores arguments that start with `-`, so `dead-letter -- -file.eml` exits `2`, and so does a bare `dead-letter - --stdout`.
 
@@ -286,6 +288,8 @@ The exit status of `convert` is the same with and without `--json`:
   The error is plain text on stderr, also with `--json`
 - `130` — Ctrl-C
 
+<a id="dead-letter-diagnostics"></a>
+
 ### `dead-letter diagnostics <path> [flags]`
 
 Reports the conversion quality of one `.eml` file: the
@@ -354,19 +358,171 @@ text and `--json` modes report `diagnostics_failed` on stderr and exit `1`.
 Exit status: `0` when diagnostics were printed, whatever the `state`; `1` for an
 error; `2` for invalid arguments; `130` for Ctrl-C.
 
+<a id="dead-letter-watch"></a>
+
+### `dead-letter watch <input_dir> --output <output_dir> [flags]`
+
+Unreleased: this command is on `main` and is not in `0.5.0`. Until the next
+release, run it from a source checkout with `uv sync --extra cli` and
+`uv run dead-letter watch`.
+
+Watches a directory recursively and converts `.eml` files as they arrive, until
+it is stopped. Files already present at startup are converted first. It accepts
+`.eml` only, never `.mbox` files or archives, and writes no
+`.dead-letter-report.json`.
+
+It needs the `cli` extra, which installs `watchfiles`.
+
+```bash
+dead-letter watch inbox/ --output notes/
+dead-letter watch inbox/ --output cabinet/ --bundle
+dead-letter watch inbox/ --output notes/ --preset clean --no-existing --json
+```
+
+Options:
+
+- `--output DIR` — required output directory; created when missing, except in a dry run
+- `--bundle` — write one Cabinet-style bundle per message (`message.md`, the source `.eml` and `attachments/`) directly under `--output`. Without it, the run writes flat Markdown files and mirrors the subdirectories of `input_dir`
+- `--source-handling {copy,move}` — bundle mode only: copy (default) or move each source `.eml` into its bundle
+- `--no-existing` — skip the files present at startup and convert only new or modified ones
+- `--dry-run` — convert without writing output or changing sources
+- `--delete-eml` — flat mode only: delete each source `.eml` after its successful conversion
+- `--json` — print events as JSON; see [Watch events](#watch-events)
+
+The content flags are those of `convert`, with the same defaults and
+[presets](#presets): `--preset`, the preset-controlled flags and their `--no-`
+forms, `--thread-mode`, `--thread-order`, `--no-calendar-summary`,
+`--allow-fallback-on-html-error` and `--allow-html-repair-on-panic`.
+
+#### Watch source and output safety
+
+- Sources stay in place by default, in flat and in bundle mode. Only
+  `--source-handling move` or `--delete-eml` removes one.
+- `--source-handling` without `--bundle`, even with the value `copy`, and
+  `--delete-eml` with `--bundle` each print one plain-text line and exit `2`.
+- `--output` cannot be the watched directory or a directory that contains it.
+  It can be inside the watched directory; everything below it is then left out
+  of the startup scan and of watching.
+- The `--output` directory is fixed at startup. If it is removed, or replaced by
+  a symlink or another directory, nothing more is written: the run reports a
+  `watch_error` and exits `1`. On platforms with directory descriptors, writes
+  stay bound to the directory opened at startup; on filesystems without inode
+  numbers, replacement by another directory at the same path cannot be
+  distinguished from the original.
+- Symlinks inside `--output` are not followed. A message whose mirrored
+  subdirectory is a symlink or a file fails with `output_unusable`, and
+  watching goes on.
+- Each file is read, moved or deleted only if it is still the version that was
+  found stable. A file replaced while it waited is checked again; one that is
+  gone, or now leads outside the watched directory, is left alone without an event.
+- Output never overwrites an earlier file. A name that is taken gets a numeric
+  suffix, such as `hello-2.md`.
+
+#### Watch file selection
+
+- A file is converted once it is stable: its device, inode, size and
+  modification time stay the same between checks 0.2 seconds apart, and it has
+  been quiet for about 2 seconds. A file that does not settle within 5 seconds
+  is left until its next change event.
+- Within a session, a file that converted successfully is skipped while its
+  device, inode, size and modification time are unchanged, however late the
+  event arrives. A modified, replaced or previously failed file is tried on its
+  next event; a new conversion gets a new output name. The session remembers
+  the 4,096 most recently seen paths.
+- Nothing is remembered between sessions. A restart converts the files that are
+  still in the watched directory again, unless `--no-existing` is given.
+- macOS AppleDouble sidecars (`._*.eml` with the AppleDouble signature) are
+  skipped. Real mail whose name starts with `._` is converted.
+- A symlink that resolves outside the watched directory, or into the output
+  directory, is ignored.
+- Files inside the directories that `watchfiles` ignores by default, such as
+  `.git`, `.venv` and `node_modules`, are not converted, also not through a
+  symlink elsewhere in the watched directory.
+
+#### Watch events
+
+Without `--json`, stdout gets a `watching <input> -> <output> (<mode>)` line, one
+`converted: <source> -> <target>` (or `dry-run: ...`) line per message and a
+final `stopped: ...` line with the counts. Failures go to stderr as
+`<source>: <code>: <message>`.
+
+With `--json`, stdout is an NDJSON stream: one ASCII-escaped JSON object per
+line, each flushed as it is written. Each object has `schema_version` (`1`) and
+`event`:
+
+| `event` | Other keys |
+| --- | --- |
+| `started` | `input_path`, `output_root`, `bundle` (boolean), `source_handling` (`copy` or `move`; `null` in flat mode), `dry_run`, `preset` (`null` when omitted), and `"include_existing"` (`true`, or `false` with `--no-existing`) |
+| `converted` | `source`, `output`, `bundle`, `success` (`true`), `dry_run` |
+| `failed` | `source`, `output` (`null`), `bundle` (`null`), `success` (`false`), `dry_run`, `error_code` |
+| `watch_error` | `error_code`: `watch_permission_denied` or `watch_processing_error` |
+| `stopped` | `files_detected`, `converted`, `skipped`, `errors` |
+
+```json
+{"bundle": null, "dry_run": false, "event": "converted", "output": "/mail/notes/sub/hello.md", "schema_version": 1, "source": "sub/one.eml", "success": true}
+```
+
+- `source` is relative to the watched directory, with `/` separators. `output`
+  is the absolute path of the Markdown file and `bundle` that of the bundle
+  directory; `bundle` is `null` in flat mode, and both are `null` in a dry run.
+- A dry run reports each message as `converted` with `dry_run` `true`, and
+  counts it in `skipped` instead of `converted`.
+- `started` always comes first, before any message, and files present at startup
+  are queued ahead of mail that arrives during the startup scan.
+- `failed` is one message that could not be converted, and `watch_error` a
+  problem of the watcher itself. Both count in `errors`, and watching goes on
+  after a failed message. Neither includes the error text, which can quote mail
+  content or paths; run without `--json` to read it. `error_code` is
+  `output_unusable` when the message's directory below `--output` cannot be used.
+- There is no `stopped` event when the watcher could not start, or when stdout
+  or, without `--json`, stderr failed.
+- After a stop signal or a closed pipe, the conversion that is running finishes
+  and files still waiting are left untouched.
+- Output names contain a slug of the subject, so treat every path as influenced
+  by the sender.
+
+A run that is refused or cannot go on prints one error. Text mode prints
+`watch: <code>: <message>` on stderr; `--json` prints one line with fixed text:
+
+```json
+{"error_code": "output_overlap", "hint": "Choose an --output directory separate from (or nested inside) the watched directory.", "stage": "watch"}
+```
+
+| `error_code` | Meaning |
+| --- | --- |
+| `invalid_path` | `input_dir` or `--output` is invalid or names an unknown home directory |
+| `input_unusable` | `input_dir` is missing, is not a directory or cannot be inspected |
+| `output_unusable` | `--output` cannot be used or created as a directory |
+| `output_overlap` | `--output` is the watched directory or contains it |
+| `watch_dependency_missing` | `watchfiles` is not installed or cannot be imported; install it with `pip install 'dead-letter[cli]'` |
+| `watch_stdout_unavailable` | `--json` was given but there is no usable stdout |
+| `watch_stdout_write_failed` | An event could not be written to stdout, other than to a closed pipe |
+| `watch_failed` | Any other I/O error, such as a failed write to stderr, or, with `--json`, any unexpected error |
+
+#### Watch exit status
+
+- `0` — a clean stop: SIGTERM or SIGHUP (Linux and macOS), or a reader that
+  closed the stdout pipe. Messages that failed to convert do not change it, so
+  check the `errors` count or the `failed` events
+- `1` — the run was refused at startup, or a watcher, `--output`, stdout or
+  stderr error ended it, also when a signal arrives before it has finished
+- `2` — invalid or contradictory flags; the error is plain text on stderr, also
+  with `--json`
+- `130` — Ctrl-C (SIGINT)
+
+A SIGTERM or SIGHUP that was already ignored at startup, for example SIGHUP
+under `nohup`, stays ignored.
+
 ### `dead-letter doctor [--json]`
 
 Validates runtime environment. Checks:
 
 1. Python version (>= 3.12 required)
-2. Core dependencies importable (mail-parser, nh3, html-to-markdown, selectolax, icalendar, idna, pyyaml, mail-parser-reply, mcp)
-3. CLI extras (watchfiles)
-4. UI extras (FastAPI, uvicorn, httpx). FastAPI is the sentinel: the check is `skip` when FastAPI is not installed, even when uvicorn is present through the core `mcp` dependency. When FastAPI is installed, any other missing module is an error
-5. Experimental analysis (`typesafe_analysis`): whether the TypeSafe SDK is installed and `TYPESAFE_API_KEY` is set. Presence only; the provider is never contacted, and the check is `skip` unless both are present
-6. Inbox path readable and traversable (from saved settings; `skip` when not configured)
-7. Cabinet path writable and traversable, confirmed by a temp-file write probe (from saved settings; `skip` when not configured)
+2. Core dependencies importable (mail-parser, nh3, html-to-markdown, selectolax, icalendar, idna, pyyaml, mail-parser-reply, mcp, anyio)
+3. CLI extras (`cli_extras`): whether `watchfiles`, needed by [`dead-letter watch`](#dead-letter-watch), can be imported; `skip` when it cannot
+4. Experimental analysis (`typesafe_analysis`): whether the TypeSafe SDK is installed and `TYPESAFE_API_KEY` is set. Presence only; the provider is never contacted, and the check is `skip` unless both are present
 
-Suggested `mkdir -p` and `ls -la` commands quote configured path arguments for POSIX shells where needed.
+The first two checks are `python_version` and `core_dependencies` in `--json` output.
 
 Exit codes:
 
@@ -382,7 +538,7 @@ schema-versioned structured output:
 {
   "checks": [
     {"name": "python_version", "status": "ok", "message": "..."},
-    {"name": "cabinet_path", "status": "err", "message": "...", "fix": "..."}
+    {"name": "core_dependencies", "status": "err", "message": "...", "fix": "..."}
   ],
   "platform": "darwin",
   "python": "3.12.8",

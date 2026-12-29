@@ -268,6 +268,11 @@ def _parse_bottle(text: str) -> dict | None:
     return {"root_url": root_url, "rebuild": rebuild, "tags": tags}
 
 
+def ships_ui(version: str) -> bool:
+    """Whether a release still installs the ``dead-letter-ui`` entrypoint (removed in 0.6.0)."""
+    return tuple(map(int, stable(version).split("."))) < (0, 6, 0)
+
+
 def formula(text: str) -> dict:
     """Read this tap's simple literal Ruby layout without ever executing Ruby."""
     if not text.startswith("class DeadLetter < Formula\n"):
@@ -314,7 +319,11 @@ def formula(text: str) -> dict:
     removes_mcp = 'rm bin/"dead-letter-mcp"' in text or 'refute_path_exists bin/"dead-letter-mcp"' in text
     if tuple(map(int, version.split("."))) >= (0, 4, 7) and removes_mcp:
         raise Conflict("formula must retain the core MCP entrypoint")
-    if 'rm bin/"dead-letter-ui"' not in text:
+    # The UI entrypoint is gone in 0.6.0, where `rm` of the absent file would fail the install.
+    removes_ui = 'rm bin/"dead-letter-ui"' in text
+    if ships_ui(version) and not removes_ui:
         raise Conflict("formula must remove the optional UI entrypoint")
+    if not ships_ui(version) and removes_ui:
+        raise Conflict("formula must not remove the UI entrypoint, which this release does not ship")
     return {"version": version, "revision": revision, "url": url, "filename": filename, "packagetype": packagetype,
             "sha256": digest(field(text, "sha256", "  ")), "bottle": bottle, "resources": resources}

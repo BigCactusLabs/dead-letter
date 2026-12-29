@@ -76,7 +76,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dist-dir", type=Path, required=True)
     parser.add_argument("--checksums", type=Path, required=True)
     parser.add_argument("--version", required=True)
-    parser.add_argument("--profile", choices=("core", "cli", "mcp", "ui", "benchmark", "sdist", "typesafe", "sdist-typesafe"), required=True)
+    parser.add_argument("--profile", choices=("core", "cli", "mcp", "benchmark", "sdist", "typesafe", "sdist-typesafe"), required=True)
     args = parser.parse_args(argv)
     files = validate(args.dist_dir, args.version)
     verify_checksums(files, args.checksums)

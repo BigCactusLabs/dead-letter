@@ -6,7 +6,7 @@ human contributor workflow, see [CONTRIBUTING.md](CONTRIBUTING.md).
 ## What this repo is
 
 dead-letter converts `.eml` email files to Markdown with YAML front matter,
-built for LLM pipelines (Python 3.12+, managed with uv). CLI, UI, Python API,
+built for LLM pipelines (Python 3.12+, managed with uv). CLI, Python API,
 and stdio MCP share the package. MCPB and OCI package the MCP runtime; the
 Claude plugin and portable skill provide distinct agent integrations.
 
@@ -20,8 +20,7 @@ capability in user-facing docs.
 
 - `src/dead_letter/core/` — MIME parse (`mime.py`, `_mime_source.py`, `_mime_epilogue.py`, `_mime_stub.py`) → sanitize → thread/zone → Markdown render; `mbox*.py` and `stream_report.py` stream `.mbox` imports through the same pipeline; `snapshot.py` exposes a read-only parsed snapshot for analysis; `hidden_text.py` (backed by `_hidden_css_*.py` and `_unicode_hidden.py`) strips hidden HTML, ANSI/control sequences, and invisible Unicode carriers before sanitization (default on)
 - `src/dead_letter/analysis/` — experimental BYOK semantic analysis: normalized evidence, profiles, result envelopes, and the opt-in TypeSafe provider; see [Experimental analysis](docs/reference/experimental-analysis.md) before widening it
-- `src/dead_letter/backend/` — CLI (`mbox_cli.py` for MBOX, `analysis_cli.py` for `analyze`), FastAPI API (`api.py`, `_api_routes.py`), upload and report publication (`_upload_publish.py`, `uploads.py`, `_report_publish.py`), job runner, watch, MCP, doctor
-- `src/dead_letter/frontend/` — static Alpine.js ES modules; no build step
+- `src/dead_letter/backend/` — CLI (`mbox_cli.py` for MBOX, `analysis_cli.py` for `analyze`), directory watching (`watch.py`, `watch_cli.py`), MCP, doctor
 - `benchmarks/` — token-cost benchmark (`run.py`), manual runtime/memory benchmark (`perf.py`), and manual stage-level conversion/MBOX profiler (`profile_stages.py`); `email_bench/` is the standalone Apache-2.0 head-to-head suite (its reports, raw engine outputs, and charts are committed: after changing its scorer or charts, run `python -m benchmarks.email_bench rescore` and `render --update-readme`, and keep `rescore --check` passing), `discovery_probe/` the opt-in AI discovery probe (offline `--dry-run` by default), `analysis_eval/` the offline analysis-profile evaluation
 - `plugin/` — Claude manifest, commands, context skill, exact MCP launcher pin
   and its locked runtime (`pyproject.toml`, `uv.lock`)
@@ -60,8 +59,8 @@ capability in user-facing docs.
   presets and flag names that READMEs, skills and commands restate to
   `mcp_server.py`; add a document to its lists when it starts restating them
 - `scripts/verify_published_quickstarts.py` — manual clean-directory verifier
-  for published clone-free demo/Takeout quickstarts (and optional `--check-webui`)
-- `tests/{core,backend,plugin,frontend}/` — suites split by module; synthetic
+  for published clone-free demo/Takeout quickstarts
+- `tests/{core,backend,plugin}/` — suites split by module; synthetic
   `.eml` fixtures under `tests/core/fixtures/`
 - `tests/timing.py` — `reference_seconds()` for tests with a time limit; a plain
   limit in seconds that suits a fast machine fails on slow CI runners
@@ -101,8 +100,6 @@ Individual commands remain available:
 uv run pytest -q tests/core
 uv run pytest -q tests/backend
 uv run pytest -q tests/plugin
-node --test tests/frontend/*.test.js
-node --check src/dead_letter/frontend/static/app.js
 uv run pyright
 npx --yes @anthropic-ai/claude-code@2.1.295 plugin validate plugin/
 gh skill publish --dry-run
@@ -140,7 +137,7 @@ Advisory only: `uv run ruff check .`. The code is not formatted with
   make a change pass. Use synthetic fixtures, not private mail, in public work.
 - **Source preservation is explicit.** MCP bundle conversion is copy-only.
   Python `convert_to_bundle()` defaults to move; preservation examples must
-  specify `source_handling="copy"`. CLI/UI/Python options are not automatically
+  specify `source_handling="copy"`. CLI/Python options are not automatically
   valid MCP options. Widening a surface updates the runtime contract in the
   same PR.
 - **Version relationships, not universal equality.** `release.py check` is
@@ -184,9 +181,9 @@ mechanics belong in the publishing guide.
 
 ## Pointers
 
-- [Runtime Contracts](docs/reference/v4-runtime-contracts.md) — hub for the core, HTTP API, CLI, and MCP contract pages (`docs/reference/contracts-*.md`)
+- [Runtime Contracts](docs/reference/v4-runtime-contracts.md) — hub for the core, CLI, and MCP contract pages (`docs/reference/contracts-*.md`)
 - [Enterprise Security](docs/reference/enterprise-security.md) — data residency, threat model, sandboxing, supply chain, and runtime dependency licenses
 - [Agent Discovery](docs/reference/agent-discovery.md) — portable skill, ARD, submissions
 - [Plugin testing](plugin/TESTING.md) — manual Claude Code/Cowork checks
-- [Brand & Style Guide](docs/brand/style-guide.md) — frontend design language
+- [Brand & Style Guide](docs/brand/style-guide.md) — visual identity and brand assets
 - [Publishing](docs/reference/publishing.md) — release preparation and recovery

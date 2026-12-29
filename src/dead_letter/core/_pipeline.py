@@ -11,7 +11,7 @@ import sys
 import shutil
 import stat
 from collections import Counter, deque
-from collections.abc import Container, Generator, Iterator
+from collections.abc import Callable, Container, Generator, Iterator
 from dataclasses import dataclass, field, replace
 from html import unescape
 from pathlib import Path, PurePath, PureWindowsPath
@@ -176,7 +176,33 @@ def _collision_safe_target(target: Path) -> Path:
     return candidate
 
 
-def _open_collision_safe_output(target: Path):
+_CREATE_FLAGS = (
+    os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_BINARY", 0)
+)
+
+
+def _create_at(name: str, dir_fd: int) -> tuple[int, str]:
+    """Create ``name``, or its first free ``-N`` variant, in the open directory ``dir_fd``."""
+    path = PurePath(name)
+    candidate = name
+    index = 2
+
+    while True:
+        try:
+            return os.open(candidate, _CREATE_FLAGS, 0o666, dir_fd=dir_fd), candidate
+        except FileExistsError:
+            if index > _MAX_COLLISION_INDEX:
+                raise RuntimeError(f"collision-safe output naming exhausted for {name}") from None
+            candidate = f"{path.stem}-{index}{path.suffix}"
+            index += 1
+
+
+def _open_collision_safe_output(target: Path, *, dir_fd: int | None = None):
+    """Create ``target`` or a free variant; with ``dir_fd``, in that directory instead of by path."""
+    if dir_fd is not None:
+        descriptor, name = _create_at(target.name, dir_fd)
+        return os.fdopen(descriptor, "w", encoding="utf-8", newline="\n"), target.with_name(name)
     target.parent.mkdir(parents=True, exist_ok=True)
     candidate = target
     stem = target.stem
@@ -220,6 +246,42 @@ def _collision_safe_bundle_dir(target: Path) -> Path:
                 raise RuntimeError(f"collision-safe output naming exhausted for {target}") from None
             candidate = target.with_name(f"{target.name}-{index}")
             index += 1
+
+
+def _open_bundle_dir_at(target: Path, root_fd: int) -> tuple[Path, int]:
+    """Create ``target`` or a free variant in the open bundle root; return its path and descriptor."""
+    candidate = target
+    index = 2
+
+    while True:
+        try:
+            os.mkdir(candidate.name, dir_fd=root_fd)
+            break
+        except FileExistsError:
+            if index > _MAX_COLLISION_INDEX:
+                raise RuntimeError(f"collision-safe output naming exhausted for {target}") from None
+            candidate = target.with_name(f"{target.name}-{index}")
+            index += 1
+    try:
+        return candidate, _open_dir_at(candidate.name, root_fd)
+    except OSError:
+        os.rmdir(candidate.name, dir_fd=root_fd)
+        raise
+
+
+def _open_dir_at(name: str, dir_fd: int) -> int:
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    return os.open(name, flags, dir_fd=dir_fd)
+
+
+def _remove_bundle_dir_at(bundle_dir: Path, bundle_fd: int, root_fd: int) -> None:
+    """Remove a partial bundle, unless its name now belongs to something else."""
+    try:
+        current = os.stat(bundle_dir.name, dir_fd=root_fd, follow_symlinks=False)
+        if os.path.samestat(current, os.fstat(bundle_fd)):
+            shutil.rmtree(bundle_dir.name, ignore_errors=True, dir_fd=root_fd)
+    except OSError:
+        pass
 
 
 # A CID capture stops at whitespace and parentheses, so one match covers one
@@ -2108,13 +2170,56 @@ def _run_pipeline(source: Path, options: ConvertOptions, parsed: ParsedEmail) ->
     return result, serialize_markdown(rendered)
 
 
+class _CommitAborted(Exception):
+    """Raised by an internal ``before_commit`` hook to roll back output and abort."""
+
+
 @dataclass(frozen=True)
 class _Admission:
-    """The listed path and file identity recorded by MCP directory admission."""
+    """The listed path and file identity recorded when a source was admitted.
+
+    ``signature`` (device, inode, size and modification time in ns) also pins
+    the admitted version; a mismatch is then reported as ``source_changed``.
+    ``verify_resolved`` rechecks that the resolved source still satisfies the
+    caller's containment rules right before reading and before removal.
+    """
 
     source_dir: Path
     listed: Path
     identity: tuple[int, int]
+    signature: tuple[int, int, int, int] | None = None
+    verify_resolved: Callable[[Path], bool] | None = None
+
+
+def _matches_admission(opened: os.stat_result, admission: _Admission) -> bool:
+    if admission.identity[1] != 0 and (opened.st_dev, opened.st_ino) != admission.identity:
+        return False
+    if admission.signature is None:
+        return True
+    return (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns) == admission.signature
+
+
+def _verify_admission_path(source: Path, admission: _Admission | None) -> bool:
+    """Check that ``source`` and its admitted listing still resolve to an allowed path."""
+    if admission is None or admission.verify_resolved is None:
+        return True
+    try:
+        listed_resolved = resolve_path(admission.listed)
+        source_resolved = resolve_path(source)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return (
+        listed_resolved == source_resolved
+        and source_resolved == source
+        and admission.verify_resolved(source_resolved)
+    )
+
+
+def _admission_failure(admission: _Admission, options: ConvertOptions) -> ConvertResult:
+    failure = _admitted_file_failure(admission.source_dir, admission.listed, options)
+    if admission.signature is not None:
+        failure.error_code = "source_changed"
+    return failure
 
 
 def _read_source(source: Path, admission: _Admission | None = None) -> tuple[bytes, os.stat_result] | None:
@@ -2126,11 +2231,17 @@ def _read_source(source: Path, admission: _Admission | None = None) -> tuple[byt
     """
     try:
         with _open_regular_file(source) as (handle, opened):
-            if admission is not None and (opened.st_dev, opened.st_ino) != admission.identity:
+            if admission is not None and (
+                not _matches_admission(opened, admission) or not _verify_admission_path(source, admission)
+            ):
                 return None
             return handle.read(), opened
     except NotRegularFileError:
         if admission is None:
+            raise
+        return None
+    except FileNotFoundError:
+        if admission is None or admission.signature is None:
             raise
         return None
 
@@ -2177,14 +2288,33 @@ def _source_xattrs(fd: int) -> dict[str, bytes]:
 
 
 def _write_source_artifact(
-    raw: bytes, opened: os.stat_result, attrs: dict[str, bytes], target: Path,
+    raw: bytes, opened: os.stat_result, attrs: dict[str, bytes], target: Path, *, dir_fd: int | None = None,
 ) -> None:
     """Copy the bytes that were parsed and the read descriptor's metadata to ``target``.
 
     Keeps the access and modification times, permission bits, platform file
-    flags and Linux extended attributes.
+    flags and Linux extended attributes. With ``dir_fd``, creates the file in
+    that directory and sets its metadata through the descriptor.
     """
-    target.write_bytes(raw)
+    if dir_fd is None:
+        target.write_bytes(raw)
+        _copy_source_metadata(opened, attrs, target)
+        _copy_source_flags(opened, target)
+        return
+    with os.fdopen(os.open(target.name, _CREATE_FLAGS, 0o666, dir_fd=dir_fd), "wb") as handle:
+        handle.write(raw)
+        handle.flush()
+        _copy_source_metadata(opened, attrs, handle.fileno())
+        # Python has no fchflags: set flags by path only while it names this file.
+        try:
+            same = os.path.samestat(os.lstat(target), os.fstat(handle.fileno()))
+        except OSError:
+            same = False
+        if same:
+            _copy_source_flags(opened, target)
+
+
+def _copy_source_metadata(opened: os.stat_result, attrs: dict[str, bytes], target: Path | int) -> None:
     os.utime(target, ns=(opened.st_atime_ns, opened.st_mtime_ns))
     # Install attributes, including access ACLs, before making the copy read-only.
     for name, value in attrs.items():
@@ -2194,6 +2324,9 @@ def _write_source_artifact(
             if exc.errno not in _XATTR_SET_SKIPPABLE:
                 raise
     os.chmod(target, stat.S_IMODE(opened.st_mode))
+
+
+def _copy_source_flags(opened: os.stat_result, target: Path) -> None:
     flags = getattr(opened, "st_flags", None)
     if flags is not None and hasattr(os, "chflags"):
         try:
@@ -2202,6 +2335,29 @@ def _write_source_artifact(
             # As shutil.copystat: file systems without flag support are not an error.
             if exc.errno not in {getattr(errno, "EOPNOTSUPP", None), getattr(errno, "ENOTSUP", None)}:
                 raise
+
+
+def _move_source_at(source: Path, opened: os.stat_result, target: Path, dir_fd: int) -> None:
+    """Move the source that was read into the open directory ``dir_fd``."""
+    _require_unchanged_source(source, opened)
+    try:
+        os.rename(source, target.name, dst_dir_fd=dir_fd)
+        return
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+    with _open_regular_file(source) as (handle, current):
+        if (
+            not os.path.samestat(current, opened)
+            or current.st_size != opened.st_size
+            or current.st_mtime_ns != opened.st_mtime_ns
+        ):
+            raise OSError(f"Source changed after it was read; left in place: {source}")
+        raw = handle.read()
+        attrs = _source_xattrs(handle.fileno())
+    _write_source_artifact(raw, opened, attrs, target, dir_fd=dir_fd)
+    _require_unchanged_source(source, opened)
+    source.unlink()
 
 
 def _bundle_slug(source: Path) -> str:
@@ -2258,9 +2414,26 @@ def _planned_attachment_names(
     return planned
 
 
-def _write_attachment_parts(parts: list[AttachmentPart], target_dir: Path) -> list[Path]:
+def _write_attachment_parts(
+    parts: list[AttachmentPart], target_dir: Path, *, dir_fd: int | None = None,
+) -> list[Path]:
+    """Write ``parts`` to ``target_dir``, created in the open directory ``dir_fd`` when given."""
     written: list[Path] = []
     if not parts:
+        return written
+
+    if dir_fd is not None:
+        os.mkdir(target_dir.name, dir_fd=dir_fd)
+        target_fd = _open_dir_at(target_dir.name, dir_fd)
+        try:
+            for part in parts:
+                name = part.filename if _is_plain_child_name(part.filename) else "attachment"
+                descriptor, created = _create_at(name, target_fd)
+                with os.fdopen(descriptor, "wb") as handle:
+                    handle.write(part.payload)
+                written.append(target_dir / created)
+        finally:
+            os.close(target_fd)
         return written
 
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -2708,44 +2881,84 @@ def _convert(
     output: str | Path | None,
     options: ConvertOptions | None,
     admission: _Admission | None = None,
+    output_dir_fd: int | None = None,
+    before_commit: Callable[[], None] | None = None,
+    classify_output_errors: bool = False,
 ) -> ConvertResult:
+    """``convert``, optionally only for an admitted source and into an open directory.
+
+    With ``output_dir_fd``, ``output`` must name that directory; it is used for
+    the reported path only, and the note is created through the descriptor.
+    """
     opts = options or ConvertOptions()
     try:
         source = _validate_source(path)
     except FileNotFoundError as exc:
         if admission is not None:
-            return _admitted_file_failure(admission.source_dir, admission.listed, opts)
+            return _admission_failure(admission, opts)
         return _failed_result(_source_hint(path), opts, exc)
+    except ValueError:
+        if admission is not None and admission.signature is not None:
+            return _admission_failure(admission, opts)
+        raise
+    if not _verify_admission_path(source, admission):
+        assert admission is not None
+        return _admission_failure(admission, opts)
     if opts.dry_run and opts.delete_eml:
         opts = replace(opts, delete_eml=False)
     created_target: Path | None = None
+    writing_output = False
+
+    def _cleanup_created() -> None:
+        if created_target is not None:
+            try:
+                if output_dir_fd is None:
+                    created_target.unlink(missing_ok=True)
+                else:
+                    os.unlink(created_target.name, dir_fd=output_dir_fd)
+            except OSError:
+                pass
 
     try:
         rendered = _render_source(source, opts, admission)
         if rendered is None:
             assert admission is not None
-            return _admitted_file_failure(admission.source_dir, admission.listed, opts)
+            return _admission_failure(admission, opts)
         result, markdown_document, opened = rendered
 
         target = _resolve_output_target(source, result.subject, output)
 
+        if before_commit is not None:
+            before_commit()
+
         if not opts.dry_run:
-            handle, created_target = _open_collision_safe_output(target)
+            writing_output = True
+            if output_dir_fd is None:
+                handle, created_target = _open_collision_safe_output(target)
+            else:
+                handle, created_target = _open_collision_safe_output(target, dir_fd=output_dir_fd)
             with handle:
                 handle.write(markdown_document)
+            writing_output = False
+            if before_commit is not None:
+                before_commit()
             if opts.delete_eml:
+                if not _verify_admission_path(source, admission):
+                    raise OSError(f"Source changed after it was read; left in place: {source}")
                 _require_unchanged_source(source, opened)
                 source.unlink()
             result.output = created_target
 
         return result
+    except _CommitAborted:
+        _cleanup_created()
+        raise
     except (OSError, ValueError, UnicodeDecodeError, RuntimeError) as exc:
-        if created_target is not None:
-            try:
-                created_target.unlink(missing_ok=True)
-            except OSError:
-                pass
-        return _failed_result(source, opts, exc)
+        _cleanup_created()
+        failed = _failed_result(source, opts, exc)
+        if classify_output_errors and writing_output and isinstance(exc, OSError):
+            failed.error_code = "output_unusable"
+        return failed
 
 
 def convert_to_bundle(
@@ -2772,11 +2985,49 @@ def convert_to_bundle_with_diagnostics(
     source_handling: Literal["move", "copy", "delete"] = "move",
 ) -> tuple[BundleResult, dict[str, Any] | None]:
     """Convert one .eml file into a self-contained bundle directory."""
+    return _convert_to_bundle_with_diagnostics(
+        path, bundle_root=bundle_root, options=options, source_handling=source_handling,
+    )
+
+
+def _refused_bundle(admission: _Admission, options: ConvertOptions) -> BundleResult:
+    failure = _admission_failure(admission, options)
+    return BundleResult(
+        source=admission.listed,
+        bundle=None,
+        markdown=None,
+        source_artifact=None,
+        attachments=[],
+        success=False,
+        error=failure.error,
+        error_code=failure.error_code,
+        dry_run=options.dry_run,
+    )
+
+
+def _convert_to_bundle_with_diagnostics(
+    path: str | Path,
+    *,
+    bundle_root: str | Path,
+    options: ConvertOptions | None = None,
+    source_handling: Literal["move", "copy", "delete"] = "move",
+    admission: _Admission | None = None,
+    bundle_root_fd: int | None = None,
+    before_commit: Callable[[], None] | None = None,
+    classify_output_errors: bool = False,
+) -> tuple[BundleResult, dict[str, Any] | None]:
+    """The public function, optionally only for an admitted source and into an open root.
+
+    With ``bundle_root_fd``, ``bundle_root`` must name that directory; it is
+    used for reported paths only, and everything is created through descriptors.
+    """
     source_hint = _source_hint(path)
     opts = options or ConvertOptions()
     try:
         source = _validate_source(path)
     except FileNotFoundError as exc:
+        if admission is not None:
+            return _refused_bundle(admission, opts), None
         return (
             BundleResult(
                 source=source_hint,
@@ -2790,22 +3041,46 @@ def convert_to_bundle_with_diagnostics(
             ),
             None,
         )
+    except ValueError:
+        if admission is not None and admission.signature is not None:
+            return _refused_bundle(admission, opts), None
+        raise
+    if not _verify_admission_path(source, admission):
+        assert admission is not None
+        return _refused_bundle(admission, opts), None
     if opts.dry_run and opts.delete_eml:
         opts = replace(opts, delete_eml=False)
     if source_handling not in {"move", "copy", "delete"}:
         raise ValueError(f"unsupported source_handling: {source_handling}")
 
     bundle_dir: Path | None = None
+    bundle_fd: int | None = None
     markdown_target: Path | None = None
     source_artifact: Path | None = None
     attachment_paths: list[Path] = []
     diagnostics: dict[str, Any] | None = None
+    writing_output = False
+
+    def _cleanup_bundle() -> None:
+        if bundle_dir is not None and bundle_fd is not None and bundle_root_fd is not None:
+            _remove_bundle_dir_at(bundle_dir, bundle_fd, bundle_root_fd)
+        elif not opts.dry_run and bundle_dir is not None and bundle_dir.exists():
+            shutil.rmtree(bundle_dir, ignore_errors=True)
 
     try:
         copying = source_handling == "copy" and not opts.dry_run
-        with _open_regular_file(source) as (handle, opened):
-            raw = handle.read()
-            attrs = _source_xattrs(handle.fileno()) if copying else {}
+        try:
+            with _open_regular_file(source) as (handle, opened):
+                if admission is not None and (
+                    not _matches_admission(opened, admission) or not _verify_admission_path(source, admission)
+                ):
+                    return _refused_bundle(admission, opts), None
+                raw = handle.read()
+                attrs = _source_xattrs(handle.fileno()) if copying else {}
+        except (FileNotFoundError, NotRegularFileError):
+            if admission is None:
+                raise
+            return _refused_bundle(admission, opts), None
         parsed = parse_eml_bytes(raw, source=source, _source_resolved=True, **_parse_options(opts, True))
         # Only a copy keeps the bytes: the artifact is what was parsed, not a re-read.
         source_bytes = raw if copying else None
@@ -2827,31 +3102,69 @@ def convert_to_bundle_with_diagnostics(
                 warnings=summary_warnings,
             )
 
+        if before_commit is not None:
+            before_commit()
+
         root = Path(bundle_root).expanduser()
         if opts.dry_run:
             bundle_dir = _planned_collision_safe_bundle_dir(root / _bundle_slug(source))
+        elif bundle_root_fd is not None:
+            writing_output = True
+            bundle_dir, bundle_fd = _open_bundle_dir_at(root / _bundle_slug(source), bundle_root_fd)
         else:
+            writing_output = True
             bundle_dir = _collision_safe_bundle_dir(root / _bundle_slug(source))
         markdown_target = bundle_dir / "message.md"
 
         if not opts.dry_run:
-            attachment_paths = _write_attachment_parts(parsed.attachment_parts, bundle_dir / "attachments")
+            attachments_dir = bundle_dir / "attachments"
+            if bundle_fd is None:
+                attachment_paths = _write_attachment_parts(parsed.attachment_parts, attachments_dir)
+            else:
+                attachment_paths = _write_attachment_parts(parsed.attachment_parts, attachments_dir, dir_fd=bundle_fd)
             if attachment_paths:
                 rendered.front_matter["attachment_files"] = [
                     path.relative_to(bundle_dir).as_posix() for path in attachment_paths
                 ]
 
-            markdown_target.write_text(serialize_markdown(rendered), encoding="utf-8", newline="\n")
+            markdown_document = serialize_markdown(rendered)
+            if bundle_fd is None:
+                markdown_target.write_text(markdown_document, encoding="utf-8", newline="\n")
+            else:
+                descriptor = os.open(markdown_target.name, _CREATE_FLAGS, 0o666, dir_fd=bundle_fd)
+                with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as note:
+                    note.write(markdown_document)
 
             if source_handling == "copy":
                 assert source_bytes is not None
                 source_artifact = bundle_dir / source.name
-                _write_source_artifact(source_bytes, opened, attrs, source_artifact)
+                _write_source_artifact(source_bytes, opened, attrs, source_artifact, dir_fd=bundle_fd)
+                writing_output = False
+                if before_commit is not None:
+                    before_commit()
+            elif source_handling == "move" and bundle_fd is not None:
+                writing_output = False
+                if before_commit is not None:
+                    before_commit()
+                if not _verify_admission_path(source, admission):
+                    raise OSError(f"Source changed after it was read; left in place: {source}")
+                source_artifact = bundle_dir / source.name
+                _move_source_at(source, opened, source_artifact, bundle_fd)
             elif source_handling == "move":
+                writing_output = False
+                if before_commit is not None:
+                    before_commit()
+                if not _verify_admission_path(source, admission):
+                    raise OSError(f"Source changed after it was read; left in place: {source}")
                 _require_unchanged_source(source, opened)
                 source_artifact = bundle_dir / source.name
                 shutil.move(str(source), str(source_artifact))
             else:
+                writing_output = False
+                if before_commit is not None:
+                    before_commit()
+                if not _verify_admission_path(source, admission):
+                    raise OSError(f"Source changed after it was read; left in place: {source}")
                 _require_unchanged_source(source, opened)
                 source.unlink()
                 source_artifact = None
@@ -2872,10 +3185,14 @@ def convert_to_bundle_with_diagnostics(
             ),
             diagnostics,
         )
+    except _CommitAborted:
+        _cleanup_bundle()
+        raise
     except (OSError, ValueError, UnicodeDecodeError, RuntimeError) as exc:
-        if not opts.dry_run and bundle_dir is not None and bundle_dir.exists():
-            shutil.rmtree(bundle_dir, ignore_errors=True)
+        _cleanup_bundle()
         error_code, plain_text_fallback_available, html_repair_available = _convert_error_metadata(exc)
+        if classify_output_errors and writing_output and isinstance(exc, OSError):
+            error_code = "output_unusable"
         return (
             BundleResult(
                 source=source,
@@ -2892,6 +3209,9 @@ def convert_to_bundle_with_diagnostics(
             ),
             diagnostics,
         )
+    finally:
+        if bundle_fd is not None:
+            os.close(bundle_fd)
 
 
 def convert_dir(

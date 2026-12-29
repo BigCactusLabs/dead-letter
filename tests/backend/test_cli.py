@@ -168,12 +168,8 @@ def test_bare_path_backward_compat(monkeypatch, tmp_path: Path) -> None:
     assert captured["path"] == source
 
 
-def test_doctor_subcommand_exits_zero(monkeypatch, tmp_path: Path) -> None:
+def test_doctor_subcommand_exits_zero() -> None:
     """Doctor subcommand runs without error when deps are available."""
-    monkeypatch.setattr(
-        "dead_letter.backend.settings.default_settings_path",
-        lambda: tmp_path / "settings.json",
-    )
     rc = cli.main(["doctor"])
     assert rc == 0
 
@@ -185,6 +181,7 @@ def test_top_level_help_does_not_route_to_convert(capsys) -> None:
     assert exc_info.value.code == 0
     captured = capsys.readouterr()
     assert "convert" in captured.out
+    assert "watch" in captured.out
     assert "doctor" in captured.out
 
 

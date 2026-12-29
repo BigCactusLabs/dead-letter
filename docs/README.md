@@ -11,11 +11,11 @@ runtime contracts and historical design notes serve different purposes.
 | Follow tested Markdown, RAG, MCP, Cabinet, and audit workflows | [Conversion recipes](recipes/README.md) |
 | Convert a Gmail Takeout `.mbox` export locally | [Gmail Takeout / MBOX](reference/gmail-takeout.md) |
 | Move a Takeout export into an Obsidian vault, starting from a synthetic sample | [Takeout to Obsidian](recipes/takeout-to-obsidian.md) |
-| Import a Gmail Takeout ZIP in the local web UI | [Takeout in the local web UI](recipes/takeout-web-ui.md) |
+| Convert `.eml` files automatically as they arrive in a folder | [`dead-letter watch`](reference/contracts-cli.md#dead-letter-watch) |
 | Contain MBOX parser hangs or crashes with per-message deadlines | [MBOX Workers](reference/mbox-workers.md) |
 | Resume an interrupted MBOX import | [Resumable MBOX imports](reference/mbox-resume.md) |
 | Measure or audit a full MBOX import | [MBOX Validation](reference/mbox-validation.md) |
-| Choose CLI, UI, MCPB, plugin, container, or skill | [Installation and distribution map](reference/distribution.md) |
+| Choose CLI, MCPB, plugin, container, or skill | [Installation and distribution map](reference/distribution.md) |
 | Configure an agent or MCP client (Claude Desktop, VS Code, Cursor, Cline) safely | [Agent install guide](../llms-install.md) |
 | Install or update the Claude plugin | [Plugin README](../plugin/README.md) |
 | Install a portable skill or understand discovery | [Agent Discovery](reference/agent-discovery.md) |
@@ -33,8 +33,7 @@ runtime contracts and historical design notes serve different purposes.
 | Set up development and run the required checks | [Contributing](../CONTRIBUTING.md) |
 | Orient a coding agent | [AGENTS.md](../AGENTS.md) |
 | Run quick, full, or packaging checks and read their JSON outcomes | [Verification](reference/verification.md) |
-| Change core, CLI, API, or MCP behavior | [Runtime Contracts](reference/v4-runtime-contracts.md) |
-| Change UI stores, job handling, or onboarding | [Frontend State Model](reference/frontend-state-model.md) |
+| Change core, CLI, or MCP behavior | [Runtime Contracts](reference/v4-runtime-contracts.md) |
 | Prepare, tag, publish, verify, or recover a release, and prepare a tap PR | [Publishing](reference/publishing.md) |
 | Track the draft-first immutable-release redesign | [Immutable sequencing plan](project/immutable-release-sequencing.md) |
 | Check catalog listings and pending marketplace submissions | [MCP Distribution Ledger](reference/mcp-distribution.md) |
@@ -43,7 +42,7 @@ runtime contracts and historical design notes serve different purposes.
 | Work on the visual identity | [Brand & Style Guide](brand/style-guide.md) |
 | Review shipped changes or report a vulnerability | [Changelog](../CHANGELOG.md) / [Security](../SECURITY.md) |
 
-“v4” in the runtime/state document names refers to the interface generation,
+“v4” in the runtime contracts file name refers to the interface generation,
 not the PyPI package version. Do not infer a package release from a document
 filename. Machine-readable versions live in package/distribution metadata;
 `python scripts/release.py check` verifies their relationships.

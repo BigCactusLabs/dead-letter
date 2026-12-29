@@ -135,6 +135,8 @@ def typesafe_install_probe() -> None:
 def cli_probe(fixture: Path) -> None:
     help_result = subprocess.run([executable("dead-letter"), "--help"], capture_output=True, text=True, timeout=30, check=True)
     require("convert" in help_result.stdout, "CLI help is missing convert")
+    require("watch" in help_result.stdout, "CLI help is missing watch")
+    subprocess.run([executable("dead-letter"), "watch", "--help"], capture_output=True, text=True, timeout=30, check=True)
     # Default output naming may use the message subject. Choose the destination
     # explicitly rather than assuming the source stem is the output contract.
     output = fixture.with_suffix(".md")
@@ -258,7 +260,7 @@ async def disabled_skills_probe(fixture: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version")
-    parser.add_argument("--extra", choices=("core", "cli", "mcp", "ui", "benchmark", "typesafe"))
+    parser.add_argument("--extra", choices=("core", "cli", "mcp", "benchmark", "typesafe"))
     parser.add_argument("--artifact-url")
     parser.add_argument("--expected-skill-sha256", help="hex digest the packaged SKILL.md must have")
     parser.add_argument("--check-typesafe-only", action="store_true")
@@ -277,8 +279,9 @@ def main() -> int:
     direct = json.loads(distribution.read_text("direct_url.json") or "{}")
     require(direct.get("url") == args.artifact_url, "installation did not use the exact local artifact")
     require(not direct.get("dir_info", {}).get("editable"), "editable installation is not a packaging test")
-    for point in ("dead-letter", "dead-letter-mcp", "dead-letter-ui"):
+    for point in ("dead-letter", "dead-letter-mcp"):
         require(any(ep.name == point for ep in distribution.entry_points), f"missing entry point: {point}")
+    require(not any(ep.name == "dead-letter-ui" for ep in distribution.entry_points), "unexpected dead-letter-ui entry point")
 
     packaged_skill(args.expected_skill_sha256)
 
@@ -298,16 +301,19 @@ def main() -> int:
     if args.extra == "core":
         for module in ("watchfiles", "fastapi", "tiktoken", "typesafe_sdk"):
             require(importlib.util.find_spec(module) is None, f"core unexpectedly includes {module}")
+        missing_watch = subprocess.run(
+            [executable("dead-letter"), "watch", str(Path.cwd()), "--output", str(Path.cwd() / "out"), "--json"],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        require(missing_watch.returncode == 1, "watch without watchfiles did not fail closed")
+        require(json.loads(missing_watch.stderr).get("error_code") == "watch_dependency_missing",
+                "watch without watchfiles returned the wrong error_code")
         missing_typesafe_probe(fixture)
     elif args.extra == "cli":
         import watchfiles
+        from dead_letter.backend.watch import WatchManager
         require(callable(watchfiles.watch), "watchfiles surface missing")
-    elif args.extra == "ui":
-        import dead_letter.backend.ui_server
-        assets = importlib.resources.files("dead_letter").joinpath("frontend")
-        require(assets.joinpath("static", "app.js").is_file(), "wheel is missing frontend/static/app.js")
-        require(assets.joinpath("index.html").is_file(), "wheel is missing frontend/index.html")
-        subprocess.run([executable("dead-letter-ui"), "--help"], check=True, timeout=30)
+        require(callable(WatchManager), "WatchManager surface missing")
     elif args.extra == "benchmark":
         import tiktoken
         # No downloaded tokenizer data or network access is needed for the probe.
