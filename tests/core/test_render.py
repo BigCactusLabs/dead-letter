@@ -1257,7 +1257,7 @@ def test_render_eml_to_markdown_fails_like_convert_on_text_utf8_cannot_hold(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     real = _pipeline._run_pipeline
-    monkeypatch.setattr(_pipeline, "_run_pipeline", lambda *args: (real(*args)[0], "lone \udc80 surrogate"))
+    monkeypatch.setattr(_pipeline, "_run_pipeline", lambda *args, **kwargs: (real(*args, **kwargs)[0], "lone \udc80 surrogate"))
     source = tmp_path / "mail.eml"
     source.write_bytes(b"Subject: x\n\nbody\n")
 

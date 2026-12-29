@@ -94,6 +94,10 @@ limits, worker settings, Python version, dependency versions and a fingerprint
 of the installed core Python sources. Editable-checkout changes invalidate reuse
 too. Do not upgrade or edit the converter halfway through an import; use a fresh
 destination for a changed contract. There is no force/ignore-mismatch switch.
+A release that changes the default `ConvertOptions` values, such as the one that
+turned signature, tracking-pixel and signature-image stripping on by default,
+changes both the options and the source fingerprint. A journal written before it
+is refused with `mbox_resume_mismatch`, and its outputs are left as they are.
 Journals from the earlier flat-only development revision are incompatible with
 this changed converter, not silently migrated.
 

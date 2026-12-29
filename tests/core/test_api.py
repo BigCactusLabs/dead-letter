@@ -83,10 +83,22 @@ def test_convert_dir_returns_results_for_all_eml(copy_fixture, tmp_path: Path) -
     assert {item.source.name for item in results} == {"plain_text.eml", "html_only.eml"}
 
 
-def test_convert_keeps_cid_placeholders_by_default(copy_fixture) -> None:
+def test_convert_strips_signature_logo_by_default(copy_fixture) -> None:
     source = copy_fixture("with_inline_cid.eml")
 
     result = convert(source)
+
+    assert result.output is not None
+    document = result.output.read_text(encoding="utf-8")
+    assert "Inline image:" in document
+    assert "cid:image1" not in document
+    assert result.attachments == []
+
+
+def test_convert_keeps_cid_placeholders_without_embedding(copy_fixture) -> None:
+    source = copy_fixture("with_inline_cid.eml")
+
+    result = convert(source, options=ConvertOptions(strip_signature_images=False))
 
     assert result.output is not None
     document = result.output.read_text(encoding="utf-8")
@@ -97,7 +109,7 @@ def test_convert_keeps_cid_placeholders_by_default(copy_fixture) -> None:
 def test_convert_embed_inline_images_rewrites_cid_to_data_uri(copy_fixture) -> None:
     source = copy_fixture("with_inline_cid.eml")
 
-    result = convert(source, options=ConvertOptions(embed_inline_images=True))
+    result = convert(source, options=ConvertOptions(embed_inline_images=True, strip_signature_images=False))
 
     assert result.output is not None
     document = result.output.read_text(encoding="utf-8")

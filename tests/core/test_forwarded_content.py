@@ -1226,7 +1226,7 @@ def test_cleanup_boundaries_scale_linearly() -> None:
 
 # Option sets the goldens were captured with (keys end in the preset name).
 _PRESETS: dict[str, dict[str, bool]] = {
-    "none": {},
+    "none": {"strip_signatures": False, "strip_tracking_pixels": False, "strip_signature_images": False},
     "default": {"strip_signatures": True, "strip_tracking_pixels": True, "strip_signature_images": True},
     "clean": {
         "strip_signatures": True,
@@ -1235,7 +1235,12 @@ _PRESETS: dict[str, dict[str, bool]] = {
         "strip_disclaimers": True,
         "strip_quoted_headers": True,
     },
-    "embed": {"embed_inline_images": True},
+    "embed": {
+        "strip_signatures": False,
+        "strip_tracking_pixels": False,
+        "strip_signature_images": False,
+        "embed_inline_images": True,
+    },
 }
 _GOLDEN = json.loads((FIXTURES / "pre_forward_fix_golden.json").read_text(encoding="utf-8"))
 

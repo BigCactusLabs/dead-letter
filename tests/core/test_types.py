@@ -77,9 +77,11 @@ def test_zone_defaults_and_metadata_copy() -> None:
 def test_convert_options_contract_defaults() -> None:
     options = ConvertOptions()
 
-    assert options.strip_signatures is False
+    assert options.strip_signatures is True
     assert options.strip_disclaimers is False
     assert options.strip_quoted_headers is False
+    assert options.strip_signature_images is True
+    assert options.strip_tracking_pixels is True
     assert options.strip_hidden_text is True
     assert options.embed_inline_images is False
     assert options.include_all_headers is False
@@ -250,8 +252,8 @@ def test_stripped_image_dataclass() -> None:
 
 def test_convert_options_image_stripping_defaults() -> None:
     opts = ConvertOptions()
-    assert opts.strip_signature_images is False
-    assert opts.strip_tracking_pixels is False
+    assert opts.strip_signature_images is True
+    assert opts.strip_tracking_pixels is True
 
 
 def test_public_core_package_exports_thread_enums() -> None:

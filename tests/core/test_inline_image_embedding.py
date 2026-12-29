@@ -447,7 +447,7 @@ def test_repeat_limit_caps_repeated_cid_across_img_a_and_conversation_zones(tmp_
         source,
         bundle_root=tmp_path / "cabinet",
         source_handling="copy",
-        options=ConvertOptions(embed_inline_images=True, thread_mode="structured"),
+        options=ConvertOptions(embed_inline_images=True, strip_signature_images=False, thread_mode="structured"),
     )
 
     assert result.success and result.markdown is not None
@@ -870,7 +870,7 @@ def test_latest_mode_ignores_dropped_quoted_cid_skips_and_preserves_quote_only_f
         source,
         bundle_root=tmp_path / "cab_latest",
         source_handling="copy",
-        options=ConvertOptions(embed_inline_images=True, thread_mode="latest"),
+        options=ConvertOptions(embed_inline_images=True, strip_signature_images=False, thread_mode="latest"),
     )
     assert res_latest.success and diag_latest is not None
     assert diag_latest["state"] == "normal"
@@ -881,7 +881,7 @@ def test_latest_mode_ignores_dropped_quoted_cid_skips_and_preserves_quote_only_f
         source,
         bundle_root=tmp_path / "cab_struct",
         source_handling="copy",
-        options=ConvertOptions(embed_inline_images=True, thread_mode="structured"),
+        options=ConvertOptions(embed_inline_images=True, strip_signature_images=False, thread_mode="structured"),
     )
     assert res_struct.success and diag_struct is not None
     assert diag_struct["state"] == "degraded"
@@ -904,7 +904,7 @@ def test_latest_mode_ignores_dropped_quoted_cid_skips_and_preserves_quote_only_f
         quote_only_src,
         bundle_root=sub_quote / "cab",
         source_handling="copy",
-        options=ConvertOptions(embed_inline_images=True, thread_mode="latest"),
+        options=ConvertOptions(embed_inline_images=True, strip_signature_images=False, thread_mode="latest"),
     )
     assert res_qo.success and diag_qo is not None
     assert diag_qo["state"] == "degraded"
@@ -1355,7 +1355,7 @@ def test_path_b_latest_mode_omits_quoted_cid_skips_and_preserves_structured_and_
         src1,
         bundle_root=sub1 / "cab_latest",
         source_handling="copy",
-        options=ConvertOptions(embed_inline_images=True, thread_mode="latest"),
+        options=ConvertOptions(embed_inline_images=True, strip_signature_images=False, thread_mode="latest"),
     )
     assert res_latest.success and res_latest.markdown is not None and diag_latest is not None
     assert "Latest reply line." in res_latest.markdown.read_text(encoding="utf-8")
@@ -1365,7 +1365,7 @@ def test_path_b_latest_mode_omits_quoted_cid_skips_and_preserves_structured_and_
         src1,
         bundle_root=sub1 / "cab_struct",
         source_handling="copy",
-        options=ConvertOptions(embed_inline_images=True, thread_mode="structured"),
+        options=ConvertOptions(embed_inline_images=True, strip_signature_images=False, thread_mode="structured"),
     )
     assert res_struct.success and diag_struct is not None
     assert any(
@@ -1398,7 +1398,7 @@ def test_path_b_latest_mode_omits_quoted_cid_skips_and_preserves_structured_and_
         src2,
         bundle_root=sub2 / "cab",
         source_handling="copy",
-        options=ConvertOptions(embed_inline_images=True, thread_mode="latest"),
+        options=ConvertOptions(embed_inline_images=True, strip_signature_images=False, thread_mode="latest"),
     )
     assert res_ol.success and diag_ol is not None
     assert diag_ol["warnings"] == []
@@ -1415,7 +1415,7 @@ def test_path_b_latest_mode_omits_quoted_cid_skips_and_preserves_structured_and_
         src3,
         bundle_root=sub3 / "cab",
         source_handling="copy",
-        options=ConvertOptions(embed_inline_images=True, thread_mode="latest"),
+        options=ConvertOptions(embed_inline_images=True, strip_signature_images=False, thread_mode="latest"),
     )
     assert res_qo.success and diag_qo is not None
     assert any(

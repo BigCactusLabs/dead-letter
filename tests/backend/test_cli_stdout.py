@@ -105,7 +105,7 @@ def test_stdout_passes_the_resolved_options(workdir: Path, monkeypatch: pytest.M
     argv = ["--preset", "clean", "--no-strip-signatures", "--thread-mode", "structured", "--allow-html-repair-on-panic"]
     assert cli.main(["convert", "a.eml", "--stdout", *argv]) == 0
     assert seen == [ConvertOptions(
-        strip_disclaimers=True, strip_quoted_headers=True, strip_tracking_pixels=True, strip_signature_images=True,
+        strip_signatures=False, strip_disclaimers=True, strip_quoted_headers=True, strip_tracking_pixels=True, strip_signature_images=True,
         thread_mode=ThreadMode.STRUCTURED, allow_html_repair_on_panic=True,
     )]
 

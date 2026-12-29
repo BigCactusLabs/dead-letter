@@ -48,13 +48,14 @@ The underlying MCP tools accept a `preset` flag that bundles common conversion o
 
 - `default` — strips signatures, tracking pixels, signature images, and hidden text (text hidden with CSS or HTML attributes, text in unreadably small fonts, and Unicode tag characters). Use for general-purpose conversion.
 - `clean` — `default` plus strips disclaimers and quoted headers. Use when producing human summaries.
-- `verbose` — includes all headers and raw HTML, and keeps hidden text. Use for forensic / troubleshooting work only.
+- `verbose` — includes all headers and raw HTML, strips nothing, and keeps hidden text. Use for forensic / troubleshooting work only.
 - `raw` — no stripping, hidden text included. Use only when the user asks for the email exactly as received.
 
 Pass non-default presets when the user's intent matches: e.g., for `/dead-letter:summarize`, use `clean`.
 
-Every MCP conversion also force-enables `allow_fallback_on_html_error` and
-`allow_html_repair_on_panic`, whatever the preset. The MCP tools therefore
+Presets control cleanup only. Separately, every MCP conversion force-enables
+`allow_fallback_on_html_error` and `allow_html_repair_on_panic`, whatever the
+preset; the CLI and Python API keep both off by default. The MCP tools therefore
 recover from broken HTML that the CLI would report as a failure, so MCP output
 can differ from the equivalent CLI run.
 

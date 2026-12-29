@@ -125,19 +125,24 @@ uvx --python 3.12 dead-letter convert exported-mail/ --output converted/run-1/
 uvx --python 3.12 dead-letter doctor
 ```
 
-CLI flags are opt-in and default to off, except `--strip-hidden-text`, which
-is on by default (`--no-strip-hidden-text` turns it off). The
-closest CLI match for the `clean` preset is:
+The CLI takes the same presets with `--preset`. Name one, because the
+result of omitting it depends on the version: up to 0.5.0 only hidden text is
+stripped, and later versions do the same as `--preset default`. For a summary:
 
 ```bash
 uvx --python 3.12 dead-letter convert message.eml --output converted/run-1/ \
-  --strip-signatures --strip-tracking-pixels --strip-signature-images \
-  --strip-disclaimers --strip-quoted-headers
+  --preset clean
 ```
 
-(The MCP server also enables HTML fallback and repair on every call; on the
-CLI pass `--allow-fallback-on-html-error --allow-html-repair-on-panic` for
-the same tolerance.)
+An explicit flag such as `--strip-disclaimers` or `--no-strip-signatures`
+overrides the preset. To keep signatures, tracking pixels and signature images,
+pass `--no-strip-signatures --no-strip-tracking-pixels
+--no-strip-signature-images`, not `--preset raw`: `raw` and `verbose` also keep
+hidden text, which can carry prompt injection.
+
+No preset turns on HTML recovery. The MCP server enables HTML fallback and
+repair on every call; on the CLI pass `--allow-fallback-on-html-error
+--allow-html-repair-on-panic` for the same tolerance.
 
 Other useful flags: `--thread-mode structured` (render quoted history and
 forwarded messages as sections), `--include-all-headers`, `--embed-inline-images`, `--dry-run`

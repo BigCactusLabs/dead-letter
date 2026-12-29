@@ -873,7 +873,9 @@ def _options(preset: str) -> Any:
     from dead_letter.core.presets import PRESETS
     from dead_letter.core.types import ConvertOptions, ThreadMode
 
-    flags: dict[str, Any] = PRESETS["default"] if preset == "default" else {}
+    # "bare" profiles conversion with hidden-text stripping as the only cleanup.
+    # Named explicitly: the ConvertOptions defaults equal the default preset.
+    flags: dict[str, Any] = PRESETS["default"] if preset == "default" else {**PRESETS["raw"], "strip_hidden_text": True}
     return ConvertOptions(**flags, thread_mode=ThreadMode.STRUCTURED)
 
 

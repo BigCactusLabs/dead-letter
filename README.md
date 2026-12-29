@@ -161,7 +161,7 @@ dead-letter doctor
 dead-letter --version
 ```
 
-`--preset` applies the same `default`, `clean`, `verbose`, and `raw` bundles as the MCP server; explicit flags and `--no-*` negations override the preset. Directory runs scan recursively for `.eml` files and skip symlinks resolving outside the input tree. With `--report`, `.dead-letter-report.json` is written to `--output` (or next to the input when `--output` is omitted).
+`--preset` applies the same `default`, `clean`, `verbose`, and `raw` bundles as the MCP server; explicit flags and `--no-*` negations override the preset. In 0.5.0, a run without `--preset` strips hidden text only; on `main` (unreleased), it equals `--preset default`, which also strips signatures, tracking pixels, and signature images. Directory runs scan recursively for `.eml` files and skip symlinks resolving outside the input tree. With `--report`, `.dead-letter-report.json` is written to `--output` (or next to the input when `--output` is omitted).
 
 `dead-letter watch` is on `main` and planned for the next release. It starts with the `.eml` files already in the folder (skip them with `--no-existing`), then converts new and modified ones once they stop changing. Sources stay put unless you pass `--delete-eml` or, with `--bundle`, `--source-handling move`. Restarting converts whatever is still in the folder again. `--json` streams one JSON object per event.
 
@@ -183,7 +183,7 @@ clean = convert("message.eml", options=ConvertOptions(
 ))
 ```
 
-`strip_hidden_text` is on by default; pass `strip_hidden_text=False` to keep hidden text. See [Quality Diagnostics](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/quality-diagnostics.md) for `stripped_hidden_text` and attachment retention counts.
+`strip_hidden_text` is on by default; pass `strip_hidden_text=False` to keep hidden text. On `main` (unreleased), `strip_signatures`, `strip_signature_images`, and `strip_tracking_pixels` are on by default too; pass `False` to keep that content. See [Quality Diagnostics](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/quality-diagnostics.md) for `stripped_hidden_text` and attachment retention counts.
 
 **Bundle conversion** (Markdown + decoded attachments + source in one directory):
 

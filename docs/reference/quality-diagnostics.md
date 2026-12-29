@@ -2,7 +2,7 @@
 title: Quality Diagnostics
 doc_type: reference
 status: canonical
-last_updated: 2026-12-28
+last_updated: 2026-12-29
 audience:
   - operators
   - maintainers
@@ -35,7 +35,7 @@ This summary is intended for operator review. It is not the raw internal convers
   - `empty_visible_html_plain_text_fallback` means the selected HTML body produced no visible Markdown (for example, blank/whitespace HTML or HTML whose content was entirely hidden or stripped), so conversion rendered the `text/plain` alternative instead with `confidence="low"` (`state="review_recommended"`).
   - Strict-mode HTML failures that do not convert do not emit diagnostics; `dead-letter diagnostics` reports `html_markdown_failed` with a hint that names the recovery flags.
 - `warnings`: list of `code`, `message`, `severity`. MCP responses use a fixed `message` for each code, and `diagnostic_warning` for a code the server does not recognize
-- `stripped_images`: list of `{category, reason, reference}` objects for images removed by `strip_signature_images` or `strip_tracking_pixels`. The key is omitted when nothing was stripped.
+- `stripped_images`: list of `{category, reason, reference}` objects for images removed by `strip_signature_images` or `strip_tracking_pixels`. The key is omitted when nothing was stripped. An image is listed because it was removed from the Markdown; with `source_handling="delete"`, the file of an inline image listed here is still kept in the bundle's `attachments/`.
   - `category`: `signature_image | tracking_pixel`
   - `reason`: detection layer that matched (e.g., `gmail_signature_wrapper`, `front_signature_wrapper`, `thunderbird_signature_wrapper`, `apple_mail_signature_wrapper`, `gmail_mail_sig_url`, `filename_pattern:logo`, `structural_boundary_extension`, `dimension_heuristic`, `hidden_image`). Filename patterns are checked in a fixed order (`logo`, `banner`, `signature`, `spacer`, `pixel`, `separator`, then social-network names, then `icon`, `badge`); when several match, the first one names the reason
   - `reference`: the image `src` or CID that was stripped. Never present in MCP responses
@@ -45,7 +45,7 @@ This summary is intended for operator review. It is not the raw internal convers
   - No-payload-echo guarantee: only the count and reason labels are reported. The stripped text is never placed in diagnostics, warnings, logs, or errors.
 - `attachments`: `{referenced, retained}` counts, populated when the message has attachments eligible for retention. The key is omitted when there are none.
   - `referenced`: attachment count before any filtering pass — this includes `filter_images` exclusions (signature-image/tracking-pixel layers), so a stripped image is still counted
-  - `retained`: attachment count written to the rendered output and bundle
+  - `retained`: attachment count written to the rendered output and bundle. With `source_handling="delete"`, also in a dry run, it includes stripped inline signature images, so it equals `referenced` when every payload was recovered
   - A `retained < referenced` gap means attachments were dropped; pair it with the `attachment_reference_without_attachments` warning, or with `attachment_discarded_with_source_deleted` when `source_handling="delete"`, for a machine-detectable signal. An attachment whose payload could not be recovered for bundle writing also reports a `mime_defect`.
 
 ## State Meanings
@@ -78,7 +78,7 @@ Warning codes emitted by the pipeline:
 - `mime_defect` — structural MIME parsing defects (e.g., malformed headers, encoding issues) recovered during parsing, including an attachment whose payload could not be recovered for bundle writing or whose decoded prefix was retained after invalid trailing base64 data
 - `attachment_parser_disagreement` — stdlib MIME parsing found more named attachments than `mailparser`; the stdlib attachments are added to mail-parser's list instead of replacing it
 - `attachment_reference_without_attachments` — rendered message body references attached files, but no retained attachments were extracted
-- `attachment_discarded_with_source_deleted` — `source_handling="delete"` removed the source `.eml`, but one or more attachment parts were discarded during conversion (`retained < referenced`), so bytes were permanently lost; severity `warning`. Not emitted on dry runs, which never delete the source or discard bytes.
+- `attachment_discarded_with_source_deleted` — `source_handling="delete"` removed the source `.eml`, but the payload of one or more attachment parts could not be recovered (`retained < referenced`, with a `mime_defect`), so bytes were permanently lost; severity `warning`. A stripped inline signature image does not cause it, because its file is [kept when the source is deleted](contracts-core.md#inline-images-when-the-source-is-deleted). Not emitted on dry runs, which never delete the source or discard bytes.
 - `calendar_summary_skipped` — one or more `text/calendar` or `application/ics` parts exceeded the 2 MiB (2,097,152 decoded bytes) parse cap, so no front matter `calendar` summary was produced for them; the attachment listing is unchanged
 - `calendar_date_unreadable` — one or more calendar `DTSTART` or `DTEND` values could not be parsed as dates. An unreadable `DTSTART` leaves its event summarized in the front matter `calendar` list without dates (a readable `DTEND` is not shown on its own); an unreadable `DTEND` drops only the end. The event's summary text is kept. A repeated `DTSTART` or `DTEND`, or a value that is not a single date (such as `VALUE=PERIOD`), is omitted without this warning
 - `html_depth_flattened` — HTML nested deeper than 512 elements or 64 blockquotes was flattened; text is kept and formatting is reduced
@@ -247,8 +247,9 @@ inline signature image. The attachment is retained; the signature image is strip
 
 `stripped_images` and `stripped_hidden_text` do not affect `state`; stripping is
 expected behavior when enabled. `stripped_images` entries correspond to assets
-removed from the retained output, so the same images may be absent from rendered
-Markdown and bundle attachment artifacts.
+removed from the rendered Markdown. Inline images among them are also absent from
+the bundle's attachment files, unless `source_handling="delete"` removed the
+source: then their files are kept.
 
 ## Thread Mode
 

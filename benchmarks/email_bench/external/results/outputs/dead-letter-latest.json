@@ -1,42 +1,42 @@
 {
   "corpus_sha256": "11b3fe480f36535aa59d68e05d9d05effde932b7c1326b20882cbd552bc35029",
   "engine": "dead-letter-latest",
-  "engine_version": "0.4.12+source",
+  "engine_version": "0.5.0+source",
   "latency_ms": {
-    "eml::mailatlas_founder_forward": 1.017,
-    "eml::mailatlas_inline_chart": 2.064,
-    "eml::mailatlas_market_map": 0.993,
-    "eml::quotequail_apple_forward": 1.454,
-    "eml::quotequail_apple_reply": 1.278,
-    "eml::quotequail_gmail_forward": 1.17,
-    "eml::quotequail_gmail_reply": 1.322,
-    "eml::quotequail_ios_mail_reply": 1.161,
-    "eml::quotequail_mailru_forward": 1.22,
-    "eml::quotequail_outlook_forward": 1.413,
-    "eml::quotequail_thunderbird_forward": 1.532,
-    "eml::quotequail_yahoo_reply": 1.338,
-    "eml::stalwart_alternative_related_image": 1.604,
-    "eml::stalwart_decoding_accessors": 1.082,
-    "eml::stalwart_fold_after_parameter_equals": 0.91,
-    "eml::stalwart_mixed_message": 1.174,
-    "eml::stalwart_mixed_pdf": 0.913,
-    "eml::stalwart_mixed_text_image_html": 1.293,
-    "eml::stalwart_multipart_basic": 1.068,
-    "eml::stalwart_nested_encoded_message": 1.111,
-    "eml::stalwart_nested_inline_message": 1.405,
-    "eml::stalwart_related_cid_inline_image": 1.867,
-    "eml::stalwart_unstructured_fields": 0.571,
-    "eml::talon_gmail": 1.457,
-    "eml::talon_hotmail": 1.22,
-    "eml::talon_mail_ru": 1.364,
-    "eml::talon_ms_outlook_2003": 1.753,
-    "eml::talon_ms_outlook_2007": 1.594,
-    "eml::talon_ms_outlook_2010": 1.544,
-    "eml::talon_thunderbird": 1.33,
-    "eml::talon_windows_mail": 1.636,
-    "eml::talon_yahoo": 1.121,
-    "eml::talon_yandex_ru": 1.266,
-    "mbox_native::mailatlas_demo": 2.424
+    "eml::mailatlas_founder_forward": 0.768,
+    "eml::mailatlas_inline_chart": 1.672,
+    "eml::mailatlas_market_map": 0.969,
+    "eml::quotequail_apple_forward": 1.728,
+    "eml::quotequail_apple_reply": 1.291,
+    "eml::quotequail_gmail_forward": 1.295,
+    "eml::quotequail_gmail_reply": 1.573,
+    "eml::quotequail_ios_mail_reply": 1.19,
+    "eml::quotequail_mailru_forward": 1.358,
+    "eml::quotequail_outlook_forward": 1.781,
+    "eml::quotequail_thunderbird_forward": 2.081,
+    "eml::quotequail_yahoo_reply": 1.681,
+    "eml::stalwart_alternative_related_image": 1.224,
+    "eml::stalwart_decoding_accessors": 0.72,
+    "eml::stalwart_fold_after_parameter_equals": 0.78,
+    "eml::stalwart_mixed_message": 0.981,
+    "eml::stalwart_mixed_pdf": 0.773,
+    "eml::stalwart_mixed_text_image_html": 1.14,
+    "eml::stalwart_multipart_basic": 0.888,
+    "eml::stalwart_nested_encoded_message": 1.027,
+    "eml::stalwart_nested_inline_message": 1.048,
+    "eml::stalwart_related_cid_inline_image": 1.163,
+    "eml::stalwart_unstructured_fields": 0.516,
+    "eml::talon_gmail": 1.686,
+    "eml::talon_hotmail": 1.293,
+    "eml::talon_mail_ru": 1.446,
+    "eml::talon_ms_outlook_2003": 2.666,
+    "eml::talon_ms_outlook_2007": 2.031,
+    "eml::talon_ms_outlook_2010": 1.891,
+    "eml::talon_thunderbird": 1.235,
+    "eml::talon_windows_mail": 2.286,
+    "eml::talon_yahoo": 1.279,
+    "eml::talon_yandex_ru": 1.198,
+    "mbox_native::mailatlas_demo": 4.299
   },
   "outputs": {
     "eml::mailatlas_founder_forward": {
@@ -57,7 +57,7 @@
     "eml::quotequail_apple_forward": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: quotequail_apple_forward.eml\nsubject: External Quote Fixture quotequail_apple_forward\nsender: sender@external-bench.example\ndate: '2024-01-01T12:00:00+00:00'\nattachments: []\n---\n\ntest\n\nblah\n\n> Begin forwarded message:\n>\n>\n>\n>\n> **From:** Foo Bar <<foo@bar.example>>\n>\n> **Subject:** **The Subject**\n>\n> **Date:** March 24, 2016 at 20:16:25 GMT+1\n>\n> **To:** John Doe <<john@doe.example>>\n>\n>\n>\n>\n> Text of the original email\n"
+      "output": "---\nsource: quotequail_apple_forward.eml\nsubject: External Quote Fixture quotequail_apple_forward\nsender: sender@external-bench.example\ndate: '2024-01-01T12:00:00+00:00'\nattachments: []\n---\n\ntest\n\nblah  \n\n> Begin forwarded message:\n>\n>\n>\n>\n> **From:** Foo Bar <<foo@bar.example>>  \n>\n> **Subject:** **The Subject**  \n>\n> **Date:** March 24, 2016 at 20:16:25 GMT+1  \n>\n> **To:** John Doe <<john@doe.example>>  \n>\n>\n>\n>\n> Text of the original email\n"
     },
     "eml::quotequail_apple_reply": {
       "error": null,
@@ -92,7 +92,7 @@
     "eml::quotequail_thunderbird_forward": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: quotequail_thunderbird_forward.eml\nsubject: External Quote Fixture quotequail_thunderbird_forward\nsender: sender@external-bench.example\ndate: '2024-01-01T12:00:00+00:00'\nattachments: []\n---\n\n-------- Forwarded Message --------\n\n| Subject: | Re: Example subject                                          |\n| -------- | ------------------------------------------------------------ |\n| Date:    | Tue, 3 May 2016 14:54:27 +0200 (CEST)                        |\n| From:    | John Doe [<johndoe@example.com>](mailto:johndoe@example.com) |\n| To:      | Foo Bar [<foobar@example.com>](mailto:foobar@example.com)    |\n\nDear John,\n\nThis is a test.\n"
+      "output": "---\nsource: quotequail_thunderbird_forward.eml\nsubject: External Quote Fixture quotequail_thunderbird_forward\nsender: sender@external-bench.example\ndate: '2024-01-01T12:00:00+00:00'\nattachments: []\n---\n\n-------- Forwarded Message --------\n\n| Subject: | Re: Example subject                                           |\n| -------- | ------------------------------------------------------------- |\n| Date:    | Tue, 3 May 2016 14:54:27 +0200 (CEST)                         |\n| From:    | John Doe [\\<johndoe@example.com>](mailto:johndoe@example.com) |\n| To:      | Foo Bar [\\<foobar@example.com>](mailto:foobar@example.com)    |\n\nDear John,\n\nThis is a test.\n"
     },
     "eml::quotequail_yahoo_reply": {
       "error": null,
@@ -102,12 +102,12 @@
     "eml::stalwart_alternative_related_image": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: stalwart_alternative_related_image.eml\nsubject: ''\nsender: unknown\ndate: null\nattachments: []\n---\n\nhtml\n"
+      "output": "---\nsource: stalwart_alternative_related_image.eml\nsubject: ''\nsender: unknown\ndate: null\nattachments:\n- attachment-5.png\n---\n\nhtml\n"
     },
     "eml::stalwart_decoding_accessors": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: stalwart_decoding_accessors.eml\nsubject: ''\nsender: unknown\ndate: null\nattachments: []\n---\n\ncafé soft break\n"
+      "output": "---\nsource: stalwart_decoding_accessors.eml\nsubject: ''\nsender: unknown\ndate: null\nattachments:\n- attachment-3.bin\n---\n\ncafé soft break\n"
     },
     "eml::stalwart_fold_after_parameter_equals": {
       "error": null,
@@ -122,12 +122,12 @@
     "eml::stalwart_mixed_pdf": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: stalwart_mixed_pdf.eml\nsubject: ''\nsender: unknown\ndate: null\nattachments: []\n---\n\ntext\n"
+      "output": "---\nsource: stalwart_mixed_pdf.eml\nsubject: ''\nsender: unknown\ndate: null\nattachments:\n- attachment-3.pdf\n---\n\ntext\n"
     },
     "eml::stalwart_mixed_text_image_html": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: stalwart_mixed_text_image_html.eml\nsubject: ''\nsender: unknown\ndate: null\nattachments: []\n---\n\nfirst\n\nthird\n"
+      "output": "---\nsource: stalwart_mixed_text_image_html.eml\nsubject: ''\nsender: unknown\ndate: null\nattachments:\n- attachment-3.png\n---\n\nfirst\n\nthird\n"
     },
     "eml::stalwart_multipart_basic": {
       "error": null,
@@ -162,12 +162,12 @@
     "eml::talon_hotmail": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: talon_hotmail.eml\nsubject: External Quote Fixture talon_hotmail\nsender: sender@external-bench.example\ndate: '2024-01-01T12:00:00+00:00'\nattachments: []\n---\n\nHi. I am fine.\n\nThanks,\n\nAlex\n\n---\n"
+      "output": "---\nsource: talon_hotmail.eml\nsubject: External Quote Fixture talon_hotmail\nsender: sender@external-bench.example\ndate: '2024-01-01T12:00:00+00:00'\nattachments: []\n---\n\nHi. I am fine.\n\nThanks,\n\nAlex  \n\n---\n\nDate: Thu, 26 Jun 2014 13:53:45 +0400  \nSubject: Test message  \nFrom: abc@example.com  \nTo: alex.l@example.com  \n\nHello! How are you?\n\nThanks,\n\nSasha.\n"
     },
     "eml::talon_mail_ru": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: talon_mail_ru.eml\nsubject: External Quote Fixture talon_mail_ru\nsender: sender@external-bench.example\ndate: '2024-01-01T12:00:00+00:00'\nattachments: []\n---\n\nHi. I am fine.\n\nThanks,\nAlex\n"
+      "output": "---\nsource: talon_mail_ru.eml\nsubject: External Quote Fixture talon_mail_ru\nsender: sender@external-bench.example\ndate: '2024-01-01T12:00:00+00:00'\nattachments: []\n---\n\nHi. I am fine.\n\nThanks,  \nAlex\n"
     },
     "eml::talon_ms_outlook_2003": {
       "error": null,
@@ -187,7 +187,7 @@
     "eml::talon_thunderbird": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: talon_thunderbird.eml\nsubject: External Quote Fixture talon_thunderbird\nsender: sender@external-bench.example\ndate: '2024-01-01T12:00:00+00:00'\nattachments: []\n---\n\nHi. I am fine.\n\nThanks,\nAlex\n"
+      "output": "---\nsource: talon_thunderbird.eml\nsubject: External Quote Fixture talon_thunderbird\nsender: sender@external-bench.example\ndate: '2024-01-01T12:00:00+00:00'\nattachments: []\n---\n\nHi. I am fine.  \n\nThanks,  \nAlex\n"
     },
     "eml::talon_windows_mail": {
       "error": null,
@@ -202,7 +202,7 @@
     "eml::talon_yandex_ru": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: talon_yandex_ru.eml\nsubject: External Quote Fixture talon_yandex_ru\nsender: sender@external-bench.example\ndate: '2024-01-01T12:00:00+00:00'\nattachments: []\n---\n\nHi. I am fine.\n\nThanks,\nAlex\n"
+      "output": "---\nsource: talon_yandex_ru.eml\nsubject: External Quote Fixture talon_yandex_ru\nsender: sender@external-bench.example\ndate: '2024-01-01T12:00:00+00:00'\nattachments: []\n---\n\nHi. I am fine.  \n\nThanks,  \nAlex\n"
     },
     "mbox_native::mailatlas_demo": {
       "error": null,
@@ -221,7 +221,7 @@
     "mailatlas_founder_forward": 202,
     "mailatlas_inline_chart": 93,
     "mailatlas_market_map": 174,
-    "quotequail_apple_forward": 139,
+    "quotequail_apple_forward": 142,
     "quotequail_apple_reply": 61,
     "quotequail_gmail_forward": 118,
     "quotequail_gmail_reply": 61,
@@ -230,26 +230,26 @@
     "quotequail_outlook_forward": 63,
     "quotequail_thunderbird_forward": 165,
     "quotequail_yahoo_reply": 81,
-    "stalwart_alternative_related_image": 29,
-    "stalwart_decoding_accessors": 32,
+    "stalwart_alternative_related_image": 34,
+    "stalwart_decoding_accessors": 37,
     "stalwart_fold_after_parameter_equals": 32,
     "stalwart_mixed_message": 39,
-    "stalwart_mixed_pdf": 28,
-    "stalwart_mixed_text_image_html": 32,
+    "stalwart_mixed_pdf": 33,
+    "stalwart_mixed_text_image_html": 37,
     "stalwart_multipart_basic": 30,
     "stalwart_nested_encoded_message": 39,
     "stalwart_nested_inline_message": 39,
     "stalwart_related_cid_inline_image": 47,
     "stalwart_unstructured_fields": 31,
     "talon_gmail": 63,
-    "talon_hotmail": 64,
-    "talon_mail_ru": 63,
+    "talon_hotmail": 113,
+    "talon_mail_ru": 64,
     "talon_ms_outlook_2003": 72,
     "talon_ms_outlook_2007": 71,
     "talon_ms_outlook_2010": 71,
-    "talon_thunderbird": 65,
+    "talon_thunderbird": 67,
     "talon_windows_mail": 63,
     "talon_yahoo": 63,
-    "talon_yandex_ru": 65
+    "talon_yandex_ru": 67
   }
 }

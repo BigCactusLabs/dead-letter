@@ -898,14 +898,14 @@ def test_content_flags_reach_the_converter(workdir: Path, run_watch) -> None:
     texts = {}
     for name, flags in {
         "plain": [], "clean": ["--preset", "clean"], "override": ["--preset", "clean", "--no-strip-signatures"],
-        "flag": ["--strip-signatures"],
+        "keep": ["--no-strip-signatures"],
     }.items():
         run = run_watch("in", "--output", name, "--json", *flags, script=existing(1))
         assert run.code == 130
         assert run.events[0]["preset"] == ("clean" if "clean" in flags else None)
         texts[name] = (workdir / name / "note.md").read_text(encoding="utf-8")
-    assert "Example Corp" in texts["plain"] and "Example Corp" in texts["override"]
-    assert "Example Corp" not in texts["clean"] and "Example Corp" not in texts["flag"]
+    assert "Example Corp" in texts["keep"] and "Example Corp" in texts["override"]
+    assert "Example Corp" not in texts["clean"] and "Example Corp" not in texts["plain"]
     assert all("Hello" in text for text in texts.values())
 
 

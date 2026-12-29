@@ -172,15 +172,32 @@ def _add_cleanup_flags(parser: argparse.ArgumentParser) -> None:
     cleanup = parser.add_argument_group("Content cleanup")
     cleanup.add_argument(
         "--preset", choices=list(PRESET_NAMES), default=None,
-        help="Flag bundle; an explicit --flag or --no-flag overrides it. '--preset default' strips signatures, "
-             "tracking pixels and signature images, which are kept when --preset is omitted. Unlike the MCP "
-             "server, no preset enables --allow-fallback-on-html-error or --allow-html-repair-on-panic.",
+        help="Flag bundle; an explicit --flag or --no-flag overrides it. Omitting --preset equals '--preset default': "
+             "signatures, tracking pixels, signature images and hidden text are stripped. To keep one of them, pass its "
+             "--no-strip-... flag; the others, --strip-hidden-text included, stay on. '--preset verbose' and "
+             "'--preset raw' turn off all stripping, hidden text included. No preset enables "
+             "--allow-fallback-on-html-error or --allow-html-repair-on-panic.",
     )
-    cleanup.add_argument("--strip-signatures", action=argparse.BooleanOptionalAction, default=None)
-    cleanup.add_argument("--strip-disclaimers", action=argparse.BooleanOptionalAction, default=None)
-    cleanup.add_argument("--strip-quoted-headers", action=argparse.BooleanOptionalAction, default=None)
-    cleanup.add_argument("--strip-signature-images", action=argparse.BooleanOptionalAction, default=None)
-    cleanup.add_argument("--strip-tracking-pixels", action=argparse.BooleanOptionalAction, default=None)
+    cleanup.add_argument(
+        "--strip-signatures", action=argparse.BooleanOptionalAction, default=None,
+        help="Remove signature text; on by default, off with --preset verbose or raw.",
+    )
+    cleanup.add_argument(
+        "--strip-disclaimers", action=argparse.BooleanOptionalAction, default=None,
+        help="Remove trailing disclaimers; off by default, on with --preset clean.",
+    )
+    cleanup.add_argument(
+        "--strip-quoted-headers", action=argparse.BooleanOptionalAction, default=None,
+        help="Remove the attribution line of quoted replies; off by default, on with --preset clean.",
+    )
+    cleanup.add_argument(
+        "--strip-signature-images", action=argparse.BooleanOptionalAction, default=None,
+        help="Remove signature logos and icons; on by default, off with --preset verbose or raw.",
+    )
+    cleanup.add_argument(
+        "--strip-tracking-pixels", action=argparse.BooleanOptionalAction, default=None,
+        help="Remove tracking pixels; on by default, off with --preset verbose or raw.",
+    )
     cleanup.add_argument(
         "--strip-hidden-text", action=argparse.BooleanOptionalAction, default=None,
         help="Remove CSS/HTML-hidden text and Unicode tag characters (prompt-injection defence); on by default, "
@@ -345,7 +362,9 @@ def _content_options(args: argparse.Namespace) -> ConvertOptions:
 def _to_core_options(args: argparse.Namespace) -> ConvertOptions:
     return replace(
         _content_options(args),
-        delete_eml=args.delete_eml and not args.dry_run,
+        # Kept for a dry run, which deletes nothing: core uses it to preview the
+        # inline images that a deleting run embeds.
+        delete_eml=args.delete_eml,
         dry_run=args.dry_run,
         report=args.report,
     )
@@ -417,7 +436,8 @@ def _write_cli_report(
     ]
     report = build_report(
         entries=entries,
-        options=options,
+        # A dry run deletes nothing, and its report says so.
+        options=replace(options, delete_eml=options.delete_eml and not options.dry_run),
         job_id="cli",
         job_status=_report_status(results),
         duration_ms=duration_ms,

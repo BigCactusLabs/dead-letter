@@ -108,7 +108,7 @@ def test_mismatched_import_rejected_before_message_conversion(tmp_path, monkeypa
         source.write_bytes(source.read_bytes().replace(b"Body 2", b"Body X"))
         os.utime(source, ns=(saved.st_atime_ns, saved.st_mtime_ns))
     elif change == "options":
-        kwargs["options"] = ConvertOptions(strip_signatures=True)
+        kwargs["options"] = ConvertOptions(strip_signatures=False)
     elif change == "limits":
         kwargs["limits"] = MboxLimits(max_message_bytes=128)
     elif change == "worker":

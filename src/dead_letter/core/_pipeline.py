@@ -608,7 +608,7 @@ def _tag_cid_elements(
                 else data_uris.keys() | skip_map.keys()
             )
             if resolved in valid_cids:
-                targets.append((node, url_attr, match.group("scheme"), match.group("target"), resolved))
+                targets.append((node, url_attr, match.group("scheme"), target_raw, resolved))
     if not targets:
         return html, "", {}
     # Scan concatenated text-only nodes separately from attributes so dropped
@@ -1555,12 +1555,19 @@ def _build_pipeline_snapshot(
     include_attachment_payloads: bool = True,
     parsed: ParsedEmail | None = None,
     _reports: _ReportContext | None = None,
+    preserve_stripped_inline_attachments: bool = False,
+    preserve_cid_images: bool = False,
 ) -> tuple[ConvertResult, ParsedEmail, RenderedMarkdown, dict[str, Any] | None, ThreadedContent]:
     """Run normalization once, also returning the pre-render zones.
 
     A supplied ParsedEmail comes from the shared MIME parser. Conversion callers
     still use the four-value compatibility wrapper below. Neither path writes.
     ``_reports`` is set only for an attached message rendered inside another.
+
+    Two flags protect inline images whose source file the caller deletes:
+    ``preserve_stripped_inline_attachments`` keeps the attachment of a stripped
+    ``cid:`` image (the image itself is still removed, never embedded), and
+    ``preserve_cid_images`` keeps the ``cid:`` images so they can be embedded.
     """
     if parsed is None:
         parsed = parse_eml(source, **_parse_options(options, include_attachment_payloads))
@@ -1594,6 +1601,7 @@ def _build_pipeline_snapshot(
             strip_signature_images=options.strip_signature_images,
             strip_tracking_pixels=options.strip_tracking_pixels,
             hidden_text_stats=hidden_text_stats if share_tree else None,
+            preserve_cid_images=preserve_cid_images,
         )
     elif filtered_html_body and hidden_text_stats is not None:
         filtered_html_body = strip_hidden_html(filtered_html_body, hidden_text_stats)
@@ -1644,7 +1652,7 @@ def _build_pipeline_snapshot(
         # Filtering removes image occurrences, not necessarily the whole asset.
         # A body image may share a CID with a removed signature image.
         stripped_cids -= remaining_cids
-    if stripped_cids:
+    if stripped_cids and not preserve_stripped_inline_attachments:
         parsed = _exclude_stripped_inline_attachments(parsed, stripped_cids=stripped_cids)
 
     # Sanitize the filtered HTML once here; downstream helpers that consume this
@@ -2107,6 +2115,9 @@ def _attached_message_section(
             include_attachment_payloads=False,
             parsed=embedded,
             _reports=reports,
+            # Never the outer message's: nothing here is embedded or written.
+            preserve_stripped_inline_attachments=False,
+            preserve_cid_images=False,
         )
     except (RuntimeError, ValueError):
         # Report text and fallback counts of a message that is not shown are not charged.
@@ -2153,19 +2164,26 @@ def _build_rendered_markdown(
     *,
     include_attachment_payloads: bool = True,
     parsed: ParsedEmail | None = None,
+    preserve_stripped_inline_attachments: bool = False,
+    preserve_cid_images: bool = False,
 ) -> tuple[ConvertResult, ParsedEmail, RenderedMarkdown, dict[str, Any] | None]:
     result, parsed, rendered, diagnostics, _threaded = _build_pipeline_snapshot(
         source, options, include_attachment_payloads=include_attachment_payloads, parsed=parsed,
+        preserve_stripped_inline_attachments=preserve_stripped_inline_attachments,
+        preserve_cid_images=preserve_cid_images,
     )
     return result, parsed, rendered, diagnostics
 
 
-def _run_pipeline(source: Path, options: ConvertOptions, parsed: ParsedEmail) -> tuple[ConvertResult, str]:
+def _run_pipeline(
+    source: Path, options: ConvertOptions, parsed: ParsedEmail, *, preserve_cid_images: bool = False,
+) -> tuple[ConvertResult, str]:
     result, _parsed, rendered, _diagnostics = _build_rendered_markdown(
         source,
         options,
         include_attachment_payloads=False,
         parsed=parsed,
+        preserve_cid_images=preserve_cid_images,
     )
     return result, serialize_markdown(rendered)
 
@@ -2592,7 +2610,7 @@ def render_eml_to_markdown(
 
 
 def _render_source(
-    source: Path, options: ConvertOptions, admission: _Admission | None = None,
+    source: Path, options: ConvertOptions, admission: _Admission | None = None, *, preserve_cid_images: bool = False,
 ) -> tuple[ConvertResult, str, os.stat_result] | None:
     """Read, parse and render ``source`` in memory; None if it is not the admitted file."""
     read = _read_source(source, admission)
@@ -2601,7 +2619,7 @@ def _render_source(
     raw, opened = read
     parsed = parse_eml_bytes(raw, source=source, _source_resolved=True, **_parse_options(options, False))
     del raw, read
-    result, markdown_document = _run_pipeline(source, options, parsed)
+    result, markdown_document = _run_pipeline(source, options, parsed, preserve_cid_images=preserve_cid_images)
     return result, markdown_document, opened
 
 
@@ -2904,6 +2922,9 @@ def _convert(
     if not _verify_admission_path(source, admission):
         assert admission is not None
         return _admission_failure(admission, opts)
+    # Deleting the source leaves the note as the only copy of an embedded image.
+    # Set before the dry-run reset below, so a dry run previews the same result.
+    preserve_cid_images = bool(opts.delete_eml and opts.embed_inline_images)
     if opts.dry_run and opts.delete_eml:
         opts = replace(opts, delete_eml=False)
     created_target: Path | None = None
@@ -2920,7 +2941,7 @@ def _convert(
                 pass
 
     try:
-        rendered = _render_source(source, opts, admission)
+        rendered = _render_source(source, opts, admission, preserve_cid_images=preserve_cid_images)
         if rendered is None:
             assert admission is not None
             return _admission_failure(admission, opts)
@@ -3085,7 +3106,9 @@ def _convert_to_bundle_with_diagnostics(
         # Only a copy keeps the bytes: the artifact is what was parsed, not a re-read.
         source_bytes = raw if copying else None
         del raw
-        result, parsed, rendered, diagnostics = _build_rendered_markdown(source, opts, parsed=parsed)
+        result, parsed, rendered, diagnostics = _build_rendered_markdown(
+            source, opts, parsed=parsed, preserve_stripped_inline_attachments=source_handling == "delete",
+        )
         attachment_counts = diagnostics.get("attachments") if diagnostics is not None else None
         if (
             source_handling == "delete"

@@ -225,7 +225,7 @@ def test_family_deduplication_counts_dead_letter_presets_once(analysis: dict[str
     assert [f["family"] for f in sweep["families"]] == ["dead-letter", "x", "y", "z"]
 
     committed = {f["family"]: f for f in analysis["simplex"]["interior"]["families"]}
-    assert committed["dead-letter"]["engines"] == ["dead-letter-structured", "dead-letter-library"]
+    assert committed["dead-letter"]["engines"] == ["dead-letter-library", "dead-letter-structured"]
     assert "dead-letter-latest" not in json.dumps(analysis["simplex"])
 
 

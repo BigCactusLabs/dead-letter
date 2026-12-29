@@ -785,5 +785,5 @@ def test_strip_signatures_keeps_escaped_delimiter_without_option() -> None:
         content="Thanks.\n\n\\--\nAlice Smith",
         source_kind="html",
     )
-    cleaned = cleanup_zones([zone], ConvertOptions())
+    cleaned = cleanup_zones([zone], ConvertOptions(strip_signatures=False))
     assert cleaned[0].content == "Thanks.\n\n\\--\nAlice Smith"

@@ -20,8 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as `name` and never gives an `address`. Encoded words labeled `punycode`, `idna`
   or `undefined` are read as UTF-8, as in the subject.
 - `ConvertOptions.from_preset()` applies the presets of the CLI and MCP server in
-  Python, with strictly typed overrides. `ConvertOptions()` defaults are
-  unchanged.
+  Python, with strictly typed overrides.
 - `iter_convert_dir()` yields the results of `convert_dir()` one file at a time.
   Stopping early leaves the remaining files untouched. The directory is listed at
   the call, which also reads the first 4 bytes of each `._*.eml` file. A file
@@ -83,9 +82,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `empty_visible_html_plain_text_fallback` (or
   `attached_message_empty_visible_html_plain_text_fallback` for attached
   messages) across core, CLI, and redacted MCP diagnostics.
+- Removing a tracking pixel, a signature image or hidden text no longer turns
+  escaped text inside an SVG or MathML `<style>`, `<script>` or similar element,
+  which no mail client shows, into visible links and images in the Markdown.
 
 ### Changed
 
+- **Breaking:** cleanup is on by default everywhere. `strip_signatures`,
+  `strip_tracking_pixels` and `strip_signature_images` now default to `True` in
+  `ConvertOptions` (and in `BARE_FLAGS`), as `strip_hidden_text` already did, so
+  Python calls and `dead-letter convert`, `watch` and `diagnostics` without
+  `--preset` give the output of the `default` preset, which MCP already used.
+  `ConvertOptions() == ConvertOptions.from_preset("default")`. To keep
+  signatures, tracking pixels and signature images as before, pass
+  `--no-strip-signatures --no-strip-tracking-pixels --no-strip-signature-images`,
+  or set the three `ConvertOptions` fields to `False`. Do not use `--preset raw`
+  for this: it also turns off the hidden-text defence. A `--mbox-resume` journal
+  written by an earlier version is refused with `mbox_resume_mismatch`; start
+  such an import again in a new output directory.
+- The `default`, `clean`, `verbose` and `raw` presets now name every
+  preset-controlled flag instead of inheriting some from the bare defaults; what
+  each preset does is unchanged. HTML recovery (`allow_fallback_on_html_error`,
+  `allow_html_repair_on_panic`) is a separate policy that no preset sets: opt-in
+  in Python and the CLI, always on in MCP.
+- Inline images are no longer lost silently when the source is deleted.
+  `convert_to_bundle(..., source_handling="delete")` still strips an inline
+  signature image from `message.md` but keeps its file in `attachments/`;
+  `attachment_discarded_with_source_deleted` now means a payload could not be
+  recovered. Flat conversion with `delete_eml=True` and
+  `embed_inline_images=True` (`--delete-eml --embed-inline-images`) exempts
+  `cid:` images from signature-image stripping, so they are embedded. Remote
+  logos, tracking pixels and hidden text are stripped as before, and a dry run
+  previews the same result.
 - **Breaking:** `watch` is now a CLI subcommand: to convert a path with that
   exact name, use `dead-letter ./watch` or `dead-letter convert watch`.
 - `dead-letter doctor` checks only the Python version, core dependencies and the

@@ -2,7 +2,7 @@
 title: dead-letter CLI Contract
 doc_type: reference
 status: canonical
-last_updated: 2026-12-28
+last_updated: 2026-12-29
 audience:
   - maintainers
   - contributors
@@ -46,14 +46,14 @@ Options:
 - `--thread-order {oldest-first,latest-first}` — section order in `structured` mode; defaults to `oldest-first` (no effect when `--thread-mode latest`)
 
 Preset-controlled flags. Each has a `--no-` form (`--no-strip-signatures`), and
-an explicit flag of either form overrides the preset. Without a preset all are
-off, except `--strip-hidden-text`:
+an explicit flag of either form overrides the preset. All are off without a
+preset, except the four marked as on:
 
-- `--strip-signatures`
+- `--strip-signatures` (default on)
 - `--strip-disclaimers`
 - `--strip-quoted-headers`
-- `--strip-signature-images`
-- `--strip-tracking-pixels`
+- `--strip-signature-images` (default on)
+- `--strip-tracking-pixels` (default on)
 - `--strip-hidden-text` / `--no-strip-hidden-text` (default on)
 - `--embed-inline-images`
 - `--include-all-headers`
@@ -64,7 +64,7 @@ Other flags (off unless given):
 - `--no-calendar-summary`
 - `--allow-fallback-on-html-error`
 - `--allow-html-repair-on-panic`
-- `--delete-eml`
+- `--delete-eml` — delete each source `.eml` after its successful conversion; see [Inline images with `--delete-eml`](#inline-images-with---delete-eml)
 - `--dry-run`
 - `--json` — machine-readable result; see [JSON output](#json-output)
 - `--stdout` — print the Markdown of one `.eml` file, or of the message on stdin; see [Markdown on stdout](#markdown-on-stdout)
@@ -91,20 +91,45 @@ The CLI and the [MCP server](contracts-mcp.md) share one preset table
 
 | Preset | Flags on |
 | --- | --- |
-| none (bare CLI) | `--strip-hidden-text` |
-| `default` | `--strip-signatures`, `--strip-tracking-pixels`, `--strip-signature-images`, `--strip-hidden-text` |
+| none, or `default` | `--strip-signatures`, `--strip-tracking-pixels`, `--strip-signature-images`, `--strip-hidden-text` |
 | `clean` | `default` plus `--strip-disclaimers`, `--strip-quoted-headers` |
-| `verbose` | `--include-all-headers`, `--include-raw-html`; hidden text is kept |
-| `raw` | none; hidden text is kept |
+| `verbose` | `--include-all-headers`, `--include-raw-html`; nothing is stripped, and hidden text is kept |
+| `raw` | none; nothing is stripped, and hidden text is kept |
 
-- `--preset default` is not the same as omitting `--preset`: it is the MCP
-  default, and it strips signatures, tracking pixels and signature images that
-  the bare CLI keeps.
-- `verbose` and `raw` turn off the prompt-injection defence. Add
-  `--strip-hidden-text` to keep it on.
-- MCP always enables HTML recovery. The CLI never does so through a preset:
-  `--allow-fallback-on-html-error` and `--allow-html-repair-on-panic` stay
-  opt-in.
+- Omitting `--preset` equals `--preset default` for `convert`, `watch` and
+  `diagnostics`. The Python `ConvertOptions()` defaults and the MCP default
+  preset clean up the same way.
+- With `--json`, `preset` is still `null` when `--preset` is omitted: it echoes
+  the argument. The defaults that then apply are those of `default`.
+- `verbose` and `raw` turn off all stripping, including the prompt-injection
+  defence. Add `--strip-hidden-text` to keep it on.
+- Presets never control HTML recovery. `--allow-fallback-on-html-error` and
+  `--allow-html-repair-on-panic` stay opt-in with every preset. The MCP server
+  [turns both on](contracts-mcp.md#mcp-only-constraints) by itself.
+
+##### Keeping signatures, pixels and signature images
+
+Up to 0.5.0, a run without `--preset` stripped hidden text only. To get that
+output again, turn off the other three flags:
+
+```bash
+dead-letter convert mail.eml \
+  --no-strip-signatures --no-strip-tracking-pixels --no-strip-signature-images
+```
+
+Do **not** use `--preset raw` for this. It also turns off `--strip-hidden-text`,
+the defence against hidden prompt-injection text.
+
+##### Inline images with `--delete-eml`
+
+`--delete-eml` with `--embed-inline-images` keeps inline (`cid:`) images that
+signature-image stripping would remove, so that they are embedded in the note
+before their only other copy is deleted. Remote signature logos, tracking pixels
+and hidden text are still stripped, `--strip-signatures` still removes everything
+after a signature delimiter line, and the embedding allowlist and size limits
+still apply. `--dry-run` converts by the same rule and deletes nothing. The full
+rule, with bundles, is in the
+[core contract](contracts-core.md#inline-images-when-the-source-is-deleted).
 
 #### Markdown on stdout
 
@@ -385,7 +410,7 @@ Options:
 - `--source-handling {copy,move}` — bundle mode only: copy (default) or move each source `.eml` into its bundle
 - `--no-existing` — skip the files present at startup and convert only new or modified ones
 - `--dry-run` — convert without writing output or changing sources
-- `--delete-eml` — flat mode only: delete each source `.eml` after its successful conversion
+- `--delete-eml` — flat mode only: delete each source `.eml` after its successful conversion; with `--embed-inline-images`, inline signature images are [embedded, not stripped](#inline-images-with---delete-eml)
 - `--json` — print events as JSON; see [Watch events](#watch-events)
 
 The content flags are those of `convert`, with the same defaults and

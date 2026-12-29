@@ -97,6 +97,8 @@ def _message(content: str, subtype: str, *, logo: bool = False) -> EmailMessage:
 
 
 def _convert(tmp_path: Path, message: EmailMessage, **options: object) -> str:
+    # The inline part is named "logo", which signature-image stripping would remove.
+    options = {"strip_signature_images": False, **options}
     source = tmp_path / "m.eml"
     source.write_bytes(message.as_bytes())
     result = convert(source, output=tmp_path / "m.md", options=ConvertOptions(**options))  # type: ignore[arg-type]
@@ -675,7 +677,10 @@ def test_a_reference_put_together_from_alt_text_is_not_embedded(tmp_path: Path, 
     assert f"![z]({_DATA_URI})" in body
     if "q" not in _images(body):
         assert text in _squash(body)
-    bundle = convert_to_bundle(tmp_path / "m.eml", bundle_root=tmp_path / f"{cut}", source_handling="copy")
+    bundle = convert_to_bundle(
+        tmp_path / "m.eml", bundle_root=tmp_path / f"{cut}", source_handling="copy",
+        options=ConvertOptions(strip_signature_images=False),
+    )
     assert bundle.markdown is not None
     assert _body(bundle.markdown).count("logo") == body.count("logo") + 1
 
@@ -1003,7 +1008,7 @@ def test_embedding_keeps_raw_html_as_it_was(tmp_path: Path) -> None:
     source.write_bytes(_message(_CID_HTML, "html", logo=True).as_bytes())
     outputs = []
     for embed in (False, True):
-        options = ConvertOptions(include_raw_html=True, embed_inline_images=embed)
+        options = ConvertOptions(include_raw_html=True, embed_inline_images=embed, strip_signature_images=False)
         result = convert(source, output=tmp_path / f"{embed}.md", options=options)
         assert result.output is not None
         outputs.append(result.output.read_text(encoding="utf-8").split("\n---\n", 1)[0])
@@ -1034,7 +1039,10 @@ def test_bundle_keeps_literal_references(tmp_path: Path) -> None:
     source = tmp_path / "m.eml"
     source.write_bytes(_message(_CID_HTML, "html", logo=True).as_bytes())
 
-    bundle = convert_to_bundle(source, bundle_root=tmp_path / "out", source_handling="copy")
+    bundle = convert_to_bundle(
+        source, bundle_root=tmp_path / "out", source_handling="copy",
+        options=ConvertOptions(strip_signature_images=False),
+    )
 
     assert bundle.markdown is not None
     body = _body(bundle.markdown)

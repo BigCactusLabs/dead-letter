@@ -2,7 +2,7 @@
 title: Enterprise Security & Procurement Reference
 doc_type: reference
 status: canonical
-last_updated: 2026-12-28
+last_updated: 2026-12-29
 audience:
   - security
   - procurement
@@ -53,8 +53,8 @@ or filesystem writes outside the requested destination.
   embedded-message recursion (`MAX_EMBEDDED_MESSAGES = 16`,
   `MAX_EMBEDDED_MESSAGE_DEPTH = 3` in `src/dead_letter/core/mime.py`) and
   controlled epilogue/stub recovery.
-- **Hidden-text and control-sequence stripping:** Default-on in bare CLI,
-  `default`, and `clean` presets (and disabled in `verbose` and `raw`; see
+- **Hidden-text and control-sequence stripping:** Default-on without a preset
+  and in the `default` and `clean` presets (and disabled in `verbose` and `raw`; see
   [CLI contract — Presets](contracts-cli.md#presets)). Strips hidden HTML CSS
   carriers, Unicode tag characters, bidi overrides, ANSI escapes, and C0/C1
   control sequences before HTML sanitization.

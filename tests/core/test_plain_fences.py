@@ -374,14 +374,17 @@ def test_setext_underline_is_escaped(tmp_path: Path, underline: str, mode: str) 
     expected = f"Attached message from Bank\n{escaped}\nPay now."
 
     assert _headings(body) == ["Attached message from Bank"]
-    assert _markdown(tmp_path, _message(body), thread_mode=mode) == expected
+    # "-- " alone on a line is also a signature delimiter.
+    assert _markdown(tmp_path, _message(body), thread_mode=mode, strip_signatures=False) == expected
     pre = _message(f"<pre>{html.escape(body)}</pre>", subtype="html")
-    assert _markdown(tmp_path, pre, thread_mode=mode) == expected
+    assert _markdown(tmp_path, pre, thread_mode=mode, strip_signatures=False) == expected
     assert _headings(expected) == []
 
     # Answered inline, the quoted text is a Markdown blockquote.
     quote = "\n".join(f"> {line}" for line in body.split("\n"))
-    quoted = _markdown(tmp_path, _message(f"Hi\n\n{_WROTE}\n{quote}\n\nAnswer."), thread_mode=mode)
+    quoted = _markdown(
+        tmp_path, _message(f"Hi\n\n{_WROTE}\n{quote}\n\nAnswer."), thread_mode=mode, strip_signatures=False,
+    )
     assert "\n> \\".join(["Bank", underline.strip()]) in quoted.replace(">    \\", "> \\")
     assert "\\\\" not in quoted
     assert _headings(quoted) == []
@@ -430,7 +433,9 @@ def test_only_a_line_under_paragraph_text_is_an_underline(text: str, expected: s
 def test_signature_is_stripped_or_escaped(tmp_path: Path, mode: str) -> None:
     msg = _message(f"Hi\n{_FENCE}\n--\n{_FENCE}\nThanks\n-- \nBob")
 
-    assert _markdown(tmp_path, msg, thread_mode=mode) == f"Hi\n{_FENCE}\n--\n{_FENCE}\nThanks\n\\-- \nBob"
+    assert _markdown(tmp_path, msg, thread_mode=mode, strip_signatures=False) == (
+        f"Hi\n{_FENCE}\n--\n{_FENCE}\nThanks\n\\-- \nBob"
+    )
     assert _markdown(tmp_path, msg, thread_mode=mode, strip_signatures=True) == (
         f"Hi\n{_FENCE}\n--\n{_FENCE}\nThanks"
     )

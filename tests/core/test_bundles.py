@@ -152,7 +152,12 @@ def test_convert_to_bundle_extracts_inline_and_calendar_attachments(
 ) -> None:
     source = copy_fixture(fixture_name)
 
-    result = convert_to_bundle(source, bundle_root=tmp_path / "cabinet", source_handling="copy")
+    result = convert_to_bundle(
+        source,
+        bundle_root=tmp_path / "cabinet",
+        source_handling="copy",
+        options=ConvertOptions(strip_signature_images=False),
+    )
 
     assert result.success is True
     assert [path.name for path in result.attachments] == [attachment_name]
@@ -263,7 +268,7 @@ def test_convert_to_bundle_keeps_unreferenced_inline_image_attachment(tmp_path: 
     assert diagnostics["attachments"] == {"referenced": 1, "retained": 1}
 
 
-def test_delete_source_warns_when_inline_image_attachment_is_discarded(tmp_path: Path) -> None:
+def test_delete_source_retains_stripped_inline_image_attachment(tmp_path: Path) -> None:
     source = _write_inline_attachment_email(
         tmp_path / "deleted-signature-image.eml",
         filename="logo.png",
@@ -281,15 +286,15 @@ def test_delete_source_warns_when_inline_image_attachment_is_discarded(tmp_path:
     )
 
     assert result.success is True
-    assert result.attachments == []
+    assert [path.read_bytes() for path in result.attachments] == [b"fake-png"]
+    assert result.markdown is not None
+    assert "signature-logo" not in result.markdown.read_text(encoding="utf-8")
     assert source.exists() is False
     assert diagnostics is not None
-    assert diagnostics["attachments"] == {"referenced": 1, "retained": 0}
-    assert diagnostics["state"] == "degraded"
-    assert any(
-        warning["code"] == "attachment_discarded_with_source_deleted"
-        for warning in diagnostics["warnings"]
-    )
+    assert [image["reference"] for image in diagnostics["stripped_images"]] == ["cid:signature-logo"]
+    assert diagnostics["attachments"] == {"referenced": 1, "retained": 1}
+    assert diagnostics["state"] == "normal"
+    assert diagnostics["warnings"] == []
 
 
 def test_dry_run_delete_does_not_warn_about_discarded_attachments(tmp_path: Path) -> None:
@@ -347,7 +352,7 @@ def test_convert_to_bundle_retains_large_inline_logo_draft(tmp_path: Path) -> No
     assert diagnostics["attachments"] == {"referenced": 1, "retained": 1}
 
 
-def test_convert_to_bundle_diagnostics_count_signature_filter_discarded_attachment(
+def test_convert_to_bundle_delete_retains_the_only_image_of_an_emptied_body(
     tmp_path: Path,
 ) -> None:
     source = _write_inline_attachment_email(
@@ -367,16 +372,16 @@ def test_convert_to_bundle_diagnostics_count_signature_filter_discarded_attachme
     )
 
     assert result.success is True
-    assert result.attachments == []
+    assert [path.read_bytes() for path in result.attachments] == [b"fake-small-gif"]
     assert source.exists() is False
     assert diagnostics is not None
-    assert diagnostics["attachments"] == {"referenced": 1, "retained": 0}
+    assert diagnostics["attachments"] == {"referenced": 1, "retained": 1}
     # Stripping the sole HTML element leaves no visible HTML, so the converter
     # falls back to the text/plain alternative and escalates to review_recommended.
     assert diagnostics["state"] == "review_recommended"
     assert diagnostics["fallback_used"] == "empty_visible_html_plain_text_fallback"
     warning_codes = {warning["code"] for warning in diagnostics["warnings"]}
-    assert "attachment_discarded_with_source_deleted" in warning_codes
+    assert "attachment_discarded_with_source_deleted" not in warning_codes
     assert "empty_visible_html_plain_text_fallback" in warning_codes
 
 

@@ -100,7 +100,9 @@ def test_cli_file_mode_calls_core_convert(monkeypatch, tmp_path: Path) -> None:
     options = captured["options"]
     assert isinstance(options, ConvertOptions)
     assert options.dry_run is True
-    assert options.delete_eml is False
+    # Kept so core can preview a deleting run; core never deletes in a dry run
+    # (test_dry_run_delete_eml_previews_embedding_and_keeps_the_source).
+    assert options.delete_eml is True
 
 
 def test_cli_directory_mode_calls_core_convert_dir(monkeypatch, tmp_path: Path) -> None:
@@ -525,13 +527,14 @@ def test_every_boolean_option_is_resolved_to_a_real_bool(preset: str | None) -> 
 @pytest.mark.parametrize(
     ("argv", "signatures", "disclaimers", "hidden", "raw_html"),
     [
-        ([], False, False, True, False),
+        ([], True, False, True, False),
+        (["--no-strip-signatures"], False, False, True, False),
         (["--preset", "default"], True, False, True, False),
         (["--preset", "default", "--no-strip-signatures"], False, False, True, False),
         (["--preset", "clean", "--no-strip-disclaimers"], True, False, True, False),
         (["--preset", "verbose"], False, False, False, True),
         (["--preset", "raw", "--strip-hidden-text"], False, False, True, False),
-        (["--no-strip-hidden-text"], False, False, False, False),
+        (["--no-strip-hidden-text"], True, False, False, False),
     ],
 )
 def test_preset_and_override_table(
@@ -553,13 +556,17 @@ def test_invalid_preset_arguments_exit_2(argv: list[str], capsys: pytest.Capture
     assert capsys.readouterr().out == ""
 
 
-def test_convert_help_explains_presets(capsys: pytest.CaptureFixture[str]) -> None:
+def test_convert_help_explains_presets(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("COLUMNS", "2000")  # A narrow help text is also broken inside option names.
     with pytest.raises(SystemExit):
         cli.main(["convert", "--help"])
     text = " ".join(capsys.readouterr().out.split())
     assert "--preset {default,clean,verbose,raw}" in text
-    assert "which are kept when --preset is omitted" in text
-    assert "no preset enables --allow-fallback-on-html-error" in text
+    assert "Omitting --preset equals '--preset default'" in text
+    assert "'--preset verbose' and '--preset raw' turn off all stripping, hidden text included" in text
+    assert "No preset enables --allow-fallback-on-html-error or --allow-html-repair-on-panic" in text
 
 
 def test_presets_module_does_not_load_the_pipeline() -> None:
@@ -578,9 +585,9 @@ def test_preset_changes_the_converted_markdown(tmp_path: Path) -> None:
     kept = {}
     for name, argv in {
         "bare": [], "default": ["--preset", "default"],
-        "override": ["--preset", "default", "--no-strip-signatures"],
+        "override": ["--preset", "default", "--no-strip-signatures"], "bare_override": ["--no-strip-signatures"],
     }.items():
         assert cli.main(["convert", str(source), "--output", str(tmp_path / name), *argv]) == 0
         (output,) = (tmp_path / name).glob("*.md")
         kept[name] = "SIGNATURE LINE" in output.read_text(encoding="utf-8")
-    assert kept == {"bare": True, "default": False, "override": True}
+    assert kept == {"bare": False, "default": False, "override": True, "bare_override": True}

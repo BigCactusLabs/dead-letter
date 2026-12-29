@@ -846,7 +846,9 @@ def run_watch(args: argparse.Namespace, *, options: ConvertOptions) -> int:
 
     effective_options = replace(
         options,
-        delete_eml=bool(args.delete_eml and not args.dry_run and not args.bundle),
+        # Kept for a dry run, which deletes nothing: core uses it to preview the
+        # inline images that a deleting run embeds.
+        delete_eml=bool(args.delete_eml and not args.bundle),
         dry_run=bool(args.dry_run),
         report=False,
     )
