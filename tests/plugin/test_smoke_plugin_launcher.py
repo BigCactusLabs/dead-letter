@@ -60,26 +60,35 @@ def test_invalid_launcher_env_fails_before_spawning(tmp_path, env):
         smoke.launcher_command(tmp_path, tmp_path / "data")
 
 
-def test_project_environment_must_be_the_version_keyed_data_path(tmp_path):
-    data = tmp_path / "data"
-    assert smoke.project_environment({"UV_PROJECT_ENVIRONMENT": f"{data}/venv-1.2.3"}, data, "1.2.3") == data / "venv-1.2.3"
-    for env in ({}, {"UV_PROJECT_ENVIRONMENT": f"{data}/venv-1.2.2"},
-                {"UV_PROJECT_ENVIRONMENT": f"{tmp_path}/plugin/.venv"}):
-        with pytest.raises(smoke.SmokeFailure, match="UV_PROJECT_ENVIRONMENT"):
-            smoke.project_environment(env, data, "1.2.3")
-
-
-def test_shipped_manifest_project_environment_accepts_windows_path_semantics():
-    plugin_dir = ROOT / "plugin"
-    plugin_version = json.loads((plugin_dir / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
-    win_data = PureWindowsPath(r"C:\plugin-data")
-    _command, env = smoke.launcher_command(plugin_dir, win_data)
-    assert env["UV_PROJECT_ENVIRONMENT"] == rf"C:\plugin-data/venv-{plugin_version}"
-    assert smoke.project_environment(env, win_data, plugin_version) == win_data / f"venv-{plugin_version}"
+def test_reject_reserved_launcher_env_blocks_uv_project_environment():
+    smoke.reject_reserved_launcher_env({"DEAD_LETTER_MCP_DISABLE_SKILLS": "1"})
+    smoke.reject_reserved_launcher_env({})
     with pytest.raises(smoke.SmokeFailure, match="UV_PROJECT_ENVIRONMENT"):
-        smoke.project_environment(
-            {"UV_PROJECT_ENVIRONMENT": r"C:\plugin-data/venv-0.0.0"}, win_data, plugin_version
-        )
+        smoke.reject_reserved_launcher_env({"UV_PROJECT_ENVIRONMENT": "/tmp/venv", "DEAD_LETTER_MCP_DISABLE_SKILLS": "1"})
+
+
+def test_shipped_manifest_launcher_expands_cleanly_on_windows_without_reserved_env():
+    plugin_dir = ROOT / "plugin"
+    win_data = PureWindowsPath(r"C:\plugin-data")
+    command, env = smoke.launcher_command(plugin_dir, win_data)
+    assert "--isolated" in command
+    assert env == {"DEAD_LETTER_MCP_DISABLE_SKILLS": "1"}
+    smoke.reject_reserved_launcher_env(env)
+
+
+def test_running_python_version_requires_single_active_isolated_env(tmp_path):
+    with pytest.raises(smoke.SmokeFailure, match="expected one active isolated"):
+        smoke.running_python_version(tmp_path)
+    builds = tmp_path / "builds-v0"
+    env1 = builds / ".tmp1"
+    env1.mkdir(parents=True)
+    (env1 / "pyvenv.cfg").write_text("version_info = 3.12.12\n")
+    assert smoke.running_python_version(tmp_path) == "3.12.12"
+    env2 = builds / ".tmp2"
+    env2.mkdir(parents=True)
+    (env2 / "pyvenv.cfg").write_text("version_info = 3.12.12\n")
+    with pytest.raises(smoke.SmokeFailure, match="expected one active isolated"):
+        smoke.running_python_version(tmp_path)
 
 
 @pytest.mark.parametrize("version", ["3.12.13", "3.12", "3.14.5", "3.120", "3.1", ""])
@@ -104,17 +113,6 @@ def test_leftover_builds_are_reported_and_absent_builds_directory_is_clean(tmp_p
     assert smoke.temporary_environments(tmp_path) == []
     (builds / ".tmpABC").mkdir()
     assert smoke.temporary_environments(tmp_path) == [builds / ".tmpABC"]
-
-
-def test_identity_changes_when_environment_is_rebuilt(tmp_path):
-    config = tmp_path / "pyvenv.cfg"
-    config.write_text("version_info = 3.12.13\n")
-    first = smoke.identity(config)
-    assert smoke.identity(config) == first
-    config.unlink()
-    config.write_text("version_info = 3.12.13\n")
-    os.utime(config, ns=(first[2] + 1_000_000, first[2] + 1_000_000))
-    assert smoke.identity(config) != first
 
 
 POSIX_ONLY = pytest.mark.skipif(os.name == "nt", reason="process-tree checks use ps and POSIX signals")
@@ -1288,28 +1286,33 @@ def test_check_skips_sigterm_teardown_only_on_windows(monkeypatch, tmp_path, win
     (plugin / "pyproject.toml").write_text(f'[project]\nname = "p"\ndependencies = ["dead-letter[mcp]=={PIN}"]\n')
     (plugin / ".claude-plugin" / "plugin.json").write_text(json.dumps({"version": "1.2.3"}))
     (plugin / ".mcp.json").write_text(json.dumps({"mcpServers": {"dead-letter": {
-        "command": "uv", "args": ["run"], "env": {"UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_DATA}/venv-1.2.3"}}}}))
+        "command": "uv", "args": ["run", "--frozen", "--isolated", "--project", "${CLAUDE_PLUGIN_ROOT}", "dead-letter-mcp"],
+        "env": {"DEAD_LETTER_MCP_DISABLE_SKILLS": "1"}}}}))
+    cache = tmp_path / "cache"
     data, concurrent_data = tmp_path / "data", tmp_path / "concurrent-data"
     attempts = []
 
-    def fake_launch(command, environment, cwd, pin, *, timeout_s, sigterm=False):
+    def fake_launch(command, environment, cwd, pin, *, timeout_s, sigterm=False, on_ready=None):
         attempts.append(sigterm)
-        venv = data / "venv-1.2.3"
-        venv.mkdir(parents=True, exist_ok=True)
-        if not (venv / "pyvenv.cfg").exists():
-            (venv / "pyvenv.cfg").write_text("version_info = 3.12.13\n")
+        if on_ready is not None:
+            temp_env = cache / "builds-v0" / ".tmp-fake"
+            temp_env.mkdir(parents=True, exist_ok=True)
+            (temp_env / "pyvenv.cfg").write_text("version_info = 3.12.13\n")
+            try:
+                on_ready()
+            finally:
+                (temp_env / "pyvenv.cfg").unlink()
+                temp_env.rmdir()
         return {"seconds": 1.0, "version": PIN, "tools": smoke.PUBLISHED_TOOLS, "descendants": None if windows else 1}
 
     def fake_concurrent(command, environment, cwd, pin, *, timeout_s):
-        (concurrent_data / "venv-1.2.3").mkdir(parents=True)
-        (concurrent_data / "venv-1.2.3" / "pyvenv.cfg").write_text("version_info = 3.12.13\n")
         return [{"seconds": 1.0, "descendants": None}] * 2
 
     monkeypatch.setattr(smoke, "launch", fake_launch)
     monkeypatch.setattr(smoke, "concurrent_launches", fake_concurrent)
     monkeypatch.setattr(smoke, "uv_version", lambda executable: "uv 0.0.0")
     monkeypatch.setattr(smoke.os, "name", "nt" if windows else "posix")
-    result = smoke.check(plugin, tmp_path / "cache", data, tmp_path / "concurrent-cache", concurrent_data)
+    result = smoke.check(plugin, cache, data, tmp_path / "concurrent-cache", concurrent_data)
     monkeypatch.undo()
     if windows:
         assert attempts == [False, False]

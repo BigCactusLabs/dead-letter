@@ -250,16 +250,17 @@ Client support, from the vendors' documentation on 2026-12-25:
 
 ### Start-up cleanup of old plugin environments
 
-The Claude plugin's launcher gives each plugin version its own Python
-environment, `<config dir>/plugins/data/<plugin id>/venv-N.N.N`. When the server
-starts from such an environment, a background thread removes the ones that
-earlier plugin versions left in the same directory. This is the only thing the
-server deletes outside a tool call; it never touches source mail or
-conversion output. There is no option for it, and a plugin gets it only when it
-pins a package version that contains it.
-
-It is a no-op for every other install channel (`uvx`, `uv tool`, Homebrew,
-MCPB, containers, a source checkout). It runs only if all of these hold:
+Claude plugin releases `0.4.16`–`0.5.0` gave each plugin version its own Python
+environment via `UV_PROJECT_ENVIRONMENT`,
+`<config dir>/plugins/data/<plugin id>/venv-N.N.N`. When the server starts from
+such an environment, a background thread removes the ones that earlier plugin
+versions left in the same directory. This is the only thing the server deletes
+outside a tool call; it never touches source mail or conversion output. There
+is no option for it, and it is a no-op for plugin `0.5.1+` (which runs
+`uv run --frozen --isolated` without `UV_PROJECT_ENVIRONMENT` because Claude
+Desktop rejects `UV_PROJECT_ENVIRONMENT` as a reserved variable name) and for
+every other install channel (`uvx`, `uv tool`, Homebrew, MCPB, containers, a
+source checkout). It runs only if all of these hold:
 
 - `sys.prefix` is a real directory, not a link, named exactly `venv-N.N.N`
   (three decimal integers).

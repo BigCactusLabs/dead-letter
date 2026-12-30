@@ -28,7 +28,7 @@ PYPI = f"https://pypi.org/pypi/dead-letter/{VERSION}/json"
 GITHUB = f"{e.API}{e.REPO}/releases/tags/v{VERSION}"
 TOKEN = "https://ghcr.io/token?service=ghcr.io&scope=repository%3Abigcactuslabs%2Fdead-letter%3Apull"
 OCI = f"https://ghcr.io/v2/bigcactuslabs/dead-letter/manifests/{VERSION}"
-LAUNCHER = {**s.PLUGIN_LAUNCHER, "env": s.plugin_environment("9.0.0")}
+LAUNCHER = {**s.PLUGIN_LAUNCHER, "env": s.plugin_environment()}
 REMOVE_UI = '    rm bin/"dead-letter-ui"\n'
 
 
@@ -331,22 +331,29 @@ class StatusTests(unittest.TestCase):
 
     def test_each_launcher_form_is_accepted_only_for_the_versions_that_shipped_it(self):
         def current(version):
-            return {**s.PLUGIN_LAUNCHER, "env": s.plugin_environment(version)}
+            del version
+            return {**s.PLUGIN_LAUNCHER, "env": s.plugin_environment()}
+
+        def data_venv_skills(version):
+            return {"command": "uv", "args": s.DATA_VENV_PLUGIN_ARGS, "env": s.data_venv_plugin_environment(version)}
 
         def legacy(version):
-            return {**s.PLUGIN_LAUNCHER, "env": {"UV_PROJECT_ENVIRONMENT": f"${{CLAUDE_PLUGIN_DATA}}/venv-{version}"}}
+            return {"command": "uv", "args": s.DATA_VENV_PLUGIN_ARGS, "env": s.legacy_plugin_environment(version)}
 
         def isolated(version):
+            del version
             return {"command": "uv", "args": s.ISOLATED_PLUGIN_ARGS}
 
         def uvx(version):
+            del version
             return uvx_launcher()
 
         for form, verified, conflicting in (
-            (current, ("0.4.18", "0.10.0", "9.0.0"), ("0.4.13", "0.4.15", "0.4.17")),
-            (legacy, ("0.4.16", "0.4.17"), ("0.4.13", "0.4.15", "0.4.18", "0.10.0", "9.0.0")),
-            (isolated, ("0.4.14", "0.4.15"), ("0.4.13", "0.4.16", "0.4.17", "0.4.18", "9.0.0")),
-            (uvx, ("0.2.0", "0.4.13"), ("0.4.14", "0.4.17", "0.4.18", "9.0.0")),
+            (current, ("0.5.1", "0.10.0", "9.0.0"), ("0.4.13", "0.4.15", "0.4.17", "0.4.18", "0.5.0")),
+            (data_venv_skills, ("0.4.18", "0.5.0"), ("0.4.13", "0.4.15", "0.4.17", "0.5.1", "9.0.0")),
+            (legacy, ("0.4.16", "0.4.17"), ("0.4.13", "0.4.15", "0.4.18", "0.5.0", "0.5.1", "9.0.0")),
+            (isolated, ("0.4.14", "0.4.15"), ("0.4.13", "0.4.16", "0.4.17", "0.4.18", "0.5.0", "0.5.1", "9.0.0")),
+            (uvx, ("0.2.0", "0.4.13"), ("0.4.14", "0.4.17", "0.4.18", "0.5.1", "9.0.0")),
         ):
             for version in (*verified, *conflicting):
                 with self.subTest(form=form.__name__, version=version):
@@ -360,11 +367,11 @@ class StatusTests(unittest.TestCase):
         for launcher in (
             unfrozen,
             {**s.PLUGIN_LAUNCHER},
-            {**s.PLUGIN_LAUNCHER, "env": s.plugin_environment("8.0.0")},
-            {**s.PLUGIN_LAUNCHER, "env": s.legacy_plugin_environment("8.0.0")},
-            {**s.PLUGIN_LAUNCHER, "env": {**s.plugin_environment("9.0.0"), "DEAD_LETTER_MCP_DISABLE_SKILLS": "0"}},
-            {**s.PLUGIN_LAUNCHER, "env": {"UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_ROOT}/.venv"}},
-            {"command": "uv", "args": s.ISOLATED_PLUGIN_ARGS, "env": s.plugin_environment("9.0.0")},
+            {**s.PLUGIN_LAUNCHER, "env": {"DEAD_LETTER_MCP_DISABLE_SKILLS": "0"}},
+            {**s.PLUGIN_LAUNCHER, "env": s.data_venv_plugin_environment("9.0.0")},
+            {"command": "uv", "args": s.DATA_VENV_PLUGIN_ARGS, "env": s.data_venv_plugin_environment("9.0.0")},
+            {"command": "uv", "args": s.DATA_VENV_PLUGIN_ARGS, "env": s.legacy_plugin_environment("9.0.0")},
+            {"command": "uv", "args": s.DATA_VENV_PLUGIN_ARGS, "env": {"UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_ROOT}/.venv"}},
         ):
             with self.subTest(launcher=launcher):
                 self.client.add_file(e.REPO, "plugin/.mcp.json", json.dumps({"mcpServers": {"dead-letter": launcher}}))

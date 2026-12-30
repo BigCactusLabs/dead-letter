@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Claude plugin 0.5.1 (pinning `dead-letter[mcp]==0.6.0`) removes
+  `UV_PROJECT_ENVIRONMENT` from `plugin/.mcp.json` and restores
+  `uv run --frozen --isolated --project ${CLAUDE_PLUGIN_ROOT} dead-letter-mcp`
+  (keeping `DEAD_LETTER_MCP_DISABLE_SKILLS=1`), fixing Cowork / Claude Desktop
+  MCP server connection failures caused by Claude Desktop's
+  `PluginMcpHostConfig` rejecting `UV_PROJECT_ENVIRONMENT` as a reserved
+  variable name.
+
 ### Changed
 
 - Claude plugin 0.5.0 pins package 0.6.0 (`dead-letter[mcp]==0.6.0`), moves its
