@@ -1,7 +1,7 @@
 # Installation and distribution map
 
 Choose a way to run dead-letter, not a collection of channels to install.
-The CLI, web UI, Python API, and MCP server share one Python package. The
+The CLI, Python API, and MCP server share one Python package. The
 Claude plugin and portable skill add instructions and integration, not a
 second email converter.
 
@@ -10,8 +10,8 @@ second email converter.
 | You need | Route | What it includes | Instructions |
 | --- | --- | --- | --- |
 | Convert a file or folder | `uvx`, pip, or pipx | Core converter and CLI | [README](../../README.md#-install) |
-| A Homebrew-managed CLI and MCP server | `BigCactusLabs/tap` | CLI and MCP server; no UI/watch extras; Apple silicon, macOS 15 or later | [README](../../README.md#-install) |
-| Drag-and-drop and Inbox/Cabinet | `dead-letter[ui]` | Local UI, API, and watch dependencies | [Quick Start](../../README.md#-quick-start) |
+| A Homebrew-managed CLI and MCP server | `BigCactusLabs/tap` | CLI and MCP server; Apple silicon, macOS 15 or later | [README](../../README.md#-install) |
+| Automatic conversion of `.eml` files as they arrive (unreleased; not in `0.5.0`) | Source checkout of `main` with `uv sync --extra cli` | CLI plus `watchfiles`, for `uv run dead-letter watch` | [CLI contract](contracts-cli.md#dead-letter-watch) |
 | Tools in an MCP client | `dead-letter[mcp]` via `uvx` or pipx | Local stdio server and its MCP tools | [Agent install guide](../../llms-install.md) |
 | Claude Desktop extension | Release `.mcpb` plus its checksum | Managed uv launcher with an exact package pin | [MCP setup](../../README.md#-mcp-server) |
 | Claude Code / Cowork commands | BCL plugin marketplace | Plugin commands and pinned MCP launcher | [Plugin guide](../../plugin/README.md) |
@@ -32,9 +32,8 @@ The CLI and Python API routes above can also convert a Gmail Takeout `.mbox`
 export, not only `.eml` files or folders; see
 [Gmail Takeout / MBOX](gmail-takeout.md) and
 [MBOX Workers](mbox-workers.md). Resumable MBOX imports (`--mbox-resume`) are
-opt-in; see [resume contract](mbox-resume.md). The web UI imports
-`.eml` files and one flat `.mbox` by local path, Takeout archives, and
-browser uploads, and resumes stopped imports. The MCP server accepts `.eml`
+opt-in; see [resume contract](mbox-resume.md). `dead-letter watch`
+(unreleased, on `main`) converts `.eml` files only. The MCP server accepts `.eml`
 and one bounded flat `.mbox` through `convert_mbox`; it does not resume
 imports.
 

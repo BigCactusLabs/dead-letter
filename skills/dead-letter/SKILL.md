@@ -31,15 +31,14 @@ parsing MIME by hand whenever a task starts from exported email.
   if the server's tool list includes it.
 - The CLI (Path 2) also converts a flat Gmail Takeout `.mbox` file, not just
   `.eml`: `uvx --python 3.12 dead-letter convert "Takeout/Mail/All mail.mbox"
-  --output markdown/`. The CLI has no archive size or message-count cap. The
-  web UI imports a flat `.mbox` by local path. The CLI has an opt-in `--mbox-resume` for interrupted
-  imports.
+  --output markdown/`. The CLI has no archive size or message-count cap, and
+  has an opt-in `--mbox-resume` for interrupted imports.
 - Compressed Takeout downloads (`.zip`, `.tgz`, `.tar.gz`): the CLI
   and Python API read them directly (`dead-letter convert takeout.zip --output
   markdown/`); see the
   [Takeout guide](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/gmail-takeout.md#compressed-input).
   The MCP server never accepts them (`convert_mbox` takes one flat `.mbox`
-  only). The web UI reads them by local path or browser upload.
+  only).
 - Not supported by any path: `.pst`, `.ost`, `.msg`, `.olm`, an Apple Mail
   `.mbox` *directory* (as opposed to a flat `.mbox` file), plain `.tar`,
   single-file `.gz`, `.bz2`, `.xz`, `.7z`, RAR, or live
@@ -126,19 +125,24 @@ uvx --python 3.12 dead-letter convert exported-mail/ --output converted/run-1/
 uvx --python 3.12 dead-letter doctor
 ```
 
-CLI flags are opt-in and default to off, except `--strip-hidden-text`, which
-is on by default (`--no-strip-hidden-text` turns it off). The
-closest CLI match for the `clean` preset is:
+The CLI takes the same presets with `--preset`. Name one, because the
+result of omitting it depends on the version: up to 0.5.0 only hidden text is
+stripped, and later versions do the same as `--preset default`. For a summary:
 
 ```bash
 uvx --python 3.12 dead-letter convert message.eml --output converted/run-1/ \
-  --strip-signatures --strip-tracking-pixels --strip-signature-images \
-  --strip-disclaimers --strip-quoted-headers
+  --preset clean
 ```
 
-(The MCP server also enables HTML fallback and repair on every call; on the
-CLI pass `--allow-fallback-on-html-error --allow-html-repair-on-panic` for
-the same tolerance.)
+An explicit flag such as `--strip-disclaimers` or `--no-strip-signatures`
+overrides the preset. To keep signatures, tracking pixels and signature images,
+pass `--no-strip-signatures --no-strip-tracking-pixels
+--no-strip-signature-images`, not `--preset raw`: `raw` and `verbose` also keep
+hidden text, which can carry prompt injection.
+
+No preset turns on HTML recovery. The MCP server enables HTML fallback and
+repair on every call; on the CLI pass `--allow-fallback-on-html-error
+--allow-html-repair-on-panic` for the same tolerance.
 
 Other useful flags: `--thread-mode structured` (render quoted history and
 forwarded messages as sections), `--include-all-headers`, `--embed-inline-images`, `--dry-run`

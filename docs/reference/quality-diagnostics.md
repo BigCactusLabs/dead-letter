@@ -2,21 +2,20 @@
 title: Quality Diagnostics
 doc_type: reference
 status: canonical
-last_updated: 2026-12-28
+last_updated: 2026-12-29
 audience:
   - operators
   - maintainers
 scope:
   - src/dead_letter/core
   - src/dead_letter/backend
-  - src/dead_letter/frontend
 ---
 
 # Quality Diagnostics
 
-`dead-letter` exposes a summary quality signal for the current file job through `GET /api/jobs/{id}` and the frontend diagnostics disclosure in done state. [`dead-letter diagnostics`](contracts-cli.md) prints the summary for one `.eml` file without converting it to disk. MCP `convert_eml_to_bundle` and `get_diagnostics` responses contain a redacted form of the same summary. Report entries for jobs (`.eml` and MBOX) and for MBOX imports from the CLI or MCP `convert_mbox` include it in full; the `.eml` CLI `--report` does not include `diagnostics`.
+`dead-letter` records a summary quality signal for each conversion. [`dead-letter diagnostics`](contracts-cli.md#dead-letter-diagnostics) prints it for one `.eml` file without converting it to disk. MCP `convert_eml_to_bundle` and `get_diagnostics` responses contain a redacted form of the same summary. Report entries for MBOX imports from the CLI or MCP `convert_mbox` include it in full; the `.eml` CLI `--report` and `dead-letter watch` events do not include `diagnostics`.
 
-MCP responses omit `stripped_images[].reference` and replace each warning `message` with fixed text for its `code`, so image URLs, filenames and parser text do not leak through MCP diagnostic fields. Core diagnostics, `dead-letter diagnostics`, the HTTP API and reports keep the full details described below. See [Diagnostics privacy](contracts-mcp.md#diagnostics-privacy).
+MCP responses omit `stripped_images[].reference` and replace each warning `message` with fixed text for its `code`, so image URLs, filenames and parser text do not leak through MCP diagnostic fields. Core diagnostics, `dead-letter diagnostics` and reports keep the full details described below. See [Diagnostics privacy](contracts-mcp.md#diagnostics-privacy).
 
 This summary is intended for operator review. It is not the raw internal conversion trace.
 
@@ -31,22 +30,22 @@ This summary is intended for operator review. It is not the raw internal convers
 - `confidence`: `high | medium | low`
 - `fallback_used`: `plain_text_reply_parser | html_failure_plain_text_fallback | html_markdown_panic_repaired | empty_visible_html_plain_text_fallback | null`
   - `plain_text_reply_parser` means the plain-text conversation parser was used for the final zoning step.
-  - `html_failure_plain_text_fallback` means HTML rendering failed and the operator-enabled override allowed the job to continue on the plain-text path.
+  - `html_failure_plain_text_fallback` means HTML rendering failed and the operator-enabled override allowed the conversion to continue on the plain-text path.
   - `html_markdown_panic_repaired` means HTML rendering initially panicked, then succeeded on the explicit repair retry path with reduced markup fidelity.
   - `empty_visible_html_plain_text_fallback` means the selected HTML body produced no visible Markdown (for example, blank/whitespace HTML or HTML whose content was entirely hidden or stripped), so conversion rendered the `text/plain` alternative instead with `confidence="low"` (`state="review_recommended"`).
-  - Strict-mode HTML failures that do not convert do not emit diagnostics; eligible single-file failures instead expose a retry action through `GET /api/jobs/{id}`.
+  - Strict-mode HTML failures that do not convert do not emit diagnostics; `dead-letter diagnostics` reports `html_markdown_failed` with a hint that names the recovery flags.
 - `warnings`: list of `code`, `message`, `severity`. MCP responses use a fixed `message` for each code, and `diagnostic_warning` for a code the server does not recognize
-- `stripped_images`: list of `{category, reason, reference}` objects for images removed by `strip_signature_images` or `strip_tracking_pixels`. The job-status API returns `[]` when nothing was stripped; MCP responses and per-job reports omit the key.
+- `stripped_images`: list of `{category, reason, reference}` objects for images removed by `strip_signature_images` or `strip_tracking_pixels`. The key is omitted when nothing was stripped. An image is listed because it was removed from the Markdown; with `source_handling="delete"`, the file of an inline image listed here is still kept in the bundle's `attachments/`.
   - `category`: `signature_image | tracking_pixel`
   - `reason`: detection layer that matched (e.g., `gmail_signature_wrapper`, `front_signature_wrapper`, `thunderbird_signature_wrapper`, `apple_mail_signature_wrapper`, `gmail_mail_sig_url`, `filename_pattern:logo`, `structural_boundary_extension`, `dimension_heuristic`, `hidden_image`). Filename patterns are checked in a fixed order (`logo`, `banner`, `signature`, `spacer`, `pixel`, `separator`, then social-network names, then `icon`, `badge`); when several match, the first one names the reason
   - `reference`: the image `src` or CID that was stripped. Never present in MCP responses
-- `stripped_hidden_text`: `{count, reasons}` populated when `strip_hidden_text` is enabled (the default) and hidden text was removed. The job-status API returns `null` when nothing was stripped (same convention as `attachments` and `client_hint`); MCP responses and per-job reports omit the key entirely.
+- `stripped_hidden_text`: `{count, reasons}` populated when `strip_hidden_text` is enabled (the default) and hidden text was removed. The key is omitted when nothing was stripped.
   - `count`: number of hidden-text blocks/runs or invisible-Unicode runs removed or rewritten (one per contiguous run per reason). A hidden block without text counts when it holds an image with `alt` or `title` text or a link with a `title`, whatever the reason; the address of a link counts only for `html_not_rendered`. A block with none of these is removed without being counted.
   - `reasons`: sorted, de-duplicated labels such as `css_display_none`, `html_not_rendered`, `html_hidden_attr`, `css_mso_hide`, `css_opacity_zero`, `css_opacity_low`, `css_offscreen_position`, `css_transform_scale_zero`, `css_transform_scale_low`, `css_content_visibility_hidden`, `css_visibility_hidden`, `css_font_size_zero`, `css_font_size_tiny`, `css_zero_size_clip`, `css_clip_hidden`, `css_offscreen_indent`, `css_color_transparent`, `css_matching_bg_color`, `unicode_tag_smuggling`, `unicode_variation_selector`, `unicode_invisible_format`, `unicode_bidi_control`
   - No-payload-echo guarantee: only the count and reason labels are reported. The stripped text is never placed in diagnostics, warnings, logs, or errors.
-- `attachments`: `{referenced, retained}` counts, populated when the message has attachments eligible for retention. The job-status API returns `null` when there are none (same convention as `client_hint`); MCP responses and per-job reports omit the key entirely.
+- `attachments`: `{referenced, retained}` counts, populated when the message has attachments eligible for retention. The key is omitted when there are none.
   - `referenced`: attachment count before any filtering pass — this includes `filter_images` exclusions (signature-image/tracking-pixel layers), so a stripped image is still counted
-  - `retained`: attachment count written to the rendered output and bundle
+  - `retained`: attachment count written to the rendered output and bundle. With `source_handling="delete"`, also in a dry run, it includes stripped inline signature images, so it equals `referenced` when every payload was recovered
   - A `retained < referenced` gap means attachments were dropped; pair it with the `attachment_reference_without_attachments` warning, or with `attachment_discarded_with_source_deleted` when `source_handling="delete"`, for a machine-detectable signal. An attachment whose payload could not be recovered for bundle writing also reports a `mime_defect`.
 
 ## State Meanings
@@ -79,7 +78,7 @@ Warning codes emitted by the pipeline:
 - `mime_defect` — structural MIME parsing defects (e.g., malformed headers, encoding issues) recovered during parsing, including an attachment whose payload could not be recovered for bundle writing or whose decoded prefix was retained after invalid trailing base64 data
 - `attachment_parser_disagreement` — stdlib MIME parsing found more named attachments than `mailparser`; the stdlib attachments are added to mail-parser's list instead of replacing it
 - `attachment_reference_without_attachments` — rendered message body references attached files, but no retained attachments were extracted
-- `attachment_discarded_with_source_deleted` — `source_handling="delete"` removed the source `.eml`, but one or more attachment parts were discarded during conversion (`retained < referenced`), so bytes were permanently lost; severity `warning`. Not emitted on dry runs, which never delete the source or discard bytes.
+- `attachment_discarded_with_source_deleted` — `source_handling="delete"` removed the source `.eml`, but the payload of one or more attachment parts could not be recovered (`retained < referenced`, with a `mime_defect`), so bytes were permanently lost; severity `warning`. A stripped inline signature image does not cause it, because its file is [kept when the source is deleted](contracts-core.md#inline-images-when-the-source-is-deleted). Not emitted on dry runs, which never delete the source or discard bytes.
 - `calendar_summary_skipped` — one or more `text/calendar` or `application/ics` parts exceeded the 2 MiB (2,097,152 decoded bytes) parse cap, so no front matter `calendar` summary was produced for them; the attachment listing is unchanged
 - `calendar_date_unreadable` — one or more calendar `DTSTART` or `DTEND` values could not be parsed as dates. An unreadable `DTSTART` leaves its event summarized in the front matter `calendar` list without dates (a readable `DTEND` is not shown on its own); an unreadable `DTEND` drops only the end. The event's summary text is kept. A repeated `DTSTART` or `DTEND`, or a value that is not a single date (such as `VALUE=PERIOD`), is omitted without this warning
 - `html_depth_flattened` — HTML nested deeper than 512 elements or 64 blockquotes was flattened; text is kept and formatting is reduced
@@ -96,7 +95,7 @@ Warnings are additive. The pipeline prefers preserving extra content over deleti
 
 ## Common Outcomes
 
-These examples show the core, HTTP API and report form. MCP responses differ in `warnings[].message` and `stripped_images[].reference` as described above.
+These examples show the core, `dead-letter diagnostics` and report form. MCP responses differ in `warnings[].message` and `stripped_images[].reference` as described above.
 
 ### HTML conversation segmented normally
 
@@ -244,27 +243,13 @@ inline signature image. The attachment is retained; the signature image is strip
 }
 ```
 
-## Conversion Grade
+## Stripped Content and State
 
-The frontend computes a categorical grade from `state` for glanceable trust signal:
-
-- `state: normal` → **Pass** (green, `--ok`)
-- `state: degraded` or `state: review_recommended` → **Review** (amber, `--warn`)
-- job `status: failed` → **Fail** (red, `--err`)
-- diagnostics unavailable → no badge
-
-The grade badge renders inline in the done workspace header with an SVG icon. Diagnostics auto-expand when grade is Review.
-
-`stripped_images` and `stripped_hidden_text` do not affect grade or `state`; stripping is expected behavior when enabled. Stripped images are surfaced as a clickable summary below the done counts.
-Those entries correspond to assets removed from the retained output, so the same
-images may be absent from rendered Markdown and bundle attachment artifacts.
-
-## UI Scope
-
-- Diagnostics appear only for the current polled file job.
-- Directory jobs return `diagnostics: null`.
-- The latest watch-created file job appears in the same workspace job view.
-- Raw conversion traces are not exposed.
+`stripped_images` and `stripped_hidden_text` do not affect `state`; stripping is
+expected behavior when enabled. `stripped_images` entries correspond to assets
+removed from the rendered Markdown. Inline images among them are also absent from
+the bundle's attachment files, unless `source_handling="delete"` removed the
+source: then their files are kept.
 
 ## Thread Mode
 

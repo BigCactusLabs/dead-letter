@@ -19,9 +19,5 @@ docs/archive/
 docs/drafts/
 *.egg-info/
 
-# Keep committed vendor assets for frontend runtime.
-!src/dead_letter/frontend/static/vendor/
-!src/dead_letter/frontend/static/vendor/**
-
 # Local Claude Code state
 .claude/

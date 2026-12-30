@@ -94,9 +94,10 @@ def _dead_letter_version() -> str:
 def _dead_letter_options(thread_mode_name: str, *, preset: bool = True):
     """Return ConvertOptions for a dead-letter row.
 
-    With preset=True the options equal the MCP server's "default" preset
-    (strip_hidden_text stays at its library default of True); with
-    preset=False they are the library defaults apart from the thread mode.
+    With preset=False they are the library defaults apart from the thread mode:
+    the cleanup of the "default" preset, with HTML recovery off. With preset=True
+    they equal the MCP server's "default" options: the same cleanup, named here
+    so that the row does not depend on the library defaults, and HTML recovery on.
     """
     from dead_letter.core import ConvertOptions, ThreadMode
 

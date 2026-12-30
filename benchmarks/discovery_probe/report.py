@@ -40,7 +40,7 @@ RATE_METRICS = (
 
 
 def wilson_ci(k: int, n: int, z: float = Z95) -> tuple[float | None, float | None, float | None]:
-    """Wilson score interval; same formula as benchmarks/analysis_eval/metrics.py."""
+    """Wilson score interval as ``(rate, low, high)``; all ``None`` without observations."""
     if n < 0 or k < 0 or k > n:
         raise ValueError(f"invalid counts k={k}, n={n}")
     if n == 0:

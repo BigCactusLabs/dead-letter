@@ -170,7 +170,6 @@ class ArtifactTests(unittest.TestCase):
 class IsolationTests(unittest.TestCase):
     def test_host_python_paths_and_project_overrides_removed(self):
         variables = {key: "HOST" for key in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "UV_PROJECT", "UV_PROJECT_ENVIRONMENT", "UV_WORKING_DIRECTORY")}
-        variables.update(TYPESAFE_API_KEY="PRIVATE_KEY", TYPESAFE_BASE_URL="https://private.example")
         with patch.dict(os.environ, variables):
             env = smoke.isolated_environment()
         for key in variables:
@@ -181,7 +180,7 @@ class IsolationTests(unittest.TestCase):
     def test_noneditable_direct_artifact_outside_checkout_and_isolated_python(self):
         artifact = Path(tempfile.gettempdir()) / "test artifact.whl"
         with patch.object(smoke.subprocess, "run") as run:
-            smoke.smoke(artifact, VERSION, "ui")
+            smoke.smoke(artifact, VERSION, "cli")
         self.assertEqual(run.call_count, 3)
         create, install, probe = run.call_args_list
         for call in (create, install, probe):
@@ -191,31 +190,24 @@ class IsolationTests(unittest.TestCase):
         self.assertIn("--no-config", install.args[0])
         self.assertIn("--no-sources", install.args[0])
         self.assertNotIn("--editable", install.args[0])
-        self.assertIn(f"dead-letter[ui] @ {artifact.resolve().as_uri()}", install.args[0])
+        self.assertIn(f"dead-letter[cli] @ {artifact.resolve().as_uri()}", install.args[0])
         self.assertEqual(probe.args[0][1], "-I")
         self.assertTrue(Path(probe.args[0][2]).is_absolute())
         canonical = hashlib.sha256((ROOT / "skills/dead-letter/SKILL.md").read_bytes()).hexdigest()
         self.assertEqual(probe.args[0][-2:], ["--expected-skill-sha256", canonical])
 
-    def test_typesafe_contracts_run_after_installed_probe(self):
-        artifact = Path(tempfile.gettempdir()) / "test artifact.whl"
-        with patch.object(smoke.subprocess, "run") as run, patch.object(smoke, "sdk_contracts") as contracts:
-            smoke.smoke(artifact, VERSION, "typesafe")
-        self.assertEqual(run.call_count, 3)
-        self.assertIn("dead-letter[typesafe]", run.call_args_list[1].args[0][-1])
-        self.assertEqual(run.call_args_list[2].args[0][1], "-I")
-        contracts.assert_called_once()
-
-    def test_sdist_typesafe_selects_sdist_and_extra(self):
+    def test_sdist_profile_installs_the_sdist_as_core(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
             wheel = directory / "package.whl"
             sdist = directory / "package.tar.gz"
-            with patch.object(smoke, "validate", return_value=[wheel, sdist]), \
-                 patch.object(smoke, "verify_checksums"), patch.object(smoke, "smoke") as installed:
-                smoke.main(["--dist-dir", str(directory), "--checksums", str(directory / "SHA256SUMS"),
-                            "--version", VERSION, "--profile", "sdist-typesafe"])
-        installed.assert_called_once_with(sdist, VERSION, "typesafe")
+            for profile, expected in (("sdist", (sdist, VERSION, "core")), ("core", (wheel, VERSION, "core")),
+                                      ("cli", (wheel, VERSION, "cli"))):
+                with self.subTest(profile=profile), patch.object(smoke, "validate", return_value=[wheel, sdist]), \
+                     patch.object(smoke, "verify_checksums"), patch.object(smoke, "smoke") as installed:
+                    smoke.main(["--dist-dir", str(directory), "--checksums", str(directory / "SHA256SUMS"),
+                                "--version", VERSION, "--profile", profile])
+                installed.assert_called_once_with(*expected)
 
 
 class PackagedSkillTests(unittest.TestCase):
@@ -232,20 +224,36 @@ class PackagedSkillTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "differs from skills/dead-letter/SKILL.md"):
                     probe.packaged_skill(digest)
 
-    def test_probe_command_line_enforces_the_digest(self):
+    def run_probe(self, entry_points):
+        """Run the probe's command line up to the packaged skill check; return that check's mock."""
         argv = ["package_probe.py", "--version", VERSION, "--extra", "core", "--artifact-url", "file:///x.whl",
                 "--expected-skill-sha256", "0" * 64]
-        distribution = unittest.mock.Mock(
-            entry_points=[types.SimpleNamespace(name=n) for n in ("dead-letter", "dead-letter-mcp", "dead-letter-ui")])
+        distribution = unittest.mock.Mock(entry_points=[types.SimpleNamespace(name=n) for n in entry_points])
         distribution.read_text.return_value = '{"url": "file:///x.whl"}'
         package = types.SimpleNamespace(__file__=str(Path(sys.prefix) / "dead_letter" / "__init__.py"))
         with patch.object(sys, "argv", argv), patch.dict(sys.modules, dead_letter=package), \
              patch.object(probe.importlib.metadata, "version", return_value=VERSION), \
              patch.object(probe.importlib.metadata, "distribution", return_value=distribution), \
              patch.object(probe, "packaged_skill", side_effect=RuntimeError("stop")) as check:
-            with self.assertRaisesRegex(RuntimeError, "stop"):
+            try:
                 probe.main()
+            except RuntimeError as error:
+                return check, str(error)
+        self.fail("the probe did not stop")
+
+    def test_probe_command_line_enforces_the_digest(self):
+        check, error = self.run_probe(("dead-letter", "dead-letter-mcp"))
+        self.assertEqual(error, "stop")
         check.assert_called_once_with("0" * 64)
+
+    def test_probe_requires_exactly_the_shipped_entry_points(self):
+        for entry_points, message in ((("dead-letter",), "missing entry point: dead-letter-mcp"),
+                                      (("dead-letter-mcp",), "missing entry point: dead-letter"),
+                                      (("dead-letter", "dead-letter-mcp", "dead-letter-ui"), "unexpected dead-letter-ui entry point")):
+            with self.subTest(entry_points=entry_points):
+                check, error = self.run_probe(entry_points)
+                self.assertEqual(error, message)
+                check.assert_not_called()
 
 
 class BuildHookTests(unittest.TestCase):
@@ -330,7 +338,7 @@ class RunnerTests(unittest.TestCase):
     def test_quick_continues_after_failure(self):
         with patch.object(verify, "run_check", side_effect=lambda name, cmd: {"name": name, "status": "failed" if name == "core" else "passed"}):
             results = verify.source_checks("quick", None)
-        self.assertEqual([r["name"] for r in results], ["core", "backend", "frontend-syntax"])
+        self.assertEqual([r["name"] for r in results], ["core", "backend"])
         self.assertEqual(results[-1]["status"], "passed")
 
     def test_plugin_scope_has_tests_schema_and_skill(self):
@@ -343,7 +351,25 @@ class RunnerTests(unittest.TestCase):
 
     def test_full_covers_documented_commands(self):
         names = {name for name, _ in verify.source_commands("full")}
-        self.assertEqual(names, {"core", "backend", "plugin-tests", "plugin-schema", "agent-skills", "frontend-tests", "frontend-syntax", "pyright-linux", "pyright-macos", "pyright-windows", "release-metadata"})
+        self.assertEqual(names, {"core", "backend", "plugin-tests", "plugin-schema", "agent-skills", "pyright-linux", "pyright-macos", "pyright-windows", "release-metadata"})
+
+    def test_quick_runs_only_the_core_and_backend_suites(self):
+        self.assertEqual([(name, command[-1]) for name, command in verify.source_commands("quick")],
+                         [("core", "tests/core"), ("backend", "tests/backend")])
+
+    def test_removed_ui_has_no_suite_or_profile(self):
+        self.assertEqual(verify.SUITES, ("core", "backend", "plugin", "types", "metadata"))
+        self.assertEqual(verify.PROFILES, ("core", "cli", "mcp", "benchmark", "sdist"))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            verify.main(["full", "--suite", "frontend"])
+
+    def test_removed_typesafe_profiles_are_rejected(self):
+        for profile in ("typesafe", "sdist-typesafe"):
+            stderr = io.StringIO()
+            with self.subTest(profile=profile), contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as caught:
+                smoke.main(["--dist-dir", "unused", "--checksums", "unused", "--version", VERSION, "--profile", profile])
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn("invalid choice", stderr.getvalue())
 
     def test_stdout_is_single_json_with_exit_codes(self):
         for statuses, expected in ((["passed"], 0), (["could-not-run"], 2), (["failed", "could-not-run"], 1)):
@@ -361,7 +387,7 @@ class RunnerTests(unittest.TestCase):
             (directory / "p.tar.gz").touch()
             with patch.object(verify.shutil, "which", return_value="/bin/uv"), patch.object(verify, "run_check", side_effect=lambda name, command: {"name": name, "command": command, "status": "passed"}) as run:
                 results = verify.packaging_checks(directory, directory / "SHA256SUMS", build=False, version=VERSION)
-        self.assertEqual(len(results), 10)
+        self.assertEqual(len(results), 7)
         self.assertNotIn("build", [r["name"] for r in results])
         self.assertIn("verify", run.call_args_list[0].args[1])
         self.assertNotIn("record", run.call_args_list[0].args[1])

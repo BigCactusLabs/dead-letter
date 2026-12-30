@@ -297,12 +297,55 @@ class HomebrewTests(unittest.TestCase):
         self.assertIn('    assert_path_exists bin/"dead-letter-mcp"\n', self.path.read_text())
         self.assertNotIn('shell_output("#{bin}/dead-letter doctor --json")', self.path.read_text())
         self.assertIn(', pipe_output("#{bin}/dead-letter doctor --json")\n', self.path.read_text())
-        self.assertIn('rm bin/"dead-letter-ui"', self.path.read_text())
+        # 1.2.3 ships no dead-letter-ui, so `rm` would fail the install; the test still refutes it.
+        self.assertNotIn('rm bin/"dead-letter-ui"', self.path.read_text())
         self.assertIn('refute_path_exists bin/"dead-letter-ui"', self.path.read_text())
         self.assertEqual(packet["status"], "prepared-not-tested")
         self.assertEqual(packet["diff_sha256"], hashlib.sha256((self.output / "formula.patch").read_bytes()).hexdigest())
         self.assertFalse(any("push" in c or "commit" in c or c[:2] == ["gh", "pr"] for c, _ in self.calls))
-        self.assertIn("- [ ]", (self.output / "pr-body.md").read_text())
+        body = (self.output / "pr-body.md").read_text()
+        self.assertIn("- [ ]", body)
+        self.assertIn("`dead-letter-ui` is not shipped in this release.", body)
+
+    def test_ui_removal_follows_the_target_version(self):
+        for version, removes_ui in (("0.4.5", True), ("0.5.0", True), ("0.5.10", True),
+                                    ("0.6.0", False), ("0.10.0", False), ("1.2.3", False)):
+            with self.subTest(version=version):
+                current = TEXT.replace("dead_letter-0.4.5.tar.gz", f"dead_letter-{version}-py3-none-any.whl")
+                migrated = h.migrate_formula(current)
+                self.assertEqual('    rm bin/"dead-letter-ui"\n' in migrated, removes_ui)
+                self.assertIn('    refute_path_exists bin/"dead-letter-ui"\n', migrated)
+                self.assertEqual(formula(migrated)["version"], version)
+                self.assertEqual(h.migrate_formula(migrated), migrated)
+                # The target decides, not the older version the tap still names.
+                self.assertEqual('    rm bin/"dead-letter-ui"\n' in h.migrate_formula(TEXT, version), removes_ui)
+                self.assertTrue(h.same_contract(TEXT, migrated))
+                body = h.pr_body({"version": version, "wheel_url": "u", "wheel_sha256": "s", "diff_sha256": "d"})
+                self.assertEqual("`dead-letter-ui` is not shipped" in body, not removes_ui)
+                self.assertIn("- [ ] Verify `dead-letter-ui` was not installed by this formula.", body)
+
+    def test_prepare_for_a_release_that_ships_the_ui_keeps_its_removal(self):
+        version = "0.5.0"
+        dist = {**DIST, "url": BASE_URL + f"dead_letter-{version}-py3-none-any.whl"}
+        self.recipe = h.plan(version, dist)
+        subprocess.run(["git", "branch", "-m", f"prepare/dead-letter-{version}"], cwd=self.tap, check=True)
+        with patch.object(sys.modules[__name__], "VERSION", version):
+            self.prepare()
+        text = self.path.read_text()
+        self.assertEqual(formula(text)["version"], version)
+        self.assertIn('    rm bin/"dead-letter-ui"\n', text)
+        self.assertNotIn('rm bin/"dead-letter-mcp"', text)
+
+    def test_same_contract_rejects_a_wrong_ui_removal(self):
+        for version in ("0.5.0", "0.6.0"):
+            with self.subTest(version=version):
+                good = h.migrate_formula(TEXT.replace("dead_letter-0.4.5", f"dead_letter-{version}"))
+                line = '    rm bin/"dead-letter-ui"\n'
+                bad = good.replace(line, "") if line in good else good.replace("  def install\n", "  def install\n" + line)
+                self.assertTrue(h.same_contract(TEXT, good))
+                self.assertFalse(h.same_contract(TEXT, bad))
+        with self.assertRaisesRegex(Unavailable, "does not identify"):
+            h.root_version(TEXT.replace("dead_letter-0.4.5", "other-0.4.5"))
 
     def test_resource_update_fallback_runs_when_bump_does_not_regenerate(self):
         self.fallback = True

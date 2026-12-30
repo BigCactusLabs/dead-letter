@@ -80,13 +80,18 @@ class Zone:
 
 @dataclass(slots=True)
 class ConvertOptions:
-    """Shared conversion options used by convert/convert_dir and pipeline stages."""
+    """Shared conversion options used by convert/convert_dir and pipeline stages.
 
-    strip_signatures: bool = False
+    The cleanup defaults equal the ``default`` preset. HTML recovery
+    (``allow_fallback_on_html_error``, ``allow_html_repair_on_panic``) is a
+    separate policy: off here, and never set by a preset.
+    """
+
+    strip_signatures: bool = True
     strip_disclaimers: bool = False
     strip_quoted_headers: bool = False
-    strip_signature_images: bool = False
-    strip_tracking_pixels: bool = False
+    strip_signature_images: bool = True
+    strip_tracking_pixels: bool = True
     embed_inline_images: bool = False
     include_all_headers: bool = False
     include_raw_html: bool = False

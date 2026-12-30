@@ -251,8 +251,6 @@ def test_every_binding_a_caller_can_use_is_hooked_or_listed() -> None:
             # The defining module itself matters only when it calls the function.
             if known and (module_name, name) not in known and getattr(value, "__module__", None) != module_name:
                 unhooked.add((module_name, name))
-    # Other tests may have loaded modules that no conversion uses.
-    unhooked = {item for item in unhooked if item[0] != "dead_letter.core.snapshot"}
     assert unhooked <= _UNHOOKED | _NOT_ON_MBOX_PATH
 
 

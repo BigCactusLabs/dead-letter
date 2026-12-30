@@ -34,7 +34,6 @@ def test_docs_link_check_workflow_configuration(tmp_path: Path) -> None:
         "benchmarks/email_bench/README.md",
         "benchmarks/email_bench/external/README.md",
         "benchmarks/email_bench/qa/README.md",
-        "benchmarks/analysis_eval/README.md",
         "benchmarks/discovery_probe/README.md",
     ]
     excluded = ["tests/core/fixtures/message.md", "benchmarks/fixtures/output.md", "benchmarks/fixtures/README.md"]

@@ -184,7 +184,7 @@ APPLE_ATTRIBUTION = "On Jan 1, 2024, at 9:00 AM, Bob <bob@example.com> wrote:"
 APPLE_HEADING = "## From Bob <bob@example.com> (Jan 1, 2024, at 9:00 AM)"
 
 
-def _convert(tmp_path: Path, content_type: str, body: str, mode: ThreadMode) -> str:
+def _convert(tmp_path: Path, content_type: str, body: str, mode: ThreadMode, **options: bool) -> str:
     source = tmp_path / "apple.eml"
     source.write_bytes(
         (
@@ -192,7 +192,9 @@ def _convert(tmp_path: Path, content_type: str, body: str, mode: ThreadMode) -> 
             f"Content-Type: {content_type}; charset=utf-8\r\n\r\n{body}"
         ).encode()
     )
-    result = convert(source, output=tmp_path / f"apple-{mode.value}.md", options=ConvertOptions(thread_mode=mode))
+    result = convert(
+        source, output=tmp_path / f"apple-{mode.value}.md", options=ConvertOptions(thread_mode=mode, **options),
+    )
     assert result.success
     return result.output.read_text(encoding="utf-8").split("---\n", 2)[2].strip()
 
@@ -282,8 +284,8 @@ def test_top_posted_apple_reply_keeps_its_quote_as_history(
 def test_top_posted_apple_reply_with_a_signature_below_the_quote_is_unchanged(tmp_path: Path) -> None:
     text = f"Top line.\n\n> {APPLE_ATTRIBUTION}\n> Can you send the numbers?\n\n-- \nAlice\n"
 
-    latest = _convert(tmp_path, "text/plain", text, ThreadMode.LATEST)
-    structured = _convert(tmp_path, "text/plain", text, ThreadMode.STRUCTURED)
+    latest = _convert(tmp_path, "text/plain", text, ThreadMode.LATEST, strip_signatures=False)
+    structured = _convert(tmp_path, "text/plain", text, ThreadMode.STRUCTURED, strip_signatures=False)
 
     assert latest == "Top line."
     assert structured == f"Top line.\n\n{APPLE_HEADING}\n\nCan you send the numbers?\n\n-- \nAlice"

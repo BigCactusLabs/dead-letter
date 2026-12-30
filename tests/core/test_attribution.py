@@ -47,6 +47,8 @@ def test_debug_logs_when_no_pattern_matches(caplog: pytest.LogCaptureFixture) ->
     parse_attribution_line("totally unparseable garbage\n")
 
     assert any("no pattern matched" in record.message for record in caplog.records)
+    # Log records never carry the untrusted email text.
+    assert "totally unparseable garbage" not in caplog.text
 
 
 def test_parses_gmail_short_form() -> None:

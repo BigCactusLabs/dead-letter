@@ -1,7 +1,7 @@
 {
   "corpus_sha256": "a2cb68efe920d53f3fc98f2b25fef3d73db9b402a1dd836f2dcd14847f05a570",
   "engine": "dead-letter-latest",
-  "engine_version": "0.4.12+source",
+  "engine_version": "0.5.0+source",
   "outputs": {
     "eml::apple_01_nested_reply": {
       "error": null,
@@ -11,7 +11,7 @@
     "eml::apple_02_forwarded_message": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: apple_02_forwarded_message.eml\nsubject: 'Fwd: Main hall quote'\nsender: maya@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments: []\n---\n\nForwarding venue quote AP-202 for budget approval.\n\n> Begin forwarded message:\n>\n>\n>\n>\n> **From:** Rita Gomez <rita@venue.example>\n>\n> **Subject:** **Main hall quote**\n>\n> **Date:** March 2, 2026 at 9:00:00 AM UTC\n>\n> **To:** Maya Lin <maya@northwind.example>\n>\n>\n>\n>\n> Venue quote AP-201 holds the main hall for April 14 at $6,800.\n"
+      "output": "---\nsource: apple_02_forwarded_message.eml\nsubject: 'Fwd: Main hall quote'\nsender: maya@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments: []\n---\n\nForwarding venue quote AP-202 for budget approval.\n\n> Begin forwarded message:\n>\n>\n>\n>\n> **From:** Rita Gomez <rita@venue.example>  \n>\n> **Subject:** **Main hall quote**  \n>\n> **Date:** March 2, 2026 at 9:00:00 AM UTC  \n>\n> **To:** Maya Lin <maya@northwind.example>  \n>\n>\n>\n>\n> Venue quote AP-201 holds the main hall for April 14 at $6,800.\n"
     },
     "eml::attach_01_pdf_and_csv": {
       "error": null,
@@ -31,7 +31,7 @@
     "eml::attach_04_signature_logo_and_pixel": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: attach_04_signature_logo_and_pixel.eml\nsubject: Signed MSA Counterpart\nsender: liam@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments:\n- contract-terms.pdf\n---\n\nCounterpart contract AT-401 attached for archive.\n\nRegards,\nLiam Vance\n"
+      "output": "---\nsource: attach_04_signature_logo_and_pixel.eml\nsubject: Signed MSA Counterpart\nsender: liam@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments:\n- contract-terms.pdf\n---\n\nCounterpart contract AT-401 attached for archive.\n\nRegards,  \nLiam Vance\n"
     },
     "eml::attach_05_mixed_pdf_json_pixels": {
       "error": null,

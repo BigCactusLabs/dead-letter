@@ -397,7 +397,7 @@ def test_attachment_payloads_are_opt_in(tmp_path: Path) -> None:
 
 def test_stripped_signature_image_is_not_returned() -> None:
     raw = (FIXTURES / "outlook_attachment_with_cid.eml").read_bytes()
-    kept = convert_bytes(raw, include_attachment_payloads=True)
+    kept = convert_bytes(raw, include_attachment_payloads=True, options=ConvertOptions(strip_signature_images=False))
     stripped = convert_bytes(raw, include_attachment_payloads=True, preset="clean")
     assert stripped.success
     assert len(stripped.attachment_parts) < len(kept.attachment_parts)

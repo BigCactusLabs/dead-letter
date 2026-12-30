@@ -1,7 +1,7 @@
 {
   "corpus_sha256": "a2cb68efe920d53f3fc98f2b25fef3d73db9b402a1dd836f2dcd14847f05a570",
   "engine": "dead-letter-library",
-  "engine_version": "0.4.12+source",
+  "engine_version": "0.5.0+source",
   "outputs": {
     "eml::apple_01_nested_reply": {
       "error": null,
@@ -31,12 +31,12 @@
     "eml::attach_04_signature_logo_and_pixel": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: attach_04_signature_logo_and_pixel.eml\nsubject: Signed MSA Counterpart\nsender: liam@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments:\n- contract-terms.pdf\n---\n\nCounterpart contract AT-401 attached for archive.\n\n![](https://track.northwind.example/open?id=px404)\n\nRegards,\nLiam Vance\n\n![Northwind Logo](https://cdn.northwind.example/brand-logo.png)\n"
+      "output": "---\nsource: attach_04_signature_logo_and_pixel.eml\nsubject: Signed MSA Counterpart\nsender: liam@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments:\n- contract-terms.pdf\n---\n\nCounterpart contract AT-401 attached for archive.\n\nRegards,  \nLiam Vance\n"
     },
     "eml::attach_05_mixed_pdf_json_pixels": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: attach_05_mixed_pdf_json_pixels.eml\nsubject: SOC2 Compliance Pack & Manifest\nsender: elena@northwind.example\ndate: '2026-03-02T14:00:00+00:00'\nattachments:\n- compliance-pack.pdf\n- audit-manifest.json\n---\n\nCompliance pack AT-501 includes SOC2 report and JSON manifest.\n\n![](https://pixel.northwind.example/t1.gif)\n"
+      "output": "---\nsource: attach_05_mixed_pdf_json_pixels.eml\nsubject: SOC2 Compliance Pack & Manifest\nsender: elena@northwind.example\ndate: '2026-03-02T14:00:00+00:00'\nattachments:\n- compliance-pack.pdf\n- audit-manifest.json\n---\n\nCompliance pack AT-501 includes SOC2 report and JSON manifest.\n"
     },
     "eml::attach_06_forwarded_rfc822": {
       "error": null,
@@ -76,7 +76,7 @@
     "eml::gmail_04_forwarded_in_thread": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: gmail_04_forwarded_in_thread.eml\nsubject: 'Re: Firmware checksum verification'\nsender: alice@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments: []\nthread_messages: 2\n---\n\nMatches our build GM-402; flashing lab rack 4 now.\n\n## Earlier message\n\nFrom: Vendor Support <vendor@acme.example>\nDate: Mon, Mar 2, 2026 at 8:30 AM\nSubject: Firmware 2.9.4 release\nTo: Bob Patel <bob@northwind.example>\nFirmware checksum SHA256-GM400 published on portal.\n\n## From Bob Patel <bob@northwind.example> (Mon, Mar 2, 2026 at 10:00 AM)\n\nSharing vendor note GM-401 below for verification.\n---------- Forwarded message ---------\n"
+      "output": "---\nsource: gmail_04_forwarded_in_thread.eml\nsubject: 'Re: Firmware checksum verification'\nsender: alice@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments: []\nthread_messages: 2\n---\n\nMatches our build GM-402; flashing lab rack 4 now.\n\n## Earlier message\n\nFrom: Vendor Support <vendor@acme.example>\nDate: Mon, Mar 2, 2026 at 8:30 AM\nSubject: Firmware 2.9.4 release\nTo: Bob Patel <bob@northwind.example>\n\n\n\n\nFirmware checksum SHA256-GM400 published on portal.\n\n## From Bob Patel <bob@northwind.example> (Mon, Mar 2, 2026 at 10:00 AM)\n\nSharing vendor note GM-401 below for verification.\n\n\n\n---------- Forwarded message ---------\n"
     },
     "eml::gmail_05_mixed_entities_links": {
       "error": null,
@@ -121,17 +121,17 @@
     "eml::plain_01_top_post_quotes": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: plain_01_top_post_quotes.eml\nsubject: 'Re: Parking garage badge renewal'\nsender: bob@northwind.example\ndate: '2026-03-02T10:00:00+00:00'\nattachments: []\nthread_messages: 2\n---\n\nBadge batch PT-103 is ready for pickup at Lobby Desk B.\n\n--\nBob Patel\nFacilities Ops, Ext. 4410\nSIG_NOISE_PT101\n\n## From Nora Park <nora@northwind.example> (Mon, Mar 2, 2026 at 9:15 AM)\n\nPlease audit parking access cards PT-101 before April 1.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 10:00 AM)\n\nConfirmed 42 active contractors on roster PT-102.\n"
+      "output": "---\nsource: plain_01_top_post_quotes.eml\nsubject: 'Re: Parking garage badge renewal'\nsender: bob@northwind.example\ndate: '2026-03-02T10:00:00+00:00'\nattachments: []\nthread_messages: 2\n---\n\nBadge batch PT-103 is ready for pickup at Lobby Desk B.\n\n## From Nora Park <nora@northwind.example> (Mon, Mar 2, 2026 at 9:15 AM)\n\nPlease audit parking access cards PT-101 before April 1.\n\n## From Alice Chen <alice@northwind.example> (Mon, Mar 2, 2026 at 10:00 AM)\n\nConfirmed 42 active contractors on roster PT-102.\n"
     },
     "eml::plain_02_inline_interleaved": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: plain_02_inline_interleaved.eml\nsubject: 'Re: Kubernetes node pool upgrade'\nsender: omar@northwind.example\ndate: '2026-03-02T11:00:00+00:00'\nattachments: []\n---\n\nAnswers inline below:\n\nOn Mon, Mar 2, 2026 at 9:30 AM Alice Chen <alice@northwind.example> wrote:\n\n> Should we drain stateful worker pool PT-201 first?\n\nYes, drain stateful pool PT-202 one availability zone at a time.\n\n> What surge max should we set on node group PT-203?\n\nKeep maxSurge at 2 nodes per zone during PT-204 rollout.\n\n-- \nOmar Farooq\nPlatform Reliability\nSIG_NOISE_PT202\n"
+      "output": "---\nsource: plain_02_inline_interleaved.eml\nsubject: 'Re: Kubernetes node pool upgrade'\nsender: omar@northwind.example\ndate: '2026-03-02T11:00:00+00:00'\nattachments: []\n---\n\nAnswers inline below:\n\nOn Mon, Mar 2, 2026 at 9:30 AM Alice Chen <alice@northwind.example> wrote:\n\n> Should we drain stateful worker pool PT-201 first?\n\nYes, drain stateful pool PT-202 one availability zone at a time.\n\n> What surge max should we set on node group PT-203?\n\nKeep maxSurge at 2 nodes per zone during PT-204 rollout.\n"
     },
     "eml::plain_03_mailing_list_footer": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: plain_03_mailing_list_footer.eml\nsubject: '[ops-announce] Re: Scheduled DNS TTL reduction'\nsender: priya@northwind.example\ndate: '2026-03-02T12:00:00+00:00'\nattachments: []\nthread_messages: 1\n---\n\nDNS TTL lowered to 60 seconds for zone PT-302 across all edges.\n\n## From Devon Brooks <devon@northwind.example> (Mon, Mar 2, 2026 at 8:45 AM)\n\nPre-change authoritative SOA serial PT-301 recorded at 2026030201.\n\n--\nOps-announce mailing list\nhttps://lists.northwind.example/listinfo/ops-announce\nLIST_FOOTER_NOISE_PT303\n"
+      "output": "---\nsource: plain_03_mailing_list_footer.eml\nsubject: '[ops-announce] Re: Scheduled DNS TTL reduction'\nsender: priya@northwind.example\ndate: '2026-03-02T12:00:00+00:00'\nattachments: []\nthread_messages: 1\n---\n\nDNS TTL lowered to 60 seconds for zone PT-302 across all edges.\n\n## From Devon Brooks <devon@northwind.example> (Mon, Mar 2, 2026 at 8:45 AM)\n\nPre-change authoritative SOA serial PT-301 recorded at 2026030201.\n"
     },
     "eml::plain_04_german_attribution": {
       "error": null,
@@ -276,7 +276,7 @@
     "eml::thunderbird_01_moz_cite": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: thunderbird_01_moz_cite.eml\nsubject: 'Re: Backup rotation schedule'\nsender: omar@northwind.example\ndate: '2026-03-02T16:00:00+00:00'\nattachments: []\nthread_messages: 2\n---\n\nOffsite tape TB-103 ships to the vault every Friday.\n\n## Earlier message\n\nOn 02/03/2026 09:00, Alice Chen wrote:\nNightly snapshot TB-101 keeps 14 days of history.\n\n## Earlier message\n\nOn 02/03/2026 10:30, Bob Patel wrote:\nWeekly full backup TB-102 now finishes by 03:40.\n"
+      "output": "---\nsource: thunderbird_01_moz_cite.eml\nsubject: 'Re: Backup rotation schedule'\nsender: omar@northwind.example\ndate: '2026-03-02T16:00:00+00:00'\nattachments: []\nthread_messages: 2\n---\n\nOffsite tape TB-103 ships to the vault every Friday.\n\n## Earlier message\n\nOn 02/03/2026 09:00, Alice Chen wrote:  \n\nNightly snapshot TB-101 keeps 14 days of history.\n\n## Earlier message\n\nOn 02/03/2026 10:30, Bob Patel wrote:  \nWeekly full backup TB-102 now finishes by 03:40.\n"
     },
     "eml::yahoo_01_quoted_reply": {
       "error": null,

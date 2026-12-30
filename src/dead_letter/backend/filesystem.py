@@ -1,15 +1,13 @@
-"""Shared filesystem helpers for browse and watch features."""
+"""Shared filesystem helpers for CLI, MCP, and watch commands."""
 
 from __future__ import annotations
 
 import errno
 import os
-import posixpath
 import stat
-from dataclasses import dataclass
-from datetime import UTC, datetime
-from pathlib import Path, PureWindowsPath
-from typing import Literal
+import sys
+import unicodedata
+from pathlib import Path
 
 from dead_letter.core._paths import resolve_path as resolve_path
 
@@ -71,6 +69,124 @@ def path_is_file(path: Path) -> bool:
     return _probe(path, "is_file")
 
 
+def _folded(name: str) -> str:
+    return unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold())
+
+
+def _requested_link(path: Path, reported: Path) -> Path:
+    """Return the canonical spelling of the link `path` names.
+
+    F_GETPATH may report any hard link of a file, whichever one was opened.
+    """
+    real = Path(os.path.realpath(path, strict=True))
+    if reported == real:
+        return reported
+    parent = _os_canonical_path(real.parent, directory_only=True)
+    if reported.parent == parent and _folded(reported.name) == _folded(real.name):
+        return reported
+    return parent / real.name
+
+
+def _os_canonical_path(path: Path, *, directory_only: bool = False) -> Path:
+    """Return the filesystem's canonical spelling for an existing path."""
+    if sys.platform == "darwin":
+        try:
+            import fcntl
+
+            get_path = fcntl.F_GETPATH  # type: ignore[attr-defined]
+            # Open only directories and regular files: opening a FIFO or device
+            # can block the event loop (a FIFO with no writer never returns).
+            mode = os.stat(path).st_mode
+            if not (stat.S_ISDIR(mode) or (stat.S_ISREG(mode) and not directory_only)):
+                raise OSError(errno.EINVAL, "not a directory or regular file", str(path))
+            # O_NONBLOCK guards against the path being replaced after the stat.
+            flags = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOCTTY", 0)
+            if directory_only:
+                flags |= getattr(os, "O_DIRECTORY", 0)
+            fd = os.open(path, flags)
+        except (ImportError, AttributeError, OSError):
+            pass
+        else:
+            try:
+                # F_GETPATH fills a MAXPATHLEN (1024 byte) buffer and NUL-terminates it.
+                raw = fcntl.fcntl(fd, get_path, bytes(1024))
+                if b"\0" in raw:
+                    spelled = os.fsdecode(raw.split(b"\0", 1)[0])
+                    if spelled and Path(spelled).is_absolute():
+                        # RustNotify rejects surrogate-escaped non-UTF-8 strings.
+                        spelled.encode("utf-8")
+                        reported = Path(spelled)
+                        return _requested_link(path, reported) if stat.S_ISREG(mode) else reported
+            except (OSError, UnicodeEncodeError):
+                pass
+            finally:
+                os.close(fd)
+    try:
+        resolved = os.path.realpath(path, strict=True)
+        resolved.encode("utf-8")
+        return Path(resolved)
+    except (OSError, UnicodeEncodeError):
+        return path
+
+
+def canonicalize_existing_prefix(path: Path) -> Path:
+    """Resolve ``path`` and spell its deepest existing ancestor as the OS reports it."""
+    resolved = resolve_path(path)
+    tail: list[str] = []
+    current = resolved
+    while True:
+        try:
+            mode = os.stat(current).st_mode
+        except OSError:
+            if current == current.parent:
+                return resolved
+            tail.append(current.name)
+            current = current.parent
+            continue
+        return _os_canonical_path(current, directory_only=stat.S_ISDIR(mode)).joinpath(*reversed(tail))
+
+
+def is_link(path: Path) -> bool:
+    """Whether ``path`` itself is a symlink or a Windows junction.
+
+    Uses ``os.path.islink``/``os.path.isjunction`` so Python 3.12 matches 3.14+
+    and returns False when an ancestor directory cannot be searched.
+    """
+    return os.path.islink(path) or os.path.isjunction(path)
+
+
+def path_is_within(path: Path, root: Path) -> bool:
+    """Compare resolved paths, including filesystem aliases of existing ancestors.
+
+    If the root cannot be inspected, match its nearest accessible ancestor
+    by identity and the remaining components exactly. Volumes without inode
+    information cannot tell a letter-case or Unicode alias from another
+    directory, so names that differ only that way count as the same.
+    """
+    if path.is_relative_to(root):
+        return True
+    anchor = root
+    while True:
+        try:
+            root_stat = anchor.stat()
+            break
+        except OSError:
+            if anchor == anchor.parent:
+                return False
+            anchor = anchor.parent
+    if not root_stat.st_ino:
+        folded_root = [_folded(part) for part in root.parts]
+        return [_folded(part) for part in path.parts[:len(folded_root)]] == folded_root
+    tail = root.relative_to(anchor).parts
+    for ancestor in (path, *path.parents):
+        try:
+            if os.path.samestat(ancestor.stat(), root_stat):
+                return path.relative_to(ancestor).parts[:len(tail)] == tail
+        except OSError:
+            continue
+    return False
+
+
 def check_directory_destination(path: Path) -> None:
     """Raise OSError if ``path`` cannot be an existing or creatable directory.
 
@@ -92,107 +208,3 @@ def check_directory_destination(path: Path) -> None:
             code = errno.EEXIST if current == path else errno.ENOTDIR
             raise OSError(code, os.strerror(code), str(path))
         return
-
-
-@dataclass(slots=True)
-class FsEntry:
-    name: str
-    path: str
-    input_path: str
-    type: Literal["file", "directory"]
-    size: int
-    modified: str
-
-
-class FilesystemBrowser:
-    """Browse the local filesystem within a configured root directory."""
-
-    def __init__(self, *, root: str | Path | None = None) -> None:
-        self._root = Path(root or Path.home()).expanduser().resolve()
-
-    @property
-    def root(self) -> Path:
-        return self._root
-
-    def normalize_relative(self, relative_path: str | None) -> str:
-        raw = (relative_path or "").strip()
-        if raw in {"", "."}:
-            return ""
-
-        if raw.startswith(("\\\\", "//")):
-            raise PermissionError(f"absolute or UNC paths are not allowed: {relative_path}")
-        win_path = PureWindowsPath(raw)
-        if win_path.drive or win_path.root:
-            raise PermissionError(f"absolute or drive-relative paths are not allowed: {relative_path}")
-        candidate_path = Path(raw)
-        if candidate_path.is_absolute():
-            raise PermissionError(f"absolute paths are not allowed: {relative_path}")
-
-        normalized = posixpath.normpath(candidate_path.as_posix())
-        if normalized in {"", "."}:
-            return ""
-        if normalized == ".." or normalized.startswith("../"):
-            raise PermissionError(f"path escapes configured root: {relative_path}")
-        return normalized
-
-    def resolve_relative(self, relative_path: str | None) -> Path:
-        normalized = self.normalize_relative(relative_path)
-        if normalized == "":
-            return self._root
-
-        resolved = resolve_path(self._root / Path(normalized))
-        if not resolved.is_relative_to(self._root):
-            raise PermissionError(f"path escapes configured root: {relative_path}")
-        return resolved
-
-    def to_relative(self, path: str | Path) -> str:
-        resolved = Path(path).expanduser().resolve()
-        if resolved == self._root:
-            return ""
-        if not resolved.is_relative_to(self._root):
-            raise PermissionError(f"path escapes configured root: {path}")
-        return resolved.relative_to(self._root).as_posix()
-
-    def list_dir(self, relative_path: str | None, *, filter_ext: str | None = None) -> list[FsEntry]:
-        normalized_path = self.normalize_relative(relative_path)
-        target = self.resolve_relative(normalized_path)
-        if not path_exists(target):
-            raise FileNotFoundError(f"path does not exist: {relative_path}")
-        if not path_is_dir(target):
-            raise ValueError(f"path is not a directory: {relative_path}")
-
-        entries: list[FsEntry] = []
-        filter_lower = filter_ext.lower() if filter_ext else None
-        with os.scandir(target) as scan:
-            for dirent in scan:
-                name = dirent.name
-                if name.startswith("."):
-                    continue
-
-                try:
-                    is_dir = dirent.is_dir()
-                    if not is_dir and filter_lower and Path(name).suffix.lower() != filter_lower:
-                        continue
-
-                    stat = dirent.stat()
-                    item = Path(dirent.path)
-                    input_path = str(item.resolve())
-                    if not Path(input_path).is_relative_to(self._root):
-                        raise PermissionError(f"path escapes configured root: {item}")
-                    entry_path = name if normalized_path == "" else f"{normalized_path}/{name}"
-                except (OSError, PermissionError, ValueError):
-                    continue
-
-                entries.append(
-                    FsEntry(
-                        name=name,
-                        path=entry_path,
-                        input_path=input_path,
-                        type="directory" if is_dir else "file",
-                        size=0 if is_dir else stat.st_size,
-                        modified=datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat(),
-                    )
-                )
-
-        entries.sort(key=lambda entry: (0 if entry.type == "directory" else 1, entry.name.lower()))
-        return entries

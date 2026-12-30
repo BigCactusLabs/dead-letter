@@ -12,27 +12,23 @@ from pathlib import Path
 import pytest
 from watchfiles import Change
 
-import dead_letter.backend.api as api_mod
 from dead_letter.backend import watch
-from dead_letter.backend.filesystem import FilesystemBrowser
-from dead_letter.backend.schemas import JobCreateRequest
 from dead_letter.backend.watch import WatchManager
+from dead_letter.core.types import ConvertOptions
 
 from .helpers import report_other_hard_link
 
 
-class _Jobs:
-    """Job creator stub whose Cabinet can move during a Watch session."""
+class _Processor:
+    """Record the paths handed over for conversion."""
 
-    def __init__(self, cabinet_root: Path | None = None) -> None:
-        self.cabinet_root = cabinet_root
-        self.requests: list[JobCreateRequest] = []
-        self.created = asyncio.Event()
+    def __init__(self) -> None:
+        self.paths: list[Path] = []
+        self.received = asyncio.Event()
 
-    async def create_job(self, request: JobCreateRequest, *, origin: str = "manual") -> object:
-        assert origin == "watch"
-        self.requests.append(request)
-        self.created.set()
+    async def process_file(self, path: Path, options: ConvertOptions) -> object:
+        self.paths.append(path)
+        self.received.set()
         return object()
 
 
@@ -138,7 +134,7 @@ def test_watch_root_keeps_hard_links_apart(inbox: Path) -> None:
 def test_watch_root_key_survives_macos_reporting_another_hard_link(
     inbox: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    part, final = inbox / ".upload-1.part", inbox / "hello.eml"
+    part, final = inbox / ".download-1.part", inbox / "hello.eml"
     part.write_bytes(b"Subject: hi\n\n")
     os.link(part, final)
     reported = report_other_hard_link(monkeypatch, lambda: [part])
@@ -155,16 +151,41 @@ def test_registration_path_uses_the_os_spelling(inbox: Path) -> None:
 
 def test_eml_filter_uses_identity_for_alias_events(inbox: Path) -> None:
     alias = _symlink_alias(inbox, inbox.parent / "inbox-link")
-    file_filter = watch._EmlFilter(watch._WatchRoot(inbox), _Jobs())
+    file_filter = watch._EmlFilter(watch._WatchRoot(inbox), inbox / "out")
     assert file_filter(Change.added, str(alias / "a.eml"))
     assert file_filter(Change.added, str(alias / "sub" / "a.eml"))
-    assert not file_filter(Change.added, str(alias / "_batch-1" / "a.eml"))
-    assert not file_filter(Change.added, str(inbox / "_batch-1" / "a.eml"))
-    # A folder merely named like a batch above the root does not count.
-    assert file_filter(Change.added, str(alias / "a_batch-1.eml"))
+    (inbox / "out").mkdir()
+    assert not file_filter(Change.added, str(alias / "out" / "a.eml"))
+    assert not file_filter(Change.added, str(inbox / "out" / "sub" / "a.eml"))
+    # A sibling merely sharing the output directory's prefix does not count.
+    assert file_filter(Change.added, str(alias / "outbox" / "a.eml"))
+    assert file_filter(Change.added, str(alias / "out.eml"))
     outside = inbox.parent / "Elsewhere"
     outside.mkdir()
     assert not file_filter(Change.added, str(outside / "a.eml"))
+
+
+@pytest.mark.anyio
+async def test_dedupe_matches_across_spellings(inbox: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    alias = _case_alias(inbox)
+
+    async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
+        await stop_event.wait()
+        yield set()
+
+    monkeypatch.setattr(watch, "awatch", fake_awatch)
+    manager = WatchManager()
+    await manager.start(alias, ConvertOptions(), _Processor())
+    try:
+        target = alias / "a.eml"
+        target.write_bytes(b"Subject: x\n\n")
+        manager._remember_recent_path(target)
+        # Remembered under the spelling the watcher reports.
+        assert list(manager._recent_paths) == [inbox / "a.eml"]
+        assert manager._is_recent_duplicate(inbox / "a.eml")
+        assert manager._is_recent_duplicate(target)
+    finally:
+        await manager.stop()
 
 
 @pytest.mark.anyio
@@ -180,8 +201,8 @@ async def test_status_keeps_user_spelling_and_registers_os_spelling(
         yield set()
 
     monkeypatch.setattr(watch, "awatch", fake_awatch)
-    manager = WatchManager(browser=FilesystemBrowser(root=inbox.parent))
-    await manager.start(str(alias), {}, _Jobs())
+    manager = WatchManager()
+    await manager.start(alias, ConvertOptions(), _Processor())
     try:
         assert manager.status().path == str(alias.resolve())
         assert registered == [inbox]
@@ -189,90 +210,13 @@ async def test_status_keeps_user_spelling_and_registers_os_spelling(
         await manager.stop()
 
 
-@pytest.mark.anyio
-@pytest.mark.parametrize("alias_kind", ["case", "symlink"])
-async def test_upload_reserved_before_start_covers_events_after_start(
-    inbox: Path, monkeypatch: pytest.MonkeyPatch, alias_kind: str,
-) -> None:
-    if alias_kind == "case":
-        upload_root = watch_root = _case_alias(inbox)
-    else:
-        upload_root, watch_root = _symlink_alias(inbox, inbox.parent / "inbox-link"), inbox
-    emit = asyncio.Event()
-
-    async def fake_awatch(directory: Path, *, stop_event: asyncio.Event, **_kwargs):
-        await emit.wait()
-        # The OS reports the upload under the registered spelling.
-        yield {(Change.added, str(directory / "up.eml"))}
-        await stop_event.wait()
-
-    monkeypatch.setattr(watch, "awatch", fake_awatch)
-    jobs = _Jobs()
-    manager = WatchManager(
-        browser=FilesystemBrowser(root=inbox.parent), stable_poll_interval=0.001, dedupe_window_seconds=60.0,
-    )
-    upload = upload_root / "up.eml"
-    with manager.reserve_upload(upload):
-        upload.write_bytes(b"Subject: partial\n\n")
-        await manager.start(str(watch_root), {}, jobs)
-        try:
-            assert manager._is_recent_duplicate(inbox / "up.eml")
-            upload.write_bytes(b"Subject: whole\n\nbody")
-            emit.set()
-            await asyncio.sleep(0.05)
-        except BaseException:
-            await manager.stop()
-            raise
-    try:
-        assert not manager._upload_paths
-        # The final remembered entry is keyed under the registered spelling.
-        assert inbox / "up.eml" in manager._recent_paths
-        assert manager._is_recent_duplicate(upload)
-        await asyncio.sleep(0.05)
-        assert jobs.requests == []
-        assert manager.status().failed_events == 0
-    finally:
-        await manager.stop()
-
-
-@pytest.mark.anyio
-async def test_suppression_and_release_match_across_spellings(inbox: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    alias = _case_alias(inbox)
-
-    async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
-        await stop_event.wait()
-        yield set()
-
-    monkeypatch.setattr(watch, "awatch", fake_awatch)
-    manager = WatchManager(browser=FilesystemBrowser(root=inbox.parent), dedupe_window_seconds=60.0)
-    await manager.start(str(alias), {}, _Jobs())
-    try:
-        target = alias / "a.eml"
-        target.write_bytes(b"Subject: x\n\n")
-        manager.suppress_path(target)
-        assert manager._is_recent_duplicate(inbox / "a.eml")
-        manager.release_suppressed_path(target)
-        assert not manager._is_recent_duplicate(inbox / "a.eml")
-        assert manager._recent_paths == {}
-        manager.release_suppressed_path(target)
-        # Outside the Watch root: kept harmlessly under its own spelling.
-        outside = inbox.parent / "outside.eml"
-        manager.suppress_path(outside)
-        manager.release_suppressed_path(outside)
-        assert manager._recent_paths == {}
-    finally:
-        await manager.stop()
-
-
 # --- failure diagnostics ----------------------------------------------------
 
 
-def _manager(tmp_path: Path) -> WatchManager:
-    return WatchManager(browser=FilesystemBrowser(root=tmp_path))
 
 
 def test_record_failure_unwraps_group_to_non_permission_leaf(tmp_path: Path) -> None:
-    manager = _manager(tmp_path)
+    manager = WatchManager()
     manager._record_failure(None, ExceptionGroup("unhandled errors in a TaskGroup", [RuntimeError("boom")]))
     error = manager.status().last_error
     assert error is not None
@@ -283,7 +227,7 @@ def test_record_failure_unwraps_group_to_non_permission_leaf(tmp_path: Path) -> 
 
 
 def test_record_failure_unwraps_nested_groups_and_prefers_permission_leaf(tmp_path: Path) -> None:
-    manager = _manager(tmp_path)
+    manager = WatchManager()
     denied = PermissionError(errno.EACCES, "Permission denied", str(tmp_path / "shared"))
     nested = ExceptionGroup("outer", [ExceptionGroup("inner", [ValueError("other"), ExceptionGroup("deep", [denied])])])
     manager._record_failure(None, nested)
@@ -297,7 +241,7 @@ def test_record_failure_unwraps_nested_groups_and_prefers_permission_leaf(tmp_pa
 
 
 def test_record_failure_unwraps_nested_group_to_first_leaf(tmp_path: Path) -> None:
-    manager = _manager(tmp_path)
+    manager = WatchManager()
     manager._record_failure(None, ExceptionGroup("a", [ExceptionGroup("b", [KeyError("k")]), ValueError("v")]))
     error = manager.status().last_error
     assert error is not None
@@ -312,7 +256,7 @@ def test_record_failure_classifies_rust_watcher_permission_text(tmp_path: Path) 
         "error in underlying watcher: IO error for operation on /x/shared/a.eml: "
         'Permission denied (os error 13) about ["/x/shared/a.eml"]'
     )
-    manager = _manager(tmp_path)
+    manager = WatchManager()
     manager._record_failure(None, ExceptionGroup("unhandled errors in a TaskGroup", [leaf]))
     error = manager.status().last_error
     assert error is not None
@@ -327,7 +271,7 @@ def test_record_failure_classifies_rust_watcher_permission_text(tmp_path: Path) 
     manager._record_failure(None, WatchfilesRustInternalError("error in underlying watcher: queue overflow"))
     assert manager.status().last_error.code == "watch_processing_error"
     # Text alone does not make a non-watcher error a permission error.
-    manager._record_failure(None, RuntimeError("permission denied by job policy"))
+    manager._record_failure(None, RuntimeError("permission denied by policy"))
     assert manager.status().last_error.code == "watch_processing_error"
 
 
@@ -350,8 +294,8 @@ async def test_failed_native_registration_ends_session_and_records_error(
         yield set()  # pragma: no cover - makes this an async generator
 
     monkeypatch.setattr(watch, "awatch", failing_awatch)
-    manager = WatchManager(browser=FilesystemBrowser(root=inbox.parent))
-    await manager.start(str(inbox), {}, _Jobs())
+    manager = WatchManager()
+    await manager.start(inbox, ConvertOptions(), _Processor())
     try:
         async with asyncio.timeout(2):
             while manager.status().active:
@@ -377,9 +321,9 @@ async def test_polling_permission_error_is_reported_as_permission_denied(
     shared.mkdir()
     (shared / "a.eml").write_bytes(b"Subject: x\n\n")
     shared.chmod(0o644)  # readable listing, but not searchable
-    manager = WatchManager(browser=FilesystemBrowser(root=inbox.parent))
+    manager = WatchManager()
     try:
-        await manager.start(str(inbox), {}, _Jobs())
+        await manager.start(inbox, ConvertOptions(), _Processor())
         async with asyncio.timeout(10):
             while manager.status().last_error is None:
                 await asyncio.sleep(0.02)
@@ -402,134 +346,50 @@ async def _wait_for(predicate, timeout: float = 10.0) -> None:
 
 
 @pytest.mark.anyio
-async def test_live_watch_under_alias_skips_batch_and_moving_cabinet(
-    inbox: Path, watch_backend: str,
-) -> None:
+async def test_live_watch_under_alias_skips_nested_output(inbox: Path, watch_backend: str) -> None:
     alias = _case_alias(inbox)
-    jobs = _Jobs(cabinet_root=inbox.parent / "Cabinet")
-    manager = WatchManager(browser=FilesystemBrowser(root=inbox.parent), stable_poll_interval=0.005)
-    await manager.start(str(alias), {}, jobs)
+    processor = _Processor()
+    manager = WatchManager(stable_poll_interval=0.005)
+    # The output directory does not exist yet and is named through the alias.
+    await manager.start(alias, ConvertOptions(), processor, output_root=alias / "archive")
     try:
         assert manager.status().path == str(alias.resolve())
-        (inbox / "_batch-1").mkdir()
-        (inbox / "_batch-1" / "a.eml").write_bytes(b"Subject: batch\n\n")
-        # The Cabinet moves below the Inbox (alias spelling) mid-session.
-        jobs.cabinet_root = alias / "archive"
-        (inbox / "archive").mkdir()
+        (inbox / "archive" / "sub").mkdir(parents=True)
         (inbox / "archive" / "b.eml").write_bytes(b"Subject: archived\n\n")
+        (inbox / "archive" / "sub" / "c.eml").write_bytes(b"Subject: archived\n\n")
         sentinel = inbox / "new.eml"
         sentinel.write_bytes(b"Subject: new\n\n")
-        await _wait_for(lambda: jobs.requests)
+        await _wait_for(lambda: processor.paths)
         await asyncio.sleep(1.0)  # a further polling round for any stragglers
-        assert [Path(r.input_path).name for r in jobs.requests] == ["new.eml"]
-        # Jobs keep the user's chosen spelling of the Watch root.
-        assert jobs.requests[0].input_path == str(alias.resolve() / "new.eml")
+        # Paths keep the user's chosen spelling of the Watch root.
+        assert processor.paths == [alias.resolve() / "new.eml"]
         assert manager.status().failed_events == 0
     finally:
         await manager.stop()
 
 
-def _app_with_watch(tmp_path: Path, inbox_alias: Path, manager: WatchManager):
-    from dead_letter.backend.api import create_app
-
-    browser = FilesystemBrowser(root=tmp_path)
-    app = create_app(browser=browser, settings_path=tmp_path / "settings.json", watch_manager=manager)
-    app.state.settings.save(inbox_path=inbox_alias, cabinet_path=tmp_path / "Cabinet")
-    return app
-
-
 @pytest.mark.anyio
-@pytest.mark.parametrize("publish", ["link", "copy"])
-async def test_api_upload_under_aliased_watch_root_creates_one_job(
-    tmp_path: Path, inbox: Path, monkeypatch: pytest.MonkeyPatch, watch_backend: str, publish: str,
-) -> None:
-    from httpx import ASGITransport, AsyncClient
-
-    if publish == "copy":
-        def no_links(_src: object, _dst: object) -> None:
-            raise OSError(errno.ENOTSUP, "hard links unsupported")
-
-        def no_rename(_src: Path, _dst: Path) -> None:
-            raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP))
-
-        monkeypatch.setattr(api_mod.os, "link", no_links)
-        monkeypatch.setattr(api_mod, "rename_noreplace", no_rename)
+async def test_replacement_under_aliased_watch_root_is_processed_again(inbox: Path, watch_backend: str) -> None:
     alias = _case_alias(inbox)
-    manager = WatchManager(
-        browser=FilesystemBrowser(root=tmp_path), stable_poll_interval=0.005, dedupe_window_seconds=60.0,
-    )
-    app = _app_with_watch(tmp_path, alias, manager)
-    origins: list[tuple[str, str]] = []
-    real_create = app.state.job_manager.create_job
-
-    async def counting_create(request: JobCreateRequest, *, origin: str = "manual"):
-        origins.append((origin, Path(request.input_path).name))
-        return await real_create(request, origin=origin)
-
-    monkeypatch.setattr(app.state.job_manager, "create_job", counting_create)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
-        client.headers["x-dead-letter-csrf"] = (await client.get("/api/session")).json()["csrf_token"]
-        started = await client.post("/api/watch", json={"path": ""})
-        assert started.status_code == 200
-        assert started.json()["path"] == str(alias.resolve())
-        try:
-            result = await client.post("/api/import", files={"file": ("note.eml", b"Subject: first\n\nbody")})
-            assert result.status_code == 202
-            # Suppressed under the spelling the watcher reports.
-            assert inbox / "note.eml" in manager._recent_paths
-            assert not manager._upload_paths
-            assert (await app.state.job_manager.wait_for_terminal(result.json()["id"])).status == "succeeded"
-            # A replacement at the same path is new mail and gets its own job.
-            replacement = b"Subject: second\n\nnew message"
-            (alias / "note.eml").write_bytes(replacement)
-            await _wait_for(lambda: manager.status().latest_job_id is not None)
-            job = await app.state.job_manager.wait_for_terminal(manager.status().latest_job_id)
-            assert job.status == "succeeded"
-            assert (Path(job.output_location.bundle_path) / "note.eml").read_bytes() == replacement
-            await asyncio.sleep(1.0)
-            assert origins == [("import", "note.eml"), ("watch", "note.eml")]
-            assert manager.status().failed_events == 0
-        finally:
-            await manager.stop()
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("publish", ["link", "copy"])
-async def test_failed_api_upload_under_aliased_watch_root_releases_reservation(
-    tmp_path: Path, inbox: Path, monkeypatch: pytest.MonkeyPatch, publish: str,
-) -> None:
-    from httpx import ASGITransport, AsyncClient
-
-    monkeypatch.setenv("WATCHFILES_FORCE_POLLING", "true")
-    if publish == "copy":
-        def no_links(_src: object, _dst: object) -> None:
-            raise OSError(errno.ENOTSUP, "hard links unsupported")
-
-        def no_rename(_src: Path, _dst: Path) -> None:
-            raise OSError(errno.ENOTSUP, os.strerror(errno.ENOTSUP))
-
-        monkeypatch.setattr(api_mod.os, "link", no_links)
-        monkeypatch.setattr(api_mod, "rename_noreplace", no_rename)
-    alias = _case_alias(inbox)
-    manager = WatchManager(browser=FilesystemBrowser(root=tmp_path), dedupe_window_seconds=60.0)
-    app = _app_with_watch(tmp_path, alias, manager)
-
-    async def refuse(_request: JobCreateRequest, *, origin: str = "manual"):
-        raise RuntimeError("admission refused")
-
-    monkeypatch.setattr(app.state.job_manager, "create_job", refuse)
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://127.0.0.1") as client:
-        client.headers["x-dead-letter-csrf"] = (await client.get("/api/session")).json()["csrf_token"]
-        assert (await client.post("/api/watch", json={"path": ""})).status_code == 200
-        try:
-            result = await client.post("/api/import", files={"file": ("note.eml", b"Subject: first\n\nbody")})
-            assert result.status_code == 500
-            assert not (inbox / "note.eml").exists()
-            assert inbox / "note.eml" not in manager._recent_paths
-            assert not manager._upload_paths
-            assert not manager._is_recent_duplicate(inbox / "note.eml")
-        finally:
-            await manager.stop()
+    note = alias / "note.eml"
+    processor = _Processor()
+    manager = WatchManager(stable_poll_interval=0.005)
+    note.write_bytes(b"Subject: first\n\nbody")
+    # The polling watcher compares modification times in whole seconds.
+    os.utime(note, (1_700_000_000, 1_700_000_000))
+    await manager.start(alias, ConvertOptions(), processor)
+    try:
+        await _wait_for(lambda: len(processor.paths) == 1)
+        await asyncio.sleep(0.6)
+        assert len(processor.paths) == 1  # late events for the unchanged file
+        note.write_bytes(b"Subject: second\n\nnew message")
+        await _wait_for(lambda: len(processor.paths) == 2)
+        await asyncio.sleep(1.0)
+        assert processor.paths == [alias.resolve() / "note.eml"] * 2
+        assert list(manager._recent_paths) == [inbox / "note.eml"]
+        assert manager.status().failed_events == 0
+    finally:
+        await manager.stop()
 
 
 # --- cross-family review regressions (F1-F5, F7, F8 + NFD / Data volume) ----
@@ -558,8 +418,8 @@ async def test_watch_loop_splits_base_exception_group_with_cancelled_error(
         yield set()  # pragma: no cover
 
     monkeypatch.setattr(watch, "awatch", failing_awatch)
-    manager = WatchManager(browser=FilesystemBrowser(root=inbox.parent))
-    await manager.start(str(inbox), {}, _Jobs())
+    manager = WatchManager()
+    await manager.start(inbox, ConvertOptions(), _Processor())
     try:
         async with asyncio.timeout(2):
             while manager.status().active:
@@ -575,7 +435,7 @@ async def test_watch_loop_splits_base_exception_group_with_cancelled_error(
 
 def test_record_failure_includes_path_for_filenameless_permission_error(inbox: Path) -> None:
     """F3: filename-less PermissionError still includes candidate or watch root in message."""
-    manager = _manager(inbox.parent)
+    manager = WatchManager()
     manager._status.path = str(inbox)
     manager._record_failure(None, PermissionError(errno.EACCES, "Permission denied"))
     error = manager.status().last_error
@@ -595,7 +455,7 @@ def test_watcher_permission_classification_ignores_path_and_handles_windows(tmp_
     """F4: classify OS error clause only, not path text; support Windows Access is denied."""
     from watchfiles._rust_notify import WatchfilesRustInternalError
 
-    manager = _manager(tmp_path)
+    manager = WatchManager()
     spoofed_name = WatchfilesRustInternalError(
         'error in underlying watcher: IO error for operation on /x/eacces.eml: '
         'No such file or directory (os error 2) about ["/x/eacces.eml"]'
@@ -614,33 +474,12 @@ def test_watcher_permission_classification_ignores_path_and_handles_windows(tmp_
 
 
 @pytest.mark.anyio
-async def test_suppress_path_ignores_out_of_root_while_watch_active(
-    inbox: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """F5: out-of-root suppression is a no-op while Watch is active."""
-    async def fake_awatch(_directory: Path, *, stop_event: asyncio.Event, **_kwargs):
-        await stop_event.wait()
-        yield set()
-
-    monkeypatch.setattr(watch, "awatch", fake_awatch)
-    manager = WatchManager(browser=FilesystemBrowser(root=inbox.parent), dedupe_window_seconds=60.0)
-    await manager.start(str(inbox), {}, _Jobs())
-    try:
-        outside = inbox.parent / "sibling.eml"
-        outside.write_bytes(b"Subject: out\n\n")
-        manager.suppress_path(outside)
-        assert manager._recent_paths == {}
-    finally:
-        await manager.stop()
-
-
-@pytest.mark.anyio
-async def test_process_candidate_blocks_symlink_into_batch_dir(inbox: Path) -> None:
-    """F7: a symlink inside Watch root pointing into _batch-* is rejected before admission."""
-    batch_dir = inbox / "_batch-secret"
-    batch_dir.mkdir()
-    real_mail = batch_dir / "hidden.eml"
-    real_mail.write_bytes(b"Subject: batch\n\n")
+async def test_process_candidate_blocks_symlink_into_output(inbox: Path) -> None:
+    """F7: a symlink inside Watch root pointing into the output directory is rejected before admission."""
+    output = inbox / "out"
+    output.mkdir()
+    real_mail = output / "hidden.eml"
+    real_mail.write_bytes(b"Subject: converted\n\n")
     link = inbox / "sneaky.eml"
     try:
         link.symlink_to(real_mail)
@@ -649,16 +488,16 @@ async def test_process_candidate_blocks_symlink_into_batch_dir(inbox: Path) -> N
             pytest.skip(f"cannot create symlink: {exc}")
         raise
 
-    jobs = _Jobs()
-    manager = WatchManager(browser=FilesystemBrowser(root=inbox.parent), stable_poll_interval=0.001)
+    processor = _Processor()
+    manager = WatchManager(stable_poll_interval=0.001)
     manager._root = watch._WatchRoot(inbox)
     manager._status.path = str(inbox)
     manager._status.active = True
-    manager._file_filter = watch._EmlFilter(manager._root, jobs)
+    manager._file_filter = watch._EmlFilter(manager._root, output)
     manager._stop_event = asyncio.Event()
-    result = await manager._process_candidate(link, watch.JobOptions(), jobs)
-    assert result is True
-    assert jobs.requests == []
+    assert not manager._file_filter(Change.added, str(link))
+    assert await manager._process_candidate(link, ConvertOptions(), processor) is True
+    assert processor.paths == []
 
 
 def test_registration_path_rejects_unterminated_fgetpath_buffer(
@@ -675,7 +514,7 @@ def test_registration_path_rejects_unterminated_fgetpath_buffer(
 
 @pytest.mark.anyio
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS APFS NFD and Data-volume firmlink spellings")
-async def test_macos_nfd_and_data_volume_spellings_deliver_live_events(tmp_path: Path) -> None:
+async def test_macos_nfd_and_data_volume_spellings_deliver_live_events(tmp_path: Path, watch_backend: str) -> None:
     """Item 1 (macOS): NFD spelling of NFC folder and /System/Volumes/Data spelling both submit live mail."""
     import unicodedata
 
@@ -693,15 +532,15 @@ async def test_macos_nfd_and_data_volume_spellings_deliver_live_events(tmp_path:
         pytest.skip("neither NFD nor /System/Volumes/Data alias available on this volume")
 
     for idx, alias in enumerate(spellings):
-        jobs = _Jobs(cabinet_root=base / f"Cabinet-{idx}")
-        manager = WatchManager(browser=FilesystemBrowser(root=base), stable_poll_interval=0.005)
-        await manager.start(str(alias), {}, jobs)
+        processor = _Processor()
+        manager = WatchManager(stable_poll_interval=0.005)
+        await manager.start(alias, ConvertOptions(), processor)
         try:
             assert manager.status().path == str(alias.resolve())
             mail = nfc_inbox / f"live-{idx}.eml"
             mail.write_bytes(b"Subject: live\n\nbody")
-            await _wait_for(lambda: jobs.requests)
-            assert [Path(r.input_path).name for r in jobs.requests] == [f"live-{idx}.eml"]
+            await _wait_for(lambda: processor.paths)
+            assert [path.name for path in processor.paths] == [f"live-{idx}.eml"]
             assert manager.status().failed_events == 0
         finally:
             await manager.stop()
@@ -751,38 +590,38 @@ async def test_fifo_present_at_start_does_not_block_watch(inbox: Path, watch_bac
     (inbox / "sub").mkdir()
     nested = inbox / "sub" / "pipe.eml"
     os.mkfifo(nested)
-    jobs = _Jobs()
-    manager = WatchManager(browser=FilesystemBrowser(root=inbox.parent), stable_poll_interval=0.005)
+    processor = _Processor()
+    manager = WatchManager(stable_poll_interval=0.005)
     with _FifoRescue(fifo, nested) as rescue:
-        await manager.start(str(inbox), {}, jobs)
+        await manager.start(inbox, ConvertOptions(), processor)
         try:
             (inbox / "real.eml").write_bytes(b"Subject: real\n\n")
-            await _wait_for(lambda: jobs.requests or rescue.rescued)
+            await _wait_for(lambda: processor.paths or rescue.rescued)
             await asyncio.sleep(0.5)
         finally:
             await manager.stop()
     assert not rescue.rescued, "Watch opened a FIFO and blocked the event loop"
-    assert [Path(r.input_path).name for r in jobs.requests] == ["real.eml"]
+    assert [path.name for path in processor.paths] == ["real.eml"]
 
 
 @pytest.mark.anyio
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")
 async def test_fifo_created_while_watch_runs_does_not_block_watch(inbox: Path, watch_backend: str) -> None:
     fifo = inbox / "pipe.eml"
-    jobs = _Jobs()
-    manager = WatchManager(browser=FilesystemBrowser(root=inbox.parent), stable_poll_interval=0.005)
+    processor = _Processor()
+    manager = WatchManager(stable_poll_interval=0.005)
     with _FifoRescue(fifo) as rescue:
-        await manager.start(str(inbox), {}, jobs)
+        await manager.start(inbox, ConvertOptions(), processor)
         try:
             os.mkfifo(fifo)
             await asyncio.sleep(1.0)  # let the watcher report the FIFO first
             (inbox / "real.eml").write_bytes(b"Subject: real\n\n")
-            await _wait_for(lambda: jobs.requests or rescue.rescued)
+            await _wait_for(lambda: processor.paths or rescue.rescued)
             await asyncio.sleep(0.5)
         finally:
             await manager.stop()
     assert not rescue.rescued, "Watch opened a FIFO and blocked the event loop"
-    assert [Path(r.input_path).name for r in jobs.requests] == ["real.eml"]
+    assert [path.name for path in processor.paths] == ["real.eml"]
 
 
 @pytest.mark.skipif(sys.platform != "darwin" or not hasattr(os, "mkfifo"), reason="F_GETPATH open is macOS-only")
@@ -796,3 +635,84 @@ def test_os_canonical_path_open_does_not_block_if_fifo_passes_type_check(
     with _FifoRescue(fifo) as rescue:
         watch._os_canonical_path(fifo)
     assert not rescue.rescued, "_os_canonical_path opened a FIFO without O_NONBLOCK"
+
+
+# --- candidates that cannot be resolved ---------------------------------------
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failure", ["loop", "python-3.12", "unresolvable"])
+async def test_unresolvable_candidate_does_not_end_the_watch(
+    inbox: Path, monkeypatch: pytest.MonkeyPatch, failure: str,
+) -> None:
+    first, second = inbox / "loop-a.eml", inbox / "loop-b.eml"
+    _symlink_alias(second, first)
+    _symlink_alias(first, second)
+    (inbox / "old.eml").write_bytes(b"Subject: old\n\n")
+    if failure == "python-3.12":
+        real_resolve = Path.resolve
+
+        def resolve(path: Path, strict: bool = False) -> Path:
+            if path.name.startswith("loop-"):
+                raise RuntimeError(f"Symlink loop from {path}")
+            return real_resolve(path, strict)
+
+        monkeypatch.setattr(Path, "resolve", resolve)
+    elif failure == "unresolvable":
+        real_resolve_path = watch.resolve_path
+
+        def resolve_path(path: Path) -> Path:
+            if path.name.startswith("loop-"):
+                raise OSError(errno.ELOOP, "Too many levels of symbolic links", str(path))
+            return real_resolve_path(path)
+
+        monkeypatch.setattr(watch, "resolve_path", resolve_path)
+
+    processor = _Processor()
+    emit = asyncio.Event()
+
+    async def events(_directory: Path, *, watch_filter, stop_event: asyncio.Event, **_kwargs):
+        await emit.wait()
+        for path in (first, second):
+            assert isinstance(watch_filter(Change.added, str(path)), bool)
+        # The consumer must cope even with an event that passed the filter.
+        yield {(Change.added, str(path)) for path in (first, second, inbox / "new.eml")}
+        await stop_event.wait()
+
+    monkeypatch.setattr(watch, "awatch", events)
+    manager = WatchManager(stable_poll_interval=0.001)
+    await manager.start(inbox, ConvertOptions(), processor)
+    try:
+        (inbox / "new.eml").write_bytes(b"Subject: new\n\n")
+        emit.set()
+        await _wait_for(lambda: len(processor.paths) == 2)
+        assert manager.status().active
+        assert manager.status().failed_events == 0
+        manager._record_failure(first, RuntimeError("boom"))
+        error = manager.status().last_error
+        assert error is not None and error.path is not None and error.message == "boom"
+        assert Path(error.path).name.startswith("loop-")
+    finally:
+        await manager.stop()
+    assert sorted(path.name for path in processor.paths) == ["new.eml", "old.eml"]
+
+
+@pytest.mark.anyio
+async def test_changed_dot_underscore_candidate_is_not_a_failure(
+    inbox: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidate = inbox / "._mail.eml"
+    candidate.write_bytes(b"Subject: x\n\n")
+    errors = [watch.CandidateChangedError("changed"), watch.NotRegularFileError("fifo")]
+
+    def probe(_path: Path) -> bool:
+        raise errors.pop()
+
+    monkeypatch.setattr(watch, "_is_appledouble", probe)
+    processor = _Processor()
+    manager = WatchManager(stable_poll_interval=0.001)
+    manager._status.path = str(inbox)
+    # Not done: a pending event schedules another check.
+    assert await manager._process_candidate(candidate, ConvertOptions(), processor) is False
+    assert await manager._process_candidate(candidate, ConvertOptions(), processor) is False
+    assert processor.paths == []

@@ -147,7 +147,7 @@ def test_options_are_passed_on(monkeypatch: pytest.MonkeyPatch, capsys: pytest.C
     assert cli.main(["convert", "-", "--stdout", *argv]) == 0
     assert capsys.readouterr().out == "ok\n"
     assert seen == [("stdin", ConvertOptions(
-        strip_disclaimers=True, strip_quoted_headers=True, strip_tracking_pixels=True, strip_signature_images=True,
+        strip_signatures=False, strip_disclaimers=True, strip_quoted_headers=True, strip_tracking_pixels=True, strip_signature_images=True,
         thread_mode=ThreadMode.STRUCTURED, allow_html_repair_on_panic=True,
     ))]
 

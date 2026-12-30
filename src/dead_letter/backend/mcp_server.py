@@ -107,14 +107,19 @@ _CONVERSION_FLAGS = frozenset({
 
 
 def _resolve_options(preset: str = "default", **overrides: bool | str | None) -> ConvertOptions:
-    """Build ConvertOptions from a preset name with optional flag overrides."""
+    """Build ConvertOptions from a preset name with optional flag overrides.
+
+    Cleanup comes from the presets shared with Python and the CLI. HTML
+    recovery is a separate policy, forced on for every MCP call.
+    """
     flags = {key: overrides.pop(key) for key in BARE_FLAGS if key in overrides}
     base: dict[str, bool | str] = dict(resolve_preset_flags(
         preset if preset in PRESETS else "default", flags,  # type: ignore[arg-type]
     ))
     # What is left is not preset-controlled: dry_run and the thread options.
     base.update({key: value for key, value in overrides.items() if value is not None})
-    # MCP operations always enable resilience
+    # MCP's own HTML recovery policy, forced on whatever the preset. No preset
+    # sets these two; Python and the CLI keep them opt-in.
     base["allow_fallback_on_html_error"] = True
     base["allow_html_repair_on_panic"] = True
     return ConvertOptions(**base)  # type: ignore[arg-type]
@@ -307,8 +312,12 @@ def convert_eml(
     - default: strips signatures, tracking pixels, signature images, and
       hidden text (CSS/HTML-hidden text and Unicode tag characters)
     - clean: default + strips disclaimers and quoted headers
-    - verbose: includes all headers and raw HTML; keeps hidden text
-    - raw: no stripping, preserves everything
+    - verbose: includes all headers and raw HTML; no stripping, keeps hidden text
+    - raw: no stripping, preserves everything, hidden text included
+
+    default matches the cleanup defaults of the Python library and the CLI.
+    Every MCP call additionally enables HTML recovery (repair, then plain-text
+    fallback) if the HTML body cannot be converted, whatever the preset.
 
     Individual flags override the preset when provided.
     """

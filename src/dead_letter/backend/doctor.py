@@ -3,14 +3,9 @@
 from __future__ import annotations
 
 import importlib
-import importlib.util
 import json
-import os
-import shlex
 import sys
-import tempfile
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Literal
 
 from dead_letter.backend.cli import _discard_stdout, _print_json_error, _write_text_stdout
@@ -31,7 +26,6 @@ CORE_IMPORTS = [
 ]
 
 CLI_EXTRAS = ["watchfiles"]
-UI_EXTRAS = ["fastapi", "uvicorn", "httpx"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,123 +88,13 @@ def check_cli_extras() -> CheckResult:
     return _check_extras("cli_extras", CLI_EXTRAS, "dead-letter[cli]")
 
 
-def check_ui_extras() -> CheckResult:
-    # The core mcp dependency installs uvicorn, so only fastapi shows that [ui]
-    # was requested; without it, other importable UI modules are not a broken install.
-    try:
-        importlib.import_module("fastapi")
-    except ModuleNotFoundError as exc:
-        if exc.name == "fastapi":
-            return CheckResult("ui_extras", "skip", "Ui Extras: not installed")
-        missing = exc.name or "fastapi"
-        return CheckResult(
-            "ui_extras",
-            "err",
-            f"Ui Extras: {missing} missing",
-            fix="pip install dead-letter[ui]",
-        )
-    except ImportError:
-        return CheckResult(
-            "ui_extras",
-            "err",
-            "Ui Extras: fastapi failed to import",
-            fix="pip install dead-letter[ui]",
-        )
-    return _check_extras("ui_extras", UI_EXTRAS, "dead-letter[ui]")
-
-
-def check_typesafe_analysis() -> CheckResult:
-    """Report presence only: no SDK import, endpoint probe or credential echo.
-
-    Installed/configured does not establish SDK compatibility, valid credentials,
-    provider availability or consent. Absence is normal for local-only installs.
-    """
-    try:
-        installed = importlib.util.find_spec("typesafe_sdk") is not None
-    except (ImportError, ValueError):
-        installed = False
-    configured = bool(os.environ.get("TYPESAFE_API_KEY", "").strip())
-    return CheckResult(
-        "typesafe_analysis", "ok" if installed and configured else "skip",
-        f"TypeSafe: installed={str(installed).lower()}, "
-        f"configured={str(configured).lower()}; not contacted",
-    )
-
-
-def check_inbox_path(path: Path | None) -> CheckResult:
-    if path is None:
-        return CheckResult("inbox_path", "skip", "Inbox path: not configured")
-    quoted_path = shlex.quote(str(path))
-    if not path.exists():
-        return CheckResult("inbox_path", "err", f"Inbox path: {path} (does not exist)", fix=f"mkdir -p {quoted_path}")
-    if not path.is_dir():
-        return CheckResult("inbox_path", "err", f"Inbox path: {path} (not a directory)", fix="provide a directory path")
-    if not os.access(path, os.R_OK | os.X_OK):
-        return CheckResult(
-            "inbox_path",
-            "err",
-            f"Inbox path: {path} (not readable or traversable)",
-            fix=f"check permissions with `ls -la {quoted_path}`",
-        )
-    return CheckResult("inbox_path", "ok", f"Inbox path: {path} (readable)")
-
-
-def check_cabinet_path(path: Path | None) -> CheckResult:
-    if path is None:
-        return CheckResult("cabinet_path", "skip", "Cabinet path: not configured")
-    quoted_path = shlex.quote(str(path))
-    if not path.exists():
-        return CheckResult("cabinet_path", "err", f"Cabinet path: {path} (does not exist)", fix=f"mkdir -p {quoted_path}")
-    if not path.is_dir():
-        return CheckResult("cabinet_path", "err", f"Cabinet path: {path} (not a directory)", fix="provide a directory path")
-    if not os.access(path, os.W_OK | os.X_OK):
-        return CheckResult("cabinet_path", "err", f"Cabinet path: {path} (not writable)", fix=f"check permissions with `ls -la {quoted_path}`")
-    fd: int | None = None
-    probe_path: str | None = None
-    try:
-        fd, probe_path = tempfile.mkstemp(dir=str(path), prefix=".dead-letter-doctor-", suffix=".tmp")
-    except OSError:
-        return CheckResult(
-            "cabinet_path",
-            "err",
-            f"Cabinet path: {path} (not writable)",
-            fix=f"check permissions with `ls -la {quoted_path}`",
-        )
-    finally:
-        if fd is not None:
-            os.close(fd)
-        if probe_path is not None:
-            try:
-                os.unlink(probe_path)
-            except OSError:
-                pass
-    return CheckResult("cabinet_path", "ok", f"Cabinet path: {path} (writable)")
-
-
-def _load_settings_paths() -> tuple[Path | None, Path | None]:
-    try:
-        from dead_letter.backend.settings import SettingsStore
-        settings = SettingsStore().load()
-        if settings is None:
-            return None, None
-        return settings.inbox_path, settings.cabinet_path
-    except Exception:
-        return None, None
-
-
 def run_doctor(*, json_output: bool = False) -> int:
     from dead_letter import __version__
-
-    inbox_path, cabinet_path = _load_settings_paths()
 
     checks = [
         check_python_version(),
         check_core_dependencies(),
         check_cli_extras(),
-        check_ui_extras(),
-        check_typesafe_analysis(),
-        check_inbox_path(inbox_path),
-        check_cabinet_path(cabinet_path),
     ]
 
     errors = sum(1 for c in checks if c.status == "err")

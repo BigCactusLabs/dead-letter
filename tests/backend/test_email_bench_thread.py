@@ -819,19 +819,10 @@ def test_fact_contained_in_another_is_found_in_its_own_turn(short_first: bool) -
 def test_publisher_thread_separation_losses_are_listed() -> None:
     reports = [_report(engine) for engine in ENGINES]
     lines = charts._publisher_miss_lines(reports)
-    plain_02 = [ln for ln in lines if ln.startswith("| `plain_02_inline_interleaved` |")]
-    library = [ln for ln in plain_02 if ln.endswith("| dead-letter (library defaults, full thread) |")]
-    assert len(library) == 1 and "noise kept: `SIG_NOISE_PT202`" in library[0]
-    assert "thread separation" not in library[0]
-    # After #358 no dead-letter row loses Thread credit; the preset rows lose none at all, while
-    # the library defaults row still lists its noise-suppression misses.
+    # After unifying cleanup defaults with the MCP preset, no dead-letter row
+    # loses credit on any axis of the 56 synthetic fixtures.
     assert not [ln for ln in lines if "thread separation" in ln]
-    preset_fixtures = {ln.split(" | ")[0] for ln in lines if "dead-letter (MCP preset)" in ln or ln.endswith("| all |")}
-    assert preset_fixtures == set()
-    library_fixtures = {
-        ln.split(" | ")[0] for ln in lines if "dead-letter (library defaults, full thread)" in ln or ln.endswith("| all |")
-    }
-    assert {"| `plain_02_inline_interleaved`", "| `plain_01_top_post_quotes`", "| `attach_04_signature_logo_and_pixel`"} <= library_fixtures
+    assert lines == []
 
     row = {"thread_fidelity": 0.6, "thread_turns": [{"r": 1, "a": 1, "s": 0.5}] * 2, "thread_order": 0.0}
     assert charts._thread_loss_parts(row) == [

@@ -26,8 +26,8 @@ source-relative paths, so `clients/` and `ops/` remain distinguishable.
 
 This `.eml` CLI report does **not** contain the detailed `diagnostics` object
 (an MBOX `--report` includes it per message). For a single message, call MCP `get_diagnostics` with
-its absolute `eml_path`, or inspect the [file-job API's diagnostics](../reference/contracts-http-api.md#get-apijobsid)
-when using the UI. The real MCP call on this sample reported one referenced
+its absolute `eml_path`, or run [`dead-letter diagnostics`](../reference/contracts-cli.md#dead-letter-diagnostics)
+on the file. The real MCP call on this sample reported one referenced
 and one retained attachment. Review `state`, `confidence`, `warnings`, and
 `attachments` counts; a successful report alone does not prove that extracted
 text is complete or suitable for retrieval. `get_diagnostics` writes no

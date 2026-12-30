@@ -18,7 +18,7 @@ CAROL = "On Sun, Mar 1, 2026 at 9:00 AM Carol wrote:"
 CLASSES = ["gmail_quote", "protonmail_quote", "yahoo_quoted"]
 
 
-def _render(tmp_path, html, mode, *, strip_hidden_text=True):
+def _render(tmp_path, html, mode, **options):
     source = tmp_path / "synthetic.eml"
     output = tmp_path / "out.md"
     message = EmailMessage()
@@ -29,7 +29,7 @@ def _render(tmp_path, html, mode, *, strip_hidden_text=True):
     result = convert(
         source,
         output=output,
-        options=ConvertOptions(thread_mode=mode, strip_hidden_text=strip_hidden_text),
+        options=ConvertOptions(thread_mode=mode, **options),
     )
     assert result.success, result.error
     assert result.output is not None
@@ -978,7 +978,8 @@ def test_r5_inline_sibling_holding_other_lines_stays_authored(tmp_path, html, au
     quoted = _zone_text(zones, ZoneKind.QUOTED)
     assert authored in body and authored not in quoted
     assert 'QQ' in quoted and 'wrote:' not in body
-    assert authored in _render(tmp_path, html, 'latest')[1]
+    # One case puts the authored text below a signature delimiter.
+    assert authored in _render(tmp_path, html, 'latest', strip_signatures=False)[1]
 
 
 def test_r5_attribution_sharing_an_inline_element_with_a_later_line_stays_body():

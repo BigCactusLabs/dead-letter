@@ -247,6 +247,9 @@ def _break_import(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _break_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Import server before patching catalog so server.SkillCatalog binds the real class.
+    import mcp.extensions.skills.server  # noqa: F401
+
     def fail(*_: object, **__: object) -> None:
         raise RuntimeError("provisional API changed")
     monkeypatch.setattr("mcp.extensions.skills.catalog.SkillCatalog", fail)

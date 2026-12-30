@@ -42,7 +42,6 @@ keywords = [
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",
-  "Environment :: Web Environment",
   "Intended Audience :: Developers",
   "Operating System :: OS Independent",
   "Programming Language :: Python :: 3.12",
@@ -68,18 +67,9 @@ dependencies = [
 cli = ["watchfiles>=1.0.0"]
 # Compatibility alias: the MCP SDK is a core dependency since 0.4.7.
 mcp = []
-ui = [
-  "dead-letter[cli]",
-  "fastapi>=0.136.0",
-  "httpx>=0.28.0",
-  "python-multipart>=0.0.26",
-  "starlette>=1.6.0",
-  "uvicorn[standard]>=0.45.0",
-]
 benchmark = ["tiktoken>=0.8.0"]
-typesafe = ["typesafe-sdk==0.7.6"]
 dev = [
-  "dead-letter[ui,mcp,benchmark]",
+  "dead-letter[cli,mcp,benchmark]",
   "hypothesis>=6.100",
   "markdown-it-py>=4.0.0",
   "pytest>=9.0.3",
@@ -99,7 +89,6 @@ Changelog = "https://github.com/BigCactusLabs/dead-letter/blob/main/CHANGELOG.md
 [project.scripts]
 dead-letter = "dead_letter.backend.cli:main"
 dead-letter-mcp = "dead_letter.backend.mcp_server:main"
-dead-letter-ui = "dead_letter.backend.ui_server:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
@@ -108,10 +97,7 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-"dead_letter" = ["frontend/**/*", "backend/assets/*.png"]
-
-[tool.setuptools.exclude-package-data]
-"dead_letter" = ["frontend/style-guide.html"]
+"dead_letter" = ["backend/assets/*.png"]
 
 [tool.pytest.ini_options]
 addopts = "--import-mode=importlib"

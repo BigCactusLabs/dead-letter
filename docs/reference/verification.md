@@ -17,17 +17,15 @@ python scripts/verify.py workflows
 
 | Mode | Checks |
 | --- | --- |
-| `quick` | Core, backend, frontend JS syntax |
-| `full` | Core, backend, plugin contracts, pinned plugin schema validator, Agent Skill dry run, frontend tests/syntax, Pyright for Linux, macOS and Windows, offline release metadata |
-| `packaging` | Build wheel/sdist once, check embedded README metadata and checksums, `twine check --strict`, eight isolated installed-package probes |
+| `quick` | Core, backend |
+| `full` | Core, backend, plugin contracts, pinned plugin schema validator, Agent Skill dry run, Pyright for Linux, macOS and Windows, offline release metadata |
+| `packaging` | Build wheel/sdist once, check embedded README metadata and checksums, `twine check --strict`, five isolated installed-package probes |
 | `workflows` | `actionlint -color` (requires `shellcheck`), pinned `zizmor==1.30.1`, and `tests/plugin/test_workflow_security.py` |
 
 For a shared-interface or release-preparation change, run `full` **and**
 `packaging`. `full` is not an assertion that every possible distribution or
 client was tested. MCPB's three-OS matrix, native Docker architectures, docs
-links, the optional-SDK
-[analysis contract workflow](../../.github/workflows/typesafe-contracts.yml),
-and fresh GUI-client installation remain separate checks; workflow lint and
+links, and fresh GUI-client installation remain separate checks; workflow lint and
 security tests run through `workflows` rather than `full`.
 Missing a Docker daemon is not a passing container test; record it as unverified.
 
@@ -37,16 +35,14 @@ CI calls the same command definitions rather than copying them into shell:
 python scripts/verify.py full --suite core
 python scripts/verify.py full --suite backend
 python scripts/verify.py full --suite plugin
-python scripts/verify.py full --suite frontend
 python scripts/verify.py full --suite types
 ```
 
-`--suite` is repeatable and also accepts `metadata`. Core/backend/plugin/
-frontend/types run as independent CI jobs, so a Python failure cannot hide the
-JavaScript result. `core` and `backend` each run on Python 3.12, the oldest
+`--suite` is repeatable and also accepts `metadata`. Core/backend/plugin/types
+run as independent CI jobs, so a failure in one cannot hide the result of another. `core` and `backend` each run on Python 3.12, the oldest
 supported version, 3.14, which the Homebrew formula uses, and 3.15, the newest
 release; the other jobs use 3.12. A local run tests only the Python in the
-synced environment. The `test` status is an aggregate that requires those five
+synced environment. The `test` status is an aggregate that requires those four
 jobs plus `packaging` and `email-bench-windows`. CI jobs also run [source-import
 provenance](ci-provenance.md) and a synthetic MBOX audit outside `verify.py`.
 
@@ -56,7 +52,7 @@ setup is explicit, suites parallelize across available CPU cores via
 `pytest-xdist` work stealing so slow modules do not strand idle workers, and
 a verification run does not silently refresh the development environment.
 When a run includes both pytest and non-pytest checks (`plugin-schema`,
-`agent-skills`, `frontend-tests`, `frontend-syntax`, the three `pyright-*`
+`agent-skills`, the three `pyright-*`
 checks, `release-metadata`), the lightweight non-pytest checks run concurrently
 alongside pytest while preserving canonical output order.
 
@@ -67,10 +63,9 @@ downloads a copy when none is on `PATH`.
 
 Schema/skill checks need Node/npm and `gh` with skill support (2.90+).
 Packaging resolves build/runtime dependencies and pinned `twine==7.0.0`, running
-the eight isolated profile probes up to four at a time while keeping
+the five isolated profile probes up to four at a time while keeping
 deterministic output order; it can require network access for installation. Runtime probes use
-synthetic local mail and fake HTTP for analysis; they make no live provider
-requests.
+synthetic local mail and make no live provider requests.
 
 ## Workflow syntax and security
 
@@ -190,9 +185,9 @@ non-Markdown descriptions, missing ownership markers, relative links/logos,
 and differing wheel/sdist README bodies. It reads archives without extracting
 or importing them. Keep `SHA256SUMS` outside the distribution directory.
 
-Each wheel profile gets its own clean venv: core only, `cli`, `mcp`, `ui`,
-`benchmark`, and `typesafe`. Two further venvs install the sdist as core and
-with `typesafe`, checking that it can build/install independently too.
+Each wheel profile gets its own clean venv: core only, `cli`, `mcp`, and
+`benchmark`. A further venv installs the sdist as core, checking that it can
+build/install independently too.
 The installer receives a direct
 local artifact URL, not a package name that could resolve to PyPI. Transitive
 dependencies may still resolve from package indexes.
@@ -206,15 +201,14 @@ installs. Set `TMPDIR` outside the checkout when overriding the system default.
 All profiles exercise CLI help and synthetic conversion, entrypoint metadata,
 and source preservation. Core verifies optional stacks did not leak in and,
 like the empty `mcp` compatibility extra, runs a bounded MCP stdio session plus
-conversion (the MCP SDK is a core dependency); extras exercise watchfiles,
-UI imports/packaged static resources, and a tokenizer without remote
+conversion (the MCP SDK is a core dependency); extras exercise watchfiles
+and a tokenizer without remote
 vocabulary downloads. A stdio handshake is not a GUI install test.
 
-Core and TypeSafe profiles check offline analysis previews and lazy SDK imports.
-The TypeSafe wheel/sdist profiles require the exact SDK before running the
-existing analysis contracts against the installed package with synthetic keys
-and fake HTTP. These checks establish packaging and transport behavior, not
-empirical profile quality. See [experimental analysis](experimental-analysis.md).
+Core, from both the wheel and the sdist, also converts the synthetic message
+with `convert_bytes()` while Python's `socket` entry points (`socket`, `connect`,
+`connect_ex`, `sendto`, `create_connection`, `getaddrinfo`) raise. Any call to
+them fails the probe, also when conversion handles the error itself.
 
 The README remains hand-written. Its logo and outbound repository links are
 absolute so PyPI does not interpret them relative to a project page. The

@@ -420,7 +420,7 @@ class TestPipelineIntegration:
         bundle_root = tmp_path / "bundles"
         bundle_root.mkdir()
 
-        opts = ConvertOptions(strip_tracking_pixels=True)
+        opts = ConvertOptions(strip_tracking_pixels=True, strip_signature_images=False)
         result, diagnostics = convert_to_bundle_with_diagnostics(
             eml_path, bundle_root=bundle_root, options=opts,
         )

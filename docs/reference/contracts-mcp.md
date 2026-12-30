@@ -2,7 +2,7 @@
 title: dead-letter MCP Server Contract
 doc_type: reference
 status: canonical
-last_updated: 2026-12-25
+last_updated: 2026-12-29
 audience:
   - maintainers
   - contributors
@@ -69,17 +69,24 @@ Presets:
 | --- | --- |
 | `default` | `strip_signatures`, `strip_tracking_pixels`, `strip_hidden_text`, `strip_signature_images` |
 | `clean` | `default` plus `strip_disclaimers`, `strip_quoted_headers` |
-| `verbose` | `include_all_headers`, `include_raw_html`; `strip_hidden_text` is off (hidden text preserved) |
-| `raw` | none; `strip_hidden_text` is off (hidden text preserved) |
+| `verbose` | `include_all_headers`, `include_raw_html`; all stripping is off, `strip_hidden_text` included (hidden text preserved) |
+| `raw` | none; all stripping is off, `strip_hidden_text` included (hidden text preserved) |
+
+The presets control cleanup and formatting only, and come from the table the CLI
+and Python share. `default` is also what the CLI does without `--preset` and what
+Python's `ConvertOptions()` does. HTML recovery is not part of any preset; see
+the first constraint below.
 
 ### MCP-only constraints
 
 These differ from the CLI and the Python API:
 
-- **Resilience is forced on.** `_resolve_options` sets
+- **HTML recovery is forced on.** `_resolve_options` sets
   `allow_fallback_on_html_error` and `allow_html_repair_on_panic` to `True` for
-  every tool call, whatever the preset. MCP output can therefore differ from an
-  equivalent CLI run on a malformed HTML body.
+  every tool call, independently of the preset. The CLI and Python API keep both
+  off unless asked. This is the only difference in the options of a `default`
+  run, so MCP output can differ from the equivalent CLI run only when the HTML
+  body cannot be converted as it is.
 - **`convert_eml_to_bundle` is copy-only.** The inputSchema
   declares `source_handling` as the constant `"copy"` (also the default), so
   the SDK's argument validation rejects `"move"`, `"delete"` or any other value
@@ -324,8 +331,8 @@ boundary:
   the core omits them.
 - Any other key the core may add is not returned.
 
-The redaction applies only to these two MCP responses. Core diagnostics, the
-HTTP API and JSON reports, including the report `convert_mbox` writes to
+The redaction applies only to these two MCP responses. Core diagnostics,
+`dead-letter diagnostics` and JSON reports, including the report `convert_mbox` writes to
 `output_directory`, keep the full details. The bundle paths, which contain
 attachment filenames, and the converted Markdown are still returned.
 

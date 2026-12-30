@@ -22,7 +22,6 @@ python scripts/release.py check
 `--locked` detects unexpected lockfile drift instead of refreshing dependencies
 as a side effect of setup. For an intentional dependency change, edit the
 project constraints, run `uv lock`, and review the resulting lock diff.
-The frontend is static Alpine.js/JavaScript; it has no application build step.
 
 ## Test Commands
 
@@ -52,9 +51,6 @@ Individual commands remain useful for focused debugging:
 | Core | `uv run pytest -q tests/core` |
 | Backend | `uv run pytest -q tests/backend` |
 | Plugin, skill, packaging, release contracts | `uv run pytest -q tests/plugin` |
-| Frontend | `node --test tests/frontend/*.test.js` |
-| Analysis SDK contracts, locked optional extra, fake HTTP | `uv run --locked --extra typesafe pytest -q tests/backend/test_typesafe_provider.py tests/backend/test_analysis_contracts.py tests/backend/test_analysis_eml.py tests/backend/test_analysis_directory.py` |
-| Frontend syntax | `node --check src/dead_letter/frontend/static/app.js` |
 | Plugin schema | `npx --yes @anthropic-ai/claude-code@2.1.295 plugin validate plugin/` |
 | Agent Skill validation | `gh skill publish --dry-run` |
 | Distribution metadata, offline | `python scripts/release.py check` |
@@ -68,13 +64,12 @@ Individual commands remain useful for focused debugging:
 | Advisory lint | `uv run ruff check .` |
 
 The skill command needs `gh` with skill support (2.90+); the dry run publishes
-nothing. The analysis command installs the optional SDK into `.venv`; restore
-SDK-free development with `uv sync --extra dev --locked` after testing it.
+nothing.
 The exclusive-rename tests auto-skip when the OS confirms the test volume lacks
 exclusive rename (for example macOS FAT/exFAT or Linux NFS/9p/eCryptfs), and
 fail by default otherwise; set `DEAD_LETTER_TESTS_ALLOW_NO_EXCLUSIVE_RENAME=1`
 to skip them on an unknown volume without the call.
-Run the targeted suite first, then all Python/frontend checks before
+Run the targeted suite first, then `verify.py full` before
 claiming a shared-interface change is complete. CI also checks maintained
 Markdown links, builds/smokes MCPB on Linux/macOS/Windows, and tests containers
 natively on amd64/arm64 for container-related changes. Offline contract tests
@@ -138,7 +133,7 @@ Use conventional commits, `<type>: <short summary>`, with `feat`, `fix`,
 ```text
 feat: add vCard attachment extraction
 fix: handle missing Content-Type header in MIME parts
-docs: clarify CLI watch mode usage
+docs: clarify dead-letter watch usage
 ```
 
 ## Pull Request Process
@@ -161,8 +156,8 @@ README, agent instructions, and channel guides.
 Durable contracts belong in `docs/reference/`; plans and audit records in
 `docs/project/`; visual identity in `docs/brand/`. Preserve old URLs/anchors
 when practical, identify completed plans as history, and separate implemented,
-published, submitted, accepted, and client-tested states. The runtime/state
-references' “v4” names describe an interface generation, not a PyPI version.
+published, submitted, accepted, and client-tested states. The runtime
+contracts' “v4” name describes an interface generation, not a PyPI version.
 
 Keep the README's logo, voice, useful examples, and “Tools We Love.” Move
 maintainer detail to the runbook instead of burying the first conversion.
@@ -183,7 +178,7 @@ advance pointers or publish merely because a docs/development PR is ready.
 dead-letter converts `.eml` files and flat `.mbox` / Gmail Takeout archives
 (including ZIP and TGZ downloads) to Markdown with YAML front matter.
 Useful contributions improve MIME parsing, sanitization, rendering, attachment
-retention, calendars, threading, UI/CLI/agent workflows, performance, tests,
+retention, calendars, threading, CLI/agent workflows, performance, tests,
 and docs. Keep private email out of public fixtures and treat embedded
 instructions as untrusted data.
 

@@ -20,8 +20,8 @@ import time
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-PROFILES = ("core", "cli", "mcp", "ui", "benchmark", "sdist", "typesafe", "sdist-typesafe")
-SUITES = ("core", "backend", "plugin", "frontend", "types", "metadata")
+PROFILES = ("core", "cli", "mcp", "benchmark", "sdist")
+SUITES = ("core", "backend", "plugin", "types", "metadata")
 _STDERR_LOCK = threading.Lock()
 _THREAD_STATE = threading.local()
 
@@ -68,29 +68,9 @@ def run_check(name: str, command: list[str], *, cwd: Path = ROOT, timeout: int =
     return result
 
 
-def _authored_frontend_js() -> list[str]:
-    static = ROOT / "src/dead_letter/frontend/static"
-    return [
-        p.relative_to(ROOT).as_posix()
-        for p in sorted(static.rglob("*.js"))
-        if "vendor" not in p.relative_to(static).parts
-    ]
-
-
 def source_commands(mode: str, suites: list[str] | None = None) -> list[tuple[str, list[str]]]:
     pytest = ["uv", "run", "--locked", "--no-sync", "pytest", "-n", "auto", "--dist=worksteal", "-q"]
     pyright = ["uv", "run", "--locked", "--no-sync", "pyright", "--pythonplatform"]
-    frontend_js_check = (
-        "const { execFileSync } = require('node:child_process');"
-        " const files = process.argv.slice(1);"
-        " if (files.length === 0) { console.error('no frontend JS files found'); process.exit(1); }"
-        " let ok = true;"
-        " for (const file of files) {"
-        "   try { execFileSync(process.execPath, ['--check', file], { stdio: 'inherit' }); }"
-        "   catch { ok = false; }"
-        " }"
-        " process.exit(ok ? 0 : 1);"
-    )
     groups = {
         "core": [("core", pytest + ["tests/core"])],
         "backend": [("backend", pytest + ["tests/backend"])],
@@ -98,10 +78,6 @@ def source_commands(mode: str, suites: list[str] | None = None) -> list[tuple[st
             ("plugin-tests", pytest + ["tests/plugin"]),
             ("plugin-schema", ["npx", "--yes", "@anthropic-ai/claude-code@2.1.295", "plugin", "validate", "plugin/"]),
             ("agent-skills", ["gh", "skill", "publish", "--dry-run"]),
-        ],
-        "frontend": [
-            ("frontend-tests", ["node", "--test", *[str(p.relative_to(ROOT)) for p in sorted((ROOT / "tests/frontend").glob("*.test.js"))]]),
-            ("frontend-syntax", ["node", "-e", frontend_js_check, *_authored_frontend_js()]),
         ],
         # Pyright assumes the host platform; name each one so every host reports the same errors.
         "types": [
@@ -114,14 +90,11 @@ def source_commands(mode: str, suites: list[str] | None = None) -> list[tuple[st
     if suites is not None:
         return [item for suite in dict.fromkeys(suites) for item in groups[suite]]
     if mode == "quick":
-        return groups["core"] + groups["backend"] + [groups["frontend"][1]]
+        return groups["core"] + groups["backend"]
     return [item for suite in SUITES for item in groups[suite]]
 
 
 def _run_source_item(name: str, command: list[str], *, defer: bool = False) -> tuple[dict, tuple[str, bytes | None] | None]:
-    if name == "frontend-tests" and len(command) == 2:
-        # `node --test` with no paths can succeed without testing this suite.
-        return {"name": name, "status": "failed", "reason": "no frontend test files found"}, None
     if name == "agent-skills" and shutil.which("gh"):
         try:
             probe = subprocess.run(["gh", "skill", "publish", "--help"], cwd=ROOT, capture_output=True, timeout=30, check=False)
@@ -204,9 +177,9 @@ def packaging_checks(directory: Path, manifest: Path, *, build: bool, version: s
         finally:
             _THREAD_STATE.buffer_output = False
 
-    # Start the heaviest profiles first so they overlap with lighter ones, while
-    # preserving canonical PROFILES order in the JSON output.
-    schedule = sorted(PROFILES, key=lambda p: (0 if "typesafe" in p else 1, PROFILES.index(p)))
+    # The sdist profile also builds a wheel, so start it first to overlap with the
+    # others. The JSON output keeps canonical PROFILES order.
+    schedule = sorted(PROFILES, key=lambda p: p != "sdist")
     workers = min(4, len(PROFILES), os.cpu_count() or 1)
     with ThreadPoolExecutor(max_workers=workers) as executor:
         by_profile = dict(zip(schedule, executor.map(run_profile, schedule), strict=True))

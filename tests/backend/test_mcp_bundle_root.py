@@ -4,12 +4,12 @@ import json
 from pathlib import Path
 
 from dead_letter.backend.mcp_server import convert_eml_to_bundle
-from tests.backend.test_analysis_eml import email_file
 
 
 def test_bundle_root_expands_home_before_creating_directories(tmp_path, monkeypatch):
-    source = email_file(tmp_path)
-    original = source.read_bytes()
+    original = b"From: Sender <sender@example.com>\r\nTo: bob@example.com\r\nSubject: Bundle root\r\n\r\nHello\r\n"
+    source = tmp_path / "message.eml"
+    source.write_bytes(original)
     home = tmp_path / "home"
     cwd = tmp_path / "cwd"
     home.mkdir()

@@ -1,7 +1,7 @@
 {
   "corpus_sha256": "a2cb68efe920d53f3fc98f2b25fef3d73db9b402a1dd836f2dcd14847f05a570",
   "engine": "dead-letter-structured",
-  "engine_version": "0.4.12+source",
+  "engine_version": "0.5.0+source",
   "outputs": {
     "eml::apple_01_nested_reply": {
       "error": null,
@@ -31,7 +31,7 @@
     "eml::attach_04_signature_logo_and_pixel": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: attach_04_signature_logo_and_pixel.eml\nsubject: Signed MSA Counterpart\nsender: liam@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments:\n- contract-terms.pdf\n---\n\nCounterpart contract AT-401 attached for archive.\n\nRegards,\nLiam Vance\n"
+      "output": "---\nsource: attach_04_signature_logo_and_pixel.eml\nsubject: Signed MSA Counterpart\nsender: liam@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments:\n- contract-terms.pdf\n---\n\nCounterpart contract AT-401 attached for archive.\n\nRegards,  \nLiam Vance\n"
     },
     "eml::attach_05_mixed_pdf_json_pixels": {
       "error": null,
@@ -76,7 +76,7 @@
     "eml::gmail_04_forwarded_in_thread": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: gmail_04_forwarded_in_thread.eml\nsubject: 'Re: Firmware checksum verification'\nsender: alice@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments: []\nthread_messages: 2\n---\n\nMatches our build GM-402; flashing lab rack 4 now.\n\n## Earlier message\n\nFrom: Vendor Support <vendor@acme.example>\nDate: Mon, Mar 2, 2026 at 8:30 AM\nSubject: Firmware 2.9.4 release\nTo: Bob Patel <bob@northwind.example>\nFirmware checksum SHA256-GM400 published on portal.\n\n## From Bob Patel <bob@northwind.example> (Mon, Mar 2, 2026 at 10:00 AM)\n\nSharing vendor note GM-401 below for verification.\n---------- Forwarded message ---------\n"
+      "output": "---\nsource: gmail_04_forwarded_in_thread.eml\nsubject: 'Re: Firmware checksum verification'\nsender: alice@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments: []\nthread_messages: 2\n---\n\nMatches our build GM-402; flashing lab rack 4 now.\n\n## Earlier message\n\nFrom: Vendor Support <vendor@acme.example>\nDate: Mon, Mar 2, 2026 at 8:30 AM\nSubject: Firmware 2.9.4 release\nTo: Bob Patel <bob@northwind.example>\n\n\n\n\nFirmware checksum SHA256-GM400 published on portal.\n\n## From Bob Patel <bob@northwind.example> (Mon, Mar 2, 2026 at 10:00 AM)\n\nSharing vendor note GM-401 below for verification.\n\n\n\n---------- Forwarded message ---------\n"
     },
     "eml::gmail_05_mixed_entities_links": {
       "error": null,
@@ -276,7 +276,7 @@
     "eml::thunderbird_01_moz_cite": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: thunderbird_01_moz_cite.eml\nsubject: 'Re: Backup rotation schedule'\nsender: omar@northwind.example\ndate: '2026-03-02T16:00:00+00:00'\nattachments: []\nthread_messages: 2\n---\n\nOffsite tape TB-103 ships to the vault every Friday.\n\n## Earlier message\n\nOn 02/03/2026 09:00, Alice Chen wrote:\nNightly snapshot TB-101 keeps 14 days of history.\n\n## Earlier message\n\nOn 02/03/2026 10:30, Bob Patel wrote:\nWeekly full backup TB-102 now finishes by 03:40.\n"
+      "output": "---\nsource: thunderbird_01_moz_cite.eml\nsubject: 'Re: Backup rotation schedule'\nsender: omar@northwind.example\ndate: '2026-03-02T16:00:00+00:00'\nattachments: []\nthread_messages: 2\n---\n\nOffsite tape TB-103 ships to the vault every Friday.\n\n## Earlier message\n\nOn 02/03/2026 09:00, Alice Chen wrote:  \n\nNightly snapshot TB-101 keeps 14 days of history.\n\n## Earlier message\n\nOn 02/03/2026 10:30, Bob Patel wrote:  \nWeekly full backup TB-102 now finishes by 03:40.\n"
     },
     "eml::yahoo_01_quoted_reply": {
       "error": null,

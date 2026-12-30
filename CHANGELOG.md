@@ -20,8 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as `name` and never gives an `address`. Encoded words labeled `punycode`, `idna`
   or `undefined` are read as UTF-8, as in the subject.
 - `ConvertOptions.from_preset()` applies the presets of the CLI and MCP server in
-  Python, with strictly typed overrides. `ConvertOptions()` defaults are
-  unchanged.
+  Python, with strictly typed overrides.
 - `iter_convert_dir()` yields the results of `convert_dir()` one file at a time.
   Stopping early leaves the remaining files untouched. The directory is listed at
   the call, which also reads the first 4 bytes of each `._*.eml` file. A file
@@ -31,6 +30,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `dead-letter convert - --stdout` reads one `.eml` message from stdin. MBOX and
   archive data on stdin is refused after a check of its signature or of a first
   `From ` line of up to 64 KiB, and `-` without `--stdout` exits `2`.
+- `dead-letter watch <input_dir> --output <output_dir>` converts `.eml` files as
+  they arrive in a directory, as flat Markdown or, with `--bundle`, as
+  Cabinet-style bundles. It takes the presets and content flags of `convert`.
+  Sources stay in place unless `--delete-eml` or `--source-handling move` is
+  given, each file is verified against its admitted version before reading or
+  removal, and `--output` is pinned at startup without following symlinks.
+  `--json` streams one JSON object per event. It needs
+  `pip install 'dead-letter[cli]'` (`watchfiles`).
+
+### Removed
+
+- **Breaking:** the local web UI and its HTTP API, with the `dead-letter-ui`
+  command, the `[ui]` extra, the packaged `frontend/` assets and the macOS UI
+  launcher scripts. Use `dead-letter watch` for a watched folder, and
+  `dead-letter convert` for files and `.mbox` or Takeout archives.
+- **Breaking:** the experimental BYOK semantic analysis: the
+  `dead_letter.analysis` package (`src/dead_letter/analysis/`), the
+  `dead-letter analyze` command, the `[typesafe]` extra with its `typesafe-sdk`
+  dependency, `src/dead_letter/core/snapshot.py` with `read_snapshot()`, and the
+  `benchmarks/analysis_eval/` corpus and harness. Invoking `dead-letter analyze`
+  now exits `2` with a fixed migration message without echoing arguments (use
+  `dead-letter ./analyze` or `dead-letter convert analyze` for a literal path
+  named `analyze`). To analyze mail downstream, pass the Markdown and metadata
+  of `convert_bytes()`, or the output of `dead-letter convert - --stdout`, to
+  your own pipeline. The old code stays in tag
+  [`v0.5.0`](https://github.com/BigCactusLabs/dead-letter/tree/v0.5.0).
 
 ### Security
 
@@ -56,10 +81,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`state="review_recommended"`), `fallback_used="empty_visible_html_plain_text_fallback"`,
   and `empty_visible_html_plain_text_fallback` (or
   `attached_message_empty_visible_html_plain_text_fallback` for attached
-  messages) across core, CLI, HTTP API, and redacted MCP diagnostics.
+  messages) across core, CLI, and redacted MCP diagnostics.
+- Removing a tracking pixel, a signature image or hidden text no longer turns
+  escaped text inside an SVG or MathML `<style>`, `<script>` or similar element,
+  which no mail client shows, into visible links and images in the Markdown.
 
 ### Changed
 
+- **Breaking:** cleanup is on by default everywhere. `strip_signatures`,
+  `strip_tracking_pixels` and `strip_signature_images` now default to `True` in
+  `ConvertOptions` (and in `BARE_FLAGS`), as `strip_hidden_text` already did, so
+  Python calls and `dead-letter convert`, `watch` and `diagnostics` without
+  `--preset` give the output of the `default` preset, which MCP already used.
+  `ConvertOptions() == ConvertOptions.from_preset("default")`. To keep
+  signatures, tracking pixels and signature images as before, pass
+  `--no-strip-signatures --no-strip-tracking-pixels --no-strip-signature-images`,
+  or set the three `ConvertOptions` fields to `False`. Do not use `--preset raw`
+  for this: it also turns off the hidden-text defence. A `--mbox-resume` journal
+  written by an earlier version is refused with `mbox_resume_mismatch`; start
+  such an import again in a new output directory.
+- The `default`, `clean`, `verbose` and `raw` presets now name every
+  preset-controlled flag instead of inheriting some from the bare defaults; what
+  each preset does is unchanged. HTML recovery (`allow_fallback_on_html_error`,
+  `allow_html_repair_on_panic`) is a separate policy that no preset sets: opt-in
+  in Python and the CLI, always on in MCP.
+- Inline images are no longer lost silently when the source is deleted.
+  `convert_to_bundle(..., source_handling="delete")` still strips an inline
+  signature image from `message.md` but keeps its file in `attachments/`;
+  `attachment_discarded_with_source_deleted` now means a payload could not be
+  recovered. Flat conversion with `delete_eml=True` and
+  `embed_inline_images=True` (`--delete-eml --embed-inline-images`) exempts
+  `cid:` images from signature-image stripping, so they are embedded. Remote
+  logos, tracking pixels and hidden text are stripped as before, and a dry run
+  previews the same result.
+- **Breaking:** `watch` is now a CLI subcommand: to convert a path with that
+  exact name, use `dead-letter ./watch` or `dead-letter convert watch`.
+- `dead-letter doctor` checks only the Python version, core dependencies and the
+  `cli` extra. The checks of the UI extra, of the saved Inbox and Cabinet paths
+  and of the experimental analysis setup are gone.
 - Claude plugin 0.4.18 pins package 0.5.0 (`dead-letter==0.5.0`), moves its
   persistent launcher environment to `${CLAUDE_PLUGIN_DATA}/venv-0.4.18`, sets
   `DEAD_LETTER_MCP_DISABLE_SKILLS=1` so the plugin's own `dead-letter-context`
@@ -87,9 +146,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Harden CI and release supply chain: monitor `plugin/uv.lock` in Dependabot,
   audit exported root and plugin lockfiles with pinned `pip-audit` in
   `dependency-refresh.yml`, forward `--exclude-newer` from `release.yml` into
-  `scripts/build_mcpb.py`, exclude legacy `frontend/style-guide.html` from
-  built wheels, expand `frontend-syntax` verification to check every authored
-  frontend JavaScript module, and add `docs/reference/enterprise-security.md`.
+  `scripts/build_mcpb.py`, and add `docs/reference/enterprise-security.md`.
 
 ### Fixed
 
@@ -99,11 +156,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sidecars, create analysis output subdirectories with `0o700` on POSIX, and
   keep `CooldownGate` task tracking weak-referenced so failed tasks do not
   retain references.
-- Web UI: clear stale resumable MBOX state when adopting a Watch job, surface
-  structured `413` and `422` MBOX creation errors instead of a generic backend
-  error, render the `Resume Polling` recovery button when polling stops after
-  repeated failures, abort in-flight XHR uploads on teardown, and restore both
-  options and folder paths when dismissing Settings via Cancel, `×`, or Escape.
 - Hidden-text, terminal-safety, and filename hardening: strip ANSI escape
   sequences (CSI/OSC/DCS/8-bit C1) and dangerous C0/DEL/C1 controls (preserving
   tabs, newlines, and `\x85` NEL), strip zero-area CSS Shapes 1
@@ -113,23 +165,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unambiguous CSS Color 5 `light-dark()` / `color-mix()`, and
   invisible/variation-selector smuggling characters in attachment filenames
   (while preserving emoji ZWJ, emoji VS16, Persian ZWNJ, and soft hyphens).
-- Local web UI & API security hardening: enforce strict single-header loopback
-  `Host` parsing via Starlette's `parse_host_header` across all HTTP routes
-  (rejecting userinfo syntax such as `evil.com@127.0.0.1` and duplicate `Host`
-  headers), add `Content-Security-Policy`, `X-Content-Type-Options: nosniff`,
-  `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and
-  `Permissions-Policy` headers, enforce POSIX `0o600`/`0o700` owner-only
-  permissions on upload staging files and config/staging/batch/job
-  directories, reject Windows drive/root/UNC paths and reserved device stems
-  plus macOS `.app` launches in `open_folder`, warn on non-loopback `--host`,
-  sanitize non-JSON `mbox_cli` stderr output, add 60s upload read timeouts,
-  isolate EML jobs onto a dedicated bounded executor, and LRU-cap
-  `WatchManager._recent_paths`.
-- Write `settings.json` atomically via temp file + `fsync` + `os.replace`,
-  await in-flight EML jobs alongside MBOX jobs on web UI server shutdown, avoid
-  holding the job manager lock across MBOX descriptor reads, fix multi-step
-  disk-space recheck advancement in MBOX uploads, sanitize uploaded `.eml`
-  filenames consistently, and redirect stdio on folder-viewer launches.
+- Terminal safety and watch-state bounds: sanitize non-JSON `mbox_cli` stderr
+  output and LRU-cap `WatchManager._recent_paths`.
 
 ## [0.5.0] - 2026-12-25
 
@@ -1594,7 +1631,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `analyze_to_sidecar`: no-clobber writes, separate failure/skip attempts, strict
   source/effective-input binding, validated offline reuse, alias-age limits and
   concurrent-winner checks. Sources remain unchanged; saved results contain no
-  body/attachment text. See the [contract](docs/reference/experimental-analysis.md)
+  body/attachment text. See the [contract](https://github.com/BigCactusLabs/dead-letter/blob/v0.5.0/docs/reference/experimental-analysis.md)
   for filesystem durability limits (#164).
 - Five [conversion recipes](docs/recipes/README.md) for Markdown/Obsidian,
   RAG preprocessing, local MCP conversion, Cabinet archiving, and report/quality
@@ -1617,7 +1654,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   records and versioned result envelopes keep failures distinct from predictions.
   `doctor` reports SDK/key presence without contacting the provider. Dry-run and
   ordinary conversion remain local; batches remain pending. See
-  [experimental analysis](docs/reference/experimental-analysis.md).
+  [experimental analysis](https://github.com/BigCactusLabs/dead-letter/blob/v0.5.0/docs/reference/experimental-analysis.md).
 - Optional `typesafe` extra with the exact SDK pin in `uv.lock`, plus isolated
   wheel/sdist checks for offline previews and real-SDK fake-HTTP contracts.
   Base installs and the UI launcher remain SDK-free; installing the extra does

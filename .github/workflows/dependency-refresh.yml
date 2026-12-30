@@ -19,11 +19,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "22"
-
       - name: Setup Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -56,15 +51,6 @@ jobs:
       - name: Backend tests
         run: uv run pytest -n auto --dist=worksteal -q tests/backend
 
-      - name: Frontend tests
-        run: node --test tests/frontend/*.test.js
-
-      - name: Frontend syntax
-        run: |
-          mapfile -t js_files < <(find src/dead_letter/frontend/static -path '*/vendor/*' -prune -o -name '*.js' -print | sort)
-          test "${#js_files[@]}" -gt 0
-          for f in "${js_files[@]}"; do node --check "$f"; done
-
       - name: Create pull request
         id: pr
         uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
@@ -77,8 +63,8 @@ jobs:
 
             This PR was opened with the default `GITHUB_TOKEN`, so its `pull_request`
             workflows wait for a maintainer's approval and the check summary below starts empty.
-            The refresh workflow has already dispatched `ci`, `typesafe-contracts`,
-            `release-check` and `client-installs` on this branch. Their results are on the
+            The refresh workflow has already dispatched `ci`, `release-check`
+            and `client-installs` on this branch. Their results are on the
             head commit and in the Actions tab (filter by branch `chore/dependency-refresh`);
             they are not counted in this PR's check summary.
             To fill the summary and also run `workflow-lint` and `docs-link-check`, approve
@@ -96,6 +82,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          for workflow in ci.yml typesafe-contracts.yml release-check.yml client-installs.yml; do
+          for workflow in ci.yml release-check.yml client-installs.yml; do
             gh workflow run "$workflow" --ref chore/dependency-refresh
           done

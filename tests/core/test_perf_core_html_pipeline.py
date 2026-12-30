@@ -24,6 +24,8 @@ from dead_letter.core.render import serialize_markdown
 from dead_letter.core.types import ConversationZone, StrippedImageCategory, ZoneKind
 
 BENCH_FIXTURES = Path(__file__).parents[2] / "benchmarks" / "fixtures"
+# Image filtering, on by default, adds one parse of its own.
+_UNFILTERED = ConvertOptions(dry_run=True, strip_signature_images=False, strip_tracking_pixels=False)
 
 
 @contextmanager
@@ -228,7 +230,7 @@ class TestCore030714PassReduction:
         monkeypatch.setattr(html_mod, "detect_quote_patterns_from_tree", spy_detect_tree)
 
         with _spy_clean_and_parse(monkeypatch) as counts:
-            res = convert(fixture, options=ConvertOptions(dry_run=True))
+            res = convert(fixture, options=_UNFILTERED)
 
         assert res.success is True
         # Previously: parse_html=7; now 1 (segmenter) + 1 per Path A zone (2).

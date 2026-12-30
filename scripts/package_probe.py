@@ -3,14 +3,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import builtins
-from contextlib import asynccontextmanager, redirect_stderr, redirect_stdout
+from contextlib import asynccontextmanager
 import hashlib
 import importlib
 import importlib.metadata
 import importlib.resources
 import importlib.util
-import io
 import json
 import os
 from pathlib import Path
@@ -40,101 +38,36 @@ def executable(name: str) -> str:
     return str(Path(sys.executable).with_name(name + (".exe" if sys.platform == "win32" else "")))
 
 
-def offline_preview_probe(fixture: Path) -> None:
-    """Prove a present key or installed extra cannot trigger provider access."""
-    original_import = builtins.__import__
-    original_import_module = importlib.import_module
-    original_get = type(os.environ).get
-    original_getitem = type(os.environ).__getitem__
-
-    def guarded_import(name, *args, **kwargs):
-        require(not name.startswith("typesafe_sdk"), "preview imported the TypeSafe SDK")
-        return original_import(name, *args, **kwargs)
-
-    def guarded_import_module(name, *args, **kwargs):
-        require(not name.startswith("typesafe_sdk"), "preview imported the TypeSafe SDK")
-        return original_import_module(name, *args, **kwargs)
-
-    def guarded_get(environ, key, *args):
-        require(key != "TYPESAFE_API_KEY", "preview read the TypeSafe API key")
-        return original_get(environ, key, *args)
-
-    def guarded_getitem(environ, key):
-        require(key != "TYPESAFE_API_KEY", "preview read the TypeSafe API key")
-        return original_getitem(environ, key)
-
-    def forbidden_network(*args, **kwargs):
-        raise RuntimeError("preview attempted network access")
-
-    os.environ["TYPESAFE_API_KEY"] = "SYNTHETIC_PACKAGE_PROBE_KEY"
-    try:
-        with (patch.object(builtins, "__import__", guarded_import),
-              patch.object(importlib, "import_module", guarded_import_module),
-              patch.object(type(os.environ), "get", guarded_get),
-              patch.object(type(os.environ), "__getitem__", guarded_getitem),
-              patch.object(socket, "socket", forbidden_network),
-              patch.object(socket, "create_connection", forbidden_network)):
-            from dead_letter.analysis import prepare_eml
-            preview = prepare_eml(fixture).preview()
-        require(preview["execution_status"] == "skipped", "preview did not skip execution")
-        require(preview["remote_enabled"] is False, "preview enabled remote access")
-        require("typesafe_sdk" not in sys.modules, "preview loaded the TypeSafe SDK")
-    finally:
-        os.environ.pop("TYPESAFE_API_KEY", None)
-
-
-def missing_typesafe_probe(fixture: Path) -> None:
-    """Exercise installed CLI preflight with a real absent SDK and a synthetic key."""
-    from dead_letter.analysis import service
-    from dead_letter.backend import analysis_cli
-
-    original_import = builtins.__import__
-    original_import_module = importlib.import_module
-
-    def guarded_import(name, *args, **kwargs):
-        require(not name.startswith("typesafe_sdk"), "missing-SDK preflight imported the SDK")
-        return original_import(name, *args, **kwargs)
-
-    def guarded_import_module(name, *args, **kwargs):
-        require(not name.startswith("typesafe_sdk"), "missing-SDK preflight imported the SDK")
-        return original_import_module(name, *args, **kwargs)
+def offline_conversion_probe(fixture: Path) -> None:
+    """Convert with the installed package while patched socket entry points raise."""
+    attempts: list[None] = []
 
     def forbidden(*args, **kwargs):
-        raise RuntimeError("missing-SDK preflight read source or attempted network access")
+        # Recorded too: conversion turns most exceptions into a failed output.
+        attempts.append(None)
+        raise RuntimeError("conversion attempted network access")
 
-    stdout, stderr = io.StringIO(), io.StringIO()
-    with (patch.dict(os.environ, {"TYPESAFE_API_KEY": "SYNTHETIC_PACKAGE_PROBE_KEY"}),
-          patch.object(builtins, "__import__", guarded_import),
-          patch.object(importlib, "import_module", guarded_import_module),
-          patch.object(service, "prepare_eml", forbidden),
-          patch.object(socket.socket, "connect", forbidden),
+    # Patch the class methods before replacing the class itself.
+    with (patch.object(socket.socket, "connect", forbidden),
           patch.object(socket.socket, "connect_ex", forbidden),
           patch.object(socket.socket, "sendto", forbidden),
+          patch.object(socket, "socket", forbidden),
           patch.object(socket, "create_connection", forbidden),
-          patch.object(socket, "getaddrinfo", forbidden),
-          redirect_stdout(stdout), redirect_stderr(stderr)):
-        code = analysis_cli.main([str(fixture), "--provider", "typesafe"])
-    require(code == 1, "missing SDK did not fail closed")
-    require(not stdout.getvalue(), "missing SDK produced an analysis result")
-    require(json.loads(stderr.getvalue()) == {
-        "execution_status": "failed", "stage": "analysis",
-        "error_code": "typesafe_sdk_not_installed",
-    }, "missing SDK returned the wrong error")
-    require("typesafe_sdk" not in sys.modules, "missing-SDK preflight loaded the SDK")
-
-
-def typesafe_install_probe() -> None:
-    require(importlib.metadata.version("typesafe-sdk") == "0.7.6", "wrong TypeSafe SDK version")
-    import typesafe_sdk
-    import httpx2
-    for module in (typesafe_sdk, httpx2):
-        location = Path(module.__file__).resolve()
-        require(location.is_relative_to(Path(sys.prefix).resolve()), f"not importing the venv installation: {location}")
+          patch.object(socket, "getaddrinfo", forbidden)):
+        import dead_letter
+        out = dead_letter.convert_bytes(fixture.read_bytes(), source_name=fixture.name)
+    require(not attempts, "conversion attempted network access")
+    require(out.success is True, f"offline conversion failed: {out.error}")
+    require(out.markdown is not None, "offline conversion returned no Markdown")
+    require(BODY in out.markdown, "offline conversion lost the body")
 
 
 def cli_probe(fixture: Path) -> None:
     help_result = subprocess.run([executable("dead-letter"), "--help"], capture_output=True, text=True, timeout=30, check=True)
     require("convert" in help_result.stdout, "CLI help is missing convert")
+    require("watch" in help_result.stdout, "CLI help is missing watch")
+    require("analyze" not in help_result.stdout, "CLI help still lists analyze")
+    subprocess.run([executable("dead-letter"), "watch", "--help"], capture_output=True, text=True, timeout=30, check=True)
     # Default output naming may use the message subject. Choose the destination
     # explicitly rather than assuming the source stem is the output contract.
     output = fixture.with_suffix(".md")
@@ -258,14 +191,10 @@ async def disabled_skills_probe(fixture: Path) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version")
-    parser.add_argument("--extra", choices=("core", "cli", "mcp", "ui", "benchmark", "typesafe"))
+    parser.add_argument("--extra", choices=("core", "cli", "mcp", "benchmark"))
     parser.add_argument("--artifact-url")
     parser.add_argument("--expected-skill-sha256", help="hex digest the packaged SKILL.md must have")
-    parser.add_argument("--check-typesafe-only", action="store_true")
     args = parser.parse_args()
-    if args.check_typesafe_only:
-        typesafe_install_probe()
-        return 0
     if not all((args.version, args.extra, args.artifact_url)):
         parser.error("--version, --extra and --artifact-url are required for an artifact probe")
     import dead_letter
@@ -277,8 +206,9 @@ def main() -> int:
     direct = json.loads(distribution.read_text("direct_url.json") or "{}")
     require(direct.get("url") == args.artifact_url, "installation did not use the exact local artifact")
     require(not direct.get("dir_info", {}).get("editable"), "editable installation is not a packaging test")
-    for point in ("dead-letter", "dead-letter-mcp", "dead-letter-ui"):
+    for point in ("dead-letter", "dead-letter-mcp"):
         require(any(ep.name == point for ep in distribution.entry_points), f"missing entry point: {point}")
+    require(not any(ep.name == "dead-letter-ui" for ep in distribution.entry_points), "unexpected dead-letter-ui entry point")
 
     packaged_skill(args.expected_skill_sha256)
 
@@ -289,8 +219,8 @@ def main() -> int:
     fixture.write_bytes(content)
     cli_probe(fixture)
 
-    if args.extra in {"core", "typesafe"}:
-        offline_preview_probe(fixture)
+    if args.extra == "core":
+        offline_conversion_probe(fixture)
     if args.extra in {"core", "mcp"}:
         # The MCP SDK is a core dependency; the `mcp` extra is an empty alias.
         asyncio.run(mcp_probe(fixture))
@@ -298,23 +228,25 @@ def main() -> int:
     if args.extra == "core":
         for module in ("watchfiles", "fastapi", "tiktoken", "typesafe_sdk"):
             require(importlib.util.find_spec(module) is None, f"core unexpectedly includes {module}")
-        missing_typesafe_probe(fixture)
+        for module in ("dead_letter.analysis", "dead_letter.core.snapshot"):
+            require(importlib.util.find_spec(module) is None, f"package still ships {module}")
+        missing_watch = subprocess.run(
+            [executable("dead-letter"), "watch", str(Path.cwd()), "--output", str(Path.cwd() / "out"), "--json"],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        require(missing_watch.returncode == 1, "watch without watchfiles did not fail closed")
+        require(json.loads(missing_watch.stderr).get("error_code") == "watch_dependency_missing",
+                "watch without watchfiles returned the wrong error_code")
     elif args.extra == "cli":
         import watchfiles
+        from dead_letter.backend.watch import WatchManager
         require(callable(watchfiles.watch), "watchfiles surface missing")
-    elif args.extra == "ui":
-        import dead_letter.backend.ui_server
-        assets = importlib.resources.files("dead_letter").joinpath("frontend")
-        require(assets.joinpath("static", "app.js").is_file(), "wheel is missing frontend/static/app.js")
-        require(assets.joinpath("index.html").is_file(), "wheel is missing frontend/index.html")
-        subprocess.run([executable("dead-letter-ui"), "--help"], check=True, timeout=30)
+        require(callable(WatchManager), "WatchManager surface missing")
     elif args.extra == "benchmark":
         import tiktoken
         # No downloaded tokenizer data or network access is needed for the probe.
         encoding = tiktoken.Encoding(name="package-smoke", pat_str=r".", mergeable_ranks={bytes([i]): i for i in range(256)}, special_tokens={})
         require(len(encoding.encode("smoke")) == 5, "tokenizer surface failed")
-    elif args.extra == "typesafe":
-        typesafe_install_probe()
     require(fixture.read_bytes() == content, "packaged conversion modified its source")
     print(json.dumps({"extra": args.extra, "version": args.version, "import_path": str(location), "artifact_url": args.artifact_url}))
     return 0

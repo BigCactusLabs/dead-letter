@@ -100,7 +100,9 @@ def test_cli_file_mode_calls_core_convert(monkeypatch, tmp_path: Path) -> None:
     options = captured["options"]
     assert isinstance(options, ConvertOptions)
     assert options.dry_run is True
-    assert options.delete_eml is False
+    # Kept so core can preview a deleting run; core never deletes in a dry run
+    # (test_dry_run_delete_eml_previews_embedding_and_keeps_the_source).
+    assert options.delete_eml is True
 
 
 def test_cli_directory_mode_calls_core_convert_dir(monkeypatch, tmp_path: Path) -> None:
@@ -168,12 +170,8 @@ def test_bare_path_backward_compat(monkeypatch, tmp_path: Path) -> None:
     assert captured["path"] == source
 
 
-def test_doctor_subcommand_exits_zero(monkeypatch, tmp_path: Path) -> None:
+def test_doctor_subcommand_exits_zero() -> None:
     """Doctor subcommand runs without error when deps are available."""
-    monkeypatch.setattr(
-        "dead_letter.backend.settings.default_settings_path",
-        lambda: tmp_path / "settings.json",
-    )
     rc = cli.main(["doctor"])
     assert rc == 0
 
@@ -185,6 +183,7 @@ def test_top_level_help_does_not_route_to_convert(capsys) -> None:
     assert exc_info.value.code == 0
     captured = capsys.readouterr()
     assert "convert" in captured.out
+    assert "watch" in captured.out
     assert "doctor" in captured.out
 
 
@@ -324,19 +323,8 @@ def test_closed_stdout_keeps_usage_errors(
     assert sys.stdout is stream
 
 
-def test_closed_stdout_keeps_analysis_argument_errors(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
-) -> None:
-    stream = _close_stdout(monkeypatch)
-    assert cli.main(["analyze", "private-name.eml"]) == 2
-    (line,) = capsys.readouterr().err.splitlines()
-    assert json.loads(line)["error_code"] == "invalid_analysis_arguments"
-    assert sys.stdout is stream
-
-
 @pytest.mark.parametrize(("argv", "expected"), [
     ([], "usage: dead-letter"), (["--help"], "usage: dead-letter"), (["--version"], f"dead-letter {__version__}"),
-    (["analyze", "--help"], "usage: dead-letter analyze"),
 ])
 def test_closed_stdout_sends_help_and_version_to_stderr(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], argv: list[str], expected: str,
@@ -437,22 +425,57 @@ def test_dash_prefixed_path_needs_convert_and_separator(
     assert "-file.eml" in capsys.readouterr().err
 
 
-def test_analyze_help_keeps_analysis_flags(capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises(SystemExit) as exc_info:
-        cli.main(["analyze", "--help"])
-    assert exc_info.value.code == 0
-    output = capsys.readouterr().out
-    for flag in ("--provider", "--profile", "--identity", "--dry-run", "--show-state", "--output-dir", "--jobs"):
-        assert flag in output
-    assert "analyze" in cli.build_parser().format_help()
+def test_removed_analyze_command_is_not_listed() -> None:
+    assert "analyze" not in cli.SUBCOMMANDS
+    assert "analyze" not in cli.build_parser().format_help()
 
 
-def test_double_dash_analyze_does_not_echo_private_args_on_stderr(capsys: pytest.CaptureFixture[str]) -> None:
-    rc = cli.main(["--", "analyze", "synthetic.eml", "--provider", "typesafe", "--identity", "SYNTH", "--dry-run"])
-    assert rc == 0
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["analyze", "private.eml", "--provider", "typesafe", "--identity", "secret@example.test", "--api-key", "SECRET_TOKEN"],
+        ["--", "analyze", "private.eml", "--identity", "secret@example.test"],
+        ["analyze", "--help"],
+    ],
+)
+def test_removed_analyze_command_exits_two_without_echoing_arguments(
+    argv: list[str], capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(argv) == 2
     captured = capsys.readouterr()
-    assert "synthetic.eml" not in captured.err
-    assert "SYNTH" not in captured.err
+    assert captured.out == ""
+    assert "removed" in captured.err
+    assert "usage: dead-letter convert" not in captured.err
+    for leaked in ("private.eml", "typesafe", "secret@example.test", "SECRET_TOKEN"):
+        assert leaked not in captured.err
+
+
+def test_removed_analyze_command_works_with_closed_stdout(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    stream = _close_stdout(monkeypatch)
+    assert cli.main(["analyze", "private.eml"]) == 2
+    captured = capsys.readouterr()
+    assert "removed" in captured.err
+    assert "private.eml" not in captured.err
+    assert sys.stdout is stream
+
+
+def test_literal_analyze_path_still_converts_explicitly(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    Path("analyze").write_text("placeholder", encoding="utf-8")
+    captured: list[Path] = []
+
+    def fake_convert(path, *, output=None, options=None):
+        captured.append(Path(path))
+        return _ok_result(Path(path))
+
+    monkeypatch.setattr(cli, "core_convert", fake_convert)
+    assert cli.main(["convert", "analyze"]) == 0
+    assert cli.main(["./analyze"]) == 0
+    assert [path.name for path in captured] == ["analyze", "analyze"]
 
 
 def test_core_wrappers_convert_with_the_real_pipeline(tmp_path: Path) -> None:
@@ -504,13 +527,14 @@ def test_every_boolean_option_is_resolved_to_a_real_bool(preset: str | None) -> 
 @pytest.mark.parametrize(
     ("argv", "signatures", "disclaimers", "hidden", "raw_html"),
     [
-        ([], False, False, True, False),
+        ([], True, False, True, False),
+        (["--no-strip-signatures"], False, False, True, False),
         (["--preset", "default"], True, False, True, False),
         (["--preset", "default", "--no-strip-signatures"], False, False, True, False),
         (["--preset", "clean", "--no-strip-disclaimers"], True, False, True, False),
         (["--preset", "verbose"], False, False, False, True),
         (["--preset", "raw", "--strip-hidden-text"], False, False, True, False),
-        (["--no-strip-hidden-text"], False, False, False, False),
+        (["--no-strip-hidden-text"], True, False, False, False),
     ],
 )
 def test_preset_and_override_table(
@@ -532,13 +556,17 @@ def test_invalid_preset_arguments_exit_2(argv: list[str], capsys: pytest.Capture
     assert capsys.readouterr().out == ""
 
 
-def test_convert_help_explains_presets(capsys: pytest.CaptureFixture[str]) -> None:
+def test_convert_help_explains_presets(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("COLUMNS", "2000")  # A narrow help text is also broken inside option names.
     with pytest.raises(SystemExit):
         cli.main(["convert", "--help"])
     text = " ".join(capsys.readouterr().out.split())
     assert "--preset {default,clean,verbose,raw}" in text
-    assert "which are kept when --preset is omitted" in text
-    assert "no preset enables --allow-fallback-on-html-error" in text
+    assert "Omitting --preset equals '--preset default'" in text
+    assert "'--preset verbose' and '--preset raw' turn off all stripping, hidden text included" in text
+    assert "No preset enables --allow-fallback-on-html-error or --allow-html-repair-on-panic" in text
 
 
 def test_presets_module_does_not_load_the_pipeline() -> None:
@@ -557,9 +585,9 @@ def test_preset_changes_the_converted_markdown(tmp_path: Path) -> None:
     kept = {}
     for name, argv in {
         "bare": [], "default": ["--preset", "default"],
-        "override": ["--preset", "default", "--no-strip-signatures"],
+        "override": ["--preset", "default", "--no-strip-signatures"], "bare_override": ["--no-strip-signatures"],
     }.items():
         assert cli.main(["convert", str(source), "--output", str(tmp_path / name), *argv]) == 0
         (output,) = (tmp_path / name).glob("*.md")
         kept[name] = "SIGNATURE LINE" in output.read_text(encoding="utf-8")
-    assert kept == {"bare": True, "default": False, "override": True}
+    assert kept == {"bare": False, "default": False, "override": True, "bare_override": True}

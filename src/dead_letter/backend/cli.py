@@ -28,7 +28,7 @@ from dead_letter.core.presets import PRESET_NAMES, resolve_preset_flags
 from dead_letter.core.report import ReportEntry, build_report, write_report
 from dead_letter.core.types import BundleResult, ConversionOutput, ConvertOptions, ConvertResult, ThreadMode, ThreadOrder
 
-SUBCOMMANDS = frozenset({"convert", "doctor", "analyze", "diagnostics"})
+SUBCOMMANDS = frozenset({"convert", "watch", "doctor", "diagnostics"})
 
 _CONVERT_EXAMPLES = """\
 Examples:
@@ -41,6 +41,14 @@ Examples:
   dead-letter convert - --stdout < mail.eml > mail.md
   dead-letter convert export.mbox --output notes/ --mbox-bundles
   dead-letter convert -- -file.eml
+"""
+
+_WATCH_EXAMPLES = """\
+Examples:
+  dead-letter watch inbox/ --output notes/
+  dead-letter watch inbox/ --output cabinet/ --bundle
+  dead-letter watch inbox/ --output cabinet/ --bundle --source-handling move
+  dead-letter watch inbox/ --output notes/ --preset clean --no-existing --json
 """
 
 _DIAGNOSTICS_EXAMPLES = """\
@@ -164,15 +172,32 @@ def _add_cleanup_flags(parser: argparse.ArgumentParser) -> None:
     cleanup = parser.add_argument_group("Content cleanup")
     cleanup.add_argument(
         "--preset", choices=list(PRESET_NAMES), default=None,
-        help="Flag bundle; an explicit --flag or --no-flag overrides it. '--preset default' strips signatures, "
-             "tracking pixels and signature images, which are kept when --preset is omitted. Unlike the MCP "
-             "server, no preset enables --allow-fallback-on-html-error or --allow-html-repair-on-panic.",
+        help="Flag bundle; an explicit --flag or --no-flag overrides it. Omitting --preset equals '--preset default': "
+             "signatures, tracking pixels, signature images and hidden text are stripped. To keep one of them, pass its "
+             "--no-strip-... flag; the others, --strip-hidden-text included, stay on. '--preset verbose' and "
+             "'--preset raw' turn off all stripping, hidden text included. No preset enables "
+             "--allow-fallback-on-html-error or --allow-html-repair-on-panic.",
     )
-    cleanup.add_argument("--strip-signatures", action=argparse.BooleanOptionalAction, default=None)
-    cleanup.add_argument("--strip-disclaimers", action=argparse.BooleanOptionalAction, default=None)
-    cleanup.add_argument("--strip-quoted-headers", action=argparse.BooleanOptionalAction, default=None)
-    cleanup.add_argument("--strip-signature-images", action=argparse.BooleanOptionalAction, default=None)
-    cleanup.add_argument("--strip-tracking-pixels", action=argparse.BooleanOptionalAction, default=None)
+    cleanup.add_argument(
+        "--strip-signatures", action=argparse.BooleanOptionalAction, default=None,
+        help="Remove signature text; on by default, off with --preset verbose or raw.",
+    )
+    cleanup.add_argument(
+        "--strip-disclaimers", action=argparse.BooleanOptionalAction, default=None,
+        help="Remove trailing disclaimers; off by default, on with --preset clean.",
+    )
+    cleanup.add_argument(
+        "--strip-quoted-headers", action=argparse.BooleanOptionalAction, default=None,
+        help="Remove the attribution line of quoted replies; off by default, on with --preset clean.",
+    )
+    cleanup.add_argument(
+        "--strip-signature-images", action=argparse.BooleanOptionalAction, default=None,
+        help="Remove signature logos and icons; on by default, off with --preset verbose or raw.",
+    )
+    cleanup.add_argument(
+        "--strip-tracking-pixels", action=argparse.BooleanOptionalAction, default=None,
+        help="Remove tracking pixels; on by default, off with --preset verbose or raw.",
+    )
     cleanup.add_argument(
         "--strip-hidden-text", action=argparse.BooleanOptionalAction, default=None,
         help="Remove CSS/HTML-hidden text and Unicode tag characters (prompt-injection defence); on by default, "
@@ -261,6 +286,38 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_convert_flags(convert_parser)
 
+    watch_parser = subs.add_parser(
+        "watch", help="Watch a directory and convert arriving .eml files (requires dead-letter[cli])",
+        epilog=_WATCH_EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    watch_parser.add_argument("input_dir", help="Directory to watch recursively for .eml files")
+    watch_exec = watch_parser.add_argument_group("Watch & output")
+    watch_exec.add_argument("--output", required=True, help="Output directory for converted Markdown or bundles")
+    watch_exec.add_argument(
+        "--bundle", action="store_true",
+        help="Write Cabinet-style bundles (message.md, source .eml, attachments/) instead of flat Markdown files",
+    )
+    watch_exec.add_argument(
+        "--source-handling", choices=("copy", "move"), default=None,
+        help="Bundle mode only: copy (default) or move each source .eml into its bundle",
+    )
+    watch_exec.add_argument(
+        "--no-existing", action="store_true",
+        help="Skip existing .eml files at startup and convert only newly arriving or modified files",
+    )
+    watch_exec.add_argument("--dry-run", action="store_true", help="Inspect arriving .eml files without writing outputs")
+    watch_exec.add_argument(
+        "--delete-eml", action="store_true",
+        help="Flat mode only: delete each source .eml after successful conversion",
+    )
+    watch_exec.add_argument(
+        "--json", action="store_true",
+        help="Emit one ASCII-escaped JSON event per line (NDJSON) on stdout, or one JSON error on stderr",
+    )
+    _add_cleanup_flags(watch_parser)
+    _add_formatting_flags(watch_parser)
+
     diagnostics_parser = subs.add_parser(
         "diagnostics", help="Inspect the conversion quality of one .eml file without writing files",
         epilog=_DIAGNOSTICS_EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -275,12 +332,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     doctor_parser = subs.add_parser("doctor", help="Check runtime environment", allow_abbrev=False)
     doctor_parser.add_argument("--json", action="store_true", help="Output as JSON")
-    from dead_letter.backend.analysis_cli import add_arguments
-    analyze_parser = subs.add_parser(
-        "analyze", help="Experimental BYOK message analysis or offline preview",
-        allow_abbrev=False,
-    )
-    add_arguments(analyze_parser)
     return parser
 
 
@@ -311,7 +362,9 @@ def _content_options(args: argparse.Namespace) -> ConvertOptions:
 def _to_core_options(args: argparse.Namespace) -> ConvertOptions:
     return replace(
         _content_options(args),
-        delete_eml=args.delete_eml and not args.dry_run,
+        # Kept for a dry run, which deletes nothing: core uses it to preview the
+        # inline images that a deleting run embeds.
+        delete_eml=args.delete_eml,
         dry_run=args.dry_run,
         report=args.report,
     )
@@ -383,7 +436,8 @@ def _write_cli_report(
     ]
     report = build_report(
         entries=entries,
-        options=options,
+        # A dry run deletes nothing, and its report says so.
+        options=replace(options, delete_eml=options.delete_eml and not options.dry_run),
         job_id="cli",
         job_status=_report_status(results),
         duration_ms=duration_ms,
@@ -1066,6 +1120,11 @@ def _format_diagnostics(name: str, diagnostics: dict[str, Any]) -> str:
     return "".join(f"{key}: {_printable_line(value)}\n" for key, value in lines.items())
 
 
+def _run_watch(args: argparse.Namespace) -> int:
+    from dead_letter.backend.watch_cli import run_watch
+    return run_watch(args, options=_content_options(args))
+
+
 def _run_doctor(args: argparse.Namespace) -> int:
     from dead_letter.backend.doctor import run_doctor
     return run_doctor(json_output=args.json)
@@ -1074,11 +1133,16 @@ def _run_doctor(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     argv = argv if argv is not None else sys.argv[1:]
 
-    # Use a dedicated error path: argparse must not echo a mistakenly supplied
-    # credential or private identity when rejecting analysis arguments.
-    if argv and argv[0] == "analyze":
-        from dead_letter.backend.analysis_cli import main as analysis_main
-        return analysis_main(argv[1:])
+    # Reject the retired `analyze` subcommand before argparse or implicit convert
+    # so filenames, identities, or mistakenly supplied credentials are never echoed.
+    if argv and (argv[0] == "analyze" or (len(argv) >= 2 and argv[0] == "--" and argv[1] == "analyze")):
+        print(
+            "dead-letter: the experimental 'analyze' subcommand was removed; "
+            "use 'dead-letter convert - --stdout' or Python convert_bytes() instead "
+            "(use 'dead-letter convert analyze' or './analyze' for a path named 'analyze').",
+            file=sys.stderr,
+        )
+        return 2
 
     # Backward compat: bare path → implicit convert
     if argv and argv[0] not in SUBCOMMANDS and not argv[0].startswith("-"):
@@ -1090,6 +1154,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "convert":
         return _run_convert(args)
+    if args.command == "watch":
+        return _run_watch(args)
     if args.command == "diagnostics":
         return _run_diagnostics(args)
     if args.command == "doctor":

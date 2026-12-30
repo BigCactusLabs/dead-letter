@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import importlib
 import json
-import os
 import tomllib
+from operator import itemgetter
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 from packaging.requirements import Requirement
@@ -13,12 +13,9 @@ from packaging.utils import canonicalize_name
 
 import dead_letter.backend.doctor as doctor_mod
 from dead_letter.backend.doctor import (
-    check_cabinet_path,
+    check_cli_extras,
     check_core_dependencies,
-    check_inbox_path,
     check_python_version,
-    check_typesafe_analysis,
-    check_ui_extras,
     run_doctor,
 )
 
@@ -39,12 +36,6 @@ CORE_DISTRIBUTIONS = {
     "anyio": "anyio",
 }
 CLI_DISTRIBUTIONS = {"watchfiles": "watchfiles"}
-UI_DISTRIBUTIONS = {"fastapi": "fastapi", "uvicorn": "uvicorn", "httpx": "httpx"}
-UI_UNPROBED = {
-    "dead-letter",  # recursive dead-letter[cli] reference, covered by CLI_EXTRAS
-    "python-multipart",  # already installed by the core mcp dependency
-    "starlette",  # already installed by the core mcp dependency
-}
 # Extras doctor deliberately does not probe: a compatibility alias and
 # non-runtime tooling.
 UNPROBED_EXTRAS = {
@@ -63,6 +54,12 @@ UNPROBED_EXTRAS = {
 }
 
 
+class _VersionInfo(tuple):
+    """A ``sys.version_info`` stand-in that compares and names its parts."""
+
+    major, minor, micro = (property(itemgetter(index)) for index in range(3))
+
+
 def _names(requirements: list[str]) -> set[str]:
     return {canonicalize_name(Requirement(item).name) for item in requirements}
 
@@ -71,14 +68,12 @@ def _project() -> dict:
     return tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["project"]
 
 
-def _set_importable_ui_modules(monkeypatch: pytest.MonkeyPatch, importable: set[str]) -> None:
+def _fail_import(monkeypatch: pytest.MonkeyPatch, module: str, error: ImportError) -> None:
     original_import = importlib.import_module
 
     def fake_import(name: str, package: str | None = None) -> ModuleType:
-        if name in doctor_mod.UI_EXTRAS:
-            if name in importable:
-                return ModuleType(name)
-            raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+        if name == module:
+            raise error
         return original_import(name, package)
 
     monkeypatch.setattr(importlib, "import_module", fake_import)
@@ -111,67 +106,32 @@ def test_check_core_dependencies_missing(monkeypatch: pytest.MonkeyPatch, missin
     assert result.message == f"Core dependency missing: {missing}"
 
 
-@pytest.mark.parametrize("importable", [set(), {"uvicorn"}, {"httpx"}, {"uvicorn", "httpx"}])
-def test_check_ui_extras_skips_without_fastapi(
-    monkeypatch: pytest.MonkeyPatch, importable: set[str]
-) -> None:
-    _set_importable_ui_modules(monkeypatch, importable)
-    result = check_ui_extras()
+def test_check_python_version_too_old(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A stand-in module: changing the real sys.version_info would affect every import.
+    monkeypatch.setattr(doctor_mod, "sys", SimpleNamespace(version_info=_VersionInfo((3, 11, 9))))
+    result = check_python_version()
+    assert result.status == "err"
+    assert result.message == "Python 3.11.9 — requires >= 3.12"
+    assert result.fix is not None
+
+
+def test_check_cli_extras_ok() -> None:
+    result = check_cli_extras()
+    assert (result.name, result.status) == ("cli_extras", "ok")
+    assert result.message == "Cli Extras: watchfiles available"
+    assert result.fix is None
+
+
+@pytest.mark.parametrize("error", [
+    ModuleNotFoundError("No module named 'watchfiles'", name="watchfiles"),
+    ImportError("cannot import name 'RustNotify'"),
+])
+def test_check_cli_extras_skips_without_watchfiles(monkeypatch: pytest.MonkeyPatch, error: ImportError) -> None:
+    _fail_import(monkeypatch, "watchfiles", error)
+    result = check_cli_extras()
     assert result.status == "skip"
-    assert result.message == "Ui Extras: not installed"
+    assert result.message == "Cli Extras: not installed"
     assert result.fix is None
-
-
-@pytest.mark.parametrize("missing", ["uvicorn", "httpx"])
-def test_check_ui_extras_reports_partial_install(
-    monkeypatch: pytest.MonkeyPatch, missing: str
-) -> None:
-    _set_importable_ui_modules(monkeypatch, set(doctor_mod.UI_EXTRAS) - {missing})
-    result = check_ui_extras()
-    assert result.status == "err"
-    assert result.message == f"Ui Extras: {missing} missing"
-    assert result.fix == "pip install dead-letter[ui]"
-
-
-def test_check_ui_extras_ok(monkeypatch: pytest.MonkeyPatch) -> None:
-    _set_importable_ui_modules(monkeypatch, set(doctor_mod.UI_EXTRAS))
-    result = check_ui_extras()
-    assert result.status == "ok"
-    assert result.fix is None
-
-
-def test_check_ui_extras_reports_broken_fastapi_transitive_dependency(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    original_import = importlib.import_module
-
-    def broken_fastapi(name: str, package: str | None = None) -> ModuleType:
-        if name == "fastapi":
-            raise ModuleNotFoundError("No module named 'annotated_doc'", name="annotated_doc")
-        return original_import(name, package)
-
-    monkeypatch.setattr(importlib, "import_module", broken_fastapi)
-    result = check_ui_extras()
-    assert result.status == "err"
-    assert result.message == "Ui Extras: annotated_doc missing"
-    assert result.fix == "pip install dead-letter[ui]"
-
-
-def test_check_ui_extras_reports_broken_fastapi_import_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    original_import = importlib.import_module
-
-    def broken_fastapi(name: str, package: str | None = None) -> ModuleType:
-        if name == "fastapi":
-            raise ImportError("cannot import name 'FastAPI'")
-        return original_import(name, package)
-
-    monkeypatch.setattr(importlib, "import_module", broken_fastapi)
-    result = check_ui_extras()
-    assert result.status == "err"
-    assert result.message == "Ui Extras: fastapi failed to import"
-    assert result.fix == "pip install dead-letter[ui]"
 
 
 def test_core_imports_cover_pyproject_dependencies() -> None:
@@ -179,134 +139,47 @@ def test_core_imports_cover_pyproject_dependencies() -> None:
     assert sorted(doctor_mod.CORE_IMPORTS) == sorted(CORE_DISTRIBUTIONS.values())
 
 
-def test_every_optional_extra_is_accounted_for(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_every_optional_extra_is_accounted_for() -> None:
     extras = {name: _names(items) for name, items in _project()["optional-dependencies"].items()}
 
     assert extras == {
         "cli": set(CLI_DISTRIBUTIONS),
-        "ui": set(UI_DISTRIBUTIONS) | UI_UNPROBED,
-        "typesafe": {"typesafe-sdk"},
         **UNPROBED_EXTRAS,
     }
     assert sorted(doctor_mod.CLI_EXTRAS) == sorted(CLI_DISTRIBUTIONS.values())
-    assert sorted(doctor_mod.UI_EXTRAS) == sorted(UI_DISTRIBUTIONS.values())
-
-    probed: list[str] = []
-
-    def record_find_spec(name: str) -> None:
-        probed.append(name)
-
-    monkeypatch.setattr(doctor_mod.importlib.util, "find_spec", record_find_spec)
-    check_typesafe_analysis()
-    assert probed == ["typesafe_sdk"]
 
 
-def test_check_inbox_path_ok(tmp_path: Path) -> None:
-    inbox = tmp_path / "inbox"
-    inbox.mkdir()
-    result = check_inbox_path(inbox)
-    assert result.status == "ok"
-    assert "readable" in result.message
-
-
-def test_check_inbox_path_not_configured() -> None:
-    result = check_inbox_path(None)
-    assert result.status == "skip"
-    assert "not configured" in result.message
-
-
-def test_check_inbox_path_not_readable(tmp_path: Path) -> None:
-    missing = tmp_path / "does-not-exist"
-    result = check_inbox_path(missing)
-    assert result.status == "err"
-    assert result.fix is not None
-
-
-def test_check_inbox_path_requires_directory_execute_permission(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    inbox = tmp_path / "inbox"
-    inbox.mkdir()
-    original_access = os.access
-
-    def fake_access(path: os.PathLike[str] | str, mode: int, *args: object, **kwargs: object) -> bool:
-        if Path(path) == inbox:
-            if mode & os.X_OK:
-                return False
-            if mode & os.R_OK:
-                return True
-        return original_access(path, mode, *args, **kwargs)
-
-    monkeypatch.setattr(os, "access", fake_access)
-
-    result = check_inbox_path(inbox)
-
-    assert result.status == "err"
-    assert result.fix is not None
-
-
-def test_check_cabinet_path_ok(tmp_path: Path) -> None:
-    cabinet = tmp_path / "cabinet"
-    cabinet.mkdir()
-    result = check_cabinet_path(cabinet)
-    assert result.status == "ok"
-    assert "writable" in result.message
-
-
-def test_check_cabinet_path_not_writable(tmp_path: Path) -> None:
-    missing = tmp_path / "does-not-exist"
-    result = check_cabinet_path(missing)
-    assert result.status == "err"
-    assert result.fix is not None
-
-
-def test_check_cabinet_path_uses_real_write_probe(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    cabinet = tmp_path / "cabinet"
-    cabinet.mkdir()
-
-    def fail_mkstemp(*args: object, **kwargs: object) -> tuple[int, str]:
-        raise PermissionError("denied")
-
-    monkeypatch.setattr(doctor_mod.tempfile, "mkstemp", fail_mkstemp)
-
-    result = check_cabinet_path(cabinet)
-
-    assert result.status == "err"
-    assert result.fix is not None
-
-
-@pytest.fixture
-def isolated_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Resolve settings to an empty tmp location so run_doctor does not read the
-    developer's real machine config, which may point at paths that no longer
-    exist (making these tests pass or fail based on the host)."""
-    monkeypatch.setattr(
-        "dead_letter.backend.settings.default_settings_path",
-        lambda: tmp_path / "settings.json",
-    )
-
-
-@pytest.mark.usefixtures("isolated_settings")
 def test_run_doctor_exit_zero() -> None:
     rc = run_doctor()
     assert rc == 0
 
 
-@pytest.mark.usefixtures("isolated_settings")
 def test_run_doctor_base_install_exits_zero(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # A base install has uvicorn through mcp, but neither fastapi nor httpx.
-    _set_importable_ui_modules(monkeypatch, {"uvicorn"})
+    _fail_import(monkeypatch, "watchfiles", ModuleNotFoundError("No module named 'watchfiles'", name="watchfiles"))
     rc = run_doctor(json_output=True)
     checks = {c["name"]: c for c in json.loads(capsys.readouterr().out)["checks"]}
     assert rc == 0
-    assert checks["ui_extras"]["status"] == "skip"
+    assert checks["cli_extras"]["status"] == "skip"
 
 
-@pytest.mark.usefixtures("isolated_settings")
+@pytest.mark.parametrize("json_output", [False, True])
+def test_run_doctor_broken_core_dependency_exits_one(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], json_output: bool,
+) -> None:
+    _fail_import(monkeypatch, "nh3", ModuleNotFoundError("No module named 'nh3'", name="nh3"))
+    assert run_doctor(json_output=json_output) == 1
+    out = capsys.readouterr().out
+    if json_output:
+        checks = {c["name"]: c for c in json.loads(out)["checks"]}
+        assert checks["core_dependencies"]["status"] == "err"
+        assert checks["core_dependencies"]["fix"] == "pip install dead-letter"
+    else:
+        assert "[err]  Core dependency missing: nh3\n         -> Fix: pip install dead-letter\n" in out
+        assert out.endswith("\n1 issue found.\n")
+
+
 def test_run_doctor_json_output(capsys) -> None:
     rc = run_doctor(json_output=True)
     assert rc == 0
@@ -315,7 +188,9 @@ def test_run_doctor_json_output(capsys) -> None:
     data = json.loads(output)
     assert data["schema_version"] == 1
     assert list(data.keys()) == sorted(data.keys())
-    assert "checks" in data
+    assert [c["name"] for c in data["checks"]] == [
+        "python_version", "core_dependencies", "cli_extras",
+    ]
     assert "version" in data
     assert "python" in data
     assert "platform" in data

@@ -25,6 +25,7 @@ from markdown_it import MarkdownIt
 
 from dead_letter.core import ConvertOptions, convert, convert_mbox
 from dead_letter.core._pipeline import (
+    _build_pipeline_snapshot,
     _build_rendered_markdown,
     _planned_attachment_names,
     convert_to_bundle_with_diagnostics,
@@ -40,7 +41,6 @@ from dead_letter.core.render import (
     MAX_REPORT_TEXT_BYTES,
     render_report_sections,
 )
-from dead_letter.core.snapshot import read_snapshot
 from dead_letter.core.types import ReportPart, ThreadMode
 
 _COVER = b"Content-Type: text/plain\r\n\r\nCover note."
@@ -1214,11 +1214,13 @@ def test_convert_bundle_and_mbox_import_render_report_sections_alike(tmp_path, m
     assert "thread_messages" not in bundle_front
 
 
-def test_report_text_is_not_in_the_analysis_snapshot_zones(tmp_path):
+def test_report_text_is_not_in_pipeline_zones(tmp_path):
     source = tmp_path / "bounce.eml"
     source.write_bytes(_combined())
-    snapshot = read_snapshot(source)
-    text = "\n".join(zone.text for zone in snapshot.zones)
+    *_, threaded = _build_pipeline_snapshot(
+        source, ConvertOptions(dry_run=True, thread_mode=ThreadMode.STRUCTURED)
+    )
+    text = "\n".join(zone.content for zone in threaded.zones)
     assert "Cover note." in text
     assert "Final-Recipient" not in text
     assert "Reporting-MTA" not in text

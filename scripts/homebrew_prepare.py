@@ -21,7 +21,7 @@ import unicodedata
 from urllib.parse import quote, urlsplit
 
 from release_evidence import (BOTTLE_BLOCK, RESOURCE, TAP, Client, Conflict, Unavailable, formula,
-                              normalized, pypi_files, released_wheel, stable)
+                              normalized, pypi_files, released_wheel, ships_ui, stable)
 
 FORMULA = "Formula/dead-letter.rb"
 BREW_NAME = "BigCactusLabs/tap/dead-letter"
@@ -238,14 +238,26 @@ def require_libyaml(text: str) -> str:
     return re.sub(r'^(  depends_on "python@)', '  depends_on "libyaml"\n\\1', text, count=1, flags=re.M)
 
 
-def migrate_formula(text: str) -> str:
-    """Migrate the tap's test and install blocks to the current package contract.
+def root_version(text: str) -> str:
+    """Read the package version from the formula's root URL."""
+    found = re.findall(r'^  url "[^"\n]*/dead[-_]letter-(\d+\.\d+\.\d+)(?:-py3-none-any\.whl|\.tar\.gz)"$', text, re.M)
+    if len(found) != 1:
+        raise Unavailable("formula URL does not identify a stable dead-letter wheel or sdist")
+    return stable(found[0])
 
-    MCP is core since 0.4.7, so the old removal line goes and the test asserts
-    the entrypoint. `doctor --json` exits 1 whenever a check errs (the UI extra
-    and inbox paths are absent in the formula sandbox), so the test reads its
-    output with `pipe_output`, which does not assert the exit status.
+
+def migrate_formula(text: str, version: str | None = None) -> str:
+    """Migrate the tap's test and install blocks to the contract of ``version``.
+
+    ``version`` defaults to the one the formula's root URL names. MCP is core
+    since 0.4.7, so the old removal line goes and the test asserts the
+    entrypoint. 0.6.0 no longer ships `dead-letter-ui`, and `rm` of the absent
+    file would fail the install, so that line goes too; the test keeps refuting
+    the entrypoint. `doctor --json` exits 1 whenever a check errs, so the test
+    reads its output with `pipe_output`, which does not assert the exit status.
     """
+    if not ships_ui(root_version(text) if version is None else version):
+        text = re.sub(r'^    rm bin/"dead-letter-ui"\n', "", text, flags=re.M)
     text = re.sub(r'^    rm bin/"dead-letter-mcp"\n', "", text, flags=re.M)
     text = re.sub(r'^    refute_path_exists bin/"dead-letter-mcp"$',
                   '    assert_path_exists bin/"dead-letter-mcp"', text, flags=re.M)
@@ -255,7 +267,7 @@ def migrate_formula(text: str) -> str:
 
 def same_contract(before: str, after: str) -> bool:
     """Allow resource/release updates, libyaml, and the contract migrations above."""
-    return skeleton(migrate_formula(require_libyaml(before))) == skeleton(after)
+    return skeleton(migrate_formula(require_libyaml(before), root_version(after))) == skeleton(after)
 
 
 def wheel_resources(client: Client, items: list[dict], wheels: Path, *, python_version: str = "3.14", max_macos_major: int = 15) -> dict[str, dict]:
@@ -332,10 +344,10 @@ def prepare_tap(tap: Path, output: Path, recipe: dict, *, client: Client) -> dic
             finally:
                 owned = path.read_text(encoding="utf-8")
             generated = owned
-        generated = migrate_formula(strip_bottle(generated))
+        generated = migrate_formula(strip_bottle(generated), version)
         data = formula(generated)
         if (data["version"] != version or data["url"] != recipe["wheel_url"]
-                or data["sha256"] != recipe["wheel_sha256"] or skeleton(generated) != skeleton(migrate_formula(before))):
+                or data["sha256"] != recipe["wheel_sha256"] or skeleton(generated) != skeleton(migrate_formula(before, version))):
             raise Conflict("Homebrew changed fields outside the approved version/resources layout")
         generated = strip_redundant_version(generated, version)
         # Homebrew resolves the dependency graph, not us. pip selects compatible
@@ -384,6 +396,10 @@ def prepare_tap(tap: Path, output: Path, recipe: dict, *, client: Client) -> dic
 
 
 def pr_body(packet: dict) -> str:
+    if ships_ui(packet["version"]):
+        ui = "The optional `dead-letter-ui` entrypoint is removed at install."
+    else:
+        ui = "`dead-letter-ui` is not shipped in this release."
     return f'''## Reviewed dead-letter {packet["version"]} preparation
 
 Released wheel: {packet["wheel_url"]}
@@ -394,8 +410,9 @@ Homebrew regenerated the core resource graph. Compatible wheels targeting
 `{packet.get("target_platform", "macosx_15_0_arm64")}` were selected with the
 tap's native Python and checked against PyPI. Any prior-version bottle block was
 stripped so stale bottle hashes cannot carry forward. MCP is included in the
-core dependencies; no UI or benchmark extras were requested. The MCP entrypoint
-is retained. Existing architecture, Python, and test logic remain.
+core dependencies; no optional extras were requested. The MCP entrypoint is
+retained. {ui}
+Existing architecture, Python, and test logic remain.
 
 ## Maintainer acceptance (not performed by preparation)
 

@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 
 from selectolax.lexbor import LexborNode
 
-from dead_letter.core._html_parser import parse_html
-from dead_letter.core.hidden_text import HiddenTextStats, matched_sheet_styles, strip_hidden_from_tree
+from dead_letter.core._html_parser import drop_foreign_raw_text, parse_html
+from dead_letter.core.hidden_text import (
+    HiddenTextStats,
+    matched_sheet_styles,
+    strip_hidden_from_tree,
+)
 
 from dead_letter.core.types import StrippedImage, StrippedImageCategory
 
@@ -39,6 +44,7 @@ _SIGNATURE_WRAPPER_SELECTORS = {
 
 _GMAIL_MAIL_SIG_PATTERN = "googleusercontent.com/mail-sig/"
 _MAX_SIGNATURE_IMAGE_DIMENSION = 200
+_MAX_SIGNATURE_DIMENSION_DIGITS = len(str(_MAX_SIGNATURE_IMAGE_DIMENSION))
 
 _BLOCK_TAGS = frozenset({
     "div", "p", "table", "section", "article", "main", "header", "footer", "nav",
@@ -57,11 +63,16 @@ _SIGNATURE_FILENAME_PATTERNS: tuple[str, ...] = (
 def cid_url_target(url: str) -> str | None:
     """Return what follows a ``cid:`` scheme written in any letter case, else None.
 
-    URL schemes are case-insensitive (RFC 3986), so ``CID:`` names a part too.
-    The target is returned as written: matching it to a Content-ID, including
+    Surrounding whitespace around the URL and target is stripped, matching HTML
+    URL-attribute parsing and ``_pipeline._CID_URL_START_RE``. URL schemes are
+    ASCII case-insensitive (RFC 3986), so ``CID:`` names a part too. The target
+    is otherwise returned as written: matching it to a Content-ID, including
     ``%`` decoding (RFC 2392), is left to the caller, which knows the parts.
     """
-    return url[4:] if url[:4].lower() == "cid:" else None
+    stripped = url.strip()
+    if len(stripped) >= 4 and stripped[:4].isascii() and stripped[:4].lower() == "cid:":
+        return stripped[4:].strip()
+    return None
 
 
 def filter_images(
@@ -98,8 +109,17 @@ def _mark_subtree_covered(root: LexborNode, covered: set[int]) -> None:
             child = child.next
 
 
-def _strip_signature_wrappers(tree, stripped: list[StrippedImage]) -> None:
-    """Strip Layer 1 signature wrappers and Layer 4 subsequent-sibling images in O(N)."""
+def _is_cid_image(img: LexborNode) -> bool:
+    return cid_url_target(img.attributes.get("src", "") or "") is not None
+
+
+def _strip_signature_wrappers(
+    tree, stripped: list[StrippedImage], *, preserve_cid_images: bool = False,
+) -> None:
+    """Strip Layer 1 signature wrappers and Layer 4 subsequent-sibling images in O(N).
+
+    ``preserve_cid_images`` leaves every ``cid:`` image in place.
+    """
     covered: set[int] = set()
     visited_siblings: set[int] = set()
     for reason, selectors in _SIGNATURE_WRAPPER_SELECTORS.items():
@@ -112,6 +132,8 @@ def _strip_signature_wrappers(tree, stripped: list[StrippedImage]) -> None:
                     continue
 
                 for img in container.css("img"):
+                    if preserve_cid_images and _is_cid_image(img):
+                        continue
                     stripped.append(StrippedImage(
                         category=StrippedImageCategory.SIGNATURE_IMAGE,
                         reason=reason,
@@ -128,7 +150,7 @@ def _strip_signature_wrappers(tree, stripped: list[StrippedImage]) -> None:
                     # also walked all following siblings up to the next block stop.
                     if sibling_id in visited_siblings:
                         break
-                    if sibling.tag == "img":
+                    if sibling.tag == "img" and not (preserve_cid_images and _is_cid_image(sibling)):
                         stripped.append(StrippedImage(
                             category=StrippedImageCategory.SIGNATURE_IMAGE,
                             reason="structural_boundary_extension",
@@ -144,6 +166,8 @@ def _strip_signature_wrappers(tree, stripped: list[StrippedImage]) -> None:
                             if text_content:
                                 break
                         for nested_img in sibling.css("img"):
+                            if preserve_cid_images and _is_cid_image(nested_img):
+                                continue
                             stripped.append(StrippedImage(
                                 category=StrippedImageCategory.SIGNATURE_IMAGE,
                                 reason="structural_boundary_extension",
@@ -161,12 +185,16 @@ def filter_images_with_remaining_cids(
     strip_signature_images: bool,
     strip_tracking_pixels: bool,
     hidden_text_stats: HiddenTextStats | None = None,
+    preserve_cid_images: bool = False,
 ) -> tuple[str, list[StrippedImage], set[str]]:
     """Remove noise images and also report surviving ``cid:`` reference targets.
 
     When both flags are false, filtering is skipped and ``remaining_cids`` is empty.
     When ``hidden_text_stats`` is given, hidden text is stripped from the same
     parsed tree after image filtering, so the HTML is parsed only once.
+    ``preserve_cid_images`` exempts ``cid:`` images from signature-image
+    stripping, for a caller that embeds them and then deletes the only other
+    copy. Remote images and hidden text are filtered as usual.
     """
     if not strip_signature_images and not strip_tracking_pixels:
         return html, [], set()
@@ -182,7 +210,7 @@ def filter_images_with_remaining_cids(
     # subsequent tree.css("img") calls (selectolax returns different Python
     # objects per query, so id()-based dedup doesn't work; mem_id tracks DOM identity).
     if strip_signature_images:
-        _strip_signature_wrappers(tree, stripped)
+        _strip_signature_wrappers(tree, stripped, preserve_cid_images=preserve_cid_images)
 
     remaining_cids: set[str] = set()
     for img in tree.css("img"):
@@ -190,7 +218,8 @@ def filter_images_with_remaining_cids(
         src = img.attributes.get("src", "") or ""
         alt = img.attributes.get("alt", "") or ""
 
-        if strip_signature_images:
+        target = cid_url_target(src)
+        if strip_signature_images and not (preserve_cid_images and target is not None):
             reason = _detect_signature_image(img, src, alt)
             if reason is not None:
                 stripped.append(StrippedImage(
@@ -212,15 +241,16 @@ def filter_images_with_remaining_cids(
                 to_remove.append(img)
                 continue
 
-        target = cid_url_target(src)
         if target is not None:
             remaining_cids.add(target)
 
     for node in to_remove:
         node.decompose()
 
+    changed = bool(stripped)
     if hidden_text_stats is not None:
         if strip_hidden_from_tree(tree, hidden_text_stats, sheet_styles):
+            changed = True
             # Recompute surviving CIDs after hidden subtrees are removed so a
             # stripped image whose only other copy lived inside hidden HTML is
             # not falsely kept as referenced.
@@ -230,8 +260,19 @@ def filter_images_with_remaining_cids(
                 if (target := cid_url_target(img.attributes.get("src", "") or "")) is not None
             }
 
-    body = tree.body
-    html_out = (body.html if body else tree.html) or ""
+    if not changed:
+        # Like strip_hidden_html: serializing again could only lose detail, such
+        # as the first line break of a pre.
+        return html, stripped, remaining_cids
+
+    drop_foreign_raw_text(tree, html)
+    # Without a hidden-text pass, keep a non-empty <head> (for example <title>
+    # when strip_hidden_text=False) so changed and unchanged paths agree.
+    if hidden_text_stats is None and tree.head is not None and tree.head.child is not None:
+        html_out = tree.html or ""
+    else:
+        body = tree.body
+        html_out = (body.html if body else tree.html) or ""
     if not html_out:
         remaining_cids.clear()
     return html_out, stripped, remaining_cids
@@ -256,6 +297,15 @@ def _detect_signature_image(img: LexborNode, src: str, alt: str) -> str | None:
     return None
 
 
+def _dimension_at_most_limit(raw_digits: str) -> bool:
+    start = 0
+    length = len(raw_digits)
+    while start < length and unicodedata.digit(raw_digits[start], -1) == 0:
+        start += 1
+    digits = raw_digits[start:] or "0"
+    return len(digits) <= _MAX_SIGNATURE_DIMENSION_DIGITS and int(digits) <= _MAX_SIGNATURE_IMAGE_DIMENSION
+
+
 def _has_plausible_signature_size(img: LexborNode) -> bool:
     dimensions = [
         img.attributes.get("width", "") or "",
@@ -265,7 +315,7 @@ def _has_plausible_signature_size(img: LexborNode) -> bool:
         return True
 
     return any(
-        match is not None and int(match.group(1)) <= _MAX_SIGNATURE_IMAGE_DIMENSION
+        _dimension_at_most_limit(match.group(1))
         for dimension in dimensions
         if (match := _RE_SIGNATURE_DIMENSION.match(dimension))
     )

@@ -12,6 +12,7 @@ import pytest
 from markdown_it import MarkdownIt
 
 from dead_letter.core import convert, text_conversation
+from dead_letter.core._pipeline import _build_pipeline_snapshot
 from dead_letter.core.forwarding import (
     FORWARD_MARKER_PATTERNS,
     FORWARD_MARKER_RE,
@@ -649,17 +650,17 @@ def test_empty_body_forward_keeps_heading_and_headers(
         ),
     ],
 )
-def test_snapshot_keeps_forwarded_header_text(name: str, expected: list[str]) -> None:
-    from dead_letter.core.snapshot import read_snapshot
-
-    snapshot = read_snapshot(FIXTURES / name)
-    forwarded = [zone for zone in snapshot.zones if zone.kind == "forwarded_body"]
+def test_pipeline_zones_keep_forwarded_header_text(name: str, expected: list[str]) -> None:
+    *_, threaded = _build_pipeline_snapshot(
+        FIXTURES / name, ConvertOptions(dry_run=True, thread_mode=ThreadMode.STRUCTURED)
+    )
+    forwarded = [zone for zone in threaded.zones if zone.kind is ZoneKind.FORWARDED_BODY]
 
     assert len(forwarded) == 1
-    text = forwarded[0].text.replace("\r\n", "\n")
+    text = forwarded[0].content.replace("\r\n", "\n")
     _positions(text, expected)
-    # Forwarded authors stay unknown to analysis readers.
-    assert forwarded[0].author is None
+    # A forward never carries the author key of a quoted zone.
+    assert forwarded[0].metadata.get("attribution_from") is None
 
 
 def test_french_gmail_forward_detected_structurally(tmp_path: Path) -> None:
@@ -1225,7 +1226,7 @@ def test_cleanup_boundaries_scale_linearly() -> None:
 
 # Option sets the goldens were captured with (keys end in the preset name).
 _PRESETS: dict[str, dict[str, bool]] = {
-    "none": {},
+    "none": {"strip_signatures": False, "strip_tracking_pixels": False, "strip_signature_images": False},
     "default": {"strip_signatures": True, "strip_tracking_pixels": True, "strip_signature_images": True},
     "clean": {
         "strip_signatures": True,
@@ -1234,7 +1235,12 @@ _PRESETS: dict[str, dict[str, bool]] = {
         "strip_disclaimers": True,
         "strip_quoted_headers": True,
     },
-    "embed": {"embed_inline_images": True},
+    "embed": {
+        "strip_signatures": False,
+        "strip_tracking_pixels": False,
+        "strip_signature_images": False,
+        "embed_inline_images": True,
+    },
 }
 _GOLDEN = json.loads((FIXTURES / "pre_forward_fix_golden.json").read_text(encoding="utf-8"))
 

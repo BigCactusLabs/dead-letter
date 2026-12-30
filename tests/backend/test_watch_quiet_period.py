@@ -4,7 +4,6 @@ import os
 import pytest
 
 from dead_letter.backend import watch
-from dead_letter.backend.filesystem import FilesystemBrowser
 from dead_letter.backend.watch import WatchManager
 
 
@@ -26,7 +25,7 @@ async def test_watch_quiet_period_uses_mtime_or_observations(tmp_path, monkeypat
         intervals.append(seconds)
         now_ns += round(seconds * 1_000_000_000)
 
-    manager = WatchManager(browser=FilesystemBrowser(root=tmp_path), wall_time_ns=lambda: now_ns)
+    manager = WatchManager(wall_time_ns=lambda: now_ns)
     monkeypatch.setattr(watch, "monotonic", lambda: now_ns / 1_000_000_000)
     monkeypatch.setattr(asyncio, "sleep", advance)
     assert await manager._wait_for_stable_file(path) == path.resolve()
@@ -61,7 +60,7 @@ async def test_changed_old_file_needs_two_new_matching_samples(tmp_path, monkeyp
         elif change == "missing" and polls == 2:
             saved.rename(path)
 
-    manager = WatchManager(browser=FilesystemBrowser(root=tmp_path), wall_time_ns=lambda: now_ns)
+    manager = WatchManager(wall_time_ns=lambda: now_ns)
     monkeypatch.setattr(watch, "monotonic", lambda: now_ns / 1_000_000_000)
     monkeypatch.setattr(asyncio, "sleep", advance)
     assert await manager._wait_for_stable_file(path) == path.resolve()

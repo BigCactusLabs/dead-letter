@@ -347,12 +347,16 @@ update `Formula/dead-letter.rb` to the exact released pure-Python wheel URL and
 SHA-256 from PyPI (`dead_letter-X.Y.Z-py3-none-any.whl`, matching the original
 build checksums; `release.py status` continues to recognize historical `.tar.gz`
 sdist formulas). Review its dependency resources; do not accidentally add the
-optional UI/watch extras or unrelated development packages. MCP and its core
+optional `watchfiles` extra or unrelated development packages. MCP and its core
 dependency subtree must remain included, and `dead-letter-mcp` must be retained
 (the formula's `test do` block asserts that entrypoint exists and reads
-`doctor --json` without requiring exit 0, because `doctor` reports the
-missing UI extra and inbox paths as errors).
-The optional `dead-letter-ui` entrypoint must still be removed.
+`doctor --json` without requiring exit 0; `doctor` through 0.5.0 could report
+optional UI and inbox checks as errors, while later versions report a missing
+`cli` extra as `skip`).
+Releases before 0.6.0 also install a `dead-letter-ui` entrypoint, which the
+formula removes with `rm bin/"dead-letter-ui"`. Releases 0.6.0 and later no
+longer ship it, so `homebrew-prepare` drops that line, which would fail the
+install, and keeps `refute_path_exists bin/"dead-letter-ui"` in `test do`.
 
 `scripts/release.py homebrew-prepare` can also generate the formula change
 locally and open a draft tap PR when original build checksums are available. It
@@ -422,12 +426,13 @@ same-version rewrites, rollbacks, symlinked formulas, and reused review director
 It asks Homebrew to regenerate resources. When the bump leaves the resource
 blocks unchanged, it invokes the dedicated resource updater explicitly.
 The core graph includes MCP and its dependencies since 0.4.7. Preparation
-removes the old `rm bin/"dead-letter-mcp"` line, while preserving removal of
-`dead-letter-ui`. Evidence checks allow MCP removal for versions before 0.4.7,
+removes the old `rm bin/"dead-letter-mcp"` line. It keeps `rm bin/"dead-letter-ui"`
+for versions before 0.6.0 and removes that line for 0.6.0 and later, where the
+entrypoint no longer exists; `refute_path_exists bin/"dead-letter-ui"` stays in
+`test do` either way. Evidence checks allow MCP removal for versions before 0.4.7,
 reject it for 0.4.7 and later, and reject optional-only resources such as FastAPI
 and watchfiles. `uvicorn` is core through MCP; its `standard`
-extra remains optional. The locked MCP graph uses `httpx2`, while `httpx` is
-still a UI extra.
+extra remains optional. The locked MCP graph uses `httpx2`, not `httpx`.
 
 Homebrew emits source archives, but the tap deliberately uses wheels,
 including native binaries; switching to sdists would change its build and
@@ -475,7 +480,7 @@ partway, inspect which write succeeded; do not blindly rerun or reset history.
 
 The PR checklist leaves native source installation, `brew test`, synthetic email
 conversion/source preservation, MCP `initialize`/`tools/list`, and
-absence of the optional UI entrypoint unchecked.
+absence of the `dead-letter-ui` entrypoint unchecked.
 Merge remains a maintainer action. Status reports a different valid tap version
 as deferred until its main-branch formula adopts the requested package.
 
@@ -491,7 +496,7 @@ python scripts/release.py homebrew-verify --version "$VERSION" --markdown
 `homebrew-verify` runs `brew fetch --build-from-source`, `brew style`,
 `brew audit --strict`, `brew install` (or `brew reinstall` automatically when
 already installed), `brew test`, `brew linkage --test`, `dead-letter doctor --json`
-(accepting nonzero exit when optional UI/inbox checks report errors, while
+(accepting a nonzero exit, while
 verifying the JSON version), confirms `dead-letter-ui` is absent, verifies
 `dead-letter-mcp` responds to MCP `initialize` and `tools/list` with the
 published tools, and converts a synthetic `.eml` fixture while asserting

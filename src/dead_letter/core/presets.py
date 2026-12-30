@@ -8,44 +8,76 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-PRESETS: dict[str, dict[str, bool]] = {
-    "default": {
-        "strip_signatures": True,
-        "strip_tracking_pixels": True,
-        "strip_hidden_text": True,
-        "strip_signature_images": True,
-    },
-    "clean": {
-        "strip_signatures": True,
-        "strip_disclaimers": True,
-        "strip_quoted_headers": True,
-        "strip_tracking_pixels": True,
-        "strip_hidden_text": True,
-        "strip_signature_images": True,
-    },
-    "verbose": {
-        "include_all_headers": True,
-        "include_raw_html": True,
-        "strip_hidden_text": False,
-    },
-    "raw": {"strip_hidden_text": False},
-}
-
-PRESET_NAMES = tuple(PRESETS)
-
-# Values without a preset. They match the ConvertOptions defaults.
+# Cleanup and formatting flags without a preset. They match the ConvertOptions
+# defaults and PRESETS["default"]. The HTML recovery options
+# (allow_fallback_on_html_error, allow_html_repair_on_panic) are a separate
+# policy and never belong in these maps.
 BARE_FLAGS: dict[str, bool] = {
-    "strip_signatures": False,
+    "strip_signatures": True,
     "strip_disclaimers": False,
     "strip_quoted_headers": False,
-    "strip_signature_images": False,
-    "strip_tracking_pixels": False,
+    "strip_signature_images": True,
+    "strip_tracking_pixels": True,
     "strip_hidden_text": True,
     "embed_inline_images": False,
     "include_all_headers": False,
     "include_raw_html": False,
     "no_calendar_summary": False,
 }
+
+# Every preset names every BARE_FLAGS key, so none changes when a bare default does.
+PRESETS: dict[str, dict[str, bool]] = {
+    "default": {
+        "strip_signatures": True,
+        "strip_disclaimers": False,
+        "strip_quoted_headers": False,
+        "strip_signature_images": True,
+        "strip_tracking_pixels": True,
+        "strip_hidden_text": True,
+        "embed_inline_images": False,
+        "include_all_headers": False,
+        "include_raw_html": False,
+        "no_calendar_summary": False,
+    },
+    "clean": {
+        "strip_signatures": True,
+        "strip_disclaimers": True,
+        "strip_quoted_headers": True,
+        "strip_signature_images": True,
+        "strip_tracking_pixels": True,
+        "strip_hidden_text": True,
+        "embed_inline_images": False,
+        "include_all_headers": False,
+        "include_raw_html": False,
+        "no_calendar_summary": False,
+    },
+    "verbose": {
+        "strip_signatures": False,
+        "strip_disclaimers": False,
+        "strip_quoted_headers": False,
+        "strip_signature_images": False,
+        "strip_tracking_pixels": False,
+        "strip_hidden_text": False,
+        "embed_inline_images": False,
+        "include_all_headers": True,
+        "include_raw_html": True,
+        "no_calendar_summary": False,
+    },
+    "raw": {
+        "strip_signatures": False,
+        "strip_disclaimers": False,
+        "strip_quoted_headers": False,
+        "strip_signature_images": False,
+        "strip_tracking_pixels": False,
+        "strip_hidden_text": False,
+        "embed_inline_images": False,
+        "include_all_headers": False,
+        "include_raw_html": False,
+        "no_calendar_summary": False,
+    },
+}
+
+PRESET_NAMES = tuple(PRESETS)
 
 
 def resolve_preset_flags(preset: str | None, overrides: Mapping[str, bool | None]) -> dict[str, bool]:

@@ -2,16 +2,19 @@ from __future__ import annotations
 
 import base64
 import quopri
+from dataclasses import asdict
 from email import policy
 from email.message import EmailMessage
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 import dead_letter.core.mime as mime_module
 
 from dead_letter.core.attachments import collect_attachment_names
 from dead_letter.core import convert, convert_to_bundle
-from dead_letter.core.mime import _normalize_header_value, parse_eml
+from dead_letter.core.mime import _normalize_header_value, parse_eml, parse_eml_bytes
 
 
 REQUIRED_FIXTURES = {
@@ -432,3 +435,52 @@ def test_parse_eml_keeps_embedded_message_in_source_mime_order(tmp_path: Path) -
 
     assert parsed.attachments == ["before.bin", "inner-secret-message.eml", "after.bin"]
     assert [part.filename for part in parsed.attachment_parts] == parsed.attachments
+
+
+def _synthetic_eml_bytes(*, html: bool = False, attachment: bool = False) -> bytes:
+    message = EmailMessage()
+    message["From"] = "Alice <alice@example.com>"
+    message["To"] = "Bob <bob@example.com>"
+    message["Subject"] = "Synthetic subject"
+    message.set_content("<p>Body.</p>" if html else "Body.", subtype="html" if html else "plain")
+    if attachment:
+        message.add_attachment(b"payload", maintype="application", subtype="octet-stream", filename="data.bin")
+    return message.as_bytes()
+
+
+@pytest.mark.parametrize("html", [False, True])
+@pytest.mark.parametrize("attachment", [False, True])
+def test_file_and_bytes_parser_paths_are_equivalent(tmp_path: Path, html: bool, attachment: bool) -> None:
+    path = tmp_path / "message.eml"
+    path.write_bytes(_synthetic_eml_bytes(html=html, attachment=attachment))
+    from_file = parse_eml(path, include_attachment_payloads=False, include_inline_data_uris=False)
+    from_bytes = parse_eml_bytes(
+        path.read_bytes(), source=path, include_attachment_payloads=False, include_inline_data_uris=False
+    )
+    assert asdict(from_bytes) == asdict(from_file)
+    assert from_bytes.attachments == (["data.bin"] if attachment else [])
+    assert from_bytes.attachment_parts == []
+    assert from_bytes.inline_cid_to_data_uri == {}
+
+
+def test_bytes_parser_does_not_read_source_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    raw = _synthetic_eml_bytes()
+    path = tmp_path / "message.eml"
+    path.write_bytes(b"Subject: Changed on disk\r\n\r\nother")
+
+    def forbidden(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("bytes parser reopened the source")
+
+    monkeypatch.setattr(Path, "read_bytes", forbidden)
+    monkeypatch.setattr(mime_module, "_open_regular_file", forbidden)
+    assert parse_eml_bytes(raw, source=path).subject == "Synthetic subject"
+    path.unlink()
+    assert parse_eml_bytes(raw, source=path).subject == "Synthetic subject"
+
+
+@pytest.mark.parametrize("raw", ["Subject: text", bytearray(b"mutable"), None])
+def test_bytes_parser_requires_immutable_bytes(tmp_path: Path, raw: object) -> None:
+    with pytest.raises(TypeError, match="^expected_eml_bytes$"):
+        parse_eml_bytes(raw, source=tmp_path / "unread.eml")

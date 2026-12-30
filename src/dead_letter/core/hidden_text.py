@@ -384,6 +384,7 @@ def strip_hidden_html(html: str, stats: HiddenTextStats) -> str:
     tree = _html_parser.parse_html(html)
     if not strip_hidden_from_tree(tree, stats):
         return html
+    _html_parser.drop_foreign_raw_text(tree, html)
     body = tree.body
     return (body.html if body else tree.html) or ""
 

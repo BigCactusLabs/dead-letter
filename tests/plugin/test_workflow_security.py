@@ -195,8 +195,7 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertEqual(starter["env"]["GH_TOKEN"], "${{ github.token }}")
         self.assertNotIn("secrets.", str(job))
         dispatched = re.search(r"for workflow in (.+?); do", starter["run"]).group(1).split()
-        self.assertEqual(dispatched, ["ci.yml", "typesafe-contracts.yml", "release-check.yml",
-                                      "client-installs.yml"])
+        self.assertEqual(dispatched, ["ci.yml", "release-check.yml", "client-installs.yml"])
         self.assertIn('--ref chore/dependency-refresh', starter["run"])
         branch = steps[names.index("Create pull request")]["with"]["branch"]
         self.assertEqual(branch, "chore/dependency-refresh")

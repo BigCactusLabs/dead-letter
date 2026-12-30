@@ -29,6 +29,7 @@ GITHUB = f"{e.API}{e.REPO}/releases/tags/v{VERSION}"
 TOKEN = "https://ghcr.io/token?service=ghcr.io&scope=repository%3Abigcactuslabs%2Fdead-letter%3Apull"
 OCI = f"https://ghcr.io/v2/bigcactuslabs/dead-letter/manifests/{VERSION}"
 LAUNCHER = {**s.PLUGIN_LAUNCHER, "env": s.plugin_environment("9.0.0")}
+REMOVE_UI = '    rm bin/"dead-letter-ui"\n'
 
 
 def file_entry(name, kind="sdist", sha="b" * 64, age=1):
@@ -42,6 +43,8 @@ def python_release(version=VERSION):
 
 
 def formula_text(version=VERSION):
+    # dead-letter-ui is not shipped from 0.6.0 on.
+    remove_ui = REMOVE_UI if tuple(map(int, version.split("."))) < (0, 6, 0) else ""
     return f'''class DeadLetter < Formula
   include Language::Python::Virtualenv
   url "https://files.pythonhosted.org/packages/fixture/dead_letter-{version}.tar.gz"
@@ -53,10 +56,14 @@ def formula_text(version=VERSION):
     sha256 "{'d' * 64}"
   end
   def install
-    rm bin/"dead-letter-ui"
-  end
+{remove_ui}  end
 end
 '''
+
+
+def removing(text, entrypoint):
+    """Add an ``rm`` of one entrypoint to the formula's install block."""
+    return text.replace("  def install\n", f'  def install\n    rm bin/"{entrypoint}"\n', 1)
 
 
 class MemoryClient(e.Client):
@@ -346,8 +353,7 @@ class StatusTests(unittest.TestCase):
 
     def test_legacy_tap_mcp_removal_is_deferred(self):
         self.client, _, _ = fixture(tap_version="0.4.5")
-        text = formula_text("0.4.5").replace('    rm bin/"dead-letter-ui"',
-                                             '    rm bin/"dead-letter-mcp"\n    rm bin/"dead-letter-ui"')
+        text = removing(formula_text("0.4.5"), "dead-letter-mcp")
         self.client.add_file(e.TAP, "Formula/dead-letter.rb", text)
         report = self.report()
         row = report["channels"]["homebrew"]
@@ -382,12 +388,11 @@ class StatusTests(unittest.TestCase):
     def test_formula_mcp_removal_depends_on_package_version(self):
         for version in ("0.4.5", "0.4.6", "0.4.7", "0.4.8", "0.10.0", "1.0.0"):
             with self.subTest(version=version):
-                text = formula_text(version).replace('    rm bin/"dead-letter-ui"',
-                                                      '    rm bin/"dead-letter-mcp"\n    rm bin/"dead-letter-ui"')
+                text = removing(formula_text(version), "dead-letter-mcp")
                 if version in {"0.4.5", "0.4.6"}:
                     self.assertEqual(e.formula(text)["version"], version)
                     with self.assertRaisesRegex(e.Conflict, "UI entrypoint"):
-                        e.formula(text.replace('    rm bin/"dead-letter-ui"\n', ''))
+                        e.formula(text.replace(REMOVE_UI, ""))
                 else:
                     with self.assertRaisesRegex(e.Conflict, "core MCP entrypoint"):
                         e.formula(text)
@@ -403,8 +408,26 @@ class StatusTests(unittest.TestCase):
                     with self.assertRaisesRegex(e.Conflict, "core MCP entrypoint"):
                         e.formula(text)
 
+    def test_formula_ui_removal_depends_on_package_version(self):
+        for version in ("0.4.5", "0.4.7", "0.5.0", "0.5.10"):
+            with self.subTest(version=version):
+                text = formula_text(version)
+                self.assertIn(REMOVE_UI, text)
+                self.assertEqual(e.formula(text)["version"], version)
+                with self.assertRaisesRegex(e.Conflict, "must remove the optional UI entrypoint"):
+                    e.formula(text.replace(REMOVE_UI, ""))
+        for version in ("0.6.0", "0.10.0", "1.0.0", "1.2.3"):
+            with self.subTest(version=version):
+                text = formula_text(version)
+                self.assertNotIn(REMOVE_UI, text)
+                refuting = text.replace("  def install", '  test do\n    refute_path_exists bin/"dead-letter-ui"\n  end\n  def install')
+                for accepted in (text, refuting):
+                    self.assertEqual(e.formula(accepted)["version"], version)
+                with self.assertRaisesRegex(e.Conflict, "does not ship"):
+                    e.formula(removing(text, "dead-letter-ui"))
+
     def test_formula_accepts_core_mcp_resources(self):
-        # Resolved core names, including httpx2 (httpx remains a UI extra).
+        # Resolved core names, including httpx2 (httpx is not a dependency).
         for name in ("mcp", "mcp-types", "httpx2", "httpcore2", "starlette",
                      "sse-starlette", "uvicorn", "python-multipart"):
             with self.subTest(name=name):
@@ -412,12 +435,12 @@ class StatusTests(unittest.TestCase):
                 self.assertEqual(e.formula(text)["resources"][0]["name"], name)
 
     def test_formula_rejects_optional_resources_and_entrypoint_drift(self):
-        for name in ("fastapi", "watchfiles", "httpx", "tiktoken", "typesafe-sdk", "pytest"):
-            with self.subTest(name=name), self.assertRaises(e.Conflict):
-                e.formula(formula_text().replace('resource "six"', f'resource "{name}"'))
-        for text in (formula_text().replace('    rm bin/"dead-letter-ui"',
-                                             '    rm bin/"dead-letter-mcp"\n    rm bin/"dead-letter-ui"'),
-                     formula_text().replace('    rm bin/"dead-letter-ui"\n', '')):
+        for version in ("0.5.0", VERSION):
+            for name in ("fastapi", "watchfiles", "httpx", "tiktoken", "typesafe-sdk", "pytest"):
+                with self.subTest(version=version, name=name), self.assertRaisesRegex(e.Conflict, "non-core"):
+                    e.formula(formula_text(version).replace('resource "six"', f'resource "{name}"'))
+        for text in (removing(formula_text(), "dead-letter-mcp"), removing(formula_text(), "dead-letter-ui"),
+                     formula_text("0.5.0").replace(REMOVE_UI, "")):
             with self.subTest(text=text), self.assertRaises(e.Conflict):
                 e.formula(text)
 
