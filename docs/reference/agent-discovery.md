@@ -191,7 +191,7 @@ references released artifacts, the tag-pinned `SKILL.md` and the resolved
 it needs a site change after each package release. `scripts/release.py status`
 checks that hosted catalog (`hosted-ard`), verifying both dead-letter entries
 and reporting an older valid release as `deferred`. (Updated in `bcl-web` on
-2026-12-23 to `0.4.21` with `specVersion: "1.0"`, Worker version `f0e57abd`.) The host rejects the
+2026-12-30 to `0.6.0` with `specVersion: "1.0"`, Worker version `37b38a4f`.) The host rejects the
 default `Python-urllib` user agent with HTTP 403 (Cloudflare error 1010);
 other clients tested receive the catalog. Do not enable GitHub Pages or claim crawler discovery as
 part of publishing this source file.
