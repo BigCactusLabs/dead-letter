@@ -1261,7 +1261,7 @@ def _threaded_content_from_conversation(
 
 # Matches the start of an Outlook attribution block, in either plain or
 # markdown-bold projection. Used to split a multi-block QUOTED zone when
-# mail-parser-reply can't (it doesn't recognize From:/Sent: headers).
+# the plain-text reply parser can't (it doesn't recognize bold From:/Sent: headers).
 _OUTLOOK_BLOCK_BOUNDARY_RE = re.compile(
     r"(?m)^(?=\*{0,2}From:\*{0,2}\s+\S.*\n\*{0,2}Sent:\*{0,2}\s)",
 )
@@ -1300,7 +1300,7 @@ def _split_outlook_blocks(text: str) -> list[str]:
 def _split_path_b_quoted_zone(zones: list[ConversationZone]) -> list[ConversationZone]:
     """Split the single Path B QUOTED zone into N per-reply zones.
 
-    Tries mail-parser-reply first, then an Outlook block splitter. If both
+    Tries the plain-text reply parser first, then an Outlook block splitter. If both
     yield ≤1 piece, the zone is tagged ``thread_render='degenerate'``.
     """
     quoted_indices = [i for i, z in enumerate(zones) if z.kind is ZoneKind.QUOTED]

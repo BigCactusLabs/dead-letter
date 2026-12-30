@@ -1,15 +1,36 @@
-"""Plain-text conversation segmentation fallback."""
+"""Plain-text conversation segmentation fallback.
+
+Portions of the reply-splitting primitives (``_QUOTED_MATCH_INCLUDE``,
+``_GENERIC_MAIL_SEPARATOR``, ``EmailReply``, and line/divider normalization)
+are derived from ``mail-parser-reply`` 1.36 (MIT License):
+
+    Copyright (c) 2023 RAUSYS, Rau Systemberatung GmbH
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in
+    all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+"""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import dataclass, field
 import re
 import secrets
-import warnings
-
-from mailparser_reply import EmailReply
-from mailparser_reply.constants import GENERIC_MAIL_SEPARATOR, QUOTED_MATCH_INCLUDE
-from mailparser_reply.parser import EmailMessage
 
 from dead_letter.core.conversation import ConversationResult
 from dead_letter.core.forwarding import (
@@ -20,17 +41,55 @@ from dead_letter.core.forwarding import (
 )
 from dead_letter.core.types import ConversationZone, ZoneKind
 
-# In 1.36, .+?\s?.+? matches at least two non-newline characters, or two
-# nonempty lines joined by one newline. Lazy branches keep the earliest end.
+# Match inside multi-quoted lines (e.g. "> > On ... wrote:") and classic
+# dashed Outlook separators. Historically derived from mail-parser-reply 1.36.
+_QUOTED_MATCH_INCLUDE = r"(?:> ?)*"
+_GENERIC_MAIL_SEPARATOR = r"^-{5,} ?Original Message ?-{5,}$"
+
+
+@dataclass
+class EmailReply:
+    """A standalone message part split from a plain-text reply thread."""
+
+    content: str
+    headers: str = ""
+    signatures: str = ""
+    disclaimers: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        self.content = self.content.strip()
+        self.headers = self.headers.strip()
+        self.signatures = self.signatures.strip()
+        self.disclaimers = [d.strip() for d in self.disclaimers]
+
+    def __str__(self) -> str:
+        return self.full_body
+
+    @property
+    def body(self) -> str:
+        body = self.content
+        for disclaimer in self.disclaimers:
+            body = body.replace(disclaimer, "")
+        if self.signatures:
+            body = body.replace(self.signatures, "")
+        return body.replace(self.headers, "").strip()
+
+    @property
+    def full_body(self) -> str:
+        return self.content.replace(self.headers, "").strip()
+
+
+# Match at least two non-newline characters, or two nonempty lines joined by
+# one newline. Lazy branches keep the earliest end.
 _WROTE_BODY = r"(?:[^\n]{2,}?|[^\n]+\n[^\n]+?)"
 _WROTE_HEADER = (
     r"^(?!On[.\s]*On\s(" + _WROTE_BODY + r")\swrote:)("
-    + QUOTED_MATCH_INCLUDE + r"On\s" + _WROTE_BODY + r"\s?wrote:)$"
+    + _QUOTED_MATCH_INCLUDE + r"On\s" + _WROTE_BODY + r"\s?wrote:)$"
 )
 # Each header iteration must end at a line end, or at a line start with an
 # empty .* branch. Atomic runs keep that order without retrying star suffixes.
 _FROM_HEADER = (
-    r"((?:(?:^|\n|\n" + QUOTED_MATCH_INCLUDE
+    r"((?:(?:^|\n|\n" + _QUOTED_MATCH_INCLUDE
     + r")[* ]*(?:From|Sent|To|Subject|Date|Cc|Organization):"
     r"(?>[ *]*)(?:\s{,2})(?:(?>.*)|)){2,}(?:\n.*){,1})"
 )
@@ -71,7 +130,7 @@ _SCHRIEB_HEADER = (
     + r")"
 )
 _LOCALIZED_WROTE_HEADER = (
-    r"^(" + QUOTED_MATCH_INCLUDE + r"(?:"
+    r"^(" + _QUOTED_MATCH_INCLUDE + r"(?:"
     + "|".join([
         _SCHRIEB_HEADER,
         _trailing_keyword_header("Le", r"a" + _SP + r"[ée]crit" + _SP + r"?:"),
@@ -105,31 +164,44 @@ _ADDRESSED_HEADER = (
 _LINEAR_HEADER_RE = re.compile(
     "|".join([
         _WROTE_HEADER, _LOCALIZED_WROTE_HEADER, _ADDRESSED_HEADER, _FROM_HEADER,
-        f"({GENERIC_MAIL_SEPARATOR})",
+        f"({_GENERIC_MAIL_SEPARATOR})",
     ]),
     re.MULTILINE | re.IGNORECASE,
 )
 _ADDRESSED_GROUP = _LINEAR_HEADER_RE.groupindex["addressed"]
+_POSSIBLE_DIVIDER_RE = re.compile(r"[_-]{32}")
+_DIVIDER_RE = re.compile(r"([^\n])\n{2,} ?[_-]{32,}")
+_SOURCE_SPACING_RE = re.compile(r"[ \t]$|^[\u3000\u00a0]", re.MULTILINE)
 
 
-class _BoundedEmailMessage(EmailMessage):
-    def _process_signatures_disclaimers(self, text: str) -> tuple[list[str], str]:
-        # Consumers use only content/headers, which do not depend on these
-        # fields. Avoid upstream's quadratic signature/disclaimer searches.
-        return [], ""
+class _BoundedEmailMessage:
+    def __init__(
+        self,
+        text: str,
+        *,
+        header_regex: re.Pattern[str] = _LINEAR_HEADER_RE,
+    ) -> None:
+        self.text = text
+        self.replies: list[EmailReply] = []
+        self.header_regex = header_regex
+        self._normalize_text()
+
+    def _normalize_text(self) -> None:
+        self.text = self.text.replace("\r\n", "\n")
+        self.text = "\n".join(line.strip() for line in self.text.split("\n"))
+        # Replace all Outlook underscore/dash dividers cleanly (matching _SourceOffsets).
+        self.text = _DIVIDER_RE.sub(r"\1\n", self.text)
 
     def read(self) -> _BoundedEmailMessage:
-        """Upstream's ``read``, except that an addressed attribution splits
-        where the header regex matched it.
+        """Split ``self.text`` into reply parts by ``self.header_regex``.
 
-        Upstream looks each matched header up again with ``str.find``. The
-        addressed form counts only with a quote under it, so the same line
-        earlier in the text without one would be found instead, and the text
-        between the two would be lost. Other headers keep upstream's lookup.
+        An addressed attribution splits at its regex match start so an
+        identical earlier line without a quote beneath it is never matched
+        instead. Other headers keep sequential ``str.find`` lookup.
         """
         current_position = 0
         previous_header = ""
-        for match in self.HEADER_REGEX.finditer(self.text):
+        for match in self.header_regex.finditer(self.text):
             for group, header in enumerate(match.groups(), start=1):
                 if not header:
                     continue
@@ -152,7 +224,7 @@ class _BoundedEmailMessage(EmailMessage):
 
 _HEADER_FLAGS = re.MULTILINE | re.IGNORECASE
 _ATTRIBUTION_RE = re.compile(
-    "|".join([_WROTE_HEADER, _LOCALIZED_WROTE_HEADER, _ADDRESSED_HEADER, GENERIC_MAIL_SEPARATOR]),
+    "|".join([_WROTE_HEADER, _LOCALIZED_WROTE_HEADER, _ADDRESSED_HEADER, _GENERIC_MAIL_SEPARATOR]),
     _HEADER_FLAGS,
 )
 _FIELD_RE = re.compile(
@@ -251,7 +323,7 @@ def _plain_headers(text: str, *, in_history: bool = False) -> Iterator[tuple[int
 class _SourceOffsets:
     """Map offsets in the reader's matching copy back to the body.
 
-    mail-parser-reply strips individual lines, then replaces blank lines and
+    Normalization strips individual lines, then replaces blank lines and
     a divider with a newline. Record both edits without changing what the
     header patterns see. The parser requests slice boundaries in source order.
     """
@@ -295,15 +367,12 @@ class _SourceOffsets:
         return raw + length
 
 
-_POSSIBLE_DIVIDER_RE = re.compile(r"[_-]{32}")
-_DIVIDER_RE = re.compile(r"([^\n])\n{2,} ?[_-]{32,}")
-_SOURCE_SPACING_RE = re.compile(r"[ \t]$|^[\u3000\u00a0]", re.MULTILINE)
-
-
 class _PlainEmailMessage(_BoundedEmailMessage):
-    def __init__(self, *args: object, in_history: bool = False, **kwargs: object) -> None:
+    def __init__(self, text: str, *, in_history: bool = False) -> None:
         self._in_history = in_history
-        super().__init__(*args, **kwargs)  # pyright: ignore[reportArgumentType]  # Forward the base constructor arguments unchanged.
+        self.source = ""
+        self.offsets: _SourceOffsets | None = None
+        super().__init__(text)
 
     def _normalize_text(self) -> None:
         self.source = self.text
@@ -364,12 +433,11 @@ _BOLD_HEADER_LABEL_RE = re.compile(
     r"(?:[ \t\u00a0]?[:：]\*\*|\*\*[ \t\u00a0]?[:：])",
     re.IGNORECASE,
 )
-# mail-parser-reply 1.36 searches an unanchored signature alternative with
-# ``\s*^``. A long whitespace run takes quadratic time even without a header.
-# Its unanchored ``\n{2,} ?[_-]{32,}`` alternative also retries newline runs.
-# Work accumulates across runs: 100 newline runs of length 1k took ~4.26 s,
-# versus ~0.045 s for one. Budget squared lengths, not just the longest run.
-# Runs up to 64 characters are cheap ordinary spacing (300 x 64 LF ~0.07 s).
+# Defense-in-depth budget on long whitespace runs (retained from the
+# mail-parser-reply 1.36 era, whose unanchored ``\s*^`` signature and
+# ``\n{2,} ?[_-]{32,}`` patterns took quadratic time on repeated whitespace
+# runs; see docs/reference/contracts-core.md). Budget squared lengths, not just
+# the longest run. Runs up to 64 characters are cheap ordinary spacing.
 # Check the indentation-protected input: sentinel-separated blank indented
 # lines are fast, as are long prose lines with short runs between words.
 _REPLY_PARSER_WHITESPACE_FLOOR = 64
@@ -408,8 +476,8 @@ def _protect_leading_indentation(text: str, *, sentinel: str) -> str:
 def parse_email_replies(text: str) -> list[EmailReply]:
     """Read content/headers with the bounded reply parser.
 
-    Recognizes English headers as mail-parser-reply does, plus the German,
-    French and Spanish attribution lines in ``_LOCALIZED_WROTE_HEADER``.
+    Recognizes English headers, plus the German, French and Spanish
+    attribution lines in ``_LOCALIZED_WROTE_HEADER``.
 
     Plain-text callers also use ``_parse_text_replies`` with the existing
     whitespace-run guard as defense in depth.
@@ -438,21 +506,14 @@ def _read_email_replies(
                 if whitespace_work > budget.remaining:
                     return []
         budget.remaining -= whitespace_work
-    with warnings.catch_warnings():
-        warnings.filterwarnings(
-            "ignore",
-            message="'count' is passed as positional argument",
-            category=DeprecationWarning,
-        )
-        if budget is not None:
-            message = _PlainEmailMessage(
-                text=protected_text, languages=["en"], _header_regex=_LINEAR_HEADER_RE,
-                in_history=in_history,
-            ).read()
-        else:
-            message = _BoundedEmailMessage(
-                text=protected_text, languages=["en"], _header_regex=_LINEAR_HEADER_RE,
-            ).read()
+    if budget is not None:
+        message = _PlainEmailMessage(
+            protected_text, in_history=in_history,
+        ).read()
+    else:
+        message = _BoundedEmailMessage(
+            protected_text, header_regex=_LINEAR_HEADER_RE,
+        ).read()
 
     replies = list(message.replies)
     for reply in replies:

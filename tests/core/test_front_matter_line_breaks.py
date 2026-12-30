@@ -1,9 +1,8 @@
 """Front matter values holding line-break characters round-trip exactly (#374).
 
-PyYAML writes NEL (U+0085), LS and PS raw inside quoted scalars, where a YAML
-1.1 loader folds NEL into a space and line-based readers see the value split
-over two lines. Such values are double-quoted with escapes instead; every
-other value keeps the byte-identical ``yaml.safe_dump`` output.
+Line-break characters (LF, CR, VT, FF, FS, GS, RS, NEL U+0085, LS U+2028, and
+PS U+2029) are double-quoted with YAML 1.2 escapes so neither a YAML 1.1
+loader nor a line-based front-matter reader sees a value split across lines.
 """
 
 from __future__ import annotations
@@ -14,7 +13,8 @@ import pytest
 import yaml
 from hypothesis import given, strategies as st
 
-import dead_letter.core.render as render_module
+from mcp.extensions.skills._frontmatter import parse_frontmatter
+
 from dead_letter.core import convert
 from dead_letter.core.render import RenderedMarkdown, serialize_markdown
 
@@ -67,7 +67,7 @@ def test_unicode_line_breaks_are_escaped(brk: str) -> None:
     assert block == f'subject: "a\\{ {"\x85": "N", "\u2028": "L", "\u2029": "P"}[brk] }b"\n'
 
 
-def test_values_without_line_breaks_keep_safe_dump_output() -> None:
+def test_values_without_line_breaks_round_trip_with_raw_unicode_and_escaped_tabs() -> None:
     front_matter = {
         "subject": "Re: Caf\u00e9 \u2615 \u6771\u4eac report: 'quoted' #review \U0001F355",
         "from": {"name": "Ana", "email": "ana@example.com"},
@@ -75,21 +75,27 @@ def test_values_without_line_breaks_keep_safe_dump_output() -> None:
         "headers": {"X-Long": "wrap " * 30, "X-Tab": "a\tb"},
     }
     document = serialize_markdown(RenderedMarkdown(front_matter=front_matter, body="Body text."))
-    expected = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=True).strip()
+    block = _front_block(document)
 
-    assert document == f"---\n{expected}\n---\n\nBody text.\n"
+    assert yaml.safe_load(block) == front_matter
+    assert parse_frontmatter(document.encode("utf-8")) == front_matter
+    assert "\U0001F355" in block
+    assert "\\U0001F355" not in block
+    assert 'X-Tab: "a\\tb"\n' in block
+    assert block.splitlines() == block.split("\n")[:-1]
 
 
-@pytest.mark.skipif(not hasattr(yaml, "CSafeDumper"), reason="LibYAML CSafeDumper unavailable")
-def test_c_dumper_fast_path_still_serves_plain_values(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_serialize_markdown_does_not_call_pyyaml(monkeypatch: pytest.MonkeyPatch) -> None:
     def _unexpected(*args: object, **kwargs: object) -> None:
-        raise AssertionError("pure-Python dumper used for front matter the C dumper handles")
+        raise AssertionError("serialize_markdown must not call PyYAML")
 
-    monkeypatch.setattr(render_module, "_SafeFrontMatterDumper", _unexpected)
+    monkeypatch.setattr(yaml, "dump", _unexpected)
+    monkeypatch.setattr(yaml, "safe_dump", _unexpected)
     front_matter = {"subject": "Plain \u00e9 subject", "attachments": ["a.pdf"]}
     document = serialize_markdown(RenderedMarkdown(front_matter=front_matter, body="Body text."))
 
     assert yaml.safe_load(_front_block(document)) == front_matter
+    assert parse_frontmatter(document.encode("utf-8")) == front_matter
 
 
 _TEXT = st.text(

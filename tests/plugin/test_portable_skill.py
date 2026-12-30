@@ -22,7 +22,7 @@ def _read_skill() -> tuple[dict, str]:
     """Return (frontmatter dict, body text).
 
     Unlike the Claude skill, this frontmatter carries a nested `metadata` map,
-    so it is parsed with pyyaml (a package dependency) rather than by hand.
+    so it is parsed with pyyaml (a dev dependency) rather than by hand.
     """
     text = SKILL_PATH.read_text(encoding="utf-8")
     assert text.startswith("---\n"), "SKILL.md must begin with YAML frontmatter"

@@ -172,9 +172,9 @@ _QUOTE_PREFIX_RE = re.compile(r"^(?:>[\t \u00a0\u1680\u2000-\u200a\u202f\u205f\u
 def _strip_leading_quote_markers(text: str) -> str:
     """Remove all consecutive leading ``>`` markers from each line.
 
-    mailparser_reply dedents one level per reply, but deeply nested chains
-    still come back with multiple ``> `` prefixes. Each marker may have one
-    horizontal space after it. A marker on its own line keeps its newline.
+    Deeply nested chains can carry multiple ``> `` prefixes. Each marker may
+    have one horizontal space after it. A marker on its own line keeps its
+    newline.
     """
     return _QUOTE_PREFIX_RE.sub("", text)
 

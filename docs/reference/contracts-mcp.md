@@ -7,6 +7,7 @@ audience:
   - maintainers
   - contributors
 scope:
+  - src/dead_letter/backend/mcp_cli.py
   - src/dead_letter/backend/mcp_server.py
   - src/dead_letter/backend/_plugin_environments.py
 ---
@@ -17,9 +18,12 @@ Canonical contract for the stdio MCP server: tools, presets, limits, and error t
 
 ## MCP Server (`dead_letter.backend.mcp_server`)
 
-Published as the `dead-letter-mcp` console script of the base package (the MCP
-Python SDK 2.x is a core dependency; `dead-letter[mcp]` remains as a
-compatibility alias) and described by `server.json` for the MCP Registry.
+Published as the `dead-letter-mcp` console script (routed through
+`dead_letter.backend.mcp_cli:main`) and described by `server.json` for the MCP
+Registry. The MCP Python SDK 2.x (`mcp[skills]>=2.4,<3`) and `anyio>=4.10` live
+in the optional `dead-letter[mcp]` extra. Launching `dead-letter-mcp` without
+`[mcp]` installed writes a concise install hint to stderr (leaving stdout
+untouched) and exits `1`; unrelated import failures are not masked.
 
 `serverInfo` also carries a `title`, `description`,
 `websiteUrl`, the package `version`, and a 64×64 PNG icon embedded as a
@@ -228,7 +232,7 @@ own `dead-letter-context` skill stays authoritative.
   advertises the `resources` capability either way; with the opt-out the list
   is empty.
 - **Provisional API.** `mcp.extensions.skills` first shipped in SDK 2.4 (hence
-  `mcp>=2.4,<3`) and may change in a 2.x minor release. If it cannot be loaded
+  `mcp[skills]>=2.4,<3`) and may change in a 2.x minor release. If it cannot be loaded
   or registered, or the skill file is missing or unreadable, the server writes
   one warning to stderr and starts with its five tools.
 - **Trust.** The skill is maintainer-written text that repeats the rule in the

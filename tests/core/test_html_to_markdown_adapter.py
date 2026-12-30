@@ -665,3 +665,24 @@ def test_adapter_passes_html_without_changed_text_to_the_converter_as_is(monkeyp
     convert_html_to_markdown(html)
 
     assert seen == [html]
+
+
+@pytest.mark.parametrize("sep", ["\n", "<br>"])
+@pytest.mark.parametrize(
+    ("marker", "forbidden_token"),
+    [
+        ("# heading", "heading_open"),
+        ("<span># heading</span>", "heading_open"),
+        ("- item", "bullet_list_open"),
+        ("1. item", "ordered_list_open"),
+        ("&gt; quote", "blockquote_open"),
+        ("===", "heading_open"),
+        ("---", "heading_open"),
+    ],
+)
+def test_adapter_escapes_line_start_block_markers_after_newline_or_br(sep: str, marker: str, forbidden_token: str) -> None:
+    markdown = convert_html_to_markdown(f"<p>Body{sep}{marker}</p>")
+    tokens = _COMMONMARK.parse(markdown)
+
+    assert all(token.type != forbidden_token and token.type != "hr" for token in tokens), markdown
+    assert _live_markup(markdown) == []

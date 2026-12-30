@@ -1171,7 +1171,7 @@ def metadata_block() -> dict[str, Any]:
     from importlib import metadata
 
     versions: dict[str, str | None] = {}
-    for name in ("dead-letter", "mail-parser", "mail-parser-reply", "nh3", "html-to-markdown", "selectolax", "icalendar"):
+    for name in ("dead-letter", "mail-parser", "nh3", "html-to-markdown", "selectolax", "icalendar"):
         try:
             versions[name] = metadata.version(name)
         except metadata.PackageNotFoundError:

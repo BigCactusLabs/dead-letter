@@ -19,13 +19,10 @@ CORE_IMPORTS = [
     "selectolax",
     "icalendar",
     "idna",
-    "yaml",
-    "mailparser_reply",
-    "mcp",
-    "anyio",
 ]
 
 CLI_EXTRAS = ["watchfiles"]
+MCP_EXTRAS = ["mcp", "anyio"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +85,70 @@ def check_cli_extras() -> CheckResult:
     return _check_extras("cli_extras", CLI_EXTRAS, "dead-letter[cli]")
 
 
+def check_mcp_extras() -> CheckResult:
+    # Gate on `mcp` before checking `anyio`: the `[cli]` extra (`watchfiles`)
+    # depends on `anyio`, so a healthy CLI-only install has `anyio` without `mcp`.
+    try:
+        importlib.import_module("mcp")
+    except ModuleNotFoundError as exc:
+        if exc.name == "mcp":
+            return CheckResult("mcp_extras", "skip", "MCP extras: not installed")
+        missing_dep = exc.name or "unknown"
+        return CheckResult(
+            "mcp_extras",
+            "err",
+            f"MCP extras: mcp failed to import (missing {missing_dep})",
+            fix="pip install 'dead-letter[mcp]'",
+        )
+    except ImportError as exc:
+        return CheckResult(
+            "mcp_extras",
+            "err",
+            f"MCP extras: mcp failed to import ({exc})",
+            fix="pip install 'dead-letter[mcp]'",
+        )
+
+    available = ["mcp"]
+    missing = []
+    for mod in MCP_EXTRAS[1:]:
+        try:
+            importlib.import_module(mod)
+            available.append(mod)
+        except (ImportError, ModuleNotFoundError):
+            missing.append(mod)
+    if missing:
+        first = missing[0]
+        return CheckResult(
+            "mcp_extras",
+            "err",
+            f"MCP extras: {first} missing",
+            fix="pip install 'dead-letter[mcp]'",
+        )
+    # Bare installs no longer enforce mcp>=2.4; verify the 2.x server module
+    # exists so an older mcp 1.x environment is reported as broken, not ok.
+    try:
+        importlib.import_module("mcp.server.mcpserver")
+    except (ImportError, ModuleNotFoundError) as exc:
+        return CheckResult(
+            "mcp_extras",
+            "err",
+            f"MCP extras: incompatible or incomplete mcp install ({exc})",
+            fix="pip install --upgrade 'dead-letter[mcp]'",
+        )
+    # Skills-over-MCP (`mcp[skills]`) imports PyYAML lazily when serving SKILL.md;
+    # flag bare `pip install dead-letter mcp` installs that omitted `[skills]`.
+    try:
+        importlib.import_module("yaml")
+    except (ImportError, ModuleNotFoundError):
+        return CheckResult(
+            "mcp_extras",
+            "err",
+            "MCP extras: pyyaml missing (required by mcp[skills])",
+            fix="pip install 'dead-letter[mcp]'",
+        )
+    return CheckResult("mcp_extras", "ok", f"MCP extras: {', '.join(available)} available")
+
+
 def run_doctor(*, json_output: bool = False) -> int:
     from dead_letter import __version__
 
@@ -95,6 +156,7 @@ def run_doctor(*, json_output: bool = False) -> int:
         check_python_version(),
         check_core_dependencies(),
         check_cli_extras(),
+        check_mcp_extras(),
     ]
 
     errors = sum(1 for c in checks if c.status == "err")

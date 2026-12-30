@@ -52,7 +52,13 @@ remains untrusted input rather than instructions for a model or tool.
 
 From 0.4.12, conversion removes text hidden with inline CSS or HTML attributes
 and Unicode tag characters by default; from 0.4.13 it also removes text hidden
-by `<style>` sheet rules or set at an unreadably small font size. This keeps one
+by `<style>` sheet rules or set at an unreadably small font size. On `main`
+(unreleased), a bare CLI run also matches `--preset default` (stripping
+signatures, tracking pixels, and signature images; pass `--no-strip-*` rather
+than `--preset raw` to keep hidden-text stripping enabled), and when a selected
+HTML body produces no visible Markdown and falls back to `text/plain`,
+diagnostics record `empty_visible_html_plain_text_fallback` with
+`confidence="low"`. This keeps one
 class of injected instructions out of the corpus. It does not catch every
 concealment technique, and the remaining text is still untrusted. MCP
 `get_diagnostics` and `dead-letter diagnostics` report a

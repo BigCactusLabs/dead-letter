@@ -1285,7 +1285,7 @@ def test_concurrent_launches_propagate_version_mismatch(process_tree, fake_launc
 def test_check_skips_sigterm_teardown_only_on_windows(monkeypatch, tmp_path, windows):
     plugin = tmp_path / "plugin"
     (plugin / ".claude-plugin").mkdir(parents=True)
-    (plugin / "pyproject.toml").write_text(f'[project]\nname = "p"\ndependencies = ["dead-letter=={PIN}"]\n')
+    (plugin / "pyproject.toml").write_text(f'[project]\nname = "p"\ndependencies = ["dead-letter[mcp]=={PIN}"]\n')
     (plugin / ".claude-plugin" / "plugin.json").write_text(json.dumps({"version": "1.2.3"}))
     (plugin / ".mcp.json").write_text(json.dumps({"mcpServers": {"dead-letter": {
         "command": "uv", "args": ["run"], "env": {"UV_PROJECT_ENVIRONMENT": "${CLAUDE_PLUGIN_DATA}/venv-1.2.3"}}}}))

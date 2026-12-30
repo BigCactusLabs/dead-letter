@@ -473,15 +473,11 @@ name = "dead-letter"
 version = "0.5.0"
 source = { editable = "." }
 dependencies = [
-    { name = "anyio" },
     { name = "html-to-markdown" },
     { name = "icalendar" },
     { name = "idna" },
     { name = "mail-parser" },
-    { name = "mail-parser-reply" },
-    { name = "mcp" },
     { name = "nh3" },
-    { name = "pyyaml" },
     { name = "selectolax" },
 ]
 
@@ -493,35 +489,41 @@ cli = [
     { name = "watchfiles" },
 ]
 dev = [
+    { name = "anyio" },
     { name = "hypothesis" },
     { name = "markdown-it-py" },
+    { name = "mcp", extra = ["skills"] },
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-xdist" },
+    { name = "pyyaml" },
     { name = "ruff" },
     { name = "tiktoken" },
     { name = "watchfiles" },
 ]
+mcp = [
+    { name = "anyio" },
+    { name = "mcp", extra = ["skills"] },
+]
 
 [package.metadata]
 requires-dist = [
-    { name = "anyio", specifier = ">=4.10" },
+    { name = "anyio", marker = "extra == 'mcp'", specifier = ">=4.10" },
     { name = "dead-letter", extras = ["cli", "mcp", "benchmark"], marker = "extra == 'dev'" },
-    { name = "html-to-markdown", specifier = ">=3.1.0,<5.0" },
+    { name = "html-to-markdown", specifier = ">=4.2.1,<5.0" },
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.100" },
     { name = "icalendar", specifier = ">=7.3.1" },
-    { name = "idna", specifier = ">=3.10" },
+    { name = "idna", specifier = ">=3.14" },
     { name = "mail-parser", specifier = ">=4.19.0" },
-    { name = "mail-parser-reply", specifier = ">=1.36,<1.37" },
     { name = "markdown-it-py", marker = "extra == 'dev'", specifier = ">=4.0.0" },
-    { name = "mcp", specifier = ">=2.4,<3" },
+    { name = "mcp", extras = ["skills"], marker = "extra == 'mcp'", specifier = ">=2.4,<3" },
     { name = "nh3", specifier = ">=0.2.20" },
     { name = "pyright", marker = "extra == 'dev'", specifier = ">=1.1.390" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.0.3" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0.0" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6.0" },
-    { name = "pyyaml", specifier = ">=6.0.2" },
+    { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6.0.2" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.15.14" },
     { name = "selectolax", specifier = ">=1.0.0,<2" },
     { name = "tiktoken", marker = "extra == 'benchmark'", specifier = ">=0.8.0" },
@@ -549,14 +551,14 @@ wheels = [
 
 [[package]]
 name = "html-to-markdown"
-version = "4.1.0"
+version = "4.2.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/3c/ab/2922c7c29c0e2a678e1179011f78ecf486ce046cff663e30ed2cb82fb98c/html_to_markdown-4.1.0.tar.gz", hash = "sha256:9138474daaf255ff3b056f6baf2217ca2b644a99b37706fccd89b76a4afe31e0", size = 6254760, upload-time = "2026-12-14T21:17:34.327Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/4f/e4/35fbea88419346c30065c69cc1ab68363f7a26c23b58878fd92e16261633/html_to_markdown-4.2.1.tar.gz", hash = "sha256:fe79f90488d34080020ce7882828cdf188f2466692de29b44d685fb2206bc4e6", size = 6508635, upload-time = "2026-12-28T06:05:45.184Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ca/cc/13562fc04610ceae965b544bed3ff5e9164b3f42322a36cd9f312f30e78d/html_to_markdown-4.1.0-cp311-abi3-macosx_15_0_arm64.whl", hash = "sha256:de154965a3a2936e100c3c59c63f00f57b181174f8ee856b93c56403ce87e272", size = 8300796, upload-time = "2026-12-14T21:17:26.77Z" },
-    { url = "https://files.pythonhosted.org/packages/dd/39/6c1f2c0569ab820265aab266a67e174cd9da37c48a9d25e7d22726b3b852/html_to_markdown-4.1.0-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:51024ebb1ccf697f180e1898c7b459c3fa4f49ea601d851039e191347cde58a9", size = 8546924, upload-time = "2026-12-14T21:17:28.549Z" },
-    { url = "https://files.pythonhosted.org/packages/fb/b8/e5e6ec68a2aefecaaa8cb2e41b2b449419beffae2564e3ffdfdf9360568e/html_to_markdown-4.1.0-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:0a02e25210068147c27cfe4259a607a94e7ddbe8c7cdaca04b25acc7e6ef6958", size = 9050771, upload-time = "2026-12-14T21:17:30.361Z" },
-    { url = "https://files.pythonhosted.org/packages/6a/d9/6acd9f8c1c96c254e31fa374903af4138fb4379fab15f5f773c265d606b1/html_to_markdown-4.1.0-cp311-abi3-win_amd64.whl", hash = "sha256:acb9ff5c0d3b5d158b98cae63959f93b2c35112f90a3a19fd66ea61bc3cf36a9", size = 9111548, upload-time = "2026-12-14T21:17:32.464Z" },
+    { url = "https://files.pythonhosted.org/packages/f2/cf/c56193610c9eb0a34446a8dfa72e0c29c4546a7c38e3a8d3dff4a81dadb2/html_to_markdown-4.2.1-cp311-abi3-macosx_15_0_arm64.whl", hash = "sha256:9eec128aa0e182cdb288c74b25516afd496e721ba942c9a7f8cf029990cea288", size = 8780890, upload-time = "2026-12-28T06:05:36.528Z" },
+    { url = "https://files.pythonhosted.org/packages/ff/39/c3743114d7dd26f4ff707ad335ddcde794e79adb476632d349cbe828050c/html_to_markdown-4.2.1-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:c07f18663adf7ccc8de0d3bf88f1caa61ce84efc11ca629784822d2eeac1a130", size = 9034546, upload-time = "2026-12-28T06:05:38.943Z" },
+    { url = "https://files.pythonhosted.org/packages/44/98/b950e35a8ae2c53b20c25516cb63743e54ddbf4c7c7c3eecc500715d979c/html_to_markdown-4.2.1-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:7f16a8c54b52effaf19835edd00ff620f3a4a2b943c2d25757f6c86e279d4f9e", size = 9574226, upload-time = "2026-12-28T06:05:40.988Z" },
+    { url = "https://files.pythonhosted.org/packages/b3/be/35cae705065a2b81bc8a5b2eaaa33b043ee4089fa7477fc7c2b55b461508/html_to_markdown-4.2.1-cp311-abi3-win_amd64.whl", hash = "sha256:5ba1022f166710f6995e03d37daa8d64f739031c1245c234cc04fcaae14e57a0", size = 9674271, upload-time = "2026-12-28T06:05:43.194Z" },
 ]
 
 [[package]]
@@ -748,15 +750,6 @@ wheels = [
 ]
 
 [[package]]
-name = "mail-parser-reply"
-version = "1.36"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/9d/8b/fc0eaa365f9509e3761beb933d5964eec3f133225c3d081290a511395464/mail_parser_reply-1.36.tar.gz", hash = "sha256:7f451c583c6c599bc933531a6f783fe4d1a26447ebd40382678417dbb92e100e", size = 14412, upload-time = "2025-12-01T15:15:40.731Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/0f/5d/99bd9fb9556c54a66860ead493b9d9d77cc8d7a2c52aa76d995c50b73373/mail_parser_reply-1.36-py3-none-any.whl", hash = "sha256:81395a4d8a0858509c875e6bbb7b004d53d70c7cd92204fe34a9926c55e4ef03", size = 12279, upload-time = "2025-12-01T15:15:39.542Z" },
-]
-
-[[package]]
 name = "markdown-it-py"
 version = "4.4.0"
 source = { registry = "https://pypi.org/simple" }
@@ -791,6 +784,11 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/41/05/35f6937746fb272bafd1b0b2cabf497babadfec71c3e6bbbff812aa387a0/mcp-2.4.0.tar.gz", hash = "sha256:d34b032a711ba9228d8e313bdb5d3c47faaeee5e8af0a837e232e6aeb8e126bf", size = 5013946, upload-time = "2026-12-18T23:43:55.919Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/46/42/90d1c636f34f05596c35acbc32065f0858de7d4aa266a73c4048e15fbff3/mcp-2.4.0-py3-none-any.whl", hash = "sha256:17eaeb940d1f8e379b9fd18af621f33cfcafc6928a17b28bfe51285c58565875", size = 513392, upload-time = "2026-12-18T23:43:52.174Z" },
+]
+
+[package.optional-dependencies]
+skills = [
+    { name = "pyyaml" },
 ]
 
 [[package]]

@@ -388,12 +388,12 @@ def test_a_bare_url_in_plain_text_is_unlinked_before_what_it_must_not_take_in(te
         # Alt text behind a code block that becomes text is literal too.
         ('<b><pre>[a]</pre> t <img src="i" alt="*x*"></b>', "**\\[a\\]**\n\n**t ![\\*x\\*](i)**"),
         # What stood behind a fence was code for a reader.
-        ('<p><img src="i"><br>~~~ *a* `b`</p>', "![](i)  \n\\~~~ *a* \\`b\\`"),
+        ('<p><img src="i"><br>~~~ *a* `b`</p>', "![](i)  \n\\~\\~\\~ *a* \\`b\\`"),
         ("<b><pre>[a]<i>b</i></pre></b>", "**\\[a\\]b**"),
         ("<s>x!<pre>[a](u)</pre></s>", "~~x!\n\n\\[a\\](u)~~"),
         # A reader takes what is behind a fence in emphasis for code, where an escape would be shown.
         ("<b><pre>x = 1</pre></b><p>[a]&gt;</p>", "**x = 1**\n\n\\[a\\]>"),
-        ('<p><img src="i"></p><b><pre>x = 1</pre></b><p>a*b</p>', "![](i)\n\n**```\nx = 1\n```**\n\na*b"),
+        ('<p><img src="i"></p><b><pre>x = 1</pre></b><p>a*b</p>', "![](i)\n\n**\n```\nx = 1\n```\n**\n\na*b"),
         # A backslash before a "<" is shown.
         ("<p>![x](u)\\&lt;b</p>", "!\\[x\\](u)\\\\\\<b"),
         # Some readers want the brackets in a title in pairs around a linked image.
@@ -531,7 +531,7 @@ def test_brackets_and_tags_in_a_link_keep_it_one_link(label: str, title: str, af
         # Where a reader links the URL in the label, the title is text to it.
         (
             '<p><a href="l" title="[a](u) ![b](u) &lt;img src=t&gt;">see https://t.example</a></p>',
-            '[see https://t.example](l "[a\\](u) !\\[b\\](u) &lt;img src=t>")',
+            '[see https://t.example](l "\\[a\\](u) !\\[b\\](u) &lt;img src=t>")',
         ),
         # Without a label the title is one.
         ('<p><a href="l" title="x](u) ![y](u) &lt;b&gt;"> </a></p>', '[x\\](u) !\\[y\\](u) \\<b>](l "x\\](u) !\\[y\\](u) &lt;b>")'),
@@ -734,7 +734,19 @@ def test_a_code_block_behind_a_list_marker_in_the_text_of_an_item_is_not_live(ma
     assert all(token.type != "html_inline" for renderer in _RENDERERS for token in _inline(renderer, markdown))
 
 
-def test_text_the_converter_fails_on_once_marked_is_kept_as_text() -> None:
+def test_text_the_converter_fails_on_once_marked_is_kept_as_text(monkeypatch) -> None:
+    # html-to-markdown 4.2.1 fixed the UTF-8 boundary panic on marked <sup>/<sub>;
+    # verify the input converts safely without panicking and also test the panic fallback path.
+    clean_warnings: list[dict[str, str]] = []
+    clean_markdown = convert_html_to_markdown(f"<div><li><sup>&gt![x]({URL}) [</sup>-", warnings=clean_warnings)
+    assert clean_warnings == []
+    assert _images(clean_markdown) == _links(clean_markdown) == []
+    assert f"![x]({URL})" in _visible(clean_markdown)
+
+    def _raise_panic(*_args, **_kwargs):
+        raise html_to_markdown_adapter._CONVERTER_PANIC("simulated panic on marked text")
+
+    monkeypatch.setattr(html_to_markdown_adapter, "convert", _raise_panic)
     warnings: list[dict[str, str]] = []
     markdown = convert_html_to_markdown(f"<div><li><sup>&gt![x]({URL}) [</sup>-", warnings=warnings)
 
@@ -1402,7 +1414,7 @@ def test_cost_grows_with_the_number_of_urls_in_one_word(kind: str, unit: str) ->
         ),
         (
             "<p>| header |<br>| --- |<br>|<code>\\[x]|y</code>|</p>",
-            "| header |  \n| --- |  \n|\\\\\\[x\\]\\|y|",
+            "| header |  \n\\| --- |  \n|`\\[x]|y`|",
         ),
     ],
 )

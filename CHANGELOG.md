@@ -85,9 +85,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removing a tracking pixel, a signature image or hidden text no longer turns
   escaped text inside an SVG or MathML `<style>`, `<script>` or similar element,
   which no mail client shows, into visible links and images in the Markdown.
+- Raise the minimum `idna` runtime dependency floor from `>=3.10` to `>=3.14`
+  (closing `CVE-2026-45409`) and include `idna` in the MBOX resume engine
+  fingerprint.
+- Raise the minimum `html-to-markdown` runtime dependency floor to `>=4.2.1,<5.0`
+  (fixing `GHSA-cj6q-7rch-8p8w` and escaping newline-prefixed Markdown block
+  markers such as `#`, `-`, `1.`, and `>` inside HTML paragraphs).
 
 ### Changed
 
+- **Breaking:** move `mcp` (`mcp[skills]>=2.4,<3`) and `anyio>=4.10` out of
+  core dependencies into the optional `dead-letter[mcp]` extra, dropping the
+  MCP SDK and its transitive dependency stack (25+ packages) from bare
+  `pip install dead-letter` installs. The `dead-letter-mcp` console script now
+  routes through a lightweight launcher (`dead_letter.backend.mcp_cli:main`)
+  that prints a concise stderr install hint and exits `1` when `[mcp]` is
+  absent (or names the missing submodule on a broken/incompatible MCP install)
+  without masking unrelated import errors. `dead-letter doctor` now reports
+  `mcp_extras` separately (gated on `mcp` first so `dead-letter[cli]` installs
+  that pull in `anyio` via `watchfiles` report `skip` rather than `err`, while
+  also checking `mcp.server.mcpserver` so an incompatible `mcp` 1.x install is
+  reported as `err`). MCPB, Docker, MCP Registry (`server.json`), local
+  Homebrew preparation/verification (`0.6.0+`), and future Claude plugin
+  releases (`0.6.0+`) request `dead-letter[mcp]`.
 - **Breaking:** cleanup is on by default everywhere. `strip_signatures`,
   `strip_tracking_pixels` and `strip_signature_images` now default to `True` in
   `ConvertOptions` (and in `BARE_FLAGS`), as `strip_hidden_text` already did, so
@@ -116,9 +136,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   previews the same result.
 - **Breaking:** `watch` is now a CLI subcommand: to convert a path with that
   exact name, use `dead-letter ./watch` or `dead-letter convert watch`.
-- `dead-letter doctor` checks only the Python version, core dependencies and the
-  `cli` extra. The checks of the UI extra, of the saved Inbox and Cabinet paths
-  and of the experimental analysis setup are gone.
+- `dead-letter doctor` checks only the Python version, core dependencies, and
+  the `cli` and `mcp` extras. The checks of the UI extra, of the saved Inbox
+  and Cabinet paths, and of the experimental analysis setup are gone.
+- Replace emit-only `pyyaml` in `dead_letter.core.render` with a built-in
+  recursive YAML 1.2 block emitter (`dead_letter.core._yaml`) and remove
+  `pyyaml` from core dependencies, `dead-letter doctor`, and the MBOX resume
+  engine fingerprint (reducing bare core installs to 6 direct dependencies,
+  9–10 installed packages total depending on Python version, and dropping
+  LibYAML from core; `pyyaml` remains available to Skills-over-MCP via
+  `mcp[skills]` in `dead-letter[mcp]` and in `[dev]`). Ambiguous YAML 1.1 and
+  YAML 1.2 scalars (including scientific notation such as `1e3` and `3900e128`
+  and booleans/nulls/timestamps) are quoted consistently, keys past 1,000 UTF-8
+  bytes use explicit `? key` syntax, non-BMP UTF-8 stays unescaped, and all
+  control characters, lone surrogates, BOM, and `splitlines()` line breaks are
+  escaped in double-quoted scalars.
+- Inline the remaining reply-splitting primitives from `mail-parser-reply` into
+  `dead_letter.core.text_conversation` and remove `mail-parser-reply` from the
+  runtime dependencies, MBOX resume engine fingerprint, `dead-letter doctor`, and
+  CLI JSON log suppression. All Outlook underscore/dash dividers are now
+  normalized consistently (removing upstream's accidental 8-divider cap and
+  Python 3.14 `DeprecationWarning`).
 - Claude plugin 0.4.18 pins package 0.5.0 (`dead-letter==0.5.0`), moves its
   persistent launcher environment to `${CLAUDE_PLUGIN_DATA}/venv-0.4.18`, sets
   `DEAD_LETTER_MCP_DISABLE_SKILLS=1` so the plugin's own `dead-letter-context`
@@ -152,10 +190,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Close the temp file descriptor cleanly if `os.fdopen` fails while finalizing
   a streaming MBOX report.
-- Close file descriptors cleanly if `os.fstat` fails while publishing analysis
-  sidecars, create analysis output subdirectories with `0o700` on POSIX, and
-  keep `CooldownGate` task tracking weak-referenced so failed tasks do not
-  retain references.
+- Make `dead_letter.backend.filesystem.is_link()` use `os.path.islink()` and
+  `os.path.isjunction()` so Python 3.12 matches 3.14+ and returns `False` when
+  an ancestor directory is unsearchable instead of raising `PermissionError`
+  during `dead-letter watch` output-containment checks.
 - Hidden-text, terminal-safety, and filename hardening: strip ANSI escape
   sequences (CSI/OSC/DCS/8-bit C1) and dangerous C0/DEL/C1 controls (preserving
   tabs, newlines, and `\x85` NEL), strip zero-area CSS Shapes 1

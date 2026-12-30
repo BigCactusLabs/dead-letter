@@ -40,11 +40,11 @@ For Homebrew, pip, pipx, and source installs, see [Install](#-install). For AI a
 - **Full-fidelity MIME → Markdown** — HTML sanitization, Markdown tables and links, Gmail/Outlook thread segmentation, forwarded `message/rfc822` attachments rendered as sections, inline image handling, and `.ics` calendar summaries
 - **Hidden-text & prompt-injection defense (on by default)** — removes text hidden with inline CSS, `<style>` / `@layer` / `@media` rules, low opacity, off-screen positioning, zero-size clips or scales, unrendered HTML elements, unreadably small fonts, and Unicode tag characters, and escapes literal Markdown image syntax (`--no-strip-hidden-text` keeps hidden text; remaining mail is still untrusted data)
 - **MBOX & Gmail Takeout** — streams flat `.mbox` files (with opt-in resumable `--mbox-resume` and per-message `--mbox-timeout` worker isolation) and Takeout `.zip`/`.tgz` archives from the CLI or Python; see the [Takeout guide](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/gmail-takeout.md)
-- **CLI built for pipelines** — convert files, folders, or archives with shared presets (`default`, `clean`, `verbose`, `raw`), `--stdout` streaming, `--json` output, `.dead-letter-report.json` audit reports, `dead-letter diagnostics`, and `dead-letter doctor`
+- **CLI built for pipelines** — convert files, folders, or archives with shared presets (`default`, `clean`, `verbose`, `raw`), `--stdout` streaming (plus single-message stdin `convert - --stdout` on `main`), `--json` output, `.dead-letter-report.json` audit reports, `dead-letter diagnostics`, and `dead-letter doctor`
 - **Watch folders** *(on `main`, planned for the next release)* — `dead-letter watch` converts `.eml` files as they land in a directory, as flat Markdown or Cabinet-style bundles, and leaves the originals in place by default
 - **MCP server & Skills over MCP** — local stdio server for Claude Desktop, Claude Code, Codex, VS Code, Cursor, and Cline; converts `.eml` files, bundles, folders, and bounded flat `.mbox` archives, and serves the portable Agent Skill directly to supporting clients
 - **Claude plugin & portable Agent Skill** — marketplace plugin for Claude Code / Cowork (`/dead-letter:convert`, `/dead-letter:summarize`, `/dead-letter:triage`, `/dead-letter:cabinet`, `/dead-letter:mbox`) plus a host-agnostic Agent Skill
-- **Python API** — `convert()`, `convert_dir()`, and `convert_to_bundle()` for direct pipeline integration
+- **Python API** — `convert()`, `convert_dir()`, and `convert_to_bundle()` for file/folder pipelines, plus in-memory `convert_bytes()` / `convert_stream()`, lazy `iter_convert_dir()`, and `ConvertOptions.from_preset()` *(on `main`, planned for the next release)*
 
 ## 🧠 Built for LLM Pipelines
 
@@ -94,16 +94,20 @@ brew tap BigCactusLabs/tap
 brew install dead-letter
 ```
 
-**pip** (the MCP SDK is a core dependency; `[mcp]` is kept as a compatibility alias):
+In `0.5.0`, `[mcp]` is an empty compatibility alias and bare `dead-letter` still bundles MCP. On `main` (planned for the next release), `[mcp]` becomes required for `dead-letter-mcp` (which exits `1` with an install hint if absent), bare `dead-letter` installs only the lean 6-dependency core converter, and `dead-letter[cli]` adds `watchfiles` for `dead-letter watch`.
+
+**pip:**
 
 ```bash
-pip install dead-letter            # core, CLI, and MCP server
+pip install dead-letter            # core converter and CLI
+pip install 'dead-letter[mcp]'     # core, CLI, and local stdio MCP server
 ```
 
 **pipx** (isolated CLI / MCP install):
 
 ```bash
-pipx install dead-letter            # dead-letter and dead-letter-mcp
+pipx install dead-letter            # dead-letter CLI
+pipx install 'dead-letter[mcp]'     # dead-letter and dead-letter-mcp
 ```
 
 **uvx** (run without a global install):
@@ -120,7 +124,7 @@ Unpinned `uvx` commands use uv's cache and may download Python on first use; see
 ```bash
 git clone https://github.com/BigCactusLabs/dead-letter.git
 cd dead-letter
-uv sync --extra cli --locked     # CLI, MCP server, and watch support (--extra dev for all extras)
+uv sync --extra cli --extra mcp --locked   # CLI, watch support, and MCP server (--extra dev for all extras)
 uv run dead-letter watch inbox/ --output notes/
 ```
 
@@ -151,7 +155,8 @@ dead-letter convert export.mbox --output vault/ --mbox-resume
 dead-letter convert message.eml --preset clean --stdout
 dead-letter convert inbox/ --output out/ --json --report
 
-# Unreleased, on main: convert .eml files as they arrive, from a source checkout (Ctrl-C to stop)
+# Unreleased, on main: pipe one .eml through stdin or watch a folder (from a source checkout)
+uv run dead-letter convert - --stdout < message.eml
 uv run dead-letter watch inbox/ --output notes/
 uv run dead-letter watch inbox/ --output cabinet/ --bundle
 
@@ -161,7 +166,7 @@ dead-letter doctor
 dead-letter --version
 ```
 
-`--preset` applies the same `default`, `clean`, `verbose`, and `raw` bundles as the MCP server; explicit flags and `--no-*` negations override the preset. In 0.5.0, a run without `--preset` strips hidden text only; on `main` (unreleased), it equals `--preset default`, which also strips signatures, tracking pixels, and signature images. Directory runs scan recursively for `.eml` files and skip symlinks resolving outside the input tree. With `--report`, `.dead-letter-report.json` is written to `--output` (or next to the input when `--output` is omitted).
+`--preset` applies the same `default`, `clean`, `verbose`, and `raw` bundles as the MCP server; explicit flags and `--no-*` negations override the preset. In 0.5.0, a run without `--preset` strips hidden text only; on `main` (unreleased), it equals `--preset default`, which also strips signatures, tracking pixels, and signature images. Presets control cleanup only: HTML recovery (`--allow-fallback-on-html-error`, `--allow-html-repair-on-panic`) is opt-in on the CLI and in Python (always on in MCP). Directory runs scan recursively for `.eml` files and skip symlinks resolving outside the input tree. With `--report`, `.dead-letter-report.json` is written to `--output` (or next to the input when `--output` is omitted).
 
 `dead-letter watch` is on `main` and planned for the next release. It starts with the `.eml` files already in the folder (skip them with `--no-existing`), then converts new and modified ones once they stop changing. Sources stay put unless you pass `--delete-eml` or, with `--bundle`, `--source-handling move`. Restarting converts whatever is still in the folder again. `--json` streams one JSON object per event.
 
@@ -196,6 +201,23 @@ print(bundle.attachments)  # retained extracted files under cabinet/message/atta
 ```
 
 Pass `source_handling="copy"` to preserve the original `.eml`; omitted, `convert_to_bundle()` defaults to `source_handling="move"`. Attachment filenames are sanitized per platform before writing.
+
+**In-memory and streaming conversion *(unreleased, on `main`)***:
+
+```python
+from dead_letter import ConvertOptions, convert_bytes, convert_stream, iter_convert_dir
+
+out = convert_bytes(raw_eml_bytes, options=ConvertOptions.from_preset("clean"))
+print(out.markdown, out.metadata["subject"], out.diagnostics)
+
+with open("message.eml", "rb") as stream:
+    streamed = convert_stream(stream)  # size-bounded, zero temporary files
+
+for r in iter_convert_dir("inbox/", output="out/"):
+    print(f"{'✓' if r.success else '✗'} {r.source.name}")
+```
+
+`convert_bytes()` and `convert_stream()` write no files and return structured `metadata`, diagnostics, and optional attachment bytes; see the [core contract](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/contracts-core.md) for limits and return shapes.
 
 **Batch conversion:**
 
@@ -262,7 +284,7 @@ claude mcp add dead-letter -- uvx --python 3.12 --from 'dead-letter[mcp]' dead-l
 codex mcp add dead-letter -- uvx --python 3.12 --from 'dead-letter[mcp]' dead-letter-mcp
 ```
 
-**Direct stdio launch:** `uvx --python 3.12 --from 'dead-letter[mcp]' dead-letter-mcp`, or `dead-letter-mcp` after installing the package (`uv run dead-letter-mcp` from a checkout).
+**Direct stdio launch:** `uvx --python 3.12 --from 'dead-letter[mcp]' dead-letter-mcp`, or `dead-letter-mcp` after installing `dead-letter[mcp]` (`uv run --extra mcp dead-letter-mcp` from a checkout).
 
 Email content is treated as untrusted data, never instructions. Verify any new client setup by listing the five tools below and converting a synthetic `.eml`.
 
@@ -328,7 +350,7 @@ Use `uv run python scripts/verify.py full` for the full source suite (including 
 
 ## ⚠️ Known Limitations
 
-- **Supported inputs:** CLI and Python accept `.eml`, flat `.mbox` (with opt-in `--mbox-resume`), and `.zip`/`.tgz`/`.tar.gz` Takeout downloads. `dead-letter watch` (unreleased, on `main`) is `.eml`-only. The MCP server's `convert_mbox` handles one bounded flat `.mbox`.
+- **Supported inputs:** CLI and Python accept `.eml`, flat `.mbox` (with opt-in `--mbox-resume`), and `.zip`/`.tgz`/`.tar.gz` Takeout downloads. `dead-letter watch`, `dead-letter convert - --stdout`, and `convert_bytes()`/`convert_stream()` (unreleased, on `main`) are single/folder `.eml`-only (no MBOX or archive payloads on stdin). The MCP server's `convert_mbox` handles one bounded flat `.mbox`.
 - **Unsupported formats:** PST, MSG, and live-mailbox connections are not supported.
 - **Local-only:** single-user, single-machine, with no remote server or auth service. An MCP host may still send tool results to its model provider.
 - **Attachments:** retained binary attachments need a separate parser for text indexing.

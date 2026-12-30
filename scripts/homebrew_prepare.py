@@ -21,7 +21,7 @@ import unicodedata
 from urllib.parse import quote, urlsplit
 
 from release_evidence import (BOTTLE_BLOCK, RESOURCE, TAP, Client, Conflict, Unavailable, formula,
-                              normalized, pypi_files, released_wheel, ships_ui, stable)
+                              normalized, pypi_files, released_wheel, requires_mcp_extra, ships_ui, stable)
 
 FORMULA = "Formula/dead-letter.rb"
 BREW_NAME = "BigCactusLabs/tap/dead-letter"
@@ -110,15 +110,17 @@ def run(command: list[str], *, cwd: Path, public: bool = True) -> str:
 def plan(version: str, wheel: dict) -> dict:
     branch = f"prepare/dead-letter-{stable(version)}"
     uploaded, earliest = _upload_times(wheel.get("upload_time_iso_8601"))
+    package_name = "dead-letter[mcp]" if requires_mcp_extra(version) else "dead-letter"
     return {"schema_version": 2, "version": version, "branch": branch, "formula": BREW_NAME,
             "wheel_url": wheel["url"], "wheel_sha256": wheel["digests"]["sha256"],
             "wheel_upload_time_utc": _utc_text(uploaded),
             "homebrew_earliest_prepare_utc": _utc_text(earliest),
             "commands": {
                 "branch": ["git", "switch", "-c", branch],
-                "bump": ["brew", "bump-formula-pr", "--write-only", "--no-browse", "--no-audit", "--python-package-name=dead-letter",
+                "bump": ["brew", "bump-formula-pr", "--write-only", "--no-browse", "--no-audit",
+                         f"--python-package-name={package_name}",
                          f"--version={version}", f"--url={wheel['url']}", f"--sha256={wheel['digests']['sha256']}", BREW_NAME],
-                "fallback": ["brew", "update-python-resources", "--package-name=dead-letter", f"--version={version}", BREW_NAME],
+                "fallback": ["brew", "update-python-resources", f"--package-name={package_name}", f"--version={version}", BREW_NAME],
             }, "note": "Plan only. --write regenerates resources, selects Sequoia-compatible Apple-silicon wheels, strips stale bottles, and produces a review packet. No merge or publication."}
 
 
@@ -249,12 +251,14 @@ def root_version(text: str) -> str:
 def migrate_formula(text: str, version: str | None = None) -> str:
     """Migrate the tap's test and install blocks to the contract of ``version``.
 
-    ``version`` defaults to the one the formula's root URL names. MCP is core
-    since 0.4.7, so the old removal line goes and the test asserts the
-    entrypoint. 0.6.0 no longer ships `dead-letter-ui`, and `rm` of the absent
-    file would fail the install, so that line goes too; the test keeps refuting
-    the entrypoint. `doctor --json` exits 1 whenever a check errs, so the test
-    reads its output with `pipe_output`, which does not assert the exit status.
+    ``version`` defaults to the one the formula's root URL names. The tap
+    retains `dead-letter-mcp` since 0.4.7 (core in 0.4.7-0.5.x; resolved via
+    `dead-letter[mcp]` from 0.6.0 on), so the old removal line goes and the
+    test asserts the entrypoint. 0.6.0 no longer ships `dead-letter-ui`, and
+    `rm` of the absent file would fail the install, so that line goes too; the
+    test keeps refuting the entrypoint. `doctor --json` exits 1 whenever a
+    check errs, so the test reads its output with `pipe_output`, which does not
+    assert the exit status.
     """
     if not ships_ui(root_version(text) if version is None else version):
         text = re.sub(r'^    rm bin/"dead-letter-ui"\n', "", text, flags=re.M)
@@ -400,17 +404,25 @@ def pr_body(packet: dict) -> str:
         ui = "The optional `dead-letter-ui` entrypoint is removed at install."
     else:
         ui = "`dead-letter-ui` is not shipped in this release."
+    if requires_mcp_extra(packet["version"]):
+        graph = "Homebrew regenerated the `dead-letter[mcp]` resource graph."
+        mcp_note = (
+            "The `mcp` extra is included so `dead-letter-mcp` works out of the box; "
+            "no other optional extras (`cli`, `benchmark`) were requested."
+        )
+    else:
+        graph = "Homebrew regenerated the core resource graph."
+        mcp_note = "MCP is included in the core dependencies; no optional extras were requested."
     return f'''## Reviewed dead-letter {packet["version"]} preparation
 
 Released wheel: {packet["wheel_url"]}
 SHA-256: `{packet["wheel_sha256"]}` (cross-checked against original Python build evidence).
 Reviewed diff SHA-256: `{packet["diff_sha256"]}`.
 
-Homebrew regenerated the core resource graph. Compatible wheels targeting
+{graph} Compatible wheels targeting
 `{packet.get("target_platform", "macosx_15_0_arm64")}` were selected with the
 tap's native Python and checked against PyPI. Any prior-version bottle block was
-stripped so stale bottle hashes cannot carry forward. MCP is included in the
-core dependencies; no optional extras were requested. The MCP entrypoint is
+stripped so stale bottle hashes cannot carry forward. {mcp_note} The MCP entrypoint is
 retained. {ui}
 Existing architecture, Python, and test logic remain.
 

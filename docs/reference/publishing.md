@@ -306,7 +306,7 @@ then rerun **failed jobs** without rebuilding.
 
 ## Update The Homebrew Tap
 
-The Homebrew formula in `BigCactusLabs/homebrew-tap` ships the CLI and core MCP
+The Homebrew formula in `BigCactusLabs/homebrew-tap` ships the CLI and MCP
 server (`depends_on arch: :arm64` and `depends_on macos: :sequoia`). Package
 publication in this repository still does not push cross-repo credentials to the
 tap; instead, `BigCactusLabs/homebrew-tap` automates formula and bottle updates
@@ -316,9 +316,12 @@ using its own `GITHUB_TOKEN`:
    and `repository_dispatch`): checks PyPI for a newer stable `dead-letter`
    wheel with a published non-draft `vX.Y.Z` GitHub Release (and fails closed if
    `dead-letter-X.Y.Z` already exists without an open bump PR), resolves exact
-   core + MCP wheels targeting `macosx_15_0_arm64` via
-   `scripts/bump_dead_letter.py` (isolated `pip download --only-binary=:all:`,
-   no 24-hour Homebrew resolver wait, rejecting optional UI/dev packages),
+   `dead-letter[mcp]` (for `0.6.0+`; bare `dead-letter` for `0.4.7`–`0.5.x`)
+   wheels targeting `macosx_15_0_arm64` via `scripts/bump_dead_letter.py`
+   (isolated `pip download --only-binary=:all:`, no 24-hour Homebrew resolver
+   wait, rejecting unrelated optional `cli`/`benchmark`/dev packages — update
+   `scripts/bump_dead_letter.py` in the tap repository before releasing `0.6.0`
+   so it resolves the `[mcp]` extra),
    builds and embeds the `arm64_sequoia` `bottle do` block (`brew install
    --build-bottle`, `brew bottle --json --no-rebuild`, `brew bottle --merge
    --write --no-commit --no-all-checks`), verifies style, strict audit, clean
@@ -347,12 +350,13 @@ update `Formula/dead-letter.rb` to the exact released pure-Python wheel URL and
 SHA-256 from PyPI (`dead_letter-X.Y.Z-py3-none-any.whl`, matching the original
 build checksums; `release.py status` continues to recognize historical `.tar.gz`
 sdist formulas). Review its dependency resources; do not accidentally add the
-optional `watchfiles` extra or unrelated development packages. MCP and its core
-dependency subtree must remain included, and `dead-letter-mcp` must be retained
+optional `watchfiles` extra or unrelated development packages. MCP and its
+dependency subtree (`dead-letter[mcp]` from `0.6.0` on) must remain included,
+and `dead-letter-mcp` must be retained
 (the formula's `test do` block asserts that entrypoint exists and reads
 `doctor --json` without requiring exit 0; `doctor` through 0.5.0 could report
 optional UI and inbox checks as errors, while later versions report a missing
-`cli` extra as `skip`).
+`cli` extra as `skip` and `mcp_extras` as `ok`).
 Releases before 0.6.0 also install a `dead-letter-ui` entrypoint, which the
 formula removes with `rm bin/"dead-letter-ui"`. Releases 0.6.0 and later no
 longer ship it, so `homebrew-prepare` drops that line, which would fail the
@@ -383,17 +387,20 @@ python scripts/release.py homebrew-prepare \
 
 The plan uses PyPI's exact released wheel URL/hash only after cross-checking the
 complete published wheel/sdist pair against the original build. It prints argv
-arrays for `brew bump-formula-pr --write-only --no-audit --python-package-name=dead-letter`
-and the `brew update-python-resources --package-name=dead-letter` fallback.
-It never passes `--commit`, extras, or an ignore-errors option to Homebrew.
+arrays for `brew bump-formula-pr --write-only --no-audit --python-package-name=<pkg>`
+and the `brew update-python-resources --package-name=<pkg>` fallback, where
+`<pkg>` is `dead-letter[mcp]` for `0.6.0+` and `dead-letter` for `<0.6.0`.
+It never passes `--commit`, `--python-extra-packages` / other optional extras,
+or an ignore-errors option to Homebrew.
 `--no-audit` is needed because Homebrew 7 audits the intermediate formula, whose
 sdist resources can fail audit before the helper swaps
 in wheels (observed with Homebrew 7.0.7 on September 30, 2026). The final
 formula goes through `brew style`, `brew audit --strict`, and the native install
 checklist.
-When the formula has a `pyyaml` resource, the helper adds `depends_on "libyaml"`
-because Homebrew's `ResourceRequiresDependencies` style cop requires it, even
-though the PyYAML wheel bundles libyaml.
+When the formula has a `pyyaml` resource (pulled in via `dead-letter[mcp]` /
+`mcp[skills]` for `0.6.0` and later, or core before `0.6.0`), the helper adds
+`depends_on "libyaml"` because Homebrew's `ResourceRequiresDependencies` style
+cop requires it, even though the PyYAML wheel bundles libyaml.
 
 Homebrew's Python resource resolver excludes PyPI uploads from the last
 24 hours (`--uploaded-prior-to=P1D`). The plan remains available during this
@@ -423,16 +430,19 @@ python scripts/release.py homebrew-prepare \
 
 `--write` refuses main, another repository, an unexpected installed tap path,
 same-version rewrites, rollbacks, symlinked formulas, and reused review directories.
-It asks Homebrew to regenerate resources. When the bump leaves the resource
+It asks Homebrew to regenerate resources (`--python-package-name=dead-letter[mcp]`
+for `0.6.0` and later, where MCP lives in the optional `[mcp]` extra;
+`dead-letter` for `0.4.7`–`0.5.x`). When the bump leaves the resource
 blocks unchanged, it invokes the dedicated resource updater explicitly.
-The core graph includes MCP and its dependencies since 0.4.7. Preparation
-removes the old `rm bin/"dead-letter-mcp"` line. It keeps `rm bin/"dead-letter-ui"`
-for versions before 0.6.0 and removes that line for 0.6.0 and later, where the
-entrypoint no longer exists; `refute_path_exists bin/"dead-letter-ui"` stays in
-`test do` either way. Evidence checks allow MCP removal for versions before 0.4.7,
-reject it for 0.4.7 and later, and reject optional-only resources such as FastAPI
-and watchfiles. `uvicorn` is core through MCP; its `standard`
-extra remains optional. The locked MCP graph uses `httpx2`, not `httpx`.
+Preparation removes the old `rm bin/"dead-letter-mcp"` line. It keeps
+`rm bin/"dead-letter-ui"` for versions before 0.6.0 and removes that line for
+0.6.0 and later, where the entrypoint no longer exists;
+`refute_path_exists bin/"dead-letter-ui"` stays in `test do` either way.
+Evidence checks allow MCP removal for versions before 0.4.7, reject it for
+0.4.7 and later, require `mcp`, `anyio`, and `pyyaml` resources for 0.6.0 and later, and
+reject unrelated optional resources such as FastAPI and watchfiles. `uvicorn`
+is installed through MCP; its `standard` extra remains optional. The locked MCP
+graph uses `httpx2`, not `httpx`.
 
 Homebrew emits source archives, but the tap deliberately uses wheels,
 including native binaries; switching to sdists would change its build and
@@ -496,8 +506,8 @@ python scripts/release.py homebrew-verify --version "$VERSION" --markdown
 `homebrew-verify` runs `brew fetch --build-from-source`, `brew style`,
 `brew audit --strict`, `brew install` (or `brew reinstall` automatically when
 already installed), `brew test`, `brew linkage --test`, `dead-letter doctor --json`
-(accepting a nonzero exit, while
-verifying the JSON version), confirms `dead-letter-ui` is absent, verifies
+(verifying exit `0` plus `core_dependencies` and `mcp_extras` `ok` for `0.6.0+`,
+and accepting legacy nonzero exit for `<0.6.0`), confirms `dead-letter-ui` is absent, verifies
 `dead-letter-mcp` responds to MCP `initialize` and `tools/list` with the
 published tools, and converts a synthetic `.eml` fixture while asserting
 source preservation. `--markdown` emits a checked checklist ready to paste
@@ -530,7 +540,8 @@ pin. Both cases require a new plugin asset version and reviewed main commit.
 
 Adopt a package in a PR after it is on PyPI. `prepare-plugin` prints a patch
 for the plugin version and the exact `plugin/pyproject.toml` dependency
-(`dead-letter==X.Y.Z`), and moves the `.mcp.json` environment key
+(`dead-letter[mcp]==X.Y.Z` for `0.6.0` and later; `dead-letter==X.Y.Z` for
+historical `<0.6.0` pins), and moves the `.mcp.json` environment key
 (`UV_PROJECT_ENVIRONMENT=${CLAUDE_PLUGIN_DATA}/venv-<plugin version>`) to the
 new plugin version. The launcher runs the shipped lock through
 `uv run --frozen --project ${CLAUDE_PLUGIN_ROOT}` in that persistent

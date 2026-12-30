@@ -71,12 +71,53 @@ class ReleaseMetadataTests(unittest.TestCase):
 
     def test_plugin_pin_cannot_be_floating_or_a_range(self):
         for pin in ("dead-letter", "dead-letter>=0.3.1", "dead-letter==0.3.*", "dead-letter==0.3.1;evil",
-                    "dead-letter[mcp]==0.3.1"):
+                    "dead-letter[mcp]==0.3.1", "dead-letter==0.6.0", "dead-letter[cli]==0.6.0"):
             with self.subTest(pin=pin):
                 data = sources()
                 data["plugin/pyproject.toml"] = data["plugin/pyproject.toml"].replace("dead-letter==0.3.1", pin)
                 with self.assertRaises(ValueError):
                     release.check(data)
+
+    def test_split_release_plugin_pin_requires_mcp_extra_and_lock_activation(self):
+        data = release.prepare(sources(), "0.6.0")
+        prepared = release.prepare_plugin(data, "0.5.0")
+        self.assertEqual(release.check(prepared, locked=False), {"package": "0.6.0", "plugin": "0.5.0", "plugin_pin": "0.6.0"})
+        self.assertIn('dependencies = ["dead-letter[mcp]==0.6.0"]', prepared["plugin/pyproject.toml"])
+        valid_lock = (
+            'version = 1\n\n'
+            '[[package]]\nname = "anyio"\nversion = "4.16.0"\nsource = { registry = "https://pypi.org/simple" }\n\n'
+            '[[package]]\nname = "dead-letter"\nversion = "0.6.0"\nsource = { registry = "https://pypi.org/simple" }\n\n'
+            '[[package]]\nname = "dead-letter-plugin"\nversion = "0.0.0"\nsource = { virtual = "." }\n'
+            'dependencies = [\n    { name = "dead-letter", extra = ["mcp"] },\n]\n\n'
+            '[package.metadata]\n'
+            'requires-dist = [{ name = "dead-letter", extras = ["mcp"], specifier = "==0.6.0" }]\n\n'
+            '[[package]]\nname = "mcp"\nversion = "2.4.0"\nsource = { registry = "https://pypi.org/simple" }\n\n'
+            '[[package]]\nname = "pyyaml"\nversion = "6.0.4"\nsource = { registry = "https://pypi.org/simple" }\n'
+        )
+        relocked = dict(prepared, **{"plugin/uv.lock": valid_lock})
+        self.assertEqual(release.check(relocked), {"package": "0.6.0", "plugin": "0.5.0", "plugin_pin": "0.6.0"})
+        # Upgrading from an existing [mcp] pin to a newer split release works too.
+        next_pkg = release.prepare(relocked, "0.6.1")
+        next_plug = release.prepare_plugin(next_pkg, "0.5.1")
+        self.assertIn('dependencies = ["dead-letter[mcp]==0.6.1"]', next_plug["plugin/pyproject.toml"])
+
+        # Each missing lockfile activation signal must fail closed.
+        for label, bad_lock in (
+            ("missing_dep_extra", valid_lock.replace('{ name = "dead-letter", extra = ["mcp"] }', '{ name = "dead-letter" }')),
+            ("wrong_dep_extra", valid_lock.replace('extra = ["mcp"]', 'extra = ["cli"]')),
+            ("missing_requires_dist_extra", valid_lock.replace('extras = ["mcp"], ', '')),
+            ("missing_requires_dist_block", valid_lock.replace(
+                '[package.metadata]\nrequires-dist = [{ name = "dead-letter", extras = ["mcp"], specifier = "==0.6.0" }]\n\n',
+                '',
+            )),
+            ("missing_mcp_pkg", valid_lock.replace('name = "mcp"', 'name = "other-pkg"')),
+            ("missing_anyio_pkg", valid_lock.replace('name = "anyio"', 'name = "other-pkg"')),
+            ("missing_pyyaml_pkg", valid_lock.replace('name = "pyyaml"', 'name = "other-pkg"')),
+        ):
+            with self.subTest(label=label):
+                broken = dict(prepared, **{"plugin/uv.lock": bad_lock})
+                with self.assertRaises(ValueError):
+                    release.check(broken)
 
     def test_plugin_project_and_lock_must_match(self):
         for name, old, new in (
@@ -635,6 +676,11 @@ class ReleaseCutTests(unittest.TestCase):
         })
         self.assertIn("dead-letter==0.3.1", plug_dry)
         self.assertIn("wait-pypi" if "wait-pypi" in plug_dry else "PyPI readiness", plug_dry)
+        plug_split = release_cut.format_cut_report({
+            "kind": "plugin", "published": False, "version": "0.5.0", "tag": "plugin-v0.5.0",
+            "commit": "a" * 40, "plugin_pin": "0.6.0", "commands": [["git", "tag"]],
+        })
+        self.assertIn("dead-letter[mcp]==0.6.0", plug_split)
 
     def test_cut_publish_tags_pushes_and_creates_release_with_outside_notes(self):
         repo, bare, sha = self.make_repo()

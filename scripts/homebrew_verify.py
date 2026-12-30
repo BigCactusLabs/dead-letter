@@ -22,6 +22,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from homebrew_prepare import _brew_error_detail  # noqa: E402
+from release_evidence import requires_mcp_extra  # noqa: E402
 from smoke_mcpb import PUBLISHED_TOOLS, SmokeFailure, StdioClient  # noqa: E402
 
 BREW_NAME = "BigCactusLabs/tap/dead-letter"
@@ -141,6 +142,39 @@ def _check_doctor_json(
             ),
             observed_str,
         )
+    split_mcp = False
+    if observed_str is not None:
+        try:
+            split_mcp = requires_mcp_extra(observed_str)
+        except ValueError:
+            split_mcp = False
+    if split_mcp:
+        if completed.returncode != 0:
+            return (
+                _make_check(
+                    "doctor-json",
+                    "failed",
+                    f"doctor --json exited {completed.returncode} for {observed_str} (expected 0)",
+                    command=command,
+                ),
+                observed_str,
+            )
+        by_name = (
+            {item.get("name"): item.get("status") for item in data["checks"] if isinstance(item, dict)}
+            if isinstance(data["checks"], list)
+            else {}
+        )
+        for required_check in ("core_dependencies", "mcp_extras"):
+            if by_name.get(required_check) != "ok":
+                return (
+                    _make_check(
+                        "doctor-json",
+                        "failed",
+                        f"doctor --json check {required_check!r} was {by_name.get(required_check)!r}, expected 'ok'",
+                        command=command,
+                    ),
+                    observed_str,
+                )
     checks_count = len(data["checks"]) if isinstance(data["checks"], (list, dict)) else "?"
     return (
         _make_check(

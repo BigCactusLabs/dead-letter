@@ -335,10 +335,11 @@ def homebrew(client: Client, version: str, recorded: dict | None) -> dict:
                       "Rerun with --from-run or supply --checksums to verify the formula against original build evidence.",
                       formula_version=current, packagetype=data["packagetype"], bottle=bottle_evidence, tap_commit=sha)
     bottled = bottle_evidence["status"] == "verified"
+    scope_label = "CLI/MCP tap formula" if tuple(map(int, current.split("."))) >= (0, 4, 7) else "Core-only tap formula"
     detail = (
-        "Core-only tap formula matches PyPI and recorded build evidence, and published bottle bytes match the formula."
+        f"{scope_label} matches PyPI and recorded build evidence, and published bottle bytes match the formula."
         if bottled
-        else "Core-only tap formula matches the target PyPI distribution and recorded build (unbottled)."
+        else f"{scope_label} matches the target PyPI distribution and recorded build (unbottled)."
     )
     scope = (
         "formula metadata and bottle bytes; brew install/test not rerun"

@@ -43,8 +43,25 @@ def python_release(version=VERSION):
 
 
 def formula_text(version=VERSION):
-    # dead-letter-ui is not shipped from 0.6.0 on.
-    remove_ui = REMOVE_UI if tuple(map(int, version.split("."))) < (0, 6, 0) else ""
+    # dead-letter-ui is not shipped from 0.6.0 on; >=0.6.0 resolves [mcp] extra resources.
+    split_mcp = tuple(map(int, version.split("."))) >= (0, 6, 0)
+    remove_ui = "" if split_mcp else REMOVE_UI
+    mcp_resources = (
+        f'  resource "mcp" do\n'
+        f'    url "https://files.pythonhosted.org/packages/fixture/mcp-2.4.0-py3-none-any.whl"\n'
+        f'    sha256 "{"1" * 64}"\n'
+        f'  end\n'
+        f'  resource "anyio" do\n'
+        f'    url "https://files.pythonhosted.org/packages/fixture/anyio-4.16.0-py3-none-any.whl"\n'
+        f'    sha256 "{"2" * 64}"\n'
+        f'  end\n'
+        f'  resource "pyyaml" do\n'
+        f'    url "https://files.pythonhosted.org/packages/fixture/pyyaml-6.0.4-cp314-cp314-macosx_11_0_arm64.whl"\n'
+        f'    sha256 "{"3" * 64}"\n'
+        f'  end\n'
+        if split_mcp
+        else ""
+    )
     return f'''class DeadLetter < Formula
   include Language::Python::Virtualenv
   url "https://files.pythonhosted.org/packages/fixture/dead_letter-{version}.tar.gz"
@@ -55,7 +72,7 @@ def formula_text(version=VERSION):
     url "https://files.pythonhosted.org/packages/fixture/six-1.17.0-py3-none-any.whl"
     sha256 "{'d' * 64}"
   end
-  def install
+{mcp_resources}  def install
 {remove_ui}  end
 end
 '''
@@ -134,7 +151,8 @@ def add_plugin(client, version, launcher, pin=VERSION):
             "ref": f"plugin-v{version}", "sha": SHA}}]}))
     client.add_file(e.REPO, "plugin/.claude-plugin/plugin.json", json.dumps({"version": version}))
     client.add_file(e.REPO, "plugin/.mcp.json", json.dumps({"mcpServers": {"dead-letter": launcher}}))
-    client.add_file(e.REPO, "plugin/pyproject.toml", f'[project]\ndependencies = ["dead-letter=={pin}"]\n')
+    dep = f"dead-letter[mcp]=={pin}" if tuple(map(int, pin.split("."))) >= (0, 6, 0) else f"dead-letter=={pin}"
+    client.add_file(e.REPO, "plugin/pyproject.toml", f'[project]\ndependencies = ["{dep}"]\n')
 
 
 def fixture(pin=VERSION, tap_version=VERSION, ard_version=VERSION):
@@ -283,10 +301,20 @@ class StatusTests(unittest.TestCase):
 
     def test_locked_project_launcher_reads_the_published_project_pin(self):
         self.client.add_file(e.REPO, "plugin/.mcp.json", json.dumps({"mcpServers": {"dead-letter": LAUNCHER}}))
-        self.client.add_file(e.REPO, "plugin/pyproject.toml", f'[project]\ndependencies = ["dead-letter=={VERSION}"]\n')
+        self.client.add_file(e.REPO, "plugin/pyproject.toml", f'[project]\ndependencies = ["dead-letter[mcp]=={VERSION}"]\n')
         row = self.report()["channels"]["plugin-marketplace"]
         self.assertEqual(row["status"], "verified")
         self.assertEqual(row["evidence"]["runtime_pin"], VERSION)
+
+    def test_locked_project_launcher_rejects_bare_pin_for_split_release_and_accepts_historical_bare_pin(self):
+        self.client.add_file(e.REPO, "plugin/.mcp.json", json.dumps({"mcpServers": {"dead-letter": LAUNCHER}}))
+        self.client.add_file(e.REPO, "plugin/pyproject.toml", f'[project]\ndependencies = ["dead-letter=={VERSION}"]\n')
+        self.assertEqual(self.report()["channels"]["plugin-marketplace"]["status"], "conflicting")
+
+        self.client, _, _ = fixture(pin="0.5.0")
+        row = self.report()["channels"]["plugin-marketplace"]
+        self.assertEqual(row["status"], "deferred")
+        self.assertEqual(row["evidence"]["runtime_pin"], "0.5.0")
 
     def test_locked_project_launcher_rejects_floating_pin(self):
         self.client.add_file(e.REPO, "plugin/.mcp.json", json.dumps({"mcpServers": {"dead-letter": LAUNCHER}}))
@@ -394,7 +422,7 @@ class StatusTests(unittest.TestCase):
                     with self.assertRaisesRegex(e.Conflict, "UI entrypoint"):
                         e.formula(text.replace(REMOVE_UI, ""))
                 else:
-                    with self.assertRaisesRegex(e.Conflict, "core MCP entrypoint"):
+                    with self.assertRaisesRegex(e.Conflict, "MCP entrypoint"):
                         e.formula(text)
 
     def test_formula_mcp_test_assertion_depends_on_package_version(self):
@@ -405,8 +433,15 @@ class StatusTests(unittest.TestCase):
                 if version in {"0.4.5", "0.4.6"}:
                     self.assertEqual(e.formula(text)["version"], version)
                 else:
-                    with self.assertRaisesRegex(e.Conflict, "core MCP entrypoint"):
+                    with self.assertRaisesRegex(e.Conflict, "MCP entrypoint"):
                         e.formula(text)
+
+    def test_formula_split_release_requires_mcp_anyio_and_pyyaml_resources(self):
+        for missing in ("mcp", "anyio", "pyyaml"):
+            with self.subTest(missing=missing):
+                text = formula_text("0.6.0").replace(f'resource "{missing}"', 'resource "other-pkg"')
+                with self.assertRaisesRegex(e.Conflict, r"\[mcp\] extra resources"):
+                    e.formula(text)
 
     def test_formula_ui_removal_depends_on_package_version(self):
         for version in ("0.4.5", "0.4.7", "0.5.0", "0.5.10"):
@@ -427,12 +462,15 @@ class StatusTests(unittest.TestCase):
                     e.formula(removing(text, "dead-letter-ui"))
 
     def test_formula_accepts_core_mcp_resources(self):
-        # Resolved core names, including httpx2 (httpx is not a dependency).
-        for name in ("mcp", "mcp-types", "httpx2", "httpcore2", "starlette",
+        # Resolved CLI+MCP resource names, including httpx2 (httpx is not a dependency).
+        for name in ("mcp", "anyio", "mcp-types", "httpx2", "httpcore2", "starlette",
                      "sse-starlette", "uvicorn", "python-multipart"):
             with self.subTest(name=name):
-                text = formula_text().replace('resource "six"', f'resource "{name}"')
+                text = formula_text("0.5.0").replace('resource "six"', f'resource "{name}"')
                 self.assertEqual(e.formula(text)["resources"][0]["name"], name)
+                if name not in {"mcp", "anyio"}:
+                    split_text = formula_text().replace('resource "six"', f'resource "{name}"')
+                    self.assertIn(name, {r["name"] for r in e.formula(split_text)["resources"]})
 
     def test_formula_rejects_optional_resources_and_entrypoint_drift(self):
         for version in ("0.5.0", VERSION):
