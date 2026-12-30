@@ -94,6 +94,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** move `mcp` (`mcp[skills]>=2.4,<3`) and `anyio>=4.10` out of
+  core dependencies into the optional `dead-letter[mcp]` extra, dropping the
+  MCP SDK and its transitive dependency stack (25+ packages) from bare
+  `pip install dead-letter` installs. The `dead-letter-mcp` console script now
+  routes through a lightweight launcher (`dead_letter.backend.mcp_cli:main`)
+  that prints a concise stderr install hint and exits `1` when `[mcp]` is
+  absent (or names the missing submodule on a broken/incompatible MCP install)
+  without masking unrelated import errors. `dead-letter doctor` now reports
+  `mcp_extras` separately (gated on `mcp` first so `dead-letter[cli]` installs
+  that pull in `anyio` via `watchfiles` report `skip` rather than `err`, while
+  also checking `mcp.server.mcpserver` so an incompatible `mcp` 1.x install is
+  reported as `err`). MCPB, Docker, MCP Registry (`server.json`), local
+  Homebrew preparation/verification (`0.6.0+`), and future Claude plugin
+  releases (`0.6.0+`) request `dead-letter[mcp]`.
 - **Breaking:** cleanup is on by default everywhere. `strip_signatures`,
   `strip_tracking_pixels` and `strip_signature_images` now default to `True` in
   `ConvertOptions` (and in `BARE_FLAGS`), as `strip_hidden_text` already did, so
@@ -122,9 +136,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   previews the same result.
 - **Breaking:** `watch` is now a CLI subcommand: to convert a path with that
   exact name, use `dead-letter ./watch` or `dead-letter convert watch`.
-- `dead-letter doctor` checks only the Python version, core dependencies and the
-  `cli` extra. The checks of the UI extra, of the saved Inbox and Cabinet paths
-  and of the experimental analysis setup are gone.
+- `dead-letter doctor` checks only the Python version, core dependencies, and
+  the `cli` and `mcp` extras. The checks of the UI extra, of the saved Inbox
+  and Cabinet paths, and of the experimental analysis setup are gone.
 - Inline the remaining reply-splitting primitives from `mail-parser-reply` into
   `dead_letter.core.text_conversation` and remove `mail-parser-reply` from the
   runtime dependencies, MBOX resume engine fingerprint, `dead-letter doctor`, and

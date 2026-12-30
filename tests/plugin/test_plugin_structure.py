@@ -66,8 +66,20 @@ def test_plugin_project_pins_exact_dead_letter_version():
     project = tomllib.loads((PLUGIN_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     assert len(project["dependencies"]) == 1
     dependency = project["dependencies"][0]
-    match = re.fullmatch(r"dead-letter==(\d+\.\d+\.\d+)", dependency)
-    assert match, f"plugin runtime must use dead-letter==X.Y.Z, got {dependency!r}"
+    match = re.fullmatch(r"dead-letter(\[mcp\])?==(\d+\.\d+\.\d+)", dependency)
+    assert match, f"plugin runtime must use dead-letter==X.Y.Z or dead-letter[mcp]==X.Y.Z, got {dependency!r}"
+    extra, version = match[1], match[2]
+    requires_mcp_extra = tuple(map(int, version.split("."))) >= (0, 6, 0)
+    assert bool(extra) is requires_mcp_extra, (
+        f"plugin pin {dependency!r} disagrees with [mcp] split at 0.6.0"
+    )
     lock = tomllib.loads((PLUGIN_ROOT / "uv.lock").read_text(encoding="utf-8"))
     packages = [package for package in lock["package"] if package["name"] == "dead-letter"]
-    assert len(packages) == 1 and packages[0]["version"] == match[1]
+    assert len(packages) == 1 and packages[0]["version"] == version
+    if requires_mcp_extra:
+        roots = [package for package in lock["package"] if package["name"] == "dead-letter-plugin"]
+        assert len(roots) == 1
+        deps = [d for d in roots[0].get("dependencies", []) if d.get("name") == "dead-letter"]
+        assert len(deps) == 1 and deps[0].get("extra") == ["mcp"]
+        names = {package["name"] for package in lock["package"]}
+        assert {"mcp", "anyio"} <= names

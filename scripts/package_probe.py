@@ -62,6 +62,58 @@ def offline_conversion_probe(fixture: Path) -> None:
     require(BODY in out.markdown, "offline conversion lost the body")
 
 
+def doctor_probe(expected_statuses: dict[str, str]) -> None:
+    """Verify `dead-letter doctor --json` succeeds and reports expected extra states."""
+    result = subprocess.run(
+        [executable("dead-letter"), "doctor", "--json"],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    require(result.returncode == 0, f"doctor --json exited {result.returncode}: {result.stderr}")
+    data = json.loads(result.stdout)
+    observed = {item["name"]: item["status"] for item in data["checks"]}
+    for name, expected in expected_statuses.items():
+        require(observed.get(name) == expected, f"doctor check {name} was {observed.get(name)!r}, expected {expected!r}")
+
+
+def missing_mcp_probe() -> None:
+    """Launching `dead-letter-mcp` without `[mcp]` must fail closed on stderr only."""
+    result = subprocess.run(
+        [executable("dead-letter-mcp")],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, check=False,
+    )
+    require(result.returncode == 1, f"dead-letter-mcp without [mcp] exited {result.returncode}, expected 1")
+    require(result.stdout == "", f"dead-letter-mcp wrote to stdout without [mcp]: {result.stdout!r}")
+    require("dead-letter[mcp]" in result.stderr, f"dead-letter-mcp stderr missing install hint: {result.stderr!r}")
+    require("Traceback" not in result.stderr, f"dead-letter-mcp leaked a traceback: {result.stderr!r}")
+
+
+def mbox_resume_probe() -> None:
+    """Run resumable MBOX conversion twice on clean core to guard `_engine_fingerprint()`."""
+    from dead_letter.core.mbox_import import convert_mbox
+
+    work = Path.cwd() / "mbox-resume-probe"
+    work.mkdir()
+    archive = work / "synthetic.mbox"
+    postmark = b"From sender@example.invalid Thu Jun 11 00:38:38 2020\n"
+    archive.write_bytes(b"".join(
+        postmark + (
+            f"From: sender@example.invalid\nTo: recipient@example.invalid\n"
+            f"Subject: Synthetic Resume {n}\nMIME-Version: 1.0\n"
+            f"Content-Type: text/plain; charset=utf-8\n\n{BODY} ({n})\n\n"
+        ).encode("utf-8")
+        for n in (1, 2)
+    ))
+    out_dir = work / "out"
+    first = list(convert_mbox(archive, output=out_dir, resume=True))
+    require(len(first) == 2 and all(row.success for row in first), f"initial mbox resume failed: {first!r}")
+    require([row.recovery for row in first] == [{"status": "new", "attempt": 1}] * 2,
+            f"unexpected initial recovery metadata: {[row.recovery for row in first]!r}")
+    second = list(convert_mbox(archive, output=out_dir, resume=True))
+    require(len(second) == 2 and all(row.success for row in second), f"resumed mbox run failed: {second!r}")
+    require([row.recovery for row in second] == [{"status": "reused", "attempt": 1}] * 2,
+            f"unexpected resumed recovery metadata: {[row.recovery for row in second]!r}")
+
+
 def cli_probe(fixture: Path) -> None:
     help_result = subprocess.run([executable("dead-letter"), "--help"], capture_output=True, text=True, timeout=30, check=True)
     require("convert" in help_result.stdout, "CLI help is missing convert")
@@ -221,12 +273,15 @@ def main() -> int:
 
     if args.extra == "core":
         offline_conversion_probe(fixture)
-    if args.extra in {"core", "mcp"}:
-        # The MCP SDK is a core dependency; the `mcp` extra is an empty alias.
-        asyncio.run(mcp_probe(fixture))
-
-    if args.extra == "core":
-        for module in ("watchfiles", "fastapi", "tiktoken", "typesafe_sdk"):
+        mbox_resume_probe()
+        missing_mcp_probe()
+        doctor_probe({
+            "python_version": "ok",
+            "core_dependencies": "ok",
+            "cli_extras": "skip",
+            "mcp_extras": "skip",
+        })
+        for module in ("mcp", "anyio", "watchfiles", "fastapi", "tiktoken", "typesafe_sdk"):
             require(importlib.util.find_spec(module) is None, f"core unexpectedly includes {module}")
         for module in ("dead_letter.analysis", "dead_letter.core.snapshot"):
             require(importlib.util.find_spec(module) is None, f"package still ships {module}")
@@ -242,6 +297,25 @@ def main() -> int:
         from dead_letter.backend.watch import WatchManager
         require(callable(watchfiles.watch), "watchfiles surface missing")
         require(callable(WatchManager), "WatchManager surface missing")
+        require(importlib.util.find_spec("mcp") is None, "cli extra unexpectedly includes mcp")
+        # watchfiles brings in anyio; doctor must still skip mcp_extras cleanly,
+        # and dead-letter-mcp must still fail closed with an install hint.
+        doctor_probe({
+            "python_version": "ok",
+            "core_dependencies": "ok",
+            "cli_extras": "ok",
+            "mcp_extras": "skip",
+        })
+        missing_mcp_probe()
+    elif args.extra == "mcp":
+        asyncio.run(mcp_probe(fixture))
+        require(importlib.util.find_spec("watchfiles") is None, "mcp extra unexpectedly includes watchfiles")
+        doctor_probe({
+            "python_version": "ok",
+            "core_dependencies": "ok",
+            "cli_extras": "skip",
+            "mcp_extras": "ok",
+        })
     elif args.extra == "benchmark":
         import tiktoken
         # No downloaded tokenizer data or network access is needed for the probe.

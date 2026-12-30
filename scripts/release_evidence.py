@@ -29,10 +29,12 @@ BOTTLE_BLOCK = re.compile(r'^  bottle do\n(.*?)^  end\n', re.M | re.S)
 BOTTLE_SHA = re.compile(
     r'^    sha256[ \t]+(?:cellar: (?::any_skip_relocation|:any|"[^"\n]+"),[ \t]+)?([a-z0-9_]+):[ \t]+"([0-9a-f]{64})"$'
 )
-# MCP and its transitive dependencies are core since 0.4.7. In uv.lock,
-# MCP uses httpx2; httpx is still optional, as are uvicorn's standard extras.
+# Homebrew installs CLI + MCP (core in 0.4.7-0.5.x; via the `[mcp]` extra
+# from 0.6.0 on). In uv.lock, MCP uses httpx2; httpx is still optional, as are
+# watchfiles (`[cli]`), benchmark/dev tooling, and uvicorn's standard extras.
 OPTIONAL = frozenset({"fastapi", "watchfiles", "httpx", "tiktoken", "typesafe-sdk",
                       "pytest", "pytest-cov", "ruff", "pyright"})
+MCP_EXTRA_SPLIT_VERSION = (0, 6, 0)
 
 
 class Unavailable(ValueError):
@@ -273,6 +275,11 @@ def ships_ui(version: str) -> bool:
     return tuple(map(int, stable(version).split("."))) < (0, 6, 0)
 
 
+def requires_mcp_extra(version: str) -> bool:
+    """Whether a release ships MCP in the optional ``[mcp]`` extra (>= 0.6.0)."""
+    return tuple(map(int, stable(version).split("."))) >= MCP_EXTRA_SPLIT_VERSION
+
+
 def formula(text: str) -> dict:
     """Read this tap's simple literal Ruby layout without ever executing Ruby."""
     if not text.startswith("class DeadLetter < Formula\n"):
@@ -315,10 +322,12 @@ def formula(text: str) -> dict:
     names = [r["name"] for r in resources]
     if len(set(names)) != len(names) or set(names) & (OPTIONAL | {"dead-letter"}):
         raise Conflict("duplicate resources or non-core packages in formula")
-    # MCP became a core dependency in 0.4.7; older tap releases may remove it.
+    # MCP is retained by the tap since 0.4.7 (core in 0.4.7-0.5.x; via [mcp] extra from 0.6.0).
     removes_mcp = 'rm bin/"dead-letter-mcp"' in text or 'refute_path_exists bin/"dead-letter-mcp"' in text
     if tuple(map(int, version.split("."))) >= (0, 4, 7) and removes_mcp:
-        raise Conflict("formula must retain the core MCP entrypoint")
+        raise Conflict("formula must retain the MCP entrypoint")
+    if requires_mcp_extra(version) and not {"mcp", "anyio"} <= set(names):
+        raise Conflict("formula for >=0.6.0 must include the [mcp] extra resources (mcp, anyio)")
     # The UI entrypoint is gone in 0.6.0, where `rm` of the absent file would fail the install.
     removes_ui = 'rm bin/"dead-letter-ui"' in text
     if ships_ui(version) and not removes_ui:

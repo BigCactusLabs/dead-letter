@@ -58,14 +58,11 @@ dependencies = [
   "html-to-markdown>=4.2.1,<5.0",
   "selectolax>=1.0.0,<2",
   "pyyaml>=6.0.2",
-  "mcp>=2.4,<3",
-  "anyio>=4.10",
 ]
 
 [project.optional-dependencies]
 cli = ["watchfiles>=1.0.0"]
-# Compatibility alias: the MCP SDK is a core dependency since 0.4.7.
-mcp = []
+mcp = ["mcp[skills]>=2.4,<3", "anyio>=4.10"]
 benchmark = ["tiktoken>=0.8.0"]
 dev = [
   "dead-letter[cli,mcp,benchmark]",
@@ -87,7 +84,7 @@ Changelog = "https://github.com/BigCactusLabs/dead-letter/blob/main/CHANGELOG.md
 
 [project.scripts]
 dead-letter = "dead_letter.backend.cli:main"
-dead-letter-mcp = "dead_letter.backend.mcp_server:main"
+dead-letter-mcp = "dead_letter.backend.mcp_cli:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

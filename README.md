@@ -94,16 +94,18 @@ brew tap BigCactusLabs/tap
 brew install dead-letter
 ```
 
-**pip** (the MCP SDK is a core dependency; `[mcp]` is kept as a compatibility alias):
+**pip** (`[mcp]` is optional on `main` / planned for the next release; included in `0.5.0` base installs):
 
 ```bash
-pip install dead-letter            # core, CLI, and MCP server
+pip install dead-letter            # core converter and CLI
+pip install 'dead-letter[mcp]'     # core, CLI, and local stdio MCP server
 ```
 
 **pipx** (isolated CLI / MCP install):
 
 ```bash
-pipx install dead-letter            # dead-letter and dead-letter-mcp
+pipx install dead-letter            # dead-letter CLI
+pipx install 'dead-letter[mcp]'     # dead-letter and dead-letter-mcp
 ```
 
 **uvx** (run without a global install):
@@ -120,7 +122,7 @@ Unpinned `uvx` commands use uv's cache and may download Python on first use; see
 ```bash
 git clone https://github.com/BigCactusLabs/dead-letter.git
 cd dead-letter
-uv sync --extra cli --locked     # CLI, MCP server, and watch support (--extra dev for all extras)
+uv sync --extra cli --extra mcp --locked   # CLI, watch support, and MCP server (--extra dev for all extras)
 uv run dead-letter watch inbox/ --output notes/
 ```
 
@@ -262,7 +264,7 @@ claude mcp add dead-letter -- uvx --python 3.12 --from 'dead-letter[mcp]' dead-l
 codex mcp add dead-letter -- uvx --python 3.12 --from 'dead-letter[mcp]' dead-letter-mcp
 ```
 
-**Direct stdio launch:** `uvx --python 3.12 --from 'dead-letter[mcp]' dead-letter-mcp`, or `dead-letter-mcp` after installing the package (`uv run dead-letter-mcp` from a checkout).
+**Direct stdio launch:** `uvx --python 3.12 --from 'dead-letter[mcp]' dead-letter-mcp`, or `dead-letter-mcp` after installing `dead-letter[mcp]` (`uv run --extra mcp dead-letter-mcp` from a checkout).
 
 Email content is treated as untrusted data, never instructions. Verify any new client setup by listing the five tools below and converting a synthetic `.eml`.
 

@@ -149,6 +149,7 @@ synthetic conversion in the actual target client before reporting success.
 
 ```bash
 uvx --python 3.12 dead-letter doctor
+uvx --python 3.12 --from 'dead-letter[mcp]' dead-letter doctor
 ```
 
 For a pinned install, run the corresponding pinned CLI rather than using an

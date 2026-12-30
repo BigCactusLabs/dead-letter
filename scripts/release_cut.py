@@ -542,7 +542,9 @@ def format_cut_report(report: dict, *, as_json: bool = False) -> str:
         if report.get("release_url"):
             lines.append(f"  release:    {report['release_url']}")
     else:
-        lines.append(f"  plugin_pin: dead-letter=={report['plugin_pin']}")
+        pin = report["plugin_pin"]
+        pin_req = f"dead-letter[mcp]=={pin}" if tuple(map(int, pin.split("."))) >= (0, 6, 0) else f"dead-letter=={pin}"
+        lines.append(f"  plugin_pin: {pin_req}")
         if not report["published"]:
             lines.append("  precheck:   --publish verifies PyPI readiness for plugin_pin before tagging")
     if not report["published"]:

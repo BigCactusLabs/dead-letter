@@ -44,6 +44,18 @@ PLUGIN_LAUNCHER = {
 # Plugin releases 0.4.14 and 0.4.15 built a temporary environment on every launch.
 ISOLATED_PLUGIN_ARGS = ["run", "--frozen", "--isolated", "--project", "${CLAUDE_PLUGIN_ROOT}", "dead-letter-mcp"]
 PLUGIN_ENVIRONMENT = re.compile(r'"\$\{CLAUDE_PLUGIN_DATA\}/venv-[^"\n]+"')
+MCP_EXTRA_SPLIT_VERSION = (0, 6, 0)
+
+
+def requires_mcp_extra(version: str) -> bool:
+    """Whether ``version`` ships MCP in the optional ``[mcp]`` extra (>= 0.6.0)."""
+    return tuple(map(int, stable(version).split("."))) >= MCP_EXTRA_SPLIT_VERSION
+
+
+def plugin_requirement(pin: str) -> str:
+    """Canonical plugin/pyproject.toml dependency for exact package ``pin``."""
+    pin = stable(pin)
+    return f"dead-letter[mcp]=={pin}" if requires_mcp_extra(pin) else f"dead-letter=={pin}"
 
 
 def plugin_environment(plugin_version: str) -> dict[str, str]:
@@ -83,10 +95,19 @@ def one(items: list, label: str):
 def launcher_pin(data: dict) -> str:
     """Read the exact runtime pin from the plugin's uv project."""
     pin = one(data["project"]["dependencies"], "plugin runtime dependency")
-    prefix = "dead-letter=="
-    if not isinstance(pin, str) or not pin.startswith(prefix):
-        raise ValueError("plugin/pyproject.toml must use an exact dead-letter==X.Y.Z pin without extras")
-    return stable(pin[len(prefix):])
+    if not isinstance(pin, str):
+        raise ValueError("plugin/pyproject.toml must use an exact dead-letter pin")
+    for prefix, expects_extra in (("dead-letter[mcp]==", True), ("dead-letter==", False)):
+        if pin.startswith(prefix):
+            version = stable(pin[len(prefix):])
+            if requires_mcp_extra(version) != expects_extra:
+                expected = plugin_requirement(version)
+                raise ValueError(f"plugin/pyproject.toml must pin {expected} for dead-letter {version}")
+            return version
+    raise ValueError(
+        "plugin/pyproject.toml must use an exact dead-letter==X.Y.Z (<0.6.0) "
+        "or dead-letter[mcp]==X.Y.Z (>=0.6.0) pin"
+    )
 
 
 def utc_timestamp(value: str) -> datetime:
@@ -111,8 +132,9 @@ def plugin_lock(sources: dict[str, str], pin: str, *, locked: bool = True) -> No
     project = tomllib.loads(sources["plugin/pyproject.toml"])
     if project["project"]["name"] != "dead-letter-plugin" or project.get("tool", {}).get("uv", {}).get("package") is not False:
         raise ValueError("plugin/pyproject.toml must be the unpackaged dead-letter-plugin project")
-    if project["project"]["dependencies"] != [f"dead-letter=={pin}"]:
-        raise ValueError(f"plugin/pyproject.toml dependency must be exactly dead-letter=={pin}")
+    expected_req = plugin_requirement(pin)
+    if project["project"]["dependencies"] != [expected_req]:
+        raise ValueError(f"plugin/pyproject.toml dependency must be exactly {expected_req}")
     if not locked:
         return
     packages = tomllib.loads(sources["plugin/uv.lock"])["package"]
@@ -122,6 +144,39 @@ def plugin_lock(sources: dict[str, str], pin: str, *, locked: bool = True) -> No
     locked_package = one([p for p in packages if p["name"] == "dead-letter"], "plugin lock dead-letter entry")
     if locked_package.get("source") != {"registry": "https://pypi.org/simple"} or locked_package["version"] != pin:
         raise ValueError(f"plugin/uv.lock must lock PyPI dead-letter {pin}; run uv lock --upgrade --directory plugin")
+    root_deps = [d for d in root.get("dependencies", []) if isinstance(d, dict) and d.get("name") == "dead-letter"]
+    if requires_mcp_extra(pin):
+        dep = one(root_deps, "plugin lock dead-letter dependency")
+        if dep.get("extra") != ["mcp"]:
+            raise ValueError(
+                f"plugin/uv.lock must activate the [mcp] extra for dead-letter {pin}; "
+                "run uv lock --upgrade --directory plugin"
+            )
+        requires_dist = root.get("metadata", {}).get("requires-dist")
+        if not isinstance(requires_dist, list):
+            raise ValueError(
+                f"plugin/uv.lock metadata must record requires-dist for dead-letter[mcp]=={pin}; "
+                "run uv lock --upgrade --directory plugin"
+            )
+        dist = one(
+            [d for d in requires_dist if isinstance(d, dict) and d.get("name") == "dead-letter"],
+            "plugin lock requires-dist dead-letter entry",
+        )
+        if dist.get("extras") != ["mcp"] or dist.get("specifier") != f"=={pin}":
+            raise ValueError(
+                f"plugin/uv.lock metadata must record dead-letter[mcp]=={pin}; "
+                "run uv lock --upgrade --directory plugin"
+            )
+        package_names = {p.get("name") for p in packages}
+        for required_pkg in ("mcp", "anyio"):
+            if required_pkg not in package_names:
+                raise ValueError(
+                    f"plugin/uv.lock for dead-letter {pin} is missing required [mcp] package {required_pkg!r}"
+                )
+    else:
+        for dep in root_deps:
+            if dep.get("extra"):
+                raise ValueError(f"plugin/uv.lock for pre-split dead-letter {pin} must not activate extras")
 
 
 def check(sources: dict[str, str], *, locked: bool = True) -> dict[str, str]:
@@ -269,7 +324,10 @@ def prepare_plugin(sources: dict[str, str], plugin_version: str, pin: str | None
     result["plugin/.mcp.json"] = PLUGIN_ENVIRONMENT.sub(
         lambda _: json.dumps(plugin_environment(plugin_version)["UV_PROJECT_ENVIRONMENT"]), sources["plugin/.mcp.json"], count=1)
     result["plugin/pyproject.toml"] = replace_once(
-        sources["plugin/pyproject.toml"], r'^dependencies = \["dead-letter==[^"\n]+"\]$', f'dependencies = ["dead-letter=={pin}"]')
+        sources["plugin/pyproject.toml"],
+        r'^dependencies = \["dead-letter(?:\[mcp\])?==[^"\n]+"\]$',
+        f'dependencies = ["{plugin_requirement(pin)}"]',
+    )
     check(result, locked=False)
     return result
 

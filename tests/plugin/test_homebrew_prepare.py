@@ -26,10 +26,22 @@ VERSION = "1.2.3"
 BODY = b"synthetic wheel; never imported or installed"
 WHEEL_HASH = hashlib.sha256(BODY).hexdigest()
 WHEEL = "six-1.17.0-py3-none-any.whl"
+MCP_WHEEL = "mcp-2.4.0-py3-none-any.whl"
+ANYIO_WHEEL = "anyio-4.16.0-py3-none-any.whl"
 BASE_URL = "https://files.pythonhosted.org/packages/fixture/"
 NOW = datetime(2026, 9, 21, 16, 0, tzinfo=timezone.utc)
 DIST = {"url": BASE_URL + f"dead_letter-{VERSION}-py3-none-any.whl", "digests": {"sha256": "b" * 64},
         "upload_time_iso_8601": (NOW - timedelta(days=2)).isoformat()}
+MCP_RESOURCE_BLOCKS = (
+    f'  resource "mcp" do\n'
+    f'    url "{BASE_URL}{MCP_WHEEL}"\n'
+    f'    sha256 "{WHEEL_HASH}"\n'
+    f'  end\n'
+    f'  resource "anyio" do\n'
+    f'    url "{BASE_URL}{ANYIO_WHEEL}"\n'
+    f'    sha256 "{WHEEL_HASH}"\n'
+    f'  end\n'
+)
 TEXT = f'''class DeadLetter < Formula
   include Language::Python::Virtualenv
   url "{BASE_URL}dead_letter-0.4.5.tar.gz"
@@ -41,7 +53,7 @@ TEXT = f'''class DeadLetter < Formula
     url "{BASE_URL}{WHEEL}"
     sha256 "{WHEEL_HASH}"
   end
-  def install
+{MCP_RESOURCE_BLOCKS}  def install
     resources.each do |r|
       r.stage do
         venv.pip_install Dir["*.whl"].first || Pathname.pwd
@@ -61,13 +73,26 @@ end
 
 class PublicMetadata:
     def __init__(self):
-        self.document = {"info": {"name": "six", "version": "1.17.0"}, "urls": [
-            {"filename": WHEEL, "url": BASE_URL + WHEEL, "digests": {"sha256": WHEEL_HASH}, "yanked": False}]}
+        self.documents = {
+            "https://pypi.org/pypi/six/1.17.0/json": {
+                "info": {"name": "six", "version": "1.17.0"},
+                "urls": [{"filename": WHEEL, "url": BASE_URL + WHEEL, "digests": {"sha256": WHEEL_HASH}, "yanked": False}],
+            },
+            "https://pypi.org/pypi/mcp/2.4.0/json": {
+                "info": {"name": "mcp", "version": "2.4.0"},
+                "urls": [{"filename": MCP_WHEEL, "url": BASE_URL + MCP_WHEEL, "digests": {"sha256": WHEEL_HASH}, "yanked": False}],
+            },
+            "https://pypi.org/pypi/anyio/4.16.0/json": {
+                "info": {"name": "anyio", "version": "4.16.0"},
+                "urls": [{"filename": ANYIO_WHEEL, "url": BASE_URL + ANYIO_WHEEL, "digests": {"sha256": WHEEL_HASH}, "yanked": False}],
+            },
+        }
+        self.document = self.documents["https://pypi.org/pypi/six/1.17.0/json"]
 
     def json(self, url):
-        if url != "https://pypi.org/pypi/six/1.17.0/json":
+        if url not in self.documents:
             raise AssertionError("unexpected public request: " + url)
-        return deepcopy(self.document)
+        return deepcopy(self.documents[url])
 
 
 class HomebrewTests(unittest.TestCase):
@@ -145,7 +170,12 @@ class HomebrewTests(unittest.TestCase):
             self.assertEqual(command[command.index("--python-version") + 1], "3.14")
             self.assertEqual(command[command.index("--implementation") + 1], "cp")
             self.assertIn("six==1.17.0", command)
-            (Path(command[command.index("--dest") + 1]) / self.downloaded_wheel).write_bytes(BODY)
+            dest = Path(command[command.index("--dest") + 1])
+            (dest / self.downloaded_wheel).write_bytes(BODY)
+            if "mcp==2.4.0" in command:
+                (dest / MCP_WHEEL).write_bytes(BODY)
+            if "anyio==4.16.0" in command:
+                (dest / ANYIO_WHEEL).write_bytes(BODY)
             return ""
         if command[:2] == ["brew", "style"]:
             if self.fail_style:
@@ -172,9 +202,12 @@ class HomebrewTests(unittest.TestCase):
     def test_default_plan_has_no_execution_and_no_publish(self):
         with patch.object(h, "run", side_effect=AssertionError("must not run")):
             recipe = h.plan(VERSION, DIST)
+            legacy = h.plan("0.5.0", {**DIST, "url": BASE_URL + "dead_letter-0.5.0-py3-none-any.whl"})
         self.assertIn("--write-only", recipe["commands"]["bump"])
-        self.assertIn("--python-package-name=dead-letter", recipe["commands"]["bump"])
-        self.assertIn("--package-name=dead-letter", recipe["commands"]["fallback"])
+        self.assertIn("--python-package-name=dead-letter[mcp]", recipe["commands"]["bump"])
+        self.assertIn("--package-name=dead-letter[mcp]", recipe["commands"]["fallback"])
+        self.assertIn("--python-package-name=dead-letter", legacy["commands"]["bump"])
+        self.assertIn("--package-name=dead-letter", legacy["commands"]["fallback"])
         self.assertNotIn("--commit", recipe["commands"]["bump"])
         # Homebrew 7 audits the intermediate sdist formula; the wheel layout is
         # checked afterward by brew style and the native install checklist.
@@ -305,7 +338,17 @@ class HomebrewTests(unittest.TestCase):
         self.assertFalse(any("push" in c or "commit" in c or c[:2] == ["gh", "pr"] for c, _ in self.calls))
         body = (self.output / "pr-body.md").read_text()
         self.assertIn("- [ ]", body)
+        self.assertIn("`dead-letter[mcp]` resource graph", body)
         self.assertIn("`dead-letter-ui` is not shipped in this release.", body)
+
+    def test_prepare_rejects_core_only_resources_for_split_release(self):
+        core_only = TEXT.replace(MCP_RESOURCE_BLOCKS, "")
+        self.path.write_text(core_only, encoding="utf-8")
+        subprocess.run(["git", "commit", "-am", "core only baseline"], cwd=self.tap, check=True, capture_output=True)
+        with self.assertRaisesRegex(Conflict, r"\[mcp\] extra resources"):
+            self.prepare()
+        self.assertEqual(self.path.read_text(), core_only)
+        self.assertFalse(self.output.exists())
 
     def test_ui_removal_follows_the_target_version(self):
         for version, removes_ui in (("0.4.5", True), ("0.5.0", True), ("0.5.10", True),
@@ -583,10 +626,15 @@ class HomebrewVerifyTests(unittest.TestCase):
             "prefix": str(self.prefix),
             "installed_versions": "",
             "fail_brew": [],
-            "doctor_exit": 1,
+            "doctor_exit": 0,
             "doctor_stdout": json.dumps({
                 "version": VERSION,
-                "checks": [{"name": "ui_extras", "status": "err"}],
+                "checks": [
+                    {"name": "python_version", "status": "ok"},
+                    {"name": "core_dependencies", "status": "ok"},
+                    {"name": "cli_extras", "status": "skip"},
+                    {"name": "mcp_extras", "status": "ok"},
+                ],
             }),
             "mcp_tools": sorted(PUBLISHED_TOOLS),
         }
@@ -694,15 +742,59 @@ for raw in sys.stdin:
             self.assertEqual(call["no_auto_update"], "1")
             self.assertEqual(call["no_analytics"], "1")
 
-    def test_doctor_nonzero_exit_with_valid_json_passes_and_reinstall_selected(self):
-        self.state["installed_versions"] = f"dead-letter {VERSION}"
+    def test_doctor_nonzero_exit_passes_for_legacy_version_and_reinstall_selected(self):
+        self.state["installed_versions"] = "dead-letter 0.5.0"
         self.state["doctor_exit"] = 1
+        self.state["doctor_stdout"] = json.dumps({
+            "version": "0.5.0",
+            "checks": [{"name": "ui_extras", "status": "err"}],
+        })
         self._write_state()
-        report = self._run_verify(version=VERSION)
+        report = self._run_verify(version="0.5.0")
         self.assertEqual(report["exit_code"], 0)
         by_name = {c["name"]: c for c in report["checks"]}
         self.assertEqual(by_name["doctor-json"]["status"], "passed")
         self.assertEqual(by_name["brew-install"]["command"], ["brew", "reinstall", "--build-from-source", hv.BREW_NAME])
+
+    def test_doctor_split_release_requires_exit_zero_and_ok_mcp_extras(self):
+        for label, exit_code, checks, fragment in (
+            (
+                "nonzero_exit",
+                1,
+                [
+                    {"name": "core_dependencies", "status": "ok"},
+                    {"name": "mcp_extras", "status": "ok"},
+                ],
+                "exited 1",
+            ),
+            (
+                "skipped_mcp_extras",
+                0,
+                [
+                    {"name": "core_dependencies", "status": "ok"},
+                    {"name": "mcp_extras", "status": "skip"},
+                ],
+                "mcp_extras",
+            ),
+            (
+                "broken_core",
+                0,
+                [
+                    {"name": "core_dependencies", "status": "err"},
+                    {"name": "mcp_extras", "status": "ok"},
+                ],
+                "core_dependencies",
+            ),
+        ):
+            with self.subTest(label=label):
+                self.state["doctor_exit"] = exit_code
+                self.state["doctor_stdout"] = json.dumps({"version": VERSION, "checks": checks})
+                self._write_state()
+                report = self._run_verify(version=VERSION)
+                self.assertEqual(report["exit_code"], 1)
+                by_name = {c["name"]: c for c in report["checks"]}
+                self.assertEqual(by_name["doctor-json"]["status"], "failed")
+                self.assertIn(fragment, by_name["doctor-json"]["detail"])
 
     def test_ui_present_fails_ui_absent(self):
         ui_bin = self.prefix_bin / "dead-letter-ui"

@@ -473,12 +473,10 @@ name = "dead-letter"
 version = "0.5.0"
 source = { editable = "." }
 dependencies = [
-    { name = "anyio" },
     { name = "html-to-markdown" },
     { name = "icalendar" },
     { name = "idna" },
     { name = "mail-parser" },
-    { name = "mcp" },
     { name = "nh3" },
     { name = "pyyaml" },
     { name = "selectolax" },
@@ -492,8 +490,10 @@ cli = [
     { name = "watchfiles" },
 ]
 dev = [
+    { name = "anyio" },
     { name = "hypothesis" },
     { name = "markdown-it-py" },
+    { name = "mcp", extra = ["skills"] },
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-cov" },
@@ -502,10 +502,14 @@ dev = [
     { name = "tiktoken" },
     { name = "watchfiles" },
 ]
+mcp = [
+    { name = "anyio" },
+    { name = "mcp", extra = ["skills"] },
+]
 
 [package.metadata]
 requires-dist = [
-    { name = "anyio", specifier = ">=4.10" },
+    { name = "anyio", marker = "extra == 'mcp'", specifier = ">=4.10" },
     { name = "dead-letter", extras = ["cli", "mcp", "benchmark"], marker = "extra == 'dev'" },
     { name = "html-to-markdown", specifier = ">=4.2.1,<5.0" },
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.100" },
@@ -513,7 +517,7 @@ requires-dist = [
     { name = "idna", specifier = ">=3.14" },
     { name = "mail-parser", specifier = ">=4.19.0" },
     { name = "markdown-it-py", marker = "extra == 'dev'", specifier = ">=4.0.0" },
-    { name = "mcp", specifier = ">=2.4,<3" },
+    { name = "mcp", extras = ["skills"], marker = "extra == 'mcp'", specifier = ">=2.4,<3" },
     { name = "nh3", specifier = ">=0.2.20" },
     { name = "pyright", marker = "extra == 'dev'", specifier = ">=1.1.390" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.0.3" },
@@ -780,6 +784,11 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/41/05/35f6937746fb272bafd1b0b2cabf497babadfec71c3e6bbbff812aa387a0/mcp-2.4.0.tar.gz", hash = "sha256:d34b032a711ba9228d8e313bdb5d3c47faaeee5e8af0a837e232e6aeb8e126bf", size = 5013946, upload-time = "2026-12-18T23:43:55.919Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/46/42/90d1c636f34f05596c35acbc32065f0858de7d4aa266a73c4048e15fbff3/mcp-2.4.0-py3-none-any.whl", hash = "sha256:17eaeb940d1f8e379b9fd18af621f33cfcafc6928a17b28bfe51285c58565875", size = 513392, upload-time = "2026-12-18T23:43:52.174Z" },
+]
+
+[package.optional-dependencies]
+skills = [
+    { name = "pyyaml" },
 ]
 
 [[package]]

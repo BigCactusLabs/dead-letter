@@ -199,11 +199,17 @@ identifies the exact artifact, rejecting editable or index-substituted
 installs. Set `TMPDIR` outside the checkout when overriding the system default.
 
 All profiles exercise CLI help and synthetic conversion, entrypoint metadata,
-and source preservation. Core verifies optional stacks did not leak in and,
-like the empty `mcp` compatibility extra, runs a bounded MCP stdio session plus
-conversion (the MCP SDK is a core dependency); extras exercise watchfiles
-and a tokenizer without remote
-vocabulary downloads. A stdio handshake is not a GUI install test.
+and source preservation. Core (from both wheel and sdist) verifies optional
+stacks (including `mcp` and `anyio`) did not leak in, runs `dead-letter doctor --json`
+(with `cli_extras` and `mcp_extras` skipped), checks that launching
+`dead-letter-mcp` fails closed on stderr with an install hint, and runs
+`convert_mbox(..., resume=True)` twice to verify `_engine_fingerprint()` has no
+hidden non-core dependencies. The `mcp` profile runs a bounded MCP stdio
+session, conversion, Skills-over-MCP checks, and `doctor --json` (`mcp_extras`
+`ok`); the `cli` profile exercises `watchfiles` and verifies `doctor --json`
+reports `cli_extras` `ok` and `mcp_extras` `skip` even with `anyio` present;
+`benchmark` exercises a tokenizer without remote vocabulary downloads. A stdio
+handshake is not a GUI install test.
 
 Core, from both the wheel and the sdist, also converts the synthetic message
 with `convert_bytes()` while Python's `socket` entry points (`socket`, `connect`,
