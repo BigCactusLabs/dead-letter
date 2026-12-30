@@ -478,7 +478,6 @@ dependencies = [
     { name = "idna" },
     { name = "mail-parser" },
     { name = "nh3" },
-    { name = "pyyaml" },
     { name = "selectolax" },
 ]
 
@@ -498,6 +497,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-xdist" },
+    { name = "pyyaml" },
     { name = "ruff" },
     { name = "tiktoken" },
     { name = "watchfiles" },
@@ -523,7 +523,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=9.0.3" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0.0" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6.0" },
-    { name = "pyyaml", specifier = ">=6.0.2" },
+    { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6.0.2" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.15.14" },
     { name = "selectolax", specifier = ">=1.0.0,<2" },
     { name = "tiktoken", marker = "extra == 'benchmark'", specifier = ">=0.8.0" },

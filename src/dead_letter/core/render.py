@@ -8,8 +8,7 @@ import re
 from collections.abc import Iterator
 from typing import cast
 
-import yaml
-
+from dead_letter.core._yaml import dump_yaml
 from dead_letter.core.forwarding import parse_forward_headers
 from dead_letter.core._unicode_hidden import clean_text
 from dead_letter.core.code_fences import _LINE_END_RE
@@ -44,35 +43,6 @@ _SECTION_KINDS = _FORWARD_KINDS | {ZoneKind.QUOTED}
 # A reply zone holding only Outlook's separator line, which the plain-text
 # reply parser splits off ahead of the From/Sent block it introduces.
 _SEPARATOR_ONLY_RE = re.compile(r"\\?-{3,}[ \t]*Original Message[ \t]*-{3,}", re.IGNORECASE)
-_YAML_DUMPER = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
-# LibYAML and the pure-Python emitter have different printable-character tables
-# (LibYAML escapes everything above U+FFFF, NEL and CR differently), so the C
-# output is used only when it holds nothing but characters both emit verbatim
-# and no escaped double-quoted scalar.
-_YAML_C_UNSAFE_RE = re.compile(r'[\\"]|[^\x20-\x7e\n\u00a0-\ud7ff\ue000-\ufefe\uff00-\ufffd]')
-# Every character YAML 1.1 or str.splitlines() treats as a line break. The
-# emitters write NEL, LS, PS and newlines raw inside plain or single-quoted
-# scalars, where a loader folds them (NEL becomes a space) and line-based
-# readers see the value split across lines; double-quoted style escapes them.
-_YAML_LINE_BREAK_RE = re.compile("[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
-
-
-def _represent_str(dumper: yaml.SafeDumper, value: str) -> yaml.ScalarNode:
-    if _YAML_LINE_BREAK_RE.search(value) is not None:
-        return dumper.represent_scalar("tag:yaml.org,2002:str", value, style='"')
-    return dumper.represent_str(value)
-
-
-class _SafeFrontMatterDumper(yaml.SafeDumper):
-    """SafeDumper that double-quotes strings holding a line-break character."""
-
-
-class _CFrontMatterDumper(_YAML_DUMPER):  # type: ignore[misc,valid-type]
-    """The C (or fallback) SafeDumper with the same string representation."""
-
-
-_SafeFrontMatterDumper.add_representer(str, _represent_str)
-_CFrontMatterDumper.add_representer(str, _represent_str)
 
 
 def render_markdown(
@@ -632,30 +602,8 @@ def _escaped_metadata(zone: Zone, key: str) -> str | None:
 
 def serialize_markdown(rendered: RenderedMarkdown) -> str:
     """Serialize a rendered markdown object to final document text."""
-    yaml_block = None
-    if _YAML_DUMPER is not yaml.SafeDumper:
-        try:
-            yaml_block = yaml.dump(
-                rendered.front_matter,
-                Dumper=_CFrontMatterDumper,
-                sort_keys=False,
-                allow_unicode=True,
-            )
-        except UnicodeEncodeError:
-            # LibYAML's CSafeDumper rejects lone surrogates (e.g. surrogateescape filenames
-            # or malformed address octets); the pure-Python SafeDumper escapes them.
-            yaml_block = None
-        if yaml_block is not None and _YAML_C_UNSAFE_RE.search(yaml_block) is not None:
-            yaml_block = None
-    if yaml_block is None:
-        yaml_block = yaml.dump(
-            rendered.front_matter,
-            Dumper=_SafeFrontMatterDumper,
-            sort_keys=False,
-            allow_unicode=True,
-        )
     # Only the emitter's final newline: a last value may end in Unicode whitespace.
-    yaml_block = yaml_block.removesuffix("\n")
+    yaml_block = dump_yaml(rendered.front_matter).removesuffix("\n")
     body = rendered.body.strip()
 
     if body:

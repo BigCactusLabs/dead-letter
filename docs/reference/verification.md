@@ -200,7 +200,7 @@ installs. Set `TMPDIR` outside the checkout when overriding the system default.
 
 All profiles exercise CLI help and synthetic conversion, entrypoint metadata,
 and source preservation. Core (from both wheel and sdist) verifies optional
-stacks (including `mcp` and `anyio`) did not leak in, runs `dead-letter doctor --json`
+stacks (including `mcp`, `anyio`, and `yaml`) did not leak in, runs `dead-letter doctor --json`
 (with `cli_extras` and `mcp_extras` skipped), checks that launching
 `dead-letter-mcp` fails closed on stderr with an install hint, and runs
 `convert_mbox(..., resume=True)` twice to verify `_engine_fingerprint()` has no

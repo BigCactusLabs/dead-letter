@@ -31,7 +31,6 @@ CORE_DISTRIBUTIONS = {
     "nh3": "nh3",
     "html-to-markdown": "html_to_markdown",
     "selectolax": "selectolax",
-    "pyyaml": "yaml",
 }
 CLI_DISTRIBUTIONS = {"watchfiles": "watchfiles"}
 MCP_DISTRIBUTIONS = {"mcp": "mcp", "anyio": "anyio"}
@@ -42,6 +41,7 @@ UNPROBED_EXTRAS = {
         "dead-letter",
         "hypothesis",
         "markdown-it-py",
+        "pyyaml",
         "pytest",
         "pytest-cov",
         "pytest-xdist",
@@ -88,7 +88,7 @@ def test_check_core_dependencies_ok() -> None:
     assert "importable" in result.message
 
 
-@pytest.mark.parametrize("missing", ["nh3", "idna", "yaml"])
+@pytest.mark.parametrize("missing", ["nh3", "idna", "selectolax"])
 def test_check_core_dependencies_missing(monkeypatch: pytest.MonkeyPatch, missing: str) -> None:
     original_import = importlib.import_module
 
@@ -193,6 +193,17 @@ def test_check_mcp_extras_errors_on_incompatible_mcp_version(
     assert result.status == "err"
     assert "incompatible or incomplete mcp install" in result.message
     assert result.fix == "pip install --upgrade 'dead-letter[mcp]'"
+
+
+def test_check_mcp_extras_errors_when_skills_pyyaml_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Simulates `pip install dead-letter mcp` without `[skills]` (PyYAML missing).
+    _fail_import(monkeypatch, "yaml", ModuleNotFoundError("No module named 'yaml'", name="yaml"))
+    result = check_mcp_extras()
+    assert result.status == "err"
+    assert "pyyaml missing" in result.message
+    assert result.fix == "pip install 'dead-letter[mcp]'"
 
 
 def test_core_imports_cover_pyproject_dependencies() -> None:

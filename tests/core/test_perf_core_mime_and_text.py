@@ -7,7 +7,6 @@ from email import policy
 from email.message import EmailMessage, Message
 from email.parser import BytesParser
 from pathlib import Path
-import re
 import time
 from types import SimpleNamespace
 
@@ -365,10 +364,12 @@ def test_core02_embedded_rfc822_outer_body_isolation_preserved(tmp_path: Path) -
     assert parsed.attachment_parts[0].content_type == "message/rfc822"
 
 
-# --- CORE-12: CSafeDumper front matter serialization parity ---
+# --- CORE-12: Front matter YAML 1.1 + 1.2 serialization parity ---
 
 
-def test_core12_serialize_markdown_matches_safe_dump_on_unicode_multiline_and_specials() -> None:
+def test_core12_serialize_markdown_round_trips_unicode_multiline_and_specials() -> None:
+    from mcp.extensions.skills._frontmatter import parse_frontmatter
+
     parsed = ParsedEmail(
         source=Path("/tmp/café-report.eml"),
         subject='Re: [URGENT] Café ☕ — "quoted" & #tag: 100% --- ok',
@@ -398,22 +399,19 @@ def test_core12_serialize_markdown_matches_safe_dump_on_unicode_multiline_and_sp
         include_all_headers=True,
     )
 
-    assert render_module._YAML_DUMPER is getattr(yaml, "CSafeDumper", yaml.SafeDumper)
-
     serialized = serialize_markdown(rendered)
-    expected_yaml = yaml.safe_dump(
-        rendered.front_matter, sort_keys=False, allow_unicode=True
-    ).strip()
-    assert serialized == f"---\n{expected_yaml}\n---\n\nBody text.\n"
+    block = serialized.split("---\n", 2)[1]
 
-    parsed_front_matter = yaml.safe_load(serialized.split("---\n", 2)[1])
-    assert parsed_front_matter == rendered.front_matter
+    assert serialized.endswith("\n---\n\nBody text.\n")
+    assert block.splitlines() == block.split("\n")[:-1]
+    assert yaml.safe_load(block) == rendered.front_matter
+    assert parse_frontmatter(serialized.encode("utf-8")) == rendered.front_matter
+    assert list(yaml.safe_load(block).keys()) == list(rendered.front_matter.keys())
 
 
-def test_core12_serialize_markdown_handles_lone_surrogates_via_safe_dumper_fallback() -> None:
-    # REV-02 regression: libyaml CSafeDumper raises UnicodeEncodeError on lone
-    # surrogates (e.g. surrogateescape non-UTF-8 filenames or malformed addresses);
-    # serialize_markdown must fall back to pure-Python SafeDumper cleanly.
+def test_core12_serialize_markdown_escapes_lone_surrogates_cleanly() -> None:
+    # REV-02 regression: lone surrogates (e.g. surrogateescape non-UTF-8
+    # filenames or malformed addresses) must be escaped cleanly to valid UTF-8.
     rendered = render_module.RenderedMarkdown(
         front_matter={
             "source": "non-utf8-\udcff.eml",
@@ -423,11 +421,11 @@ def test_core12_serialize_markdown_handles_lone_surrogates_via_safe_dumper_fallb
         body="Body text.",
     )
     serialized = serialize_markdown(rendered)
-    expected_yaml = yaml.safe_dump(
-        rendered.front_matter, sort_keys=False, allow_unicode=True
-    ).strip()
-    assert serialized == f"---\n{expected_yaml}\n---\n\nBody text.\n"
-    assert r"\uDCFF" in serialized or r"\udcff" in serialized.lower()
+    serialized.encode("utf-8")
+    assert r"\uDCFF" in serialized
+    assert r"\uDCFE" in serialized
+    block = serialized.split("---\n", 2)[1]
+    assert yaml.load(block, Loader=yaml.SafeLoader) == rendered.front_matter
 
 
 
@@ -536,17 +534,12 @@ def test_i321_oversized_calendar_keeps_attachment_and_warns(tmp_path: Path) -> N
     assert diagnostics["state"] == "degraded"
 
 
-# --- CORE-12 L1: C fast path must stay byte-identical to yaml.safe_dump ---
+# --- CORE-12 L1: Built-in YAML 1.2 emitter non-BMP and seeded round-trip ---
 
 
-def _expected_document(front_matter: dict, body: str = "Body text.") -> str:
-    expected_yaml = yaml.safe_dump(front_matter, sort_keys=False, allow_unicode=True).strip()
-    return f"---\n{expected_yaml}\n---\n\n{body}\n"
+def test_core12_serialize_markdown_keeps_non_bmp_characters_raw() -> None:
+    from mcp.extensions.skills._frontmatter import parse_frontmatter
 
-
-def test_core12_serialize_markdown_keeps_non_bmp_characters_raw_like_safe_dump() -> None:
-    # LibYAML double-quotes and escapes every character above U+FFFF even with
-    # allow_unicode=True; the pure-Python emitter writes it raw.
     front_matter = {
         "subject": "Lunch \U0001F355 Friday",
         "attachments": ["menu-\U0001F355.pdf", "\U00010348-gothic.txt"],
@@ -554,21 +547,23 @@ def test_core12_serialize_markdown_keeps_non_bmp_characters_raw_like_safe_dump()
     rendered = render_module.RenderedMarkdown(front_matter=front_matter, body="Body text.")
 
     serialized = serialize_markdown(rendered)
+    block = serialized.split("---\n", 2)[1]
 
-    assert serialized == _expected_document(front_matter)
     assert "subject: Lunch \U0001F355 Friday\n" in serialized
     assert "- menu-\U0001F355.pdf\n" in serialized
     assert "\\U0001F355" not in serialized
+    assert yaml.safe_load(block) == front_matter
+    assert parse_frontmatter(serialized.encode("utf-8")) == front_matter
 
 
-# NEL, LS and PS are written raw by safe_dump, which loses NEL on reload; the
-# front matter escapes them instead (tests/core/test_front_matter_line_breaks.py).
 @pytest.mark.parametrize(
     "risky",
     ["\ufeff", "\t", "\r", "\\", '"'],
     ids=["bom", "tab", "cr", "backslash", "double-quote"],
 )
-def test_core12_serialize_markdown_matches_safe_dump_on_emitter_divergent_characters(risky: str) -> None:
+def test_core12_serialize_markdown_round_trips_emitter_divergent_characters(risky: str) -> None:
+    from mcp.extensions.skills._frontmatter import parse_frontmatter
+
     front_matter = {
         "subject": f"before {risky} after",
         "headers": {f"X-Key{risky}Name": f"{risky}leading", "plain": f"trailing{risky}"},
@@ -577,8 +572,13 @@ def test_core12_serialize_markdown_matches_safe_dump_on_emitter_divergent_charac
     rendered = render_module.RenderedMarkdown(front_matter=front_matter, body="Body text.")
 
     serialized = serialize_markdown(rendered)
+    block = serialized.split("---\n", 2)[1]
 
-    assert serialized == _expected_document(front_matter)
+    assert block.splitlines() == block.split("\n")[:-1]
+    assert yaml.load(block, Loader=yaml.SafeLoader) == front_matter
+    if hasattr(yaml, "CSafeLoader"):
+        assert yaml.load(block, Loader=yaml.CSafeLoader) == front_matter
+    assert parse_frontmatter(serialized.encode("utf-8")) == front_matter
 
 
 def test_core12_convert_writes_encoded_emoji_subject_unescaped(tmp_path: Path) -> None:
@@ -607,21 +607,10 @@ def test_core12_convert_writes_encoded_emoji_subject_unescaped(tmp_path: Path) -
     assert "subject: Lunch \U0001F355 Friday" in front_matter_lines
 
 
-_LINE_BREAK_RE = re.compile("[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]")
-
-
-def _has_line_break(value: object) -> bool:
-    if isinstance(value, str):
-        return _LINE_BREAK_RE.search(value) is not None
-    if isinstance(value, dict):
-        return any(_has_line_break(key) or _has_line_break(item) for key, item in value.items())
-    if isinstance(value, list):
-        return any(_has_line_break(item) for item in value)
-    return False
-
-
-def test_core12_serialize_markdown_matches_safe_dump_on_seeded_generated_mappings() -> None:
+def test_core12_serialize_markdown_round_trips_seeded_generated_mappings_in_yaml_11_and_12() -> None:
     import random
+
+    from mcp.extensions.skills._frontmatter import parse_frontmatter
 
     rng = random.Random(20261204)
     pool = list("abc XYZ:-#',[]{}&*!|>%@`?=~.<") + [
@@ -632,7 +621,7 @@ def test_core12_serialize_markdown_matches_safe_dump_on_seeded_generated_mapping
     ]
     words = [
         "Re:", "FW:", "invoice", "caf\u00e9", "\u4e2d\u6587\u90ae\u4ef6", "e\u0301t\u0301e\u0301",
-        "2026-12-04", "null", "true", "- item", "a: b", "#tag", "x" * 90,
+        "2026-12-04", "null", "true", "1e3", "3900e128", "- item", "a: b", "#tag", "x" * 90,
         "\u65e5\u672c\u8a9e" * 20, "\u00fc" * 70, "wrap " * 30, "Lunch \U0001F355",
     ]
 
@@ -654,37 +643,39 @@ def test_core12_serialize_markdown_matches_safe_dump_on_seeded_generated_mapping
             "none": None,
         }
         rendered = render_module.RenderedMarkdown(front_matter=front_matter, body="Body text.")
-        expected = _expected_document(front_matter)
         serialized = serialize_markdown(rendered)
-        if not _has_line_break(front_matter):
-            assert serialized == expected, repr(front_matter)
-        else:
-            # Values holding a line break are double-quoted and escaped instead.
-            block = serialized.split("---\n", 2)[1]
-            assert yaml.safe_load(block) == front_matter, repr(front_matter)
-            assert block.splitlines() == block.split("\n")[:-1], repr(front_matter)
-        if "\\" not in expected and '"' not in expected:
+        block = serialized.split("---\n", 2)[1]
+        assert block.splitlines() == block.split("\n")[:-1], repr(front_matter)
+        assert yaml.load(block, Loader=yaml.SafeLoader) == front_matter, repr(front_matter)
+        if hasattr(yaml, "CSafeLoader"):
+            assert yaml.load(block, Loader=yaml.CSafeLoader) == front_matter, repr(front_matter)
+        assert parse_frontmatter(serialized.encode("utf-8")) == front_matter, repr(front_matter)
+        if "\\" not in block and '"' not in block:
             unescaped_documents += 1
     # The generator must produce both escaped and unescaped documents.
     assert 100 < unescaped_documents < 1900
 
 
-@pytest.mark.skipif(not hasattr(yaml, "CSafeDumper"), reason="LibYAML CSafeDumper unavailable")
-def test_core12_serialize_markdown_uses_c_dumper_for_ascii_and_bmp_front_matter(
+def test_core12_serialize_markdown_handles_ascii_and_bmp_without_pyyaml(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from mcp.extensions.skills._frontmatter import parse_frontmatter
+
     front_matter = {
         "subject": "Re: Caf\u00e9 \u2615 \u6771\u4eac report: Q1 #review",
         "from": {"name": "Ana", "email": "ana@example.com"},
         "attachments": ["\u6771\u4eac-2026.pdf", "colon: name.csv"],
         "headers": {"Subject": "[a, b] {c: d} 100% --- ok", "X-Long": "wrap " * 30},
     }
-    expected = _expected_document(front_matter)
 
-    def _unexpected_safe_dump(*args: object, **kwargs: object) -> str:
-        raise AssertionError("pure-Python SafeDumper used for front matter the C dumper handles")
+    def _unexpected_dump(*args: object, **kwargs: object) -> str:
+        raise AssertionError("serialize_markdown must not invoke PyYAML")
 
-    monkeypatch.setattr(render_module, "_SafeFrontMatterDumper", _unexpected_safe_dump)
+    monkeypatch.setattr(yaml, "dump", _unexpected_dump)
+    monkeypatch.setattr(yaml, "safe_dump", _unexpected_dump)
     rendered = render_module.RenderedMarkdown(front_matter=front_matter, body="Body text.")
+    serialized = serialize_markdown(rendered)
+    block = serialized.split("---\n", 2)[1]
 
-    assert serialize_markdown(rendered) == expected
+    assert yaml.safe_load(block) == front_matter
+    assert parse_frontmatter(serialized.encode("utf-8")) == front_matter

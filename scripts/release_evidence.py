@@ -326,8 +326,8 @@ def formula(text: str) -> dict:
     removes_mcp = 'rm bin/"dead-letter-mcp"' in text or 'refute_path_exists bin/"dead-letter-mcp"' in text
     if tuple(map(int, version.split("."))) >= (0, 4, 7) and removes_mcp:
         raise Conflict("formula must retain the MCP entrypoint")
-    if requires_mcp_extra(version) and not {"mcp", "anyio"} <= set(names):
-        raise Conflict("formula for >=0.6.0 must include the [mcp] extra resources (mcp, anyio)")
+    if requires_mcp_extra(version) and not {"mcp", "anyio", "pyyaml"} <= set(names):
+        raise Conflict("formula for >=0.6.0 must include the [mcp] extra resources (mcp, anyio, pyyaml)")
     # The UI entrypoint is gone in 0.6.0, where `rm` of the absent file would fail the install.
     removes_ui = 'rm bin/"dead-letter-ui"' in text
     if ships_ui(version) and not removes_ui:

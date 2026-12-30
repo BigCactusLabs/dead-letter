@@ -91,7 +91,8 @@ class ReleaseMetadataTests(unittest.TestCase):
             'dependencies = [\n    { name = "dead-letter", extra = ["mcp"] },\n]\n\n'
             '[package.metadata]\n'
             'requires-dist = [{ name = "dead-letter", extras = ["mcp"], specifier = "==0.6.0" }]\n\n'
-            '[[package]]\nname = "mcp"\nversion = "2.4.0"\nsource = { registry = "https://pypi.org/simple" }\n'
+            '[[package]]\nname = "mcp"\nversion = "2.4.0"\nsource = { registry = "https://pypi.org/simple" }\n\n'
+            '[[package]]\nname = "pyyaml"\nversion = "6.0.4"\nsource = { registry = "https://pypi.org/simple" }\n'
         )
         relocked = dict(prepared, **{"plugin/uv.lock": valid_lock})
         self.assertEqual(release.check(relocked), {"package": "0.6.0", "plugin": "0.5.0", "plugin_pin": "0.6.0"})
@@ -111,6 +112,7 @@ class ReleaseMetadataTests(unittest.TestCase):
             )),
             ("missing_mcp_pkg", valid_lock.replace('name = "mcp"', 'name = "other-pkg"')),
             ("missing_anyio_pkg", valid_lock.replace('name = "anyio"', 'name = "other-pkg"')),
+            ("missing_pyyaml_pkg", valid_lock.replace('name = "pyyaml"', 'name = "other-pkg"')),
         ):
             with self.subTest(label=label):
                 broken = dict(prepared, **{"plugin/uv.lock": bad_lock})

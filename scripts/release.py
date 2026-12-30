@@ -168,7 +168,7 @@ def plugin_lock(sources: dict[str, str], pin: str, *, locked: bool = True) -> No
                 "run uv lock --upgrade --directory plugin"
             )
         package_names = {p.get("name") for p in packages}
-        for required_pkg in ("mcp", "anyio"):
+        for required_pkg in ("mcp", "anyio", "pyyaml"):
             if required_pkg not in package_names:
                 raise ValueError(
                     f"plugin/uv.lock for dead-letter {pin} is missing required [mcp] package {required_pkg!r}"

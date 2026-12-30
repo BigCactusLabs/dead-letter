@@ -28,10 +28,17 @@ WHEEL_HASH = hashlib.sha256(BODY).hexdigest()
 WHEEL = "six-1.17.0-py3-none-any.whl"
 MCP_WHEEL = "mcp-2.4.0-py3-none-any.whl"
 ANYIO_WHEEL = "anyio-4.16.0-py3-none-any.whl"
+PYYAML_WHEEL = "pyyaml-6.0.4-cp314-cp314-macosx_11_0_arm64.whl"
 BASE_URL = "https://files.pythonhosted.org/packages/fixture/"
 NOW = datetime(2026, 9, 21, 16, 0, tzinfo=timezone.utc)
 DIST = {"url": BASE_URL + f"dead_letter-{VERSION}-py3-none-any.whl", "digests": {"sha256": "b" * 64},
         "upload_time_iso_8601": (NOW - timedelta(days=2)).isoformat()}
+PYYAML_RESOURCE_BLOCK = (
+    f'  resource "pyyaml" do\n'
+    f'    url "{BASE_URL}{PYYAML_WHEEL}"\n'
+    f'    sha256 "{WHEEL_HASH}"\n'
+    f'  end\n'
+)
 MCP_RESOURCE_BLOCKS = (
     f'  resource "mcp" do\n'
     f'    url "{BASE_URL}{MCP_WHEEL}"\n'
@@ -41,12 +48,14 @@ MCP_RESOURCE_BLOCKS = (
     f'    url "{BASE_URL}{ANYIO_WHEEL}"\n'
     f'    sha256 "{WHEEL_HASH}"\n'
     f'  end\n'
+    + PYYAML_RESOURCE_BLOCK
 )
 TEXT = f'''class DeadLetter < Formula
   include Language::Python::Virtualenv
   url "{BASE_URL}dead_letter-0.4.5.tar.gz"
   sha256 "{'a' * 64}"
   depends_on arch: :arm64
+  depends_on "libyaml"
   depends_on macos: :sequoia
   depends_on "python@3.14"
   resource "six" do
@@ -85,6 +94,10 @@ class PublicMetadata:
             "https://pypi.org/pypi/anyio/4.16.0/json": {
                 "info": {"name": "anyio", "version": "4.16.0"},
                 "urls": [{"filename": ANYIO_WHEEL, "url": BASE_URL + ANYIO_WHEEL, "digests": {"sha256": WHEEL_HASH}, "yanked": False}],
+            },
+            "https://pypi.org/pypi/pyyaml/6.0.4/json": {
+                "info": {"name": "PyYAML", "version": "6.0.4"},
+                "urls": [{"filename": PYYAML_WHEEL, "url": BASE_URL + PYYAML_WHEEL, "digests": {"sha256": WHEEL_HASH}, "yanked": False}],
             },
         }
         self.document = self.documents["https://pypi.org/pypi/six/1.17.0/json"]
@@ -176,6 +189,8 @@ class HomebrewTests(unittest.TestCase):
                 (dest / MCP_WHEEL).write_bytes(BODY)
             if "anyio==4.16.0" in command:
                 (dest / ANYIO_WHEEL).write_bytes(BODY)
+            if "pyyaml==6.0.4" in command:
+                (dest / PYYAML_WHEEL).write_bytes(BODY)
             return ""
         if command[:2] == ["brew", "style"]:
             if self.fail_style:
@@ -440,24 +455,25 @@ class HomebrewTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_pyyaml_resource_gets_libyaml_dependency_once(self):
+        base = TEXT.replace('  depends_on "libyaml"\n', "").replace(PYYAML_RESOURCE_BLOCK, "")
         resource = '  resource "pyyaml" do\n    url "https://files.pythonhosted.org/p/pyyaml-6.0.3-cp314-cp314-macosx_11_0_arm64.whl"\n    sha256 "' + "c" * 64 + '"\n  end\n'
-        text = TEXT.replace('  depends_on "python@3.14"\n', '  depends_on "python@3.14"\n\n' + resource, 1)
+        text = base.replace('  depends_on "python@3.14"\n', '  depends_on "python@3.14"\n\n' + resource, 1)
         updated = h.require_libyaml(text)
         self.assertIn(
             '  depends_on arch: :arm64\n  depends_on "libyaml"\n  depends_on macos: :sequoia\n  depends_on "python@3.14"\n',
             updated,
         )
         self.assertEqual(h.require_libyaml(updated), updated)
-        self.assertEqual(h.require_libyaml(TEXT), TEXT)
+        self.assertEqual(h.require_libyaml(base), base)
         # open-pr also accepts the required MCP entrypoint migration.
         self.assertTrue(h.same_contract(text, h.migrate_formula(updated)))
-        self.assertTrue(h.same_contract(TEXT, h.migrate_formula(TEXT)))
-        self.assertIn(', pipe_output("#{bin}/dead-letter doctor --json")\n', h.migrate_formula(TEXT))
-        self.assertEqual(h.migrate_formula(h.migrate_formula(TEXT)), h.migrate_formula(TEXT))
+        self.assertTrue(h.same_contract(base, h.migrate_formula(base)))
+        self.assertIn(', pipe_output("#{bin}/dead-letter doctor --json")\n', h.migrate_formula(base))
+        self.assertEqual(h.migrate_formula(h.migrate_formula(base)), h.migrate_formula(base))
         # Dropping the removal while the test block still refutes the entrypoint is not the migration.
-        self.assertFalse(h.same_contract(TEXT, TEXT.replace('    rm bin/"dead-letter-mcp"\n', '')))
+        self.assertFalse(h.same_contract(base, base.replace('    rm bin/"dead-letter-mcp"\n', '')))
         self.assertFalse(h.same_contract(text, h.migrate_formula(updated.replace('"libyaml"', '"openssl@3"'))))
-        self.assertFalse(h.same_contract(TEXT, h.migrate_formula(TEXT.replace('  depends_on macos:', '  depends_on "libyaml"\n  depends_on macos:'))))
+        self.assertFalse(h.same_contract(base, h.migrate_formula(base.replace('  depends_on macos:', '  depends_on "libyaml"\n  depends_on macos:'))))
 
     def test_extra_file_is_not_deleted_or_silently_committed(self):
         self.extra_file = True

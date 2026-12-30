@@ -281,7 +281,7 @@ def main() -> int:
             "cli_extras": "skip",
             "mcp_extras": "skip",
         })
-        for module in ("mcp", "anyio", "watchfiles", "fastapi", "tiktoken", "typesafe_sdk"):
+        for module in ("mcp", "anyio", "yaml", "watchfiles", "fastapi", "tiktoken", "typesafe_sdk"):
             require(importlib.util.find_spec(module) is None, f"core unexpectedly includes {module}")
         for module in ("dead_letter.analysis", "dead_letter.core.snapshot"):
             require(importlib.util.find_spec(module) is None, f"package still ships {module}")

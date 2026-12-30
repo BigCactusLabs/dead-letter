@@ -19,7 +19,6 @@ CORE_IMPORTS = [
     "selectolax",
     "icalendar",
     "idna",
-    "yaml",
 ]
 
 CLI_EXTRAS = ["watchfiles"]
@@ -135,6 +134,17 @@ def check_mcp_extras() -> CheckResult:
             "err",
             f"MCP extras: incompatible or incomplete mcp install ({exc})",
             fix="pip install --upgrade 'dead-letter[mcp]'",
+        )
+    # Skills-over-MCP (`mcp[skills]`) imports PyYAML lazily when serving SKILL.md;
+    # flag bare `pip install dead-letter mcp` installs that omitted `[skills]`.
+    try:
+        importlib.import_module("yaml")
+    except (ImportError, ModuleNotFoundError):
+        return CheckResult(
+            "mcp_extras",
+            "err",
+            "MCP extras: pyyaml missing (required by mcp[skills])",
+            fix="pip install 'dead-letter[mcp]'",
         )
     return CheckResult("mcp_extras", "ok", f"MCP extras: {', '.join(available)} available")
 

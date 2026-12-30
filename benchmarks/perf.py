@@ -605,7 +605,6 @@ def _versions() -> dict[str, str | None]:
         "html-to-markdown",
         "nh3",
         "selectolax",
-        "pyyaml",
         "icalendar",
     ):
         try:

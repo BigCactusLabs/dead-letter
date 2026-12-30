@@ -700,7 +700,7 @@ def _engine_fingerprint() -> dict[str, Any]:
         # Package sources, not resume artifacts: symlinked installs are fine.
         with path.open("rb") as stream:
             digest.update(hashlib.file_digest(stream, "sha256").digest())
-    dependencies = ("mail-parser", "nh3", "html-to-markdown", "selectolax", "icalendar", "idna", "pyyaml")
+    dependencies = ("mail-parser", "nh3", "html-to-markdown", "selectolax", "icalendar", "idna")
     return {"source_sha256": digest.hexdigest(), "python": list(sys.version_info[:3]),
             "dependencies": {name: version(name) for name in dependencies}}
 

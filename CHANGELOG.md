@@ -139,6 +139,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `dead-letter doctor` checks only the Python version, core dependencies, and
   the `cli` and `mcp` extras. The checks of the UI extra, of the saved Inbox
   and Cabinet paths, and of the experimental analysis setup are gone.
+- Replace emit-only `pyyaml` in `dead_letter.core.render` with a built-in
+  recursive YAML 1.2 block emitter (`dead_letter.core._yaml`) and remove
+  `pyyaml` from core dependencies, `dead-letter doctor`, and the MBOX resume
+  engine fingerprint (reducing bare core installs to 9 packages and dropping
+  LibYAML from core; `pyyaml` remains available to Skills-over-MCP via
+  `mcp[skills]` in `dead-letter[mcp]` and in `[dev]`). Ambiguous YAML 1.1 and
+  YAML 1.2 scalars (including scientific notation such as `1e3` and `3900e128`
+  and booleans/nulls/timestamps) are quoted consistently, keys past 1,000 UTF-8
+  bytes use explicit `? key` syntax, non-BMP UTF-8 stays unescaped, and all
+  control characters, lone surrogates, BOM, and `splitlines()` line breaks are
+  escaped in double-quoted scalars.
 - Inline the remaining reply-splitting primitives from `mail-parser-reply` into
   `dead_letter.core.text_conversation` and remove `mail-parser-reply` from the
   runtime dependencies, MBOX resume engine fingerprint, `dead-letter doctor`, and

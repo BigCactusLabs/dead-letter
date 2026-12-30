@@ -152,7 +152,6 @@ BSD-3-Clause):
 | `nh3` | core | MIT |
 | `html-to-markdown` | core | MIT |
 | `selectolax` | core | MIT |
-| `pyyaml` | core | MIT |
 | `watchfiles` | `cli` | MIT |
 | `mcp` (`mcp[skills]`) | `mcp` | MIT |
 | `anyio` | `mcp` | MIT |

@@ -55,6 +55,10 @@ def formula_text(version=VERSION):
         f'    url "https://files.pythonhosted.org/packages/fixture/anyio-4.16.0-py3-none-any.whl"\n'
         f'    sha256 "{"2" * 64}"\n'
         f'  end\n'
+        f'  resource "pyyaml" do\n'
+        f'    url "https://files.pythonhosted.org/packages/fixture/pyyaml-6.0.4-cp314-cp314-macosx_11_0_arm64.whl"\n'
+        f'    sha256 "{"3" * 64}"\n'
+        f'  end\n'
         if split_mcp
         else ""
     )
@@ -432,8 +436,8 @@ class StatusTests(unittest.TestCase):
                     with self.assertRaisesRegex(e.Conflict, "MCP entrypoint"):
                         e.formula(text)
 
-    def test_formula_split_release_requires_mcp_and_anyio_resources(self):
-        for missing in ("mcp", "anyio"):
+    def test_formula_split_release_requires_mcp_anyio_and_pyyaml_resources(self):
+        for missing in ("mcp", "anyio", "pyyaml"):
             with self.subTest(missing=missing):
                 text = formula_text("0.6.0").replace(f'resource "{missing}"', 'resource "other-pkg"')
                 with self.assertRaisesRegex(e.Conflict, r"\[mcp\] extra resources"):

@@ -542,9 +542,9 @@ under `nohup`, stays ignored.
 Validates runtime environment. Checks:
 
 1. Python version (>= 3.12 required)
-2. Core dependencies importable (`mail-parser`, `nh3`, `html-to-markdown`, `selectolax`, `icalendar`, `idna`, `pyyaml`)
+2. Core dependencies importable (`mail-parser`, `nh3`, `html-to-markdown`, `selectolax`, `icalendar`, `idna`)
 3. CLI extras (`cli_extras`): whether `watchfiles`, needed by [`dead-letter watch`](#dead-letter-watch), can be imported; `skip` when it cannot
-4. MCP extras (`mcp_extras`): gated on `mcp` first so a `dead-letter[cli]` install (which pulls in `anyio` through `watchfiles`) reports `skip` rather than `err`; `ok` when `mcp`, `anyio`, and the 2.x `mcp.server.mcpserver` module are importable, `err` when `mcp` is incompatible/broken or `anyio` is missing
+4. MCP extras (`mcp_extras`): gated on `mcp` first so a `dead-letter[cli]` install (which pulls in `anyio` through `watchfiles`) reports `skip` rather than `err`; `ok` when `mcp`, `anyio`, `mcp.server.mcpserver`, and `yaml` (required by `mcp[skills]`) are importable, `err` when `mcp` is incompatible/broken or `anyio`/`pyyaml` is missing
 
 The four checks are `python_version`, `core_dependencies`, `cli_extras`, and `mcp_extras` in `--json` output.
 
