@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Claude plugin 0.5.0 pins package 0.6.0 (`dead-letter[mcp]==0.6.0`), moves its
+  persistent launcher environment to `${CLAUDE_PLUGIN_DATA}/venv-0.5.0`,
+  relocks `plugin/uv.lock`, and updates `plugin/README.md` to document
+  automatic start-up cleanup of eligible older plugin environments. Plugin
+  users get the 0.6.0 security fixes (inline-image `cid:` hardening,
+  empty-visible-HTML fallback warnings, SVG/MathML hidden-text escaping,
+  `idna>=3.14`, `html-to-markdown>=4.2.1`, `mail-parser>=4.19.0`), the
+  `dead-letter[mcp]` runtime split, and the 0.6.0 MIME/performance
+  improvements.
+
 ## [0.6.0] - 2026-12-30
 
 ### Added
