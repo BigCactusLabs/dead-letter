@@ -2,25 +2,24 @@
 
 Speaks initialize / tools/list over stdio, requiring every stdout line through
 EOF to be a JSON-RPC 2.0 message, checks the exact package version and that MCP
-skills are off (the plugin ships its own skill), then closes stdin and checks
-clean exit with no surviving process under the launcher. Each
-launch runs in its own process group on POSIX, so leftovers are found and, on
-failure, killed by group. The project environment must be built at the
-version-keyed path under a separate plugin data directory, and a second launch
-must reuse it. A third launch sends SIGTERM to the uv parent, keeping stdin
-open, and requires the server under it to exit too; on Windows that check is
-reported as skipped. Two sessions then start cold at once against a fresh data directory (and a
-fresh cache unless DEAD_LETTER_SMOKE_UV_CACHE_DIR is set to reuse downloaded
-wheels between CI runs without inflating public PyPI download counts) and must
-both pass. Prints a JSON result. No Claude client, private mail, or app
-dependencies needed.
+skills are off (the plugin ships its own skill), verifies the active isolated
+Python 3.12 environment, then closes stdin and checks clean exit with no
+surviving process under the launcher and no leftover temporary environment in
+uv's cache. Each launch runs in its own process group on POSIX, so leftovers are
+found and, on failure, killed by group. A second launch verifies cached
+startup, two sessions then start cold at once against a fresh cache (unless
+DEAD_LETTER_SMOKE_UV_CACHE_DIR is set to reuse downloaded wheels between CI
+runs without inflating public PyPI download counts) and must both pass, and a
+final launch sends SIGTERM to the uv parent, keeping stdin open, requiring the
+server under it to exit too (skipped on Windows). Prints a JSON result. No
+Claude client, private mail, or app dependencies needed.
 
 Usage: uv run python scripts/smoke_plugin_launcher.py [--plugin-dir plugin/]
 """
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor, wait
 import hashlib
 import json
@@ -59,13 +58,10 @@ def launcher_command(plugin_dir: Path, data_dir: PurePath) -> tuple[list[str], d
     return [expand(value) for value in command], {key: expand(value) for key, value in env.items()}
 
 
-def project_environment(env: dict[str, str], data_dir: PurePath, plugin_version: str) -> PurePath:
-    """The launcher must select the plugin-version-keyed environment under the data directory."""
-    expected = data_dir / f"venv-{plugin_version}"
-    configured = env.get("UV_PROJECT_ENVIRONMENT")
-    if not configured or type(data_dir)(configured) != expected:
-        raise SmokeFailure(f"UV_PROJECT_ENVIRONMENT {configured!r} is not {str(expected)!r}")
-    return expected
+def reject_reserved_launcher_env(env: Mapping[str, str]) -> None:
+    """Claude Desktop's PluginMcpHostConfig rejects reserved runtime env vars like UV_PROJECT_ENVIRONMENT."""
+    if "UV_PROJECT_ENVIRONMENT" in env:
+        raise SmokeFailure("plugin launcher must not set reserved env var UV_PROJECT_ENVIRONMENT")
 
 
 def snapshot(root: Path) -> dict:
@@ -79,7 +75,7 @@ def snapshot(root: Path) -> dict:
 
 
 def temporary_environments(cache: Path) -> list[Path]:
-    """Leftover temporary environments; without --isolated uv may never create builds-v0."""
+    """Temporary environments currently present under uv's builds-v0 directory."""
     builds = cache / "builds-v0"
     return list(builds.iterdir()) if builds.is_dir() else []
 
@@ -97,9 +93,12 @@ def environment_python_version(venv: Path) -> str:
     return version
 
 
-def identity(path: Path) -> tuple[int, int, int]:
-    info = path.stat()
-    return info.st_dev, info.st_ino, info.st_mtime_ns
+def running_python_version(cache: Path) -> str:
+    """Inspect the sole active isolated environment while a single launched server is running."""
+    envs = [path for path in temporary_environments(cache) if (path / "pyvenv.cfg").is_file()]
+    if len(envs) != 1:
+        raise SmokeFailure(f"expected one active isolated uv environment, found {len(envs)}")
+    return environment_python_version(envs[0])
 
 
 # How long a failed check's cleanup waits after SIGTERM to the process group before SIGKILL.
@@ -405,7 +404,8 @@ def terminate_tree(process: subprocess.Popen, timeout_s: float = 10.0,
 
 def launch(command: list[str], environment: dict[str, str], cwd: Path, pin: str, *,
            timeout_s: float = 10.0, sigterm: bool = False,
-           barrier: threading.Barrier | None = None) -> dict:
+           barrier: threading.Barrier | None = None,
+           on_ready: Callable[[], None] | None = None) -> dict:
     """Run one stdio session and tear it down by closing stdin, or by SIGTERM to the parent.
 
     Every stdout line through EOF must be newline-terminated JSON-RPC 2.0.
@@ -437,6 +437,8 @@ def launch(command: list[str], environment: dict[str, str], cwd: Path, pin: str,
         elapsed = time.monotonic() - started
         if tools != PUBLISHED_TOOLS:
             raise SmokeFailure(f"tools/list returned {sorted(tools)}, expected {sorted(PUBLISHED_TOOLS)}")
+        if on_ready is not None:
+            on_ready()
         descendants = _list_tree(process.pid)
         if descendants:
             tracked.update(descendants)
@@ -519,57 +521,60 @@ def check(plugin_dir: Path, cache: Path, data_dir: Path, concurrent_cache: Path,
     if (plugin_dir / ".venv").exists():
         raise SmokeFailure("plugin copy already contains a .venv")
     command, launcher_env = launcher_command(plugin_dir, data_dir)
-    venv = project_environment(launcher_env, data_dir, plugin_version)
-    if venv.exists():
-        raise SmokeFailure(f"data directory already contains {venv.name}")
+    reject_reserved_launcher_env(launcher_env)
     observed_uv = uv_version(command[0])
     environment = {**os.environ, "UV_CACHE_DIR": str(cache), "CLAUDE_PLUGIN_ROOT": str(plugin_dir),
                    "CLAUDE_PLUGIN_DATA": str(data_dir), **launcher_env}
 
-    def verify(attempt: str, environment_cache: Path) -> None:
+    def verify(attempt: str, environment_cache: Path, target_data: Path, *, check_builds: bool = True) -> None:
         if snapshot(plugin_dir) != before:
             raise SmokeFailure(f"{attempt} launch changed the read-only plugin copy")
-        leftovers = temporary_environments(environment_cache)
-        if leftovers:
-            raise SmokeFailure(f"{attempt} launch left temporary environments: {[path.name for path in leftovers]}")
+        if target_data.exists() and any(target_data.iterdir()):
+            raise SmokeFailure(f"{attempt} launch wrote unexpected files into plugin data directory")
+        if check_builds:
+            leftovers = temporary_environments(environment_cache)
+            if leftovers:
+                raise SmokeFailure(f"{attempt} launch left temporary environments: {[path.name for path in leftovers]}")
 
-    # Windows has no POSIX SIGTERM and no process groups to inspect, so it skips that attempt.
-    sigterm_supported = os.name != "nt"
     times = []
     descendants: dict[str, object] = {}
-    for attempt in ("first", "second", "sigterm") if sigterm_supported else ("first", "second"):
-        result = launch(command, environment, plugin_dir.parent, pin, timeout_s=timeout_s,
-                        sigterm=attempt == "sigterm")
+    observed_python: list[str] = []
+    version = ""
+    tools: set[str] = set()
+    for attempt in ("first", "second"):
+        result = launch(
+            command, environment, plugin_dir.parent, pin, timeout_s=timeout_s,
+            on_ready=lambda: observed_python.append(running_python_version(cache)),
+        )
         version, tools = result["version"], result["tools"]
         descendants[attempt] = result["descendants"]
-        if attempt != "sigterm":
-            times.append(round(result["seconds"], 3))
-        python_version = environment_python_version(venv)
-        if attempt == "first":
-            built = identity(venv / "pyvenv.cfg")
-        elif identity(venv / "pyvenv.cfg") != built:
-            raise SmokeFailure(f"{attempt} launch rebuilt the project environment instead of reusing it")
-        verify(attempt, cache)
+        times.append(round(result["seconds"], 3))
+        verify(attempt, cache, data_dir)
+    python_version = observed_python[-1]
 
-    # Two sessions starting cold at once race to build the same project environment.
+    # Two sessions starting cold at once each isolate cleanly without racing on a shared venv.
     concurrent_command, concurrent_env = launcher_command(plugin_dir, concurrent_data)
-    concurrent_venv = project_environment(concurrent_env, concurrent_data, plugin_version)
-    if concurrent_venv.exists():
-        raise SmokeFailure(f"concurrent data directory already contains {concurrent_venv.name}")
+    reject_reserved_launcher_env(concurrent_env)
     results = concurrent_launches(
         concurrent_command,
         {**os.environ, "UV_CACHE_DIR": str(concurrent_cache), "CLAUDE_PLUGIN_ROOT": str(plugin_dir),
          "CLAUDE_PLUGIN_DATA": str(concurrent_data), **concurrent_env},
         plugin_dir.parent, pin, timeout_s=timeout_s)
-    environment_python_version(concurrent_venv)
-    verify("concurrent", concurrent_cache)
+    verify("concurrent", concurrent_cache, concurrent_data)
     descendants["concurrent"] = [result["descendants"] for result in results]
+
+    # Windows has no POSIX SIGTERM and no process groups to inspect, so it skips that attempt.
+    sigterm_supported = os.name != "nt"
+    if sigterm_supported:
+        sigterm_result = launch(command, environment, plugin_dir.parent, pin, timeout_s=timeout_s, sigterm=True)
+        descendants["sigterm"] = sigterm_result["descendants"]
+        verify("sigterm", cache, data_dir, check_builds=False)
     teardown = {"sigterm_teardown": "passed"} if sigterm_supported else {
         "sigterm_teardown": "skipped", "sigterm_teardown_reason": "POSIX SIGTERM check is not applicable on Windows"}
     return {"plugin_pin": pin, "plugin_version": plugin_version, "server_version": version,
             "python_version": python_version, "tools": sorted(tools), "exit_code": 0, "plugin_unchanged": True,
-            "project_environment": str(venv.relative_to(data_dir)), "environment_reused": True,
-            "temporary_environments": [], "first_launch_seconds": times[0], "second_launch_seconds": times[1],
+            "isolated": True, "temporary_environments": [],
+            "first_launch_seconds": times[0], "second_launch_seconds": times[1],
             "uv_version": observed_uv, "strict_stdout": True, "descendant_pids": descendants,
             **teardown, "concurrent_dual_launch": "passed",
             "concurrent_launch_seconds": [round(result["seconds"], 3) for result in results]}

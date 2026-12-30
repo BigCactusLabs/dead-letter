@@ -39,11 +39,16 @@ SERVER = "io.github.BigCactusLabs/dead-letter"
 ASSET_ROOT = "https://github.com/BigCactusLabs/dead-letter/releases/download"
 PLUGIN_LAUNCHER = {
     "command": "uv",
-    "args": ["run", "--frozen", "--project", "${CLAUDE_PLUGIN_ROOT}", "dead-letter-mcp"],
+    "args": ["run", "--frozen", "--isolated", "--project", "${CLAUDE_PLUGIN_ROOT}", "dead-letter-mcp"],
 }
-# Plugin releases 0.4.14 and 0.4.15 built a temporary environment on every launch.
-ISOLATED_PLUGIN_ARGS = ["run", "--frozen", "--isolated", "--project", "${CLAUDE_PLUGIN_ROOT}", "dead-letter-mcp"]
-PLUGIN_ENVIRONMENT = re.compile(r'"\$\{CLAUDE_PLUGIN_DATA\}/venv-[^"\n]+"')
+# Historical plugin launcher forms retained for release_status.py verification:
+# - 0.4.14–0.4.15: --isolated with no env
+# - 0.4.16–0.4.17: persistent UV_PROJECT_ENVIRONMENT under ${CLAUDE_PLUGIN_DATA}/venv-<version>
+# - 0.4.18–0.5.0: persistent UV_PROJECT_ENVIRONMENT + DEAD_LETTER_MCP_DISABLE_SKILLS=1
+# Claude Desktop's PluginMcpHostConfig rejects UV_PROJECT_ENVIRONMENT as a
+# reserved variable name, so 0.5.1+ returns to --isolated with skills disabled.
+ISOLATED_PLUGIN_ARGS = PLUGIN_LAUNCHER["args"]
+DATA_VENV_PLUGIN_ARGS = ["run", "--frozen", "--project", "${CLAUDE_PLUGIN_ROOT}", "dead-letter-mcp"]
 MCP_EXTRA_SPLIT_VERSION = (0, 6, 0)
 
 
@@ -58,11 +63,17 @@ def plugin_requirement(pin: str) -> str:
     return f"dead-letter[mcp]=={pin}" if requires_mcp_extra(pin) else f"dead-letter=={pin}"
 
 
-def plugin_environment(plugin_version: str) -> dict[str, str]:
-    """One persistent uv project environment per plugin version, outside the plugin root.
+def plugin_environment(plugin_version: str | None = None) -> dict[str, str]:
+    """Environment for plugin 0.5.1+ (--isolated; avoids reserved UV_PROJECT_ENVIRONMENT).
 
     The plugin ships its own skill, so its server must not serve the portable one.
     """
+    del plugin_version
+    return {"DEAD_LETTER_MCP_DISABLE_SKILLS": "1"}
+
+
+def data_venv_plugin_environment(plugin_version: str) -> dict[str, str]:
+    """Plugin releases 0.4.18–0.5.0: per-version data venv plus MCP skills opt-out."""
     return {**legacy_plugin_environment(plugin_version), "DEAD_LETTER_MCP_DISABLE_SKILLS": "1"}
 
 
@@ -235,9 +246,11 @@ def check(sources: dict[str, str], *, locked: bool = True) -> dict[str, str]:
     launcher = json.loads(sources["plugin/.mcp.json"])["mcpServers"]["dead-letter"]
     if (launcher.get("command") != PLUGIN_LAUNCHER["command"] or launcher.get("args") != PLUGIN_LAUNCHER["args"]
             or set(launcher) != {"command", "args", "env"}):
-        raise ValueError("plugin/.mcp.json must launch uv run --frozen --project ${CLAUDE_PLUGIN_ROOT} dead-letter-mcp")
-    if launcher["env"] != plugin_environment(plugin):
-        raise ValueError(f"plugin/.mcp.json env must be exactly {plugin_environment(plugin)} for plugin {plugin}")
+        raise ValueError(
+            "plugin/.mcp.json must launch uv run --frozen --isolated --project ${CLAUDE_PLUGIN_ROOT} dead-letter-mcp"
+        )
+    if launcher["env"] != plugin_environment():
+        raise ValueError(f"plugin/.mcp.json env must be exactly {plugin_environment()} for plugin {plugin}")
     if sources.get("plugin/.python-version", "").strip() != "3.12":
         raise ValueError("plugin/.python-version must pin Python 3.12")
     pin = launcher_pin(tomllib.loads(sources["plugin/pyproject.toml"]))
@@ -321,8 +334,6 @@ def prepare_plugin(sources: dict[str, str], plugin_version: str, pin: str | None
     plugin = json.loads(sources["plugin/.claude-plugin/plugin.json"])
     plugin["version"] = plugin_version
     result["plugin/.claude-plugin/plugin.json"] = encode(plugin)
-    result["plugin/.mcp.json"] = PLUGIN_ENVIRONMENT.sub(
-        lambda _: json.dumps(plugin_environment(plugin_version)["UV_PROJECT_ENVIRONMENT"]), sources["plugin/.mcp.json"], count=1)
     result["plugin/pyproject.toml"] = replace_once(
         sources["plugin/pyproject.toml"],
         r'^dependencies = \["dead-letter(?:\[mcp\])?==[^"\n]+"\]$',

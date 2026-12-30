@@ -13,21 +13,20 @@ Run `python3 scripts/smoke_plugin_launcher.py` from the repository root with
 `uv` on `PATH` and network access. It launches the exact `.mcp.json` command
 from a read-only temporary plugin copy with an empty uv cache, expanding
 `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` (a separate writable
-temporary directory) in the command, arguments, and `env`. Every line the
+temporary directory) in the command, arguments, and `env`, and rejecting the
+reserved `UV_PROJECT_ENVIRONMENT` variable. Every line the
 launcher writes to stdout, until the stream ends after shutdown, must be a
 JSON-RPC 2.0 message; a stray log line or other JSON fails the run. It
-checks MCP `initialize`, the pinned server version, and all five tools, then
-checks clean exit with no process left running under the launcher, a Python
-3.12 environment at `venv-<plugin version>` under the data directory, an
-unchanged plugin copy, and no leftover temporary environment in the uv cache.
-It then launches again and checks that the second launch reuses the same
-environment (unchanged `pyvenv.cfg`). A third launch sends SIGTERM to the `uv`
-parent, keeping stdin open, and checks that the `dead-letter-mcp` process under
-it exits too, with no orphan. Windows has no POSIX SIGTERM, so there the JSON
-result reports `sigterm_teardown` as `skipped`. Finally two sessions start at
-the same moment against a fresh empty cache and data directory, racing to build
-the same environment; both must reach `tools/list` with the pinned version and
-exit cleanly, leaving the plugin copy unchanged and no temporary environment.
+checks MCP `initialize`, the pinned server version, that MCP skills stay off,
+all five tools, and an active isolated Python 3.12 environment, then checks
+clean exit with no process left running under the launcher, an unchanged
+plugin copy, an untouched plugin data directory, and no leftover temporary
+environment in `uv`'s cache. It then runs a second launch against the warmed
+cache, starts two sessions at the same moment racing against a fresh cache
+(both must reach `tools/list` with the pinned version, exit cleanly, and leave
+no temporary environments), and finally sends SIGTERM to the `uv` parent with
+stdin kept open to verify that the `dead-letter-mcp` process under it exits
+too, with no orphan (reported as `skipped` on Windows).
 Each launch runs in its own process group; process-tree checks use `ps`, ignore
 zombies, and run on macOS and Linux. A failed launch kills its process group.
 The JSON result reports the `uv` version, launch times, descendant process
