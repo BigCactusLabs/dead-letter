@@ -1005,8 +1005,10 @@ def test_memoryview_chunks_of_any_layout_are_read_and_measured_in_bytes() -> Non
         rows = 2
         cols = len(raw) // rows
         even = raw[: rows * cols]
-        fortran_buf = bytes(even[row * cols + col] for col in range(cols) for row in range(rows))
-        fortran_view = memoryview(_testbuffer.ndarray(fortran_buf, shape=(rows, cols), format="B", flags=_testbuffer.ND_FORTRAN))
+        fortran_items = [even[row * cols + col] for col in range(cols) for row in range(rows)]
+        fortran_view = memoryview(
+            _testbuffer.ndarray(fortran_items, shape=(rows, cols), format="B", flags=_testbuffer.ND_FORTRAN)
+        )
         assert fortran_view.contiguous and not fortran_view.c_contiguous
         chunks = [fortran_view, memoryview(b"")]
         stream: Any = type("S", (), {"read": lambda _self, _size, chunks=chunks: chunks.pop(0)})()
