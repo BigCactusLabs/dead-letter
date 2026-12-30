@@ -382,6 +382,18 @@ class HomebrewTests(unittest.TestCase):
                 self.assertEqual("`dead-letter-ui` is not shipped" in body, not removes_ui)
                 self.assertIn("- [ ] Verify `dead-letter-ui` was not installed by this formula.", body)
 
+        # Live 0.5.0 tap formula puts a blank line before `rm bin/"dead-letter-ui"`;
+        # stripping it for >=0.6.0 must not leave an extra blank line before `end`
+        # (which fails `brew style` Layout/EmptyLinesAroundMethodBody).
+        spaced = TEXT.replace(
+            '    rm bin/"dead-letter-mcp"\n    rm bin/"dead-letter-ui"\n',
+            '    venv.pip_install_and_link app_wheels.first\n\n    rm bin/"dead-letter-ui"\n',
+        )
+        migrated_060 = h.migrate_formula(spaced, "0.6.0")
+        self.assertIn("    venv.pip_install_and_link app_wheels.first\n  end\n", migrated_060)
+        self.assertNotIn('rm bin/"dead-letter-ui"', migrated_060)
+        self.assertIn('    refute_path_exists bin/"dead-letter-ui"\n', migrated_060)
+
     def test_prepare_for_a_release_that_ships_the_ui_keeps_its_removal(self):
         version = "0.5.0"
         dist = {**DIST, "url": BASE_URL + f"dead_letter-{version}-py3-none-any.whl"}

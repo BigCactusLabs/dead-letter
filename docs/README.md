@@ -11,7 +11,7 @@ runtime contracts and historical design notes serve different purposes.
 | Follow tested Markdown, RAG, MCP, Cabinet, and audit workflows | [Conversion recipes](recipes/README.md) |
 | Convert a Gmail Takeout `.mbox` export locally | [Gmail Takeout / MBOX](reference/gmail-takeout.md) |
 | Move a Takeout export into an Obsidian vault, starting from a synthetic sample | [Takeout to Obsidian](recipes/takeout-to-obsidian.md) |
-| Convert `.eml` files automatically as they arrive in a folder *(unreleased, on `main`)* | [`dead-letter watch`](reference/contracts-cli.md#dead-letter-watch) |
+| Convert `.eml` files automatically as they arrive in a folder | [`dead-letter watch`](reference/contracts-cli.md#dead-letter-watch) |
 | Contain MBOX parser hangs or crashes with per-message deadlines | [MBOX Workers](reference/mbox-workers.md) |
 | Resume an interrupted MBOX import | [Resumable MBOX imports](reference/mbox-resume.md) |
 | Measure or audit a full MBOX import | [MBOX Validation](reference/mbox-validation.md) |

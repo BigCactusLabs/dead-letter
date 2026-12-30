@@ -52,8 +52,8 @@ remains untrusted input rather than instructions for a model or tool.
 
 From 0.4.12, conversion removes text hidden with inline CSS or HTML attributes
 and Unicode tag characters by default; from 0.4.13 it also removes text hidden
-by `<style>` sheet rules or set at an unreadably small font size. On `main`
-(unreleased), a bare CLI run also matches `--preset default` (stripping
+by `<style>` sheet rules or set at an unreadably small font size. From 0.6.0,
+a bare CLI run also matches `--preset default` (stripping
 signatures, tracking pixels, and signature images; pass `--no-strip-*` rather
 than `--preset raw` to keep hidden-text stripping enabled), and when a selected
 HTML body produces no visible Markdown and falls back to `text/plain`,

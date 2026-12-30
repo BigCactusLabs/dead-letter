@@ -261,7 +261,7 @@ def migrate_formula(text: str, version: str | None = None) -> str:
     assert the exit status.
     """
     if not ships_ui(root_version(text) if version is None else version):
-        text = re.sub(r'^    rm bin/"dead-letter-ui"\n', "", text, flags=re.M)
+        text = re.sub(r'(?:^\n)?^    rm bin/"dead-letter-ui"\n', "", text, flags=re.M)
     text = re.sub(r'^    rm bin/"dead-letter-mcp"\n', "", text, flags=re.M)
     text = re.sub(r'^    refute_path_exists bin/"dead-letter-mcp"$',
                   '    assert_path_exists bin/"dead-letter-mcp"', text, flags=re.M)
