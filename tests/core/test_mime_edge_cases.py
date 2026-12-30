@@ -55,7 +55,7 @@ def test_whitespace_in_text_attachment_is_preserved() -> None:
 
 @pytest.mark.parametrize("separator", ["\n", "\r\n", "\r\n\t", " "])
 def test_folded_base64_becomes_single_line_data_uri(separator: str) -> None:
-    payload = bytes(range(256))
+    payload = b"\x89PNG\r\n\x1a\n" + bytes(range(256))
     encoded = base64.b64encode(payload).decode("ascii")
     folded = separator.join(encoded[index:index + 76] for index in range(0, len(encoded), 76))
     raw = [{

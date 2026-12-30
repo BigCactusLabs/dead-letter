@@ -180,7 +180,7 @@ def test_generated_names_repeat_and_referenced_inline_image_resolves(
         b'Content-Type: text/html\r\n\r\n<img alt="Chart" src="cid:plot@example.org">',
         b"Content-Type: application/pdf\r\nContent-Disposition: attachment\r\n\r\n%PDF",
         b"Content-Type: image/png\r\nContent-Disposition: inline\r\nContent-ID: <plot@example.org>\r\n"
-        b"Content-Transfer-Encoding: base64\r\n\r\nUE5H",
+        b"Content-Transfer-Encoding: base64\r\n\r\niVBORw0KGgo=",
         b"Content-Type: application/x-example\r\nContent-Disposition: attachment\r\n\r\nexample",
     )
     names = []
@@ -197,9 +197,9 @@ def test_generated_names_repeat_and_referenced_inline_image_resolves(
         assert [p.suffix for p in result.attachments] == [".pdf", ".png", ".bin"]
         assert front["attachments"] == names[-1]
         assert diag["attachments"]["retained"] == 3
-        assert result.attachments[1].read_bytes() == b"PNG"
+        assert result.attachments[1].read_bytes() == b"\x89PNG\r\n\x1a\n"
         assert (
-            "data:image/png;base64,UE5H" if embed else "cid:plot@example.org"
+            "data:image/png;base64,iVBORw0KGgo=" if embed else "cid:plot@example.org"
         ) in body
     assert names[0] == names[1]
 

@@ -40,12 +40,13 @@ def test_collect_inline_cid_map_normalizes_content_id() -> None:
 
 
 def test_collect_inline_cid_data_uris_builds_data_uri_map() -> None:
+    png_b64 = "iVBORw0KGgo="
     raw = [
         {
             "filename": "logo.png",
             "content-id": "<image1>",
             "mail_content_type": "image/png",
-            "payload": "AAAA",
+            "payload": png_b64,
             "content_transfer_encoding": "base64",
         },
         {
@@ -59,7 +60,7 @@ def test_collect_inline_cid_data_uris_builds_data_uri_map() -> None:
 
     data_uris = collect_inline_cid_data_uris(raw)
 
-    assert data_uris == {"image1": "data:image/png;base64,AAAA"}
+    assert data_uris == {"image1": f"data:image/png;base64,{png_b64}"}
 
 
 def test_attachment_filename_helpers_strip_directory_segments() -> None:

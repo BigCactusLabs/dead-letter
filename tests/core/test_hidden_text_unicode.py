@@ -1005,8 +1005,8 @@ def _two_inline_images(path: Path, first_id: str, second_id: str, reference: str
         'Content-Type: multipart/related; boundary="R"\r\n\r\n'
         "--R\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
         f'<p>Look</p><img alt="pic" src="cid:{reference}">\r\n'
-        + part(first_id, "first.png", b"first image bytes")
-        + part(second_id, "second.png", b"second image bytes")
+        + part(first_id, "first.png", b"\x89PNG\r\n\x1a\nfirst image bytes")
+        + part(second_id, "second.png", b"\x89PNG\r\n\x1a\nsecond image bytes")
         + "--R--\r\n"
     ))
 
@@ -1015,8 +1015,8 @@ def _two_inline_images(path: Path, first_id: str, second_id: str, reference: str
 def test_content_ids_that_clean_alike_never_embed_the_wrong_image(tmp_path: Path, second_first: bool) -> None:
     # F4: <pic@...> and <pic ZWSP @...> both clean to pic@...; the cleaned
     # reference no longer says which part it named, so neither is embedded.
-    first_uri = "data:image/png;base64," + base64.b64encode(b"first image bytes").decode("ascii")
-    second_uri = "data:image/png;base64," + base64.b64encode(b"second image bytes").decode("ascii")
+    first_uri = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\nfirst image bytes").decode("ascii")
+    second_uri = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\nsecond image bytes").decode("ascii")
     plain_id, padded_id = "pic@example.test", f"pic{ZWSP}@example.test"
     ids = (padded_id, plain_id) if second_first else (plain_id, padded_id)
     source = _two_inline_images(tmp_path / "m.eml", *ids, reference=plain_id)
@@ -1032,7 +1032,7 @@ def test_content_ids_that_clean_alike_never_embed_the_wrong_image(tmp_path: Path
 
 
 def test_content_id_that_cleans_to_a_unique_value_still_embeds(tmp_path: Path) -> None:
-    uri = "data:image/png;base64," + base64.b64encode(b"first image bytes").decode("ascii")
+    uri = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\nfirst image bytes").decode("ascii")
     source = _two_inline_images(tmp_path / "m.eml", f"pic{ZWSP}@example.test", "other@example.test",
                                 reference=f"pic{ZWSP}@example.test")
     options = ConvertOptions(embed_inline_images=True)
@@ -1446,7 +1446,7 @@ def test_annotation_isolated_before_hidden_html_and_image_filtering(tmp_path: Pa
 def test_unresolved_cid_with_invisible_char_does_not_embed_sole_part(tmp_path: Path) -> None:
     # F4 (g2): a reference to cid:fig<ZWSP>@example.test named no part in the
     # raw email, so cleaning must not embed the sole part <fig@example.test>.
-    payload = b"sole image bytes"
+    payload = b"\x89PNG\r\n\x1a\nsole image bytes"
     uri = "data:image/png;base64," + base64.b64encode(payload).decode("ascii")
     source = _write(
         tmp_path / "unresolved.eml",

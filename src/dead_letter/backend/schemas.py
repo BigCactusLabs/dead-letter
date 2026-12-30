@@ -129,6 +129,7 @@ class QualityDiagnostics(BaseModel):
         "plain_text_reply_parser",
         "html_failure_plain_text_fallback",
         "html_markdown_panic_repaired",
+        "empty_visible_html_plain_text_fallback",
     ] | None = None
     warnings: list[DiagnosticWarning] = Field(default_factory=list)
     stripped_images: list[StrippedImageInfo] = Field(default_factory=list)

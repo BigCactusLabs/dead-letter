@@ -7,6 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Python `convert_bytes()` and `convert_stream()` convert one message in memory.
+  They never open, stat, create or delete a message, output or temporary file;
+  the Python runtime can still load its own data, such as codecs or `zoneinfo`.
+  They return a `ConversionOutput` with the Markdown, structured `metadata`
+  (addresses, date, message IDs, Gmail labels), diagnostics and, on request,
+  attachment bytes. Input is limited to 64 MiB by default. A message that cannot be converted returns an `error_code` instead of
+  raising. Address and message-ID lists are bounded; a longer one adds a
+  `metadata_truncated` warning. A malformed or ambiguous address keeps its text
+  as `name` and never gives an `address`. Encoded words labeled `punycode`, `idna`
+  or `undefined` are read as UTF-8, as in the subject.
+- `ConvertOptions.from_preset()` applies the presets of the CLI and MCP server in
+  Python, with strictly typed overrides. `ConvertOptions()` defaults are
+  unchanged.
+- `iter_convert_dir()` yields the results of `convert_dir()` one file at a time.
+  Stopping early leaves the remaining files untouched. The directory is listed at
+  the call, which also reads the first 4 bytes of each `._*.eml` file. A file
+  replaced since then is neither read nor deleted. On a filesystem without inode
+  numbers only a changed path is noticed, so `delete_eml=True` is refused there.
+  As in `convert()`, the check before a deletion and the deletion are not atomic.
+- `dead-letter convert - --stdout` reads one `.eml` message from stdin. MBOX and
+  archive data on stdin is refused after a check of its signature or of a first
+  `From ` line of up to 64 KiB, and `-` without `--stdout` exits `2`.
+
+### Security
+
+- Tighten `embed_inline_images=True` `data:` URI rewriting across both `img`
+  and `a` `cid:` targets to outer-scope parts matching an explicit raster-image
+  allowlist (`image/png`, `image/jpeg`, `image/gif`, `image/webp`) with leading
+  magic-byte consistency checks, exact-first RFC 2392 resolution,
+  duplicate/ambiguous Content-ID rejection, attached-message CID isolation,
+  collision-hardened destination tagging, and per-image (2 MiB), cumulative
+  (4 MiB), per-CID repeat (16), and total occurrence (64) output budgets
+  (scoped to surviving zones in `latest` mode). Disallowed active types (such
+  as `image/svg+xml`, `text/html`, and `application/*`), spoofed payloads,
+  ambiguous CIDs, and over-budget references keep their `cid:` references
+  unchanged without altering recoverable attachment bytes and emit
+  `inline_image_embed_skipped` warnings (redacted to fixed text in MCP
+  diagnostics).
+- Eliminate silent empty-HTML to `text/plain` substitution across top-level,
+  nested `multipart/alternative`, multi-HTML-alternative, and attached
+  `message/rfc822` sections: when a selected HTML body produces no visible
+  Markdown (blank/whitespace HTML or HTML whose content was entirely hidden or
+  stripped) and falls back to a `text/plain` alternative, conversion preserves
+  fallback compatibility while recording `confidence="low"`
+  (`state="review_recommended"`), `fallback_used="empty_visible_html_plain_text_fallback"`,
+  and `empty_visible_html_plain_text_fallback` (or
+  `attached_message_empty_visible_html_plain_text_fallback` for attached
+  messages) across core, CLI, HTTP API, and redacted MCP diagnostics.
+
 ### Changed
 
 - Claude plugin 0.4.18 pins package 0.5.0 (`dead-letter==0.5.0`), moves its

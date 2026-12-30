@@ -5,6 +5,8 @@ from __future__ import annotations
 import base64
 import binascii
 import re
+from collections import Counter
+from collections.abc import Sequence
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -213,51 +215,158 @@ def collect_attachment_names(raw_attachments: list[dict[str, Any]]) -> list[str]
     return names
 
 
-def collect_inline_cid_map(raw_attachments: list[dict[str, Any]]) -> dict[str, str]:
-    """Build CID -> filename mapping for inline attachments."""
+def collect_ambiguous_inline_cids(
+    raw_attachments: list[dict[str, Any]],
+    *,
+    extra_content_ids: Sequence[str] = (),
+) -> frozenset[str]:
+    """Return same-scope Content-IDs declared by more than one outer MIME part."""
+    cid_counts: Counter[str] = Counter()
+    for part in raw_attachments:
+        content_id = str(part.get("content-id") or "").strip().strip("<>")
+        if content_id:
+            cid_counts[content_id] += 1
+    for raw_cid in extra_content_ids:
+        content_id = str(raw_cid or "").strip().strip("<>")
+        if content_id:
+            cid_counts[content_id] += 1
+    return frozenset(cid for cid, count in cid_counts.items() if count > 1)
+
+
+def collect_inline_cid_map(
+    raw_attachments: list[dict[str, Any]],
+    *,
+    extra_content_ids: Sequence[str] = (),
+) -> dict[str, str]:
+    """Build CID -> filename mapping for unambiguous inline attachments."""
+    duplicate_cids = collect_ambiguous_inline_cids(
+        raw_attachments,
+        extra_content_ids=extra_content_ids,
+    )
     mapping: dict[str, str] = {}
     for part in raw_attachments:
         filename = _sanitize_attachment_filename(part.get("filename"))
         content_id = str(part.get("content-id") or "").strip().strip("<>")
-        if filename and content_id:
+        if filename and content_id and content_id not in duplicate_cids:
             mapping[content_id] = filename
     return mapping
 
 
-# RFC 2045 token characters: US-ASCII except SPACE, CTLs and tspecials.
-_MIME_TOKEN = r"[!#$%&'*+\-.^_`{|}~0-9A-Za-z]+"
-_INLINE_MEDIA_TYPE_RE = re.compile(rf"{_MIME_TOKEN}/{_MIME_TOKEN}")
+# Explicit allowlist of raster image types permitted in inline ``data:`` URIs.
+# Active/scriptable media types (such as ``image/svg+xml``, ``text/html``, or
+# ``application/*``) and non-raster types are never embedded as data URIs.
+EMBEDDABLE_INLINE_IMAGE_TYPES = frozenset({
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+})
+# Per-image and per-message inline data URI embedding budgets.
+# Byte caps count decoded image bytes; occurrence and repeat caps bound
+# repeated-reference expansion across rendered ``img`` and ``a`` targets.
+MAX_INLINE_IMAGE_BYTES = 2 * 1024 * 1024
+MAX_EMBEDDED_INLINE_IMAGE_BYTES = 4 * 1024 * 1024
+MAX_EMBEDDED_INLINE_IMAGE_OCCURRENCES = 64
+MAX_EMBEDDED_INLINE_IMAGE_REPEATS = 16
 
 
-def collect_inline_cid_data_uris(raw_attachments: list[dict[str, Any]]) -> dict[str, str]:
-    """Build CID -> data URI mapping for inline attachments with base64 payloads.
+def _matches_raster_magic(content_type: str, data: bytes) -> bool:
+    """Return True when leading bytes match the declared allowlisted raster type.
 
-    The URI is written from the decoded bytes, re-encoded as canonical base64,
-    and a bare ``type/subtype`` of RFC 2045 token characters: nothing of the
-    part's transfer-encoded text reaches the Markdown. A part whose type has
-    other characters or whose payload does not decode is not embedded.
+    Checks header-signature consistency only; this stops crude media-type
+    spoofing (such as SVG or HTML labelled ``image/png``) without claiming to
+    decode or prove safety of the full image stream.
+    """
+    if content_type == "image/png":
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+    if content_type == "image/jpeg":
+        return data.startswith(b"\xff\xd8\xff")
+    if content_type == "image/gif":
+        return data.startswith((b"GIF87a", b"GIF89a"))
+    if content_type == "image/webp":
+        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    return False
+
+
+def collect_inline_cid_data_uris_with_skips(
+    raw_attachments: list[dict[str, Any]],
+    *,
+    max_image_bytes: int = MAX_INLINE_IMAGE_BYTES,
+    extra_content_ids: Sequence[str] = (),
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Build CID -> data URI and CID -> skip-reason mappings for inline parts.
+
+    Only base64 parts whose bare ``type/subtype`` is in
+    ``EMBEDDABLE_INLINE_IMAGE_TYPES``, whose decoded bytes match the declared
+    raster type's leading magic bytes, and whose decoded size is at most
+    ``max_image_bytes`` are embedded. The URI is written from the decoded
+    bytes, re-encoded as canonical base64, and the bare lowercased media type:
+    nothing of the part's transfer-encoded text reaches the Markdown. Rejected
+    parts are recorded in the skip map with a fixed reason label.
     """
     mapping: dict[str, str] = {}
+    skipped: dict[str, str] = {}
+    duplicate_cids = collect_ambiguous_inline_cids(
+        raw_attachments,
+        extra_content_ids=extra_content_ids,
+    )
     for part in raw_attachments:
         content_id = str(part.get("content-id") or "").strip().strip("<>")
+        if not content_id:
+            continue
+        if content_id in duplicate_cids:
+            skipped[content_id] = "ambiguous_content_id"
+            continue
         content_type = str(part.get("mail_content_type") or "").strip().lower()
         transfer_encoding = str(part.get("content_transfer_encoding") or "").strip().lower()
 
-        if not content_id or _INLINE_MEDIA_TYPE_RE.fullmatch(content_type) is None:
+        if content_type not in EMBEDDABLE_INLINE_IMAGE_TYPES:
+            skipped[content_id] = "disallowed_media_type"
             continue
         if transfer_encoding != "base64":
+            skipped[content_id] = "non_base64_payload"
             continue
         # Decode as collect_attachment_parts does, so the embedded image holds
         # the same bytes a bundle would write.
         try:
             decoded = decode_mime_base64(str(part.get("payload") or ""))
         except ValueError:
+            skipped[content_id] = "undecodable_payload"
             continue
         if not decoded:
+            skipped[content_id] = "undecodable_payload"
+            continue
+        if not _matches_raster_magic(content_type, decoded):
+            skipped[content_id] = "magic_byte_mismatch"
+            continue
+        if len(decoded) > max_image_bytes:
+            skipped[content_id] = "size_limit_exceeded"
             continue
 
         mapping[content_id] = f"data:{content_type};base64,{base64.b64encode(decoded).decode('ascii')}"
 
+    for raw_cid in extra_content_ids:
+        content_id = str(raw_cid or "").strip().strip("<>")
+        if not content_id:
+            continue
+        if content_id in duplicate_cids:
+            skipped[content_id] = "ambiguous_content_id"
+        elif content_id not in mapping and content_id not in skipped:
+            skipped[content_id] = "disallowed_media_type"
+
+    return mapping, skipped
+
+
+def collect_inline_cid_data_uris(
+    raw_attachments: list[dict[str, Any]],
+    *,
+    max_image_bytes: int = MAX_INLINE_IMAGE_BYTES,
+) -> dict[str, str]:
+    """Build CID -> data URI mapping for eligible inline raster attachments."""
+    mapping, _skipped = collect_inline_cid_data_uris_with_skips(
+        raw_attachments,
+        max_image_bytes=max_image_bytes,
+    )
     return mapping
 
 
@@ -304,6 +413,7 @@ def collect_attachment_parts(
                 payload=decoded,
                 content_id=str(part.get("content-id") or "").strip().strip("<>") or None,
                 disposition=str(part.get("content-disposition") or "").strip().lower() or "attachment",
+                from_attached_message=bool(part.get("_from_attached_message")),
             )
         )
 

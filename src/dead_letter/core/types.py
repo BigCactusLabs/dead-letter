@@ -3,12 +3,21 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import InitVar, dataclass, field
+from copy import deepcopy
+from dataclasses import InitVar, dataclass, field, fields, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict, cast
 
 from dead_letter.core._paths import resolve_path
+from dead_letter.core.presets import BARE_FLAGS, PRESET_NAMES, PRESETS, resolve_preset_flags
+
+# Default input bound of ``convert_bytes`` and ``convert_stream``; the same as
+# ``MboxLimits.max_message_bytes``.
+DEFAULT_MAX_MESSAGE_BYTES = 64 * 1024 * 1024
+# Bounds of each address list and each message-ID list in ``EmailMetadata``.
+MAX_METADATA_ADDRESSES = 256
+MAX_METADATA_MESSAGE_IDS = 128
 
 
 class ZoneKind(StrEnum):
@@ -97,6 +106,35 @@ class ConvertOptions:
         if not isinstance(self.thread_order, ThreadOrder):
             self.thread_order = ThreadOrder(self.thread_order)
 
+    @classmethod
+    def from_preset(cls, preset: str, **overrides: Any) -> ConvertOptions:
+        """Options with the flags of a named preset, then ``overrides``.
+
+        ``None`` for a preset-controlled flag means "not overridden". Presets
+        never enable the HTML recovery options; pass those explicitly.
+        """
+        if not isinstance(preset, str) or preset not in PRESETS:
+            raise ValueError(f"Unknown preset: {preset!r}; expected one of {', '.join(PRESET_NAMES)}")
+        known = {option.name for option in fields(cls)}
+        if unknown := sorted(overrides.keys() - known):
+            raise TypeError(f"Unknown ConvertOptions field(s): {', '.join(unknown)}")
+        preset_flags: dict[str, bool | None] = {}
+        others: dict[str, Any] = {}
+        for name, value in overrides.items():
+            is_preset_flag = name in BARE_FLAGS
+            # ``bool("false")`` is True, so no other type is ever coerced.
+            if (
+                name not in {"thread_mode", "thread_order"}
+                and type(value) is not bool
+                and not (is_preset_flag and value is None)
+            ):
+                raise TypeError(f"{name} must be a bool, not {type(value).__name__}")
+            if is_preset_flag:
+                preset_flags[name] = value
+            else:
+                others[name] = value
+        return cls(**resolve_preset_flags(preset, preset_flags), **others)
+
 
 @dataclass(slots=True)
 class AttachmentPart:
@@ -107,6 +145,7 @@ class AttachmentPart:
     payload: bytes
     content_id: str | None = None
     disposition: str = "attachment"
+    from_attached_message: bool = field(default=False, kw_only=True)
 
     def __post_init__(self) -> None:
         self.payload = bytes(self.payload)
@@ -202,6 +241,15 @@ class ParsedEmail:
     # For an attached message (an entry of ``embedded_messages``): the attachment
     # of the enclosing message that holds it.
     attachment_ref: AttachmentRef | None = None
+    inline_cid_skip_reasons: dict[str, str] = field(default_factory=dict, kw_only=True)
+    ambiguous_inline_cids: frozenset[str] = field(default_factory=frozenset, kw_only=True)
+    outer_body_cids: frozenset[str] = field(default_factory=frozenset, kw_only=True)
+    empty_html_alternative: bool = field(default=False, kw_only=True)
+    empty_html_only: bool = field(default=False, kw_only=True)
+    fallback_text_body: str | None = field(default=None, kw_only=True)
+    # Structured address and threading headers with a "truncated" flag, still to be
+    # cleaned value by value. None on an attached message and unless asked for.
+    raw_header_metadata: dict[str, Any] | None = field(default=None, kw_only=True)
     _source_resolved: InitVar[bool] = False
 
     def __post_init__(self, _source_resolved: bool) -> None:
@@ -212,6 +260,9 @@ class ParsedEmail:
         self.attachment_parts = list(self.attachment_parts)
         self.inline_cid_to_filename = dict(self.inline_cid_to_filename)
         self.inline_cid_to_data_uri = dict(self.inline_cid_to_data_uri)
+        self.inline_cid_skip_reasons = dict(self.inline_cid_skip_reasons)
+        self.ambiguous_inline_cids = frozenset(self.ambiguous_inline_cids)
+        self.outer_body_cids = frozenset(self.outer_body_cids)
         self.calendar_parts = list(self.calendar_parts)
         self.body_candidates = list(self.body_candidates)
         self.defects = list(self.defects)
@@ -284,6 +335,77 @@ class RenderedMarkdown:
 
     def __post_init__(self) -> None:
         self.front_matter = dict(self.front_matter)
+
+
+class AddressEntry(TypedDict):
+    """One mailbox of an address header. ``address`` is empty when none could be read."""
+
+    name: str
+    address: str
+
+
+# Functional form: "from" is a Python keyword.
+EmailMetadata = TypedDict(
+    "EmailMetadata",
+    {
+        "from": list[AddressEntry],
+        "to": list[AddressEntry],
+        "cc": list[AddressEntry],
+        "date": str | None,
+        "subject": str,
+        "message_id": str | None,
+        "in_reply_to": list[str],
+        "references": list[str],
+        "gmail_labels": str | None,
+        "gmail_thread_id": str | None,
+    },
+)
+
+
+def _empty_metadata() -> EmailMetadata:
+    return {
+        "from": [],
+        "to": [],
+        "cc": [],
+        "date": None,
+        "subject": "",
+        "message_id": None,
+        "in_reply_to": [],
+        "references": [],
+        "gmail_labels": None,
+        "gmail_thread_id": None,
+    }
+
+
+@dataclass(slots=True)
+class ConversionOutput:
+    """In-memory result returned by convert_bytes/convert_stream."""
+
+    markdown: str | None
+    metadata: EmailMetadata
+    attachments: list[str]
+    attachment_parts: list[AttachmentPart]
+    diagnostics: dict[str, Any] | None
+    hidden_text_stripped: bool
+    success: bool
+    error: str | None = None
+    error_code: str | None = None
+    plain_text_fallback_available: bool | None = None
+    html_repair_available: bool | None = None
+
+    def __post_init__(self) -> None:
+        self.metadata = cast(EmailMetadata, {**_empty_metadata(), **deepcopy(self.metadata)})
+        self.attachments = list(self.attachments)
+        # Copies of the parts share the immutable payload bytes.
+        self.attachment_parts = [replace(part) for part in self.attachment_parts]
+        self.diagnostics = deepcopy(self.diagnostics)
+
+    @property
+    def warnings(self) -> list[dict[str, str]]:
+        """A detached copy of the diagnostics warnings."""
+        if self.diagnostics is None:
+            return []
+        return [dict(warning) for warning in self.diagnostics.get("warnings", [])]
 
 
 @dataclass(slots=True)

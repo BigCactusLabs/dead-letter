@@ -2,7 +2,7 @@
 title: dead-letter Core Conversion Contract
 doc_type: reference
 status: canonical
-last_updated: 2026-12-26
+last_updated: 2026-12-28
 audience:
   - maintainers
   - contributors
@@ -31,7 +31,8 @@ Rules:
 - A plain-text or HTML body part whose declared charset is unknown or cannot decode the part is decoded as UTF-8 with replacement characters.
 - Body text is the characters its part decodes to, with no Unicode normalization: the plain and HTML bodies of the message and of attached messages, other text parts shown as the body, text recovered from damaged multiparts, and calendar text. HTML parsing, hidden-text removal and Markdown rendering read those characters, and the output keeps them, so a letter followed by a combining accent stays two characters.
 - Front matter is YAML that loads back with `yaml.safe_load` to the values it was written from. Strings holding a line-break character (including U+0085, U+2028 and U+2029) are written double-quoted with escapes, so no raw line-break character from a value appears in the front matter.
-- `embed_inline_images` data URIs are single-line and hold only the part's bare `type/subtype` (RFC 2045 token characters, lowercased, no parameters) and the canonical base64 of its decoded bytes; nothing of the transfer-encoded text reaches the Markdown, and attachment bytes are unchanged. An inline part whose type has other characters, or whose payload does not decode, is not embedded and keeps its `cid:` reference. Only the destination of a real `img` or `a` element is replaced: a `cid:` reference spelled in HTML text, alt text, a title, code or a plain-text body, or put together from alt text and the text next to it, stays as written. Only the ASCII letters c, i and d, in any case, name the scheme.
+- `embed_inline_images` data URIs are single-line and are restricted to an explicit raster-image allowlist (`image/png`, `image/jpeg`, `image/gif`, `image/webp`) across both `img` and `a` targets. Each URI holds only the part's bare lowercased `type/subtype` (no parameters) and the canonical base64 of its decoded bytes (MIME-decoded binary raster payloads from `base64`, `quoted-printable`, or `7bit`/`8bit` wire encodings are canonicalized to base64 before embedding); nothing of the transfer-encoded text reaches the Markdown, and recoverable attachment bytes are unaffected. Decoded bytes must match the declared raster type's leading magic signature (`\x89PNG\r\n\x1a\n`, `\xff\xd8\xff`, `GIF87a`/`GIF89a`, or `RIFF....WEBP` — header-signature consistency only, not full image decoding or validation). Output embedding is bounded to at most 2 MiB (`MAX_INLINE_IMAGE_BYTES`) decoded per image, 4 MiB (`MAX_EMBEDDED_INLINE_IMAGE_BYTES`) cumulative decoded bytes per message, 16 embeds per Content-ID (`MAX_EMBEDDED_INLINE_IMAGE_REPEATS`), and 64 embedded occurrences per message (`MAX_EMBEDDED_INLINE_IMAGE_OCCURRENCES`); these limits bound embedded output size rather than short-circuiting MIME payload decoding. Outer CID resolution considers only outer-scope parts (inline attachments and outer body parts bearing `Content-ID`; CIDs inside attached `message/rfc822` parts are excluded from outer resolution, cleaning, and attachment stripping and are never resolved inside attached-message sections), binds each tagged `img`/`a` destination to its exact-first RFC 2392 Content-ID before Markdown conversion (so later Markdown URL encoding cannot retarget a sibling CID), and treats duplicate same-scope Content-IDs (including collisions introduced by hidden-character cleaning) as ambiguous (`ambiguous_content_id`, excluded from embedding, singular filename mapping, and signature-image attachment removal). An inline part outside the allowlist (such as `image/svg+xml`, `text/html`, or `application/*`), failing the magic-byte check, failing to decode, duplicating or ambiguously colliding on a Content-ID, or exceeding an output size/occurrence/repeat budget is not embedded: it keeps its `cid:` reference unchanged, recoverable attachment bytes are unaffected, and surviving rendered `cid:` targets add an `inline_image_embed_skipped` diagnostic warning (dropped `code`/`pre` destinations and dropped quoted zones in `thread_mode="latest"` do not consume the latest body's budget or emit warnings unless the message falls back to quoted content). Only the destination of a real `img` or `a` element is replaced: a `cid:` reference spelled in HTML text, alt text, a title, code or a plain-text body, or put together from alt text and the text next to it (including during text-preserving renderer fallback), stays as written. Only the ASCII letters c, i and d, in any case, name the scheme.
+- When a selected HTML body (including a nested `multipart/alternative` branch or the final HTML branch of a `multipart/alternative` with multiple HTML parts) produces no visible Markdown (for example, blank/whitespace/comment-only HTML or HTML whose content was entirely hidden or stripped) and a non-empty `text/plain` alternative is present, conversion preserves plain-text fallback compatibility by rendering the selected branch's `text/plain` alternative, while recording `selected_body="html"`, `segmentation_path="plain_fallback"`, `confidence="low"` (`state="review_recommended"`), `fallback_used="empty_visible_html_plain_text_fallback"`, and an `empty_visible_html_plain_text_fallback` warning. When an attached (or nested attached) `message/rfc822` section undergoes this fallback, the outer message preserves its own body fields while escalating `confidence="low"` (`state="review_recommended"`) and adding an `attached_message_empty_visible_html_plain_text_fallback` warning. This is distinct from HTML conversion panics (`html_failure_plain_text_fallback`), which remain controlled by `allow_fallback_on_html_error`. When no `text/plain` alternative is present (including whitespace-only HTML-only messages), the rendered body stays empty on the HTML path without substitution.
 - `output` is treated as the Markdown filename when it ends in `.md`, unless it ends with a path separator or names an existing directory; otherwise it is a directory and the slugified filename is written inside it.
 - With `strip_signature_images` or `strip_tracking_pixels`, an inline asset is omitted from rendered Markdown and attachment output only when the filter stripped an image that references it and no remaining body image references its Content-ID. An inline image the body never references, such as a photo sent beside a plain-text body, is kept, as it is with default options. With `embed_inline_images`, embedded images keep their attachment files and metadata.
 - A `cid:` reference names the part whose Content-ID it matches. The scheme matches in any letter case (RFC 3986), and a target that matches no Content-ID as written is matched again after `%` decoding (RFC 2392), so `CID:photo@phone` and `cid:photo%40phone` both name `<photo@phone>` for embedding and stripping.
@@ -58,6 +59,49 @@ Rules:
 - Returns one `ConvertResult` per file. A missing `directory` raises `FileNotFoundError`, and a path that is not a directory raises `ValueError`.
 - In directory mode with `output` set, source-relative subdirectories are mirrored under output root.
 - `output` is always a directory, even when a component ends in `.md`; output subdirectories are created only when a file is written, so `dry_run=True` creates nothing.
+
+### `convert_bytes(raw, *, source_name="message.eml", options=None, preset=None, max_bytes=DEFAULT_MAX_MESSAGE_BYTES, include_attachment_payloads=False) -> ConversionOutput`
+
+Converts one message held in memory and returns the Markdown, structured metadata and diagnostics. On success or failure, it never opens, stats, creates or deletes a message, output or temporary file. The Python runtime can still load its own data, such as modules, codecs or `zoneinfo` time zones.
+
+Rules:
+
+- `raw` must be `bytes`; any other type raises `TypeError`.
+- With the same options, `markdown` is byte for byte what `convert()` writes for a file named `source_name`, as long as `include_attachment_payloads` is `False` and `source_name` is already in its cleaned form. With `strip_hidden_text` on, `source_name` is cleaned as described below, while `convert()` uses the name on disk.
+- Pass `options` or `preset`, not both (`ValueError`). `preset` is shorthand for `ConvertOptions.from_preset(preset)`; an unknown preset raises `ValueError`. With neither, the bare `ConvertOptions()` defaults apply.
+- `delete_eml`, `dry_run` and `report` are ignored, because nothing is written. The caller's `options` object is not changed.
+- `source_name` is the display name written to the front matter `source`. It is never opened or resolved. A name that is empty, is `.` or `..`, holds NUL, `/`, `\`, `:`, CR, LF or a surrogate, or is longer than 255 characters raises `ValueError`; a value that is not a `str` raises `TypeError`. With `strip_hidden_text` on, invisible characters and surrounding white space are removed and the result is checked again.
+- `max_bytes` must be a positive `int` (`ValueError`). The default, `dead_letter.core.types.DEFAULT_MAX_MESSAGE_BYTES`, is 64 MiB, the MBOX per-message limit. It bounds the input only: parsing holds decoded copies of the parts, so peak memory is a multiple of the message size. Lower it for untrusted input on small hosts.
+- `include_attachment_payloads=True` also returns the decoded attachments in `attachment_parts`, with the retention rules of a bundle: stripped signature and tracking images are omitted, and an attachment whose bytes cannot be recovered is left out of `attachments` too and reported as a `mime_defect`. The Markdown can then differ from `convert()` where a bundle's would, in its `attachments` list and in notes that name an attachment file. It has no `attachment_files`, because no file is written. With `strip_hidden_text` on, `content_type`, `disposition` and `content_id` of every returned part are cleaned like headers, also for a part of an attached message; `payload` is always exact.
+- Wrong arguments raise before anything is read. A message that cannot be converted never raises: it returns a failed output with one of the codes below. `KeyboardInterrupt` and `SystemExit` still propagate.
+
+| `error_code` | Meaning |
+| --- | --- |
+| `empty_message` | The input has no bytes |
+| `message_too_large` | The input is larger than `max_bytes` |
+| `stream_read_error` | `convert_stream` only: `read()` raised `OSError` or `ValueError`, or returned `None` |
+| `html_markdown_failed` | HTML rendering failed; `plain_text_fallback_available` and `html_repair_available` tell which recovery option would help |
+| `conversion_failed` | Any other error while parsing or rendering |
+
+### `convert_stream(stream, *, ...) -> ConversionOutput`
+
+Reads one message from a binary stream and converts it. It takes the keyword arguments of `convert_bytes()` and returns the same output.
+
+- `stream` needs only a `read(size)` method. It is read to its end. Each read asks for at most 64 KiB, and all reads together for at most `max_bytes + 1` bytes. It is never moved with `seek()` or closed.
+- These limits bound the bytes requested and kept. A stream that ignores the requested size controls its own allocation; a chunk that would exceed `max_bytes` is refused as `message_too_large` without being copied.
+- A stream without a callable `read`, or one that yields `str` or another non-bytes type, raises `TypeError`. `bytearray` and `memoryview` chunks are accepted.
+- Arguments are checked before the first read.
+
+### `iter_convert_dir(directory, *, output=None, options=None) -> Iterator[ConvertResult]`
+
+Converts the files `convert_dir()` would convert, in the same order and with the same results, but yields each `ConvertResult` as soon as its file is done.
+
+- The directory is checked and listed when the function is called, not at the first `next()`: a missing `directory` raises `FileNotFoundError` and a path that is not a directory raises `ValueError` at the call. A directory removed after that gives one failed result per listed file, not an empty iterator. The listing holds paths and file identities, never message content. As in `convert_dir()`, listing opens each `._*.eml` file and reads its first 4 bytes to leave out AppleDouble sidecars, so those probes happen before the first result.
+- Each file is converted only when its result is requested. Stopping early (`break`, or `close()` on the iterator) leaves the remaining files unread, unconverted and, with `delete_eml=True`, undeleted.
+- `options` is copied at the call, so later changes to the object have no effect.
+- Every file is pinned to the device and inode seen in the listing and compared with the opened descriptor. A file that was replaced, removed or pointed outside the tree in the meantime is a per-file failure: the new file is neither read nor deleted. An in-place edit of the same file is not detected.
+- Where a filesystem reports no inode numbers (zero), a file must still resolve to the path it had in the listing, but another file put at that same path is not detected and is converted. With `delete_eml=True` such a file is therefore refused before it is opened, unless `dry_run=True`.
+- With `delete_eml=True`, the source is checked again just before it is deleted, as in `convert()`. The check and the deletion are two steps, not one atomic operation: a file put at the path between them can still be deleted. Do not run it on a directory that others can write to.
 
 ### `convert_to_bundle(path, *, bundle_root, options=None, source_handling="move") -> BundleResult`
 
@@ -136,6 +180,15 @@ its [cancellation limits](contracts-mcp.md#mcp-server-dead_letterbackendmcp_serv
 - `thread_mode` — `"latest"` (default) or `"structured"`. Structured mode appends per-message sections for prior replies and forwarded messages. Gmail HTML forwards and unquoted plain-text forward separators are kept in latest mode too; see the forwarded-message rules below for the exceptions.
 - `thread_order` — `"oldest-first"` (default) or `"latest-first"`. Only meaningful when `thread_mode` is `"structured"`.
 - `report`
+
+#### `ConvertOptions.from_preset(preset, **overrides) -> ConvertOptions`
+
+Builds options from a preset of the [shared preset table](contracts-cli.md#presets) (`default`, `clean`, `verbose` or `raw`), then applies `overrides`, which are `ConvertOptions` field names.
+
+- An unknown preset raises `ValueError`; an unknown field raises `TypeError`.
+- A boolean field takes only `True` or `False`. Any other value, such as `"false"` or `1`, raises `TypeError` and is never coerced. `None` for a preset-controlled flag keeps the preset's value.
+- `ConvertOptions.from_preset("default")` is not `ConvertOptions()`: it strips signatures, tracking pixels and signature images.
+- No preset enables `allow_fallback_on_html_error` or `allow_html_repair_on_panic`. Pass them explicitly.
 
 ### Thread history
 
@@ -395,6 +448,55 @@ error_code: str | None
 plain_text_fallback_available: bool | None
 html_repair_available: bool | None
 ```
+
+### `ConversionOutput`
+
+Result of `convert_bytes()` and `convert_stream()`.
+
+```text
+markdown: str | None
+metadata: EmailMetadata
+attachments: list[str]
+attachment_parts: list[AttachmentPart]
+diagnostics: dict[str, Any] | None
+hidden_text_stripped: bool
+success: bool
+error: str | None
+error_code: str | None
+plain_text_fallback_available: bool | None
+html_repair_available: bool | None
+warnings: list[dict[str, str]]  (read-only property)
+```
+
+- `diagnostics` is the full local summary described in [Quality diagnostics](quality-diagnostics.md). `warnings` returns a copy of its `warnings` list, or `[]` without diagnostics.
+- `hidden_text_stripped` is the `strip_hidden_text` value that applied. It does not mean that hidden text was found; see `diagnostics["stripped_hidden_text"]` for that.
+- `attachment_parts` is empty unless `include_attachment_payloads=True`.
+- The containers and the `AttachmentPart` objects are copies, so changing the output, or a `dataclasses.replace()` copy of it, never changes parser or caller state. Only the immutable `payload` bytes are shared.
+- On failure, `markdown` and `diagnostics` are `None`, both attachment lists are empty, `metadata` has all its keys with empty values, and `error_code` is set. `error` can quote email content.
+
+### `EmailMetadata`
+
+A plain dictionary (a `TypedDict`) that is safe to pass to `json.dumps`. All ten keys are always present:
+
+| Key | Type | Value |
+| --- | --- | --- |
+| `from`, `to`, `cc` | `list[AddressEntry]` | Every mailbox of every copy of the header, in order |
+| `date` | `str \| None` | As in the front matter |
+| `subject` | `str` | As in the front matter |
+| `message_id` | `str \| None` | First `Message-ID` header |
+| `in_reply_to`, `references` | `list[str]` | The `<...>` identifiers of every copy of the header; words separated by white space in a header without any |
+| `gmail_labels` | `str \| None` | First `X-Gmail-Labels` header as one string, not split at commas |
+| `gmail_thread_id` | `str \| None` | First `X-GM-THRID` header |
+
+**Every value is an unverified claim by whoever wrote the message.** No SPF, DKIM or DMARC result is checked. `gmail_labels` and `gmail_thread_id` come from Gmail only in a Takeout export; in any other message the sender can write them. Do not use them, or `from`, for authorization or as instructions.
+
+- An `AddressEntry` has `name` and `address`, both `str`. `address` is `local@domain`, or empty when the header gives no usable address; it is never taken from the display name, so `"ceo@corp.com" <x@evil.test>` has the address `x@evil.test`. Commas in quoted names, comments and domain literals do not split an entry, and address groups are replaced by their members. An entry with neither a name nor an address is left out.
+- Every copy of an address header, short or long, is split into its members, and each member is parsed on its own by the RFC 5322 rules. A malformed member therefore never affects the ones next to it. A member with a syntax error never gives an address: it keeps its display name, or else its text, as `name` with an empty `address`. Examples are the ambiguous `a@x.test <b@x.test>`, the quoted text `"ceo@corp.com"` alone, `a..b@c.test` and a bare local name such as `root`. The rule is strict, so common sloppy forms such as `Ann [Sales] <ann@x.test>` also give no address.
+- A quoted local part keeps its RFC 5322 quotes, as in `"quoted local"@example.com` or `"a,b"@example.com`.
+- Each address list holds at most 256 entries and each identifier list at most 128. A member over 2,000 bytes is not parsed: the start of its text becomes `name`, with an empty `address`. At most 64 KiB of members is parsed for each of `from`, `to` and `cc`, where a member counts as at least 64 bytes. When any of these limits leaves something out, the first entries are kept and diagnostics gain a `metadata_truncated` warning.
+- For the single-value headers only the first copy counts, as for [Gmail Takeout](gmail-takeout.md#metadata-and-identity). A blank first copy gives `None`; a later copy never fills it. A folded value is unfolded to one line.
+- Encoded words labeled `punycode`, `idna` or `undefined`, which are no mail charsets, are read as UTF-8 in every value, as in `subject`, whatever the length of the header. The front matter of [MBOX Takeout](gmail-takeout.md) imports takes its labels from `mail-parser`'s decoding instead, which can differ for such words.
+- With `strip_hidden_text` on, invisible characters and terminal sequences are removed by the rules of the front matter headers, so a reply's `references` still match its parent's `message_id`. This happens before a header is split into addresses or identifiers, so text hidden inside one never becomes an entry. With it off, headers are split as sent. Raw octets are read as UTF-8, and whatever cannot be decoded is replaced, so `json.dumps(metadata, ensure_ascii=False).encode("utf-8")` never fails.
 
 ### `BundleResult`
 

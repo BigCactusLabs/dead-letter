@@ -2,7 +2,7 @@
 title: dead-letter v4 Runtime Contracts
 doc_type: reference
 status: canonical
-last_updated: 2026-12-23
+last_updated: 2026-12-28
 audience:
   - maintainers
   - contributors
@@ -17,7 +17,7 @@ The runtime contracts are the canonical reference for core and backend behavior.
 
 | Surface | Contract |
 | --- | --- |
-| Python API: `convert`, `convert_dir`, `convert_to_bundle`, streaming MBOX, `ConvertOptions`, thread history, result types | [Core conversion](contracts-core.md) |
+| Python API: `convert`, `convert_bytes`, `convert_stream`, `convert_dir`, `iter_convert_dir`, `convert_to_bundle`, streaming MBOX, `ConvertOptions`, thread history, result types | [Core conversion](contracts-core.md) |
 | Web UI HTTP API: settings, jobs, MBOX jobs, uploads and resume, imports, watch, error taxonomy, HTTP status mapping | [HTTP API](contracts-http-api.md) |
 | `dead-letter convert`, `dead-letter diagnostics` and `dead-letter doctor` | [CLI](contracts-cli.md) |
 | MCP tools, presets, MCP-only limits, success JSON, error text | [MCP server](contracts-mcp.md) |

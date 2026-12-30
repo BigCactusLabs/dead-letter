@@ -371,11 +371,13 @@ def test_convert_to_bundle_diagnostics_count_signature_filter_discarded_attachme
     assert source.exists() is False
     assert diagnostics is not None
     assert diagnostics["attachments"] == {"referenced": 1, "retained": 0}
-    assert diagnostics["state"] == "degraded"
-    assert any(
-        warning["code"] == "attachment_discarded_with_source_deleted"
-        for warning in diagnostics["warnings"]
-    )
+    # Stripping the sole HTML element leaves no visible HTML, so the converter
+    # falls back to the text/plain alternative and escalates to review_recommended.
+    assert diagnostics["state"] == "review_recommended"
+    assert diagnostics["fallback_used"] == "empty_visible_html_plain_text_fallback"
+    warning_codes = {warning["code"] for warning in diagnostics["warnings"]}
+    assert "attachment_discarded_with_source_deleted" in warning_codes
+    assert "empty_visible_html_plain_text_fallback" in warning_codes
 
 
 def test_convert_to_bundle_diagnostics_report_referenced_and_retained_counts(

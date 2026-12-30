@@ -103,7 +103,7 @@ def test_empty_attachment_survives_parser_and_bundle(tmp_path: Path, encoding: s
 def test_folded_inline_image_is_embedded_without_markdown_whitespace(tmp_path: Path) -> None:
     from dead_letter.core import ConvertOptions, convert
 
-    image_bytes = bytes(range(256))
+    image_bytes = b"\x89PNG\r\n\x1a\n" + bytes(range(256))
     encoded = base64.b64encode(image_bytes).decode("ascii")
     message = EmailMessage(policy=policy.SMTP)
     message["From"] = "sender@example.com"
