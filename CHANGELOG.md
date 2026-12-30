@@ -85,6 +85,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removing a tracking pixel, a signature image or hidden text no longer turns
   escaped text inside an SVG or MathML `<style>`, `<script>` or similar element,
   which no mail client shows, into visible links and images in the Markdown.
+- Raise the minimum `idna` runtime dependency floor from `>=3.10` to `>=3.14`
+  (closing `CVE-2026-45409`) and include `idna` in the MBOX resume engine
+  fingerprint.
 
 ### Changed
 

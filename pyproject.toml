@@ -52,7 +52,7 @@ classifiers = [
 ]
 dependencies = [
   "icalendar>=7.3.1",
-  "idna>=3.10",
+  "idna>=3.14",
   "mail-parser>=4.19.0",
   "mail-parser-reply>=1.36,<1.37",
   "nh3>=0.2.20",

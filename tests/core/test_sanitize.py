@@ -185,3 +185,91 @@ def test_sanitizer_cleaner_is_constructed_without_attribute_filter(monkeypatch) 
     runpy.run_path(sanitize_module.__file__)
 
     assert len(calls) == 1
+
+
+def test_sanitizer_cleaner_excludes_svg_and_mathml_tags(monkeypatch) -> None:
+    # RUSTSEC-2026-0716 affects ammonia/nh3 policies that permit foreign-namespace
+    # (SVG/MathML) elements; dead-letter's cleaner tag union must exclude all of them.
+    foreign_and_raw_tags = {
+        "svg",
+        "math",
+        "foreignobject",
+        "desc",
+        "title",
+        "annotation",
+        "annotation-xml",
+        "semantics",
+        "mi",
+        "mo",
+        "mn",
+        "ms",
+        "mtext",
+        "mglyph",
+        "malignmark",
+        "mspace",
+        "mrow",
+        "mfrac",
+        "msqrt",
+        "mroot",
+        "mstyle",
+        "merror",
+        "mpadded",
+        "mphantom",
+        "mfenced",
+        "menclose",
+        "msub",
+        "msup",
+        "msubsup",
+        "munder",
+        "mover",
+        "munderover",
+        "mmultiscripts",
+        "mtable",
+        "mtr",
+        "mtd",
+        "g",
+        "path",
+        "rect",
+        "circle",
+        "ellipse",
+        "line",
+        "polyline",
+        "polygon",
+        "text",
+        "tspan",
+        "defs",
+        "use",
+        "symbol",
+        "image",
+        "animate",
+        "set",
+        "feimage",
+        "switch",
+        "script",
+        "style",
+        "iframe",
+        "xmp",
+        "noembed",
+        "noframes",
+        "noscript",
+        "template",
+        "plaintext",
+        "textarea",
+    }
+
+    full_tag_union = {tag.lower() for tag in (sanitize_module._ALLOWED_TAGS | set(sanitize_module._STRIPPED_BLOCK_TAGS))}
+    assert full_tag_union.isdisjoint(foreign_and_raw_tags)
+
+    cleaner = nh3.Cleaner
+    captured_tags: list[set[str]] = []
+
+    def checked_cleaner(**kwargs):
+        captured_tags.append({tag.lower() for tag in kwargs["tags"]})
+        return cleaner(**kwargs)
+
+    monkeypatch.setattr(nh3, "Cleaner", checked_cleaner)
+    runpy.run_path(sanitize_module.__file__)
+
+    assert captured_tags == [full_tag_union]
+    assert captured_tags[0].isdisjoint(foreign_and_raw_tags)
+    assert sanitize_html("<p>Before</p><svg><desc><p>Hi</p></desc></svg><math><mtext>Ok</mtext></math><p>After</p>") == "<p>Before</p><p>After</p>"

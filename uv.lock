@@ -511,7 +511,7 @@ requires-dist = [
     { name = "html-to-markdown", specifier = ">=3.1.0,<5.0" },
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.100" },
     { name = "icalendar", specifier = ">=7.3.1" },
-    { name = "idna", specifier = ">=3.10" },
+    { name = "idna", specifier = ">=3.14" },
     { name = "mail-parser", specifier = ">=4.19.0" },
     { name = "mail-parser-reply", specifier = ">=1.36,<1.37" },
     { name = "markdown-it-py", marker = "extra == 'dev'", specifier = ">=4.0.0" },
