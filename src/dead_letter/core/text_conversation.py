@@ -1,4 +1,29 @@
-"""Plain-text conversation segmentation fallback."""
+"""Plain-text conversation segmentation fallback.
+
+Portions of the reply-splitting primitives (``_QUOTED_MATCH_INCLUDE``,
+``_GENERIC_MAIL_SEPARATOR``, ``EmailReply``, and line/divider normalization)
+are derived from ``mail-parser-reply`` 1.36 (MIT License):
+
+    Copyright (c) 2023 RAUSYS, Rau Systemberatung GmbH
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in
+    all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+"""
 
 from __future__ import annotations
 
@@ -343,17 +368,11 @@ class _SourceOffsets:
 
 
 class _PlainEmailMessage(_BoundedEmailMessage):
-    def __init__(
-        self,
-        text: str,
-        *,
-        header_regex: re.Pattern[str] = _LINEAR_HEADER_RE,
-        in_history: bool = False,
-    ) -> None:
+    def __init__(self, text: str, *, in_history: bool = False) -> None:
         self._in_history = in_history
         self.source = ""
         self.offsets: _SourceOffsets | None = None
-        super().__init__(text, header_regex=header_regex)
+        super().__init__(text)
 
     def _normalize_text(self) -> None:
         self.source = self.text
@@ -414,12 +433,11 @@ _BOLD_HEADER_LABEL_RE = re.compile(
     r"(?:[ \t\u00a0]?[:：]\*\*|\*\*[ \t\u00a0]?[:：])",
     re.IGNORECASE,
 )
-# mail-parser-reply 1.36 searches an unanchored signature alternative with
-# ``\s*^``. A long whitespace run takes quadratic time even without a header.
-# Its unanchored ``\n{2,} ?[_-]{32,}`` alternative also retries newline runs.
-# Work accumulates across runs: 100 newline runs of length 1k took ~4.26 s,
-# versus ~0.045 s for one. Budget squared lengths, not just the longest run.
-# Runs up to 64 characters are cheap ordinary spacing (300 x 64 LF ~0.07 s).
+# Defense-in-depth budget on long whitespace runs (retained from the
+# mail-parser-reply 1.36 era, whose unanchored ``\s*^`` signature and
+# ``\n{2,} ?[_-]{32,}`` patterns took quadratic time on repeated whitespace
+# runs; see docs/reference/contracts-core.md). Budget squared lengths, not just
+# the longest run. Runs up to 64 characters are cheap ordinary spacing.
 # Check the indentation-protected input: sentinel-separated blank indented
 # lines are fast, as are long prose lines with short runs between words.
 _REPLY_PARSER_WHITESPACE_FLOOR = 64
@@ -490,7 +508,7 @@ def _read_email_replies(
         budget.remaining -= whitespace_work
     if budget is not None:
         message = _PlainEmailMessage(
-            protected_text, header_regex=_LINEAR_HEADER_RE, in_history=in_history,
+            protected_text, in_history=in_history,
         ).read()
     else:
         message = _BoundedEmailMessage(

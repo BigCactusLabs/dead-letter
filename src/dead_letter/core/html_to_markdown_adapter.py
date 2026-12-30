@@ -60,7 +60,7 @@ _HEADING_TAGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
 _LIVE_CODE_RE = re.compile(r"\[|<[A-Za-z/!?]")
 _SPELLED_TAG_RE = re.compile(r"<[A-Za-z/!?]")
 _CELL_TAGS = frozenset({"td", "th"})
-# The oldest supported releases of the converter do not have the name.
+# Guard getattr in case a future or custom converter build renames PanicError.
 _CONVERTER_PANIC: type[Exception] = getattr(html_to_markdown, "PanicError", RuntimeError)
 _WHITESPACE_RE = re.compile(r"\s")
 _WHITESPACE_RUN_RE = re.compile(r"\s++")
@@ -242,14 +242,13 @@ def _text_preserving_fallback(html: str, *, sentinels: dict[str, str] | None = N
 def _fold_block_start_breaks(text: str) -> str:
     """Fold each line break of *text* that could start a line with a code fence.
 
-    The converter keeps a text line break as a Markdown line break without
-    escaping what follows. A break followed, after any blank lines, quote
-    markers and list markers, by a backtick or tilde, or one whose markers
-    run to the end of the text node (the next node may start with a fence),
-    would open a fence. Each blank stretch holding such a break, with the
-    spaces and tabs before it, becomes the one space HTML renders it as;
-    every other character stays, in order. (The converter folds a bare line
-    break that ends a text node into a space itself.)
+    As defense in depth against converter versions or cross-node boundaries
+    that preserve a raw text line break before fence characters, fold any
+    break followed (after blank lines, quote markers, and list markers) by a
+    backtick or tilde, or one whose markers run to the end of the text node
+    (where the next node may start with a fence). Each blank stretch holding
+    such a break, with the spaces and tabs before it, becomes the one space
+    HTML renders it as; every other character stays, in order.
     """
     if "\n" not in text:
         return text
@@ -1345,11 +1344,11 @@ def convert_html_to_markdown(
     "<" outside code therefore reaches the converter as a private-use
     sentinel and comes back as an escaped "\\<", or as "&lt;" where a bare URL
     would take in the backslash; when no sentinel is free, the converter
-    escapes all text punctuation instead. The converter also
-    keeps a text newline as a Markdown line break without escaping what
-    follows, so a newline (or carriage return) outside ``pre`` that would
-    start a line with a code fence, possibly behind quote or list markers,
-    becomes the space HTML renders it as; the markers stay. Text is
+    escapes all text punctuation instead. As defense in depth against raw
+    newlines or cross-node boundaries opening a code fence, any newline (or
+    carriage return) outside ``pre`` that would start a line with a code fence,
+    possibly behind quote or list markers, becomes the space HTML renders it
+    as; the markers stay. Text is
     classified in the document the converter parses, after deep nesting is
     flattened, so text that loses its code or pre element there is treated
     as any other text.
@@ -1453,8 +1452,9 @@ def convert_html_to_markdown(
             ),
         )
     except _CONVERTER_PANIC:
-        # The converter can fail on a "sup" or "sub" in a list item that starts
-        # with ">" and ends in a character of more than one byte, as sentinels are.
+        # Defense in depth: earlier converter releases panicked on multi-byte
+        # sentinels inside "sup"/"sub" in a list item; fall back to text if
+        # any converter panic occurs on sentinel-marked input.
         if not sentinels:
             raise
         result, skipping = None, {"truncated_input"}
