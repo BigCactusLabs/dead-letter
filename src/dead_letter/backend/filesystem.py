@@ -147,8 +147,12 @@ def canonicalize_existing_prefix(path: Path) -> Path:
 
 
 def is_link(path: Path) -> bool:
-    """Whether ``path`` itself is a symlink or a Windows junction."""
-    return path.is_symlink() or path.is_junction()
+    """Whether ``path`` itself is a symlink or a Windows junction.
+
+    Uses ``os.path.islink``/``os.path.isjunction`` so Python 3.12 matches 3.14+
+    and returns False when an ancestor directory cannot be searched.
+    """
+    return os.path.islink(path) or os.path.isjunction(path)
 
 
 def path_is_within(path: Path, root: Path) -> bool:

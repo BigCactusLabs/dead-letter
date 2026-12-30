@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from dead_letter.backend.filesystem import path_is_within
+from dead_letter.backend.filesystem import is_link, path_is_within
 from dead_letter.backend.watch import WatchManager
 from dead_letter.core.types import ConvertOptions
 
@@ -41,6 +41,7 @@ def test_containment_with_unsearchable_root_anchor(locked, tmp_path):
     alias = tmp_path / "alias"
     alias.symlink_to(locked, target_is_directory=True)
     root = locked / "child"
+    assert not is_link(root / "out")
     assert path_is_within(alias / "child" / "mail.eml", root)
     assert not path_is_within(alias / "different" / "mail.eml", root)
 
