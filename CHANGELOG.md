@@ -88,6 +88,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Raise the minimum `idna` runtime dependency floor from `>=3.10` to `>=3.14`
   (closing `CVE-2026-45409`) and include `idna` in the MBOX resume engine
   fingerprint.
+- Raise the minimum `html-to-markdown` runtime dependency floor to `>=4.2.1,<5.0`
+  (fixing `GHSA-cj6q-7rch-8p8w` and escaping newline-prefixed Markdown block
+  markers such as `#`, `-`, `1.`, and `>` inside HTML paragraphs).
 
 ### Changed
 

@@ -878,7 +878,7 @@ def test_html_quoted_zone_text_line_separator_cannot_open_a_fence(separator: str
         body = _converted_html(html_body, strip_quoted_headers=True, **options)
 
         _assert_code_stays_code(body, _FENCE_PAYLOADS)
-        assert f"x{separator}{_FENCE} y" in body or options["thread_mode"] == "latest"
+        assert f"x{separator}\\`\\`\\` y" in body or options["thread_mode"] == "latest"
 
 
 def test_html_forward_and_inline_quote_rendering_keep_fences_paired() -> None:
