@@ -232,7 +232,7 @@ own `dead-letter-context` skill stays authoritative.
   advertises the `resources` capability either way; with the opt-out the list
   is empty.
 - **Provisional API.** `mcp.extensions.skills` first shipped in SDK 2.4 (hence
-  `mcp>=2.4,<3`) and may change in a 2.x minor release. If it cannot be loaded
+  `mcp[skills]>=2.4,<3`) and may change in a 2.x minor release. If it cannot be loaded
   or registered, or the skill file is missing or unreadable, the server writes
   one warning to stderr and starts with its five tools.
 - **Trust.** The skill is maintainer-written text that repeats the rule in the

@@ -108,6 +108,10 @@ never replace it), the command is:
 uvx --python 3.12 --from 'dead-letter[mcp]' dead-letter-mcp
 ```
 
+In `0.5.0`, `[mcp]` is a compatibility alias; in versions after `0.5.0`,
+`[mcp]` is required and `dead-letter-mcp` exits `1` with an install hint when
+it is absent.
+
 ## Path 2: command line via uvx (no install step)
 
 Use this when no MCP server is configured. `uvx` runs the published package in
@@ -120,6 +124,9 @@ uvx --python 3.12 dead-letter convert message.eml --output converted/run-1/
 
 # a folder (recursive), one .md per .eml
 uvx --python 3.12 dead-letter convert exported-mail/ --output converted/run-1/
+
+# single .eml via stdin to stdout (versions after 0.5.0; refuses MBOX/archives)
+uvx --python 3.12 dead-letter convert - --stdout < message.eml
 
 # check the runtime before a big batch
 uvx --python 3.12 dead-letter doctor

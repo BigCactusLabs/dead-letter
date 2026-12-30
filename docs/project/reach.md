@@ -1,6 +1,6 @@
 # Reach & Distribution Plan
 
-_Last reconciled with repository evidence: 2026-12-26 (catalog rows checked 2026-12-22 unless noted)_
+_Last reconciled with repository evidence: 2026-12-29 (catalog rows checked 2026-12-22 unless noted)_
 
 Make dead-letter discoverable where people already need email-to-Markdown
 conversion. This is a product/discovery plan, not a second installation guide
@@ -20,8 +20,8 @@ and the [November 10 assistant-recommendation record](2026-11-10-agent-recommend
 
 Lead with email normalization, readable archives, attachment-aware ingestion,
 and Markdown knowledge bases. MBOX/Gmail Takeout is available through the
-CLI/Python importer, the bounded MCP tool, and local web UI jobs (local path or
-browser upload, including compressed Takeout archives and resume). The
+CLI/Python importer (including compressed Takeout archives and resume) and the
+bounded MCP tool (the local web UI was removed on `main` after `0.5.0`). The
 [Takeout guide](../reference/gmail-takeout.md) owns current availability.
 PST and MSG remain separate format-expansion work.
 
@@ -40,7 +40,7 @@ Implementation is not blanket client or catalog acceptance.
 
 | Surface | Established repository state | Remaining evidence |
 | --- | --- | --- |
-| CLI, Python API, local UI, stdio MCP | Implemented runtime and tests | Release-specific installed behavior |
+| CLI, Python API, `dead-letter watch` (`[cli]` extra, unreleased), stdio MCP | Implemented runtime and tests | Release-specific installed behavior |
 | PyPI / Homebrew | Package workflow and separate CLI/MCP tap preparation route | Per-release package and formula validation |
 | Official MCP Registry | Publication workflow with package/artifact metadata (`0.4.21` active 2026-12-22) | Exact registry version after each publication |
 | Claude plugin | BCL marketplace release workflow, exact source and package pins (`plugin-v0.4.18` pinning `0.5.0`, setting `DEAD_LETTER_MCP_DISABLE_SKILLS=1`); Skills over MCP ([#420](https://github.com/BigCactusLabs/dead-letter/issues/420)) shipped in package `0.5.0` | Code/Cowork update and fixture tests separately |
@@ -48,7 +48,7 @@ Implementation is not blanket client or catalog acceptance.
 | OCI / GHCR (#108, closed) | Multi-platform workflow; first public image recorded as 0.3.1 | Docker MCP Catalog submission (not submitted; see the [ledger](../reference/mcp-distribution.md)) and actual discovery |
 | Portable skill / ARD (#109) | Portable source, ARD v1.0 catalog (`specVersion: "1.0"`, conformance run pending), CI validation; hosted `bigcactuslabs.xyz/.well-known/ard.json` updated `2026-12-23` to `0.4.21` with `specVersion: "1.0"` (Worker version `f0e57abd`) | Bump hosted ARD from `0.4.21` to `0.5.0`; named-host usability and Agent Finder outcome (#160) |
 | Client-native listings (#104) | Setup and submission guidance; `awesome-mcp-servers` row is `.eml`-only, Context7 returns `404`, `skills.sh` absent | Dated submission, acceptance, and client evidence |
-| MBOX (#103) | Released CLI/Python streaming, resume, workers, bounded MCP ingestion, and web UI jobs with browser upload, compressed input and resume | Real-corpus acceptance (#138) |
+| MBOX (#103) | Released CLI/Python streaming, compressed input, resume, workers, and bounded MCP ingestion (local web UI jobs existed through `0.5.0` and were removed on `main`) | Real-corpus acceptance (#138) |
 | Demo / recipes (#105) | Recipes, synthetic inbox and Takeout sample, release-verification helper, and the README before/after capture (`0.5.0`) | Public `/dead-letter/` and guide pages filed in `bcl-web` (`BCL-39`, `BCL-40`, `BCL-41`); record indexing and inbound use after deploy |
 
 Use **implemented**, **published**, **submitted**, **accepted**,
@@ -73,7 +73,7 @@ placements.
 | Deferred | MarkItDown or Haystack adapter | User requests for archive conversion in that framework |
 | Later | Native Obsidian integration or broader catalogs/formats | Observed user need and a maintainable install/update path |
 
-The UI project/help links from the November 5 list shipped in 0.4.11.
+The UI project/help links from the November 5 list shipped in 0.4.11 (the local web UI was later removed on `main` after `0.5.0`).
 
 Keep release/onboarding validation and real-export acceptance (#138) active
 as separate engineering requirements. Existing client/catalog work (#104, #109)

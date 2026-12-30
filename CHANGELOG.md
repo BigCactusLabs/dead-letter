@@ -142,7 +142,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Replace emit-only `pyyaml` in `dead_letter.core.render` with a built-in
   recursive YAML 1.2 block emitter (`dead_letter.core._yaml`) and remove
   `pyyaml` from core dependencies, `dead-letter doctor`, and the MBOX resume
-  engine fingerprint (reducing bare core installs to 9 packages and dropping
+  engine fingerprint (reducing bare core installs to 6 direct dependencies,
+  9–10 installed packages total depending on Python version, and dropping
   LibYAML from core; `pyyaml` remains available to Skills-over-MCP via
   `mcp[skills]` in `dead-letter[mcp]` and in `[dev]`). Ambiguous YAML 1.1 and
   YAML 1.2 scalars (including scientific notation such as `1e3` and `3900e128`
@@ -189,10 +190,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Close the temp file descriptor cleanly if `os.fdopen` fails while finalizing
   a streaming MBOX report.
-- Close file descriptors cleanly if `os.fstat` fails while publishing analysis
-  sidecars, create analysis output subdirectories with `0o700` on POSIX, and
-  keep `CooldownGate` task tracking weak-referenced so failed tasks do not
-  retain references.
+- Make `dead_letter.backend.filesystem.is_link()` use `os.path.islink()` and
+  `os.path.isjunction()` so Python 3.12 matches 3.14+ and returns `False` when
+  an ancestor directory is unsearchable instead of raising `PermissionError`
+  during `dead-letter watch` output-containment checks.
 - Hidden-text, terminal-safety, and filename hardening: strip ANSI escape
   sequences (CSI/OSC/DCS/8-bit C1) and dangerous C0/DEL/C1 controls (preserving
   tabs, newlines, and `\x85` NEL), strip zero-area CSS Shapes 1

@@ -29,7 +29,11 @@ This `.eml` CLI report does **not** contain the detailed `diagnostics` object
 its absolute `eml_path`, or run [`dead-letter diagnostics`](../reference/contracts-cli.md#dead-letter-diagnostics)
 on the file. The real MCP call on this sample reported one referenced
 and one retained attachment. Review `state`, `confidence`, `warnings`, and
-`attachments` counts; a successful report alone does not prove that extracted
+`attachments` counts (on `main`, warnings also include
+`empty_visible_html_plain_text_fallback` when empty/hidden HTML falls back to
+`text/plain` and `inline_image_embed_skipped` when inline `cid:` embedding
+skips an ineligible or over-budget target; MCP `get_diagnostics` redacts
+warning messages to fixed text); a successful report alone does not prove that extracted
 text is complete or suitable for retrieval. `get_diagnostics` writes no
 permanent files. Its quality signal does not inspect the CSV's content.
 

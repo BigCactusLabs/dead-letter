@@ -18,8 +18,8 @@ capability in user-facing docs.
 
 ## Repo map
 
-- `src/dead_letter/core/` — MIME parse (`mime.py`, `_mime_source.py`, `_mime_epilogue.py`, `_mime_stub.py`) → sanitize → thread/zone → Markdown render; `mbox*.py` and `stream_report.py` stream `.mbox` imports through the same pipeline; `hidden_text.py` (backed by `_hidden_css_*.py` and `_unicode_hidden.py`) strips hidden HTML, ANSI/control sequences, and invisible Unicode carriers before sanitization (default on)
-- `src/dead_letter/backend/` — CLI (`mbox_cli.py` for MBOX), directory watching (`watch.py`, `watch_cli.py`), MCP, doctor
+- `src/dead_letter/core/` — MIME parse (`mime.py`, `_mime_source.py`, `_mime_epilogue.py`, `_mime_stub.py`) → sanitize → thread/zone (`text_conversation.py`) → Markdown render (`render.py`, `_yaml.py`); `mbox*.py` and `stream_report.py` stream `.mbox` imports through the same pipeline; `hidden_text.py` (backed by `_hidden_css_*.py` and `_unicode_hidden.py`) strips hidden HTML, ANSI/control sequences, and invisible Unicode carriers before sanitization (default on)
+- `src/dead_letter/backend/` — CLI (`mbox_cli.py` for MBOX), directory watching (`watch.py`, `watch_cli.py`), MCP (`mcp_cli.py` launcher, `mcp_server.py`), doctor
 - `benchmarks/` — token-cost benchmark (`run.py`), manual runtime/memory benchmark (`perf.py`), and manual stage-level conversion/MBOX profiler (`profile_stages.py`); `email_bench/` is the standalone Apache-2.0 head-to-head suite (its reports, raw engine outputs, and charts are committed: after changing its scorer or charts, run `python -m benchmarks.email_bench rescore` and `render --update-readme`, and keep `rescore --check` passing); `discovery_probe/` is the opt-in AI discovery probe (offline `--dry-run` by default)
 - `plugin/` — Claude manifest, commands, context skill, exact MCP launcher pin
   and its locked runtime (`pyproject.toml`, `uv.lock`)

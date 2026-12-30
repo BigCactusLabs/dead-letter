@@ -397,9 +397,10 @@ sdist resources can fail audit before the helper swaps
 in wheels (observed with Homebrew 7.0.7 on September 30, 2026). The final
 formula goes through `brew style`, `brew audit --strict`, and the native install
 checklist.
-When the formula has a `pyyaml` resource, the helper adds `depends_on "libyaml"`
-because Homebrew's `ResourceRequiresDependencies` style cop requires it, even
-though the PyYAML wheel bundles libyaml.
+When the formula has a `pyyaml` resource (pulled in via `dead-letter[mcp]` /
+`mcp[skills]` for `0.6.0` and later, or core before `0.6.0`), the helper adds
+`depends_on "libyaml"` because Homebrew's `ResourceRequiresDependencies` style
+cop requires it, even though the PyYAML wheel bundles libyaml.
 
 Homebrew's Python resource resolver excludes PyPI uploads from the last
 24 hours (`--uploaded-prior-to=P1D`). The plan remains available during this
@@ -438,7 +439,7 @@ Preparation removes the old `rm bin/"dead-letter-mcp"` line. It keeps
 0.6.0 and later, where the entrypoint no longer exists;
 `refute_path_exists bin/"dead-letter-ui"` stays in `test do` either way.
 Evidence checks allow MCP removal for versions before 0.4.7, reject it for
-0.4.7 and later, require `mcp` and `anyio` resources for 0.6.0 and later, and
+0.4.7 and later, require `mcp`, `anyio`, and `pyyaml` resources for 0.6.0 and later, and
 reject unrelated optional resources such as FastAPI and watchfiles. `uvicorn`
 is installed through MCP; its `standard` extra remains optional. The locked MCP
 graph uses `httpx2`, not `httpx`.

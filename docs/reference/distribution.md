@@ -11,8 +11,8 @@ second email converter.
 | --- | --- | --- | --- |
 | Convert a file or folder | `uvx`, pip, or pipx | Core converter and CLI | [README](../../README.md#-install) |
 | A Homebrew-managed CLI and MCP server | `BigCactusLabs/tap` | CLI and MCP server; Apple silicon, macOS 15 or later | [README](../../README.md#-install) |
-| Automatic conversion of `.eml` files as they arrive (unreleased; not in `0.5.0`) | Source checkout of `main` with `uv sync --extra cli` | CLI plus `watchfiles`, for `uv run dead-letter watch` | [CLI contract](contracts-cli.md#dead-letter-watch) |
-| Tools in an MCP client | `dead-letter[mcp]` via `uvx` or pipx | Local stdio server and its MCP tools | [Agent install guide](../../llms-install.md) |
+| Automatic conversion of `.eml` files as they arrive (unreleased; not in `0.5.0`) | Source checkout of `main` with `uv sync --extra cli` (`dead-letter[cli]` installs `watchfiles`) | CLI plus `watchfiles`, for `uv run dead-letter watch` | [CLI contract](contracts-cli.md#dead-letter-watch) |
+| Tools in an MCP client | `dead-letter[mcp]` via `uvx` or pipx (compatibility alias in `0.5.0`; required on `main` / next release) | Local stdio server and its MCP tools (`dead-letter-mcp` exits `1` with an install hint when `[mcp]` is absent) | [Agent install guide](../../llms-install.md) |
 | Claude Desktop extension | Release `.mcpb` plus its checksum | Managed uv launcher with an exact package pin | [MCP setup](../../README.md#-mcp-server) |
 | Claude Code / Cowork commands | BCL plugin marketplace | Plugin commands and pinned MCP launcher | [Plugin guide](../../plugin/README.md) |
 | Container-isolated MCP | GHCR version or digest | Non-root stdio server; explicit input/output mounts | [Containers](containers.md) |
