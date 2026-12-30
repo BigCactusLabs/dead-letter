@@ -12,7 +12,7 @@ ordinary folder of notes; no plugin is involved. The sample vault below was
 generated with the **released 0.4.10** CLI (its notes, source copies, and
 attachments were also verified byte for byte on released 0.4.11 through 0.4.13). Which
 releases and surfaces (CLI, Python,
-MCP; the local web UI existed through 0.5.0 and was removed on `main`) handle MBOX, ZIP input, and resume is kept in the
+MCP; the local web UI existed through 0.5.0 and was removed in 0.6.0) handle MBOX, ZIP input, and resume is kept in the
 [Gmail Takeout guide](../reference/gmail-takeout.md); check it before relying
 on a different version.
 

@@ -156,13 +156,30 @@ def stage_bundle(local_source: Path | None, *, exclude_newer: str | None = None)
         raise SystemExit(f"error: missing icon source {ICON_SOURCE}")
     shutil.copyfile(ICON_SOURCE, STAGE_DIR / "icon.png")
 
+    staged_pyproject = STAGE_DIR / "pyproject.toml"
+    if exclude_newer:
+        if any(ch in exclude_newer for ch in ('"', "\\", "\r", "\n")) or any(
+            ord(ch) < 32 for ch in exclude_newer
+        ):
+            raise ValueError(f"invalid --exclude-newer value: {exclude_newer!r}")
+        pyproject_text = staged_pyproject.read_text(encoding="utf-8")
+        if "[tool.uv]\n" not in pyproject_text:
+            raise SystemExit("error: staged mcpb/pyproject.toml is missing [tool.uv]")
+        staged_pyproject.write_text(
+            pyproject_text.replace(
+                "[tool.uv]\n",
+                f'[tool.uv]\nexclude-newer = "{exclude_newer}"\n',
+                1,
+            ),
+            encoding="utf-8",
+        )
+
     if local_source is not None:
         print(
             "NOTE: --local-source overrides the published dependency with a local "
             f"checkout ({local_source}). The resulting bundle is NOT releasable.",
             flush=True,
         )
-        staged_pyproject = STAGE_DIR / "pyproject.toml"
         staged_pyproject.write_text(
             staged_pyproject.read_text(encoding="utf-8")
             + "\n[tool.uv.sources]\n"

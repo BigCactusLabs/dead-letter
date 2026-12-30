@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-29
+
 ### Added
 
 - Python `convert_bytes()` and `convert_stream()` convert one message in memory.
@@ -107,7 +109,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   also checking `mcp.server.mcpserver` so an incompatible `mcp` 1.x install is
   reported as `err`). MCPB, Docker, MCP Registry (`server.json`), local
   Homebrew preparation/verification (`0.6.0+`), and future Claude plugin
-  releases (`0.6.0+`) request `dead-letter[mcp]`.
+  releases that pin package `0.6.0+` request `dead-letter[mcp]`.
 - **Breaking:** cleanup is on by default everywhere. `strip_signatures`,
   `strip_tracking_pixels` and `strip_signature_images` now default to `True` in
   `ConvertOptions` (and in `BARE_FLAGS`), as `strip_hidden_text` already did, so

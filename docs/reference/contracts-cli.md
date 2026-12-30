@@ -386,10 +386,6 @@ error; `2` for invalid arguments; `130` for Ctrl-C.
 
 ### `dead-letter watch <input_dir> --output <output_dir> [flags]`
 
-Unreleased: this command is on `main` and is not in `0.5.0`. Until the next
-release, run it from a source checkout with `uv sync --extra cli` and
-`uv run dead-letter watch`.
-
 Watches a directory recursively and converts `.eml` files as they arrive, until
 it is stopped. Files already present at startup are converted first. It accepts
 `.eml` only, never `.mbox` files or archives, and writes no

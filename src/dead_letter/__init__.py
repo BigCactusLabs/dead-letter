@@ -34,7 +34,7 @@ __all__ = [
     "convert_to_bundle",
     "iter_convert_dir",
 ]
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 
 def __getattr__(name: str) -> Any:

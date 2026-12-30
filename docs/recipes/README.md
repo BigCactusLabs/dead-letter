@@ -18,7 +18,7 @@ canonical [installation map](../reference/distribution.md) and
 | --- | --- |
 | Put an `.eml` folder in an Obsidian vault or Markdown tree | [Folder to Markdown](folder-to-markdown.md) |
 | Keep Markdown, original `.eml`, and decoded attachments together | [Durable Cabinet](durable-cabinet.md) |
-| Convert `.eml` files as they arrive in a folder | [`dead-letter watch`](../reference/contracts-cli.md#dead-letter-watch) *(unreleased, on `main`)* |
+| Convert `.eml` files as they arrive in a folder | [`dead-letter watch`](../reference/contracts-cli.md#dead-letter-watch) |
 | Prepare `.eml` folders with structured thread history for a RAG pipeline | [RAG preprocessing](rag-preprocessing.md) |
 
 ## AI agents & auditing

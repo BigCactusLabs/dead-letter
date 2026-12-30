@@ -324,3 +324,28 @@ def test_lock_staged_bundle_forwards_exclude_newer(tmp_path, monkeypatch):
     assert len(calls) == 2
     assert calls[0][-2:] == ["--exclude-newer", cutoff]
     assert "--exclude-newer" not in calls[1]
+
+
+def test_stage_bundle_writes_exclude_newer_to_staged_pyproject(tmp_path, monkeypatch):
+    stage_dir = tmp_path / "stage"
+    recorded: list[tuple[Path, str | None]] = []
+
+    def fake_lock(target_dir, *, local_source, exclude_newer=None):
+        recorded.append((target_dir, exclude_newer))
+
+    monkeypatch.setattr(build_mcpb, "STAGE_DIR", stage_dir)
+    monkeypatch.setattr(build_mcpb, "lock_staged_bundle", fake_lock)
+
+    cutoff = "2026-12-29T00:00:00Z"
+    build_mcpb.stage_bundle(local_source=None, exclude_newer=cutoff)
+    staged = tomllib.loads((stage_dir / "pyproject.toml").read_text(encoding="utf-8"))
+    assert staged["tool"]["uv"]["exclude-newer"] == cutoff
+    assert staged["tool"]["uv"]["package"] is False
+    assert recorded == [(stage_dir, cutoff)]
+
+    build_mcpb.stage_bundle(local_source=None, exclude_newer=None)
+    staged_plain = tomllib.loads((stage_dir / "pyproject.toml").read_text(encoding="utf-8"))
+    assert "exclude-newer" not in staged_plain["tool"]["uv"]
+
+    with pytest.raises(ValueError, match="invalid --exclude-newer"):
+        build_mcpb.stage_bundle(local_source=None, exclude_newer='2026-12-29"\nbad=1')
