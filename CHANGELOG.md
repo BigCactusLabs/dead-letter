@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- MCP `convert_eml` with `output_path` returns the rendered Markdown directly
+  from memory instead of reading the written output file back from disk,
+  removing the redundant disk read and write-to-read race window.
 - Claude plugin 0.5.0 pins package 0.6.0 (`dead-letter[mcp]==0.6.0`), moves its
   persistent launcher environment to `${CLAUDE_PLUGIN_DATA}/venv-0.5.0`,
   relocks `plugin/uv.lock`, and updates `plugin/README.md` to document

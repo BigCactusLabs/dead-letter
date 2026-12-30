@@ -2581,6 +2581,19 @@ def convert(
     return _convert(path, output=output, options=options)
 
 
+def convert_with_markdown(
+    path: str | Path,
+    *,
+    output: str | Path | None = None,
+    options: ConvertOptions | None = None,
+) -> tuple[ConvertResult, str | None]:
+    """Convert one .eml file and return ``(result, markdown)`` without re-reading disk.
+
+    ``markdown`` is None when ``result.success`` is false.
+    """
+    return _convert_with_markdown(path, output=output, options=options)
+
+
 def render_eml_to_markdown(
     path: str | Path,
     *,
@@ -2893,7 +2906,7 @@ def _failed_result(source: Path, options: ConvertOptions, exc: Exception) -> Con
     )
 
 
-def _convert(
+def _convert_with_markdown(
     path: str | Path,
     *,
     output: str | Path | None,
@@ -2902,8 +2915,8 @@ def _convert(
     output_dir_fd: int | None = None,
     before_commit: Callable[[], None] | None = None,
     classify_output_errors: bool = False,
-) -> ConvertResult:
-    """``convert``, optionally only for an admitted source and into an open directory.
+) -> tuple[ConvertResult, str | None]:
+    """``convert`` returning ``(result, markdown)``, optionally for an admitted source and open dir.
 
     With ``output_dir_fd``, ``output`` must name that directory; it is used for
     the reported path only, and the note is created through the descriptor.
@@ -2913,15 +2926,15 @@ def _convert(
         source = _validate_source(path)
     except FileNotFoundError as exc:
         if admission is not None:
-            return _admission_failure(admission, opts)
-        return _failed_result(_source_hint(path), opts, exc)
+            return _admission_failure(admission, opts), None
+        return _failed_result(_source_hint(path), opts, exc), None
     except ValueError:
         if admission is not None and admission.signature is not None:
-            return _admission_failure(admission, opts)
+            return _admission_failure(admission, opts), None
         raise
     if not _verify_admission_path(source, admission):
         assert admission is not None
-        return _admission_failure(admission, opts)
+        return _admission_failure(admission, opts), None
     # Deleting the source leaves the note as the only copy of an embedded image.
     # Set before the dry-run reset below, so a dry run previews the same result.
     preserve_cid_images = bool(opts.delete_eml and opts.embed_inline_images)
@@ -2944,7 +2957,7 @@ def _convert(
         rendered = _render_source(source, opts, admission, preserve_cid_images=preserve_cid_images)
         if rendered is None:
             assert admission is not None
-            return _admission_failure(admission, opts)
+            return _admission_failure(admission, opts), None
         result, markdown_document, opened = rendered
 
         target = _resolve_output_target(source, result.subject, output)
@@ -2970,7 +2983,7 @@ def _convert(
                 source.unlink()
             result.output = created_target
 
-        return result
+        return result, markdown_document
     except _CommitAborted:
         _cleanup_created()
         raise
@@ -2979,7 +2992,34 @@ def _convert(
         failed = _failed_result(source, opts, exc)
         if classify_output_errors and writing_output and isinstance(exc, OSError):
             failed.error_code = "output_unusable"
-        return failed
+        return failed, None
+
+
+def _convert(
+    path: str | Path,
+    *,
+    output: str | Path | None,
+    options: ConvertOptions | None,
+    admission: _Admission | None = None,
+    output_dir_fd: int | None = None,
+    before_commit: Callable[[], None] | None = None,
+    classify_output_errors: bool = False,
+) -> ConvertResult:
+    """``convert``, optionally only for an admitted source and into an open directory.
+
+    With ``output_dir_fd``, ``output`` must name that directory; it is used for
+    the reported path only, and the note is created through the descriptor.
+    """
+    result, _markdown = _convert_with_markdown(
+        path,
+        output=output,
+        options=options,
+        admission=admission,
+        output_dir_fd=output_dir_fd,
+        before_commit=before_commit,
+        classify_output_errors=classify_output_errors,
+    )
+    return result
 
 
 def convert_to_bundle(

@@ -96,10 +96,10 @@ def test_resolve_runtime_error_on_python_3_12_gets_the_ordinary_tool_error(
 def test_unknown_home_in_output_path_is_refused_before_reading(
     sources: Path, monkeypatch: pytest.MonkeyPatch, output_path: str,
 ) -> None:
-    def convert(*_args: object, **_kwargs: object) -> None:
+    def _fail_convert(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("the source was read before output_path was expanded")
 
-    monkeypatch.setattr(mcp_server, "convert", convert)
+    monkeypatch.setattr(mcp_server, "convert_with_markdown", _fail_convert)
     monkeypatch.chdir(sources)
     with pytest.raises(ToolError) as caught:
         mcp_server.convert_eml(str(sources / "a.eml"), output_path=output_path)

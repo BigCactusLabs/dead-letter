@@ -2,7 +2,7 @@
 title: dead-letter MCP Server Contract
 doc_type: reference
 status: canonical
-last_updated: 2026-12-29
+last_updated: 2026-12-30
 audience:
   - maintainers
   - contributors
@@ -107,7 +107,8 @@ These differ from the CLI and the Python API:
   `notes.md`. An empty string is rejected, a leading `~` is expanded, and the
   directory that would hold the file is checked, without creating it, before
   the source is read. Output names are collision-safe; existing files are
-  never overwritten.
+  never overwritten, and the tool returns the rendered Markdown directly
+  without reading the written file back from disk.
 - **`convert_directory` requires `output_directory`.** Unlike `convert_dir`, it
   has no in-place default. The inputSchema lists it as required, and an empty
   string is rejected.
@@ -424,9 +425,8 @@ check that the text contains one of these messages:
 - `output_directory is required for MCP directory conversion`
 
 For tools other than `convert_mbox`, any other exception (one that escapes the
-core pipeline, such as a failure reading back the converted Markdown, a broken
-internal invariant or an unexpected crash) reaches the client only as
-`Error executing tool <name>`, with no further text. MCP SDK 2.1 and later mask
+core pipeline, such as a broken internal invariant or an unexpected crash)
+reaches the client only as `Error executing tool <name>`, with no further text. MCP SDK 2.1 and later mask
 these by design, and dead-letter relies on that so internal and email-derived
 text stays on the server.
 

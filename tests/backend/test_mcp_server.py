@@ -1865,20 +1865,23 @@ async def test_mcp_client_bundle_root_mkdir_failure_is_reported(tmp_path: Path):
 async def test_mcp_client_output_write_failure_reports_generic_code(monkeypatch, caplog, tmp_path: Path):
     """Core reports write errors as failed results; clients get only the code."""
     def _fail(source, *, output, options):
-        return ConvertResult(
-            source=Path(source),
-            output=None,
-            subject="",
-            sender="unknown",
-            date=None,
-            attachments=[],
-            success=False,
-            error="[Errno 28] No space left on device: '/private/SECRET-SUBJECT.md'",
-            error_code=None,
-            dry_run=False,
+        return (
+            ConvertResult(
+                source=Path(source),
+                output=None,
+                subject="",
+                sender="unknown",
+                date=None,
+                attachments=[],
+                success=False,
+                error="[Errno 28] No space left on device: '/private/SECRET-SUBJECT.md'",
+                error_code=None,
+                dry_run=False,
+            ),
+            None,
         )
 
-    monkeypatch.setattr(mcp_server, "convert", _fail)
+    monkeypatch.setattr(mcp_server, "convert_with_markdown", _fail)
 
     with caplog.at_level("WARNING", logger="dead_letter.backend.mcp_server"):
         result = await _call_tool(
@@ -1903,7 +1906,7 @@ def unread_source(monkeypatch) -> str:
     def _read(*_args, **_kwargs):
         raise AssertionError("the source was read before the destination was checked")
 
-    monkeypatch.setattr(mcp_server, "convert", _read)
+    monkeypatch.setattr(mcp_server, "convert_with_markdown", _read)
     monkeypatch.setattr(mcp_server, "render_eml_to_markdown", _read)
     monkeypatch.setattr(mcp_server, "convert_to_bundle_with_diagnostics", _read)
     return str(FIXTURES / "plain_text.eml")
@@ -1975,6 +1978,36 @@ def test_convert_eml_md_file_target_creates_parents_and_never_overwrites(tmp_pat
 
     assert target.read_text(encoding="utf-8") == "edited"
     assert (target.parent / "notes-2.md").read_text(encoding="utf-8") == first
+
+
+@pytest.mark.parametrize("target_rel", ["notes.md", "out-dir"])
+def test_convert_eml_with_output_path_does_not_reread_written_file(
+    tmp_path: Path, monkeypatch, target_rel: str
+) -> None:
+    """convert_eml returns the in-memory Markdown without reading back from output_path."""
+    out_root = tmp_path / "out"
+    target = out_root / target_rel
+    orig_read_text = Path.read_text
+    orig_read_bytes = Path.read_bytes
+
+    def _forbid_output_read(self: Path, *args, **kwargs):
+        if self.resolve().is_relative_to(out_root.resolve()):
+            raise AssertionError(f"convert_eml unexpectedly read back {self}")
+        return orig_read_text(self, *args, **kwargs)
+
+    def _forbid_output_read_bytes(self: Path, *args, **kwargs):
+        if self.resolve().is_relative_to(out_root.resolve()):
+            raise AssertionError(f"convert_eml unexpectedly read back {self}")
+        return orig_read_bytes(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", _forbid_output_read)
+    monkeypatch.setattr(Path, "read_bytes", _forbid_output_read_bytes)
+
+    markdown = mcp_server.convert_eml(str(FIXTURES / "plain_text.eml"), output_path=str(target))
+
+    monkeypatch.undo()
+    written = target if target.is_file() else next(target.glob("*.md"))
+    assert written.read_text(encoding="utf-8") == markdown
 
 
 @pytest.mark.parametrize("output_path", ["bad\0name", "bad\0name/", "bad\0name.md", "bad\0dir/out.md"])

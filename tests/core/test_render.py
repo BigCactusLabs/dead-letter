@@ -1266,3 +1266,22 @@ def test_render_eml_to_markdown_fails_like_convert_on_text_utf8_cannot_hold(
     assert markdown is None
     assert result == convert(source, output=tmp_path / "out.md")
     assert result.success is False
+
+
+def test_convert_with_markdown_matches_written_file_and_returns_none_on_failure(tmp_path: Path) -> None:
+    target = tmp_path / "note.md"
+    result, markdown = _pipeline.convert_with_markdown(_FIXTURES / "plain_text.eml", output=target)
+
+    assert result.success is True
+    assert result.output == target and markdown is not None
+    assert markdown.encode("utf-8") == target.read_bytes()
+
+    missing_result, missing_markdown = _pipeline.convert_with_markdown(tmp_path / "missing.eml", output=tmp_path)
+    assert missing_result.success is False and missing_markdown is None
+
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x", encoding="utf-8")
+    blocked_result, blocked_markdown = _pipeline.convert_with_markdown(
+        _FIXTURES / "plain_text.eml", output=blocker / "note.md"
+    )
+    assert blocked_result.success is False and blocked_markdown is None

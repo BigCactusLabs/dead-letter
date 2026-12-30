@@ -38,12 +38,12 @@ from dead_letter.backend.filesystem import (
     path_is_file,
     resolve_path,
 )
-from dead_letter.core import convert
 from dead_letter.core._pipeline import (
     _convert_admitted_eml_files,
     _admit_source_eml_files,
     _open_collision_safe_output,
     convert_to_bundle_with_diagnostics,
+    convert_with_markdown,
     render_eml_to_markdown,
 )
 from dead_letter.core.mbox import MboxCancelled, MboxLimits
@@ -329,10 +329,10 @@ def convert_eml(
     if output_path is not None:
         _check_output_path(output_path)
         # The raw string keeps a trailing separator, which Path would drop.
-        result = convert(source, output=output_path, options=options)
+        result, markdown = convert_with_markdown(source, output=output_path, options=options)
         _raise_on_failure(result)
-        assert result.output is not None
-        return result.output.read_text(encoding="utf-8")
+        assert markdown is not None
+        return markdown
 
     result, markdown = render_eml_to_markdown(source, options=options)
     _raise_on_failure(result)
