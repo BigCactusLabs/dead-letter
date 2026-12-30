@@ -2,12 +2,12 @@
 
 ## Reporting a Vulnerability
 
-**Please do not open public issues for security vulnerabilities.**
-
-Use [GitHub's private vulnerability reporting](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability)
-to submit a report directly through this repository's **Security** tab when
-available. If you cannot access that flow, email
-`bonjour@bigcactuslabs.xyz` instead.
+You are welcome to open a GitHub issue for bugs, hardening ideas, or general
+questions. For sensitive security vulnerabilities that should be coordinated
+before public disclosure, you can use
+[GitHub's private vulnerability reporting](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability)
+through this repository's **Security** tab, or email
+`bonjour@bigcactuslabs.xyz`.
 
 We will acknowledge receipt within 72 hours and aim to provide a resolution
 timeline within one week.
