@@ -454,7 +454,7 @@ def _print_conversion_error(name: str, message: str, code: str = "conversion_err
     print(f"{clean_name}: {code}: {clean_message}", file=sys.stderr)
 
 
-_JSON_SUPPRESSED_LOGGERS = ("mailparser", "mailparser_reply", "icalendar", "dead_letter")
+_JSON_SUPPRESSED_LOGGERS = ("mailparser", "icalendar", "dead_letter")
 
 
 @contextmanager

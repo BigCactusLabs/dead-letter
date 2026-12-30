@@ -27,7 +27,6 @@ CORE_DISTRIBUTIONS = {
     "icalendar": "icalendar",
     "idna": "idna",
     "mail-parser": "mailparser",
-    "mail-parser-reply": "mailparser_reply",
     "nh3": "nh3",
     "html-to-markdown": "html_to_markdown",
     "selectolax": "selectolax",

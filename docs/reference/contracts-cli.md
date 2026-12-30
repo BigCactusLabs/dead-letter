@@ -542,7 +542,7 @@ under `nohup`, stays ignored.
 Validates runtime environment. Checks:
 
 1. Python version (>= 3.12 required)
-2. Core dependencies importable (mail-parser, nh3, html-to-markdown, selectolax, icalendar, idna, pyyaml, mail-parser-reply, mcp, anyio)
+2. Core dependencies importable (mail-parser, nh3, html-to-markdown, selectolax, icalendar, idna, pyyaml, mcp, anyio)
 3. CLI extras (`cli_extras`): whether `watchfiles`, needed by [`dead-letter watch`](#dead-letter-watch), can be imported; `skip` when it cannot
 
 The first two checks are `python_version` and `core_dependencies` in `--json` output.

@@ -148,7 +148,6 @@ extra use permissive licenses (Apache-2.0, MIT, BSD-2-Clause, or BSD-3-Clause):
 | `icalendar` | core | BSD-2-Clause |
 | `idna` | core | BSD-3-Clause |
 | `mail-parser` | core | Apache-2.0 |
-| `mail-parser-reply` | core | MIT |
 | `nh3` | core | MIT |
 | `html-to-markdown` | core | MIT |
 | `selectolax` | core | MIT |

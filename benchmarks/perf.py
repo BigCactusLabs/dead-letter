@@ -602,7 +602,6 @@ def _versions() -> dict[str, str | None]:
     for name in (
         "dead-letter",
         "mail-parser",
-        "mail-parser-reply",
         "html-to-markdown",
         "nh3",
         "selectolax",

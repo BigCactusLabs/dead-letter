@@ -478,7 +478,6 @@ dependencies = [
     { name = "icalendar" },
     { name = "idna" },
     { name = "mail-parser" },
-    { name = "mail-parser-reply" },
     { name = "mcp" },
     { name = "nh3" },
     { name = "pyyaml" },
@@ -513,7 +512,6 @@ requires-dist = [
     { name = "icalendar", specifier = ">=7.3.1" },
     { name = "idna", specifier = ">=3.14" },
     { name = "mail-parser", specifier = ">=4.19.0" },
-    { name = "mail-parser-reply", specifier = ">=1.36,<1.37" },
     { name = "markdown-it-py", marker = "extra == 'dev'", specifier = ">=4.0.0" },
     { name = "mcp", specifier = ">=2.4,<3" },
     { name = "nh3", specifier = ">=0.2.20" },
@@ -745,15 +743,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/5d/9e/c0c795778d8f3c1f4e6dd56b19e5bf63be7a7a7951790750ad7f96523aa3/mail_parser-4.19.0.tar.gz", hash = "sha256:ca8403d92086f656c6dac42d78392f9ba88264ad25d3129cd268c99c252a712e", size = 3251333, upload-time = "2026-12-26T22:50:28.717Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/7d/bf/00bec6f18de6a4ea164faf9711ee336369c216bfb2448fdf910c54665b09/mail_parser-4.19.0-py3-none-any.whl", hash = "sha256:a35c65984f78b7b1c1d0434969c9994a4fe8d8267bfde1b982815a2aa15e6985", size = 132919, upload-time = "2026-12-26T22:50:26.97Z" },
-]
-
-[[package]]
-name = "mail-parser-reply"
-version = "1.36"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/9d/8b/fc0eaa365f9509e3761beb933d5964eec3f133225c3d081290a511395464/mail_parser_reply-1.36.tar.gz", hash = "sha256:7f451c583c6c599bc933531a6f783fe4d1a26447ebd40382678417dbb92e100e", size = 14412, upload-time = "2025-12-01T15:15:40.731Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/0f/5d/99bd9fb9556c54a66860ead493b9d9d77cc8d7a2c52aa76d995c50b73373/mail_parser_reply-1.36-py3-none-any.whl", hash = "sha256:81395a4d8a0858509c875e6bbb7b004d53d70c7cd92204fe34a9926c55e4ef03", size = 12279, upload-time = "2025-12-01T15:15:39.542Z" },
 ]
 
 [[package]]

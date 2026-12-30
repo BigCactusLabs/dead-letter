@@ -317,6 +317,7 @@ def test_engine_fingerprint_accepts_symlinked_package_sources(tmp_path, monkeypa
 
     real = mbox_resume._engine_fingerprint()
     assert "idna" in real["dependencies"]
+    assert "mail-parser-reply" not in real["dependencies"]
     package = Path(mbox_resume.__file__).resolve().parents[1]
     (tmp_path / "core").mkdir()
     for path in (package / "core").glob("*.py"):

@@ -1,66 +1,72 @@
-"""Compatibility and killable cost checks for the bounded reply reader."""
+"""Behavioral and killable cost checks for the bounded reply reader."""
 
-import inspect
-import random
 import subprocess
 import sys
 import textwrap
 import warnings
 
 import pytest
-from mailparser_reply import EmailReplyParser
-from mailparser_reply.parser import EmailMessage
 
 
-_UPSTREAM_HEADER_PATTERN = (
-    r"^(?!On[.\s]*On\s(.+?\s?.+?)\swrote:)((?:> ?)*On\s(?:.+?\s?.+?)\s?wrote:)$|"
-    r"((?:(?:^|\n|\n(?:> ?)*)[* ]*(?:From|Sent|To|Subject|Date|Cc|Organization):"
-    r"[ *]*(?:\s{,2}).*){2,}(?:\n.*){,1})|(^-{5,} ?Original Message ?-{5,}$)"
-)
+def test_bounded_reader_splits_standard_headers_and_respects_on_on_lookahead():
+    from dead_letter.core.text_conversation import _BoundedEmailMessage, _PlainEmailMessage
 
-
-def test_upstream_reply_parser_fingerprint():
-    reason = "mail-parser-reply changed: re-derive the linear override before upgrading"
-    assert EmailMessage(text="", languages=["en"]).HEADER_REGEX.pattern == _UPSTREAM_HEADER_PATTERN, reason
-    method = getattr(EmailMessage, "_process_signatures_disclaimers", None)
-    assert method is not None, reason
-    assert str(inspect.signature(method)) == "(self, text: str) -> Tuple[List[str], str]", reason
-    assert EmailReplyParser().languages == ["en"], reason
-
-
-def test_bounded_reader_matches_upstream_generated_corpus():
-    from dead_letter.core.text_conversation import _BoundedEmailMessage, _LINEAR_HEADER_RE
-
-    tokens = [
-        "On", "ON", "oN", " ", "  ", "\n", "\n\n", "wrote:", "WrOtE:",
-        "x", "ab", ">", "> ", "> >", ".", "*", "* ", "From:", "SENT:",
-        "To:", "Subject:", "Date:", "Cc:", "Organization:", "\t", "\r\n",
-        "\u2028", "\x85", "\x0b", "\x1c", "\u00a0", "On On ", "_" * 32,
-        "-----Original Message-----", "------ Original Message -----", "CAUTION:", "Thanks,",
-    ]
-    rng = random.Random(268)
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)
-        corpus = [
+    cases = [
+        (
             "Hi\n\nOn Tue Alice wrote:\n> earlier",
+            [("Hi", ""), ("On Tue Alice wrote:\n> earlier", "On Tue Alice wrote:")],
+        ),
+        (
             "Hi\nOn x y\nwrote:\nearlier",
+            [("Hi", ""), ("On x y\nwrote:\nearlier", "On x y\nwrote:")],
+        ),
+        (
             "Hi\nOn On x y wrote:\nearlier",
+            [("Hi\nOn On x y wrote:\nearlier", "")],
+        ),
+        (
             "Hi\nFrom: Alice\nSent: Monday\nTo: Bob\nSubject: X\nBody",
-            "Hi\nFrom:**\nSENT: \nTo:x\nBody",
-            "Hi\n\nThanks,\nAlice\nCAUTION: this mail is private",
-        ]
-        corpus.extend(
-            "".join(rng.choice(tokens) for _ in range(rng.randint(1, 80)))
-            for _ in range(3000)
-        )
-        for text in corpus:
-            upstream = EmailReplyParser().read(text)
-            bounded = _BoundedEmailMessage(
-                text=text, languages=["en"], _header_regex=_LINEAR_HEADER_RE,
-            ).read()
-            assert [(r.content, r.headers) for r in bounded.replies] == [
-                (r.content, r.headers) for r in upstream.replies
-            ], repr(text)
+            [("Hi", ""), ("From: Alice\nSent: Monday\nTo: Bob\nSubject: X\nBody", "From: Alice\nSent: Monday\nTo: Bob\nSubject: X\nBody")],
+        ),
+        (
+            "Hi\r\n\r\n-----Original Message-----\r\nEarlier",
+            [("Hi", ""), ("-----Original Message-----\nEarlier", "-----Original Message-----")],
+        ),
+    ]
+    for text, expected in cases:
+        bounded = _BoundedEmailMessage(text).read()
+        assert [(r.content, r.headers) for r in bounded.replies] == expected
+
+    plain = _PlainEmailMessage("Hi\n\nOn Tue 1 Alice wrote:\n> earlier").read()
+    assert [(r.content, r.headers) for r in plain.replies] == [
+        ("Hi", ""),
+        ("On Tue 1 Alice wrote:\n> earlier", "On Tue 1 Alice wrote:"),
+    ]
+
+
+def test_bounded_and_plain_readers_replace_more_than_eight_dividers_without_warnings():
+    """All 32+ underscore/dash dividers normalize cleanly (no 8-divider cap or DeprecationWarning)."""
+    from dead_letter.core.text_conversation import _BoundedEmailMessage, _PlainEmailMessage
+
+    divider = "_" * 32
+    blocks = [f"part {i}" for i in range(12)]
+    text = f"\n\n{divider}\n".join(blocks) + "\n\nOn Tue, Jan 5, 2026 Alice wrote:\n> old"
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        bounded = _BoundedEmailMessage(text).read()
+        plain = _PlainEmailMessage(text).read()
+
+    assert not [w for w in caught if issubclass(w.category, DeprecationWarning)]
+    # All 11 dividers are normalized in the matching text of both readers.
+    assert divider not in bounded.text
+    assert divider not in plain.text
+    assert len(bounded.replies) == 2
+    assert len(plain.replies) == 2
+    assert "part 11" in bounded.replies[0].content
+    assert "part 11" in plain.replies[0].content
+    assert "> old" in bounded.replies[1].content
+    assert "> old" in plain.replies[1].content
 
 
 _CONVERSION_SCRIPT = textwrap.dedent("""\

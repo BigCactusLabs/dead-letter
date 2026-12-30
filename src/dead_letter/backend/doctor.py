@@ -20,7 +20,6 @@ CORE_IMPORTS = [
     "icalendar",
     "idna",
     "yaml",
-    "mailparser_reply",
     "mcp",
     "anyio",
 ]

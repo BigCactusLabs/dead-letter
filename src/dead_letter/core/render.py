@@ -41,8 +41,8 @@ _LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 _SAFE_AUTOLINK_RE = re.compile(rf"<[A-Za-z0-9._+-]+@{_LABEL}(?:\.{_LABEL})*>")
 _FORWARD_KINDS = frozenset({ZoneKind.FORWARD_HEADER, ZoneKind.FORWARDED_BODY})
 _SECTION_KINDS = _FORWARD_KINDS | {ZoneKind.QUOTED}
-# A reply zone holding only Outlook's separator line, which mail-parser-reply
-# splits off ahead of the From/Sent block it introduces.
+# A reply zone holding only Outlook's separator line, which the plain-text
+# reply parser splits off ahead of the From/Sent block it introduces.
 _SEPARATOR_ONLY_RE = re.compile(r"\\?-{3,}[ \t]*Original Message[ \t]*-{3,}", re.IGNORECASE)
 _YAML_DUMPER = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
 # LibYAML and the pure-Python emitter have different printable-character tables

@@ -125,6 +125,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `dead-letter doctor` checks only the Python version, core dependencies and the
   `cli` extra. The checks of the UI extra, of the saved Inbox and Cabinet paths
   and of the experimental analysis setup are gone.
+- Inline the remaining reply-splitting primitives from `mail-parser-reply` into
+  `dead_letter.core.text_conversation` and remove `mail-parser-reply` from the
+  runtime dependencies, MBOX resume engine fingerprint, `dead-letter doctor`, and
+  CLI JSON log suppression. All Outlook underscore/dash dividers are now
+  normalized consistently (removing upstream's accidental 8-divider cap and
+  Python 3.14 `DeprecationWarning`).
 - Claude plugin 0.4.18 pins package 0.5.0 (`dead-letter==0.5.0`), moves its
   persistent launcher environment to `${CLAUDE_PLUGIN_DATA}/venv-0.4.18`, sets
   `DEAD_LETTER_MCP_DISABLE_SKILLS=1` so the plugin's own `dead-letter-context`
