@@ -31,6 +31,7 @@ runtime contracts and historical design notes serve different purposes.
 | --- | --- |
 | Set up development and run the required checks | [Contributing](../CONTRIBUTING.md) |
 | Orient a coding agent | [AGENTS.md](../AGENTS.md) |
+| Locate source modules, scripts, packaging, and test suites | [Repo map](reference/repo-map.md) |
 | Run quick, full, or packaging checks and read their JSON outcomes | [Verification](reference/verification.md) |
 | Change core, CLI, or MCP behavior | [Runtime Contracts](reference/v4-runtime-contracts.md) |
 | Prepare, tag, publish, verify, or recover a release, and prepare a tap PR | [Publishing](reference/publishing.md) |

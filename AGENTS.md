@@ -1,7 +1,8 @@
 # AGENTS.md
 
-Operational guide for AI coding agents working in this repository. For the full
-human contributor workflow, see [CONTRIBUTING.md](CONTRIBUTING.md).
+Operational guide for AI coding agents working in this repository (`CLAUDE.md`
+is a symlink to this file; edit `AGENTS.md`). For the full human contributor
+workflow, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## What this repo is
 
@@ -18,54 +19,22 @@ capability in user-facing docs.
 
 ## Repo map
 
-- `src/dead_letter/core/` — MIME parse (`mime.py`, `_mime_source.py`, `_mime_epilogue.py`, `_mime_stub.py`) → sanitize → thread/zone (`text_conversation.py`) → Markdown render (`render.py`, `_yaml.py`); `mbox*.py` and `stream_report.py` stream `.mbox` imports through the same pipeline; `hidden_text.py` (backed by `_hidden_css_*.py` and `_unicode_hidden.py`) strips hidden HTML, ANSI/control sequences, and invisible Unicode carriers before sanitization (default on)
-- `src/dead_letter/backend/` — CLI (`mbox_cli.py` for MBOX), directory watching (`watch.py`, `watch_cli.py`), MCP (`mcp_cli.py` launcher, `mcp_server.py`), doctor
-- `benchmarks/` — token-cost benchmark (`run.py`), manual runtime/memory benchmark (`perf.py`), and manual stage-level conversion/MBOX profiler (`profile_stages.py`); `email_bench/` is the standalone Apache-2.0 head-to-head suite (its reports, raw engine outputs, and charts are committed: after changing its scorer or charts, run `python -m benchmarks.email_bench rescore` and `render --update-readme`, and keep `rescore --check` passing); `discovery_probe/` is the opt-in AI discovery probe (offline `--dry-run` by default)
-- `plugin/` — Claude manifest, commands, context skill, exact MCP launcher pin
-  and its locked runtime (`pyproject.toml`, `uv.lock`)
-- `skills/dead-letter/` — portable Agent Skill; keep Claude slash commands and
-  Cowork-specific paths in `plugin/skills/`, not here. This root distribution
-  directory is not a development auto-load directory.
-- `.well-known/ard.json` — repository-hosted discovery catalog, not evidence of
-  domain-anchored hosting or third-party acceptance
-- `server.json` — MCP Registry source template; release-time bundle hash and
-  verified OCI digest are not committed here
-- `mcpb/` — bundle manifest, project metadata, Python selector, launcher
-- `Dockerfile`, `docker/` — non-root stdio image, build constraints, catalog template
-- `scripts/{build_mcpb,smoke_mcpb}.py` — bundle construction and real stdio checks
-- `scripts/{container_metadata,smoke_container}.py` — image metadata, catalog
-  generation, mounted-path and tool checks
-- `scripts/release.py` (with `release_cut.py`, `release_evidence.py`,
-  `release_status.py`, `homebrew_prepare.py`, `homebrew_verify.py`) — offline
-  metadata checks, dry-run version + changelog patches, and changelog
-  release-note rendering; explicit network commands check PyPI, reconcile
-  channels/ledgers (`status --from-run --markdown`), upload immutable release
-  assets, verify native Homebrew installs (`homebrew-verify`), or cut verified
-  package/plugin releases (`cut` / `cut-plugin`, dry-run unless `--publish` is
-  explicitly passed)
-- `scripts/verify.py` — shared `quick`/`full`/`packaging`/`workflows` checks with JSON outcomes
-- `scripts/{package_artifacts,smoke_package,package_probe}.py` — built metadata,
-  checksum evidence, and isolated noneditable wheel/sdist probes
-- `scripts/render_demo.py` — regenerates the `docs/recipes/demo/` capture from
-  the released PyPI package; manual only, never run in CI or tests
-- `scripts/render_takeout_sample.py` — regenerates the synthetic Takeout ZIP
-  and expected Obsidian vault in `docs/recipes/takeout-sample/` from the
-  released PyPI package; manual only, never run in CI or tests
-- `scripts/check_doc_anchors.py` — offline GitHub-style `#heading` anchor check
-  for maintained Markdown (including `blob/main` URLs stripped by lychee); runs
-  in `docs-link-check.yml` and `tests/plugin/test_doc_anchors.py`
-- `tests/plugin/test_doc_facts.py` — pins the MCP tool names, per-call caps,
-  presets and flag names that READMEs, skills and commands restate to
-  `mcp_server.py`; add a document to its lists when it starts restating them
-- `scripts/verify_published_quickstarts.py` — manual clean-directory verifier
-  for published clone-free demo/Takeout quickstarts
-- `tests/{core,backend,plugin}/` — suites split by module; synthetic
-  `.eml` fixtures under `tests/core/fixtures/`
-- `tests/timing.py` — `reference_seconds()` for tests with a time limit; a plain
-  limit in seconds that suits a fast machine fails on slow CI runners
-- `docs/reference/` — durable public contracts and runbooks
-- `docs/project/` — open plans, decisions, and current records; completed ones live only in release tags (local copies in gitignored `docs/archive/`)
-- `docs/brand/` — visual identity and brand assets
+See [Repo map](docs/reference/repo-map.md) for the full module, packaging, and
+`scripts/` layout. Non-obvious repository traps:
+
+- `skills/dead-letter/` is the portable Agent Skill distribution directory, not a
+  dev auto-load directory; keep Claude slash commands and Cowork-specific paths
+  in `plugin/skills/`.
+- `benchmarks/email_bench/` commits reports, raw engine outputs, and charts: after
+  changing its scorer or charts, run `python -m benchmarks.email_bench rescore`
+  and `render --update-readme`, and keep `rescore --check` passing.
+- `scripts/render_demo.py` and `scripts/render_takeout_sample.py` regenerate
+  published-package captures manually; never run them in CI or tests.
+- `tests/plugin/test_doc_facts.py` pins MCP tool names, per-call caps, presets,
+  and flag names restated in docs/skills/commands to `mcp_server.py`; add any
+  new doc that restates them to its lists.
+- `tests/timing.py` provides `reference_seconds()` for timed tests; plain
+  wall-clock limits calibrated on a fast machine fail on slow CI runners.
 
 ## Setup and verification
 
