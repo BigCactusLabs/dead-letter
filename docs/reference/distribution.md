@@ -24,9 +24,9 @@ does not install the portable skill.
 From package `0.5.0`, an MCP server you add directly also serves the portable
 skill to clients that support the `io.modelcontextprotocol/skills` extension;
 see [Skills over MCP](agent-discovery.md#skills-over-mcp). The Claude plugin
-(`plugin-v0.4.18`, pinning `0.5.0`) sets `DEAD_LETTER_MCP_DISABLE_SKILLS=1` for
-its server, so the plugin neither exposes the portable skill nor bypasses the
-gating of its slash commands.
+(`plugin-v0.4.18` and later; `plugin-v0.5.1` pins `dead-letter[mcp]==0.6.0`)
+sets `DEAD_LETTER_MCP_DISABLE_SKILLS=1` for its server, so the plugin neither
+exposes the portable skill nor bypasses the gating of its slash commands.
 
 The CLI and Python API routes above can also convert a Gmail Takeout `.mbox`
 export, not only `.eml` files or folders; see
@@ -63,9 +63,7 @@ from Verified organizations. It is not listed
 ([runbook](publishing.md#claude-directory-listing)).
 
 The first public GHCR image is `0.3.1`; see the
-[container availability record](containers.md#availability). The repository's
-[reach plan](../project/reach.md) tracks unfinished discovery work, not an
-alternate source of current installation instructions.
+[container availability record](containers.md#availability).
 
 ## Pin the thing you actually install
 

@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `dead_letter.integrations` provides adapters for three frameworks, with no new
+  core dependency: `DeadLetterConverter` for MarkItDown (also discovered through
+  a `markitdown.plugin` entry point when MarkItDown plugins are enabled),
+  `DeadLetterLoader` and `DeadLetterBlobParser` for LangChain, and
+  `DeadLetterReader` for LlamaIndex. All three use the `ConvertOptions()`
+  defaults; the LangChain and LlamaIndex adapters emit flat adapter-generated
+  metadata marking email content as untrusted, derive document IDs from content
+  rather than `Message-ID`, and stream local `.mbox` files. The MarkItDown
+  converter returns Markdown and title on success and, by default, a
+  zero-content YAML failure stub when a conversion fails (or a `.eml` input
+  starts with an MBOX postmark), because MarkItDown would otherwise fall back
+  to the raw MIME text. See [Framework integrations](docs/reference/integrations.md).
+
 ### Fixed
 
 - Claude plugin 0.5.1 (pinning `dead-letter[mcp]==0.6.0`) removes

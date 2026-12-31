@@ -86,6 +86,9 @@ Changelog = "https://github.com/BigCactusLabs/dead-letter/blob/main/CHANGELOG.md
 dead-letter = "dead_letter.backend.cli:main"
 dead-letter-mcp = "dead_letter.backend.mcp_cli:main"
 
+[project.entry-points."markitdown.plugin"]
+dead_letter = "dead_letter.integrations.markitdown"
+
 [tool.setuptools]
 package-dir = {"" = "src"}
 

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import types
 import unittest
 import unittest.mock
@@ -225,10 +226,14 @@ class PackagedSkillTests(unittest.TestCase):
                     probe.packaged_skill(digest)
 
     def run_probe(self, entry_points):
-        """Run the probe's command line up to the packaged skill check; return that check's mock."""
+        """Run the probe's command line up to the packaged skill check; return that check's mock.
+
+        ``entry_points`` holds one ``(group, name, value)`` per entry point.
+        """
         argv = ["package_probe.py", "--version", VERSION, "--extra", "core", "--artifact-url", "file:///x.whl",
                 "--expected-skill-sha256", "0" * 64]
-        distribution = unittest.mock.Mock(entry_points=[types.SimpleNamespace(name=n) for n in entry_points])
+        distribution = unittest.mock.Mock(entry_points=[
+            types.SimpleNamespace(group=group, name=name, value=value) for group, name, value in entry_points])
         distribution.read_text.return_value = '{"url": "file:///x.whl"}'
         package = types.SimpleNamespace(__file__=str(Path(sys.prefix) / "dead_letter" / "__init__.py"))
         with patch.object(sys, "argv", argv), patch.dict(sys.modules, dead_letter=package), \
@@ -241,19 +246,39 @@ class PackagedSkillTests(unittest.TestCase):
                 return check, str(error)
         self.fail("the probe did not stop")
 
+    CLI = ("console_scripts", "dead-letter", "dead_letter.backend.cli:main")
+    MCP = ("console_scripts", "dead-letter-mcp", "dead_letter.backend.mcp_cli:main")
+    MARKITDOWN = ("markitdown.plugin", "dead_letter", "dead_letter.integrations.markitdown")
+
     def test_probe_command_line_enforces_the_digest(self):
-        check, error = self.run_probe(("dead-letter", "dead-letter-mcp"))
+        check, error = self.run_probe((self.CLI, self.MCP, self.MARKITDOWN))
         self.assertEqual(error, "stop")
         check.assert_called_once_with("0" * 64)
 
     def test_probe_requires_exactly_the_shipped_entry_points(self):
-        for entry_points, message in ((("dead-letter",), "missing entry point: dead-letter-mcp"),
-                                      (("dead-letter-mcp",), "missing entry point: dead-letter"),
-                                      (("dead-letter", "dead-letter-mcp", "dead-letter-ui"), "unexpected dead-letter-ui entry point")):
+        ui = ("console_scripts", "dead-letter-ui", "dead_letter.backend.ui:main")
+        missing_plugin = "missing entry point: markitdown.plugin dead_letter"
+        for entry_points, message in (
+            ((self.CLI, self.MARKITDOWN), "missing entry point: dead-letter-mcp"),
+            ((self.MCP, self.MARKITDOWN), "missing entry point: dead-letter"),
+            ((self.CLI, self.MCP, self.MARKITDOWN, ui), "unexpected dead-letter-ui entry point"),
+            ((self.CLI, self.MCP), missing_plugin),
+            # A name in another group is not the entry point.
+            ((("gui_scripts", *self.CLI[1:]), self.MCP, self.MARKITDOWN), "missing entry point: dead-letter"),
+            ((self.CLI, ("markitdown.plugin", *self.MCP[1:]), self.MARKITDOWN), "missing entry point: dead-letter-mcp"),
+            ((self.CLI, self.MCP, ("console_scripts", *self.MARKITDOWN[1:])), missing_plugin),
+            ((self.CLI, self.MCP, ("markitdown.plugin", "other", self.MARKITDOWN[2])), missing_plugin),
+            ((self.CLI, self.MCP, ("markitdown.plugin", "dead_letter", "dead_letter.integrations")), missing_plugin),
+        ):
             with self.subTest(entry_points=entry_points):
                 check, error = self.run_probe(entry_points)
                 self.assertEqual(error, message)
                 check.assert_not_called()
+
+    def test_project_declares_the_entry_points_the_probe_requires(self):
+        project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+        self.assertEqual(project["scripts"], {self.CLI[1]: self.CLI[2], self.MCP[1]: self.MCP[2]})
+        self.assertEqual(project["entry-points"], {self.MARKITDOWN[0]: {self.MARKITDOWN[1]: self.MARKITDOWN[2]}})
 
 
 class BuildHookTests(unittest.TestCase):

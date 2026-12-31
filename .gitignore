@@ -15,8 +15,9 @@ htmlcov/
 docs/superpowers/
 # Completed plans and audit records, kept locally; published copies are at tag v0.4.12.
 docs/archive/
-# Local draft plans and roadmaps
+# Local draft plans, roadmaps, and reach baseline
 docs/drafts/
+docs/project/reach.md
 *.egg-info/
 
 # Local Claude Code state

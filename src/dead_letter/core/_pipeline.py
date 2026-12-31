@@ -12,6 +12,7 @@ import shutil
 import stat
 from collections import Counter, deque
 from collections.abc import Callable, Container, Generator, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from html import unescape
 from pathlib import Path, PurePath, PureWindowsPath
@@ -2571,6 +2572,34 @@ def _admit_source_eml_files(source_dir: Path, *, limit: int) -> dict[Path, tuple
     return {listed: identities[resolved] for resolved, listed in retained.items()}
 
 
+def _snapshot_eml_files(source_dir: Path) -> list[tuple[Path, Path, tuple[int, int]]]:
+    """Every admitted file as ``(listed, resolved, identity)``, in ``convert_dir`` order."""
+    identities: dict[Path, tuple[int, int]] = {}
+    retained = _scan_eml_paths(source_dir, identities=identities)
+    return sorted((listed, resolved, identities[resolved]) for resolved, listed in retained.items())
+
+
+@contextmanager
+def _open_admitted_eml(
+    source_dir: Path, listed: Path, admitted: Path, identity: tuple[int, int],
+) -> Generator[BinaryIO, None, None]:
+    """Open one ``_snapshot_eml_files`` entry for reading, checking path and identity.
+
+    Raises CandidateChangedError, before any byte is read, unless the opened
+    descriptor matches the admitted regular file's ``(st_dev, st_ino)`` (when
+    the filesystem reports nonzero inode numbers) and its listed path still
+    resolves to it inside ``source_dir``. On filesystems reporting zero inode
+    numbers, only the resolved path is verified (matching ``iter_convert_dir``).
+    """
+    admission = _Admission(
+        source_dir, listed, identity, verify_resolved=lambda path: path.is_relative_to(source_dir),
+    )
+    with _open_regular_file(admitted, nofollow=True) as (handle, opened):
+        if not _matches_admission(opened, admission) or not _verify_admission_path(admitted, admission):
+            raise CandidateChangedError(f"Cannot verify the admitted source file: {listed}")
+        yield handle
+
+
 def convert(
     path: str | Path,
     *,
@@ -2844,6 +2873,32 @@ def convert_bytes(
     )
 
 
+def _read_bounded_stream(
+    stream: BinaryIO, options: ConvertOptions, max_bytes: int,
+) -> bytes | ConversionOutput:
+    """The whole stream, or the failed output for one that is unreadable or over ``max_bytes``."""
+    buffer = bytearray()
+    while True:
+        try:
+            chunk: Any = stream.read(min(_STREAM_CHUNK_BYTES, max_bytes + 1 - len(buffer)))
+        except (OSError, ValueError) as exc:
+            return _failed_output(options, "stream_read_error", str(exc) or type(exc).__name__)
+        if chunk is None:
+            return _failed_output(options, "stream_read_error", "stream returned no data (would block)")
+        if isinstance(chunk, str):
+            raise TypeError("stream must yield bytes, not str")
+        if not isinstance(chunk, (bytes, bytearray, memoryview)):
+            raise TypeError(f"stream must yield bytes, not {type(chunk).__name__}")
+        length = chunk.nbytes if isinstance(chunk, memoryview) else len(chunk)
+        if not length:
+            break
+        if len(buffer) + length > max_bytes:
+            return _too_large_output(options, max_bytes)
+        # Only a C-contiguous view can be appended directly; Fortran-ordered or strided views need tobytes().
+        buffer += chunk.tobytes() if isinstance(chunk, memoryview) and not chunk.c_contiguous else chunk
+    return bytes(buffer)
+
+
 def convert_stream(
     stream: BinaryIO,
     *,
@@ -2862,27 +2917,9 @@ def convert_stream(
     if not callable(getattr(stream, "read", None)):
         raise TypeError("stream must provide a readable binary read() method")
     source, effective = _memory_request(source_name, options, preset, max_bytes, include_attachment_payloads)
-    buffer = bytearray()
-    while True:
-        try:
-            chunk: Any = stream.read(min(_STREAM_CHUNK_BYTES, max_bytes + 1 - len(buffer)))
-        except (OSError, ValueError) as exc:
-            return _failed_output(effective, "stream_read_error", str(exc) or type(exc).__name__)
-        if chunk is None:
-            return _failed_output(effective, "stream_read_error", "stream returned no data (would block)")
-        if isinstance(chunk, str):
-            raise TypeError("stream must yield bytes, not str")
-        if not isinstance(chunk, (bytes, bytearray, memoryview)):
-            raise TypeError(f"stream must yield bytes, not {type(chunk).__name__}")
-        length = chunk.nbytes if isinstance(chunk, memoryview) else len(chunk)
-        if not length:
-            break
-        if len(buffer) + length > max_bytes:
-            return _too_large_output(effective, max_bytes)
-        # Only a C-contiguous view can be appended directly; Fortran-ordered or strided views need tobytes().
-        buffer += chunk.tobytes() if isinstance(chunk, memoryview) and not chunk.c_contiguous else chunk
-    raw = bytes(buffer)
-    del buffer
+    raw = _read_bounded_stream(stream, effective, max_bytes)
+    if isinstance(raw, ConversionOutput):
+        return raw
     return _convert_in_memory(
         raw, source, effective, max_bytes=max_bytes, include_attachment_payloads=include_attachment_payloads,
     )
@@ -3333,10 +3370,7 @@ def iter_convert_dir(
     output_root = Path(output).expanduser() if output is not None else None
     # A copy: the caller may change its options while it consumes the results.
     opts = replace(options or ConvertOptions())
-    identities: dict[Path, tuple[int, int]] = {}
-    retained = _scan_eml_paths(source_dir, identities=identities)
-    files = sorted((listed, resolved, identities[resolved]) for resolved, listed in retained.items())
-    return _iter_admitted_files(source_dir, files, output_root, opts)
+    return _iter_admitted_files(source_dir, _snapshot_eml_files(source_dir), output_root, opts)
 
 
 def _iter_admitted_files(

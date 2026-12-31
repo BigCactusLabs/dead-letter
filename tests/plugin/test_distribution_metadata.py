@@ -68,14 +68,6 @@ def test_documented_uvx_launches_select_python(path: str):
     assert launches, f"No tested uvx example found in {path}"
 
 
-def test_reach_plan_routes_to_canonical_installation_instead_of_copying_commands():
-    plan = _read("docs/project/reach.md")
-    assert "../reference/distribution.md" in plan
-    assert "../../llms-install.md" in plan
-    launches = re.findall(r"```(?:bash|sh)\s*\n(.*?)```", plan, flags=re.DOTALL)
-    assert not any("uvx" in shlex.split(line, comments=True) for block in launches for line in block.splitlines())
-
-
 def test_agent_guide_json_uses_client_specific_wrappers():
     configs = [json.loads(block) for block in re.findall(r"```json\s*\n(.*?)```", _read("llms-install.md"), flags=re.DOTALL)]
     assert len(configs) == 2

@@ -259,7 +259,11 @@ def main() -> int:
     require(direct.get("url") == args.artifact_url, "installation did not use the exact local artifact")
     require(not direct.get("dir_info", {}).get("editable"), "editable installation is not a packaging test")
     for point in ("dead-letter", "dead-letter-mcp"):
-        require(any(ep.name == point for ep in distribution.entry_points), f"missing entry point: {point}")
+        require(any(ep.group == "console_scripts" and ep.name == point for ep in distribution.entry_points),
+                f"missing entry point: {point}")
+    require(any(ep.group == "markitdown.plugin" and ep.name == "dead_letter"
+                and ep.value == "dead_letter.integrations.markitdown" for ep in distribution.entry_points),
+            "missing entry point: markitdown.plugin dead_letter")
     require(not any(ep.name == "dead-letter-ui" for ep in distribution.entry_points), "unexpected dead-letter-ui entry point")
 
     packaged_skill(args.expected_skill_sha256)
@@ -273,6 +277,7 @@ def main() -> int:
 
     if args.extra == "core":
         offline_conversion_probe(fixture)
+        require("dead_letter.integrations" not in sys.modules, "conversion loaded the framework adapters")
         mbox_resume_probe()
         missing_mcp_probe()
         doctor_probe({
@@ -281,7 +286,8 @@ def main() -> int:
             "cli_extras": "skip",
             "mcp_extras": "skip",
         })
-        for module in ("mcp", "anyio", "yaml", "watchfiles", "fastapi", "tiktoken", "typesafe_sdk"):
+        for module in ("mcp", "anyio", "yaml", "watchfiles", "fastapi", "tiktoken", "typesafe_sdk",
+                       "markitdown", "langchain_core", "llama_index"):
             require(importlib.util.find_spec(module) is None, f"core unexpectedly includes {module}")
         for module in ("dead_letter.analysis", "dead_letter.core.snapshot"):
             require(importlib.util.find_spec(module) is None, f"package still ships {module}")

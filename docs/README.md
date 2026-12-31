@@ -9,6 +9,7 @@ runtime contracts and historical design notes serve different purposes.
 | --- | --- |
 | Understand the product and convert a first email | [README](../README.md) |
 | Follow tested Markdown, RAG, MCP, Cabinet, and audit workflows | [Conversion recipes](recipes/README.md) |
+| Load email into MarkItDown, LangChain, or LlamaIndex (on `main`, unreleased; not in published `0.6.0`) | [Framework integrations](reference/integrations.md) |
 | Convert a Gmail Takeout `.mbox` export locally | [Gmail Takeout / MBOX](reference/gmail-takeout.md) |
 | Move a Takeout export into an Obsidian vault, starting from a synthetic sample | [Takeout to Obsidian](recipes/takeout-to-obsidian.md) |
 | Convert `.eml` files automatically as they arrive in a folder | [`dead-letter watch`](reference/contracts-cli.md#dead-letter-watch) |
@@ -51,7 +52,6 @@ filename. Machine-readable versions live in package/distribution metadata;
 
 Open plans and current records in `docs/project/`:
 
-- [Reach & Distribution](project/reach.md): product and discovery strategy and its current priorities.
 - [December 22 AEO and distribution sweep](project/2026-12-22-aeo-sweep.md): the latest read-only status check of the MCP and agent-discovery channels and third-party listings.
 - [November 30 distribution refresh](project/2026-11-30-distribution-refresh.md): the prior read-only status check of the MCP and agent-discovery channels.
 - [November 10 assistant-recommendation record](project/2026-11-10-agent-recommendation.md): whether ChatGPT and Claude name dead-letter for its tasks, and the ranked remaining discovery work.
