@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Opt-in bounded attachment text extraction via `attachment_extractor=` on
+  `convert()`, `convert_bytes()`, `convert_stream()`, `convert_to_bundle()`,
+  `convert_dir()`, and `iter_convert_dir()`, backed by
+  `AttachmentExtractor`, `AttachmentExtractorCommand`,
+  `AttachmentExtractionBudgets`, and `frame_untrusted_attachment_text` (not
+  exposed in CLI, MCP, Maildir, PST, or MBOX). Configured external commands run
+  without a shell on staged `payload.bin` files in private temp directories
+  under byte, count, exact nesting-depth (across MIME, `.msg`, TNEF, and
+  `.pst`), stdout/char, wall/CPU/memory, and process-tree limits, never
+  allowing unconstrained Python callbacks; extracted text is framed with
+  line-local, chunk-safe Markdown escaping and emits
+  `attachment_extraction_failed`, `attachment_extraction_timeout`,
+  `attachment_extraction_budget_exceeded`, or `attachment_extraction_truncated`
+  on omission or truncation. Bounded execution is not an OS filesystem/network
+  sandbox unless the configured executable is wrapped in one. See
+  [Attachment text extraction](docs/reference/contracts-core.md#attachment-text-extraction).
+- Opt-in iterative Lexbor HTML-to-Markdown serializer prototype
+  (`_lexbor_markdown.py`), selectable via
+  `convert_html_to_markdown(..., backend="lexbor")` while `html-to-markdown`
+  remains the default backend; unknown backend names raise `ValueError`.
 - Reply history, attribution metadata, quoted-header stripping, disclaimer
   stripping, and missing-attachment heuristics now align with `forwarding.py`'s
   9-language coverage (`en`, `de`, `fr`, `es`, `nl`, `it`, `ja`, `zh-Hans`,
@@ -193,6 +213,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Parity-gated clean-message stdlib fast path in `mime.py` and `mbox_import.py`
+  skips duplicate `mail-parser` parses on clean MIME messages and Gmail Takeout
+  headers while falling back to `mail-parser` for defects, RFC comments,
+  non-standard charsets/encodings, security wrappers, embedded messages, or
+  ambiguous headers, backed by differential parity tests
+  (`tests/core/test_mime_parity.py`); `mail-parser` remains a core dependency
+  pending real-mail corpus validation.
 - Resumable MBOX imports (`mbox_resume.py`) now use SQLite `WAL` mode with
   `PRAGMA locking_mode=EXCLUSIVE` and `PRAGMA synchronous=FULL` (falling back to
   `DELETE` + `EXTRA` if WAL is unavailable), eliminating `-shm` creation and
