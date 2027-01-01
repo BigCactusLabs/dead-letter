@@ -77,6 +77,7 @@ from dead_letter.core.attachments import (
     collect_attachment_names,
     collect_inline_cid_data_uris_with_skips,
     collect_inline_cid_map,
+    count_oversized_calendar_parts,
     decode_mime_base64,
     extract_calendar_parts,
     generated_attachment_name,
@@ -3042,8 +3043,11 @@ def _fallback_attachments(
     parser_calendars = []
     has_isolated = False
     nodes, shadowed = _message_nodes(message)
+    in_attached: set[int] = set()  # By id(); a container comes before its parts.
     for index, part in enumerate(nodes):
         kind = part.get_content_type()
+        if id(part) in in_attached or is_isolated_type(kind):
+            in_attached.update(id(child) for child in _child_parts(part))
         name = _declared_filename(part)
         if name:
             # Without tree metadata an entry carries mail-parser's own reading.
@@ -3052,7 +3056,7 @@ def _fallback_attachments(
         if kind in CALENDAR_TYPES and index not in shadowed:
             parser_calendars.append(_StdlibAttachmentCandidate(
                 index, part, name, str(part.get("Content-ID") or "").strip("<>"),
-                part.get_content_disposition() or "",
+                part.get_content_disposition() or "", attached=id(part) in in_attached,
             ))
         has_isolated |= is_isolated_type(kind)
     listed_names.update((name, name) for name in declared_names)
@@ -3625,6 +3629,9 @@ def parse_eml_bytes(
         calendar_parts=extract_calendar_parts(raw_attachments)
         if include_calendar_parts
         else [],
+        oversized_calendar_parts=count_oversized_calendar_parts(raw_attachments)
+        if include_calendar_parts
+        else 0,
         body_candidates=mime_model.body_candidates,
         selected_body_kind=selected_body_kind,
         defects=defects,

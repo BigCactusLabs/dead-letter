@@ -14,7 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `method`, `status`, `organizer`, `location`, the literal `rrule`,
   `attendee_count`, up to 50 `attendees` and the declared `vtimezone` of each
   event. A `DESCRIPTION` that the message body does not already show is rendered
-  as escaped text in a `## Calendar event — …` section after the body. All
+  as escaped text in a `## Calendar event — …` section after the body; links, code
+  and HTML in the event title are escaped in that heading too. All
   fields are size-capped; text that was cut adds a `calendar_text_truncated`
   warning, also over MCP. `no_calendar_summary` turns all of it off. See
   [Calendar events](docs/reference/contracts-core.md#calendar-events).

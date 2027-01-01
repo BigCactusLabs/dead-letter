@@ -9,11 +9,12 @@ import pytest
 import yaml
 from markdown_it import MarkdownIt
 
-from dead_letter.core import ConvertOptions, calendar as calendar_module, convert_dir
+from dead_letter.core import ConvertOptions, calendar as calendar_module, convert_bytes, convert_dir
 from dead_letter.core._hidden_stats import HiddenTextStats
 from dead_letter.core._pipeline import convert_to_bundle_with_diagnostics
 from dead_letter.core._unicode_hidden import clean_text
 from dead_letter.core.calendar import (
+    CalendarEvent,
     CalendarExtraction,
     extract_calendar_events,
     parse_content_line,
@@ -21,6 +22,7 @@ from dead_letter.core.calendar import (
 )
 from dead_letter.core.mbox_import import convert_mbox
 from dead_letter.core.mime import parse_eml_bytes
+from dead_letter.core.render import render_calendar_sections
 from tests.timing import reference_seconds
 
 
@@ -552,7 +554,9 @@ _BERLIN = (
      {"tzid": "X", "end_tzid": "Y"}),
     (";TZID=X:20260306T140000", ":20260306T150000Z", "2026-03-06T14:00:00 [X] -> 2026-03-06T15:00:00+00:00",
      {"tzid": "X"}),
-    (":20260306T140000Z", ";TZID=Y:20260306T150000", "2026-03-06T14:00:00+00:00 -> 2026-03-06T15:00:00",
+    (":20260306T140000Z", ";TZID=Y:20260306T150000", "2026-03-06T14:00:00+00:00 -> 2026-03-06T15:00:00 [Y]",
+     {"end_tzid": "Y"}),
+    (":20260306T140000", ";TZID=Y:20260306T150000", "2026-03-06T14:00:00 -> 2026-03-06T15:00:00 [Y]",
      {"end_tzid": "Y"}),
     # RFC 5545 gives TZID no meaning on a UTC time or a date.
     (";TZID=X:20260306T140000Z", None, "2026-03-06T14:00:00+00:00", {}),
@@ -848,6 +852,7 @@ def test_description_never_counts_as_an_attachment_reference() -> None:
 
 _ACTIVE = {
     "heading_open", "fence", "html_block", "html_inline", "link_open", "image", "code_inline", "blockquote_open",
+    "code_block", "table_open",
 }
 
 
@@ -857,7 +862,8 @@ def _markup(text: str) -> set[str]:
             yield token.type
             yield from walk(token.children or ())
 
-    return _ACTIVE & set(walk(MarkdownIt("commonmark").parse(text)))
+    plain, tables = MarkdownIt("commonmark"), MarkdownIt("commonmark").enable("table")
+    return _ACTIVE & {*walk(plain.parse(text)), *walk(tables.parse(text))}
 
 
 @pytest.mark.parametrize("text", [
@@ -865,7 +871,8 @@ def _markup(text: str) -> set[str]:
     "<script>alert(1)</script>", "<!-- x -->", "[link](http://evil.example)", "\\[link](http://evil.example)",
     "\\\\[link](http://evil.example)", "![img](http://evil.example)", "<http://evil.example>",
     "[a]: http://evil.example\n\n[a]", "`code`", "\\`code`", "```\nfence\n```", "~~~\nfence\n~~~", "- ```\n  x\n  ```",
-    "> quote",
+    "> quote", "Hi\n\n    code", "Hi\n\n\tcode", "Hi\r\r  \t code", "- a\n\n        code", "-      code", "1.\t\tcode",
+    "x | y\n---|---\n1 | 2", "| x | y |\n| --- | :-: |", "x | y\n:---", "- x | y\n  ---:",
 ])
 def test_description_markup_is_text(tmp_path: Path, text: str) -> None:
     escaped = text.replace("\\", "\\\\").replace("\n", "\\n")
@@ -953,3 +960,352 @@ def test_characters_joined_by_decoding_are_cleaned_too() -> None:
     )
     description = found.events[0].description
     assert clean_text(description, context="header") == description
+
+
+# --- Attached messages and part sizes ----------------------------------------
+
+
+def _forward(inner: bytes, *, epilogue: bytes = b"") -> bytes:
+    return (
+        b"From: a@example.com\r\nSubject: Outer\r\nMIME-Version: 1.0\r\n"
+        b'Content-Type: multipart/mixed; boundary="OUT"\r\n\r\n'
+        b"--OUT\r\nContent-Type: text/plain\r\n\r\nouter\r\n"
+        b"--OUT\r\nContent-Type: message/rfc822\r\n\r\n" + inner + b"\r\n--OUT--\r\n" + epilogue
+    )
+
+
+@pytest.mark.parametrize("include_attachment_payloads", [True, False])
+@pytest.mark.parametrize("named", [True, False])
+def test_calendar_of_an_attached_message_is_not_read(include_attachment_payloads: bool, named: bool) -> None:
+    inner = _calendar_message("utf-8", "8bit", _event_ics("SUMMARY:Inside", "DESCRIPTION:inner words"))
+    if named:
+        inner = inner.replace(b"text/calendar;", b"text/calendar; name=inner.ics;")
+    parsed = parse_eml_bytes(
+        _forward(inner), source=Path("m.eml"), include_attachment_payloads=include_attachment_payloads,
+    )
+    assert (parsed.calendar_parts, parsed.oversized_calendar_parts) == ([], 0)
+    # It stays listed next to the message that holds it.
+    assert len(parsed.attachments) == 2
+    assert [name.endswith(".ics") for name in parsed.attachments] == [False, True]
+    assert len(parsed.attachment_parts) == (2 if include_attachment_payloads else 0)
+
+    markdown = convert_bytes(_forward(inner)).markdown
+    assert markdown is not None and "## Attached message" in markdown
+    assert "inner words" not in markdown and "calendar_events" not in markdown
+
+
+@pytest.mark.parametrize("include_attachment_payloads", [True, False])
+def test_calendar_of_an_attached_message_is_not_read_when_the_parsers_disagree(
+    include_attachment_payloads: bool,
+) -> None:
+    # A part after the final boundary is only in mail-parser's reading, so the
+    # two inventories are matched by content.
+    inner = _calendar_message("utf-8", "8bit", _event_ics("SUMMARY:Inside"))
+    late = b"\r\n--OUT\r\nContent-Type: text/calendar; name=late.ics\r\n\r\n" + _event_ics("SUMMARY:Late") + b"\r\n--OUT--\r\n"
+    parsed = parse_eml_bytes(
+        _forward(inner, epilogue=late), source=Path("m.eml"), include_attachment_payloads=include_attachment_payloads,
+    )
+    assert summarize_calendar_parts(parsed.calendar_parts) == ["Late"]
+    assert sum(name.endswith(".ics") for name in parsed.attachments) == 2
+
+
+def test_oversized_calendar_of_an_attached_message_gives_no_warning() -> None:
+    big = _event_ics("SUMMARY:Inside", "X:" + "a" * calendar_module.MAX_CALENDAR_PARSE_BYTES)
+    result = convert_bytes(_forward(_calendar_message("utf-8", "base64", big)))
+    assert "calendar_summary_skipped" not in [warning["code"] for warning in result.warnings]
+
+
+def _padded_ics(size: int, encoding: str, fold: str = "") -> bytes:
+    """An invitation of exactly ``size`` bytes."""
+    empty = _event_ics("SUMMARY:Big", f"X:{fold}").decode().encode(encoding)
+    unit = len("a".encode(encoding.replace("utf-16", "utf-16-le")))
+    fill, rest = divmod(size - len(empty), unit)
+    assert rest == 0
+    data = _event_ics("SUMMARY:Big", "X:" + "a" * fill + fold).decode().encode(encoding)
+    assert len(data) == size
+    return data
+
+
+@pytest.mark.parametrize("transfer_encoding", ["base64", "quoted-printable"])
+@pytest.mark.parametrize(("charset", "fold"), [
+    ("utf-8", "\r\n z" * 15),  # Under the cap once unfolded.
+    ("utf-16", ""),  # Half the size as UTF-8.
+])
+def test_part_size_is_that_of_the_mime_decoded_bytes(charset: str, fold: str, transfer_encoding: str) -> None:
+    cap = calendar_module.MAX_CALENDAR_PARSE_BYTES
+    step = 2 if charset == "utf-16" else 1
+    for size, skipped in ((cap, 0), (cap + step, 1)):
+        ics = _padded_ics(size, charset, fold)
+        assert len(ics.decode(charset).replace("\r\n ", "").encode()) <= cap
+        raw = _calendar_message(charset, transfer_encoding, ics)
+        parsed = parse_eml_bytes(raw, source=Path("m.eml"))
+        assert (len(parsed.calendar_parts), parsed.oversized_calendar_parts) == (1 - skipped, skipped)
+        assert parsed.attachments == ["attachment-3.ics"]
+        if transfer_encoding == "base64":
+            result = convert_bytes(raw)
+            codes = [warning["code"] for warning in result.warnings]
+            assert codes == ["calendar_summary_skipped"] * skipped
+            assert result.markdown is not None and ("calendar_events:" in result.markdown) != bool(skipped)
+
+
+def test_part_size_of_a_payload_that_is_already_text() -> None:
+    from dead_letter.core.attachments import count_oversized_calendar_parts, extract_calendar_parts
+
+    def part(text: str, charset: str) -> dict:
+        return {"mail_content_type": "text/calendar", "payload": text, "charset": charset}
+
+    half = calendar_module.MAX_CALENDAR_PARSE_BYTES // 2
+    parts = [part("a" * half, "utf-8"), part("a" * (half + 1), "utf-16-le"), part("", "utf-8")]
+    assert extract_calendar_parts(parts) == ["a" * half]
+    assert count_oversized_calendar_parts(parts) == 1
+
+
+def test_oversized_part_is_not_counted_without_calendar_summaries() -> None:
+    raw = _calendar_message("utf-8", "base64", _padded_ics(calendar_module.MAX_CALENDAR_PARSE_BYTES + 1, "utf-8"))
+    parsed = parse_eml_bytes(raw, source=Path("m.eml"), include_calendar_parts=False)
+    assert parsed.oversized_calendar_parts == 0
+    assert convert_bytes(raw, options=ConvertOptions(no_calendar_summary=True)).warnings == []
+
+
+# --- Descriptions and the body -----------------------------------------------
+
+
+def _sections(description: str, body: str) -> list[str]:
+    event = CalendarEvent("S", {"summary": "S"}, description)
+    return render_calendar_sections([event], body)[0]
+
+
+@pytest.mark.parametrize("tail", [" changed", "X"])
+def test_cut_description_is_kept_when_the_body_has_only_its_start(tmp_path: Path, tail: str) -> None:
+    start = "X" * calendar_module.MAX_CALENDAR_DESCRIPTION_CHARS
+    _, body, diagnostics = _convert_invite(tmp_path, "SUMMARY:S", f"DESCRIPTION:{start}{tail}", body=start)
+    assert body.endswith(f"## Calendar event — S\n\n{start}\n\nDescription truncated. The calendar attachment holds the complete text.")
+    assert _codes(diagnostics) == ["calendar_text_truncated"]
+
+
+def test_description_cut_by_the_message_cap_is_compared_in_full() -> None:
+    texts = [f"{index} " + "w " * 1_900 + "end" for index in range(10)]
+    found = extract_calendar_events(["".join(
+        f"BEGIN:VEVENT\nSUMMARY:{index}\nDESCRIPTION:{text}\nEND:VEVENT\n" for index, text in enumerate(texts)
+    )])
+    index = next(i for i, event in enumerate(found.events) if event.description_truncated)
+    event = found.events[index]
+    assert event.description and event.full_description == texts[index]
+    assert render_calendar_sections([event], texts[index]) == ([], False)
+    sections, cut = render_calendar_sections([event], event.description)
+    assert len(sections) == 1 and cut
+
+
+def test_description_whose_line_was_cut_is_never_left_out(tmp_path: Path) -> None:
+    text = "X" * (calendar_module.MAX_CALENDAR_LINE_CHARS + 10)
+    _, body, diagnostics = _convert_invite(tmp_path, "SUMMARY:S", f"DESCRIPTION:{text}", body=text)
+    assert "## Calendar event — S" in body and "Description truncated." in body
+    assert _codes(diagnostics) == ["calendar_text_truncated"]
+
+
+@pytest.mark.parametrize(("body", "description", "shown"), [
+    # Link and image destinations, titles and reference labels are not seen.
+    ("[Open](https://example.org/approved)", "approved", True),
+    ("![Open](https://example.org/approved)", "approved", True),
+    ("[![Open](a/approved)](b/approved)", "approved", True),
+    ('[Open](<https://example.org/a (b)> "approved")', "approved", True),
+    ("[Open](https://example.org/a_(b)/approved)", "approved", True),
+    ("[Open][approved]\n\n[approved]: https://example.org/", "approved", True),
+    ("[Open][1]\n\n[1]: https://example.org/approved 'approved'", "approved", True),
+    ("<https://example.org/approved>", "approved", True),
+    ("https://example.org/approved", "approved", True),
+    ("Go <b title='approved'>on</b> <!-- approved -->", "approved", True),
+    ("[Open the door](https://example.org/) now", "open the door now", False),
+    ("[a\\]b](https://example.org/) c", "a]b c", False),
+    ("See https://example.org/a.", "See https://example.org/a", False),
+    ("See https://example.org/abc", "See https://example.org/a", True),
+    # Entities are the characters they stand for.
+    ("R &amp; D", "amp", True),
+    ("R &amp; D", "R & D", False),
+    ("a &lt; b", "lt", True),
+    ("R &amp;amp; D", "amp", True),
+    ("R &amp;amp; D", "R &amp; D", False),
+    # Inline markup is not seen, and a part of a word is not the word.
+    ("A **new** time", "A new time", False),
+    ("A __new__ _time_ for ~~all~~ `of us`", "A new time for all of us", False),
+    ("A ***new* time**", "A new time", False),
+    ("**re**call", "call", True),
+    ("1 \\* 2 \\[x\\]", "1 * 2 [x]", False),
+    ("2 * 3 * 4 snake_case_name", "2 * 3 * 4 snake_case_name", False),
+    ("2 * 3 * 4", "2 3 4", True),
+    ("`**new**`", "new", False),
+    ("`a\\*b`", "a\\*b", False),
+    ("```text\na \\* b\n```", "a \\* b", False),
+    ("```approved\ncode\n```", "approved", True),
+    ("A<br>new time", "A new time", False),
+    # A plain-text body repeats the description as written.
+    ("[Open](https://example.org/approved) *now*", "[Open](https://example.org/approved) *now*", False),
+    ("Open", "[Open](https://example.org/approved)", True),
+    ("\\# A\n\n```\na &lt; b\n```\n", "# A\n\n```\na < b\n```", False),
+])
+def test_description_is_compared_with_what_the_body_shows(body: str, description: str, shown: bool) -> None:
+    assert bool(_sections(description, body)) == shown
+
+
+@pytest.mark.parametrize("text", [
+    "# A\n\n```\na < b & c\n```\n\nend", "[a]: http://example.org/x\n\n[a] ![i](http://example.org/y) <b>",
+    "C:\\dir\\_x\\*.txt `code` **b**", "Title\n=====\n- one\n- [two](http://example.org)", "R &amp; D &copy;",
+    "Alice <alice@example.com>: https://example.org/a?b=1&c=2.",
+])
+def test_plain_body_that_repeats_a_description_with_markup(tmp_path: Path, text: str) -> None:
+    escaped = text.replace("\\", "\\\\").replace("\n", "\\n")
+    _, body, _ = _convert_invite(tmp_path, "SUMMARY:S", f"DESCRIPTION:{escaped}", body=f"Hello\n\n{text}\n\nBye\n")
+    assert "## Calendar event" not in body
+
+
+def test_html_body_link_does_not_hide_a_description() -> None:
+    def convert(description: str) -> str:
+        message = EmailMessage()
+        message["From"] = "a@example.com"
+        message.set_content(
+            '<p>Terms &amp; conditions</p><p>A <b>new</b> time: <a href="https://example.org/approved">Open</a></p>',
+            subtype="html",
+        )
+        message.add_attachment(
+            _event_ics("SUMMARY:S", f"DESCRIPTION:{description}"), maintype="text", subtype="calendar", filename="i.ics",
+        )
+        markdown = convert_bytes(message.as_bytes()).markdown
+        assert markdown is not None
+        return markdown
+
+    for hidden in ("approved", "amp"):
+        assert "## Calendar event — S" in convert(hidden)
+    for shown in ("A new time: Open", "terms & conditions"):
+        assert "## Calendar event" not in convert(shown)
+
+
+@pytest.mark.parametrize("summary", [
+    "[Join](https://example.org)", "\\[Join](https://example.org)", "[Join]", "![Join](https://example.org)",
+    "`Join`", "\\`Join`", "~~~Join~~~", "~Join~", "<b>Join</b>", "<join@example.org>", "<https://example.org/Join>",
+    "Join #", "Join \\", "# Join ##",
+])
+def test_event_heading_is_text(tmp_path: Path, summary: str) -> None:
+    # The body defines a reference that a bracketed summary could use.
+    _, body, _ = _convert_invite(
+        tmp_path, "SUMMARY:" + summary.replace("\\", "\\\\"), "DESCRIPTION:text", body="[Join]: https://example.org",
+    )
+    reader = MarkdownIt("commonmark").enable("strikethrough")
+    tokens = reader.parse(body)
+    start, = (index for index, token in enumerate(tokens) if token.type == "heading_open")
+    inline = tokens[start + 1]
+    assert {token.type for token in inline.children or ()} <= {"text", "text_special"}
+    assert "".join(token.content for token in inline.children or ()) == f"Calendar event — {summary}"
+    assert "<a" not in reader.render(body) and "<code" not in reader.render(body)
+
+
+def test_indented_description_lines_keep_their_text(tmp_path: Path) -> None:
+    _, body, _ = _convert_invite(tmp_path, "SUMMARY:S", "DESCRIPTION:Hi\\n\\n    block\\n  two\\n-       item | x")
+    assert body.endswith("\n\nHi\n\n   block\n  two\n- item \\| x")
+
+
+# --- Text lost to a limit ----------------------------------------------------
+
+
+def test_text_behind_a_long_run_of_spaces_is_reported(tmp_path: Path) -> None:
+    gap = " " * calendar_module.MAX_CALENDAR_LINE_CHARS
+    for stats in (None, HiddenTextStats()):
+        # The second reading has a character to remove, and joins lines differently.
+        text = f"BEGIN:VEVENT\nSUMMARY:S{'' if stats is None else chr(0x200B)}\nDESCRIPTION:Hi{gap}End\nEND:VEVENT\n"
+        event, = extract_calendar_events([text], hidden_text_stats=stats).events
+        assert (event.description, event.description_truncated, event.full_description) == ("Hi", True, None)
+    _, body, diagnostics = _convert_invite(tmp_path, "SUMMARY:S", f"DESCRIPTION:Hi{gap}End", body="Hi")
+    assert "Hi\n\nDescription truncated." in body and _codes(diagnostics) == ["calendar_text_truncated"]
+
+
+@pytest.mark.parametrize(("line", "truncated"), [
+    ("LOCATION:x{}y", True), ("RRULE:x{}y", True), ("ORGANIZER:x{}y", True), ("ATTENDEE:x{}y", True),
+    ("DESCRIPTION:{}y", True),  # Nothing is left to add the note to.
+    ("ATTENDEE;CN=\"{}x\":mailto:a@example.com", True), ("DESCRIPTION;ALTREP=\"{}x\":text", True),
+    ("LOCATION:x{} ", False), ("SUMMARY:x{}y", False), ("X-OTHER:x{}y", False), ("LOCATION:x\nLOCATION:x{}y", False),
+])
+def test_cut_lines_are_reported_for_event_text(line: str, truncated: bool) -> None:
+    gap = " " * calendar_module.MAX_CALENDAR_LINE_CHARS
+    found = extract_calendar_events([f"BEGIN:VEVENT\n{line.format(gap)}\nEND:VEVENT\n"])
+    assert len(found.events) == 1 and found.text_truncated == truncated
+
+
+def test_cut_attendee_past_the_listed_ones_is_not_reported() -> None:
+    gap = " " * calendar_module.MAX_CALENDAR_LINE_CHARS
+    attendees = [f"ATTENDEE:mailto:{i}@example.com" for i in range(calendar_module.MAX_CALENDAR_ATTENDEES)]
+    assert not _extract(*attendees, f"ATTENDEE:x{gap}y").text_truncated
+
+
+@pytest.mark.parametrize(("tzid", "name", "truncated"), [
+    ("Z" * 128, "N" * 128, False), ("Z", "N" * 129, True), ("Z" * 129, "N", True),
+    ("Z", "N" + " " * 65_536 + "N", True),
+])
+def test_cut_time_zone_names_are_reported(tzid: str, name: str, truncated: bool) -> None:
+    zone = ("BEGIN:VTIMEZONE", f"TZID:{tzid}", "BEGIN:STANDARD", f"TZNAME:{name}", "END:STANDARD", "END:VTIMEZONE")
+    found = _extract(f"DTSTART;TZID={tzid}:20240101T120000", calendar=zone)
+    assert "vtimezone" in found.events[0].front_matter and found.text_truncated == truncated
+    # A zone that no event shows has lost nothing.
+    assert not _extract("DTSTART;TZID=Other:20240101T120000", calendar=zone).text_truncated
+
+
+def test_cut_tzid_of_a_date_is_reported() -> None:
+    assert not _extract(f"DTSTART;TZID={'Z' * 128}:20240101T120000").text_truncated
+    assert _extract(f"DTSTART;TZID={'Z' * 129}:20240101T120000").text_truncated
+
+
+def test_time_zone_name_is_decoded_as_text() -> None:
+    zone = ("BEGIN:VTIMEZONE", "TZID:Alpha\\,Beta\\;\\\\", "END:VTIMEZONE")
+    event = _event('DTSTART;TZID="Alpha,Beta;\\":20260306T140000', calendar=zone)
+    assert (event["tzid"], event["vtimezone"]) == ("Alpha,Beta;\\", {"tzid": "Alpha,Beta;\\"})
+
+
+def test_hidden_characters_are_counted_in_every_observance() -> None:
+    observance = "BEGIN:STANDARD\nTZNAME:C\u200bET\nEND:STANDARD\n"
+    text = (
+        f"BEGIN:VCALENDAR\nBEGIN:VTIMEZONE\nTZID:Z\n{observance * 2}END:VTIMEZONE\n"
+        "BEGIN:VEVENT\nDTSTART;TZID=Z:20240101T120000\nEND:VEVENT\nEND:VCALENDAR\n"
+    )
+    stats = HiddenTextStats()
+    found = extract_calendar_events([text], hidden_text_stats=stats)
+    assert found.events[0].front_matter["vtimezone"] == {"tzid": "Z", "standard_name": "CET"}
+    assert stats.count == 2
+
+
+# --- Time --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["LOCATION", "DESCRIPTION", "SUMMARY", "DTSTART"])
+@pytest.mark.parametrize("value", ["", "L"])
+def test_repeated_properties_are_read_in_linear_time(name: str, value: str) -> None:
+    # Reading the long value again for each later line takes about 1.5 seconds, and one reading 0.1.
+    text = f"BEGIN:VEVENT\n{name}:{' ' * 60_000}{'R' if value else ''}\n" + f"{name}:{value}\n" * 120_000 + "END:VEVENT\n"
+    found, seconds = reference_seconds(lambda: extract_calendar_events([text]))
+    assert len(found.events) == 1
+    assert seconds < 0.5
+
+
+def test_a_later_value_replaces_a_blank_one_once() -> None:
+    event = _event("LOCATION: ", "LOCATION:", "LOCATION:first", "LOCATION:second", "RRULE:", "RRULE:A", "RRULE:")
+    assert (event["location"], event["rrule"]) == ("first", "A")
+
+
+def test_descriptions_are_compared_with_a_long_body_in_bounded_time() -> None:
+    limit = calendar_module.MAX_CALENDAR_EVENTS
+    same = [CalendarEvent("S", {"summary": "S"}, "a")] * limit
+    different = [CalendarEvent("S", {"summary": "S"}, "a" * size) for size in range(1, limit + 1)]
+    bodies = ["a" * 300_000, "xa " * 100_000, "](" * 100_000, "[" * 150_000, "*a " * 100_000, "`a" * 100_000]
+
+    def run() -> list[int]:
+        return [len(render_calendar_sections(events, body)[0]) for body in bodies for events in (same, different)]
+
+    counts, seconds = reference_seconds(run)
+    assert counts[:2] == [1, limit]
+    assert seconds < 5
+
+
+def test_equal_descriptions_are_looked_up_once() -> None:
+    body = "a" * 2_000_000
+    event = CalendarEvent("S", {"summary": "S"}, "a")
+    _, one = reference_seconds(lambda: render_calendar_sections([event], body))
+    (sections, _), many = reference_seconds(lambda: render_calendar_sections([event] * 250, body))
+    assert len(sections) == 1
+    assert many < 3 * one + 0.1

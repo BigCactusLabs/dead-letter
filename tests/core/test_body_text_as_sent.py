@@ -229,7 +229,8 @@ def test_calendar_text_is_written_as_sent(tmp_path, encoding, strip_hidden_text)
     )
     assert text in _markdown(tmp_path, raw, strip_hidden_text=strip_hidden_text)
     front_matter = yaml.safe_load((tmp_path / "m.md").read_text(encoding="utf-8").split("---\n")[1])
-    assert front_matter["calendar"] == [f"{text} (2026-12-21T10:00:00+00:00)"]  # The description is never written.
+    # This description repeats the plain-text body, so it gets no section of its own.
+    assert front_matter["calendar"] == [f"{text} (2026-12-21T10:00:00+00:00)"]
 
 
 @pytest.mark.parametrize("place", PLACES)

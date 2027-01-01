@@ -73,6 +73,11 @@ _PROPERTIES = {
     }),
     "VTIMEZONE": frozenset({"TZID"}),
 }
+# A repeated one of these is counted, and never read in place of the first.
+_FIRST_ONLY = frozenset({"SUMMARY", "DTSTART", "DTEND"})
+# Event text besides the description that is reported when it was cut. A long
+# SUMMARY is documented to be cut without a warning.
+_REPORTED_WHEN_CUT = frozenset({"ORGANIZER", "ATTENDEE", "LOCATION", "RRULE"})
 
 
 def unfold_calendar_bytes(data: bytes) -> bytes:
@@ -124,12 +129,18 @@ def unescape_text(value: str) -> str:
 
 @dataclass(slots=True)
 class CalendarEvent:
-    """One ``VEVENT``: its one-line summary, front matter entry and description."""
+    """One ``VEVENT``: its one-line summary, front matter entry and description.
+
+    ``full_description`` is the whole text of a truncated description, only to
+    compare it. It is ``None`` when the description is not truncated, and when
+    its content line was itself cut, so that the whole text is not known.
+    """
 
     line: str
     front_matter: dict[str, object]
     description: str = ""
     description_truncated: bool = False
+    full_description: str | None = field(default=None, repr=False)
 
     @property
     def summary(self) -> str:
@@ -161,6 +172,7 @@ class _Calendar:
 
     method: str = ""
     zones: dict[str, dict[str, object]] = field(default_factory=dict)
+    cut_zones: set[str] = field(default_factory=set)
     events: list[_Component] = field(default_factory=list)
     stats: HiddenTextStats = field(default_factory=HiddenTextStats)
 
@@ -174,39 +186,55 @@ class _Component:
     wanted: frozenset[str]
     first: dict[str, ContentLine] = field(default_factory=dict)
     repeated: set[str] = field(default_factory=set)
+    # Names in ``first`` with a blank value, which a later line may replace.
+    blank: set[str] = field(default_factory=set)
+    # Names whose retained line lost text to MAX_CALENDAR_LINE_CHARS, and those
+    # of lines so long that the rest of them cannot be read.
+    cut: set[str] = field(default_factory=set)
+    lost: set[str] = field(default_factory=set)
     attendees: list[ContentLine] = field(default_factory=list)
     attendee_count: int = 0
     observances: dict[str, _Component] = field(default_factory=dict)
     stats: HiddenTextStats = field(default_factory=HiddenTextStats)
 
-    def add(self, line: ContentLine) -> None:
+    def add(self, line: ContentLine, cut: bool) -> None:
         name = line.name
         if name == "ATTENDEE":
             if line.value.strip() or line.params.get("CN", "").strip():
                 self.attendee_count += 1
                 if self.attendee_count <= MAX_CALENDAR_ATTENDEES:
                     self.attendees.append(line)
+                    if cut:
+                        self.cut.add(name)
             return
         if name == "METHOD":
             method = line.value.strip()
             if not self.calendar.method and _TOKEN_RE.fullmatch(method):
                 self.calendar.method = method[:MAX_CALENDAR_METHOD_CHARS].upper()
             return
-        known = self.first.get(name)
-        if known is None:
-            self.first[name] = line
-            return
-        self.repeated.add(name)
-        if not known.value.strip() and name not in ("SUMMARY", "DTSTART", "DTEND"):
-            self.first[name] = line
+        if name in self.first:
+            if name in _FIRST_ONLY:
+                self.repeated.add(name)
+                return
+            if name not in self.blank or not line.value.strip():
+                return
+            self.blank.discard(name)
+            self.cut.discard(name)
+        elif not line.value.strip():
+            self.blank.add(name)
+        self.first[name] = line
+        if cut:
+            self.cut.add(name)
 
     def value(self, name: str) -> str:
         line = self.first.get(name)
         return "" if line is None else line.value
 
 
-def _lines(text: str, strip_hidden: bool) -> Iterator[tuple[str, HiddenTextStats | None]]:
-    """Each unfolded, non-empty content line and, when it lost any, its removed characters.
+def _lines(text: str, strip_hidden: bool) -> Iterator[tuple[str, HiddenTextStats | None, bool]]:
+    """Each unfolded, non-empty content line, its removed characters if any, and whether it was cut.
+
+    A line is cut when text, not only white space, is over ``MAX_CALENDAR_LINE_CHARS``.
 
     Invisible characters can break a name or a date, so they go before
     parsing. A line that starts with white space only after they are gone is
@@ -217,10 +245,11 @@ def _lines(text: str, strip_hidden: bool) -> Iterator[tuple[str, HiddenTextStats
         for line in lines:
             line = line.removesuffix("\r")
             if line:
-                yield line[:MAX_CALENDAR_LINE_CHARS], None
+                yield line[:MAX_CALENDAR_LINE_CHARS], None, bool(line[MAX_CALENDAR_LINE_CHARS:].strip())
         return
     pieces: list[str] = []
     size = 0
+    cut = False
     removed: HiddenTextStats | None = None
     for raw in lines:
         raw = raw.removesuffix("\r")
@@ -230,8 +259,9 @@ def _lines(text: str, strip_hidden: bool) -> Iterator[tuple[str, HiddenTextStats
             line = line[1:]
         else:
             if size:
-                yield "".join(pieces), removed
-            pieces, size, removed = [], 0, None
+                yield "".join(pieces), removed, cut
+            pieces, size, cut, removed = [], 0, False, None
+        cut = cut or bool(line[MAX_CALENDAR_LINE_CHARS - size:].strip())
         line = line[:MAX_CALENDAR_LINE_CHARS - size]
         pieces.append(line)
         size += len(line)
@@ -239,7 +269,7 @@ def _lines(text: str, strip_hidden: bool) -> Iterator[tuple[str, HiddenTextStats
             removed = removed or HiddenTextStats()
             clean_text(raw, removed, context="header")
     if size:
-        yield "".join(pieces), removed
+        yield "".join(pieces), removed, cut
 
 
 def _parse_calendars(text: str, *, max_events: int, strip_hidden: bool) -> list[_Calendar]:
@@ -253,7 +283,7 @@ def _parse_calendars(text: str, *, max_events: int, strip_hidden: bool) -> list[
     calendars: list[_Calendar] = []
     stack: list[_Component] = []
     too_deep = events = 0
-    for line, removed in _lines(text.removeprefix("\ufeff").lstrip(), strip_hidden):
+    for line, removed, cut in _lines(text.removeprefix("\ufeff").lstrip(), strip_hidden):
         match = _NAME_RE.match(line)
         if match is None:
             continue
@@ -263,9 +293,11 @@ def _parse_calendars(text: str, *, max_events: int, strip_hidden: bool) -> list[
                 continue
             parsed = parse_content_line(line)
             if parsed is not None:
-                stack[-1].add(parsed)
+                stack[-1].add(parsed, cut)
                 if removed is not None:
                     _add_stats(stack[-1].stats, removed)
+            elif cut:
+                stack[-1].lost.add(name)
             continue
         parsed = parse_content_line(line)
         if parsed is None:
@@ -306,6 +338,7 @@ def _parse_calendars(text: str, *, max_events: int, strip_hidden: bool) -> list[
         elif kind in _OBSERVANCES and stack and stack[-1].name == "VTIMEZONE":
             # A zone with its history lists observances in order: keep the latest.
             stack[-1].observances[kind] = closed
+            _add_stats(stack[-1].stats, closed.stats)
     return calendars
 
 
@@ -321,10 +354,11 @@ def _add_zone(component: _Component, strip_hidden: bool) -> None:
     zones = component.calendar.zones
     stats = component.stats
     cleaned = stats if strip_hidden else None
-    tzid = _single_line(component.value("TZID"), cleaned)
+    tzid = _single_line(unescape_text(component.value("TZID")), cleaned)
     if not tzid or tzid in zones or len(zones) >= MAX_CALENDAR_VTIMEZONES:
         return
     zone: dict[str, object] = {"tzid": tzid[:MAX_CALENDAR_TZID_CHARS].rstrip()}
+    cut = len(tzid) > MAX_CALENDAR_TZID_CHARS or "TZID" in component.cut
     for kind, prefix in (("STANDARD", "standard"), ("DAYLIGHT", "daylight")):
         observance = component.observances.get(kind)
         if observance is None:
@@ -336,8 +370,10 @@ def _add_zone(component: _Component, strip_hidden: bool) -> None:
         label = _single_line(unescape_text(observance.value("TZNAME")), cleaned)
         if label:
             zone[f"{prefix}_name"] = label[:MAX_CALENDAR_TZID_CHARS].rstrip()
-        _add_stats(stats, observance.stats)
+        cut = cut or len(label) > MAX_CALENDAR_TZID_CHARS or "TZNAME" in observance.cut
     zones[tzid] = zone
+    if cut:
+        component.calendar.cut_zones.add(tzid)
     _add_stats(component.calendar.stats, stats)
 
 
@@ -468,9 +504,17 @@ def _build_event(
     for key, value in (("start", start.text), ("end", end.text), ("tzid", tzid), ("end_tzid", end_tzid)):
         if value:
             entry[key] = value
-    zone = calendar.zones.get(start.tzid) or calendar.zones.get(end.tzid)
+    if (
+        max(len(start.tzid), len(end.tzid)) > MAX_CALENDAR_TZID_CHARS
+        or event.cut & _REPORTED_WHEN_CUT
+        or event.lost & (_REPORTED_WHEN_CUT | {"DESCRIPTION"})
+    ):
+        rich.truncated = True
+    zone_name = start.tzid if start.tzid in calendar.zones else end.tzid
+    zone = calendar.zones.get(zone_name)
     if zone is not None and rich.reserve(sum(len(str(value)) for value in zone.values())):
         entry["vtimezone"] = dict(zone)
+        rich.truncated = rich.truncated or zone_name in calendar.cut_zones
     if calendar.method:
         entry["method"] = calendar.method
     status = _single_line(event.value("STATUS"), stats).upper()[:MAX_CALENDAR_STATUS_CHARS].rstrip()
@@ -495,8 +539,14 @@ def _build_event(
                 attendees.append(attendee)
         if attendees:
             entry["attendees"] = attendees
-    description, cut = rich.description(text("DESCRIPTION"))
-    return CalendarEvent(_event_line(summary, start, end, tzid, end_tzid), entry, description, cut), unreadable
+    full = text("DESCRIPTION")
+    description, cut = rich.description(full)
+    if "DESCRIPTION" in event.cut:
+        rich.truncated = rich.truncated or not description
+        return CalendarEvent(_event_line(summary, start, end, tzid, end_tzid), entry, description, True), unreadable
+    return CalendarEvent(
+        _event_line(summary, start, end, tzid, end_tzid), entry, description, cut, full if cut else None,
+    ), unreadable
 
 
 def _event_line(summary: str, start: _Date, end: _Date, tzid: str, end_tzid: str) -> str:
@@ -505,11 +555,10 @@ def _event_line(summary: str, start: _Date, end: _Date, tzid: str, end_tzid: str
     zone = f" [{tzid}]" if tzid else ""
     if not end.text:
         return f"{summary} ({start.text}{zone})"
-    if not zone:
-        return f"{summary} ({start.text} -> {end.text})"
     if end.tzid == start.tzid:
         return f"{summary} ({start.text} -> {end.text}{zone})"
-    return f"{summary} ({start.text}{zone} -> {end.text}{f' [{end_tzid}]' if end_tzid else ''})"
+    end_zone = f" [{end_tzid}]" if end_tzid else ""
+    return f"{summary} ({start.text}{zone} -> {end.text}{end_zone})"
 
 
 def extract_calendar_events(

@@ -5,7 +5,9 @@ from __future__ import annotations
 import codecs
 import html
 import re
+from bisect import bisect_left
 from collections.abc import Iterator
+from html.entities import html5
 from typing import cast
 
 from dead_letter.core._yaml import dump_yaml
@@ -15,10 +17,12 @@ from dead_letter.core._unicode_hidden import REASON_UNICODE_TAG, clean_text
 from dead_letter.core.calendar import CalendarEvent
 from dead_letter.core.code_fences import _LINE_END_RE
 from dead_letter.core.plain_fences import (
+    _TickRuns,
     escape_cut_code,
     escape_image_text,
     escape_plain_text,
     escape_quoted_lines,
+    fenced_spans,
 )
 from dead_letter.core.types import (
     ConvertOptions,
@@ -274,67 +278,342 @@ def attached_message_header(sender: str, date: str | None, subject: str) -> str:
 
 
 _CALENDAR_TRUNCATION_NOTE = "Description truncated. The calendar attachment holds the complete text."
-# What can open a link, a code span, a tilde fence or a strikethrough, and a
-# backslash that would take the escape before one of them.
-_DESCRIPTION_MARKUP_RE = re.compile(r"\\(?=[!-/:-@\[-`{-~])|[`\[\]]|~(?=~)|(?<=~)~")
-# A heading in a list item, which escape_plain_text() leaves alone.
-_LIST_HEADING_RE = re.compile(r"((?:^|[\r\n])[ \t]*(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)*+)(?=#)")
+# What can open a link, a code span, a tilde fence, a strikethrough or a table,
+# and a backslash that would take the escape before one of them.
+_DESCRIPTION_MARKUP_RE = re.compile(r"\\(?=[!-/:-@\[-`{-~])|[`\[\]|]|~(?=~)|(?<=~)~")
+# The same for the one line of a heading, where a single tilde can strike text
+# out too, and a last run of "#" that would close the heading.
+_HEADING_MARKUP_RE = re.compile(r"\\(?=[!-/:-@\[-`{-~])|[`\[\]~]|(?<= )#(?=#*\Z)")
+# The white space and the list markers that a line starts with.
+_LINE_LEAD_RE = re.compile(r"(?P<indent>[ \t]*+)(?P<markers>(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]++)*+)")
+_MARKER_SPACE_RE = re.compile(r"[ \t]{5,}+|[ ]*+\t[ \t]*+")
+# The second line of a one-column table, which needs no "|".
+_TABLE_RULE_RE = re.compile(r"(?=[-:]*:):?-+:?[ \t]*\Z")
+
+
+def _escape_description_line(line: str) -> str:
+    """A line of a description that opens no indented code, heading or table.
+
+    Less than four columns of white space never make code, at the margin or in
+    a list item. A heading in a list item is not one for escape_plain_text().
+    """
+    lead = cast("re.Match[str]", _LINE_LEAD_RE.match(line))
+    indent = " " * min(3, len(lead["indent"].expandtabs(4)))
+    rest = line[lead.end():]
+    escape = "\\" if rest.startswith("#") or _TABLE_RULE_RE.match(rest) else ""
+    return f"{indent}{_MARKER_SPACE_RE.sub(' ', lead['markers'])}{escape}{rest}"
 
 
 def _escape_description(text: str) -> str:
-    """A calendar description as text: no HTML, heading, code, image or link in it is markup."""
-    text = _LIST_HEADING_RE.sub(r"\1\\", _DESCRIPTION_MARKUP_RE.sub(r"\\\g<0>", text))
-    return _escape_plain_text_markdown_html(escape_plain_text(text))
+    """A calendar description as text: no HTML, heading, code, table, image or link in it is markup."""
+    parts = _LINE_END_RE.split(_DESCRIPTION_MARKUP_RE.sub(r"\\\g<0>", text))
+    parts[0::2] = [_escape_description_line(line) for line in parts[0::2]]
+    return _escape_plain_text_markdown_html(escape_plain_text("".join(parts)))
 
 
-def _comparable(text: str) -> str:
+def _calendar_header(summary: str) -> str:
+    """The heading of an event section; nothing in the summary is a link, code, an image or HTML."""
+    text = _HEADER_SPACE_RE.sub(" ", summary).strip()[:_MAX_ATTACHED_HEADER_FIELD].rstrip()
+    # Not _header_field(): an email autolink would be a link here.
+    return f"## Calendar event — {html.escape(_HEADING_MARKUP_RE.sub(r'\\\g<0>', text), quote=False)}"
+
+
+# --- The text that a reader of the rendered body sees ---
+#
+# A description that the body shows is not repeated, so the two are compared as
+# text. Where a reader could see something else, the texts do not match and the
+# description is shown: a repeated description does less harm than a lost one.
+
+_ENTITY = r"&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});"
+_ENTITY_RE = re.compile(_ENTITY)
+_LINK_SPACE = r"[ \t]*+(?:\n[ \t]*+)?+"
+_LINK_TITLE = "(?:" + "|".join(
+    rf"{start}(?:[^{start}{end}\\\n]|\\.?+|\n(?![ \t]*+\n))*+{end}" for start, end in ('""', "''", (r"\(", r"\)"))
+) + ")"
+_LINK_CHAR = r"[^\s()\\]|\\.?+"
+# A link destination without "<>" can hold pairs of parentheses.
+_LINK_TARGET = rf"(?:<[^<>\n]*+>|(?!<)(?:{_LINK_CHAR}|\((?:{_LINK_CHAR}|\((?:{_LINK_CHAR})*+\))*+\))++)"
+_LINK_LABEL = r"\[((?:[^\[\]\\]|\\.?+){1,999}+)\]"
+_DEFINITION = rf"^ {{0,3}}{_LINK_LABEL}:{_LINK_SPACE}(?:<[^<>\n]*+>|[^\s<]\S*+)(?:{_LINK_SPACE}{_LINK_TITLE})?(?=[ \t]*+$)"
+_DEFINITION_RE = re.compile(_DEFINITION, re.MULTILINE)
+_LINK_TAIL_RE = re.compile(
+    rf"\({_LINK_SPACE}(?:{_LINK_TARGET}(?:(?=\s){_LINK_SPACE}{_LINK_TITLE})?{_LINK_SPACE})?\)"
+)
+# After "](" that starts no link: what another reader could take as one.
+_LINK_GUESS_RE = re.compile(r"\((?:(?!\]\()[^\s<])*+")
+_LINK_REFERENCE_RE = re.compile(_LINK_LABEL)
+_MARKDOWN_TOKEN_RE = re.compile(
+    rf"(?P<definition>{_DEFINITION})"
+    r"|(?P<blank>\n[ \t]*+(?=\n))"
+    r"|(?P<hard_break>\\(?=\n))"
+    r"|\\(?P<escaped>[!-/:-@\[-`{-~])"
+    rf"|(?P<entity>{_ENTITY})"
+    r"|(?P<ticks>`++)"
+    r"|(?P<open>!?\[)|(?P<close>\])"
+    r"|<(?P<autolink>[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*+|[^\s<>@/]++@[^\s<>@/]++)>"
+    r"|(?P<comment><!--)|(?P<tag></?[A-Za-z][^<>]*+>)"
+    r"|(?P<emphasis>\*++|_++|~~++)",
+    re.MULTILINE,
+)
+_BREAK_TAG_RE = re.compile(r"<br\b", re.IGNORECASE)
+# A URL, and text that still reads as an entity, are not made of words: each one
+# matches only as a whole. The text is in lower case here.
+_URL_CHAR = r"\s<>\[\]`\U000f0000-\U000fffff"
+_ATOM_RE = re.compile(
+    rf"{_ENTITY}|(?:(?:https?|ftp)://|www\.)[^{_URL_CHAR}]*[^{_URL_CHAR}.,;:!?)'\"*_~]"
+)
+# Occurrences of texts in one body that are looked at; after that, no text counts as shown.
+_MAX_OCCURRENCES = 10_000
+
+
+class _PrivateUse(dict[int, int]):
+    """Maps characters to private-use ones, for text that only the same hidden text matches."""
+
+    def __missing__(self, code: int) -> int:
+        return 0xF0000 + (code & 0xFFFF)
+
+
+_PRIVATE_USE = _PrivateUse({code: 0xF0000 + code for code in range(128)})
+
+
+def _collapsed(text: str) -> str:
     return _HEADER_SPACE_RE.sub(" ", text).strip().casefold()
 
 
-def _contains_text(body: str, text: str, *, cut: bool) -> bool:
-    """Whether ``body`` holds ``text`` as whole words; the last word of a cut text may go on."""
-    start = body.find(text)
-    while start >= 0:
-        end = start + len(text)
-        if not (start and body[start - 1].isalnum() and text[0].isalnum()) and (
-            cut or not (end < len(body) and body[end].isalnum() and text[-1].isalnum())
-        ):
-            return True
-        start = body.find(text, end)
-    return False
+def _hidden(text: str) -> str:
+    """Markup that a reader does not see, in a form that matches no visible text."""
+    return _collapsed(text).translate(_PRIVATE_USE)
+
+
+def _comparable(text: str) -> str:
+    return _ATOM_RE.sub(lambda match: match[0].translate(_PRIVATE_USE), _collapsed(text))
+
+
+def _decode_entity(match: re.Match[str]) -> str:
+    text = match[0]
+    return html.unescape(text) if text[1] == "#" or text[1:] in html5 else text
+
+
+class _MarkdownText:
+    """Markdown read as text, in two forms.
+
+    ``visible`` is what a reader sees: link text without destinations, and no
+    emphasis, code or escape characters. ``source`` keeps the markup, for a
+    description that the body holds as written. Only entities and backslash
+    escapes are decoded in it, and what a reader does not see is hidden.
+    Markup that is not certain to be markup stays in both. The time is linear.
+    """
+
+    __slots__ = ("_labels", "source", "visible")
+
+    def __init__(self, markdown: str) -> None:
+        self.visible: list[str] = []
+        self.source: list[str] = []
+        text = markdown.replace("\r\n", "\n").replace("\r", "\n")
+        self._labels = {_collapsed(match[1]) for match in _DEFINITION_RE.finditer(text)} if "]:" in text else set()
+        position = 0
+        for start, end in fenced_spans(text):
+            self._read(text[position:start])
+            opener, _, rest = text[start:end].partition("\n")
+            code, _, closer = rest.rpartition("\n")
+            code = f"\n{_ENTITY_RE.sub(_decode_entity, code)}\n"
+            self._add(code, _hidden(opener) + code + _hidden(closer))
+            position = end
+        self._read(text[position:])
+
+    def _add(self, visible: str, source: str | None = None) -> None:
+        self.visible.append(visible)
+        self.source.append(visible if source is None else source)
+
+    def _read(self, text: str) -> None:
+        runs = _TickRuns(text)
+        blanks = [match.start() for match in re.finditer(r"\n[ \t]*+(?=\n)", text)]
+        # Open brackets and emphasis of the paragraph: where each is in
+        # ``visible``, with the end of the bracket or the characters left.
+        brackets: list[tuple[int, int]] = []
+        emphasis: dict[str, list[list[int]]] = {"*": [], "_": [], "~": []}
+        position = 0
+        while (token := _MARKDOWN_TOKEN_RE.search(text, position)) is not None:
+            self._add(text[position:token.start()])
+            position = token.end()
+            written = token[0]
+            match token.lastgroup:
+                case "definition":
+                    self._add(_hidden(written))
+                case "blank":
+                    self._add("\n")
+                    brackets.clear()
+                    for opened in emphasis.values():
+                        opened.clear()
+                case "hard_break":
+                    self._add("", written)
+                case "escaped":
+                    self._add(written[1])
+                case "entity":
+                    self._add(_decode_entity(token))
+                case "ticks":
+                    closer = runs.closer(len(written), position)
+                    if closer is None or bisect_left(blanks, position) != bisect_left(blanks, closer):
+                        self._add(written)
+                        continue
+                    code = text[position:closer]
+                    info, line_break, rest = code.partition("\n")
+                    if len(written) > 2 and line_break:
+                        code = f"{_hidden(info)}\n{rest}"  # A fence in a list item or a quote.
+                    code = _ENTITY_RE.sub(_decode_entity, code)
+                    self._add(code, written + code + written)
+                    position = closer + len(written)
+                case "open":
+                    brackets.append((len(self.visible), position))
+                    self._add(written)
+                case "close":
+                    position = self._close(text, position, brackets.pop() if brackets else None)
+                case "autolink":
+                    self._add(token["autolink"], written)
+                case "comment":
+                    end = text.find("-->", position)
+                    if end < 0:
+                        self._add(written)
+                        self._add(_hidden(text[position:]))
+                        return
+                    position = end + 3
+                    self._add("", _hidden(text[token.start():position]))
+                case "tag":
+                    self._add(" " if _BREAK_TAG_RE.match(written) else "", _hidden(written))
+                case _:
+                    self._emphasis(text, token, emphasis[written[0]])
+        self._add(text[position:])
+
+    def _close(self, text: str, position: int, opened: tuple[int, int] | None) -> int:
+        """Read a "]" that ends at ``position`` and what belongs to it; return the end of that."""
+        link = _LINK_TAIL_RE.match(text, position)
+        if link is None:
+            if text.startswith("(", position):
+                link, opened = _LINK_GUESS_RE.match(text, position), None
+            elif self._labels:
+                reference = _LINK_REFERENCE_RE.match(text, position)
+                if reference is not None and _collapsed(reference[1]) in self._labels:
+                    link = reference
+                elif opened is None or position - opened[1] > 1_000 or (
+                    _collapsed(text[opened[1]:position - 1]) not in self._labels
+                ):
+                    opened = None
+            else:
+                opened = None
+        hidden = _hidden(link[0]) if link is not None else ""
+        if opened is None:
+            self._add("]" + hidden)
+        else:
+            self.visible[opened[0]] = ""
+            self._add("", "]" + hidden)
+        return position if link is None else link.end()
+
+    def _emphasis(self, text: str, token: re.Match[str], opened: list[list[int]]) -> None:
+        """Drop the characters of an emphasis run that pair with an earlier one."""
+        run = token[0]
+        before, after = text[token.start() - 1:token.start()], text[token.end():token.end() + 1]
+        space_before, space_after = not before or before.isspace(), not after or after.isspace()
+        word_before, word_after = before.isalnum(), after.isalnum()
+        opens = not space_after and (word_after or not word_before)
+        closes = not space_before and (word_before or not word_after)
+        if run[0] == "_":
+            opens, closes = opens and not word_before, closes and not word_after
+        left = len(run)
+        while closes and left and opened:
+            index, count = opened[-1]
+            paired = min(left, count)
+            left -= paired
+            self.visible[index] = run[0] * (count - paired)
+            if count == paired:
+                opened.pop()
+            else:
+                opened[-1][1] = count - paired
+        if opens and left:
+            opened.append([len(self.visible), left])
+        self._add(run[0] * left, run)
+
+
+def _is_word(char: str) -> bool:
+    return char.isalnum() or char >= "\U000f0000"
+
+
+class _ShownText:
+    """What a rendered body shows, to ask whether it holds a description. Each text is looked up once."""
+
+    __slots__ = ("_found", "_length", "_looks", "_source", "_visible")
+
+    def __init__(self, body: str) -> None:
+        read = _MarkdownText(body)
+        self._visible = _comparable("".join(read.visible))
+        self._source = _comparable("".join(read.source))
+        self._length = len(_collapsed(body))
+        self._looks = _MAX_OCCURRENCES
+        self._found: dict[str, bool] = {}
+
+    def holds(self, text: str) -> bool:
+        words = _collapsed(text)
+        found = self._found.get(words)
+        if found is None:
+            # Escapes only add to a text, so one longer than the body is not in it.
+            found = self._found[words] = len(words) <= self._length and (
+                self._in(self._visible, _comparable(text)) or self._in(self._source, self._as_written(text))
+            )
+        return found
+
+    def _in(self, body: str, text: str) -> bool:
+        """Whether ``body`` holds ``text`` as whole words."""
+        end = 0
+        while text and self._looks and (start := body.find(text, end)) >= 0:
+            self._looks -= 1
+            end = start + len(text)
+            if not (start and _is_word(body[start - 1]) and _is_word(text[0])) and not (
+                end < len(body) and _is_word(body[end]) and _is_word(text[-1])
+            ):
+                return True
+        return False
+
+    @staticmethod
+    def _as_written(text: str) -> str:
+        """``text`` as the source form of a plain-text body that holds it; empty without markup.
+
+        Without markup the visible form decides. It alone can tell that
+        "call" is only a part of a word in "**re**call".
+        """
+        read = _MarkdownText(_escape_plain_text_markdown_html(escape_plain_text(text)))
+        source = "".join(read.source)
+        return "" if source == "".join(read.visible) else _comparable(source)
 
 
 def render_calendar_sections(events: list[CalendarEvent], body: str) -> tuple[list[str], bool]:
     """One section per event description that ``body`` does not already show.
 
     Invitations often repeat the message text as the description, and the same
-    event in two calendar parts; each text is shown once. The description is
-    the sender's: it is escaped as plain text. Also returns whether a section
-    shown here had its description cut.
+    event in two calendar parts; each text is shown once. A description that
+    was cut is left out only when the body shows its whole text. The
+    description is the sender's: it is escaped as plain text. Also returns
+    whether a section shown here had its description cut.
     """
     described = [event for event in events if event.description]
     if not described:
         return [], False
-    shown = _comparable(body)
-    sections: list[str] = []
+    shown = _ShownText(body)
+    seen: set[tuple[str, str, bool]] = set()
+    sections: dict[str, None] = {}
     truncated = False
     for event in described:
-        # A plain-text body shows the same words with its own escapes.
-        forms = {
-            _comparable(event.description),
-            _comparable(_escape_plain_text_markdown_html(escape_plain_text(event.description))),
-        }
-        if any(_contains_text(shown, form, cut=event.description_truncated) for form in forms if form):
+        full = event.full_description if event.description_truncated else event.description
+        if full is not None and shown.holds(full):
             continue
-        header = escape_image_text(f"## Calendar event — {_header_field(event.summary)}")
-        section = f"{header}\n\n{_escape_description(event.description)}"
+        key = (event.summary, event.description, event.description_truncated)
+        if key in seen:
+            continue
+        seen.add(key)
+        section = f"{_calendar_header(event.summary)}\n\n{_escape_description(event.description)}"
         if event.description_truncated:
             section += f"\n\n{_CALENDAR_TRUNCATION_NOTE}"
-        if section in sections:
-            continue
-        sections.append(section)
+        sections[section] = None
         truncated = truncated or event.description_truncated
-    return sections, truncated
+    return list(sections), truncated
 
 
 _REPORT_HEADINGS = {

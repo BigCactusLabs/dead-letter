@@ -304,6 +304,8 @@ class ParsedEmail:
     inline_cid_skip_reasons: dict[str, str] = field(default_factory=dict, kw_only=True)
     ambiguous_inline_cids: frozenset[str] = field(default_factory=frozenset, kw_only=True)
     outer_body_cids: frozenset[str] = field(default_factory=frozenset, kw_only=True)
+    # Calendar parts left out of ``calendar_parts`` because of their decoded size.
+    oversized_calendar_parts: int = field(default=0, kw_only=True)
     empty_html_alternative: bool = field(default=False, kw_only=True)
     empty_html_only: bool = field(default=False, kw_only=True)
     fallback_text_body: str | None = field(default=None, kw_only=True)

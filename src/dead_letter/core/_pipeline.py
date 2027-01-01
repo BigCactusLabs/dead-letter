@@ -2450,6 +2450,7 @@ def _build_pipeline_snapshot(
     calendar = CalendarExtraction()
     if not options.no_calendar_summary:
         calendar = extract_calendar_events(parsed.calendar_parts, hidden_text_stats=hidden_text_stats)
+        calendar.oversized_parts += parsed.oversized_calendar_parts
 
     rendered = render_markdown(
         parsed,

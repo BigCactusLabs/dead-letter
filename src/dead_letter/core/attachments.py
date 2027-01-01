@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import PurePosixPath
 from typing import Any
 
-from dead_letter.core.calendar import unfold_calendar_bytes
+from dead_letter.core.calendar import MAX_CALENDAR_PARSE_BYTES, unfold_calendar_bytes
 from dead_letter.core.charset_labels import decode_labelled, encode_labelled, is_not_charset
 from dead_letter.core.types import AttachmentPart, PartDefect
 
@@ -517,6 +517,29 @@ def _is_ascii_compatible(label: str) -> bool:
     return _ASCII_COMPATIBLE_RE.fullmatch(name) is not None
 
 
+def _is_own_calendar(part: dict[str, Any]) -> bool:
+    """Whether a part is a calendar of the message itself, not of a message attached to it."""
+    return (
+        str(part.get("mail_content_type") or "").lower() in CALENDAR_TYPES
+        and not part.get("_from_attached_message")
+    )
+
+
+def _calendar_bytes(part: dict[str, Any]) -> bytes | None:
+    """The MIME-decoded bytes of a calendar part, or ``None`` when they cannot be decoded."""
+    payload = str(part.get("payload") or "")
+    if str(part.get("content_transfer_encoding") or "").lower() != "base64":
+        return encode_labelled(payload, _part_charset_label(part))
+    try:
+        return decode_mime_base64(payload)
+    except Exception:
+        return None
+
+
+def _part_charset_label(part: dict[str, Any]) -> str:
+    return str(part.get("charset") or "utf-8").strip() or "utf-8"
+
+
 def extract_calendar_parts(raw_attachments: list[dict[str, Any]]) -> list[str]:
     """Decode calendar attachment payloads with each part's declared charset.
 
@@ -526,28 +549,37 @@ def extract_calendar_parts(raw_attachments: list[dict[str, Any]]) -> list[str]:
     first, because a fold can split the bytes of one character; in UTF-16 and
     other charsets whose line breaks are not ASCII bytes the calendar parser
     joins them after decoding.
+
+    Calendars of attached messages are not read. A part with more than
+    ``MAX_CALENDAR_PARSE_BYTES`` MIME-decoded bytes is left out, and counted by
+    ``count_oversized_calendar_parts``: unfolding and decoding can both make the
+    text smaller than the part is.
     """
     parts: list[str] = []
     for part in raw_attachments:
-        content_type = str(part.get("mail_content_type") or "").lower()
-        if content_type not in CALENDAR_TYPES:
+        if not _is_own_calendar(part):
             continue
-
-        payload = str(part.get("payload") or "")
-        transfer_encoding = str(part.get("content_transfer_encoding") or "").lower()
-
-        if transfer_encoding == "base64":
-            try:
-                data = decode_mime_base64(payload)
-            except Exception:
-                continue
-            charset = str(part.get("charset") or "utf-8").strip() or "utf-8"
+        data = _calendar_bytes(part)
+        if data is None or len(data) > MAX_CALENDAR_PARSE_BYTES:
+            continue
+        if str(part.get("content_transfer_encoding") or "").lower() == "base64":
+            charset = _part_charset_label(part)
             if _is_ascii_compatible(charset):
                 data = unfold_calendar_bytes(data)
             parts.append(decode_labelled(data, charset))
-            continue
-
-        if payload:
-            parts.append(payload)
-
+        elif data:
+            parts.append(str(part["payload"]))
     return parts
+
+
+def count_oversized_calendar_parts(raw_attachments: list[dict[str, Any]]) -> int:
+    """How many calendar parts ``extract_calendar_parts`` leaves out for their decoded size."""
+    count = 0
+    for part in raw_attachments:
+        # No charset writes more than eight bytes for a character, and base64
+        # text is longer than its bytes: a short payload is not decoded again.
+        if not _is_own_calendar(part) or len(str(part.get("payload") or "")) * 8 <= MAX_CALENDAR_PARSE_BYTES:
+            continue
+        data = _calendar_bytes(part)
+        count += data is not None and len(data) > MAX_CALENDAR_PARSE_BYTES
+    return count
