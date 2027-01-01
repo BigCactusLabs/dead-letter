@@ -23,8 +23,10 @@ _BOM = b"\xef\xbb\xbf"
 _BLANK_RE = re.compile(rb"[ \t\r\n]*")
 # A valid XML plist prolog/root opener at the current offset (no leading junk).
 _XML_DOC_AT_RE = re.compile(rb"(?:<\?|<!--|<!DOCTYPE(?=[ \t\r\n])|<plist(?=[ \t\r\n/>]))")
-# Earliest plausible plist document start after leading stray bytes.
-_XML_DOC_SEARCH_RE = re.compile(rb"<\?xml(?=[ \t\r\n])|<!DOCTYPE(?=[ \t\r\n])|<plist(?=[ \t\r\n/>])")
+# Earliest plausible plist document start after leading stray bytes, skipping comments/PIs.
+_JUNK_SCAN_RE = re.compile(
+    rb"<!--|<\?xml(?=[ \t\r\n])|<\?|<!DOCTYPE(?=[ \t\r\n])|<plist(?=[ \t\r\n/>])"
+)
 _CLOSE_PLIST_RE = re.compile(rb"</plist[ \t\r\n]*>")
 _MISC_AFTER_RE = re.compile(rb"<!--|<\?(?!xml(?=[ \t\r\n]))")
 _EXPAT_CHUNK_BYTES = 16_384
@@ -154,13 +156,51 @@ def _has_trailing_after_last_close(raw: bytes, doc_start: int) -> bool:
     return _skip_blank(raw, close_match.end()) < len(raw)
 
 
+def _find_candidate_after_junk(raw: bytes, pos: int) -> int | None:
+    """Find the first plausible XML plist opener after leading junk, skipping comments and PIs."""
+    cursor = pos
+    while (match := _JUNK_SCAN_RE.search(raw, cursor)) is not None:
+        token = match.group(0)
+        if token == b"<!--":
+            end = raw.find(b"-->", match.end())
+            if end < 0:
+                return None
+            cursor = end + 3
+            continue
+        if token == b"<?":
+            end = raw.find(b"?>", match.end())
+            if end < 0:
+                return None
+            cursor = end + 2
+            continue
+        return match.start()
+    return None
+
+
+def _opening_tag_end(raw: bytes, tag_start: int, limit: int) -> tuple[int, bool]:
+    """Return ``(end_offset_exclusive, is_self_closing)`` for the XML start tag at ``tag_start``."""
+    quote = 0
+    idx = tag_start
+    while idx < limit:
+        byte = raw[idx]
+        if quote:
+            if byte == quote:
+                quote = 0
+        elif byte in (34, 39):  # '"' or "'"
+            quote = byte
+        elif byte == 62:  # '>'
+            return idx + 1, idx > tag_start and raw[idx - 1] == 47  # '/'
+        idx += 1
+    return limit, False
+
+
 def _extract_plist_document(raw: bytes, body_end: int) -> tuple[bytes | None, bool, bool]:
     """Locate and frame the trailing XML plist without copying oversized tails.
 
     Returns ``(document_bytes_or_none, has_stray_bytes, framing_unsafe_to_delete)``.
     ``document_bytes_or_none`` is sliced only when the framed XML has a genuine
-    ``<plist>`` root containing one ``<dict>`` child, has no entity declarations,
-    and fits within ``MAX_EMLX_PLIST_BYTES``.
+    ``<plist>`` root containing one ``<dict>`` child, has no internal DTD subset
+    or entity declarations, and fits within ``MAX_EMLX_PLIST_BYTES``.
     """
     total_len = len(raw)
     pos = _skip_blank(raw, body_end)
@@ -174,10 +214,10 @@ def _extract_plist_document(raw: bytes, body_end: int) -> tuple[bytes | None, bo
         has_leading_junk = False
     else:
         has_leading_junk = True
-        found = _XML_DOC_SEARCH_RE.search(raw, pos)
-        if found is None:
+        found_start = _find_candidate_after_junk(raw, pos)
+        if found_start is None:
             return None, True, True
-        doc_start = found.start()
+        doc_start = found_start
 
     import xml.parsers.expat as expat  # Loads XML parser only when an .emlx tail is non-empty.
 
@@ -187,6 +227,7 @@ def _extract_plist_document(raw: bytes, body_end: int) -> tuple[bytes | None, bo
     depth = 0
     root_name: str | None = None
     root_children: list[str] = []
+    root_self_closing = False
     root_closed = False
     entity_seen = False
     doc_end_rel: int | None = None
@@ -194,33 +235,49 @@ def _extract_plist_document(raw: bytes, body_end: int) -> tuple[bytes | None, bo
     syntax_error_code: int | None = None
     oversized = False
 
+    def _start_doctype(
+        _name: str, _sysid: str | None, _pubid: str | None, has_internal_subset: int,
+    ) -> None:
+        nonlocal entity_seen
+        # Retain Apple's ordinary external DOCTYPE (never fetched); reject any
+        # internal DTD subset so Expat quirks on predefined/undeclared entities
+        # can never bypass declaration refusal.
+        if has_internal_subset:
+            entity_seen = True
+            raise _StopXmlScan()
+
     def _start_element(name: str, _attrs: dict[str, str]) -> None:
-        nonlocal depth, root_name
+        nonlocal depth, root_name, root_self_closing, doc_end_rel
         depth += 1
         if depth == 1:
             root_name = name
+            tag_start = doc_start + parser.CurrentByteIndex
+            tag_end, is_self_closing = _opening_tag_end(raw, tag_start, max_end)
+            if is_self_closing:
+                root_self_closing = True
+                doc_end_rel = tag_end - doc_start
         elif depth == 2 and len(root_children) < 2:
             root_children.append(name)
 
     def _end_element(_name: str) -> None:
-        nonlocal depth, root_closed
+        nonlocal depth, root_closed, doc_end_rel
         depth -= 1
         if depth == 0:
             root_closed = True
-
-    def _default_handler(_data: str) -> None:
-        nonlocal doc_end_rel
-        if root_closed and doc_end_rel is None:
-            doc_end_rel = parser.CurrentByteIndex
+            if not root_self_closing:
+                close_start = doc_start + parser.CurrentByteIndex
+                gt = raw.find(b">", close_start, max_end)
+                if gt >= 0:
+                    doc_end_rel = gt + 1 - doc_start
 
     def _reject_entity(*_args: Any) -> Any:
         nonlocal entity_seen
         entity_seen = True
         raise _StopXmlScan()
 
+    parser.StartDoctypeDeclHandler = _start_doctype
     parser.StartElementHandler = _start_element
     parser.EndElementHandler = _end_element
-    parser.DefaultHandler = _default_handler
     parser.EntityDeclHandler = _reject_entity
     parser.UnparsedEntityDeclHandler = _reject_entity
     parser.ExternalEntityRefHandler = _reject_entity
@@ -237,43 +294,30 @@ def _extract_plist_document(raw: bytes, body_end: int) -> tuple[bytes | None, bo
         if not root_closed:
             if max_end < total_len:
                 oversized = True
-        else:
-            if doc_end_rel is None:
-                if feed_pos == total_len:
-                    doc_end_rel = total_len - doc_start
-                else:
-                    probe_end = min(feed_pos + 64, total_len)
-                    parser.Parse(mv[feed_pos:probe_end], probe_end == total_len)
-                    feed_pos = probe_end
-                    if doc_end_rel is None and feed_pos == total_len:
-                        doc_end_rel = total_len - doc_start
+        elif feed_pos < total_len:
+            # Never feed past max_end. Check whether trailing bytes are pure
+            # whitespace, non-XML junk, or trailing XML Misc (comments/PIs).
+            trailing_start = doc_start + (doc_end_rel if doc_end_rel is not None else 0)
+            in_trailing_misc = _skip_blank(raw, trailing_start) < feed_pos
+            if not in_trailing_misc:
+                after_ws = _skip_blank(raw, feed_pos)
+                if after_ws == total_len:
+                    feed_pos = total_len
+                elif _MISC_AFTER_RE.match(raw, after_ws) is None:
+                    junk_after = True
+                    feed_pos = total_len
             if feed_pos < total_len:
-                # If non-blank XML Misc (e.g. a trailing comment) already started inside
-                # the previous chunk, keep feeding expat up to max_end rather than probing
-                # mid-comment with _MISC_AFTER_RE.
-                trailing_start = doc_start + (doc_end_rel or 0)
-                in_trailing_misc = _skip_blank(raw, trailing_start) < feed_pos
-                if not in_trailing_misc:
-                    after_ws = _skip_blank(raw, feed_pos)
-                    if after_ws == total_len:
-                        feed_pos = total_len
-                    elif _MISC_AFTER_RE.match(raw, after_ws) is None:
-                        junk_after = True
-                        feed_pos = total_len
+                while feed_pos < max_end:
+                    chunk_end = min(feed_pos + _EXPAT_CHUNK_BYTES, max_end)
+                    parser.Parse(mv[feed_pos:chunk_end], chunk_end == total_len)
+                    feed_pos = chunk_end
                 if feed_pos < total_len:
-                    while feed_pos < max_end:
-                        chunk_end = min(feed_pos + _EXPAT_CHUNK_BYTES, max_end)
-                        parser.Parse(mv[feed_pos:chunk_end], chunk_end == total_len)
-                        feed_pos = chunk_end
-                    if feed_pos < total_len:
-                        oversized = True
+                    oversized = True
     except _StopXmlScan:
         pass
     except expat.ExpatError as exc:
         if root_closed:
             junk_after = True
-            if doc_end_rel is None:
-                doc_end_rel = parser.ErrorByteIndex
         else:
             syntax_error_code = exc.code
     except Exception:

@@ -323,12 +323,74 @@ def test_xml_prolog_comments_pis_and_close_tag_whitespace() -> None:
 @pytest.mark.parametrize("tail", [
     b'<!DOCTYPE plist [<!ENTITY a "x">]><plist><dict><key>flags</key><integer>1</integer></dict></plist>',
     b'<!DOCTYPE plist [<!ENTITY % pe "x">]><plist><dict><key>flags</key><integer>1</integer></dict></plist>',
+    b'<!DOCTYPE plist [%missing;<!ENTITY x "a">]><plist><dict><key>flags</key><integer>1</integer></dict></plist>',
+    b'<!DOCTYPE plist [<!ENTITY amp "&#38;#38;">]><plist><dict><key>flags</key><integer>1</integer></dict></plist>',
 ])
 def test_declaration_free_doctype_entity_is_refused(tail: bytes) -> None:
     result = unwrap_emlx(_emlx(tail=tail), source_name="1.emlx")
     assert [d.code for d in result.defects] == ["emlx_metadata_unreadable"]
     assert result.metadata == {"partial": False}
     assert result.framing_unsafe_to_delete
+
+
+def test_plist_cap_boundary_with_trailing_misc_and_junk() -> None:
+    base = b"<plist><dict><key>flags</key><integer>1</integer></dict></plist>"
+
+    def padded(size: int) -> bytes:
+        return base.replace(b"<dict>", b" " * (size - len(base)) + b"<dict>")
+
+    # Exact cap plus whitespace is accepted; exact cap plus comment/PI exceeds cap and refuses deletion.
+    cap_ws = unwrap_emlx(_emlx(tail=padded(MAX_EMLX_PLIST_BYTES) + b" \r\n\t"), source_name="1.emlx")
+    assert cap_ws.defects == () and cap_ws.metadata["flags_raw"] == 1 and not cap_ws.framing_unsafe_to_delete
+
+    cap_fit_comment = unwrap_emlx(
+        _emlx(tail=padded(MAX_EMLX_PLIST_BYTES - 10) + b"<!--abc-->"), source_name="1.emlx",
+    )
+    assert (
+        cap_fit_comment.defects == ()
+        and cap_fit_comment.metadata["flags_raw"] == 1
+        and not cap_fit_comment.framing_unsafe_to_delete
+    )
+
+    for over_tail in (
+        padded(MAX_EMLX_PLIST_BYTES) + b"<!--abc-->",
+        padded(MAX_EMLX_PLIST_BYTES) + b"<!--" + b"x" * 100 + b"-->",
+        padded(MAX_EMLX_PLIST_BYTES - 1) + b"<!--abc-->",
+        padded(MAX_EMLX_PLIST_BYTES) + b"<?pi?>",
+    ):
+        over = unwrap_emlx(_emlx(tail=over_tail), source_name="1.emlx")
+        assert over.metadata == {"partial": False}
+        assert "emlx_metadata_unreadable" in [d.code for d in over.defects]
+        assert over.framing_unsafe_to_delete
+
+    cap_junk = unwrap_emlx(_emlx(tail=padded(MAX_EMLX_PLIST_BYTES) + b"LOST"), source_name="1.emlx")
+    assert [d.code for d in cap_junk.defects] == ["emlx_trailing_bytes"]
+    assert cap_junk.metadata["flags_raw"] == 1 and cap_junk.framing_unsafe_to_delete
+
+
+def test_junk_prefixed_comments_and_immediate_closing_tag_junk() -> None:
+    p1 = b"<plist><dict><key>flags</key><integer>1</integer></dict></plist>"
+    p2 = b"<plist><dict><key>flags</key><integer>2</integer></dict></plist>"
+
+    # Commented-out plist inside leading junk must not shadow the real plist.
+    commented = unwrap_emlx(_emlx(tail=b"JUNK<!--" + p1 + b"-->" + p2), source_name="1.emlx")
+    assert [d.code for d in commented.defects] == ["emlx_trailing_bytes"]
+    assert commented.metadata["flags_raw"] == 2 and commented.framing_unsafe_to_delete
+
+    # Commented-out plist with no real plist yields no false metadata.
+    only_commented = unwrap_emlx(_emlx(tail=b"JUNK<!--" + p1 + b"-->"), source_name="1.emlx")
+    assert [d.code for d in only_commented.defects] == ["emlx_trailing_bytes", "emlx_metadata_unreadable"]
+    assert only_commented.metadata == {"partial": False} and only_commented.framing_unsafe_to_delete
+
+    # Immediate stray closing tag after </plist> preserves valid metadata and reports trailing bytes.
+    for stray in (p1 + b"</wrapper>", p1 + b"  </wrapper>", p1 + b"<!-- broken"):
+        res = unwrap_emlx(_emlx(tail=stray), source_name="1.emlx")
+        assert [d.code for d in res.defects] == ["emlx_trailing_bytes"]
+        assert res.metadata["flags_raw"] == 1 and res.framing_unsafe_to_delete
+
+    self_closing = unwrap_emlx(_emlx(tail=b'<plist version="1>0"/></plist>'), source_name="1.emlx")
+    assert [d.code for d in self_closing.defects] == ["emlx_trailing_bytes", "emlx_metadata_unreadable"]
+    assert self_closing.metadata == {"partial": False} and self_closing.framing_unsafe_to_delete
 
 
 def test_junk_before_declaration_free_entity_cannot_bypass_refusal() -> None:
@@ -739,6 +801,35 @@ def test_convert_dir_refuses_entry_repointed_outside_after_discovery(
     assert not out.exists()
 
 
+def test_zero_inode_admission_pins_original_resolved_path_across_second_resolution(
+    root: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = _write(root / "a.emlx")
+    second = _write(root / "b.emlx")
+    opened: list[Path] = []
+    real_open = _pipeline._open_regular_file
+
+    def spy_open(path: str | Path, **kwargs: Any) -> Any:
+        opened.append(Path(path))
+        return real_open(path, **kwargs)
+
+    real_resolve = Path.resolve
+    first_resolves = 0
+
+    def swap_on_second_resolve(self: Path, strict: bool = False) -> Path:
+        nonlocal first_resolves
+        if self == first:
+            first_resolves += 1
+            return first if first_resolves == 1 else second
+        return real_resolve(self, strict=strict)
+
+    monkeypatch.setattr(_pipeline, "_open_regular_file", spy_open)
+    with patch.object(Path, "resolve", swap_on_second_resolve):
+        (result,) = list(_pipeline._iter_admitted_files(root, [(first, first, (1, 0))], None, ConvertOptions()))
+    assert (result.success, result.output) == (False, None)
+    assert opened == []
+
+
 def test_appledouble_probe_skips_alias_targeting_disallowed_suffix(
     root: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -846,6 +937,40 @@ def test_mcp_single_file_rejects_symlink_swap_to_emlx(root: Path, tmp_path: Path
         with patch.object(Path, "resolve", swapped_resolve):
             with pytest.raises(mcp_server.ToolError, match="Expected a .eml file"):
                 call()
+    assert not (tmp_path / "out.md").exists()
+    assert not (tmp_path / "bundles").exists() or list((tmp_path / "bundles").iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX O_NOFOLLOW symlink open check")
+def test_mcp_single_file_rejects_open_time_symlink_swap_to_emlx(
+    root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mcp_server = pytest.importorskip("dead_letter.backend.mcp_server")
+    emlx = _write(root / "secret.emlx")
+
+    for label, call_factory in (
+        ("render", lambda path: mcp_server.convert_eml(str(path))),
+        ("disk", lambda path: mcp_server.convert_eml(str(path), output_path=str(tmp_path / "out.md"))),
+        ("bundle", lambda path: mcp_server.convert_eml_to_bundle(str(path), bundle_root=str(tmp_path / "bundles"))),
+        ("diagnostics", lambda path: mcp_server.get_diagnostics(str(path))),
+    ):
+        victim = _write(root / f"victim-{label}.eml", MESSAGE)
+        real_open = _pipeline._open_regular_file
+        swapped = False
+
+        def swap_before_open(path: str | Path, **kwargs: Any) -> Any:
+            nonlocal swapped
+            if not swapped and Path(path) == victim:
+                swapped = True
+                victim.unlink()
+                _symlink(victim, emlx)
+            return real_open(path, **kwargs)
+
+        with monkeypatch.context() as patch_ctx:
+            patch_ctx.setattr(_pipeline, "_open_regular_file", swap_before_open)
+            with pytest.raises(mcp_server.ToolError, match="Expected a .eml file"):
+                call_factory(victim)
+        assert swapped
     assert not (tmp_path / "out.md").exists()
     assert not (tmp_path / "bundles").exists() or list((tmp_path / "bundles").iterdir()) == []
 

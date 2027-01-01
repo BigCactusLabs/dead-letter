@@ -198,11 +198,13 @@ The property list is framed with XML-aware prolog/root scanning (recognizing
 XML declarations, comments, processing instructions and XML whitespace) and
 parsed as XML only, never as a binary property list, and only up to 1 MiB
 (1,048,576 bytes). It must have a genuine `<plist>` root element containing
-exactly one `<dict>` child; any document with entity declarations (including
-declaration-free `<!DOCTYPE ...>` subsets), an unexpected root element, or
-multiple root children is refused as unreadable (`emlx_metadata_unreadable`).
-With `strip_hidden_text`, `remote_id` and `original_mailbox` are cleaned and
-counted like header values; a value with nothing left is omitted.
+exactly one `<dict>` child; any document with an internal DTD subset or entity
+declarations (including declaration-free `<!DOCTYPE ... [...]>` subsets), an
+unexpected root element, or multiple root children is refused as unreadable
+(`emlx_metadata_unreadable`). Apple's ordinary external DOCTYPE without an
+internal subset is retained without external fetching. With
+`strip_hidden_text`, `remote_id` and `original_mailbox` are cleaned and counted
+like header values; a value with nothing left is omitted.
 
 <a id="emlx-source-handling"></a>
 

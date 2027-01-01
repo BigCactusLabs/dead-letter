@@ -233,6 +233,9 @@ _EML_ONLY_SUFFIXES = (".eml",)
 _ALLOWED_SOURCE_SUFFIXES: ContextVar[tuple[str, ...]] = ContextVar(
     "_ALLOWED_SOURCE_SUFFIXES", default=_SOURCE_FILE_SUFFIXES,
 )
+_STRICT_OPEN_SUFFIXES: ContextVar[tuple[str, ...] | None] = ContextVar(
+    "_STRICT_OPEN_SUFFIXES", default=None,
+)
 
 
 class _UnsupportedSuffixError(ValueError):
@@ -241,12 +244,30 @@ class _UnsupportedSuffixError(ValueError):
 
 @contextmanager
 def _restrict_source_suffixes(suffixes: tuple[str, ...]) -> Generator[None, None, None]:
-    """Restrict core single-file source validation to ``suffixes`` for the duration of the block."""
+    """Restrict core single-file source validation and open checks to ``suffixes``."""
     token = _ALLOWED_SOURCE_SUFFIXES.set(suffixes)
+    strict_token = _STRICT_OPEN_SUFFIXES.set(suffixes)
     try:
         yield
     finally:
+        _STRICT_OPEN_SUFFIXES.reset(strict_token)
         _ALLOWED_SOURCE_SUFFIXES.reset(token)
+
+
+def _verify_strict_open(source: Path, opened: os.stat_result, strict_suffixes: tuple[str, ...]) -> None:
+    """Confirm an opened descriptor still matches a resolved path with an allowed suffix."""
+    try:
+        resolved_after = resolve_path(source)
+    except (OSError, RuntimeError) as exc:
+        raise _UnsupportedSuffixError(f"Expected a {' or '.join(strict_suffixes)} file: {source}") from exc
+    _require_suffix(resolved_after, strict_suffixes)
+    if opened.st_ino != 0:
+        try:
+            current = os.stat(resolved_after)
+        except OSError as exc:
+            raise _UnsupportedSuffixError(f"Expected a {' or '.join(strict_suffixes)} file: {source}") from exc
+        if not os.path.samestat(current, opened):
+            raise _UnsupportedSuffixError(f"Expected a {' or '.join(strict_suffixes)} file: {source}")
 
 
 def _require_suffix(source: Path, allowed_suffixes: tuple[str, ...]) -> None:
@@ -2780,21 +2801,31 @@ def _read_source(source: Path, admission: _Admission | None = None) -> tuple[byt
     a read. For an admitted entry, None means the descriptor is not the
     admitted file (or not a regular file) and nothing was read from it.
     """
+    strict_suffixes = _STRICT_OPEN_SUFFIXES.get()
+    open_kwargs = {"nofollow": True} if strict_suffixes is not None else {}
     try:
-        with _open_regular_file(source) as (handle, opened):
+        with _open_regular_file(source, **open_kwargs) as (handle, opened):
             if admission is not None and (
                 not _matches_admission(opened, admission) or not _verify_admission_path(source, admission)
             ):
                 return None
+            if strict_suffixes is not None:
+                _verify_strict_open(source, opened, strict_suffixes)
             return handle.read(), opened
-    except NotRegularFileError:
-        if admission is None:
-            raise
-        return None
-    except FileNotFoundError:
-        if admission is None or admission.signature is None:
-            raise
-        return None
+    except OSError as exc:
+        if strict_suffixes is not None and exc.errno in {errno.ELOOP, getattr(errno, "EMLINK", errno.ELOOP)}:
+            raise _UnsupportedSuffixError(
+                f"Expected a {' or '.join(strict_suffixes)} file: {source}"
+            ) from exc
+        if isinstance(exc, NotRegularFileError):
+            if admission is None:
+                raise
+            return None
+        if isinstance(exc, FileNotFoundError):
+            if admission is None or admission.signature is None:
+                raise
+            return None
+        raise
 
 
 def _require_unchanged_source(source: Path, opened: os.stat_result) -> None:
@@ -3185,6 +3216,8 @@ def render_eml_to_markdown(
         # ``convert`` fails on text its UTF-8 file cannot hold, such as a lone surrogate.
         markdown_document.encode("utf-8")
         return result, markdown_document
+    except _UnsupportedSuffixError:
+        raise
     except (OSError, ValueError, UnicodeDecodeError, RuntimeError) as exc:
         return _failed_result(source, opts, exc), None
 
@@ -3576,6 +3609,9 @@ def _convert_with_markdown(
     except _CommitAborted:
         _cleanup_created()
         raise
+    except _UnsupportedSuffixError:
+        _cleanup_created()
+        raise
     except (OSError, ValueError, UnicodeDecodeError, RuntimeError) as exc:
         _cleanup_created()
         failed = _failed_result(source, opts, exc)
@@ -3730,18 +3766,28 @@ def _convert_to_bundle_with_diagnostics(
 
     try:
         copying = source_handling == "copy" and not opts.dry_run
+        strict_suffixes = _STRICT_OPEN_SUFFIXES.get()
+        open_kwargs = {"nofollow": True} if strict_suffixes is not None else {}
         try:
-            with _open_regular_file(source) as (handle, opened):
+            with _open_regular_file(source, **open_kwargs) as (handle, opened):
                 if admission is not None and (
                     not _matches_admission(opened, admission) or not _verify_admission_path(source, admission)
                 ):
                     return _refused_bundle(admission, opts), None
+                if strict_suffixes is not None:
+                    _verify_strict_open(source, opened, strict_suffixes)
                 raw = handle.read()
                 attrs = _source_xattrs(handle.fileno()) if copying else {}
-        except (FileNotFoundError, NotRegularFileError):
-            if admission is None:
-                raise
-            return _refused_bundle(admission, opts), None
+        except OSError as exc:
+            if strict_suffixes is not None and exc.errno in {errno.ELOOP, getattr(errno, "EMLINK", errno.ELOOP)}:
+                raise _UnsupportedSuffixError(
+                    f"Expected a {' or '.join(strict_suffixes)} file: {source}"
+                ) from exc
+            if isinstance(exc, (FileNotFoundError, NotRegularFileError)):
+                if admission is None:
+                    raise
+                return _refused_bundle(admission, opts), None
+            raise
         parsed = _parse_source_bytes(
             raw,
             source=source,
@@ -3857,6 +3903,9 @@ def _convert_to_bundle_with_diagnostics(
     except _CommitAborted:
         _cleanup_bundle()
         raise
+    except _UnsupportedSuffixError:
+        _cleanup_bundle()
+        raise
     except (OSError, ValueError, UnicodeDecodeError, RuntimeError) as exc:
         _cleanup_bundle()
         error_code, plain_text_fallback_available, html_repair_available = _convert_error_metadata(exc)
@@ -3941,12 +3990,13 @@ def _iter_admitted_files(
                     resolved,
                     output=_dir_file_output(source_dir, file_path, output_root),
                     options=options,
-                    # Always enforce resolved-path containment; inode comparison runs when st_ino != 0.
+                    # Pin the captured resolved target (as well as tree containment);
+                    # inode comparison also runs when st_ino != 0.
                     admission=_Admission(
                         source_dir,
                         file_path,
                         identity,
-                        verify_resolved=lambda path: path.is_relative_to(source_dir),
+                        verify_resolved=lambda path, expected=admitted: path == expected and path.is_relative_to(source_dir),
                         allowed_suffixes=_SOURCE_FILE_SUFFIXES,
                     ),
                 )
