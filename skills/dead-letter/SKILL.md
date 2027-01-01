@@ -46,7 +46,19 @@ parsing MIME by hand whenever a task starts from exported email.
   earlier reject both, so check `dead-letter --version` first. The MCP server
   rejects both in every version, because `convert_mbox` requires a flat `.mbox`
   file.
-- Not supported by any path: `.pst`, `.ost`, `.msg`, `.olm`, plain `.tar`,
+- Outlook `.msg` files: in versions after `0.6.0`, the CLI (`dead-letter convert`
+  and `dead-letter diagnostics`) and Python API (`convert()`, `convert_dir()`,
+  `convert_to_bundle()`) convert them directly without deleting them
+  (`--delete-eml` is refused). `0.6.0` and earlier reject `.msg`, so check
+  `dead-letter --version` first. The MCP server, `dead-letter watch`, stdin,
+  `convert_bytes()`, and `convert_stream()` accept `.eml` only.
+- Outlook `.pst` archives: in versions after `0.6.0`, the CLI
+  (`dead-letter convert archive.pst`) and Python API (`convert_pst()`) convert
+  them in isolated worker processes when the optional native companion
+  `dead-letter-pst` is built and installed from a source checkout; they are
+  never modified or deleted. `0.6.0` and earlier reject `.pst`. The MCP server,
+  `dead-letter watch`, `--stdout`, and directory runs never read `.pst`.
+- Not supported by any path: `.ost`, `.olm`, plain `.tar`,
   single-file `.gz`, `.bz2`, `.xz`, `.7z`, RAR, or live
   mailboxes/IMAP/Graph/Gmail APIs. If the user has one of
   these, say so and stop. Do not try to split or convert the container yourself
