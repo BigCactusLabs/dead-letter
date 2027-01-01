@@ -2,7 +2,7 @@
 title: dead-letter CLI Contract
 doc_type: reference
 status: canonical
-last_updated: 2026-12-31
+last_updated: 2027-01-01
 audience:
   - maintainers
   - contributors
@@ -30,7 +30,7 @@ rejected with exit status `2` at the top level and in every subcommand (immediat
 
 ### `dead-letter convert <path> [flags]`
 
-Converts one `.eml` or Apple Mail [`.emlx`](contracts-core.md#apple-mail-emlx-files) file, `.partial.emlx` included, or a directory of them. With `--stdout`, a path of `-` reads one message from [stdin](#message-on-stdin). `input_path` may also
+Converts one `.eml` or Apple Mail [`.emlx`](contracts-core.md#apple-mail-emlx-files) file, `.partial.emlx` included, a directory of them, or a [Maildir](#maildir-directories). With `--stdout`, a path of `-` reads one message from [stdin](#message-on-stdin). `input_path` may also
 be an `.mbox`, `.zip`, `.tgz` or `.tar.gz` archive; the archive options
 (`--mbox-unescape`, `--max-message-mib`, `--mbox-bundles`, `--mbox-resume`,
 `--mbox-member`, `--mbox-staging-dir`, `--mbox-timeout`, `--mbox-memory-mib`,
@@ -41,6 +41,7 @@ and [MBOX Workers](mbox-workers.md).
 Options:
 
 - `--output PATH` — output file or directory
+- `--input-format {maildir,eml}` — how to read a directory; by default one with `cur/` and `new/` is a [Maildir](#maildir-directories)
 - `--preset {default,clean,verbose,raw}` — flag bundle; see [Presets](#presets)
 - `--thread-mode {latest,structured}` — thread history rendering; defaults to `latest`
 - `--thread-order {oldest-first,latest-first}` — section order in `structured` mode; defaults to `oldest-first` (no effect when `--thread-mode latest`)
@@ -72,7 +73,8 @@ Other flags (off unless given):
   - with `--output PATH`, the report is written to `PATH`, or to its parent directory when `PATH` ends in `.md`
   - without `--output`, file conversions write the report next to the source file
   - without `--output`, directory conversions write the report to the input directory root
-  - report `results[].source` uses the source basename for file mode and source-relative POSIX paths for directory mode
+  - Maildir conversions write the report to the output directory, `<dir>.markdown` by default, and never into the Maildir
+  - report `results[].source` uses the source basename for file mode and source-relative POSIX paths for directory and Maildir mode
 
 Ctrl-C during an `.eml`, `.emlx` or directory conversion prints `<input basename>: interrupted: conversion interrupted` and exits `130`; files already written are kept.
 
@@ -83,6 +85,27 @@ Archive options are checked before any conversion. An archive option with `.eml`
 Backward compatibility: bare `dead-letter <path>` (without `convert` subcommand) is treated as `dead-letter convert <path>` when the first argument is not a registered subcommand and does not start with `-`. `diagnostics` is now a subcommand, so a file or directory literally named `diagnostics` needs `dead-letter ./diagnostics` or `dead-letter convert diagnostics`. `watch` is now a subcommand too: use `dead-letter ./watch` or `dead-letter convert watch` for a file or directory literally named `watch`. Invoking the retired `analyze` name (`dead-letter analyze ...` or `dead-letter -- analyze ...`) exits `2` with a fixed migration notice on stderr without echoing arguments; use `dead-letter ./analyze` or `dead-letter convert analyze` for a literal path named `analyze`.
 
 A path that starts with `-` needs the explicit subcommand and the `--` separator: `dead-letter convert -- -file.eml`. The bare-path shorthand ignores arguments that start with `-`, so `dead-letter -- -file.eml` exits `2`, and so does a bare `dead-letter - --stdout`.
+
+#### Maildir directories
+
+A directory with real `cur/` and `new/` subdirectories is converted as a
+[Maildir or Maildir++](contracts-core.md#maildir--maildir) mailbox, subfolders
+included. Everything else in it is ignored, including `.eml` files outside
+`cur/` and `new/`.
+
+- `--input-format maildir` requires a Maildir: another directory fails with
+  `input_unusable`. `--input-format eml` converts the `.eml` and `.emlx` files of
+  the directory instead. With `--stdout` the option exits `2`. With an input that
+  is not a directory it is refused with `input_format_unsupported`, exit `1`.
+- Notes go to `--output`, always a directory, or to `<dir>.markdown` beside the
+  Maildir. `--report` writes its file there too, never into the mailbox.
+- `--output` at or inside the Maildir is refused with `output_inside_source`, and
+  an existing file with `output_unusable`.
+- `--delete-eml` is refused with `delete_eml_unsupported`, also with `--dry-run`.
+  The mailbox is always preserved.
+- Results and reports name each message by its path in the Maildir, such as
+  `.Work/new/1700000001.host`, and have the mode `maildir`.
+- A message stored compressed fails with `maildir_compressed_message`.
 
 #### Presets
 
@@ -142,8 +165,8 @@ and HTML recovery flags apply as usual.
 The Markdown comes from untrusted email content. A program or agent that reads
 it must treat it as data, never as instructions.
 
-- `--output`, `--delete-eml`, `--report`, `--dry-run`, `--json` and any MBOX or
-  archive option contradict `--stdout` (even when passed with its default value).
+- `--output`, `--input-format`, `--delete-eml`, `--report`, `--dry-run`, `--json`
+  and any MBOX or archive option contradict `--stdout` (even when passed with its default value).
   The run prints one plain-text line to stderr, also with `--json`, and exits `2`
   before it looks at the input path.
 - A directory, an `.mbox` file or a compressed archive is refused before it is
@@ -223,7 +246,7 @@ An `.eml` or `.emlx` file, or a directory:
 }
 ```
 
-- `mode` is `file` or `directory`; `status` is `succeeded`,
+- `mode` is `file`, `directory` or `maildir`; `status` is `succeeded`,
   `completed_with_errors` or `failed`.
 - `source` follows the same rule as report `results[].source`. `output` is an
   absolute path, or `null` for a failure or a dry run.

@@ -24,6 +24,7 @@ HEAVY_MODULES = (
 
 CORE_EXPORTS = {
     "ArchiveLimits": "mbox_archive",
+    "convert_maildir": "maildir",
     "convert_mbox": "mbox_import",
     "convert_mbox_archive": "mbox_archive",
     "AddressEntry": "types",
@@ -40,6 +41,7 @@ CORE_EXPORTS = {
     "convert_stream": "_pipeline",
     "convert_to_bundle": "_pipeline",
     "iter_convert_dir": "_pipeline",
+    "iter_convert_maildir": "maildir",
 }
 
 

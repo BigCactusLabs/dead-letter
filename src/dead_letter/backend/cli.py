@@ -35,6 +35,7 @@ Examples:
   dead-letter convert mail.eml
   dead-letter convert 12345.emlx
   dead-letter convert inbox/ --output notes/ --report
+  dead-letter convert Maildir/ --output notes/
   dead-letter convert mail.eml --thread-mode structured
   dead-letter convert mail.eml --preset clean --no-strip-disclaimers
   dead-letter convert inbox/ --output notes/ --json
@@ -81,6 +82,17 @@ def core_convert_dir(
     """Convert a directory, loading the conversion pipeline on first use."""
     from dead_letter.core._pipeline import convert_dir
     return convert_dir(directory, output=output, options=options)
+
+
+def core_convert_maildir(
+    directory: str | Path,
+    *,
+    output: str | Path | None = None,
+    options: ConvertOptions | None = None,
+) -> list[ConvertResult]:
+    """Convert a Maildir, loading the conversion pipeline on first use."""
+    from dead_letter.core.maildir import convert_maildir
+    return convert_maildir(directory, output=output, options=options)
 
 
 def core_render_markdown(
@@ -140,12 +152,16 @@ def _hide_closed_stdout() -> Iterator[None]:
 def _add_convert_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "input_path",
-        help="Path to .eml/.emlx/.mbox/.zip/.tgz/.tar.gz file or a directory of .eml and .emlx files, or - with "
-             "--stdout to read one .eml message from stdin",
+        help="Path to .eml/.emlx/.mbox/.zip/.tgz/.tar.gz file, a directory of .eml and .emlx files or a Maildir "
+             "(a directory with cur/ and new/), or - with --stdout to read one .eml message from stdin",
     )
 
     execution = parser.add_argument_group("Output & execution")
     execution.add_argument("--output", help="Output file or directory")
+    execution.add_argument(
+        "--input-format", choices=("maildir", "eml"), default=None,
+        help="Directory format override: maildir (Maildir/Maildir++) or eml (plain .eml/.emlx directory)",
+    )
     execution.add_argument("--report", action="store_true", help="Write conversion report to output directory")
     execution.add_argument(
         "--json", action="store_true",
@@ -390,7 +406,13 @@ def _to_core_options(args: argparse.Namespace) -> ConvertOptions:
     )
 
 
-def _report_directory(input_path: Path, output: str | Path | None) -> Path:
+def _report_directory(input_path: Path, output: str | Path | None, *, mode: str | None = None) -> Path:
+    if mode == "maildir":
+        # Always the notes directory, also when it is named like a .md file. A
+        # report must never go into the mailbox, so there is no fallback to it.
+        if output is None:
+            raise ValueError("a Maildir report needs the output directory")
+        return Path(output)
     if output is None:
         return input_path if input_path.is_dir() else input_path.parent
 
@@ -411,7 +433,7 @@ def _report_status(results: list[ConvertResult]) -> str:
 
 
 def _report_source(result: ConvertResult, *, input_path: Path, mode: str) -> str:
-    if mode == "directory":
+    if mode in {"directory", "maildir"}:
         try:
             return result.source.relative_to(input_path).as_posix()
         except ValueError:
@@ -437,7 +459,7 @@ def _write_cli_report(
     results: list[ConvertResult],
     duration_ms: int,
 ) -> Path:
-    report_dir = resolve_path(_report_directory(input_path, output))
+    report_dir = resolve_path(_report_directory(input_path, output, mode=mode))
     report_dir.mkdir(parents=True, exist_ok=True)
     entries = [
         ReportEntry(
@@ -576,8 +598,60 @@ def _stdout_conflicts(args: argparse.Namespace) -> list[str]:
         "--report": args.report,
         "--dry-run": args.dry_run,
         "--json": args.json,
+        "--input-format": args.input_format is not None,
     }
     return [flag for flag, is_given in given.items() if is_given] + _given_mbox_flags(args)
+
+
+def _refuse_input_format(args: argparse.Namespace) -> int:
+    return _print_refusal(
+        args, "--input-format applies only to directory inputs", code="input_format_unsupported",
+        hint="Remove --input-format; it applies only to directory inputs.",
+    )
+
+
+def _is_directory_input(path: Path) -> bool:
+    """``path.is_dir()``; False for an unusable path, whose error the conversion itself reports."""
+    try:
+        return path.is_dir()
+    except (OSError, ValueError):
+        return False
+
+
+def _core_is_maildir(path: Path) -> bool:
+    from dead_letter.core.maildir import is_maildir
+    return is_maildir(path)
+
+
+def _refuse_maildir(args: argparse.Namespace, input_path: Path, output: Path) -> int | None:
+    """Check a Maildir run before any conversion or write; None when it can start."""
+    if args.delete_eml:
+        return _print_refusal(
+            args, "--delete-eml is not supported for Maildir; the mailbox is always preserved",
+            code="delete_eml_unsupported", hint="Remove --delete-eml; Maildir mailboxes are always preserved.",
+        )
+    from dead_letter.core.maildir import is_inside_maildir
+    if is_inside_maildir(output, input_path):
+        return _print_refusal(
+            args, "--output must be a directory outside the source Maildir", code="output_inside_source",
+            hint="Choose an --output directory outside the source Maildir.",
+        )
+    try:
+        unusable = output.exists() and not output.is_dir()
+    except OSError:
+        unusable = True
+    if unusable:
+        return _print_refusal(
+            args, "--output cannot be used as a directory", code="output_unusable",
+            hint="Choose an --output directory that exists or can be created.",
+        )
+    if not _core_is_maildir(input_path):
+        return _print_failure(
+            args, input_path.name, f"Expected a Maildir directory containing cur/ and new/: {input_path}",
+            code="input_unusable",
+            hint="Pass a Maildir directory containing cur/ and new/, or use --input-format eml.",
+        )
+    return None
 
 
 def _is_archive_input(path: Path) -> bool:
@@ -917,7 +991,15 @@ def _convert_input(args: argparse.Namespace) -> int:
     started_at = monotonic()
 
     archive_input = _is_archive_input(input_path)
-    if input_path.suffix.lower() == ".mbox" or archive_input:
+    directory_input = _is_directory_input(input_path)
+    # A Maildir can itself be named like "export.mbox".
+    maildir_input = directory_input and (
+        args.input_format == "maildir" or (args.input_format is None and _core_is_maildir(input_path))
+    )
+    directory_format = maildir_input or (directory_input and args.input_format is not None)
+    if (input_path.suffix.lower() == ".mbox" and not directory_format) or archive_input:
+        if args.input_format is not None:
+            return _refuse_input_format(args)
         if not archive_input and (args.mbox_member is not None or args.mbox_staging_dir is not None):
             return _print_refusal(
                 args, "Archive-specific options require a ZIP/TGZ input", code="archive_options_unsupported",
@@ -946,6 +1028,21 @@ def _convert_input(args: argparse.Namespace) -> int:
             hint="Remove the MBOX options, or pass a .mbox, .zip, .tgz or .tar.gz input.",
         )
 
+    if args.input_format is not None and not directory_input:
+        return _refuse_input_format(args)
+
+    # Where the notes and the report go; for a Maildir always an explicit directory.
+    output: str | Path | None = args.output
+    if maildir_input:
+        from dead_letter.core.maildir import default_output_root
+        output = (
+            default_output_root(input_path) if args.output is None else resolve_path(Path(args.output).expanduser())
+        )
+        refused = _refuse_maildir(args, input_path, output)
+        if refused is not None:
+            return refused
+
+    mode = "maildir" if maildir_input else "file"
     if args.delete_eml:
         from dead_letter.core._emlx import is_partial_emlx_path
         if is_partial_emlx_path(input_path) and not path_is_dir(input_path):
@@ -955,24 +1052,24 @@ def _convert_input(args: argparse.Namespace) -> int:
                 hint="Remove --delete-eml; .partial.emlx files may be incomplete and are always preserved.",
             )
 
-    if options.report and args.output is not None:
+    if options.report and output is not None:
         # The report goes to the output directory; create it now so an unusable
         # destination is one error line before conversion, not after it.
         try:
-            resolve_path(_report_directory(input_path, args.output)).mkdir(parents=True, exist_ok=True)
+            resolve_path(_report_directory(input_path, output, mode=mode)).mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             return _print_failure(
                 args, input_path.name, f"--output cannot be used as a directory: {exc.strerror or exc}",
                 code="output_unusable", hint="Choose an --output directory that exists or can be created.",
             )
 
-    mode = "file"
     try:
-        if input_path.is_dir():
+        if maildir_input:
+            results = core_convert_maildir(input_path, output=output, options=options)
+        elif input_path.is_dir():
             mode = "directory"
             results = core_convert_dir(input_path, output=args.output, options=options)
         else:
-            mode = "file"
             results = [core_convert(input_path, output=args.output, options=options)]
     except (OSError, ValueError) as exc:
         return _print_failure(
@@ -995,7 +1092,7 @@ def _convert_input(args: argparse.Namespace) -> int:
             report_path = _write_cli_report(
                 input_path=input_path,
                 mode=mode,
-                output=args.output,
+                output=output,
                 options=options,
                 results=results,
                 duration_ms=int((monotonic() - started_at) * 1000),

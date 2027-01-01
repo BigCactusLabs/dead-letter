@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Maildir and Maildir++ mailboxes convert with the new `convert_maildir()` and
+  `iter_convert_maildir()` in `dead_letter.core`, and with `dead-letter convert`.
+  The CLI now treats a directory that has `cur/` and `new/` subdirectories as a
+  Maildir; pass the new `--input-format eml` to convert its `.eml` and `.emlx`
+  files as before, or `--input-format maildir` to require a Maildir. Notes mirror
+  the mail folders and go to `<dir>.markdown` beside the mailbox unless
+  `--output` names another directory outside it. Front matter has a new
+  `source_maildir` field with the folder, `cur` or `new`, flags and keywords.
+  The mailbox is never changed: `--delete-eml` is refused. Symlinks are not
+  followed, and compressed messages fail with `maildir_compressed_message`.
+  `convert_dir()`, MCP, the framework integrations, `dead-letter watch` and
+  bundles do not read Maildir. See
+  [Maildir / Maildir++](docs/reference/contracts-core.md#maildir--maildir).
 - Apple Mail `.emlx` and `.partial.emlx` files convert like `.eml` files in
   `convert()`, `convert_dir()`, `iter_convert_dir()`, `convert_to_bundle()`,
   `dead-letter convert` (also with `--stdout` and on directories) and

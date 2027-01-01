@@ -231,6 +231,11 @@ _NOT_ON_MBOX_PATH = {
     ("dead_letter.core._pipeline", "_collision_safe_bundle_dir"),
     ("dead_letter.core._pipeline", "_write_attachment_parts"),
     ("dead_letter.core._pipeline", "_build_rendered_markdown"),
+    ("dead_letter.core.maildir", "_build_rendered_markdown"),
+    ("dead_letter.core.maildir", "_open_collision_safe_output"),
+    ("dead_letter.core.maildir", "_open_regular_file"),
+    ("dead_letter.core.maildir", "parse_eml_bytes"),
+    ("dead_letter.core.maildir", "serialize_markdown"),
 }
 # Profiled lazy wrappers in _pipeline and the defining modules they forward to.
 _LAZY_PIPELINE_TARGETS = {

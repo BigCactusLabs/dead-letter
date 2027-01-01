@@ -2,7 +2,7 @@
 title: dead-letter Core Conversion Contract
 doc_type: reference
 status: canonical
-last_updated: 2026-12-31
+last_updated: 2027-01-01
 audience:
   - maintainers
   - contributors
@@ -234,6 +234,82 @@ source may hold bytes that were not converted:
     creating a bundle or deleting the source (also with `dry_run=True`).
     `source_handling="copy"` and `source_handling="move"` remain permitted for
     complete `.emlx` files because both preserve the original source bytes.
+
+### Maildir / Maildir++
+
+`convert_maildir(directory, *, output=None, options=None) -> list[ConvertResult]`
+converts every message of a Maildir, with its subfolders.
+`iter_convert_maildir()` takes the same arguments and converts each message only
+when its result is requested. Both are in `dead_letter.core`. Folder names, file
+names and messages are untrusted, and the mailbox is only read, never changed.
+
+Arguments are checked at the call, also by `iter_convert_maildir()`:
+
+- `directory` must hold real `cur/` and `new/` directories, not symlinks or
+  Windows junctions. `tmp/` is optional. A missing path raises
+  `FileNotFoundError`; anything else that is not a Maildir raises `ValueError`.
+  `dead_letter.core.maildir.is_maildir(path)` makes the same check.
+- `delete_eml=True` raises `ValueError`, also with `dry_run=True`.
+- `output` is a directory, by default `<directory>.markdown` beside the Maildir.
+  An existing file, the Maildir itself or a path inside it raises `ValueError`.
+  Directories are created only when a note is written, so a dry run creates none.
+
+Listing rules:
+
+- Every real directory below `directory` that has its own `cur/` and `new/` is a
+  folder: Maildir++ names (`.Work.Projects`), nested directories
+  (`Archive/2025`) and mixtures of both. Links are never followed, and `cur`,
+  `new` and `tmp` are never searched for folders. Unreadable directories are
+  skipped.
+- Messages are the regular files directly in `cur/` and `new/`, whatever their
+  names end in. `tmp/`, names that start with `.`, symlinks, FIFOs and other
+  special files are skipped, and so are the server files beside `cur/`, such as
+  `dovecot-uidlist`.
+- The unique name of a message is its file name up to the first `:2,`, or `;2,`
+  or `!2,`, which Windows and sync tools write instead. When a folder holds one
+  unique name more than once, only one file is converted: one in `cur/` before
+  one in `new/`, then the one whose file name sorts last.
+- Results are ordered by folder path, the top folder first, then by unique name.
+  The listing is taken at the call, and `new/` is read before `cur/`, so a
+  message that a mail client moves meanwhile is not lost.
+
+Each message is opened once, without following a link. A file that vanished or
+was replaced since the listing is a failed result and is not read. One failed
+message never ends the run. Messages are always read as RFC 5322, also when a
+name ends in `.emlx`. A message stored with gzip, bzip2, zstd, xz or LZ4, as
+Dovecot's compression plugin does, fails with
+`error_code="maildir_compressed_message"`; decompress the mailbox first.
+
+In the front matter, `source` is the unique name, and `source_maildir` always
+has four keys:
+
+| Key | Value |
+| --- | --- |
+| `folder` | Folder name with `/` between levels (`Work/Projects`); `""` for the top folder |
+| `subdir` | `cur` or `new` |
+| `flags` | Any of `draft`, `flagged`, `passed`, `replied`, `seen`, `trashed`, in this order |
+| `keywords` | The lowercase keyword letters of the file name, sorted |
+
+Flags and keywords are the letters between the marker and the next comma, so an
+extension such as `,W=100` adds none, and unknown characters are ignored. A name
+without a marker has neither. Folder names are not decoded from IMAP's modified
+UTF-7. With `strip_hidden_text=True`, hidden characters are removed from
+`source` and `folder` and counted in the diagnostics; a `source` with nothing
+left becomes `message`.
+
+Notes mirror the folders without a `cur` or `new` level
+(`Work/Projects/<subject>.md`). Each folder level follows the rules for
+attachment filenames; a folder with no usable name becomes `folder`. A note is
+named after its subject, or `message.md`, never after the source file, with
+`-2`, `-3` and so on for names already taken. A folder whose notes would land
+inside the Maildir, because `output` is a directory above it, fails message by
+message.
+
+Only these two functions and [`dead-letter convert`](contracts-cli.md#maildir-directories)
+read a Maildir. `convert_dir()` and `iter_convert_dir()` do not detect one and
+still convert only the `.eml` and `.emlx` files in it. MCP, the
+[framework integrations](integrations.md), `dead-letter watch` and bundles do
+not support Maildir.
 
 ### Streaming MBOX conversion
 

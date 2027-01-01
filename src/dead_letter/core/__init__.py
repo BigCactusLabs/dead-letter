@@ -12,6 +12,7 @@ if TYPE_CHECKING:
         convert_to_bundle,
         iter_convert_dir,
     )
+    from dead_letter.core.maildir import convert_maildir, iter_convert_maildir
     from dead_letter.core.mbox_archive import ArchiveLimits, convert_mbox_archive
     from dead_letter.core.mbox_import import convert_mbox
     from dead_letter.core.types import (
@@ -27,6 +28,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ArchiveLimits",
+    "convert_maildir",
     "convert_mbox",
     "convert_mbox_archive",
     "AddressEntry",
@@ -43,12 +45,14 @@ __all__ = [
     "convert_stream",
     "convert_to_bundle",
     "iter_convert_dir",
+    "iter_convert_maildir",
 ]
 
 # Defining module of each export. Importing this package must stay cheap: the
 # pipeline pulls in the MIME, HTML and calendar parsers.
 _EXPORT_MODULES = {
     "ArchiveLimits": "mbox_archive",
+    "convert_maildir": "maildir",
     "convert_mbox": "mbox_import",
     "convert_mbox_archive": "mbox_archive",
     "AddressEntry": "types",
@@ -65,6 +69,7 @@ _EXPORT_MODULES = {
     "convert_stream": "_pipeline",
     "convert_to_bundle": "_pipeline",
     "iter_convert_dir": "_pipeline",
+    "iter_convert_maildir": "maildir",
 }
 
 

@@ -2002,6 +2002,7 @@ def _build_pipeline_snapshot(
     _reports: _ReportContext | None = None,
     preserve_stripped_inline_attachments: bool = False,
     preserve_cid_images: bool = False,
+    _source_display_name: str | None = None,
 ) -> tuple[ConvertResult, ParsedEmail, RenderedMarkdown, dict[str, Any] | None, ThreadedContent]:
     """Run normalization once, also returning the pre-render zones.
 
@@ -2013,6 +2014,9 @@ def _build_pipeline_snapshot(
     ``preserve_stripped_inline_attachments`` keeps the attachment of a stripped
     ``cid:`` image (the image itself is still removed, never embedded), and
     ``preserve_cid_images`` keeps the ``cid:`` images so they can be embedded.
+
+    ``_source_display_name`` replaces the file name as the front matter
+    ``source``. It is untrusted, and is cleaned and counted like a header value.
     """
     if parsed is None:
         resolved_source = source.resolve()
@@ -2099,6 +2103,8 @@ def _build_pipeline_snapshot(
                 source_metadata=_clean_source_metadata(parsed.source_metadata, hidden_text_stats),
                 _source_resolved=True,
             )
+        if _source_display_name is not None:
+            _source_display_name = clean_text(_source_display_name, hidden_text_stats, context="header")
     # Name each stripped or surviving reference by the Content-ID it matches
     # in the original inventory, so "CID:" and "%40" spellings remove or keep
     # the right part while unresolved stripped references never acquire a match
@@ -2454,6 +2460,8 @@ def _build_pipeline_snapshot(
     if _reports is None:
         names = _AttachmentNames(parsed.attachment_parts if include_attachment_payloads else None)
         _reports = _ReportContext(ReportBudget(), names)
+    if _source_display_name is not None:
+        rendered.front_matter["source"] = _source_display_name or "message"
     attached_sections = _attached_message_sections(source, options, parsed, hidden_text_stats, _reports)
     if attached_sections:
         rendered.body = "\n\n".join([rendered.body, *attached_sections]).strip()
@@ -2693,11 +2701,15 @@ def _parse_source_bytes(
 
 
 def _clean_source_metadata(metadata: dict[str, Any], stats: HiddenTextStats) -> dict[str, Any]:
-    """Clean the strings of ``source_emlx`` like header values, in new dicts/lists.
+    """Clean the strings of the container metadata like header values, in new dicts/lists.
 
-    A string with nothing left after cleaning is dropped, as an empty one is.
+    A ``source_emlx`` string with nothing left after cleaning is dropped, as an
+    empty one is. ``source_maildir`` keeps its ``folder`` key, also when empty.
     """
     copied = clone_metadata_value(metadata)
+    maildir = copied.get("source_maildir")
+    if isinstance(maildir, dict) and isinstance(folder := maildir.get("folder"), str):
+        maildir["folder"] = clean_text(folder, stats, context="header")
     emlx = copied.get("source_emlx")
     if not isinstance(emlx, dict):
         return copied
@@ -2717,11 +2729,13 @@ def _build_rendered_markdown(
     parsed: ParsedEmail | None = None,
     preserve_stripped_inline_attachments: bool = False,
     preserve_cid_images: bool = False,
+    _source_display_name: str | None = None,
 ) -> tuple[ConvertResult, ParsedEmail, RenderedMarkdown, dict[str, Any] | None]:
     result, parsed, rendered, diagnostics, _threaded = _build_pipeline_snapshot(
         source, options, include_attachment_payloads=include_attachment_payloads, parsed=parsed,
         preserve_stripped_inline_attachments=preserve_stripped_inline_attachments,
         preserve_cid_images=preserve_cid_images,
+        _source_display_name=_source_display_name,
     )
     return result, parsed, rendered, diagnostics
 

@@ -1,0 +1,380 @@
+"""Maildir and Maildir++ conversion through the existing EML pipeline.
+
+The standard library's ``mailbox.Maildir`` is not used: it creates missing
+directories, follows symlinks and blocks on special files. Folder names, file
+names and messages are untrusted, and the mailbox is only ever read.
+"""
+
+from __future__ import annotations
+
+import errno
+import os
+import re
+import stat
+from collections.abc import Generator, Iterator
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import NamedTuple
+
+from dead_letter.core._paths import resolve_path
+from dead_letter.core._pipeline import (
+    _MAX_OUTPUT_SLUG_LENGTH,
+    _admitted_file_failure,
+    _build_rendered_markdown,
+    _convert_error_metadata,
+    _device_safe_name,
+    _is_plain_child_name,
+    _open_collision_safe_output,
+    _parse_options,
+)
+from dead_letter.core.attachments import _sanitize_attachment_filename
+from dead_letter.core.mime import CandidateChangedError, NotRegularFileError, _open_regular_file, parse_eml_bytes
+from dead_letter.core.render import serialize_markdown
+from dead_letter.core.slugs import slugify_subject
+from dead_letter.core.types import ConvertOptions, ConvertResult
+
+COMPRESSED_MESSAGE_CODE = "maildir_compressed_message"
+COMPRESSED_MESSAGE_ERROR = (
+    "Compressed Maildir messages (gzip/bzip2/zstd/xz/lz4) are not supported; decompress first"
+)
+
+# "tmp" holds deliveries in progress; the other two are read as messages.
+# A client moves a message from "new" to "cur", so reading them in this order
+# lists a message that moves meanwhile at least once.
+_MESSAGE_SUBDIRS = ("new", "cur")
+_RESERVED_SUBDIRS = frozenset({*_MESSAGE_SUBDIRS, "tmp"})
+# The standard ":2," and what Windows, NTFS and sync tools write for the colon.
+_INFO_MARKER_RE = re.compile(r"[:;!]2,")
+_FLAG_NAMES = {"D": "draft", "F": "flagged", "P": "passed", "R": "replied", "S": "seen", "T": "trashed"}
+# gzip, zstd, xz and LZ4 frames. None can start a header line.
+_COMPRESSED_MAGIC = (b"\x1f\x8b", b"\x28\xb5\x2f\xfd", b"\xfd7zXZ\x00", b"\x04\x22\x4d\x18")
+# With the start of the first block, or of the end of an empty stream: "BZh" can start a header name.
+_BZIP2_RE = re.compile(rb"BZh[1-9](?:1AY&SY|\x17rE8P\x90)")
+# A name that is not valid UTF-8 is listed with lone surrogates, which no output name may hold.
+_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+_VANISHED_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR, errno.ELOOP, getattr(errno, "EMLINK", errno.ELOOP)})
+
+
+class MaildirName(NamedTuple):
+    """The parts of a Maildir file name: its unique name, standard flags and keyword letters."""
+
+    unique_name: str
+    flags: tuple[str, ...]
+    keywords: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _Folder:
+    path: Path
+    rel_parts: tuple[str, ...]
+    display: str
+    output_parts: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _Message:
+    """One message as it was listed: its paths and identity, never its content."""
+
+    listed: Path
+    resolved: Path
+    identity: tuple[int, int]
+    folder: _Folder
+    subdir: str
+    name: MaildirName
+
+
+def _is_real_dir(path: Path) -> bool:
+    """Whether ``path`` itself is a directory: not a symlink, a Windows junction or unreadable."""
+    try:
+        return stat.S_ISDIR(path.lstat().st_mode) and not path.is_junction()
+    except (OSError, ValueError):
+        return False
+
+
+def _has_message_dirs(directory: Path) -> bool:
+    return all(_is_real_dir(directory / name) for name in _MESSAGE_SUBDIRS)
+
+
+def is_maildir(path: str | Path) -> bool:
+    """Whether ``path`` is a directory with real ``cur`` and ``new`` subdirectories; never raises for a bad path."""
+    try:
+        directory = resolve_path(Path(path).expanduser())
+        return directory.is_dir() and _has_message_dirs(directory)
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def parse_maildir_filename(filename: str) -> MaildirName:
+    """Split a Maildir file name at its first ``2,`` info marker.
+
+    Without a marker, or with nothing before it, the whole name is the unique
+    name and there are no flags. Only the letters up to the next comma count,
+    so an extension such as ``,W=100`` never adds a flag or keyword.
+    """
+    marker = _INFO_MARKER_RE.search(filename)
+    if marker is None or marker.start() == 0:
+        return MaildirName(filename, (), ())
+    info = set(filename[marker.end():].split(",", 1)[0])
+    return MaildirName(
+        filename[:marker.start()],
+        tuple(name for letter, name in _FLAG_NAMES.items() if letter in info),
+        tuple(sorted(letter for letter in info if "a" <= letter <= "z")),
+    )
+
+
+def _folder_segments(rel_parts: tuple[str, ...]) -> list[str]:
+    """Folder name levels: a Maildir++ ``.Work.Projects`` is ``Work`` and ``Projects``."""
+    segments: list[str] = []
+    for part in rel_parts:
+        segments.extend(part[1:].split(".") if part.startswith(".") else [part])
+    return [segment for segment in segments if segment]
+
+
+def _output_parts(rel_parts: tuple[str, ...], segments: list[str]) -> tuple[str, ...]:
+    """Directory names for the output of a folder, each safe as one component on POSIX and Windows."""
+    if not rel_parts:
+        return ()
+    names = (_sanitize_attachment_filename(_SURROGATE_RE.sub("_", segment), fallback="") for segment in segments)
+    return tuple(name for name in names if _is_plain_child_name(name)) or ("folder",)
+
+
+def _make_folder(path: Path, rel_parts: tuple[str, ...]) -> _Folder:
+    segments = _folder_segments(rel_parts)
+    return _Folder(path, rel_parts, "/".join(segments or rel_parts), _output_parts(rel_parts, segments))
+
+
+def _entry_names(directory: Path) -> list[str]:
+    """Names in ``directory``; an unreadable one has none, and a failed listing keeps what it gave."""
+    names: list[str] = []
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                names.append(entry.name)
+    except OSError:
+        pass
+    return names
+
+
+def _find_folders(source_dir: Path) -> list[_Folder]:
+    """Every Maildir folder at or below ``source_dir``, in order, without following links."""
+    folders: list[_Folder] = []
+    pending: list[tuple[Path, tuple[str, ...]]] = [(source_dir, ())]
+    while pending:
+        directory, rel_parts = pending.pop()
+        if _has_message_dirs(directory):
+            folders.append(_make_folder(directory, rel_parts))
+        pending.extend(
+            (directory / name, (*rel_parts, name))
+            for name in _entry_names(directory)
+            if name not in _RESERVED_SUBDIRS and _is_real_dir(directory / name)
+        )
+    return sorted(folders, key=lambda folder: folder.rel_parts)
+
+
+def _list_folder(source_dir: Path, folder: _Folder) -> list[_Message]:
+    """The messages of one folder, one per unique name, ordered by it."""
+    # A message caught between "new" and "cur", or renamed twice by a crashed
+    # client, is listed twice: prefer "cur", then the greatest file name.
+    kept: dict[str, tuple[str, str]] = {}
+    messages: dict[str, _Message] = {}
+    for subdir in _MESSAGE_SUBDIRS:
+        directory = folder.path / subdir
+        for filename in _entry_names(directory):
+            if filename.startswith("."):
+                continue
+            listed = directory / filename
+            try:
+                # Not DirEntry.stat(), which reports st_ino 0 on Windows.
+                info = listed.lstat()
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                name = parse_maildir_filename(filename)
+                # "cur" is listed last, so it replaces an entry kept from "new".
+                previous = kept.get(name.unique_name)
+                if previous is not None and previous[0] == subdir and previous[1] >= filename:
+                    continue
+                resolved = resolve_path(listed)
+                if not resolved.is_relative_to(source_dir):
+                    continue
+            except (OSError, ValueError, RuntimeError):
+                continue
+            kept[name.unique_name] = (subdir, filename)
+            messages[name.unique_name] = _Message(
+                listed, resolved, (info.st_dev, info.st_ino), folder, subdir, name,
+            )
+    return [messages[unique_name] for unique_name in sorted(messages)]
+
+
+def is_inside_maildir(path: Path, source_dir: Path) -> bool:
+    """Whether ``path`` is ``source_dir`` or below it, also through another spelling or a link."""
+    resolved = resolve_path(path)
+    if resolved.is_relative_to(source_dir):
+        return True
+    try:
+        root = os.stat(source_dir)
+    except OSError:
+        return False
+    if not root.st_ino:
+        return False
+    for ancestor in (resolved, *resolved.parents):
+        try:
+            if os.path.samestat(os.stat(ancestor), root):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def default_output_root(source_dir: Path) -> Path:
+    """The directory beside the Maildir that receives the notes when none is given."""
+    return resolve_path(source_dir.parent / f"{source_dir.name}.markdown")
+
+
+def convert_maildir(
+    directory: str | Path,
+    *,
+    output: str | Path | None = None,
+    options: ConvertOptions | None = None,
+) -> list[ConvertResult]:
+    """Convert every message of a Maildir or Maildir++ tree; see ``iter_convert_maildir``."""
+    return list(iter_convert_maildir(directory, output=output, options=options))
+
+
+def iter_convert_maildir(
+    directory: str | Path,
+    *,
+    output: str | Path | None = None,
+    options: ConvertOptions | None = None,
+) -> Iterator[ConvertResult]:
+    """Convert the messages of a Maildir tree one at a time, as they are consumed.
+
+    The arguments are checked and the messages listed before this returns. The
+    notes go to ``output``, by default ``<directory>.markdown`` beside the
+    Maildir, and never inside it. The mailbox is always preserved:
+    ``delete_eml`` raises ValueError. A message that was replaced since the
+    listing, or that is stored compressed, is a per-file failure.
+    """
+    source_dir = resolve_path(Path(directory).expanduser())
+    if not source_dir.exists():
+        raise FileNotFoundError(str(source_dir))
+    if not source_dir.is_dir():
+        raise ValueError(f"Expected a Maildir directory: {source_dir}")
+    if not is_maildir(source_dir):
+        raise ValueError(f"Expected a Maildir directory containing cur/ and new/: {source_dir}")
+    # A copy: the caller may change its options while it consumes the results.
+    opts = replace(options or ConvertOptions())
+    if opts.delete_eml:
+        raise ValueError("--delete-eml is not supported for Maildir; the mailbox is always preserved")
+    output_root = default_output_root(source_dir) if output is None else resolve_path(Path(output).expanduser())
+    if output_root.exists() and not output_root.is_dir():
+        raise ValueError(f"Maildir output must be a directory: {output_root}")
+    if is_inside_maildir(output_root, source_dir):
+        raise ValueError("Maildir output must be a directory outside the source Maildir")
+    messages = [message for folder in _find_folders(source_dir) for message in _list_folder(source_dir, folder)]
+    return _iter_messages(source_dir, messages, output_root, opts)
+
+
+def _iter_messages(
+    source_dir: Path, messages: list[_Message], output_root: Path, options: ConvertOptions,
+) -> Generator[ConvertResult, None, None]:
+    for message in messages:
+        try:
+            result = _convert_message(source_dir, message, output_root, options)
+        except Exception as exc:
+            # One message never ends the run, as in an MBOX import.
+            result = _failure(source_dir, message, options, exc)
+        yield result
+
+
+def _failure(source_dir: Path, message: _Message, options: ConvertOptions, exc: Exception) -> ConvertResult:
+    error: str | None
+    if isinstance(exc, (CandidateChangedError, NotRegularFileError)):
+        error = None
+    elif isinstance(exc, (OSError, ValueError, RuntimeError)):
+        error = str(exc)
+    else:
+        error = f"Message conversion failed ({type(exc).__name__})"
+    failure = _admitted_file_failure(source_dir, message.listed, options, error=error)
+    code, fallback_available, repair_available = _convert_error_metadata(exc)
+    failure.error_code = code
+    failure.plain_text_fallback_available = fallback_available
+    failure.html_repair_available = repair_available
+    return failure
+
+
+def _read_message(source_dir: Path, message: _Message) -> bytes:
+    """Read the admitted file once; raises CandidateChangedError, before any read, if it is another one."""
+    try:
+        with _open_regular_file(message.listed, nofollow=True) as (handle, opened):
+            if (
+                (message.identity[1] != 0 and (opened.st_dev, opened.st_ino) != message.identity)
+                or resolve_path(message.listed) != message.resolved
+                or not message.resolved.is_relative_to(source_dir)
+            ):
+                raise CandidateChangedError(f"Cannot verify the admitted source file: {message.listed}")
+            return handle.read()
+    except OSError as exc:
+        if exc.errno in _VANISHED_ERRNOS:
+            raise CandidateChangedError(f"Cannot verify the admitted source file: {message.listed}") from exc
+        raise
+
+
+def _is_compressed(raw: bytes) -> bool:
+    """Whether the stored message is compressed, as Dovecot's zlib plugin does without renaming it."""
+    return raw.startswith(_COMPRESSED_MAGIC) or _BZIP2_RE.match(raw) is not None
+
+
+def _convert_message(
+    source_dir: Path, message: _Message, output_root: Path, options: ConvertOptions,
+) -> ConvertResult:
+    raw = _read_message(source_dir, message)
+    if _is_compressed(raw):
+        failure = _admitted_file_failure(source_dir, message.listed, options, error=COMPRESSED_MESSAGE_ERROR)
+        failure.error_code = COMPRESSED_MESSAGE_CODE
+        return failure
+    # Always RFC 5322, whatever suffix the file name ends in.
+    parsed = parse_eml_bytes(
+        raw, source=message.listed, _source_resolved=True,
+        **_parse_options(options, include_attachment_payloads=False),
+    )
+    del raw
+    parsed.source_metadata = {
+        "source_maildir": {
+            "folder": message.folder.display,
+            "subdir": message.subdir,
+            "flags": list(message.name.flags),
+            "keywords": list(message.name.keywords),
+        },
+    }
+    result, _parsed, rendered, _diagnostics = _build_rendered_markdown(
+        message.listed, options, include_attachment_payloads=False, parsed=parsed,
+        _source_display_name=message.name.unique_name,
+    )
+    markdown = serialize_markdown(rendered)
+    markdown.encode("utf-8")  # Fails before a file is created, and also in a dry run.
+    result.source = message.listed
+
+    target_dir = output_root.joinpath(*message.folder.output_parts)
+    if is_inside_maildir(target_dir, source_dir):
+        # With an output above the Maildir, a folder name can lead back into it.
+        raise ValueError(f"Maildir output must be outside the source Maildir: {target_dir}")
+    if not options.dry_run:
+        result.output = _write_note(target_dir, result.subject, markdown)
+    return result
+
+
+def _write_note(target_dir: Path, subject: str, markdown: str) -> Path:
+    # Never named after the source file: a Maildir name can hold ":" and other
+    # characters that Windows rejects.
+    slug = slugify_subject(subject, fallback="")[:_MAX_OUTPUT_SLUG_LENGTH].rstrip("-")
+    handle, created = _open_collision_safe_output(target_dir / f"{_device_safe_name(slug or 'message')}.md")
+    try:
+        with handle:
+            handle.write(markdown)
+    except BaseException:
+        try:
+            created.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    return resolve_path(created)
