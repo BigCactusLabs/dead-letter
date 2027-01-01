@@ -6,7 +6,7 @@ import re
 from bisect import bisect_left
 from dataclasses import dataclass
 from html import unescape
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import html_to_markdown
 from html_to_markdown import ConversionOptions, convert
@@ -1335,6 +1335,7 @@ def convert_html_to_markdown(
     warnings: list[dict[str, str]] | None = None,
     parsed_tree: LexborHTMLParser | None = None,
     fallback_used: list[bool] | None = None,
+    backend: Literal["html_to_markdown", "lexbor"] = "html_to_markdown",
 ) -> str:
     """Convert sanitized HTML to Markdown using dead-letter's stable options.
 
@@ -1362,7 +1363,19 @@ def convert_html_to_markdown(
     every character escaped that could be markup. A link stays one link with
     the same label: the brackets of a label are escaped where they could end it
     early or start another link.
+
+    ``backend="lexbor"`` opts in to the prototype serializer in
+    ``_lexbor_markdown`` instead. Nothing in dead-letter selects it yet. Any
+    other name raises ``ValueError``.
     """
+    if backend not in ("html_to_markdown", "lexbor"):
+        raise ValueError(f"Unsupported HTML-to-Markdown backend: {backend!r}")
+    if backend == "lexbor":
+        from dead_letter.core._lexbor_markdown import serialize_html_to_markdown
+
+        return serialize_html_to_markdown(
+            html, warnings=warnings, parsed_tree=parsed_tree, fallback_used=fallback_used
+        )
     # HTML input preprocessing reads every CR and CRLF as LF; the converter's
     # parser does not, and would carry a raw CR into the Markdown.
     if "\r" in html:
