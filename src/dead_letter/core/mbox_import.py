@@ -230,7 +230,11 @@ def _convert_record(
                 created.unlink(missing_ok=True)
             except OSError:
                 pass
-        if not isinstance(exc, Exception) or isinstance(exc, reraise):
+        if (
+            not isinstance(exc, Exception)
+            or isinstance(exc, reraise)
+            or (ImportError in reraise and isinstance(exc, OSError) and exc.errno == errno.ENOMEM)
+        ):
             raise
         code, _fallback, _repair = _convert_error_metadata(exc)
         if isinstance(exc, OSError) and exc.errno in (

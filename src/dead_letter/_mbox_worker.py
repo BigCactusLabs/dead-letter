@@ -289,7 +289,9 @@ def run(request_path: Path, budgets: dict[str, int] | None = None,
         bundles=request["bundles"], unescape=request["unescape"], archive=request.get("archive"),
         # Under a memory budget an allocation failure is a resource-limit
         # outcome for the parent to report, not an ordinary conversion error.
-        reraise=(MemoryError,) if memory_budget else (),
+        # Deferred dependency import failures also remain worker failures
+        # rather than per-message conversion errors.
+        reraise=(MemoryError, ImportError) if memory_budget else (ImportError,),
     )
     if watch is not None and watch.seen:
         raise _MemoryLimit

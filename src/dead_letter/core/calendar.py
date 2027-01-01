@@ -21,13 +21,14 @@ def __getattr__(name: str) -> Any:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     from icalendar import Calendar
 
-    globals()[name] = Calendar
-    return Calendar
+    return globals().setdefault(name, Calendar)
 
 
 def _calendar_class() -> Any:
     """This module's ``Calendar``, including a replacement set on the module."""
-    return globals().get("Calendar") or __getattr__("Calendar")
+    if "Calendar" in globals():
+        return globals()["Calendar"]
+    return __getattr__("Calendar")
 
 
 def _without_invisible_text(raw: str, stats: HiddenTextStats) -> str:

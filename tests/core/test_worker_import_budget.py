@@ -165,6 +165,57 @@ def test_replaced_calendar_class_is_used(monkeypatch: pytest.MonkeyPatch) -> Non
     assert calendar.summarize_calendar_parts([raw]) == ["Planning"]
     monkeypatch.setattr(calendar, "Calendar", Unreadable)
     assert calendar.summarize_calendar_parts([raw]) == []
+    monkeypatch.setattr(calendar, "Calendar", None)
+    assert calendar.summarize_calendar_parts([raw]) == []
+    assert calendar.Calendar is None
+
+
+@pytest.mark.parametrize(
+    ("exc_expr", "expected_status", "expected_watch_seen"),
+    [
+        ("ImportError('missing native ext')", 1, False),
+        ("OSError(errno.ENOMEM, 'cannot allocate memory')", 1, False),
+        ("MemoryError('out of memory')", _mbox_worker.EXIT_MEMORY_LIMIT, True),
+    ],
+)
+def test_worker_deferred_import_failures_preserve_failure_classification(
+    tmp_path: Path, exc_expr: str, expected_status: int, expected_watch_seen: bool,
+) -> None:
+    source = tmp_path / "html.eml"
+    source.write_bytes(HTML_EML)
+    digest = hashlib.sha256(HTML_EML).hexdigest()
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps({
+        "record": {"index": 1, "envelope_offset": 0, "message_offset": 0, "end_offset": len(HTML_EML),
+                   "sha256": digest, "path": str(source)},
+        "archive_name": "mail.mbox", "archive": None, "options": {"dry_run": True}, "bundles": False,
+        "unescape": "preserve",
+    }), encoding="utf-8")
+    (tmp_path / "artifacts").mkdir()
+    code = (
+        "import errno, json, sys\n"
+        "from pathlib import Path\n"
+        "from dead_letter import _mbox_worker\n"
+        "class FailSelectolax:\n"
+        "    def find_spec(self, fullname, path, target=None):\n"
+        "        if fullname == 'selectolax' or fullname.startswith('selectolax.'):\n"
+        f"            raise {exc_expr}\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, FailSelectolax())\n"
+        "watch = _mbox_worker._MemoryErrorWatch()\n"
+        "with watch:\n"
+        "    try:\n"
+        "        status = _mbox_worker.run(Path(sys.argv[1]), budgets={'memory_mib': 512}, watch=watch)\n"
+        "    except (MemoryError, _mbox_worker._MemoryLimit):\n"
+        "        status = _mbox_worker.EXIT_MEMORY_LIMIT\n"
+        "    except Exception:\n"
+        "        status = 1\n"
+        "print(json.dumps({'status': status, 'watch_seen': watch.seen, 'receipt': (Path(sys.argv[1]).parent / 'receipt.json').exists()}))\n"
+    )
+    outcome = _run_isolated(code, str(request))
+    assert outcome["status"] == expected_status
+    assert outcome["watch_seen"] is expected_watch_seen
+    assert outcome["receipt"] is False
 
 
 @pytest.mark.parametrize(("name", "module"), LAZY_HELPERS.items())

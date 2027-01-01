@@ -1048,11 +1048,17 @@ def _traced(spec: dict[str, Any]) -> dict[str, Any]:
         operation = _single_operation(spec)
         root = Path(spec["output"])
         root.mkdir()
+        # Warm lazy imports before tracing, matching _trial_single.
+        operation(root / "warmup")
 
         def run() -> Any:
             operation(root / "traced")
     else:
-        for name in (_IMPORT, _ISOLATION, _RESUME):
+        for name in (
+            _IMPORT, _ISOLATION, _RESUME, _HTML, _HTML_CONVERSATION,
+            "dead_letter.core.hidden_text", "dead_letter.core.image_filter",
+            "dead_letter.core.sanitize", "dead_letter.core.calendar",
+        ):
             import_module(name)
 
         def run() -> Any:
@@ -1142,10 +1148,10 @@ class Workspace:
 
 
 def import_probe() -> dict[str, float]:
-    """Start-up cost of a fresh isolated interpreter that imports the converter."""
+    """Start-up cost of a fresh isolated interpreter that imports the worker's converter modules."""
     code = (
         "import json,time; started=time.perf_counter(); "
-        "import dead_letter.core.mbox_import, dead_letter.core.mbox_isolation; "
+        "import dead_letter.core.mbox_import, dead_letter.core.report; "
         "print(json.dumps(time.perf_counter()-started))"
     )
     started = time.perf_counter()

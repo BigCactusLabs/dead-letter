@@ -221,7 +221,6 @@ def test_hooks_keep_signatures_and_are_removed(mode: str) -> None:
 _UNHOOKED = {
     ("dead_letter.core.calendar", "clean_text"),  # calendar_summary
     ("dead_letter.core.render", "clean_text"),  # render_markdown
-    ("dead_letter.core.mime", "strip_hidden_html"),  # MIME body selection
     ("dead_letter.core.mbox_import", "BytesParser"),  # takeout_header_values
     ("dead_letter.core.mbox_import", "read_with_mailparser"),  # takeout_header_values
 }
@@ -232,16 +231,28 @@ _NOT_ON_MBOX_PATH = {
     ("dead_letter.core._pipeline", "_write_attachment_parts"),
     ("dead_letter.core._pipeline", "_build_rendered_markdown"),
 }
+# Profiled lazy wrappers in _pipeline and the defining modules they forward to.
+_LAZY_PIPELINE_TARGETS = {
+    "sanitize_html": "dead_letter.core.sanitize",
+    "may_contain_hidden_html": "dead_letter.core.hidden_text",
+    "strip_hidden_html": "dead_letter.core.hidden_text",
+    "filter_images_with_remaining_cids": "dead_letter.core.image_filter",
+    "segment_html_conversation": "dead_letter.core.html_conversation",
+    "html_to_markdown": "dead_letter.core.html",
+}
 
 
-def test_every_binding_a_caller_can_use_is_hooked_or_listed() -> None:
-    """A new ``from x import sanitize_html`` must not silently lose its time."""
+def _find_unhooked_bindings() -> set[tuple[str, str]]:
     hooks = bench.hooks_for("direct", "fresh")
     hooked = defaultdict(set)
     for hook in hooks:
         owner, name = bench.resolve_target(hook)
         if isinstance(owner, ModuleType):
-            hooked[id(getattr(owner, name))].update((hook.module, attr) for attr in (name, *hook.aliases))
+            bindings = [(hook.module, attr) for attr in (name, *hook.aliases)]
+            hooked[id(getattr(owner, name))].update(bindings)
+            if hook.module == "dead_letter.core._pipeline" and name in _LAZY_PIPELINE_TARGETS:
+                target_mod = importlib.import_module(_LAZY_PIPELINE_TARGETS[name])
+                hooked[id(getattr(target_mod, name))].update(bindings)
     unhooked = set()
     for module_name, module in list(sys.modules.items()):
         if not module_name.startswith("dead_letter.core.") or module is None:
@@ -251,7 +262,19 @@ def test_every_binding_a_caller_can_use_is_hooked_or_listed() -> None:
             # The defining module itself matters only when it calls the function.
             if known and (module_name, name) not in known and getattr(value, "__module__", None) != module_name:
                 unhooked.add((module_name, name))
-    assert unhooked <= _UNHOOKED | _NOT_ON_MBOX_PATH
+    return unhooked
+
+
+def test_every_binding_a_caller_can_use_is_hooked_or_listed() -> None:
+    """A new ``from x import sanitize_html`` must not silently lose its time."""
+    assert _find_unhooked_bindings() <= _UNHOOKED | _NOT_ON_MBOX_PATH
+
+
+def test_binding_guard_catches_unhooked_direct_alias_of_lazy_helper(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dead_letter.core import html as html_mod, render as render_mod
+
+    monkeypatch.setattr(render_mod, "_test_direct_html_to_markdown", html_mod.html_to_markdown, raising=False)
+    assert ("dead_letter.core.render", "_test_direct_html_to_markdown") in _find_unhooked_bindings()
 
 
 def test_hooks_do_not_change_output(tmp_path: Path) -> None:
