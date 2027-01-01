@@ -24,6 +24,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Hidden-text HTML pre-check (`may_contain_hidden_html`) now detects negative
+  later components in `margin` shorthand declarations (for example
+  `margin: 0 -9999px` or `margin: 0 calc(...)`), overlapping color declarations
+  preceded by a decoy `color:` token or attribute, and non-ASCII whitespace such
+  as `U+00A0` before unquoted legacy HTML color attributes, closing three
+  hidden-text stripping bypasses while preserving linear-time bounds.
 - Claude plugin 0.5.1 (pinning `dead-letter[mcp]==0.6.0`) removes
   `UV_PROJECT_ENVIRONMENT` from `plugin/.mcp.json` and restores
   `uv run --frozen --isolated --project ${CLAUDE_PLUGIN_ROOT} dead-letter-mcp`
@@ -34,6 +40,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Performance optimizations across MBOX and MIME processing (no public API or
+  output-format changes): chunked body framing and replay in `_frame_mbox`,
+  doubling-window header splitting and single-pass strict base64 validation in
+  `_mime_stub`, literal-triggered hidden-text pre-checking (also closing a
+  quadratic `inset-` repetition slowdown), and deferred `icalendar`, HTML,
+  hidden-text, and parent-isolation imports in fresh MBOX workers and plain-text
+  conversions.
 - MCP `convert_eml` with `output_path` returns the rendered Markdown directly
   from memory instead of reading the written output file back from disk,
   removing the redundant disk read and write-to-read race window.

@@ -41,7 +41,8 @@ _REFERENCE_RE = re.compile(
     r"|visibility\s*:\s*collapse"
     r"|mso-hide"
     r"|opacity\s*:"
-    r"|(?<![\w-])(?:left|top|margin(?:-left|-top)?)\s*:\s*(?:-|[a-z]+\()"
+    r"|(?<![\w-])(?:left|top|margin(?:-left|-top))\s*:\s*(?:-|[a-z]+\()"
+    r"|(?<![\w-])margin\s*:[^;\"'<>}:(\\/-]*+[-(\\/]"
     r"|scale|matrix(?:3d)?\(|(?<![\w-])translate(?:[xyz]|3d)?\s*\(|(?<![\w-])translate\s*:"
     r"|(?:zoom|(?:-webkit-)?filter|(?:-webkit-)?mask(?:-image)?|-webkit-text-fill-color|content-visibility|inset(?:-[a-z-]+)?)\s*:"
     r"|\bclip(?:-path)?\b"
@@ -253,12 +254,46 @@ def test_false_means_the_walk_is_a_no_op_on_synthetic_documents() -> None:
 @pytest.mark.parametrize("unit", [
     'style="a:1" ', 'style="', "style='", 'style="/" ', "style ", "scal", "clip_", "eclipse ", "color:", "color ",
     "color=red ", "background ", "text ", "link", "inset-", "inset ", "xleft:a", "left:a", "left ", "margin-left:a",
-    "translate", "hidden_", "font ", "opacity ", "<t", "<title_", "currentcolors", "/", " ", DOTTED_I, DOTTED_I + "left:a",
+    "margin:0 0 ", "margin:", "translate", "hidden_", "font ", "opacity ", "<t", "<title_", "currentcolors", "/", " ",
+    DOTTED_I, DOTTED_I + "left:a",
 ])
 def test_benign_repetition_takes_linear_time(unit: str) -> None:
     html = "<p>" + unit * 100_000
     _found, elapsed = reference_seconds(lambda: may_contain_hidden_html(html), repeats=1)
     assert elapsed < 1.0
+
+
+# --- Security regressions surfaced by cross-family review (H1-H3) --------
+
+
+@pytest.mark.parametrize("html", [
+    '<p style="margin:0 -9999px">SAMPLE</p>',
+    '<p style="margin:0 0 0 -9999px">SAMPLE</p>',
+    '<p style="margin:0 calc(0px - 9999px)">SAMPLE</p>',
+    "<style>p{margin:0 -9999px}</style><p>SAMPLE</p>",
+    "<style>p{margin:/*:*/ 0 -9999px}</style><p>SAMPLE</p>",
+    "<style>p{color:#0000}</style><p>SAMPLE</p>color:",
+    "<body id=color:x text=red bgcolor=red>SAMPLE</body>",
+    '<body text=\u00a0red bgcolor="#00ed00">SAMPLE</body>',
+    '<body text="\u00a0red" bgcolor="#00ed00">SAMPLE</body>',
+    '<body text=\x0bred bgcolor="#00ed00">SAMPLE</body>',
+])
+def test_hidden_precheck_closes_shorthand_overlap_and_nbsp_bypasses(html: str) -> None:
+    from dead_letter.core import convert_bytes
+
+    assert may_contain_hidden_html(html) is True
+    assert _walk(html) == (True, 1)
+    eml = (
+        "From: a@example.test\r\nTo: b@example.test\r\nSubject: s\r\n"
+        "MIME-Version: 1.0\r\nContent-Type: text/html; charset=utf-8\r\n\r\n" + html
+    ).encode("utf-8")
+    out = convert_bytes(eml)
+    assert out.success
+    assert "SAMPLE" not in out.markdown
+
+
+def test_benign_positive_margin_shorthand_stays_ruled_out() -> None:
+    assert not may_contain_hidden_html('<p style="margin:0; margin:10px 20px; margin:0 auto">Hello</p>')
 
 
 @pytest.mark.parametrize("name", ["style", "opacity", "left", "left:", "translate", "inset", "color", "display:"])

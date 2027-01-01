@@ -422,3 +422,80 @@ def test_source_truncated_mid_body_fails_closed(monkeypatch, tmp_path):
             stream.truncate(len(one) + 200_000)
         with pytest.raises(MboxFormatError, match="ended before its original size"):
             next(frames)
+
+
+@pytest.mark.parametrize("unescape", DIALECTS)
+def test_replay_cancellation_fires_on_final_chunk(monkeypatch, tmp_path, unescape):
+    source = tmp_path / "archive.mbox"
+    source.write_bytes(mail(b"x\n" * 1000, unescape))
+    armed = {"replay": False, "cancelled": False}
+
+    def after(kind, count):
+        if armed["replay"] and count > 0 and kind == "read":
+            armed["cancelled"] = True
+
+    observe(monkeypatch, source, after)
+    with closing(framer._frame_mbox(
+        source, unescape=unescape,
+        cancel_requested=lambda: armed["cancelled"],
+        defer=lambda _index: True,
+    )) as frames:
+        _record, materialize = next(frames)
+        assert materialize is not None
+        armed["replay"] = True
+        with pytest.raises(MboxCancelled):
+            materialize()
+
+
+def test_replay_cancellation_fires_after_empty_speculative_read_before_long_readline(monkeypatch, tmp_path):
+    source = tmp_path / "archive.mbox"
+    source.write_bytes(mail(b"a" * 70_000 + b"\n", "mboxrd"))
+    armed = {"replay": False, "cancelled": False}
+    events: list[str] = []
+
+    def after(kind, count):
+        if armed["replay"] and count > 0:
+            events.append(kind)
+            if kind == "read":
+                armed["cancelled"] = True
+
+    observe(monkeypatch, source, after)
+    with closing(framer._frame_mbox(
+        source, unescape="mboxrd",
+        cancel_requested=lambda: armed["cancelled"],
+        defer=lambda _index: True,
+    )) as frames:
+        _record, materialize = next(frames)
+        assert materialize is not None
+        armed["replay"] = True
+        with pytest.raises(MboxCancelled):
+            materialize()
+    # Two header readlines followed by the speculative body read; must stop
+    # right there instead of falling through to the 70 KiB fallback readline.
+    assert events == ["readline", "readline", "read"]
+
+
+@pytest.mark.parametrize("unescape", ["mboxcl", "mboxcl2"])
+def test_length_framed_body_never_evaluates_envelope_regex(monkeypatch, tmp_path, unescape):
+    source = tmp_path / "archive.mbox"
+    short_postmark = b"From inside@example.test Thu Jun 11 00:38:38 2020\n"
+    long_postmark = b"From long@example.test Thu Jun 11 00:38:38 2020 remote from " + b"r" * 5_000 + b"\n"
+    body = long_postmark + short_postmark + b"plain line\n"
+    source.write_bytes(mail(body, "mboxcl2") + mail(b"second\n", "mboxcl2"))
+    checked: list[bytes] = []
+    real_envelope = framer._ENVELOPE
+
+    class SpyEnvelope:
+        def fullmatch(self, data, *args):
+            checked.append(data[args[0]:args[1]] if args else data)
+            return real_envelope.fullmatch(data, *args)
+
+    monkeypatch.setattr(framer, "_ENVELOPE", SpyEnvelope())
+    with closing(framer._frame_mbox(source, unescape=unescape)) as frames:
+        records = [record for record, _ in frames]
+    assert len(records) == 2
+    assert all(r.error_code is None and r.framing_diagnostic is None for r in records)
+    assert long_postmark not in checked
+    assert short_postmark not in checked
+    # Only the actual outer record boundaries (and _framed_end validation) may be checked.
+    assert all(item == POSTMARK for item in checked)

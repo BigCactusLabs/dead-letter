@@ -214,7 +214,7 @@ _HIDDEN_TRIGGERS: tuple[tuple[str, re.Pattern[str] | None], ...] = tuple(
         ("content-visibility", r"\s*:"),
         ("left", r"(?<![\w-]left)" + _OFFSET_TAIL),
         ("top", r"(?<![\w-]top)" + _OFFSET_TAIL),
-        ("margin", r"(?<![\w-]margin)(?:-left|-top)?" + _OFFSET_TAIL),
+        ("margin", r"(?<![\w-]margin)(?:(?:-left|-top)" + _OFFSET_TAIL + r"|\s*:[^;\"'<>}:(\\/-]*+[-(\\/])"),
         ("text-indent", _OFFSET_TAIL),
         ("scale", ""),
         ("matrix", r"(?:3d)?\("),
@@ -267,7 +267,9 @@ _COLOR_DECL_RE = re.compile(
     r"(?<![\w-])(?:(background(?:-color|-image)?)|color)\s*:\s*([^;\"'<>]{1,200})"
     # An attribute value, then the character after it: the pre-check uses the
     # value only when that character shows it is complete (see _colors_may_hide).
-    r"|(?<![\w-])(bgcolor|color|text|link)\s*=\s*([\"']?)([^\"'\s>&]{0,64})(.?)",
+    # HTML attribute tokenization uses ASCII whitespace only; \s would swallow
+    # U+00A0 that Lexbor keeps in an unquoted legacy colour value.
+    r"|(?<![\w-])(bgcolor|color|text|link)[ \t\n\f\r]*=[ \t\n\f\r]*([\"']?)([^\"' \t\n\f\r>&]{0,64})(.?)",
     re.IGNORECASE | re.DOTALL,
 )
 

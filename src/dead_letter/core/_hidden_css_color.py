@@ -474,11 +474,13 @@ def _colors_may_hide(html: str, folded: str) -> bool:
     backgrounds: set[Color] = set()
     end = 0
     for name in _COLOR_NAME_RE.finditer(folded):
-        if name.start() < end:
-            continue  # inside the value of the previous declaration
         declaration = _COLOR_DECL_RE.match(html, name.start())
         if declaration is None:
             continue
+        if name.start() < end:
+            # An earlier bogus declaration (e.g. id=color:x or trailing "color:")
+            # overlapped a genuine color declaration; defer safely to the walk.
+            return True
         end = declaration.end()
         bg_prop, css_value, attr_name, quote, attr_value, after = declaration.groups("")
         if attr_name:

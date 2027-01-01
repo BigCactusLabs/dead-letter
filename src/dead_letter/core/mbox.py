@@ -401,6 +401,7 @@ def _frame_mbox(
                                 _read_whole_lines(stream, position, wanted) if unquotes
                                 else stream.read(wanted)
                             )
+                            _raise_if_cancelled(cancel_requested)
                             if chunk:
                                 position += len(chunk)
                                 hasher.update(chunk)
@@ -409,6 +410,7 @@ def _frame_mbox(
                         # An admitted record has only complete lines within the
                         # line limit, so these reads repeat the framing reads.
                         line = stream.readline(min(limits.max_line_bytes + 1, end - position))
+                        _raise_if_cancelled(cancel_requested)
                         if not line:
                             raise MboxFormatError("MBOX changed during import; use an immutable export and rerun")
                         position += len(line)
@@ -459,10 +461,10 @@ def _frame_mbox(
                 offset += len(fragment)
                 complete_line = fragment.endswith(b"\n")
                 envelope = (
-                    line_start and fragment.startswith(b"From ")
+                    line_start and (record_end is None or start == record_end)
+                    and fragment.startswith(b"From ")
                     and len(fragment) <= limits.max_line_bytes
                     and bool(_ENVELOPE.fullmatch(fragment))
-                    and (record_end is None or start == record_end)
                 )
                 if record_end is not None and start == record_end:
                     if fragment and not envelope:
