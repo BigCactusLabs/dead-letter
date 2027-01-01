@@ -6,6 +6,7 @@ the byte count and the plist included, is untrusted.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -18,12 +19,19 @@ MAX_EMLX_PLIST_BYTES = 1_048_576
 MAX_EMLX_REMOTE_ID_CHARS = 512
 MAX_EMLX_MAILBOX_CHARS = 1024
 
-_BLANK = b" \t\r\n"
 _BOM = b"\xef\xbb\xbf"
-_PLIST_END = b"</plist>"
+_BLANK_RE = re.compile(rb"[ \t\r\n]*")
+# A valid XML plist prolog/root opener at the current offset (no leading junk).
+_XML_DOC_AT_RE = re.compile(rb"(?:<\?|<!--|<!DOCTYPE(?=[ \t\r\n])|<plist(?=[ \t\r\n/>]))")
+# Earliest plausible plist document start after leading stray bytes.
+_XML_DOC_SEARCH_RE = re.compile(rb"<\?xml(?=[ \t\r\n])|<!DOCTYPE(?=[ \t\r\n])|<plist(?=[ \t\r\n/>])")
+_CLOSE_PLIST_RE = re.compile(rb"</plist[ \t\r\n]*>")
+_MISC_AFTER_RE = re.compile(rb"<!--|<\?(?!xml(?=[ \t\r\n]))")
+_EXPAT_CHUNK_BYTES = 16_384
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
-# The first and last whole second of the years 0001 to 9999.
-_MIN_TIMESTAMP, _MAX_TIMESTAMP = -62_135_596_800, 253_402_300_799
+# Inclusive start of year 0001 and exclusive start of year 10000 (keeps fractional
+# seconds inside 9999-12-31T23:59:59.xxxxxx UTC).
+_MIN_TIMESTAMP, _MAX_TIMESTAMP_EXCLUSIVE = -62_135_596_800, 253_402_300_800
 # The documented single-bit Apple Mail MessageFlags, in bit order.
 _MESSAGE_FLAGS = (
     (1 << 0, "read"),
@@ -37,6 +45,10 @@ _MESSAGE_FLAGS = (
 _ERROR_MESSAGES = {
     "emlx_invalid_length": "The .emlx file does not start with a valid message byte count",
     "emlx_truncated": "The .emlx file is shorter than its declared message byte count",
+    "delete_ambiguous_emlx_unsupported": (
+        "Cannot delete .emlx source file with unexplained or unverified trailing bytes; "
+        "convert without deletion and inspect the source"
+    ),
 }
 
 
@@ -48,6 +60,10 @@ class EmlxFormatError(ValueError):
         self.code = code
 
 
+class _StopXmlScan(Exception):
+    """Internal control-flow sentinel to halt expat scanning immediately."""
+
+
 @dataclass(frozen=True, slots=True)
 class EmlxUnwrapResult:
     """The RFC 5322 message of an ``.emlx`` file and the allowlisted facts of its plist."""
@@ -55,6 +71,7 @@ class EmlxUnwrapResult:
     message_bytes: bytes
     metadata: dict[str, Any]
     defects: tuple[PartDefect, ...]
+    framing_unsafe_to_delete: bool = False
 
 
 def is_emlx_path(path: Path) -> bool:
@@ -82,7 +99,7 @@ def unwrap_emlx(raw: bytes, *, source_name: str) -> EmlxUnwrapResult:
             "Partial .emlx file may omit undownloaded message content or attachments; "
             "external Attachments directories are not read",
         ))
-    plist_bytes, has_stray_bytes = _plist_document(raw[body_end:])
+    plist_bytes, has_stray_bytes, framing_unsafe_to_delete = _extract_plist_document(raw, body_end)
     if has_stray_bytes:
         defects.append(_defect(
             "emlx_trailing_bytes", "Unexpected bytes appeared outside the declared .emlx message length and plist",
@@ -95,7 +112,12 @@ def unwrap_emlx(raw: bytes, *, source_name: str) -> EmlxUnwrapResult:
         ))
     else:
         metadata.update(_allowed_metadata(plist))
-    return EmlxUnwrapResult(raw[body_start:body_end], metadata, tuple(defects))
+    return EmlxUnwrapResult(
+        raw[body_start:body_end],
+        metadata,
+        tuple(defects),
+        framing_unsafe_to_delete=framing_unsafe_to_delete,
+    )
 
 
 def _defect(code: str, message: str) -> PartDefect:
@@ -116,21 +138,175 @@ def _message_span(raw: bytes) -> tuple[int, int]:
     return start, start + byte_count
 
 
-def _plist_document(tail: bytes) -> tuple[bytes, bool]:
-    """The plist after the message (empty if there is none), and whether other bytes surround it."""
-    tail = tail.lstrip(_BLANK).removeprefix(_BOM).lstrip(_BLANK)
-    starts = [index for marker in (b"<?xml", b"<plist") if (index := tail.find(marker)) >= 0]
-    if not starts:
-        return b"", bool(tail)
-    start = min(starts)
-    end = tail.find(_PLIST_END, start)
-    if end < 0:
-        return tail[start:], start > 0
-    end += len(_PLIST_END)
-    return tail[start:end], start > 0 or bool(tail[end:].strip(_BLANK))
+def _skip_blank(raw: bytes, offset: int) -> int:
+    match = _BLANK_RE.match(raw, offset)
+    assert match is not None
+    return match.end()
 
 
-def _load_plist(document: bytes) -> dict[Any, Any] | None:
+def _has_trailing_after_last_close(raw: bytes, doc_start: int) -> bool:
+    close_idx = raw.rfind(b"</plist", doc_start)
+    if close_idx < 0:
+        return False
+    close_match = _CLOSE_PLIST_RE.match(raw, close_idx)
+    if close_match is None:
+        return False
+    return _skip_blank(raw, close_match.end()) < len(raw)
+
+
+def _extract_plist_document(raw: bytes, body_end: int) -> tuple[bytes | None, bool, bool]:
+    """Locate and frame the trailing XML plist without copying oversized tails.
+
+    Returns ``(document_bytes_or_none, has_stray_bytes, framing_unsafe_to_delete)``.
+    ``document_bytes_or_none`` is sliced only when the framed XML has a genuine
+    ``<plist>`` root containing one ``<dict>`` child, has no entity declarations,
+    and fits within ``MAX_EMLX_PLIST_BYTES``.
+    """
+    total_len = len(raw)
+    pos = _skip_blank(raw, body_end)
+    if raw.startswith(_BOM, pos):
+        pos = _skip_blank(raw, pos + len(_BOM))
+    if pos == total_len:
+        return None, False, False
+
+    if _XML_DOC_AT_RE.match(raw, pos) is not None:
+        doc_start = pos
+        has_leading_junk = False
+    else:
+        has_leading_junk = True
+        found = _XML_DOC_SEARCH_RE.search(raw, pos)
+        if found is None:
+            return None, True, True
+        doc_start = found.start()
+
+    import xml.parsers.expat as expat  # Loads XML parser only when an .emlx tail is non-empty.
+
+    mv = memoryview(raw)
+    max_end = min(total_len, doc_start + MAX_EMLX_PLIST_BYTES)
+    parser = expat.ParserCreate()
+    depth = 0
+    root_name: str | None = None
+    root_children: list[str] = []
+    root_closed = False
+    entity_seen = False
+    doc_end_rel: int | None = None
+    junk_after = False
+    syntax_error_code: int | None = None
+    oversized = False
+
+    def _start_element(name: str, _attrs: dict[str, str]) -> None:
+        nonlocal depth, root_name
+        depth += 1
+        if depth == 1:
+            root_name = name
+        elif depth == 2 and len(root_children) < 2:
+            root_children.append(name)
+
+    def _end_element(_name: str) -> None:
+        nonlocal depth, root_closed
+        depth -= 1
+        if depth == 0:
+            root_closed = True
+
+    def _default_handler(_data: str) -> None:
+        nonlocal doc_end_rel
+        if root_closed and doc_end_rel is None:
+            doc_end_rel = parser.CurrentByteIndex
+
+    def _reject_entity(*_args: Any) -> Any:
+        nonlocal entity_seen
+        entity_seen = True
+        raise _StopXmlScan()
+
+    parser.StartElementHandler = _start_element
+    parser.EndElementHandler = _end_element
+    parser.DefaultHandler = _default_handler
+    parser.EntityDeclHandler = _reject_entity
+    parser.UnparsedEntityDeclHandler = _reject_entity
+    parser.ExternalEntityRefHandler = _reject_entity
+
+    feed_pos = doc_start
+    try:
+        while feed_pos < max_end:
+            chunk_end = min(feed_pos + _EXPAT_CHUNK_BYTES, max_end)
+            parser.Parse(mv[feed_pos:chunk_end], chunk_end == total_len)
+            feed_pos = chunk_end
+            if root_closed:
+                break
+
+        if not root_closed:
+            if max_end < total_len:
+                oversized = True
+        else:
+            if doc_end_rel is None:
+                if feed_pos == total_len:
+                    doc_end_rel = total_len - doc_start
+                else:
+                    probe_end = min(feed_pos + 64, total_len)
+                    parser.Parse(mv[feed_pos:probe_end], probe_end == total_len)
+                    feed_pos = probe_end
+                    if doc_end_rel is None and feed_pos == total_len:
+                        doc_end_rel = total_len - doc_start
+            if feed_pos < total_len:
+                # If non-blank XML Misc (e.g. a trailing comment) already started inside
+                # the previous chunk, keep feeding expat up to max_end rather than probing
+                # mid-comment with _MISC_AFTER_RE.
+                trailing_start = doc_start + (doc_end_rel or 0)
+                in_trailing_misc = _skip_blank(raw, trailing_start) < feed_pos
+                if not in_trailing_misc:
+                    after_ws = _skip_blank(raw, feed_pos)
+                    if after_ws == total_len:
+                        feed_pos = total_len
+                    elif _MISC_AFTER_RE.match(raw, after_ws) is None:
+                        junk_after = True
+                        feed_pos = total_len
+                if feed_pos < total_len:
+                    while feed_pos < max_end:
+                        chunk_end = min(feed_pos + _EXPAT_CHUNK_BYTES, max_end)
+                        parser.Parse(mv[feed_pos:chunk_end], chunk_end == total_len)
+                        feed_pos = chunk_end
+                    if feed_pos < total_len:
+                        oversized = True
+    except _StopXmlScan:
+        pass
+    except expat.ExpatError as exc:
+        if root_closed:
+            junk_after = True
+            if doc_end_rel is None:
+                doc_end_rel = parser.ErrorByteIndex
+        else:
+            syntax_error_code = exc.code
+    except Exception:
+        return None, has_leading_junk, True
+
+    if entity_seen or oversized:
+        has_stray = has_leading_junk or junk_after or _has_trailing_after_last_close(raw, doc_start)
+        return None, has_stray, True
+
+    if syntax_error_code is not None or not root_closed or doc_end_rel is None:
+        no_elements_code = expat.errors.codes[expat.errors.XML_ERROR_NO_ELEMENTS]
+        if (
+            root_name is None
+            and syntax_error_code is not None
+            and syntax_error_code != no_elements_code
+            and not raw.startswith((b"<?xml", b"<plist", b"<!DOCTYPE"), doc_start)
+        ):
+            junk_after = True
+        return None, has_leading_junk or junk_after, True
+
+    if doc_end_rel > MAX_EMLX_PLIST_BYTES:
+        has_stray = has_leading_junk or junk_after or _has_trailing_after_last_close(raw, doc_start)
+        return None, has_stray, True
+
+    has_stray = has_leading_junk or junk_after
+    valid_root = root_name == "plist"
+    framing_unsafe_to_delete = has_stray or not valid_root
+    if not valid_root or root_children != ["dict"]:
+        return None, has_stray, framing_unsafe_to_delete
+    return raw[doc_start : doc_start + doc_end_rel], has_stray, framing_unsafe_to_delete
+
+
+def _load_plist(document: bytes | None) -> dict[Any, Any] | None:
     if not document or len(document) > MAX_EMLX_PLIST_BYTES:
         return None
     import plistlib  # Loads an XML parser that no other conversion needs.
@@ -155,10 +331,13 @@ def _allowed_metadata(plist: dict[Any, Any]) -> dict[str, Any]:
     # The comparison is false for NaN and the infinities, and safe for any int.
     if (
         isinstance(received, (int, float)) and not isinstance(received, bool)
-        and _MIN_TIMESTAMP <= received <= _MAX_TIMESTAMP
+        and _MIN_TIMESTAMP <= received < _MAX_TIMESTAMP_EXCLUSIVE
     ):
         # Not datetime.fromtimestamp(): some platforms refuse dates before 1970.
-        metadata["date_received"] = (_EPOCH + timedelta(seconds=received)).isoformat()
+        try:
+            metadata["date_received"] = (_EPOCH + timedelta(seconds=received)).isoformat()
+        except OverflowError:
+            pass
     for key, name, limit in (
         ("remote-id", "remote_id", MAX_EMLX_REMOTE_ID_CHARS),
         ("original-mailbox", "original_mailbox", MAX_EMLX_MAILBOX_CHARS),

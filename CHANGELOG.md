@@ -16,11 +16,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `.emlx` files they used to skip, and `--delete-eml` deletes complete ones. Front
   matter has a new `source_emlx` field with the message flags, received date,
   remote ID and original mailbox from the file's property list. A damaged
-  property list is a warning; a wrong byte count fails with `emlx_invalid_length`
-  or `emlx_truncated`. A `.partial.emlx` source always gets the
-  `emlx_partial_content_missing` warning and is never moved or deleted
-  (`delete_partial_emlx_unsupported`), and Apple Mail's `Attachments` directories
-  are not read. MCP, the framework integrations, `dead-letter watch`, stdin,
+  property list is a warning; a missing, zero, non-decimal or truncated byte
+  count fails with `emlx_invalid_length` or `emlx_truncated`, while a short
+  positive byte count that leaves unexplained or unverified bytes outside the
+  message and property list converts with `emlx_trailing_bytes` (or
+  `emlx_metadata_unreadable`) and refuses destructive deletion (`--delete-eml`
+  and bundle `source_handling="delete"`) with
+  `delete_ambiguous_emlx_unsupported` (bundle `source_handling="move"` remains
+  allowed because it preserves the original bytes). A `.partial.emlx` source
+  always gets the `emlx_partial_content_missing` warning and is never moved or
+  deleted (`delete_partial_emlx_unsupported`), and converting an individual
+  message never follows external files in a sibling Apple Mail `Attachments`
+  directory (recursive directory conversion still walks all subdirectories under
+  the given root). MCP, the framework integrations, `dead-letter watch`, stdin,
   `convert_bytes()` and `convert_stream()` stay `.eml` only. See
   [Apple Mail `.emlx` files](docs/reference/contracts-core.md#apple-mail-emlx-files).
 - `dead_letter.integrations` provides adapters for three frameworks, with no new

@@ -39,9 +39,12 @@ from dead_letter.backend.filesystem import (
     resolve_path,
 )
 from dead_letter.core._pipeline import (
+    _EML_ONLY_SUFFIXES,
+    _UnsupportedSuffixError,
     _convert_admitted_eml_files,
     _admit_source_eml_files,
     _open_collision_safe_output,
+    _restrict_source_suffixes,
     convert_to_bundle_with_diagnostics,
     convert_with_markdown,
     render_eml_to_markdown,
@@ -147,13 +150,17 @@ def _expand_tool_path(value: str, name: str, *, resolve: bool = False) -> Path:
 
 
 def _check_eml_source(eml_path: str) -> Path:
-    """Return the source path, or raise ToolError if it is missing or not .eml."""
+    """Return the resolved .eml source path, or raise ToolError if missing or not .eml."""
     source = _expand_tool_path(eml_path, "eml_path")
     if not path_exists(source):
         raise ToolError(f"File not found: {eml_path}")
-    if source.resolve().suffix.lower() != ".eml":
+    try:
+        resolved = resolve_path(source)
+    except (OSError, RuntimeError):
+        raise ToolError(f"File not found: {eml_path}") from None
+    if resolved.suffix.lower() != ".eml":
         raise ToolError(f"Expected a .eml file: {eml_path}")
-    return source
+    return resolved
 
 
 def _destination_error(exc: OSError | ValueError, value: str, name: str) -> ToolError:
@@ -329,12 +336,20 @@ def convert_eml(
     if output_path is not None:
         _check_output_path(output_path)
         # The raw string keeps a trailing separator, which Path would drop.
-        result, markdown = convert_with_markdown(source, output=output_path, options=options)
+        try:
+            with _restrict_source_suffixes(_EML_ONLY_SUFFIXES):
+                result, markdown = convert_with_markdown(source, output=output_path, options=options)
+        except _UnsupportedSuffixError:
+            raise ToolError(f"Expected a .eml file: {eml_path}") from None
         _raise_on_failure(result)
         assert markdown is not None
         return markdown
 
-    result, markdown = render_eml_to_markdown(source, options=options)
+    try:
+        with _restrict_source_suffixes(_EML_ONLY_SUFFIXES):
+            result, markdown = render_eml_to_markdown(source, options=options)
+    except _UnsupportedSuffixError:
+        raise ToolError(f"Expected a .eml file: {eml_path}") from None
     _raise_on_failure(result)
     assert markdown is not None
     return markdown
@@ -388,12 +403,16 @@ def convert_eml_to_bundle(
     except (OSError, ValueError) as exc:
         raise _destination_error(exc, bundle_root, "bundle_root") from exc
 
-    result, diagnostics = convert_to_bundle_with_diagnostics(
-        source,
-        bundle_root=bundle_path,
-        options=options,
-        source_handling="copy",
-    )
+    try:
+        with _restrict_source_suffixes(_EML_ONLY_SUFFIXES):
+            result, diagnostics = convert_to_bundle_with_diagnostics(
+                source,
+                bundle_root=bundle_path,
+                options=options,
+                source_handling="copy",
+            )
+    except _UnsupportedSuffixError:
+        raise ToolError(f"Expected a .eml file: {eml_path}") from None
     _raise_on_failure(result)
 
     response: dict[str, object] = {
@@ -887,12 +906,16 @@ def get_diagnostics(
 
     # A dry run only plans a bundle name under bundle_root; it creates nothing.
     options = replace(_build_options(locals()), dry_run=True)
-    result, diagnostics = convert_to_bundle_with_diagnostics(
-        source,
-        bundle_root=source.parent,
-        options=options,
-        source_handling="copy",
-    )
+    try:
+        with _restrict_source_suffixes(_EML_ONLY_SUFFIXES):
+            result, diagnostics = convert_to_bundle_with_diagnostics(
+                source,
+                bundle_root=source.parent,
+                options=options,
+                source_handling="copy",
+            )
+    except _UnsupportedSuffixError:
+        raise ToolError(f"Expected a .eml file: {eml_path}") from None
     _raise_on_failure(result)
 
     if diagnostics is None:

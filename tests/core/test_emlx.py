@@ -8,10 +8,12 @@ import json
 import os
 import plistlib
 import sys
+import tracemalloc
 from io import BytesIO
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 import yaml
@@ -65,6 +67,7 @@ PLIST = b"""<?xml version="1.0" encoding="UTF-8"?>
 """
 ALL_FLAGS = (1 << 0) | (1 << 1) | (1 << 2) | (1 << 4) | (1 << 6) | (1 << 8) | (1 << 21)
 PARTIAL_ERROR = "delete_partial_emlx_unsupported"
+AMBIGUOUS_DELETE_ERROR = "delete_ambiguous_emlx_unsupported"
 TAG = "\U000e0041\U000e0042"
 
 
@@ -159,6 +162,8 @@ def test_other_flags_values_are_ignored(value: Any) -> None:
     (1.5, "1970-01-01T00:00:01.500000+00:00"),
     (-62135596800, "0001-01-01T00:00:00+00:00"),
     (253402300799, "9999-12-31T23:59:59+00:00"),
+    (253402300799.5, "9999-12-31T23:59:59.500000+00:00"),
+    (253402300799.875, "9999-12-31T23:59:59.875000+00:00"),
 ])
 def test_date_received(value: float, expected: str) -> None:
     assert _metadata(date_received=value)["date_received"] == expected
@@ -166,6 +171,7 @@ def test_date_received(value: float, expected: str) -> None:
 
 @pytest.mark.parametrize("value", [
     b"<true/>", b"<false/>", b"<real>nan</real>", b"<real>inf</real>", b"<real>-inf</real>", b"<real>1e300</real>",
+    b"<real>253402300799.9999999</real>",
     b"<integer>253402300800</integer>", b"<integer>-62135596801</integer>", b"<integer>" + b"9" * 400 + b"</integer>",
     b"<string>1772706000</string>", b"<date>2026-03-05T10:20:00Z</date>",
 ])
@@ -290,6 +296,104 @@ def test_bytes_around_the_plist_are_reported_once(tail: bytes) -> None:
 
 def test_trailing_bytes_without_a_plist() -> None:
     assert _codes(_emlx(tail=b"rest of the message")) == ["emlx_trailing_bytes", "emlx_metadata_unreadable"]
+
+
+def test_xml_prolog_comments_pis_and_close_tag_whitespace() -> None:
+    body = b"<dict><key>flags</key><integer>1</integer></dict>"
+    plist = b"<plist>" + body + b"</plist>"
+    for clean_tail in (
+        b'<?xml version="1.0"?><!-- </plist> -->' + plist,
+        b"<!-- leading comment -->" + plist,
+        b"<?processing instruction?>" + plist,
+        plist + b"<!-- trailing comment -->",
+        # Trailing comment crossing the 16 KiB expat chunk boundary.
+        b"<plist>" + b" " * 16_300 + body + b"</plist><!-- " + b"x" * 200 + b" -->",
+    ):
+        result = unwrap_emlx(_emlx(tail=clean_tail), source_name="1.emlx")
+        assert result.defects == ()
+        assert result.metadata["flags_raw"] == 1
+        assert not result.framing_unsafe_to_delete
+
+    spaced_close = unwrap_emlx(_emlx(tail=plist[:-1] + b" >LOST"), source_name="1.emlx")
+    assert [d.code for d in spaced_close.defects] == ["emlx_trailing_bytes"]
+    assert spaced_close.metadata["flags_raw"] == 1
+    assert spaced_close.framing_unsafe_to_delete
+
+
+@pytest.mark.parametrize("tail", [
+    b'<!DOCTYPE plist [<!ENTITY a "x">]><plist><dict><key>flags</key><integer>1</integer></dict></plist>',
+    b'<!DOCTYPE plist [<!ENTITY % pe "x">]><plist><dict><key>flags</key><integer>1</integer></dict></plist>',
+])
+def test_declaration_free_doctype_entity_is_refused(tail: bytes) -> None:
+    result = unwrap_emlx(_emlx(tail=tail), source_name="1.emlx")
+    assert [d.code for d in result.defects] == ["emlx_metadata_unreadable"]
+    assert result.metadata == {"partial": False}
+    assert result.framing_unsafe_to_delete
+
+
+def test_junk_before_declaration_free_entity_cannot_bypass_refusal() -> None:
+    tail = b'JUNK<!DOCTYPE plist [<!ENTITY a "x">]><plist><dict><key>flags</key><integer>1</integer></dict></plist>'
+    result = unwrap_emlx(_emlx(tail=tail), source_name="1.emlx")
+    assert [d.code for d in result.defects] == ["emlx_trailing_bytes", "emlx_metadata_unreadable"]
+    assert result.metadata == {"partial": False}
+    assert result.framing_unsafe_to_delete
+
+
+@pytest.mark.parametrize(("tail", "expected_codes", "unsafe_delete"), [
+    (
+        b"<plistX><dict><key>flags</key><integer>1</integer></dict></plistX>",
+        ["emlx_trailing_bytes", "emlx_metadata_unreadable"],
+        True,
+    ),
+    (
+        b'<?xml version="1.0"?><dict><key>flags</key><integer>1</integer></dict>',
+        ["emlx_metadata_unreadable"],
+        True,
+    ),
+    (
+        b"<plist><dict><key>flags</key><integer>1</integer></dict>"
+        b"<dict><key>flags</key><integer>2</integer></dict></plist>",
+        ["emlx_metadata_unreadable"],
+        False,
+    ),
+])
+def test_malformed_plist_root_and_multiple_children_rejected(
+    tail: bytes, expected_codes: list[str], unsafe_delete: bool,
+) -> None:
+    result = unwrap_emlx(_emlx(tail=tail), source_name="1.emlx")
+    assert [d.code for d in result.defects] == expected_codes
+    assert result.metadata == {"partial": False}
+    assert result.framing_unsafe_to_delete is unsafe_delete
+
+
+def test_oversized_plist_framing_does_not_copy_large_tail() -> None:
+    payload = _emlx(tail=b"JUNK<plist>" + b" " * (4 * 1024 * 1024) + b"</plist>!")
+    tracemalloc.start()
+    try:
+        result = unwrap_emlx(payload, source_name="1.emlx")
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert [d.code for d in result.defects] == ["emlx_trailing_bytes", "emlx_metadata_unreadable"]
+    assert result.framing_unsafe_to_delete
+    assert peak < 512 * 1024
+
+
+def test_source_metadata_nested_flags_isolated_across_snapshots(root: Path) -> None:
+    source = _write(root / "1.emlx")
+    parsed = _pipeline._parse_source_bytes(
+        source.read_bytes(), source=source, options=ConvertOptions(), include_attachment_payloads=False,
+    )
+    _result, cleaned, rendered, _diagnostics = _pipeline._build_rendered_markdown(
+        source, ConvertOptions(), parsed=parsed,
+    )
+    assert parsed.source_metadata is not None and cleaned.source_metadata is not None
+    rendered_flags = rendered.front_matter["source_emlx"]["flags"]
+    assert rendered_flags is not parsed.source_metadata["source_emlx"]["flags"]
+    assert rendered_flags is not cleaned.source_metadata["source_emlx"]["flags"]
+    rendered_flags.append("mutated")
+    assert "mutated" not in parsed.source_metadata["source_emlx"]["flags"]
+    assert "mutated" not in cleaned.source_metadata["source_emlx"]["flags"]
 
 
 # Conversion ----------------------------------------------------------------------
@@ -572,6 +676,81 @@ def test_directory_delete_keeps_only_partial_files(root: Path, tmp_path: Path, r
     assert list(root.iterdir()) == [partial]
 
 
+def test_short_byte_count_refuses_destructive_deletion_but_allows_bundle_move(root: Path, tmp_path: Path) -> None:
+    ambiguous_raw = b"17\nSubject: Test\n\nOKLOST" + PLIST
+    bad = _write(root / "bad.emlx", ambiguous_raw)
+    good = _write(root / "good.emlx")
+    out = tmp_path / "out"
+    delete = ConvertOptions(delete_eml=True)
+
+    # Single-file convert and convert_with_markdown refuse without creating output or deleting.
+    res, md = _pipeline.convert_with_markdown(bad, output=out, options=delete)
+    assert (res.success, res.output, res.error_code, md) == (False, None, AMBIGUOUS_DELETE_ERROR, None)
+    assert bad.read_bytes() == ambiguous_raw and not out.exists()
+
+    # Dry-run disables deletion, so non-destructive preview still succeeds.
+    assert convert(bad, output=out, options=ConvertOptions(delete_eml=True, dry_run=True)).success
+    assert bad.read_bytes() == ambiguous_raw and not out.exists()
+
+    # Bundle source_handling="delete" refuses (even in dry-run) before creating a bundle.
+    for dry_run in (False, True):
+        bundle, diag = convert_to_bundle_with_diagnostics(
+            bad, bundle_root=tmp_path / "bundles", source_handling="delete", options=ConvertOptions(dry_run=dry_run),
+        )
+        assert (bundle.success, bundle.bundle, bundle.error_code, diag) == (False, None, AMBIGUOUS_DELETE_ERROR, None)
+    assert bad.read_bytes() == ambiguous_raw and not (tmp_path / "bundles").exists()
+
+    # Directory convert_dir and iter_convert_dir refuse only the ambiguous file; clean files succeed.
+    for run in (convert_dir, iter_convert_dir):
+        sub_root = tmp_path / f"dir-{run.__name__}"
+        sub_bad = _write(sub_root / "a.emlx", ambiguous_raw)
+        _write(sub_root / "b.emlx")
+        sub_out = tmp_path / f"out-{run.__name__}"
+        results = list(run(sub_root, output=sub_out, options=delete))
+        assert [(r.success, r.error_code) for r in results] == [(False, AMBIGUOUS_DELETE_ERROR), (True, None)]
+        assert [p.name for p in sub_root.iterdir()] == ["a.emlx"] and sub_bad.read_bytes() == ambiguous_raw
+
+    # Bundle move retains the original bytes verbatim, so it stays permitted.
+    moved = convert_to_bundle(bad, bundle_root=tmp_path / "moved", source_handling="move")
+    assert moved.success and moved.source_artifact is not None
+    assert moved.source_artifact.read_bytes() == ambiguous_raw and not bad.exists()
+    assert good.exists()
+
+
+def test_convert_dir_refuses_entry_repointed_outside_after_discovery(
+    root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    victim = _write(root / "a.partial.emlx")
+    outside = _write(tmp_path / "outside" / "secret.emlx")
+    before_outside = outside.read_bytes()
+    real_snapshot = _pipeline._snapshot_eml_files
+
+    def swap_after_snapshot(source_dir: Path, **kwargs: Any) -> list[tuple[Path, Path, tuple[int, int]]]:
+        entries = real_snapshot(source_dir, **kwargs)
+        victim.unlink()
+        _symlink(victim, outside)
+        return entries
+
+    monkeypatch.setattr(_pipeline, "_snapshot_eml_files", swap_after_snapshot)
+    out = tmp_path / "out"
+    (result,) = convert_dir(root, output=out, options=ConvertOptions(delete_eml=True))
+    assert (result.success, result.output) == (False, None)
+    assert outside.read_bytes() == before_outside
+    assert not out.exists()
+
+
+def test_appledouble_probe_skips_alias_targeting_disallowed_suffix(
+    root: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = _write(root / "target.emlx")
+    _symlink(root / "._alias.eml", target)
+    probed: list[Path] = []
+    monkeypatch.setattr(_pipeline, "is_appledouble_sidecar", lambda path: probed.append(path) or False)
+    retained = _pipeline._snapshot_eml_files(root)
+    assert probed == []
+    assert [listed.name for listed, _resolved, _id in retained] == ["._alias.eml"]
+
+
 # Directories ---------------------------------------------------------------------
 
 
@@ -641,6 +820,36 @@ def test_mcp_does_not_follow_an_eml_symlink_to_emlx(root: Path, tmp_path: Path) 
     assert not (tmp_path / "out").exists()
 
 
+def test_mcp_single_file_rejects_symlink_swap_to_emlx(root: Path, tmp_path: Path) -> None:
+    mcp_server = pytest.importorskip("dead_letter.backend.mcp_server")
+    eml = _write(root / "a.eml", MESSAGE)
+    emlx = _write(root / "b.emlx")
+    link = root / "link.eml"
+    _symlink(link, eml)
+
+    for call in (
+        lambda: mcp_server.convert_eml(str(link)),
+        lambda: mcp_server.convert_eml(str(link), output_path=str(tmp_path / "out.md")),
+        lambda: mcp_server.convert_eml_to_bundle(str(link), bundle_root=str(tmp_path / "bundles")),
+        lambda: mcp_server.get_diagnostics(str(link)),
+    ):
+        real_resolve = Path.resolve
+        calls = 0
+
+        def swapped_resolve(self: Path, strict: bool = False) -> Path:
+            nonlocal calls
+            if self == link or self == eml:
+                calls += 1
+                return eml if calls == 1 else emlx
+            return real_resolve(self, strict=strict)
+
+        with patch.object(Path, "resolve", swapped_resolve):
+            with pytest.raises(mcp_server.ToolError, match="Expected a .eml file"):
+                call()
+    assert not (tmp_path / "out.md").exists()
+    assert not (tmp_path / "bundles").exists() or list((tmp_path / "bundles").iterdir()) == []
+
+
 class _Document:
     def __init__(self, **fields: Any) -> None:
         self.__dict__.update(fields)
@@ -687,3 +896,12 @@ def test_framework_loaders_ignore_emlx(frameworks: Any, root: Path) -> None:
         assert len(documents) == 1 and "Hello from Apple Mail." in documents[0].text
         with pytest.raises(ValueError, match="Cannot tell the format"):
             load(emlx)
+
+    alias = root / "alias.eml"
+    _symlink(alias, emlx)
+    for load in (
+        lambda path: list(langchain.DeadLetterLoader(path).lazy_load()),
+        lambda path: list(llamaindex.DeadLetterReader().lazy_load_data(path)),
+    ):
+        with pytest.raises(ValueError, match="Cannot tell the format"):
+            load(alias)

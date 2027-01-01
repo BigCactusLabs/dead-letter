@@ -98,7 +98,12 @@ class DeadLetterConverter(_Base):
         """Accept what is declared to be a message; content is never guessed to be one."""
         extension = (getattr(stream_info, "extension", None) or "").lower()
         mimetype = _base_mimetype(getattr(stream_info, "mimetype", None))
-        if extension == ".mbox" or mimetype == "application/mbox":
+        if extension in {".mbox", ".emlx"} or mimetype == "application/mbox":
+            return False
+        if any(
+            str(getattr(stream_info, name, None) or "").lower().endswith(".emlx")
+            for name in ("filename", "local_path")
+        ):
             return False
         if extension or mimetype:
             return extension == ".eml" or mimetype == "message/rfc822"

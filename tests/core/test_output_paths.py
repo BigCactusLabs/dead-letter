@@ -214,7 +214,7 @@ def test_convert_dir_includes_uppercase_eml_files(tmp_path: Path, monkeypatch) -
 
     seen: list[str] = []
 
-    def fake_convert(path: str | Path, *, output: str | Path | None = None, options=None) -> ConvertResult:
+    def fake_convert(path: str | Path, *, output: str | Path | None = None, options=None, **_kwargs) -> ConvertResult:
         _ = (output, options)
         seen.append(Path(path).name)
         return ConvertResult(
@@ -231,7 +231,7 @@ def test_convert_dir_includes_uppercase_eml_files(tmp_path: Path, monkeypatch) -
 
     import dead_letter.core._pipeline as pipeline
 
-    monkeypatch.setattr(pipeline, "convert", fake_convert)
+    monkeypatch.setattr(pipeline, "_convert", fake_convert)
 
     results = convert_dir(input_root)
 
@@ -251,7 +251,7 @@ def test_convert_dir_skips_symlinked_eml_files_resolving_outside_root(
 
     seen: list[str] = []
 
-    def fake_convert(path: str | Path, *, output: str | Path | None = None, options=None) -> ConvertResult:
+    def fake_convert(path: str | Path, *, output: str | Path | None = None, options=None, **_kwargs) -> ConvertResult:
         _ = (output, options)
         seen.append(Path(path).name)
         return ConvertResult(
@@ -268,7 +268,7 @@ def test_convert_dir_skips_symlinked_eml_files_resolving_outside_root(
 
     import dead_letter.core._pipeline as pipeline
 
-    monkeypatch.setattr(pipeline, "convert", fake_convert)
+    monkeypatch.setattr(pipeline, "_convert", fake_convert)
 
     results = convert_dir(input_root)
 
@@ -287,7 +287,7 @@ def test_convert_dir_deduplicates_in_tree_symlink_aliases(
 
     seen: list[Path] = []
 
-    def fake_convert(path: str | Path, *, output: str | Path | None = None, options=None) -> ConvertResult:
+    def fake_convert(path: str | Path, *, output: str | Path | None = None, options=None, **_kwargs) -> ConvertResult:
         _ = (output, options)
         seen.append(Path(path).resolve())
         return ConvertResult(
@@ -304,7 +304,7 @@ def test_convert_dir_deduplicates_in_tree_symlink_aliases(
 
     import dead_letter.core._pipeline as pipeline
 
-    monkeypatch.setattr(pipeline, "convert", fake_convert)
+    monkeypatch.setattr(pipeline, "_convert", fake_convert)
 
     results = convert_dir(input_root)
 

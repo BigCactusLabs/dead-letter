@@ -113,6 +113,26 @@ def test_directory_delete_keeps_partial_files(workdir: Path, capsys: pytest.Capt
     assert [path.name for path in source.iterdir()] == ["c.partial.emlx"]
 
 
+def test_delete_eml_refuses_ambiguous_emlx_framing(workdir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    ambiguous = b"17\nSubject: Test\n\nOKLOST" + PLIST
+    (workdir / "mail.emlx").write_bytes(ambiguous)
+
+    assert cli.main(["convert", "mail.emlx", "--delete-eml", "--json"]) == 1
+    payload = _json(capsys)
+    assert payload["results"] == [
+        {"source": "mail.emlx", "output": None, "success": False, "error_code": "delete_ambiguous_emlx_unsupported"},
+    ]
+    assert (workdir / "mail.emlx").read_bytes() == ambiguous
+    assert [path.name for path in workdir.iterdir()] == ["mail.emlx"]
+
+    assert cli.main(["convert", "mail.emlx", "--delete-eml"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("mail.emlx: delete_ambiguous_emlx_unsupported: ")
+    assert (workdir / "mail.emlx").read_bytes() == ambiguous
+    assert [path.name for path in workdir.iterdir()] == ["mail.emlx"]
+
+
 @pytest.mark.parametrize(("raw", "code"), BROKEN)
 def test_format_errors(workdir: Path, capsys: pytest.CaptureFixture[str], raw: bytes, code: str) -> None:
     (workdir / "mail.emlx").write_bytes(raw)

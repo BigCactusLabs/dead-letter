@@ -264,6 +264,15 @@ class SequentialBodySegment:
     in_text_body: bool = True
 
 
+def clone_metadata_value(value: Any) -> Any:
+    """Deep-copy plain container metadata dicts/lists so snapshots never share mutable state."""
+    if isinstance(value, dict):
+        return {k: clone_metadata_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [clone_metadata_value(item) for item in value]
+    return value
+
+
 @dataclass(slots=True)
 class ParsedEmail:
     """Result of MIME parsing before content normalization."""
@@ -331,7 +340,7 @@ class ParsedEmail:
         self.embedded_messages = list(self.embedded_messages)
         self.report_parts = list(self.report_parts)
         if self.source_metadata is not None:
-            self.source_metadata = dict(self.source_metadata)
+            self.source_metadata = clone_metadata_value(self.source_metadata)
 
 
 @dataclass(slots=True)

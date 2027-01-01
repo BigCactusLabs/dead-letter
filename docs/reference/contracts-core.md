@@ -41,7 +41,7 @@ Rules:
 - After a successful write, `delete_eml=True` compares the current source's device, nonzero inode, size and nanosecond modification time with those observed on the descriptor opened for reading. A mismatch or unavailable identity fails conversion before deletion. The check and unlink are separate operations. Another writer can replace the name between them.
 - If source deletion fails or is refused after writing markdown, the written markdown file is removed and conversion returns failure.
 - `delete_eml` is disabled when `dry_run=True`.
-- `delete_eml=True` never deletes a [`.partial.emlx` source](#emlx-source-handling): the conversion fails without writing.
+- `delete_eml=True` never deletes a [`.partial.emlx` source or an `.emlx` source with unexplained or unverified trailing bytes](#emlx-source-handling): the conversion fails without writing.
 - If the source file is missing at conversion time, conversion returns a failed `ConvertResult` instead of raising.
 
 ### `convert_dir(directory, *, output=None, options=None) -> list[ConvertResult]`
@@ -51,7 +51,7 @@ Converts all `.eml` and `.emlx` files under a directory (recursive).
 Rules:
 
 - Processes files in sorted order.
-- Matches the two suffixes case-insensitively. An `.emlx` file that cannot be converted, or a `.partial.emlx` file with `delete_eml=True`, is a per-file failure. MCP `convert_directory` and the [framework integrations](integrations.md) list only `.eml` files.
+- Matches the two suffixes case-insensitively. An `.emlx` file that cannot be converted, or a `.partial.emlx` or ambiguous-framing `.emlx` file with `delete_eml=True` (unless `dry_run=True`), is a per-file failure. Shares `iter_convert_dir()`'s snapshot, resolved-path containment and inode identity checks so an entry replaced or repointed after discovery is reported as a per-file failure without reading or deleting the replacement. MCP `convert_directory` and the [framework integrations](integrations.md) list only `.eml` files.
 - Skips symlinked files whose resolved paths escape the requested directory tree.
 - Skips macOS AppleDouble metadata sidecars (`._*.eml` and `._*.emlx` files starting with the four-byte AppleDouble magic `00 05 16 07`) without blocking on FIFOs or devices; real email whose literal filename starts with `._` is still converted. Unreadable `._*.eml` entries are kept so they report per-file failures instead of disappearing silently, and zero-inode `._*.eml` entries are kept without probing their header (so real mail is still converted by `convert_dir`, while MCP `convert_directory` reports them as per-file failures). Entries that vanish, become non-regular, or change/escape while probing are dropped without reopening.
 - A `.eml` or `.emlx` symlink inside the tree whose resolved target ends in neither suffix, or an admitted path that encounters a symlink loop before conversion, is reported as a per-file failure (`success=False`) instead of aborting the rest of the directory (symlink loops already present during directory discovery are skipped).
@@ -69,7 +69,7 @@ Rules:
 
 - `raw` must be `bytes`; any other type raises `TypeError`.
 - `raw` is one RFC 5322 message, whatever `source_name` ends in. The Apple Mail `.emlx` format is not recognized here or in `convert_stream()`.
-- With the same options, `markdown` is byte for byte what non-deleting `convert()` writes for a file named `source_name`, as long as `include_attachment_payloads` is `False` and `source_name` is already in its cleaned form. With `strip_hidden_text` on, `source_name` is cleaned as described below, while `convert()` uses the name on disk. When `convert()` runs with `delete_eml=True` and `embed_inline_images=True`, it exempts `cid:` images from signature-image stripping while `convert_bytes()` ignores `delete_eml`.
+- With the same options, `markdown` is byte for byte what non-deleting `convert()` writes for a `.eml` file named `source_name`, as long as `include_attachment_payloads` is `False` and `source_name` is already in its cleaned form. With `strip_hidden_text` on, `source_name` is cleaned as described below, while `convert()` writes the exact filename on disk (YAML-escaped, retaining any invisible Unicode characters in the filename). When `convert()` runs with `delete_eml=True` and `embed_inline_images=True`, it exempts `cid:` images from signature-image stripping while `convert_bytes()` ignores `delete_eml`.
 - Pass `options` or `preset`, not both (`ValueError`). `preset` is shorthand for `ConvertOptions.from_preset(preset)`; an unknown preset raises `ValueError`. With neither, the bare `ConvertOptions()` defaults apply, which equal the `default` preset.
 - `delete_eml`, `dry_run` and `report` are ignored, because nothing is written. The caller's `options` object is not changed.
 - `source_name` is the display name written to the front matter `source`. It is never opened or resolved. A name that is empty, is `.` or `..`, holds NUL, `/`, `\`, `:`, CR, LF or a surrogate, or is longer than 255 characters raises `ValueError`; a value that is not a `str` raises `TypeError`. With `strip_hidden_text` on, invisible characters and surrounding white space are removed and the result is checked again.
@@ -145,9 +145,12 @@ The format is chosen by the name of the resolved source, never by content.
 both. `convert_bytes()`, `convert_stream()`, MCP, the framework integrations and
 `dead-letter watch` read RFC 5322 messages only and do not recognize the format.
 
-Only the declared bytes are parsed, by the same rules as an `.eml` file. Nothing
-outside the source file is read: attachments that Apple Mail keeps in an
-`Attachments` directory beside it are not looked for.
+Only the declared bytes are parsed, by the same rules as an `.eml` file.
+Converting an individual message reads only that file: it never looks for
+external files in an Apple Mail `Attachments` directory beside it. A recursive
+`convert_dir()` or `iter_convert_dir()` still walks every subdirectory under
+the requested root and converts any `.eml` or `.emlx` files stored there as
+independent messages.
 
 The byte count is ASCII digits, optionally with spaces or tabs around them, on a
 first line of at most 32 bytes with its line break. These errors fail the
@@ -157,10 +160,15 @@ conversion, with a fixed `error` text and this `error_code`:
 | --- | --- |
 | `emlx_invalid_length` | The first line is missing, too long, zero or not a plain decimal number |
 | `emlx_truncated` | The file holds fewer bytes than the byte count declares |
+| `delete_partial_emlx_unsupported` | `delete_eml=True` (without `dry_run=True`) on a `.partial.emlx` file |
+| `delete_ambiguous_emlx_unsupported` | Destructive deletion (`delete_eml=True` without `dry_run=True`, or bundle `source_handling="delete"`) on an `.emlx` file with unexplained or unverified trailing bytes |
 
-Problems after the message are only [warnings](quality-diagnostics.md#warning-categories):
-`emlx_metadata_unreadable`, `emlx_trailing_bytes` and, for every `.partial.emlx`
-file, `emlx_partial_content_missing`.
+Problems after the message are only [warnings](quality-diagnostics.md#warning-categories)
+when not deleting the source: `emlx_metadata_unreadable`, `emlx_trailing_bytes`
+and, for every `.partial.emlx` file, `emlx_partial_content_missing`. A positive
+short byte count that leaves extra bytes before or after the property list still
+converts without deletion (with `emlx_trailing_bytes`), but refuses destructive
+deletion.
 
 The front matter gets one more key, `source_emlx`. It is untrusted and separate
 from the message: no property list key can change `subject`, `sender` or any other
@@ -172,7 +180,7 @@ or out of range.
 | `partial` | file name | `true` for `.partial.emlx`, otherwise `false`; always present |
 | `flags_raw` | `flags` | The integer, from 0 to 2^63 - 1 |
 | `flags` | `flags` | Names of the set bits below, in bit order; other bits appear only in `flags_raw` |
-| `date_received` | `date-received` | The Unix timestamp as an ISO 8601 UTC time, years 1 to 9999 |
+| `date_received` | `date-received` | The Unix timestamp as an ISO 8601 UTC time, years 1 to 9999 (including representable fractional seconds in the final second of 9999) |
 | `remote_id` | `remote-id` | First 512 characters of the string |
 | `original_mailbox` | `original-mailbox` | First 1,024 characters of the string; it can name the account and server |
 
@@ -186,23 +194,44 @@ or out of range.
 | 8 | `forwarded` |
 | 21 | `junk` |
 
-The property list is parsed as XML only, never as a binary property list, and
-only up to 1 MiB (1,048,576 bytes). One with entity declarations is refused as
-unreadable. With `strip_hidden_text`, `remote_id` and `original_mailbox` are
-cleaned and counted like header values; a value with nothing left is omitted.
+The property list is framed with XML-aware prolog/root scanning (recognizing
+XML declarations, comments, processing instructions and XML whitespace) and
+parsed as XML only, never as a binary property list, and only up to 1 MiB
+(1,048,576 bytes). It must have a genuine `<plist>` root element containing
+exactly one `<dict>` child; any document with entity declarations (including
+declaration-free `<!DOCTYPE ...>` subsets), an unexpected root element, or
+multiple root children is refused as unreadable (`emlx_metadata_unreadable`).
+With `strip_hidden_text`, `remote_id` and `original_mailbox` are cleaned and
+counted like header values; a value with nothing left is omitted.
 
 <a id="emlx-source-handling"></a>
 
-A complete `.emlx` source can be deleted or moved by the same rules and checks as
-an `.eml` source. A `.partial.emlx` source is never deleted or moved, because the
-Markdown may lack content that was not stored in it:
+A cleanly framed complete `.emlx` source can be deleted or moved by the same
+rules and checks as an `.eml` source. Destructive removal is refused when the
+source may hold bytes that were not converted:
 
-- `convert()`, `convert_dir()` and `iter_convert_dir()` with `delete_eml=True` give
-  a failed result for that file with `error_code="delete_partial_emlx_unsupported"`.
-  They do not read it or write output for it. Other files are not affected. With
-  `dry_run=True` nothing is deleted, so the file is converted.
-- `convert_to_bundle()` raises `ValueError` unless `source_handling="copy"`, also
-  with `dry_run=True`.
+- A `.partial.emlx` source is never deleted or moved, because the Markdown may
+  lack content that was not stored in it:
+  - `convert()`, `convert_dir()` and `iter_convert_dir()` with `delete_eml=True`
+    give a failed result for that file with
+    `error_code="delete_partial_emlx_unsupported"`. They do not read it or write
+    output for it. Other files are not affected. With `dry_run=True` nothing is
+    deleted, so the file is converted.
+  - `convert_to_bundle()` raises `ValueError` unless `source_handling="copy"`,
+    also with `dry_run=True`.
+- A complete `.emlx` source with unexplained trailing bytes (`emlx_trailing_bytes`)
+  or an unverified non-empty tail (oversized, entity-rejected, non-`<plist>`, or
+  malformed XML) refuses destructive deletion before creating output:
+  - `convert()`, `convert_dir()` and `iter_convert_dir()` with `delete_eml=True`
+    (when `dry_run=False`) return a failed result with
+    `error_code="delete_ambiguous_emlx_unsupported"` without writing output or
+    deleting the source. With `dry_run=True` nothing is deleted, so the file is
+    converted.
+  - `convert_to_bundle()` with `source_handling="delete"` returns a failed
+    `BundleResult` with `error_code="delete_ambiguous_emlx_unsupported"` without
+    creating a bundle or deleting the source (also with `dry_run=True`).
+    `source_handling="copy"` and `source_handling="move"` remain permitted for
+    complete `.emlx` files because both preserve the original source bytes.
 
 ### Streaming MBOX conversion
 

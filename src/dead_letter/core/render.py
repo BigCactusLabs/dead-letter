@@ -29,6 +29,7 @@ from dead_letter.core.types import (
     ThreadOrder,
     Zone,
     ZoneKind,
+    clone_metadata_value,
 )
 
 # Email autolinks pass through unescaped. The ASCII-only local part leaves no
@@ -83,7 +84,7 @@ def render_markdown(
 
     for key, value in (parsed.source_metadata or {}).items():
         # Untrusted container metadata never replaces a field of the message.
-        front_matter.setdefault(key, value)
+        front_matter.setdefault(key, clone_metadata_value(value))
 
     head_lines = []
     for zone in threaded.zones:

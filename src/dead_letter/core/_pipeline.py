@@ -13,6 +13,7 @@ import unicodedata
 from collections import Counter, deque
 from collections.abc import Callable, Container, Generator, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from html import unescape
 from pathlib import Path, PurePath, PureWindowsPath
@@ -89,6 +90,7 @@ from dead_letter.core.types import (
     Zone,
     ZoneKind,
     _empty_metadata,
+    clone_metadata_value,
 )
 from dead_letter.core.zone_cleanup import cleanup_zones
 
@@ -228,18 +230,36 @@ class HtmlMarkdownFailure(RuntimeError):
 _SOURCE_FILE_SUFFIXES = (".eml", ".emlx")
 # MCP, the framework integrations and watch mode read nothing else.
 _EML_ONLY_SUFFIXES = (".eml",)
+_ALLOWED_SOURCE_SUFFIXES: ContextVar[tuple[str, ...]] = ContextVar(
+    "_ALLOWED_SOURCE_SUFFIXES", default=_SOURCE_FILE_SUFFIXES,
+)
+
+
+class _UnsupportedSuffixError(ValueError):
+    """Raised when a resolved source file does not have an allowed extension."""
+
+
+@contextmanager
+def _restrict_source_suffixes(suffixes: tuple[str, ...]) -> Generator[None, None, None]:
+    """Restrict core single-file source validation to ``suffixes`` for the duration of the block."""
+    token = _ALLOWED_SOURCE_SUFFIXES.set(suffixes)
+    try:
+        yield
+    finally:
+        _ALLOWED_SOURCE_SUFFIXES.reset(token)
 
 
 def _require_suffix(source: Path, allowed_suffixes: tuple[str, ...]) -> None:
     if source.suffix.lower() not in allowed_suffixes:
-        raise ValueError(f"Expected a {' or '.join(allowed_suffixes)} file: {source}")
+        raise _UnsupportedSuffixError(f"Expected a {' or '.join(allowed_suffixes)} file: {source}")
 
 
-def _validate_source(path: str | Path, *, allowed_suffixes: tuple[str, ...] = _SOURCE_FILE_SUFFIXES) -> Path:
+def _validate_source(path: str | Path, *, allowed_suffixes: tuple[str, ...] | None = None) -> Path:
     source = resolve_path(Path(path).expanduser())
     if not source.exists():
         raise FileNotFoundError(str(source))
-    _require_suffix(source, allowed_suffixes)
+    effective_suffixes = _ALLOWED_SOURCE_SUFFIXES.get() if allowed_suffixes is None else allowed_suffixes
+    _require_suffix(source, effective_suffixes)
     return source
 
 
@@ -2625,14 +2645,18 @@ def _parse_source_bytes(
     include_header_metadata: bool = False,
     clean_header_metadata: bool = False,
     _source_resolved: bool = True,
+    refuse_ambiguous_emlx_delete: bool = False,
 ) -> ParsedEmail:
     """Parse the bytes of a source file by the format its name declares.
 
     Every conversion that reads a file parses through here. ``convert_bytes``
     and ``convert_stream`` do not: their input has no file format to declare.
-    Raises EmlxFormatError for an ``.emlx`` file whose message cannot be located.
+    Raises EmlxFormatError for an ``.emlx`` file whose message cannot be located,
+    or when ``refuse_ambiguous_emlx_delete`` is true and framing is unsafe to delete.
     """
     unwrapped = unwrap_emlx(raw, source_name=source.name) if is_emlx_path(source) else None
+    if unwrapped is not None and refuse_ambiguous_emlx_delete and unwrapped.framing_unsafe_to_delete:
+        raise EmlxFormatError("delete_ambiguous_emlx_unsupported")
     parsed = parse_eml_bytes(
         raw if unwrapped is None else unwrapped.message_bytes,
         source=source,
@@ -2643,25 +2667,25 @@ def _parse_source_bytes(
     )
     if unwrapped is not None:
         parsed.defects.extend(unwrapped.defects)
-        parsed.source_metadata = {"source_emlx": unwrapped.metadata}
+        parsed.source_metadata = {"source_emlx": clone_metadata_value(unwrapped.metadata)}
     return parsed
 
 
 def _clean_source_metadata(metadata: dict[str, Any], stats: HiddenTextStats) -> dict[str, Any]:
-    """Clean the strings of ``source_emlx`` like header values, in new dicts.
+    """Clean the strings of ``source_emlx`` like header values, in new dicts/lists.
 
     A string with nothing left after cleaning is dropped, as an empty one is.
     """
-    emlx = metadata.get("source_emlx")
+    copied = clone_metadata_value(metadata)
+    emlx = copied.get("source_emlx")
     if not isinstance(emlx, dict):
-        return metadata
-    cleaned = dict(emlx)
+        return copied
     for key in ("remote_id", "original_mailbox"):
-        if isinstance(value := cleaned.get(key), str):
-            cleaned[key] = clean_text(value, stats, context="header")
-            if not cleaned[key]:
-                del cleaned[key]
-    return {**metadata, "source_emlx": cleaned}
+        if isinstance(value := emlx.get(key), str):
+            emlx[key] = clean_text(value, stats, context="header")
+            if not emlx[key]:
+                del emlx[key]
+    return copied
 
 
 def _build_rendered_markdown(
@@ -3046,6 +3070,7 @@ def _scan_eml_paths(
             if (
                 skip_appledouble
                 and info.st_ino != 0
+                and resolved_candidate.suffix.lower() in suffixes
                 and (candidate.name.startswith("._") or resolved_candidate.name.startswith("._"))
             ):
                 try:
@@ -3172,7 +3197,13 @@ def _render_source(
     if read is None:
         return None
     raw, opened = read
-    parsed = _parse_source_bytes(raw, source=source, options=options, include_attachment_payloads=False)
+    parsed = _parse_source_bytes(
+        raw,
+        source=source,
+        options=options,
+        include_attachment_payloads=False,
+        refuse_ambiguous_emlx_delete=options.delete_eml,
+    )
     del raw, read
     result, markdown_document = _run_pipeline(source, options, parsed, preserve_cid_images=preserve_cid_images)
     return result, markdown_document, opened
@@ -3711,7 +3742,13 @@ def _convert_to_bundle_with_diagnostics(
             if admission is None:
                 raise
             return _refused_bundle(admission, opts), None
-        parsed = _parse_source_bytes(raw, source=source, options=opts, include_attachment_payloads=True)
+        parsed = _parse_source_bytes(
+            raw,
+            source=source,
+            options=opts,
+            include_attachment_payloads=True,
+            refuse_ambiguous_emlx_delete=source_handling == "delete",
+        )
         # Only a copy keeps the bytes: the artifact is what was parsed, not a re-read.
         source_bytes = raw if copying else None
         del raw
@@ -3853,30 +3890,7 @@ def convert_dir(
     options: ConvertOptions | None = None,
 ) -> list[ConvertResult]:
     """Convert all .eml and .emlx files in a directory tree with per-file result reporting."""
-    source_dir = resolve_path(Path(directory).expanduser())
-    if not source_dir.exists():
-        raise FileNotFoundError(str(source_dir))
-    if not source_dir.is_dir():
-        raise ValueError(f"Expected a directory: {source_dir}")
-
-    output_root = Path(output).expanduser() if output is not None else None
-    opts = options or ConvertOptions()
-
-    results: list[ConvertResult] = []
-    files = _iter_source_eml_files(source_dir, suffixes=_SOURCE_FILE_SUFFIXES)
-
-    for file_path in files:
-        try:
-            result = convert(
-                file_path,
-                output=_dir_file_output(source_dir, file_path, output_root),
-                options=opts,
-            )
-        except (ValueError, RuntimeError) as exc:
-            result = _admitted_file_failure(source_dir, file_path, opts, error=str(exc))
-        results.append(result)
-
-    return results
+    return list(iter_convert_dir(directory, output=output, options=options))
 
 
 def iter_convert_dir(
@@ -3927,10 +3941,13 @@ def _iter_admitted_files(
                     resolved,
                     output=_dir_file_output(source_dir, file_path, output_root),
                     options=options,
-                    # A filesystem without inode numbers has no identity to compare, only the path.
-                    admission=(
-                        _Admission(source_dir, file_path, identity, allowed_suffixes=_SOURCE_FILE_SUFFIXES)
-                        if identity[1] != 0 else None
+                    # Always enforce resolved-path containment; inode comparison runs when st_ino != 0.
+                    admission=_Admission(
+                        source_dir,
+                        file_path,
+                        identity,
+                        verify_resolved=lambda path: path.is_relative_to(source_dir),
+                        allowed_suffixes=_SOURCE_FILE_SUFFIXES,
                     ),
                 )
             else:
