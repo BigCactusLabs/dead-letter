@@ -206,6 +206,50 @@ class WorkflowSecurityTests(unittest.TestCase):
             self.assertIsNone(events["workflow_dispatch"], name)  # no inputs to inject
             self.assertEqual(target["permissions"], {"contents": "read"}, name)
 
+    def test_pst_job_is_read_only_pinned_and_runs_the_local_script(self):
+        job = workflow("ci.yml")["jobs"]["pst"]
+        self.assertEqual(job["permissions"], {"contents": "read"})
+        self.assertEqual(job["runs-on"], "ubuntu-latest")
+        self.assertEqual(job["timeout-minutes"], 25)
+        for key in ("environment", "env", "needs", "secrets", "continue-on-error"):
+            self.assertNotIn(key, job)
+        steps = job["steps"]
+        # The same reviewed pins as the other jobs, and no further actions.
+        self.assertEqual([s["uses"] for s in steps if "uses" in s], [
+            "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+            "actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+            "astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951",
+        ])
+        self.assertEqual(steps[0]["with"], {"persist-credentials": False})
+        self.assertEqual(steps[1]["with"], {"python-version": "3.12"})
+        self.assertEqual([s["run"] for s in steps if "run" in s], [
+            "rustc --version && cargo --version",
+            "python scripts/smoke_pst_package.py",
+        ])
+        for step in steps:
+            for key in ("env", "if", "continue-on-error"):
+                self.assertNotIn(key, step)
+        self.assertNotIn("${{", str(job))
+
+    def test_pst_job_is_not_a_required_gate_or_part_of_a_release(self):
+        # Joining the gate needs a green run on origin first.
+        gate = workflow("ci.yml")["jobs"]["test"]
+        self.assertNotIn("pst", gate["needs"])
+        self.assertNotIn("needs.pst", str(gate))
+        for path in WORKFLOWS.glob("*.y*ml"):
+            if path.name != "ci.yml":
+                text = path.read_text(encoding="utf-8")
+                with self.subTest(path=path.name):
+                    self.assertNotIn("smoke_pst_package", text)
+                    self.assertNotIn("dead-letter-pst", text)
+
+    def test_pst_smoke_script_pins_maturin_and_never_publishes(self):
+        text = (ROOT / "scripts/smoke_pst_package.py").read_text(encoding="utf-8")
+        self.assertRegex(text, r'(?m)^MATURIN_VERSION = "\d+\.\d+\.\d+"$')
+        self.assertNotIn("shell=True", text)
+        for word in ('"publish"', '"upload"', "TOKEN"):
+            self.assertNotIn(word, text)
+
 
 @unittest.skipUnless(shutil.which("git") and os.name != "nt", "POSIX Git credential helper test")
 class CredentialHelperTests(unittest.TestCase):

@@ -43,7 +43,8 @@ run as independent CI jobs, so a failure in one cannot hide the result of anothe
 supported version, 3.14, which the Homebrew formula uses, and 3.15, the newest
 release; the other jobs use 3.12. A local run tests only the Python in the
 synced environment. The `test` status is an aggregate that requires those four
-jobs plus `packaging` and `email-bench-windows`. CI jobs also run [source-import
+jobs plus `packaging` and `email-bench-windows`. The `pst` job is not part of it
+(see [Native PST package](#native-pst-package)). CI jobs also run [source-import
 provenance](ci-provenance.md) and a synthetic MBOX audit outside `verify.py`.
 
 Individual commands remain listed in [Contributing](../../CONTRIBUTING.md).
@@ -66,6 +67,47 @@ Packaging resolves build/runtime dependencies and pinned `twine==7.0.0`, running
 the five isolated profile probes up to four at a time while keeping
 deterministic output order; it can require network access for installation. Runtime probes use
 synthetic local mail and make no live provider requests.
+
+## Native PST package
+
+`packages/dead-letter-pst` is a separate Rust package, so no `verify.py` mode
+covers it. It has its own script, which needs `cargo` (Rust 1.83 or later), `uv`
+and `uvx`:
+
+```bash
+python scripts/smoke_pst_package.py
+python scripts/smoke_pst_package.py --skip-wheel   # Rust tests only
+python scripts/smoke_pst_package.py --skip-cargo   # wheel only
+```
+
+| Checks | What runs |
+| --- | --- |
+| `cargo-test` | `cargo test --locked` on the package |
+| `wheel-build`, `package-build` | The native wheel with an exact maturin release, and the `dead-letter` wheel of this checkout, both into a temporary directory |
+| `wheel-smoke-constraints`, `-venv`, `-install` | Both wheels in a fresh venv outside the checkout, with dependency versions from `uv.lock` |
+| `wheel-smoke-native` | The exports, the listing of `Empty.pst`, and `ost_unsupported` for an `.ost` header |
+| `wheel-smoke-convert` | `convert_pst()` on `Empty.pst` through its worker process |
+| `wheel-smoke-tests` | `tests/core/test_pst*.py`, including the tests that are skipped without the native package; `--no-run-pst-tests` leaves them out |
+
+`--maturin-version` selects another exact release and `--python` another
+interpreter. Output and exit codes follow [Machine-readable
+results](#machine-readable-results), with the extra status `skipped` for
+`--skip-cargo` and `--skip-wheel` (`--no-run-pst-tests` omits the pytest check
+entry). After a failed build or install, the checks that depend
+on it are `could-not-run`.
+
+A local run tests only its own platform and Python, and uses the crates, maturin
+and packages already in the local caches, downloading what is missing. It leaves
+the repository's `.venv` alone; Rust build output stays in the ignored
+`packages/dead-letter-pst/target/`. A run with a `--skip-*` flag is not a full pass.
+
+In CI, the `pst` job of [`ci.yml`](../../.github/workflows/ci.yml) runs the
+script without flags on Linux with Python 3.12 and the Rust toolchain of the
+runner image. No CI job builds the wheel on macOS or Windows. The job is not in
+`test.needs`, so a failure shows on the pull request but does not fail the `test`
+status: the package pulls `outlook-pst` from a pinned Git commit, and the job
+stays independent until it has completed a green run on origin. Releases do not
+use it.
 
 ## Workflow syntax and security
 
