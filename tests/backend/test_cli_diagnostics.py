@@ -384,7 +384,7 @@ def test_a_file_named_diagnostics_needs_an_explicit_path(
     assert seen == ["./diagnostics", "diagnostics"]
 
 
-def test_json_suppresses_icalendar_python_warnings(workdir: Path) -> None:
+def test_json_keeps_calendar_time_zones_off_stderr(workdir: Path) -> None:
     raw = (FIXTURES / "calendar_invite.eml").read_bytes().replace(
         b"DTSTART:20260306T140000Z", b"DTSTART;TZID=/PRIVATE/Europe/Berlin:20260306T140000",
     )

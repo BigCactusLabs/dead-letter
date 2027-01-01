@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import base64
 import binascii
+import codecs
 import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import PurePosixPath
 from typing import Any
 
-from dead_letter.core.charset_labels import decode_labelled, encode_labelled
+from dead_letter.core.calendar import unfold_calendar_bytes
+from dead_letter.core.charset_labels import decode_labelled, encode_labelled, is_not_charset
 from dead_letter.core.types import AttachmentPart, PartDefect
 
 CALENDAR_TYPES = frozenset({"text/calendar", "application/ics"})
@@ -490,12 +492,40 @@ def collect_attachment_parts(
     return parts
 
 
+# Charsets in which every ASCII byte is that ASCII character, also inside text:
+# the single-byte ones and the East Asian ones whose trail bytes are never a
+# line break, a space or a tab. UTF-16, UTF-32 and EBCDIC are not among them.
+_ASCII_COMPATIBLE_RE = re.compile(
+    r"ascii|utf-8(?:-sig)?|iso8859-\d+|cp(?:125\d|874|932|949|950)|koi8-[rtu]|mac-\w+|tis-620"
+    r"|gb(?:2312|k|18030)|big5(?:hkscs)?|euc_\w+|shift_jis\w*|johab"
+)
+
+
+def _is_ascii_compatible(label: str) -> bool:
+    """Whether text with this label can be split into lines before it is decoded.
+
+    A label that names no charset counts: its text is read as UTF-8.
+    """
+    if is_not_charset(label):
+        return True
+    try:
+        # bytes.decode() refuses the same codecs that are not for text.
+        b"".decode(label)
+        name = codecs.lookup(label).name
+    except (LookupError, ValueError):
+        return True
+    return _ASCII_COMPATIBLE_RE.fullmatch(name) is not None
+
+
 def extract_calendar_parts(raw_attachments: list[dict[str, Any]]) -> list[str]:
     """Decode calendar attachment payloads with each part's declared charset.
 
     RFC 5545 makes UTF-8 the default and requires the MIME ``charset``
     parameter for any other charset. A missing, unknown or non-text charset
-    decodes as UTF-8 with replacement characters.
+    decodes as UTF-8 with replacement characters. Folded lines are joined
+    first, because a fold can split the bytes of one character; in UTF-16 and
+    other charsets whose line breaks are not ASCII bytes the calendar parser
+    joins them after decoding.
     """
     parts: list[str] = []
     for part in raw_attachments:
@@ -512,6 +542,8 @@ def extract_calendar_parts(raw_attachments: list[dict[str, Any]]) -> list[str]:
             except Exception:
                 continue
             charset = str(part.get("charset") or "utf-8").strip() or "utf-8"
+            if _is_ascii_compatible(charset):
+                data = unfold_calendar_bytes(data)
             parts.append(decode_labelled(data, charset))
             continue
 

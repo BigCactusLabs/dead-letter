@@ -73,9 +73,15 @@ or filesystem writes outside the requested destination.
   `empty_visible_html_plain_text_fallback` /
   `attached_message_empty_visible_html_plain_text_fallback` and escalate to
   `state="review_recommended"` rather than substituting silently.
-- **Calendar, MBOX, and watch resource limits:** Calendar extraction caps
-  events (`MAX_CALENDAR_EVENTS = 250`) and summary length
-  (`MAX_CALENDAR_SUMMARY_CHARS = 500`). Streaming MBOX imports enforce bounded
+- **Calendar, MBOX, and watch resource limits:** Calendar parts are read by
+  a bounded built-in RFC 5545 parser with no third-party dependency. It skips
+  parts over 2 MiB, components nested deeper than 16 levels and text past
+  65,536 characters of one line, and caps events
+  (`MAX_CALENDAR_EVENTS = 250` per message), each field, and the organizer,
+  attendee, location, description, recurrence and time zone text of a message
+  (`MAX_CALENDAR_AGGREGATE_TEXT_CHARS = 32_768`). Recurrence rules are never
+  expanded. A `VTIMEZONE` from the mail is reported as declared and never
+  changes a time. Event descriptions are escaped as plain text. Streaming MBOX imports enforce bounded
   per-message size/output limits and optional POSIX worker CPU/memory/timeout
   limits ([MBOX Workers](mbox-workers.md)). `dead-letter watch` converts
   one message at a time, bounds its pending queue, and LRU-bounds its
@@ -146,7 +152,6 @@ BSD-3-Clause):
 
 | Package | Extra | License |
 | --- | --- | --- |
-| `icalendar` | core | BSD-2-Clause |
 | `idna` | core | BSD-3-Clause |
 | `mail-parser` | core | Apache-2.0 |
 | `nh3` | core | MIT |

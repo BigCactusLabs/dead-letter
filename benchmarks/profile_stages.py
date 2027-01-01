@@ -212,7 +212,8 @@ CONVERSION_HOOKS: tuple[Hook, ...] = (
         "cleanup_zones": "cleanup_zones",
     }),
     *_hooks(_PIPELINE, "calendar_and_render", "render_and_output", {
-        "summarize_calendar_parts_with_skips": "calendar_summary",
+        "extract_calendar_events": "calendar_summary",
+        "render_calendar_sections": "render_calendar_sections",
         "render_markdown": "render_markdown",
         "render_report_section": "render_report_section",
         "serialize_markdown": "serialize_markdown",
@@ -1205,7 +1206,7 @@ def metadata_block() -> dict[str, Any]:
     from importlib import metadata
 
     versions: dict[str, str | None] = {}
-    for name in ("dead-letter", "mail-parser", "nh3", "html-to-markdown", "selectolax", "icalendar"):
+    for name in ("dead-letter", "mail-parser", "nh3", "html-to-markdown", "selectolax"):
         try:
             versions[name] = metadata.version(name)
         except metadata.PackageNotFoundError:

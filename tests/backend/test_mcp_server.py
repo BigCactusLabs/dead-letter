@@ -1181,6 +1181,7 @@ CORE_WARNING_CODES = (
     "attachment_discarded_with_source_deleted",
     "calendar_summary_skipped",
     "calendar_date_unreadable",
+    "calendar_text_truncated",
     "html_depth_flattened",
     "html_depth_limit",
     "html_content_skipped",

@@ -1256,6 +1256,8 @@ def test_output_that_must_not_change_is_byte_identical(key: str, tmp_path: Path)
     mixed_attribution_thread entries were updated for #373: an empty quoted
     line now stays a blank line between quoted paragraphs. Apple Mail HTML
     in latest mode retains the original Markdown hard breaks (#373).
+    The calendar_invite entries gained the ``calendar_events`` front matter
+    when calendar parts got their own parser; their bodies did not change.
     Safe plain-text autolinks such as ``<a@example.com>`` were
     later unescaped from ``&lt;...&gt;``; that was the only change to the
     other entries' bytes.

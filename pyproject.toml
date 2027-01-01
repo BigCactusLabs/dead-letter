@@ -51,7 +51,6 @@ classifiers = [
   "Topic :: Text Processing :: Markup :: Markdown",
 ]
 dependencies = [
-  "icalendar>=7.3.1",
   "idna>=3.14",
   "mail-parser>=4.19.0",
   "nh3>=0.2.20",

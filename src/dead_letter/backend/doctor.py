@@ -17,7 +17,6 @@ CORE_IMPORTS = [
     "nh3",
     "html_to_markdown",
     "selectolax",
-    "icalendar",
     "idna",
 ]
 

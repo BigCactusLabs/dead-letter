@@ -31,7 +31,13 @@ from dead_letter.core.attachments import (
     has_reserved_device_stem,
 )
 from dead_letter.core.attribution import annotate_quoted_zones
-from dead_letter.core.calendar import MAX_CALENDAR_PARSE_BYTES, summarize_calendar_parts_with_skips
+from dead_letter.core.calendar import (
+    MAX_CALENDAR_AGGREGATE_TEXT_CHARS,
+    MAX_CALENDAR_DESCRIPTION_CHARS,
+    MAX_CALENDAR_PARSE_BYTES,
+    CalendarExtraction,
+    extract_calendar_events,
+)
 from dead_letter.core.code_fences import CodeFenceVault, may_contain_fence
 from dead_letter.core.forwarding import split_forward_marker
 from dead_letter.core._unicode_hidden import (
@@ -58,6 +64,7 @@ from dead_letter.core.mime import (
 from dead_letter.core.render import (
     ReportBudget,
     attached_message_header,
+    render_calendar_sections,
     render_markdown,
     render_report_section,
     serialize_markdown,
@@ -1691,6 +1698,18 @@ def _calendar_date_unreadable_warning(count: int) -> dict[str, str]:
     }
 
 
+def _calendar_text_truncated_warning() -> dict[str, str]:
+    return {
+        "code": "calendar_text_truncated",
+        "message": (
+            "calendar event text was cut: a description is limited to "
+            f"{MAX_CALENDAR_DESCRIPTION_CHARS} characters, other fields to their own limits, and the text of "
+            f"all events to {MAX_CALENDAR_AGGREGATE_TEXT_CHARS} characters; the calendar attachment is unchanged"
+        ),
+        "severity": "warning",
+    }
+
+
 def _attachment_discarded_with_source_deleted_warning() -> dict[str, str]:
     return {
         "code": "attachment_discarded_with_source_deleted",
@@ -2428,28 +2447,28 @@ def _build_pipeline_snapshot(
                 selected_body=diagnostics_selected_body,
             )
 
-    calendar_summaries: list[str] = []
-    oversized_calendar_parts = 0
-    unreadable_calendar_dates = 0
+    calendar = CalendarExtraction()
     if not options.no_calendar_summary:
-        calendar_summaries, oversized_calendar_parts, unreadable_calendar_dates = (
-            summarize_calendar_parts_with_skips(parsed.calendar_parts, hidden_text_stats=hidden_text_stats)
-        )
+        calendar = extract_calendar_events(parsed.calendar_parts, hidden_text_stats=hidden_text_stats)
 
     rendered = render_markdown(
         parsed,
         threaded,
-        calendar_summaries=calendar_summaries,
+        calendar_summaries=[event.line for event in calendar.events],
+        calendar_events=[event.front_matter for event in calendar.events],
         include_all_headers=options.include_all_headers,
         include_raw_html=options.include_raw_html,
         raw_html=raw_html,
         options=options,
     )
+    calendar_sections, calendar_section_cut = render_calendar_sections(calendar.events, rendered.body)
     added_warnings: list[dict[str, str]] = []
-    if oversized_calendar_parts:
-        added_warnings.append(_calendar_summary_skipped_warning(oversized_calendar_parts))
-    if unreadable_calendar_dates:
-        added_warnings.append(_calendar_date_unreadable_warning(unreadable_calendar_dates))
+    if calendar.oversized_parts:
+        added_warnings.append(_calendar_summary_skipped_warning(calendar.oversized_parts))
+    if calendar.unreadable_dates:
+        added_warnings.append(_calendar_date_unreadable_warning(calendar.unreadable_dates))
+    if calendar.text_truncated or calendar_section_cut:
+        added_warnings.append(_calendar_text_truncated_warning())
     if not parsed.attachments:
         attachment_reference_warning = _attachment_reference_without_attachments_warning(rendered.body)
         if attachment_reference_warning is not None:
@@ -2463,8 +2482,8 @@ def _build_pipeline_snapshot(
             warnings=summary_warnings,
         )
 
-    # Attached messages and report parts render after everything derived from
-    # the outer body, so their text never takes part in the outer message's
+    # Event descriptions, attached messages and report parts render after
+    # everything derived from the outer body, so their text never takes part in the outer message's
     # attachment retention or reference checks. The attachments are final here.
     is_outer = _reports is None
     if _reports is None:
@@ -2473,8 +2492,8 @@ def _build_pipeline_snapshot(
     if _source_display_name is not None:
         rendered.front_matter["source"] = _source_display_name or "message"
     attached_sections = _attached_message_sections(source, options, parsed, hidden_text_stats, _reports)
-    if attached_sections:
-        rendered.body = "\n\n".join([rendered.body, *attached_sections]).strip()
+    if calendar_sections or attached_sections:
+        rendered.body = "\n\n".join([rendered.body, *calendar_sections, *attached_sections]).strip()
     if is_outer and diagnostics is not None and _reports.attached_empty_html_fallbacks[0] > 0:
         summary_warnings = list(diagnostics.get("warnings") or [])
         summary_warnings.append(

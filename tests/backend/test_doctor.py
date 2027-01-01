@@ -25,7 +25,6 @@ PYPROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
 # Distribution name -> import name probed by doctor. A new or removed dependency
 # in pyproject.toml fails the coverage tests below until it is reviewed here.
 CORE_DISTRIBUTIONS = {
-    "icalendar": "icalendar",
     "idna": "idna",
     "mail-parser": "mailparser",
     "nh3": "nh3",

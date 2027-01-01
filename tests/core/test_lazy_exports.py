@@ -17,7 +17,6 @@ HEAVY_MODULES = (
     "nh3",
     "html_to_markdown",
     "selectolax",
-    "icalendar",
     "yaml",
     "asyncio",
 )

@@ -499,7 +499,7 @@ noted:
 - `embed_inline_images`
 - `include_all_headers`
 - `include_raw_html`
-- `no_calendar_summary` — omits the front matter `calendar` summaries of `text/calendar` and `application/ics` parts, including unnamed invites in `multipart/alternative`; their payloads are then not decoded. Calendar parts stay listed (and written in bundles) as attachments either way. With summaries enabled, a part larger than 2 MiB (2,097,152 decoded bytes) is not parsed or summarized, and diagnostics add a `calendar_summary_skipped` warning. Each calendar part summarizes at most 250 `VEVENT` components (`MAX_CALENDAR_EVENTS`), and each `SUMMARY` value is truncated to at most 500 characters (`MAX_CALENDAR_SUMMARY_CHARS`). When an event's `DTSTART` cannot be read as a date, the event is summarized without dates (a readable `DTEND` is not shown on its own); when only its `DTEND` cannot be read, the start is kept. Both cases add a `calendar_date_unreadable` warning. A repeated `DTSTART` or `DTEND`, or a value that is not a single date (such as `VALUE=PERIOD`), is left out of the summary without that warning. A repeated `SUMMARY` uses its first value. Calendar text is decoded with the part's `charset` parameter; a missing, unknown or non-text charset decodes as UTF-8 with replacement characters. With `strip_hidden_text`, invisible characters are removed from the calendar text by the rules for header values before it is parsed, and those in every `SUMMARY`, `DTSTART` and `DTEND` line of an event, also a repeated one that is not shown, are counted in `stripped_hidden_text`. None of these cases fails the conversion.
+- `no_calendar_summary` — omits the front matter `calendar` summaries, the `calendar_events` entries and the `## Calendar event` sections ([Calendar events](#calendar-events)) of `text/calendar` and `application/ics` parts, including unnamed invites in `multipart/alternative`; their payloads are then not decoded. Calendar parts stay listed (and written in bundles) as attachments either way. With summaries enabled, a part larger than 2 MiB (2,097,152 decoded bytes) is not parsed or summarized, and diagnostics add a `calendar_summary_skipped` warning. A message summarizes at most 250 `VEVENT` components over all its calendar parts (`MAX_CALENDAR_EVENTS`), and each `SUMMARY` value is truncated to at most 500 characters (`MAX_CALENDAR_SUMMARY_CHARS`). When an event's `DTSTART` cannot be read as a date, the event is summarized without dates (a readable `DTEND` is not shown on its own); when only its `DTEND` cannot be read, the start is kept. Both cases add a `calendar_date_unreadable` warning. A repeated `DTSTART` or `DTEND`, or a value that is not a single date (such as `VALUE=PERIOD`), is left out of the summary without that warning. A repeated `SUMMARY` uses its first value. Calendar text is decoded with the part's `charset` parameter; a missing, unknown or non-text charset decodes as UTF-8 with replacement characters. With `strip_hidden_text`, invisible characters are removed from the calendar text by the rules for header values before it is parsed, and those in every line of an extracted property, also a repeated one that is not shown, are counted in `stripped_hidden_text`. None of these cases fails the conversion.
 - `allow_fallback_on_html_error` — default `false`; HTML recovery, never set by a preset.
 - `allow_html_repair_on_panic` — default `false`; HTML recovery, never set by a preset.
 - `delete_eml`
@@ -507,6 +507,47 @@ noted:
 - `thread_mode` — `"latest"` (default) or `"structured"`. Structured mode appends per-message sections for prior replies and forwarded messages. Gmail HTML forwards and unquoted plain-text forward separators are kept in latest mode too; see the forwarded-message rules below for the exceptions.
 - `thread_order` — `"oldest-first"` (default) or `"latest-first"`. Only meaningful when `thread_mode` is `"structured"`.
 - `report`
+
+#### Calendar events
+
+Each `VEVENT` of a calendar part adds one line to the front matter `calendar` list and one entry to `calendar_events`, in the same order. All of it is untrusted text from the mail. An entry holds only the fields that have a value:
+
+| Field | Value |
+| --- | --- |
+| `summary` | `SUMMARY`, at most 500 characters; `(no summary)` when blank |
+| `start`, `end` | `DTSTART` and `DTEND` as ISO dates or times. A UTC time ends in `+00:00`; any other time is the wall-clock time as written |
+| `tzid` | The `TZID` of a local `DTSTART` |
+| `end_tzid` | The `TZID` of a local `DTEND`, when it differs from the one of `DTSTART` |
+| `vtimezone` | What the calendar's own `VTIMEZONE` of that name declares: `tzid`, and `standard_` and `daylight_` with `offset_to`, `offset_from` and `name` |
+| `method` | The calendar's first valid `METHOD`, such as `REQUEST` or `CANCEL` |
+| `status` | `STATUS`, such as `CONFIRMED` or `CANCELLED` |
+| `organizer` | Name and address, such as `Alice <alice@example.com>`; at most 300 characters |
+| `location` | `LOCATION`, at most 500 characters |
+| `rrule` | The `RRULE` value as written, at most 500 characters; recurrences are never expanded |
+| `attendee_count` | The number of attendees, as an integer |
+| `attendees` | The first 50 attendees, with `PARTSTAT` and `ROLE` in parentheses when given, such as `Bob <bob@example.com> (ACCEPTED)`; at most 300 characters each |
+
+```yaml
+calendar:
+- Planning (2026-03-06T14:00:00 -> 2026-03-06T15:00:00 [Europe/Berlin])
+calendar_events:
+- summary: Planning
+  start: '2026-03-06T14:00:00'
+  end: '2026-03-06T15:00:00'
+  tzid: Europe/Berlin
+  method: REQUEST
+  organizer: Alice <alice@example.com>
+  attendee_count: 1
+  attendees:
+  - Bob <bob@example.com> (ACCEPTED)
+```
+
+- A time with a `TZID` is not converted. Neither the `VTIMEZONE` in the mail nor the time zone data of the machine changes `start` or `end`; the summary line names the zone in brackets. `TZID` has no meaning on a date or a UTC time and is left out there.
+- Properties of components inside an event, such as the description of a `VALARM`, are not read as the event's.
+- The `DESCRIPTION`, at most 4,000 characters, is not in the front matter. It becomes a `## Calendar event — <summary>` section after the message body and before attached messages and reports. It is left out when the rendered body already shows the same text (ignoring case and white space), and a section that repeats an earlier one is shown once. HTML, headings, code, images and bracketed links in it are escaped. These sections are not counted in `thread_messages` and do not cause an `attachment_reference_without_attachments` warning.
+- The organizer, attendee, location, description, `rrule` and `vtimezone` text of a message is limited to 32,768 characters in total (`MAX_CALENDAR_AGGREGATE_TEXT_CHARS`). Once it is reached, later events keep their other fields only. Text cut by this limit or by the limit of its field adds a `calendar_text_truncated` warning, and a cut description ends with a note.
+- Lines that cannot be read and events without their `END:VEVENT` are skipped; other events of the part are kept.
+- Calendar parts of attached messages are not read.
 
 #### Cleanup defaults and HTML recovery
 

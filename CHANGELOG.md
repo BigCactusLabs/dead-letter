@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Calendar invitations keep more than a title and a time. Front matter has a new
+  `calendar_events` list beside `calendar`, with `start`, `end`, `tzid`,
+  `method`, `status`, `organizer`, `location`, the literal `rrule`,
+  `attendee_count`, up to 50 `attendees` and the declared `vtimezone` of each
+  event. A `DESCRIPTION` that the message body does not already show is rendered
+  as escaped text in a `## Calendar event — …` section after the body. All
+  fields are size-capped; text that was cut adds a `calendar_text_truncated`
+  warning, also over MCP. `no_calendar_summary` turns all of it off. See
+  [Calendar events](docs/reference/contracts-core.md#calendar-events).
 - Maildir and Maildir++ mailboxes convert with the new `convert_maildir()` and
   `iter_convert_maildir()` in `dead_letter.core`, and with `dead-letter convert`.
   The CLI now treats a directory that has `cur/` and `new/` subdirectories as a
@@ -85,6 +94,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Calendar text folded inside a multi-byte character no longer shows U+FFFD
+  replacement characters.
+- A calendar part with a stray line, several `VCALENDAR` objects or a missing
+  `END:VCALENDAR` keeps its complete events instead of losing all of them.
 - A `multipart/alternative` beside other body parts no longer loses its text
   when its HTML branch is blank, hidden or otherwise shows nothing. Its
   `text/plain` alternative is rendered at its place in MIME order, with
@@ -116,11 +129,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Calendar parts are read by a bounded built-in RFC 5545 and RFC 6868 parser.
+  The `icalendar` dependency is gone, and with it `python-dateutil`, `tzdata`
+  and, for the core package, `typing-extensions`.
+- An event time with a `TZID` is written as its wall-clock time with the zone
+  name, as in `Planning (2026-03-06T14:00:00 -> 2026-03-06T15:00:00
+  [Europe/Berlin])`, instead of with a computed offset that a `VTIMEZONE` in the
+  mail could change. UTC times, dates and floating times are unchanged.
+- The limit of 250 calendar events now applies to a message, not to each of its
+  calendar parts.
+- With hidden-text stripping, invisible characters are now also removed from and
+  counted in the calendar properties that are newly extracted.
 - Performance optimizations across MBOX and MIME processing (no public API or
   output-format changes): chunked body framing and replay in `_frame_mbox`,
   doubling-window header splitting and single-pass strict base64 validation in
   `_mime_stub`, literal-triggered hidden-text pre-checking (also closing a
-  quadratic `inset-` repetition slowdown), and deferred `icalendar`, HTML,
+  quadratic `inset-` repetition slowdown), and deferred HTML,
   hidden-text, and parent-isolation imports in fresh MBOX workers and plain-text
   conversions.
 - The `embed_inline_images` eligibility check rejects an oversized or mislabeled

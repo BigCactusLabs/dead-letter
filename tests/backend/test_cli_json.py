@@ -285,7 +285,7 @@ def test_unhandled_mime_subtype_does_not_leak_to_stderr(workdir: Path, capsys: p
     assert envelope["summary"] == {"total": 1, "written": 0, "skipped": 1, "errors": 0}
 
 
-def test_icalendar_python_warnings_do_not_leak_to_stderr(workdir: Path) -> None:
+def test_calendar_time_zones_do_not_leak_to_stderr(workdir: Path) -> None:
     fixture = Path(__file__).resolve().parents[1] / "core" / "fixtures" / "calendar_invite.eml"
     source = workdir / "cal.eml"
     source.write_bytes(

@@ -230,6 +230,7 @@ _MCP_DIAGNOSTIC_WARNING_MESSAGES: dict[str, str] = {
     ),
     "calendar_summary_skipped": "One or more oversized calendar parts were not summarized",
     "calendar_date_unreadable": "One or more calendar dates could not be read and were omitted",
+    "calendar_text_truncated": "Some calendar event text was over a size limit and was cut or omitted",
     "html_depth_flattened": "Deeply nested HTML was flattened; text was kept with reduced formatting",
     "html_depth_limit": "HTML rendering reached its depth limit; text was kept with reduced formatting",
     "html_content_skipped": "HTML rendering reported truncated input; text was kept with reduced formatting",

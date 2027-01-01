@@ -12,6 +12,7 @@ from dead_letter.core._yaml import dump_yaml
 from dead_letter.core.forwarding import parse_forward_headers
 from dead_letter.core._hidden_stats import HiddenTextStats
 from dead_letter.core._unicode_hidden import REASON_UNICODE_TAG, clean_text
+from dead_letter.core.calendar import CalendarEvent
 from dead_letter.core.code_fences import _LINE_END_RE
 from dead_letter.core.plain_fences import (
     escape_cut_code,
@@ -52,6 +53,7 @@ def render_markdown(
     *,
     attachment_files: list[str] | None = None,
     calendar_summaries: list[str] | None = None,
+    calendar_events: list[dict[str, object]] | None = None,
     include_all_headers: bool = False,
     include_raw_html: bool = False,
     raw_html: str | None = None,
@@ -75,6 +77,9 @@ def render_markdown(
 
     if calendar_summaries:
         front_matter["calendar"] = list(calendar_summaries)
+
+    if calendar_events:
+        front_matter["calendar_events"] = [dict(event) for event in calendar_events]
 
     if include_all_headers:
         front_matter["headers"] = dict(parsed.headers)
@@ -250,14 +255,14 @@ _MAX_ATTACHED_HEADER_FIELD = 200
 _HEADER_SPACE_RE = re.compile(r"\s+")
 
 
+def _header_field(value: str | None) -> str:
+    text = _HEADER_SPACE_RE.sub(" ", value or "").strip()[:_MAX_ATTACHED_HEADER_FIELD]
+    return _escape_plain_text_markdown_html(text)
+
+
 def attached_message_header(sender: str, date: str | None, subject: str) -> str:
     """Heading for a ``message/rfc822`` part rendered after the outer body."""
-
-    def field(value: str | None) -> str:
-        text = _HEADER_SPACE_RE.sub(" ", value or "").strip()[:_MAX_ATTACHED_HEADER_FIELD]
-        return _escape_plain_text_markdown_html(text)
-
-    from_, when, about = field(sender), field(date), field(subject)
+    from_, when, about = _header_field(sender), _header_field(date), _header_field(subject)
     if not from_ or from_ == "unknown":
         return _ATTACHED_FALLBACK_HEADER
     header = f"## Attached message from {from_}"
@@ -266,6 +271,70 @@ def attached_message_header(sender: str, date: str | None, subject: str) -> str:
     if about:
         header += f" — {about}"
     return escape_image_text(header)
+
+
+_CALENDAR_TRUNCATION_NOTE = "Description truncated. The calendar attachment holds the complete text."
+# What can open a link, a code span, a tilde fence or a strikethrough, and a
+# backslash that would take the escape before one of them.
+_DESCRIPTION_MARKUP_RE = re.compile(r"\\(?=[!-/:-@\[-`{-~])|[`\[\]]|~(?=~)|(?<=~)~")
+# A heading in a list item, which escape_plain_text() leaves alone.
+_LIST_HEADING_RE = re.compile(r"((?:^|[\r\n])[ \t]*(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]+)*+)(?=#)")
+
+
+def _escape_description(text: str) -> str:
+    """A calendar description as text: no HTML, heading, code, image or link in it is markup."""
+    text = _LIST_HEADING_RE.sub(r"\1\\", _DESCRIPTION_MARKUP_RE.sub(r"\\\g<0>", text))
+    return _escape_plain_text_markdown_html(escape_plain_text(text))
+
+
+def _comparable(text: str) -> str:
+    return _HEADER_SPACE_RE.sub(" ", text).strip().casefold()
+
+
+def _contains_text(body: str, text: str, *, cut: bool) -> bool:
+    """Whether ``body`` holds ``text`` as whole words; the last word of a cut text may go on."""
+    start = body.find(text)
+    while start >= 0:
+        end = start + len(text)
+        if not (start and body[start - 1].isalnum() and text[0].isalnum()) and (
+            cut or not (end < len(body) and body[end].isalnum() and text[-1].isalnum())
+        ):
+            return True
+        start = body.find(text, end)
+    return False
+
+
+def render_calendar_sections(events: list[CalendarEvent], body: str) -> tuple[list[str], bool]:
+    """One section per event description that ``body`` does not already show.
+
+    Invitations often repeat the message text as the description, and the same
+    event in two calendar parts; each text is shown once. The description is
+    the sender's: it is escaped as plain text. Also returns whether a section
+    shown here had its description cut.
+    """
+    described = [event for event in events if event.description]
+    if not described:
+        return [], False
+    shown = _comparable(body)
+    sections: list[str] = []
+    truncated = False
+    for event in described:
+        # A plain-text body shows the same words with its own escapes.
+        forms = {
+            _comparable(event.description),
+            _comparable(_escape_plain_text_markdown_html(escape_plain_text(event.description))),
+        }
+        if any(_contains_text(shown, form, cut=event.description_truncated) for form in forms if form):
+            continue
+        header = escape_image_text(f"## Calendar event — {_header_field(event.summary)}")
+        section = f"{header}\n\n{_escape_description(event.description)}"
+        if event.description_truncated:
+            section += f"\n\n{_CALENDAR_TRUNCATION_NOTE}"
+        if section in sections:
+            continue
+        sections.append(section)
+        truncated = truncated or event.description_truncated
+    return sections, truncated
 
 
 _REPORT_HEADINGS = {

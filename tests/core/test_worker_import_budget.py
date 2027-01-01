@@ -18,7 +18,9 @@ from dead_letter import _mbox_worker
 from dead_letter.core import _hidden_stats, _pipeline, calendar, hidden_text, image_filter, mbox_import, mbox_isolation, mime, render
 
 HTML_MODULES = ("html_to_markdown", "nh3", "selectolax", "dead_letter.core.hidden_text")
-OPTIONAL_MODULES = ("icalendar", *HTML_MODULES)
+OPTIONAL_MODULES = HTML_MODULES
+# What the calendar parser replaced; no conversion may load them again.
+REMOVED_MODULES = ("icalendar", "dateutil", "tzdata", "zoneinfo")
 
 PLAIN_EML = (
     b"From: Sender <sender@example.test>\r\nTo: reader@example.test\r\nSubject: Plain\r\n"
@@ -90,13 +92,20 @@ def test_plain_text_path_does_not_load(loaded_by: dict[str, set[str]], scenario:
     assert module not in loaded_by[scenario]
 
 
-def test_html_path_loads_html_modules_but_not_icalendar(loaded_by: dict[str, set[str]]) -> None:
+def test_html_path_loads_html_modules(loaded_by: dict[str, set[str]]) -> None:
     assert set(HTML_MODULES) <= loaded_by["html"]  # the names above are real
-    assert "icalendar" not in loaded_by["html"]
 
 
-def test_calendar_part_loads_icalendar(loaded_by: dict[str, set[str]]) -> None:
-    assert "icalendar" in loaded_by["calendar"]
+@pytest.mark.parametrize("module", [*OPTIONAL_MODULES, *REMOVED_MODULES])
+def test_calendar_part_needs_no_other_package(loaded_by: dict[str, set[str]], module: str) -> None:
+    assert module not in loaded_by["calendar"]
+
+
+def test_calendar_parser_imports_only_the_standard_library_and_this_package() -> None:
+    tree = ast.parse(Path(calendar.__file__).read_text(encoding="utf-8"))
+    names = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
+    names |= {node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+    assert names and {name.partition(".")[0] for name in names} <= {*sys.stdlib_module_names, "dead_letter"}
 
 
 def test_worker_script_converts_without_parent_or_optional_modules(tmp_path: Path) -> None:
@@ -145,29 +154,10 @@ def test_hidden_text_stats_is_one_class() -> None:
 
 
 def test_deferred_names_stay_module_attributes() -> None:
-    import icalendar
-
-    assert calendar.Calendar is icalendar.Calendar
     assert mbox_import.MboxBudgetError is mbox_isolation.MboxBudgetError
     assert mbox_import.WorkerBudgets is mbox_isolation.WorkerBudgets
-    for module in (calendar, mbox_import):
-        with pytest.raises(AttributeError, match="has no attribute 'missing'"):
-            module.missing
-
-
-def test_replaced_calendar_class_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
-    class Unreadable:
-        @staticmethod
-        def from_ical(_data: bytes) -> None:
-            raise ValueError
-
-    raw = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:Planning\nEND:VEVENT\nEND:VCALENDAR\n"
-    assert calendar.summarize_calendar_parts([raw]) == ["Planning"]
-    monkeypatch.setattr(calendar, "Calendar", Unreadable)
-    assert calendar.summarize_calendar_parts([raw]) == []
-    monkeypatch.setattr(calendar, "Calendar", None)
-    assert calendar.summarize_calendar_parts([raw]) == []
-    assert calendar.Calendar is None
+    with pytest.raises(AttributeError, match="has no attribute 'missing'"):
+        mbox_import.missing
 
 
 @pytest.mark.parametrize(
@@ -260,7 +250,7 @@ def test_helper_replaced_before_first_use_is_called() -> None:
         "        return original(*args, **kwargs)\n"
         "    return call\n"
         "names = ('may_contain_hidden_html', 'filter_images_with_remaining_cids', 'sanitize_html',\n"
-        "         'segment_html_conversation', 'html_to_markdown', 'summarize_calendar_parts_with_skips')\n"
+        "         'segment_html_conversation', 'html_to_markdown', 'extract_calendar_events')\n"
         "for name in names:\n"
         "    setattr(_pipeline, name, spy(name, getattr(_pipeline, name)))\n"
         f"assert convert_bytes({HTML_EML!r}).success\n"
