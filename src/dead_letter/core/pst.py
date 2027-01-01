@@ -342,10 +342,9 @@ def _pst_dict_to_mapi_message(
     """
     from dead_letter.core._cfb import CompoundBudgetError, MsgFormatError
     from dead_letter.core._mapi import (
-        ATTACH_EMBEDDED_MESSAGE, MapiMessage, MapiRecipient, add_defects, codepage_codec, decode_codepage,
-        mapi_defect, resolve_body,
+        ATTACH_EMBEDDED_MESSAGE, MAX_MESSAGE_CLASS_CHARS, MapiMessage, MapiRecipient, add_defects, codepage_codec,
+        decode_codepage, mapi_defect, resolve_body,
     )
-    from dead_letter.core._msg import MAX_MESSAGE_CLASS_CHARS
 
     def number(values: dict[str, Any], name: str) -> int | None:
         value = values.get(name)
