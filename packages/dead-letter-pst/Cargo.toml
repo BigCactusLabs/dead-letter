@@ -2,7 +2,7 @@
 name = "dead-letter-pst"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.83"
 license = "Apache-2.0"
 description = "Read-only Outlook .pst reader for dead-letter, built on Microsoft's outlook-pst"
 repository = "https://github.com/BigCactusLabs/dead-letter"
@@ -21,11 +21,13 @@ crate-type = ["cdylib", "rlib"]
 outlook-pst = { git = "https://github.com/microsoft/outlook-pst-rs", rev = "c27b280ae59b" }
 # Optional, so that `cargo test` neither needs nor links Python. maturin turns
 # it on through the `pyo3/extension-module` feature in pyproject.toml.
-pyo3 = { version = "0.25", features = ["abi3-py312"], optional = true }
+pyo3 = { version = "0.29", features = ["abi3-py312"], optional = true }
 
 [profile.release]
 # A panic must unwind: PyO3 turns it into an exception that ends the worker.
 panic = "unwind"
 # The reader parses untrusted sizes, so an overflow must fail instead of wrapping.
 overflow-checks = true
-strip = "symbols"
+# Not stripped: rustc's strip step leaves the string table of a macOS library
+# misaligned, and newer versions of macOS refuse to load such a library.
+strip = "none"

@@ -62,6 +62,9 @@ fn message_dict<'py>(py: Python<'py>, message: &Message) -> PyResult<Bound<'py, 
 }
 
 /// List the folders and items of an archive, without opening any item.
+///
+/// `message_class` is empty when the list has none for an item, and None when it
+/// cannot be read.
 #[pyfunction]
 fn inspect_pst(
     py: Python<'_>,
@@ -80,6 +83,7 @@ fn inspect_pst(
         // One list object for a folder and all its items.
         let path = PyList::new(py, &folder.path)?;
         entry.set_item("node_id", folder.node_id)?;
+        entry.set_item("parent_node_id", folder.parent)?;
         entry.set_item("path", &path)?;
         entry.set_item("content_count", folder.content_count)?;
         folders.append(entry)?;

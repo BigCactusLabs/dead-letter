@@ -585,13 +585,13 @@ processes import it.
 
 #### `inspect_pst_header(source) -> "unicode" | "ansi"`
 
-Reads at most the first 520 bytes of a path or `bytes` in pure Python, without
+Reads at most the first 564 bytes of a path or `bytes` in pure Python, without
 the native package. It raises `PstFormatError`, a `ValueError` with a `code`:
 
 | `code` | Meaning |
 | --- | --- |
 | `ost_unsupported` | The name ends in `.ost` (also through a link), or the header is that of an `.ost` file whatever the name is: client `SO`, version 21 or 36, or encryption `0x10` |
-| `pst_invalid_format` | Not a `.pst` file, or cut off inside the header |
+| `pst_invalid_format` | Not a `.pst` file, or cut off inside the header, which has 512 bytes (ANSI) or 564 bytes (Unicode). An `.ost` marker in what is there comes first |
 | `pst_unsupported_version` | Not version 14 or 15 (ANSI) or 23 (Unicode) |
 | `pst_unsupported_encryption` | An encryption other than none, permute or cyclic |
 
@@ -604,14 +604,18 @@ in Outlook instead.
   look-up of the native package last. A refusal raises `PstError` with a `code`:
   one of those above, `delete_eml_unsupported` (`delete_eml=True`, also with
   `dry_run=True`), `pst_output_inside_source` (`output` is the archive or a path
-  in it), `pst_output_unusable`, `pst_budget_unsupported` or
-  `pst_backend_unavailable`. Other invalid arguments raise `ValueError`, and a
+  in it), `pst_output_unusable`, `pst_budget_unsupported`, `pst_source_changed`
+  (replaced between two of these checks) or `pst_backend_unavailable`. Other invalid arguments raise `ValueError`, and a
   path that is no readable regular file `OSError`.
 - Notes go to `output`, by default `<name>.markdown` beside the archive, as
   `<subject>-<node id>.md` in directories that mirror the mail folders. With
   `bundle=True`, each message is a directory with `message.md` and
   `attachments/`.
 - The archive is only read. It is never changed or deleted.
+- The header and the identity of the archive (device, inode, size and times) come
+  from one open file. The identity is checked again after the listing, before each
+  item is published and at the end. If it differs, the run ends with
+  `pst_source_changed`, and the notes published before stay.
 - `max_items` converts only the first mail items. `on_item` is called in the
   calling thread after each item. Setting `cancel_event` ends the run with
   `pst_cancelled`.
@@ -620,7 +624,9 @@ Folder names come from the archive and are untrusted. Path separators become `_`
 a leading dot gets a `_` before it, and control characters, trailing dots and
 Windows device names are made safe as for attachments. Every folder gets a
 directory of its own: a name that is empty, or equal to another one on a file
-system that ignores case or Unicode form, gets the node id of its folder. Nothing
+system that ignores case or Unicode form, gets the node id of its folder.
+Subfolders follow the node id of their parent and not its name, so two folders
+with the same name keep their own subfolders. Nothing
 is written through a symlink below the output directory.
 
 #### Worker isolation
@@ -628,8 +634,10 @@ is written through a symlink below the output directory.
 Native code that reads untrusted files can crash, so the archive is read only in
 fresh worker processes, in two phases:
 
-1. One worker lists folders and items, without opening any item. It may take ten
-   times `timeout_seconds`.
+1. One worker lists folders and items, without opening any item. Its wall-clock
+   limit is ten times `timeout_seconds`, as it reads the whole archive. Its
+   `budgets` are exactly those given, without any factor: a `cpu_seconds` that is
+   too small for the listing ends the run with `pst_enumerate_resource_limit`.
 2. Up to `batch_size` items share a worker and its `timeout_seconds`. `workers`
    runs that many at once (1 to 32, or `"auto"` for at most 4). `budgets` is the
    `WorkerBudgets` of [MBOX Workers](mbox-workers.md), for each worker.
@@ -646,17 +654,29 @@ operating system sandbox: a worker has the same file access as the user.
 
 Mail is `IPM.Note`, `IPM.Post` and `IPM.Schedule.Meeting` with everything below
 them, `REPORT.IPM.*`, and items without a class. Everything else, such as
-appointments, contacts, tasks, sticky notes and distribution lists, is never
-opened and is counted in `skipped_non_mail` by message class (256 classes, then
-`(other)`). Search folders and everything outside the top of the mail folders are
-not listed. A listing ends at 20,000 folders, 64 levels or 1,000,000 items, with
-`truncated`.
+appointments, contacts, tasks, sticky notes and distribution lists, is counted in
+`skipped_non_mail` by message class (256 classes, then `(other)`) and not
+converted. An item that the listing shows as something else is never opened. The
+worker that opens an item checks the class of the item itself before it renders
+anything, as the listing can be wrong or its class unreadable; what is not mail
+then is counted in the same way and is in no `PstItemResult`.
+
+Search folders and everything outside the top of the mail folders are not listed.
+At most 20,000 folders, 64 levels and 1,000,000 items are listed. `truncated` says
+that something was left out. Reaching the limit on folders does not cut short the
+items of the folders within it.
 
 A message is then read like a [`.msg` file](#outlook-msg-files), with the same
 bodies, attached messages, S/MIME, calendars, [limits](#msg-limits) and `msg_*`
 warnings. A file that an attachment only refers to (methods 2, 3, 4 and 7) is
 never opened and its path is not read out. An OLE object (method 6) is listed by
-name and its bytes are not loaded.
+name and its bytes are not loaded. Of the attachment
+itself, only its names and extension are read for these.
+
+The attachment table of a message and the attachment itself both state the method.
+If they differ, or if a size is negative, nothing of the attachment is loaded and
+the message gets `msg_part_unreadable`. The limits count the stored size of every
+value before it is loaded, whatever size the archive states for it.
 
 The front matter gets the untrusted key `source_pst`:
 
@@ -678,7 +698,8 @@ The front matter gets the untrusted key `source_pst`:
 `source`, `node_id`, `folder`, `message_class`, `success`, `output`, `subject`,
 `diagnostics`, `error_code` and `error`.
 
-An error after the first worker started is in the result and not raised.
+An error after the first worker started is in the result and not raised, except
+for what `on_item` raises.
 `PstResult.error_code` ends the run, and what was published until then is kept:
 
 | `error_code` | Meaning |
@@ -686,7 +707,8 @@ An error after the first worker started is in the result and not raised.
 | `pst_backend_unavailable` | The native package is installed but cannot be loaded in a worker |
 | `ost_unsupported`, `pst_invalid_format`, `pst_unreadable` | The native reader refuses the archive, or its folders are damaged |
 | `pst_enumerate_timeout`, `pst_enumerate_resource_limit` | The listing ran out of time or of a budget |
-| `pst_worker_crashed`, `pst_worker_invalid_result`, `pst_storage_error` | As for an item below, but during the listing |
+| `pst_worker_crashed`, `pst_worker_invalid_result` | As for an item below, but during the listing |
+| `pst_storage_error` | The temporary directory of a worker could not be created, written or removed, such as on a full disk; also when the worker ran out of space during the listing |
 | `pst_source_changed` | The archive was changed or replaced during the run |
 | `pst_budget_apply_failed`, `pst_worker_unavailable` | A budget could not be applied, or no worker could be started |
 | `pst_cancelled` | `cancel_event` was set |
@@ -700,7 +722,7 @@ An error after the first worker started is in the result and not raised.
 | `pst_worker_invalid_result` | Its receipt or files are not valid |
 | `pst_message_unreadable` | The message is damaged |
 | `pst_budget_exceeded` | The message itself is over the size or part limits |
-| `pst_storage_error`, `pst_publish_failed` | The temporary or the output directory could not be written |
+| `pst_storage_error`, `pst_publish_failed` | Its worker ran out of temporary space, or the output directory could not be written |
 | `conversion_error`, `html_markdown_failed` | The conversion failed, as for other mail |
 
 Only `convert_pst()` and [`dead-letter convert`](contracts-cli.md#outlook-pst-archives)

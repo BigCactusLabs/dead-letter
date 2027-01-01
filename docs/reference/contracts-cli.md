@@ -177,14 +177,16 @@ is only read.
 
 Notes go to `<name>.markdown` beside the archive, or to `--output`, in directories
 that mirror the mail folders. `--report` writes the report there too, with the
-extra object `pst`. Cleanup, thread, formatting, preset, `--dry-run` and `--json`
+extra object `pst`. It never replaces the archive: if `.dead-letter-report.json` is
+the archive or a link to it, or the output directory was replaced during the run,
+the run ends with `report_write_failed`. Cleanup, thread, formatting, preset, `--dry-run` and `--json`
 flags apply as usual. These options are only for `.pst` archives and are refused
 with `pst_options_unsupported` for any other input:
 
 - `--bundle` — write a directory with `message.md` and `attachments/` for each message
-- `--pst-timeout SECONDS` — time budget of each worker process; defaults to 30. Listing the archive may take ten times as long
+- `--pst-timeout SECONDS` — wall-clock limit of each worker process; defaults to 30. The worker that lists the archive gets ten times as long
 - `--pst-workers N|auto` — run up to N workers at once, 1 to 32, or `auto` for at most 4; defaults to 1
-- `--pst-memory-mib MIB` (Linux, Windows), `--pst-cpu-seconds SECONDS`, `--pst-max-output-mib MIB` (Linux, macOS) — limits of each worker, as for [MBOX Workers](mbox-workers.md)
+- `--pst-memory-mib MIB` (Linux, Windows), `--pst-cpu-seconds SECONDS`, `--pst-max-output-mib MIB` (Linux, macOS) — limits of each worker, as for [MBOX Workers](mbox-workers.md). They apply unchanged to the worker that lists the archive
 
 `--delete-eml` (`delete_eml_unsupported`, also with `--dry-run`), every MBOX
 option (`mbox_options_unsupported`), `--input-format` (`input_format_unsupported`)
@@ -200,7 +202,11 @@ Without `--json`, each failed message prints
 one line such as
 `PST: 12 converted, 1 errors, 3 non-mail items skipped (IPM.Contact: 3)`. The
 exit status is `1` when a message failed, a folder could not be read completely
-or a limit left items out. Ctrl-C prints the result so far and exits `130`.
+or a limit left items out. Ctrl-C prints the result so far and exits `130`. That
+result has everything known by then: the format, the store name, the skipped and
+unreadable counts and `truncated`. If its report cannot be written, the error goes
+to stderr, `report_path` is `null`, and the result and the exit status stay the
+same.
 
 #### Presets
 

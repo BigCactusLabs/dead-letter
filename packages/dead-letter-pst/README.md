@@ -10,7 +10,7 @@ not published on PyPI; build it from this directory.
 
 ## Build and install
 
-You need Rust 1.82 or later. Install into the environment that runs
+You need Rust 1.83 or later. Install into the environment that runs
 `dead-letter`:
 
 ```bash
@@ -35,7 +35,15 @@ error is a `ValueError` whose only argument is a fixed code, never text from the
 archive: `ost_unsupported`, `pst_invalid_format`, `pst_unreadable` or
 `pst_budget_exceeded`.
 
+Each folder has `node_id`, `parent_node_id` (`None` for the top folder) and its
+`path`, a list of names. `message_class` is `None` when it cannot be read and empty when the item has
+none.
+
 - The archive is opened for reading only.
+- `max_bytes` counts what is stored, before it is loaded or copied. Sizes that the
+  archive states are not trusted.
+- An attachment whose own method differs from the one in the table of its message
+  is reported as unreadable, and nothing of it is loaded.
 - Linked files and web links are listed by name; their paths are not read out.
 - OLE objects are listed by name; their contents are not returned.
 - `.ost` files are refused.

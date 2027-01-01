@@ -212,7 +212,9 @@ class PstWriter:
             own.pop("embedded", None)
             outside = own.pop("outside", False)
             row_method = own.pop("row_method", own["method"])
-            listed = {ATTACHMENT[name]: value for name, value in own.items() if name not in ("data", "pathname")}
+            # ``own_only`` has the properties that the table of attachments does not.
+            left_out = {"data", "pathname", *own.pop("own_only", ())}
+            listed = {ATTACHMENT[name]: value for name, value in own.items() if name not in left_out}
             listed[ATTACHMENT["method"]] = row_method
             values = {ATTACHMENT[name]: value for name, value in own.items()}
             inner: dict[int, tuple[int, int]] = {}
@@ -235,12 +237,14 @@ class PstWriter:
 
     def add_message(
         self, folder: int, fields: dict[str, Any], *, recipients: list[dict[str, Any]] | None = None,
-        attachments: list[dict[str, Any]] | None = None,
+        attachments: list[dict[str, Any]] | None = None, listed: dict[str, Any] | None = None,
     ) -> int:
+        """Add a message; its folder lists it with ``listed``, by default its own class and subject."""
         node, self.next_message = self.next_message, self.next_message + 0x20
         self.nodes[node] = (*self._message(fields, recipients or [], attachments or []), folder)
-        listed = {MESSAGE[name]: fields[name] for name in ("message_class", "subject") if name in fields}
-        self.contents.setdefault(folder, []).append((node, listed))
+        if listed is None:
+            listed = {name: fields[name] for name in ("message_class", "subject") if name in fields}
+        self.contents.setdefault(folder, []).append((node, {MESSAGE[name]: value for name, value in listed.items()}))
         return node
 
     # The file

@@ -86,20 +86,16 @@ def _enumerate(request: dict[str, Any]) -> dict[str, Any]:
 
     folders: list[list[Any]] = []
     by_node: dict[int, int] = {}
-    by_path: dict[tuple[str, ...], int] = {}
     for folder in listing["folders"]:
-        path = tuple(_text(name, MAX_NAME_CHARS) for name in folder["path"])
         by_node[folder["node_id"]] = len(folders)
-        by_path.setdefault(path, len(folders))
-        folders.append([folder["node_id"], list(path)])
-    classes: dict[str, int] = {}
+        names = [_text(name, MAX_NAME_CHARS) for name in folder["path"]]
+        folders.append([folder["node_id"], folder["parent_node_id"], names])
+    # None for a class that the list of the folder has but that cannot be read.
+    classes: dict[str | None, int] = {}
     items: list[list[int]] = []
     for item in listing["items"]:
-        index = by_node.get(item.get("folder_node_id"))
-        if index is None:
-            index = by_path[tuple(_text(name, MAX_NAME_CHARS) for name in item["folder"])]
-        name = _text(item["message_class"], MAX_CLASS_CHARS)
-        items.append([item["node_id"], index, classes.setdefault(name, len(classes))])
+        name = None if item["message_class"] is None else _text(item["message_class"], MAX_CLASS_CHARS)
+        items.append([item["node_id"], by_node[item["folder_node_id"]], classes.setdefault(name, len(classes))])
     return {
         "format": listing["format"],
         "store_name": _text(listing["store_name"], MAX_NAME_CHARS),
@@ -116,7 +112,7 @@ def _convert(request: dict[str, Any], workspace: Path) -> dict[str, Any]:
         MAX_COMPOUND_BYTES, MAX_COMPOUND_NODES, MAX_EMBEDDED_MESSAGE_DEPTH, MAX_EMBEDDED_MESSAGES, MsgFormatError,
     )
     from dead_letter.core._pipeline import _convert_error_metadata
-    from dead_letter.core.pst import PstWorkerItem, convert_extracted_item
+    from dead_letter.core.pst import PstWorkerItem, convert_extracted_item, extracted_message_class, is_mail_message_class
     from dead_letter.core.types import ConvertOptions
 
     options = ConvertOptions(**request["options"])
@@ -129,6 +125,7 @@ def _convert(request: dict[str, Any], workspace: Path) -> dict[str, Any]:
     def convert(index: int, item: PstWorkerItem) -> dict[str, Any]:
         receipt: dict[str, Any] = {
             "node_id": item.node_id, "success": False, "subject": "", "diagnostics": None, "error_code": None,
+            "skipped_non_mail": None,
         }
         try:
             raw = backend.extract_message(
@@ -140,6 +137,10 @@ def _convert(request: dict[str, Any], workspace: Path) -> dict[str, Any]:
         except Exception as exc:
             over_budget = exc.args[:1] == ("pst_budget_exceeded",)
             return {**receipt, "error_code": "pst_budget_exceeded" if over_budget else "pst_message_unreadable"}
+        # The list of a folder can lack the class, or have another one than the item.
+        message_class = extracted_message_class(raw)
+        if not is_mail_message_class(message_class):
+            return {**receipt, "skipped_non_mail": message_class[:MAX_CLASS_CHARS]}
         name = f"{index:04d}"
         try:
             subject, diagnostics = convert_extracted_item(

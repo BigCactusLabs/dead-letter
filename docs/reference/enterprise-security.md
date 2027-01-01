@@ -95,7 +95,7 @@ or filesystem writes outside the requested destination.
   file. This is not an operating system sandbox: workers have the file access of
   the user. `.ost` files are refused from their header in pure Python before any
   worker starts. Archives are opened read-only, linked attachments are never
-  followed, and folder names are sanitized
+  followed, a report never replaces the archive, and folder names are sanitized
   ([core contract](contracts-core.md#outlook-pst-archives)).
 - **Attachment filename sanitization:** Normalizes path separators, Windows
   reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`,

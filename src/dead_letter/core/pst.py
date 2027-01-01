@@ -33,10 +33,17 @@ MAX_PST_BATCH_SIZE = 256
 # reported as truncated.
 MAX_PST_FOLDERS = 20_000
 MAX_PST_ITEMS = 1_000_000
+# Message classes counted one by one. Any others share one entry, so that a
+# crafted archive cannot fill the result with names.
+MAX_SKIPPED_CLASSES = 256
+OTHER_CLASSES = "(other)"
 
 type PstFormat = Literal["unicode", "ansi"]
+# Device, inode, size and modification time of an archive.
+type SourceSignature = tuple[int, int, int, int]
 
-_HEADER_BYTES = 520
+# A complete file header; an ANSI one is shorter than a Unicode one ([MS-PST] 2.2.2.6).
+_ANSI_HEADER_BYTES, _UNICODE_HEADER_BYTES = 512, 564
 _OST_MESSAGE = (
     "Outlook .ost files are offline Exchange caches and are not supported; export to .pst or .msg instead"
 )
@@ -89,18 +96,31 @@ def inspect_pst_header(source: str | Path | bytes) -> PstFormat:
     ``pst_unsupported_version`` or ``pst_unsupported_encryption``. A path that is
     no regular file raises OSError, and is never waited on.
     """
+    if isinstance(source, bytes):
+        return _header_format(source[:_UNICODE_HEADER_BYTES])
+    return _admit_pst(source)[1]
+
+
+def _admit_pst(source: str | Path) -> tuple[Path, PstFormat, SourceSignature]:
+    """The resolved path, the format and the signature of an archive, like ``inspect_pst_header``.
+
+    All three are of one opened file: the signature comes from the descriptor that
+    the header was read from, so no other file that the path names later has it.
+    """
     from dead_letter.core._mime_source import _open_regular_file
 
-    if isinstance(source, bytes):
-        data = source[:_HEADER_BYTES]
-    else:
-        path = Path(source).expanduser()
-        # Also through a link that has another name.
-        if is_ost_path(path) or is_ost_path(resolve_path(path)):
-            raise PstFormatError("ost_unsupported", _OST_MESSAGE)
-        with _open_regular_file(path) as (handle, _opened):
-            data = handle.read(_HEADER_BYTES)
-    return _header_format(data)
+    path = Path(source).expanduser()
+    resolved = resolve_path(path)
+    # Also through a link that has another name.
+    if is_ost_path(path) or is_ost_path(resolved):
+        raise PstFormatError("ost_unsupported", _OST_MESSAGE)
+    with _open_regular_file(resolved) as (handle, opened):
+        found = _header_format(handle.read(_UNICODE_HEADER_BYTES))
+    return resolved, found, source_signature(opened)
+
+
+def source_signature(info: os.stat_result) -> SourceSignature:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
 def _header_format(data: bytes) -> PstFormat:
@@ -114,12 +134,12 @@ def _header_format(data: bytes) -> PstFormat:
     if client != b"SM":
         raise invalid
     if version in (14, 15):
-        found, crypt_offset = "ansi", 461
+        found, size, crypt_offset = "ansi", _ANSI_HEADER_BYTES, 461
     elif version == 23:
-        found, crypt_offset = "unicode", 513
+        found, size, crypt_offset = "unicode", _UNICODE_HEADER_BYTES, 513
     else:
         raise PstFormatError("pst_unsupported_version", "This version of the .pst format is not supported")
-    if len(data) <= crypt_offset:
+    if len(data) < size:
         raise invalid
     if (crypt_method := data[crypt_offset]) == 0x10:
         raise PstFormatError("ost_unsupported", _OST_MESSAGE)
@@ -161,6 +181,14 @@ def is_mail_message_class(message_class: str) -> bool:
     )
 
 
+def extracted_message_class(raw: dict[str, Any]) -> str:
+    """The class that an item of ``dead_letter_pst.extract_message`` has itself; empty for none."""
+    value = raw.get("message_class")
+    if isinstance(value, bytes):
+        value = value.decode("latin-1")
+    return value.replace("\x00", "").strip() if isinstance(value, str) else ""
+
+
 # --- Results ------------------------------------------------------------------
 
 
@@ -170,6 +198,12 @@ class PstSkippedSummary:
 
     total: int = 0
     by_class: dict[str, int] = field(default_factory=dict)
+
+    def add(self, name: str, count: int = 1) -> None:
+        self.total += count
+        if name not in self.by_class and len(self.by_class.keys() - {OTHER_CLASSES}) >= MAX_SKIPPED_CLASSES:
+            name = OTHER_CLASSES
+        self.by_class[name] = self.by_class.get(name, 0) + count
 
 
 @dataclass(slots=True)
@@ -246,33 +280,37 @@ def _directory_key(parts: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(unicodedata.normalize("NFC", part).casefold() for part in parts)
 
 
-def mirrored_folders(folders: Iterable[tuple[int, tuple[str, ...]]]) -> list[tuple[str, ...]]:
-    """The output directory of each ``(node id, folder names)``, as relative parts.
+def mirrored_folders(folders: Iterable[tuple[int, int | None, tuple[str, ...]]]) -> list[tuple[str, ...]]:
+    """The output directory of each ``(node id, node id of the parent, folder names)``, as relative parts.
 
     Every folder gets its own directory, also when its name is unusable or equal
-    to that of another folder once it is made safe.
+    to that of another folder once it is made safe. It is in the directory of its
+    parent, which has to come before it; names alone cannot tell the parent, as two
+    folders beside each other can have the same one. Only the top folder has no
+    parent. Any other folder without one goes where its names lead. Raises
+    ``ValueError`` for a parent that is not listed before its folder.
     """
-    assigned: dict[tuple[str, ...], tuple[str, ...]] = {(): ()}
+    assigned: dict[int, tuple[str, ...]] = {}
     taken: set[tuple[str, ...]] = {()}
     result: list[tuple[str, ...]] = []
-    for node_id, names in folders:
-        if not names:
-            result.append(())
-            continue
-        parent = assigned.get(names[:-1])
-        if parent is None:
+    for node_id, parent_id, names in folders:
+        if node_id in assigned or (parent_id is not None and parent_id not in assigned):
+            raise ValueError("Invalid folder tree")
+        if parent_id is not None:
+            parent = assigned[parent_id]
+        else:
             parent = tuple(_folder_component(name) for name in names[:-1])
-        parts = (*parent, _folder_component(names[-1]))
+        parts = (*parent, _folder_component(names[-1])) if names else ()
         if sum(len(os.fsencode(part)) + 1 for part in parts) > _MAX_FOLDER_PATH_BYTES:
             parts = (f"folder-{node_id:x}",)
-        if _directory_key(parts) in taken:
+        if parts and _directory_key(parts) in taken:
             base, suffix = f"{parts[-1][:60]}-{node_id:x}", 2
             parts = (*parts[:-1], base)
             while _directory_key(parts) in taken:
                 parts = (*parts[:-1], f"{base}-{suffix}")
                 suffix += 1
         taken.add(_directory_key(parts))
-        assigned.setdefault(names, parts)
+        assigned[node_id] = parts
         result.append(parts)
     return result
 
@@ -514,7 +552,8 @@ def convert_pst(
     ``batch_size`` items share a worker and its ``timeout_seconds``. If it crashes
     or runs out of time or of ``budgets``, its output is discarded and each item
     gets a worker of its own, so only an item that fails alone is reported as
-    failed. Listing the archive may take ten times ``timeout_seconds``.
+    failed. Listing the archive may take ten times ``timeout_seconds``, but gets
+    no more of ``budgets`` than any other worker.
     ``workers`` runs that many at once (1 to 32, or ``"auto"`` for at most 4).
 
     ``max_items`` converts only the first mail items. ``on_item`` is called in
@@ -526,9 +565,10 @@ def convert_pst(
     invalid argument and ``OSError`` when the file cannot be opened. An error
     after that is in the result.
     """
-    from dead_letter.core.pst_isolation import convert_archive
+    from dead_letter.core.pst_isolation import PstRun
 
-    return convert_archive(
+    with PstRun(
         pst_path, output=output, options=options, bundle=bundle, timeout_seconds=timeout_seconds, workers=workers,
-        budgets=budgets, max_items=max_items, batch_size=batch_size, cancel_event=cancel_event, on_item=on_item,
-    )
+        budgets=budgets, max_items=max_items, batch_size=batch_size, cancel_event=cancel_event,
+    ) as run:
+        return run.convert(on_item)

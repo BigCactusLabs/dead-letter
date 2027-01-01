@@ -17,8 +17,8 @@ import subprocess
 import sys
 import threading
 from collections import Counter
-from collections.abc import Callable, Generator, Sequence
-from contextlib import ExitStack, closing
+from collections.abc import Callable, Generator, Iterator, Sequence
+from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from threading import Event
@@ -28,7 +28,6 @@ from dead_letter import _pst_worker
 from dead_letter._mbox_worker import EXIT_STORAGE_ERROR
 from dead_letter._pst_worker import ARTIFACTS_DIRECTORY, MAX_MANIFEST_BYTES, RECEIPT_FILE
 from dead_letter.core import mbox_isolation
-from dead_letter.core._paths import resolve_path
 from dead_letter.core._pipeline import _MAX_OUTPUT_SLUG_LENGTH, _device_safe_name
 from dead_letter.core.apple_mail import AppleMailMboxError, PinnedBundle, SourceReplacedError, StoreOutput, StoreOutputError
 from dead_letter.core.mbox import MboxCancelled, _raise_if_cancelled
@@ -37,19 +36,16 @@ from dead_letter.core.mbox_isolation import (
     _json_object, _private_workspace, _regular, _signals_held, _WorkerResourceLimit,
 )
 from dead_letter.core.pst import (
-    MAX_PST_BATCH_SIZE, MAX_PST_FOLDERS, MAX_PST_ITEMS, PstFormat, PstItemResult, PstOptionError,
-    PstResult, PstSkippedSummary, PstWorkerItem, _directory_key, _require_pst_backend, inspect_pst_header,
-    is_mail_message_class, item_locator, mirrored_folders,
+    DEFAULT_PST_BATCH_SIZE, DEFAULT_PST_TIMEOUT_SECONDS, MAX_PST_BATCH_SIZE, MAX_PST_FOLDERS, MAX_PST_ITEMS, PstError,
+    PstFormat, PstItemResult, PstOptionError, PstResult, PstSkippedSummary, PstWorkerItem, SourceSignature, _admit_pst,
+    _directory_key, _require_pst_backend, is_mail_message_class, item_locator, mirrored_folders, source_signature,
 )
 from dead_letter.core.slugs import slugify_subject
 from dead_letter.core.types import ConvertOptions
 
-# Listing an archive can take longer than converting one batch of its items.
+# Listing an archive can take longer than converting one batch of its items. Only
+# the time limit allows for that: the budgets are those that the caller set.
 ENUMERATE_TIMEOUT_FACTOR = 10
-# Message classes counted one by one. Any others share one entry, so that a
-# crafted archive cannot fill the result with names.
-MAX_SKIPPED_CLASSES = 256
-OTHER_CLASSES = "(other)"
 _MAX_NODE_ID = 2**32 - 1
 _JOIN_SECONDS = 0.05
 
@@ -111,14 +107,11 @@ def _worker_command(mode: str, request: Path, *budget_args: str) -> list[str]:
 
 # --- Source and output ---------------------------------------------------------
 
-type _Signature = tuple[int, int, int, int]
-
-
-def _source_signature(source: Path) -> _Signature:
+def _source_signature(source: Path) -> SourceSignature:
     info = os.lstat(source)
     if not stat.S_ISREG(info.st_mode):
         raise OSError(f"Expected a regular file: {source}")
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+    return source_signature(info)
 
 
 class PstOutput(StoreOutput):
@@ -138,12 +131,12 @@ def default_pst_output(source: Path) -> Path:
     return source.with_suffix(".markdown")
 
 
-def open_pst_output(source: Path, output: str | Path) -> PstOutput:
-    """Check ``output`` for the archive at the resolved path ``source``; nothing is created yet."""
+def open_pst_output(source: Path, output: str | Path, signature: SourceSignature) -> PstOutput:
+    """Check ``output`` for the archive ``source`` that was admitted as ``signature``; nothing is created yet."""
     try:
-        return PstOutput(source, output, label=".pst archive")
+        return PstOutput(source, output, label=".pst archive", expected_store_identity=signature[:2])
     except SourceReplacedError:
-        raise
+        raise PstError("pst_source_changed", _MESSAGES["pst_source_changed"]) from None
     except AppleMailMboxError:
         raise PstOptionError(
             "pst_output_inside_source", "--output must be a directory, and not the .pst file or a path inside it",
@@ -161,7 +154,7 @@ class _Archive:
 
     source: Path
     name: str
-    signature: _Signature
+    signature: SourceSignature
     options: ConvertOptions
     bundle: bool
     timeout: float
@@ -174,6 +167,18 @@ class _Archive:
             unchanged = False
         if not unchanged:
             raise _ArchiveFailure("pst_source_changed")
+
+
+@contextmanager
+def _workspace() -> Iterator[Path]:
+    """A private directory for one worker; that it cannot be used or removed ends the run."""
+    try:
+        with _private_workspace("dead-letter-pst-") as name:
+            yield Path(name)
+    except OSError as exc:
+        raise _ArchiveFailure(
+            "pst_storage_error", f"Temporary storage for the conversion failed ({exc.strerror or type(exc).__name__})",
+        ) from exc
 
 
 def _run_request(
@@ -263,17 +268,12 @@ class _Manifest:
 
 
 def _list_archive(archive: _Archive, cancel_requested: Callable[[], bool] | None) -> _Manifest:
-    budgets = replace(
-        archive.budgets, max_output_mib=None,
-        cpu_seconds=None if archive.budgets.cpu_seconds is None
-        else min(archive.budgets.cpu_seconds * ENUMERATE_TIMEOUT_FACTOR, 2**31),
-    )
     try:
-        with _private_workspace("dead-letter-pst-") as workspace:
+        with _workspace() as workspace:
             receipt = _run_request(
-                "enumerate", Path(workspace), archive,
+                "enumerate", workspace, archive,
                 {"max_folders": MAX_PST_FOLDERS, "max_items": MAX_PST_ITEMS},
-                timeout=archive.timeout * ENUMERATE_TIMEOUT_FACTOR, budgets=budgets,
+                timeout=archive.timeout * ENUMERATE_TIMEOUT_FACTOR, budgets=archive.budgets,
                 cancel_requested=cancel_requested,
             )
         return _check_manifest(receipt)
@@ -293,19 +293,23 @@ def _check_manifest(data: dict[str, Any]) -> _Manifest:
         or type(data["truncated"]) is not bool or not _is_integer(data["unreadable_folders"], _MAX_NODE_ID)
         or not all(isinstance(values, list) for values in (folders, classes, items))
         or len(folders) > MAX_PST_FOLDERS or len(items) > MAX_PST_ITEMS
-        or not all(_is_text(name, _pst_worker.MAX_CLASS_CHARS) for name in classes)
+        or not all(name is None or _is_text(name, _pst_worker.MAX_CLASS_CHARS) for name in classes)
     ):
         raise ValueError("Invalid listing")
-    paths: list[tuple[int, tuple[str, ...]]] = []
-    for node_id, names in folders:
+    paths: list[tuple[int, int | None, tuple[str, ...]]] = []
+    for node_id, parent_id, names in folders:
         if (
             not _is_integer(node_id, _MAX_NODE_ID) or not isinstance(names, list)
+            or not (parent_id is None or _is_integer(parent_id, _MAX_NODE_ID)) or (parent_id is not None and not names)
             or not all(_is_text(name, _pst_worker.MAX_NAME_CHARS) for name in names)
         ):
             raise ValueError("Invalid listing folder")
-        paths.append((node_id, tuple(names)))
-    displays = ["/".join(names) for _node_id, names in paths]
+        paths.append((node_id, parent_id, tuple(names)))
+    displays = ["/".join(names) for _node_id, _parent_id, names in paths]
 
+    # A class that cannot be read there may still be that of mail: the worker that
+    # opens the item decides then, as it does for every item.
+    classes = ["" if name is None else name for name in classes]
     is_mail = [is_mail_message_class(name) for name in classes]
     counts: Counter[int] = Counter()
     mail: list[tuple[PstWorkerItem, int]] = []
@@ -321,10 +325,9 @@ def _check_manifest(data: dict[str, Any]) -> _Manifest:
             mail.append((PstWorkerItem(node_id, displays[folder], classes[kind]), folder))
         else:
             counts[kind] += 1
-    skipped = PstSkippedSummary(counts.total())
-    for position, (kind, count) in enumerate(counts.most_common()):
-        name = classes[kind] if position < MAX_SKIPPED_CLASSES else OTHER_CLASSES
-        skipped.by_class[name] = skipped.by_class.get(name, 0) + count
+    skipped = PstSkippedSummary()
+    for kind, count in counts.most_common():
+        skipped.add(classes[kind], count)
     return _Manifest(
         data["format"], data["store_name"], displays, mirrored_folders(paths), mail, skipped, data["truncated"],
         data["unreadable_folders"],
@@ -340,13 +343,17 @@ def _is_text(value: object, limit: int) -> bool:
 
 @dataclass(slots=True)
 class _Outcome:
-    """What a worker did with one item. ``staged`` is an unpublished success."""
+    """What a worker did with one item. ``staged`` is an unpublished success.
+
+    ``skipped_non_mail`` is the class of an item that the worker found not to be mail.
+    """
 
     item: PstWorkerItem
     directory: int
     subject: str = ""
     diagnostics: dict[str, Any] | None = None
     error_code: str | None = None
+    skipped_non_mail: str | None = None
     staged: Path | None = None
 
 
@@ -388,7 +395,7 @@ def _convert_batch(
 
 def _run_batch(archive: _Archive, batch: _Batch, cancel_requested: Callable[[], bool] | None) -> _Run:
     with ExitStack() as stack:
-        workspace = Path(stack.enter_context(_private_workspace("dead-letter-pst-")))
+        workspace = stack.enter_context(_workspace())
         receipt = _run_request(
             "convert", workspace, archive, {
                 "archive_name": archive.name, "bundle": archive.bundle, "options": asdict(archive.options),
@@ -403,7 +410,9 @@ def _run_batch(archive: _Archive, batch: _Batch, cancel_requested: Callable[[], 
         for index, ((item, directory), entry) in enumerate(zip(batch, entries, strict=True)):
             if not _is_item_receipt(entry, item.node_id):
                 raise _WorkerFailure("pst_worker_invalid_result")
-            outcome = _Outcome(item, directory, entry["subject"], entry["diagnostics"], entry["error_code"])
+            outcome = _Outcome(
+                item, directory, entry["subject"], entry["diagnostics"], entry["error_code"], entry["skipped_non_mail"],
+            )
             if entry["success"] and not archive.options.dry_run:
                 # The name is ours: the worker never says where its files are.
                 outcome.staged = workspace / ARTIFACTS_DIRECTORY / (f"{index:04d}" + ("" if archive.bundle else ".md"))
@@ -414,8 +423,15 @@ def _run_batch(archive: _Archive, batch: _Batch, cancel_requested: Callable[[], 
     raise AssertionError("unreachable")  # ExitStack never suppresses here.
 
 
+_ITEM_FIELDS = {"node_id", "success", "subject", "diagnostics", "error_code", "skipped_non_mail"}
+
+
 def _is_item_receipt(entry: object, node_id: int) -> bool:
-    if not isinstance(entry, dict) or set(entry) != {"node_id", "success", "subject", "diagnostics", "error_code"}:
+    """Whether ``entry`` is the receipt of this item: a success, an error or an item that is not mail.
+
+    The type of every value is checked before the value, which can be anything that JSON can say.
+    """
+    if not isinstance(entry, dict) or set(entry) != _ITEM_FIELDS:
         return False
     if type(entry["node_id"]) is not int or entry["node_id"] != node_id or type(entry["success"]) is not bool:
         return False
@@ -423,7 +439,14 @@ def _is_item_receipt(entry: object, node_id: int) -> bool:
         return False
     if entry["diagnostics"] is not None and not isinstance(entry["diagnostics"], dict):
         return False
-    return entry["error_code"] is None if entry["success"] else entry["error_code"] in _ITEM_CODES
+    code, skipped = entry["error_code"], entry["skipped_non_mail"]
+    if entry["success"]:
+        return code is None and skipped is None
+    if entry["subject"] or entry["diagnostics"] is not None:
+        return False
+    if skipped is not None:
+        return code is None and _is_text(skipped, _pst_worker.MAX_CLASS_CHARS) and not is_mail_message_class(skipped)
+    return isinstance(code, str) and code in _ITEM_CODES
 
 
 def _is_staged(staged: Path, *, bundle: bool) -> bool:
@@ -448,8 +471,10 @@ def _is_staged(staged: Path, *, bundle: bool) -> bool:
 
 
 def _discard(runs: list[_Run]) -> None:
+    """Remove what is left of ``runs`` after another error, which matters more than one of this."""
     for run in runs:
-        run.workspace.close()
+        with suppress(_ArchiveFailure):
+            run.workspace.close()
 
 
 @dataclass(slots=True)
@@ -601,37 +626,71 @@ def _check_limits(
     return count
 
 
-def convert_archive(
-    pst_path: Path | str, *, output: Path | str | None, options: ConvertOptions | None, bundle: bool,
-    timeout_seconds: float, workers: int | str, budgets: WorkerBudgets | None, max_items: int | None,
-    batch_size: int, cancel_event: Event | None, on_item: Callable[[PstItemResult], None] | None,
-) -> PstResult:
-    """``core.pst.convert_pst``."""
-    supplied = Path(pst_path).expanduser()
-    found_format = inspect_pst_header(supplied)
-    opts = replace(options or ConvertOptions(), report=False)
-    if opts.delete_eml:
-        raise PstOptionError("delete_eml_unsupported", "--delete-eml is not supported for .pst; the archive is always preserved")
-    budgets = budgets or WorkerBudgets()
-    worker_count = _check_limits(timeout_seconds, workers, budgets, max_items, batch_size)
-    source = resolve_path(supplied)
-    signature = _source_signature(source)
-    pinned = open_pst_output(source, default_pst_output(source) if output is None else output)
-    with pinned:
-        _require_pst_backend()
-        archive = _Archive(source, supplied.name, signature, opts, bundle, float(timeout_seconds), budgets)
-        result = PstResult(source, pinned.root, found_format, dry_run=opts.dry_run)
-        cancel_requested = None if cancel_event is None else cancel_event.is_set
+class PstRun:
+    """One conversion, from the checks on its arguments to its report.
+
+    Everything that can refuse the archive, the options or the output is checked
+    here, before any worker starts; see ``core.pst.convert_pst`` for what is raised.
+    ``result`` always says what is done so far, also after ``convert`` raised.
+
+    The output directory stays pinned until the ``with`` block ends, so a report
+    goes to the same directory as the notes or nowhere.
+    """
+
+    def __init__(
+        self, pst_path: Path | str, *, output: Path | str | None = None, options: ConvertOptions | None = None,
+        bundle: bool = False, timeout_seconds: float = DEFAULT_PST_TIMEOUT_SECONDS, workers: int | str = 1,
+        budgets: WorkerBudgets | None = None, max_items: int | None = None, batch_size: int = DEFAULT_PST_BATCH_SIZE,
+        cancel_event: Event | None = None,
+    ) -> None:
+        source, found_format, signature = _admit_pst(pst_path)
+        opts = replace(options or ConvertOptions(), report=False)
+        if opts.delete_eml:
+            raise PstOptionError(
+                "delete_eml_unsupported", "--delete-eml is not supported for .pst; the archive is always preserved",
+            )
+        budgets = budgets or WorkerBudgets()
+        self._workers = _check_limits(timeout_seconds, workers, budgets, max_items, batch_size)
+        self._max_items, self._batch_size = max_items, batch_size
+        self._cancel_requested = None if cancel_event is None else cancel_event.is_set
+        self._archive = _Archive(
+            source, Path(pst_path).expanduser().name, signature, opts, bundle, float(timeout_seconds), budgets,
+        )
+        self._output = open_pst_output(source, default_pst_output(source) if output is None else output, signature)
+        try:
+            try:
+                self._archive.require_unchanged()
+            except _ArchiveFailure as exc:
+                raise PstError(exc.code, exc.message) from None
+            _require_pst_backend()
+        except BaseException:
+            self._output.__exit__()
+            raise
+        self.result = PstResult(source, self._output.root, found_format, dry_run=opts.dry_run)
+
+    def __enter__(self) -> PstRun:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self._output.__exit__()
+
+    def check_report(self) -> None:
+        """Refuse a report that would replace the archive; any refusal is an OSError."""
+        self._output.refuse_source_at()
+
+    def write_report(self, report: dict[str, Any]) -> Path:
+        """Write the report to the output directory; any refusal is an OSError."""
+        return self._output.write_report(report)
+
+    def convert(self, on_item: Callable[[PstItemResult], None] | None = None) -> PstResult:
+        """Convert the archive, once. What ``on_item`` raises ends the run and is raised here."""
+        result = self.result
         try:
             with closing(_convert_items(
-                archive, pinned, result, worker_count, max_items, batch_size, cancel_requested,
+                self._archive, self._output, result, self._workers, self._max_items, self._batch_size,
+                self._cancel_requested,
             )) as items:
                 for item in items:
-                    result.items.append(item)
-                    if item.success:
-                        result.converted += 1
-                    else:
-                        result.failed += 1
                     if on_item is not None:
                         on_item(item)
         except MboxCancelled:
@@ -641,11 +700,25 @@ def convert_archive(
         return result
 
 
+def _record(result: PstResult, item: PstItemResult) -> None:
+    # As one step: after Ctrl-C the numbers still have to match the items.
+    with _signals_held():
+        result.items.append(item)
+        if item.success:
+            result.converted += 1
+        else:
+            result.failed += 1
+
+
 def _convert_items(
     archive: _Archive, output: PstOutput, result: PstResult, workers: int, max_items: int | None, batch_size: int,
     cancel_requested: Callable[[], bool] | None,
 ) -> Generator[PstItemResult, None, None]:
-    """List the archive into ``result``, then convert and publish its mail in order."""
+    """List the archive into ``result``, then convert and publish its mail in order.
+
+    The caller can do anything with an item that it gets, and that takes time, so
+    the archive is checked again before each publication and at the end.
+    """
     manifest = _list_archive(archive, cancel_requested)
     archive.require_unchanged()
     result.format, result.store_name = manifest.format, manifest.store_name
@@ -660,15 +733,21 @@ def _convert_items(
         archive.require_unchanged()
         runs = _convert_round(archive, list(batches[start:start + workers]), cancel_requested)
         try:
-            archive.require_unchanged()
             for run in runs:
                 for outcome in run.outcomes:
                     _raise_if_cancelled(cancel_requested)
+                    archive.require_unchanged()
+                    if outcome.skipped_non_mail is not None:
+                        result.skipped_non_mail.add(outcome.skipped_non_mail)
+                        continue
                     parts = manifest.directories[outcome.directory]
-                    yield _finish(archive, output, outcome, parts, reserved.get(_directory_key(parts), set()))
+                    item = _finish(archive, output, outcome, parts, reserved.get(_directory_key(parts), set()))
+                    _record(result, item)
+                    yield item
                 run.workspace.close()
         finally:
             _discard(runs)
+    archive.require_unchanged()
 
 
 def _finish(

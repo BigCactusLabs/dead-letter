@@ -7,6 +7,7 @@ package itself.
 
 from __future__ import annotations
 
+import errno
 import importlib.util
 import json
 import os
@@ -14,6 +15,7 @@ import stat
 import subprocess
 import sys
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +23,7 @@ import pytest
 import yaml
 
 from dead_letter import _pst_worker
-from dead_letter.core import ConvertOptions, convert_dir, convert_pst, pst, pst_isolation
+from dead_letter.core import ConvertOptions, _mime_source, convert_dir, convert_pst, pst, pst_isolation
 from dead_letter.core._cfb import CompoundBudget
 from dead_letter.core.mbox_isolation import WorkerBudgets
 from dead_letter.core.pst import (
@@ -96,6 +98,12 @@ def trap(root: Path, kind: str, **fields: Any) -> dict[str, Any]:
     (b"From: a@example.test\n\nHello", "pst_invalid_format"),
     (header(version=19), "pst_unsupported_version"), (header(version=0), "pst_unsupported_version"),
     (header(crypt=3), "pst_unsupported_encryption"),
+    # A header that is cut off, also after the last byte that says anything.
+    (header(version=14)[:462], "pst_invalid_format"), (header(version=15)[:511], "pst_invalid_format"),
+    (header(version=14)[:512], "ansi"), (header(version=15)[:514], "ansi"),
+    (header()[:512], "pst_invalid_format"), (header()[:514], "pst_invalid_format"),
+    (header()[:520], "pst_invalid_format"), (header()[:563], "pst_invalid_format"), (header()[:564], "unicode"),
+    (header(crypt=0x10)[:514], "pst_invalid_format"), (header(version=21)[:12], "ost_unsupported"),
 ])
 def test_header(raw: bytes, expected: str, root: Path) -> None:
     path = root / "mail.pst"
@@ -127,6 +135,48 @@ def test_ost_is_refused_before_the_backend_and_any_worker(
     with pytest.raises(PstFormatError, match="offline Exchange caches") as caught:
         convert_pst(root / name, output=root / "out")
     assert caught.value.code == "ost_unsupported" and not (root / "out").exists()
+
+
+def _after_the_header(monkeypatch: pytest.MonkeyPatch, change: Any) -> list[Path]:
+    """Run ``change`` when the header of an archive has been read; return the paths that are opened."""
+    real, opened = _mime_source._open_regular_file, []
+
+    @contextmanager
+    def open_regular_file(path: Path, **options: Any) -> Any:
+        with real(path, **options) as found:
+            opened.append(Path(path))
+            yield found
+        change()
+
+    monkeypatch.setattr(_mime_source, "_open_regular_file", open_regular_file)
+    return opened
+
+
+def test_the_header_and_the_signature_are_of_one_open_file(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    archive = write_archive(root / "mail.pst", [([], mail())], version=14)
+    (root / "link.pst").symlink_to(archive)
+    before = archive.stat()
+    replacement = root / "other"
+    replacement.write_bytes(header(version=36))
+    opened = _after_the_header(monkeypatch, lambda: os.replace(replacement, archive))
+    signature = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+    assert pst._admit_pst(root / "link.pst") == (archive, "ansi", signature)
+    assert opened == [archive] and archive.stat().st_ino != before.st_ino
+
+
+@pytest.mark.parametrize("change", [
+    lambda archive: (archive.with_name("new").write_bytes(header(version=36)), archive.with_name("new").replace(archive)),
+    lambda archive: archive.write_bytes(header(version=36)), lambda archive: archive.unlink(),
+])
+def test_an_archive_that_is_replaced_after_its_header_was_read(
+    change: Any, root: Path, shim: Path, monkeypatch: pytest.MonkeyPatch, no_worker: None,
+) -> None:
+    archive = write_archive(root / "mail.pst", [([], mail())])
+    _after_the_header(monkeypatch, lambda: change(archive))
+    monkeypatch.setattr(pst_isolation, "_require_pst_backend", lambda: pytest.fail("the backend was looked up"))
+    with pytest.raises(PstError) as caught:
+        convert_pst(archive, output=root / "out")
+    assert caught.value.code == "pst_source_changed" and not (root / "out").exists()
 
 
 def test_a_link_to_an_ost_file_is_refused(root: Path) -> None:
@@ -268,9 +318,34 @@ def test_folder_names_are_safe_and_unique(root: Path, shim: Path) -> None:
 
 
 def test_mirrored_folders_without_a_parent_entry() -> None:
-    assert mirrored_folders([(1, ()), (2, ("A", "B")), (3, ("A", "B")), (4, ("A/B",))]) == [
-        (), ("A", "B"), ("A", "B-3"), ("A_B",),
+    assert mirrored_folders([
+        (1, None, ()), (2, None, ("A", "B")), (3, None, ("A", "B")), (4, None, ("A/B",)),
+    ]) == [(), ("A", "B"), ("A", "B-3"), ("A_B",)]
+
+
+def test_folders_with_the_same_name_keep_their_children_apart() -> None:
+    assert mirrored_folders([
+        (1, None, ()), (2, 1, ("A",)), (3, 2, ("A", "x")), (4, 1, ("A",)), (5, 4, ("A", "y")), (6, 4, ("A", "x")),
+        (7, 5, ("A", "y", "z")), (8, 1, ("a",)), (9, 8, ("a", "x")),
+    ]) == [
+        (), ("A",), ("A", "x"), ("A-4",), ("A-4", "y"), ("A-4", "x"), ("A-4", "y", "z"), ("a-8",), ("a-8", "x"),
     ]
+    # Below a path that is too long, the parent is still the parent.
+    deep = mirrored_folders([(1, None, ()), *((n, n - 1, ("deep" * 20,) * (n - 1)) for n in range(2, 9))])
+    assert deep[5] == ("folder-6",) and deep[6] == ("folder-6", "deep" * 20)
+    for folders in ([(1, 2, ("A",)), (2, None, ())], [(1, None, ()), (1, 1, ("A",))], [(1, 1, ("A",))]):
+        with pytest.raises(ValueError):
+            mirrored_folders(folders)
+
+
+def test_notes_of_folders_with_the_same_name(root: Path, shim: Path) -> None:
+    tree = [(1, None, []), (2, 1, ["A"]), (3, 2, ["A", "x"]), (4, 1, ["A"]), (5, 4, ["A", "y"])]
+    entries = [([], mail(f"M{index}")) for index in range(4)]
+    result = convert_pst(write_archive(root / "mail.pst", entries, tree=tree, places=[2, 3, 4, 5]))
+    assert result.success and files(result.output) == [
+        "A-4/m2-200044.md", "A-4/y/m3-200064.md", "A/m0-200004.md", "A/x/m1-200024.md",
+    ]
+    assert [item.folder for item in result.items] == ["A", "A/x", "A", "A/y"]
 
 
 def test_a_link_in_the_output_is_not_followed(root: Path, shim: Path) -> None:
@@ -429,11 +504,37 @@ def test_items_that_are_not_mail_are_counted(root: Path, shim: Path) -> None:
     }
 
 
+@pytest.mark.parametrize("own", ["IPM.Contact", b"IPM.Contact\x00", " ipm.contact "])
+@pytest.mark.parametrize("bundle", [False, True])
+def test_the_class_of_the_item_itself_decides(own: str | bytes, bundle: bool, root: Path, shim: Path) -> None:
+    # The folder has no class, one that cannot be read and the one of mail.
+    entries = [
+        ([], mail(CANARY, message_class=own)), ([], mail(CANARY, message_class=own)),
+        ([], mail(CANARY, message_class=own)), ([], mail("Mail")), ([], mail("None", message_class=None)),
+        ([], mail("Last", message_class="IPM.Appointment")),
+    ]
+    seen: list[int] = []
+    result = convert_pst(
+        write_archive(root / "mail.pst", entries, classes={0: "", 1: None, 2: "IPM.Note", 3: None, 4: ""}),
+        bundle=bundle, on_item=lambda item: seen.append(item.node_id),
+    )
+    assert result.success and (result.converted, result.failed) == (2, 0)
+    assert seen == [item.node_id for item in result.items] == [0x200064, 0x200084]
+    name = {"IPM.Contact": "IPM.Contact", b"IPM.Contact\x00": "IPM.Contact", " ipm.contact ": "ipm.contact"}[own]
+    assert result.skipped_non_mail.total == 4
+    assert result.skipped_non_mail.by_class == {"IPM.Appointment": 1, name: 3}
+    suffix = "/message.md" if bundle else ".md"
+    assert files(result.output) == [f"mail-200064{suffix}", f"none-200084{suffix}"] and CANARY not in repr(result)
+
+
 def test_the_list_of_skipped_classes_is_bounded(root: Path, shim: Path) -> None:
     entries = [([], mail(message_class=f"IPM.Custom.{number}")) for number in range(300)]
     skipped = convert_pst(write_archive(root / "mail.pst", entries)).skipped_non_mail
     assert skipped.total == sum(skipped.by_class.values()) == 300
     assert len(skipped.by_class) == 257 and skipped.by_class["(other)"] == 44
+    skipped.add("IPM.Late")
+    skipped.add("IPM.Custom.0")
+    assert (skipped.total, len(skipped.by_class), skipped.by_class["(other)"]) == (302, 257, 45)
 
 
 # Isolation ------------------------------------------------------------------------
@@ -513,6 +614,15 @@ TAMPER_JSON = (
     "data['items'][0]['node_id'] += 1", "data['items'] = []", "data['items'][0]['output'] = '/etc/passwd'",
     "data['items'][0]['success'] = 1", "data['items'][0]['subject'] = 'x' * 3000", "data['pad'] = 'x' * (1 << 20)",
     "data['items'][0].update(success=False, error_code='made_up')",
+    # Not mail, but with another class, a file, an error or contents.
+    "data['items'][0].update(success=False, subject='', diagnostics=None, skipped_non_mail='IPM.Note')",
+    "data['items'][0].update(success=False, subject='', diagnostics=None, skipped_non_mail='')",
+    "data['items'][0].update(success=False, subject='', diagnostics=None, skipped_non_mail='IPM.Task' * 99)",
+    "data['items'][0].update(skipped_non_mail='IPM.Task')",
+    "data['items'][0].update(success=False, subject='x', diagnostics=None, skipped_non_mail='IPM.Task')",
+    "data['items'][0].update(success=False, subject='', diagnostics=None, skipped_non_mail='IPM.Task', "
+    "error_code='conversion_error')",
+    "data['items'][0].update(success=False, subject='', diagnostics=None)",
 ])
 def test_a_tampered_receipt_is_refused(change: str, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     install_shim(root, monkeypatch, after=TAMPER_JSON.format(change=change))
@@ -521,8 +631,28 @@ def test_a_tampered_receipt_is_refused(change: str, root: Path, monkeypatch: pyt
     assert files(result.output) == []
 
 
+@pytest.mark.parametrize(("name", "value"), [
+    (name, value)
+    for name in ("node_id", "success", "subject", "diagnostics", "error_code", "skipped_non_mail")
+    for value in ("[]", "{}", "[1]", "{'a': []}", "0", "1.5", "True", "'x'")
+    if (name, value) != ("skipped_non_mail", "'x'")  # A class like any other that is not mail.
+])
+def test_a_receipt_with_a_value_of_any_type(name: str, value: str, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One such item in a batch costs the batch only: each item gets a worker of its own."""
+    change = (
+        "if len(data['items']) > 1: data['items'][1].update("
+        f"{{'success': False, 'subject': '', 'diagnostics': None, {name!r}: {value}}})"
+    )
+    install_shim(root, monkeypatch, after=TAMPER_JSON.format(change=change))
+    result = convert_pst(write_archive(root / "mail.pst", [([], mail(f"M{number}")) for number in range(2)]))
+    assert result.success and result.converted == 2 and result.skipped_non_mail.total == 0
+    assert len(files(result.output)) == 2
+
+
 @pytest.mark.parametrize("change", [
-    "data['nonce'] = '0' * 32", "data['format'] = 'other'", "data['items'][0][0] = -1", "data['items'][0][1] = 9",
+    "data['nonce'] = '0' * 32", "data['format'] = 'other'", "data['format'] = []", "data['classes'] = [[]]",
+    "data['folders'][0][1] = 99", "data['folders'][0][1] = []", "data['folders'] *= 2", "data['folders'] = [[]]",
+    "data['items'][0][2] = {}", "data['items'][0][0] = -1", "data['items'][0][1] = 9",
     "data['items'] *= 2", "data['folders'][0] = [1]", "data['classes'] = [1]", "data['unreadable_folders'] = None",
     "data['store_name'] = 'x' * 600",
 ])
@@ -550,6 +680,137 @@ def test_an_archive_that_changes_ends_the_run(root: Path, shim: Path) -> None:
     result = convert_pst(archive, batch_size=1)
     assert result.error_code == "pst_source_changed" and [item.success for item in result.items] == [True]
     assert files(result.output) == ["first-200004.md"]
+
+
+@pytest.mark.parametrize("at", [0, 1, 2])
+def test_an_archive_that_is_replaced_between_two_items_of_a_batch(at: int, root: Path, shim: Path) -> None:
+    archive = write_archive(root / "mail.pst", [([], mail(f"M{number}")) for number in range(3)])
+    copy = root / "copy"
+    copy.write_bytes(archive.read_bytes())
+    seen: list[int] = []
+
+    def on_item(item: pst.PstItemResult) -> None:
+        if len(seen) == at:
+            os.replace(copy, archive)
+        seen.append(item.node_id)
+
+    result = convert_pst(archive, on_item=on_item)
+    # Also when it was the last item.
+    assert result.error_code == "pst_source_changed" and not result.success
+    assert len(seen) == len(result.items) == result.converted == len(files(result.output)) == at + 1
+
+
+def _no_space() -> OSError:
+    return OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), "/private/path")
+
+
+@pytest.mark.parametrize("where", ["create", "write", "remove"])
+@pytest.mark.parametrize("workers", [1, 2])
+def test_no_space_for_a_worker_ends_the_run(
+    where: str, workers: int, root: Path, shim: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real, calls = pst_isolation._private_workspace, []
+
+    @contextmanager
+    def workspace(prefix: str) -> Any:
+        calls.append(prefix)
+        # The listing and two batches, or one round of them, are well.
+        fails = len(calls) == 4
+        if fails and where == "create":
+            raise _no_space()
+        with real(prefix) as name:
+            if fails and where == "write":
+                (Path(name) / "request.json").mkdir()
+            yield name
+        if fails and where == "remove":
+            raise _no_space()
+
+    monkeypatch.setattr(pst_isolation, "_private_workspace", workspace)
+    private = root / "tmp"
+    private.mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(private))
+    entries = [([], mail(f"M{number}")) for number in range(6)]
+    result = convert_pst(write_archive(root / "mail.pst", entries), batch_size=1, workers=workers)
+    assert (result.error_code, result.success) == ("pst_storage_error", False) and str(root) not in (result.error or "")
+    # An item whose note is there is in the result, also if its workspace then fails.
+    done = 3 if where == "remove" else 2
+    assert len(result.items) == result.converted == len(files(result.output)) == done
+    assert result.store_name == "Test store" and list(private.iterdir()) == []
+
+
+def test_no_space_for_the_listing(root: Path, shim: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def workspace(prefix: str) -> Any:
+        raise _no_space()
+
+    monkeypatch.setattr(pst_isolation, "_private_workspace", workspace)
+    result = convert_pst(write_archive(root / "mail.pst", [([], mail())]))
+    assert (result.error_code, result.items) == ("pst_storage_error", []) and not result.output.exists()
+
+
+@pytest.mark.parametrize("error", [OSError(errno.ENOSPC, "mine"), RuntimeError("mine"), KeyboardInterrupt("mine")])
+def test_what_the_callback_raises_is_raised(
+    error: BaseException, root: Path, shim: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def on_item(item: pst.PstItemResult) -> None:
+        raise error
+
+    archive = write_archive(root / "mail.pst", [([], mail(f"M{number}")) for number in range(3)])
+    real = pst_isolation._private_workspace
+
+    @contextmanager
+    def workspace(prefix: str) -> Any:
+        with real(prefix) as name:
+            yield name
+        raise _no_space()
+
+    for broken in (False, True):
+        with pytest.raises(type(error), match="mine") as caught, pst_isolation.PstRun(archive) as run:
+            if broken:  # An error while cleaning up does not hide it.
+                monkeypatch.setattr(pst_isolation, "_workspace", _once_broken(pst_isolation._workspace))
+            run.convert(on_item)
+        assert caught.value is error
+        assert run.result.converted == len(run.result.items) == 1 and run.result.store_name == "Test store"
+
+
+def _once_broken(real: Any) -> Any:
+    """A workspace of a batch that cannot be removed; that of the listing can."""
+    calls: list[None] = []
+
+    @contextmanager
+    def workspace() -> Any:
+        calls.append(None)
+        number = len(calls)
+        with real() as name:
+            yield name
+        if number > 1:
+            raise pst_isolation._ArchiveFailure("pst_storage_error", "late")
+
+    return workspace
+
+
+@pytest.mark.skipif(os.name == "nt", reason="RLIMIT_CPU and RLIMIT_FSIZE")
+def test_the_listing_gets_the_budgets_of_the_caller(root: Path, shim: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real, calls = pst_isolation._worker_command, []
+    run_worker, timeouts = pst_isolation.mbox_isolation._run_worker, []
+
+    def command(mode: str, request: Path, *budget_args: str) -> list[str]:
+        calls.append((mode, [value for value in budget_args if not value.startswith("nonce=")]))
+        return real(mode, request, *budget_args)
+
+    def run(request: Path, timeout: float, *args: Any, **options: Any) -> int:
+        timeouts.append(timeout)
+        return run_worker(request, timeout, *args, **options)
+
+    monkeypatch.setattr(pst_isolation, "_worker_command", command)
+    monkeypatch.setattr(pst_isolation.mbox_isolation, "_run_worker", run)
+    budgets = WorkerBudgets(cpu_seconds=17, max_output_mib=3)
+    archive = write_archive(root / "mail.pst", [([], mail())])
+    assert convert_pst(archive, budgets=budgets, timeout_seconds=20).success
+    expected = list(budgets.worker_args())
+    assert calls == [("enumerate", expected), ("convert", expected)]
+    assert any("17" in value for value in expected) and len(expected) == 2
+    # Only the time limit is another one.
+    assert timeouts == [200, 20]
 
 
 def test_cancel(root: Path, shim: Path) -> None:
@@ -673,7 +934,6 @@ def test_native_messages(root: Path) -> None:
             {"method": 1, "long_filename": "small.txt", "data": b"small", "size": 5},
             {"method": 2, "long_filename": "link.txt", "pathname": str(target)},
             {"method": 6, "display_name": "Sheet", "data": CANARY.encode()},
-            {"method": 1, "row_method": 6, "display_name": "Liar", "data": CANARY.encode()},
             {"method": 5, "display_name": "Inner", "embedded": inner},
             {"method": 5, "display_name": "Beside", "embedded": text("Beside", "Beside text"), "outside": True},
         ],
@@ -704,3 +964,72 @@ def test_native_messages(root: Path) -> None:
     assert "Shown" in body and "secret" not in body
     assert note(latin.output)[1].strip() == "Grüße"
     assert {item.folder for item in result.items} == {"Inbox", "Deleted Items"}
+
+
+def _native_one(root: Path, attachments: list[dict[str, Any]], **options: Any) -> tuple[dict[str, bytes], dict[str, Any], str]:
+    """The files, the front matter and the diagnostics of a message with these attachments."""
+    writer = PstWriter()
+    writer.add_message(DELETED_ITEMS, {"message_class": "IPM.Note", "subject": "Hi", "text_body": "Body"},
+                       attachments=attachments)
+    result = convert_pst(writer.write(root / "one.pst"), output=root / "out", bundle=True, **options)
+    assert result.success and result.converted == 1, result
+    output = result.items[0].output
+    assert output is not None
+    written = {path.name: path.read_bytes() for path in (output.parent / "attachments").glob("*")}
+    return written, note(output)[0], json.dumps(result.items[0].diagnostics)
+
+
+@native
+@pytest.mark.parametrize(("row", "own"), [(1, 6), (6, 1), (5, 6), (5, 1), (1, 5), (2, 1), (1, 2)])
+def test_native_methods_that_contradict_each_other(row: int, own: int, root: Path) -> None:
+    liar: dict[str, Any] = {"method": own, "row_method": row, "display_name": "Liar"}
+    if own == 5:
+        liar["embedded"] = {
+            "fields": {"message_class": "IPM.Note", "subject": CANARY, "text_body": CANARY}, "recipients": [],
+            "attachments": [],
+        }
+    else:
+        liar["data"] = CANARY.encode()
+    written, head, diagnostics = _native_one(
+        root, [liar, {"method": 1, "long_filename": "kept.txt", "data": b"kept", "size": 4}],
+    )
+    assert written == {"kept.txt": b"kept"} and "msg_part_unreadable" in diagnostics
+    assert CANARY not in (root / "out").joinpath("Deleted Items", "hi-200004", "message.md").read_text(encoding="utf-8")
+    assert head["attachments"] == ["kept.txt"]  # Reported as damaged, like such a file in a .msg.
+
+
+@native
+def test_native_sizes_of_attachments(root: Path) -> None:
+    big = os.urandom(40_000)
+    written, _head, diagnostics = _native_one(root, [
+        {"method": 1, "long_filename": "absent.bin", "data": big}, {"method": 1, "long_filename": "one.bin", "data": big, "size": 1},
+        {"method": 1, "long_filename": "empty.bin", "data": b"", "size": 0},
+    ])
+    assert written == {"absent.bin": big, "one.bin": big, "empty.bin": b""} and "msg_" not in diagnostics
+    written, head, diagnostics = _native_one(
+        root, [{"method": 1, "long_filename": "negative.bin", "data": big, "size": 0xFFFF_FFFF}],
+    )
+    assert written == {} and "msg_part_unreadable" in diagnostics and not head["attachments"]
+
+
+@native
+@pytest.mark.parametrize("method", [2, 3, 4, 6, 7])
+def test_native_names_that_only_the_attachment_has(method: int, root: Path) -> None:
+    written, head, diagnostics = _native_one(root, [{
+        "method": method, "long_filename": "Budget.xls", "pathname": f"C:\\{CANARY}", "data": CANARY.encode(),
+        "own_only": ["long_filename"],
+    }])
+    assert written == {} and head["attachments"] == ["Budget.xls"] and "msg_part_unreadable" not in diagnostics
+    assert CANARY not in str(head) + diagnostics
+
+
+@native
+def test_native_class_of_the_item_itself(root: Path) -> None:
+    writer = PstWriter()
+    person = {"message_class": "IPM.Contact", "subject": CANARY, "text_body": CANARY}
+    for listed in ({}, {"message_class": "IPM.Note"}, {"message_class": ""}):
+        writer.add_message(DELETED_ITEMS, person, listed=listed)
+    writer.add_message(DELETED_ITEMS, {"subject": "No class", "text_body": "Body"})
+    result = convert_pst(writer.write(root / "mail.pst"))
+    assert result.success and result.converted == 1 and result.skipped_non_mail.by_class == {"IPM.Contact": 3}
+    assert files(result.output) == ["Deleted Items/no-class-200064.md"]

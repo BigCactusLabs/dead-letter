@@ -102,30 +102,42 @@ def attachment(name: str, data: bytes | None = b"data", *, method: int = 1, **fi
 
 def write_archive(
     path: Path, entries: list[tuple[list[str], dict[str, Any]]], *, folders: list[list[str]] | None = None,
-    store: str = "Test store", trap: dict[str, Any] | None = None, **listing: Any,
+    store: str = "Test store", trap: dict[str, Any] | None = None, version: int = 23,
+    classes: dict[int, str | None] | None = None, tree: list[tuple[int, int | None, list[str]]] | None = None,
+    places: list[int] | None = None, **listing: Any,
 ) -> Path:
-    """Write an archive of ``(folder names, message)``; its items have the node ids 0x200004, 0x200024, ..."""
+    """Write an archive of ``(folder names, message)``; its items have the node ids 0x200004, 0x200024, ...
+
+    ``classes`` is what the folder lists for the items at these positions, instead of their own class.
+    ``tree`` has the folders as ``(node id, node id of the parent, names)`` and ``places`` the folder of each item.
+    """
     paths = [list(names) for names in folders or []]
     for names, _message in entries:
         if names not in paths:
             paths.append(names)
     items, messages = [], {}
+    if tree is None:
+        nodes = [0x8002 + 0x20 * index for index in range(len(paths))]
+        tree = [
+            (node, next((nodes[at] for at in range(index) if names and paths[at] == names[:-1]), None), names)
+            for index, (node, names) in enumerate(zip(nodes, paths, strict=True))
+        ]
     for index, (names, message) in enumerate(entries):
         node_id = 0x200004 + 0x20 * index
         messages[node_id] = message
-        position = paths.index(names)
         items.append({
-            "node_id": node_id, "folder": names, "folder_node_id": 0x8002 + 0x20 * position,
-            "message_class": message["message_class"], "subject": message["subject"], "size": 1,
+            "node_id": node_id, "folder": names,
+            "folder_node_id": tree[paths.index(names)][0] if places is None else places[index],
+            "message_class": (classes or {}).get(index, message["message_class"]), "subject": message["subject"], "size": 1,
         })
     box = {"trap": trap, "messages": messages, "listing": {
-        "format": "unicode", "store_name": store,
+        "format": "ansi" if version < 20 else "unicode", "store_name": store,
         "folders": [
-            {"node_id": 0x8002 + 0x20 * index, "path": names, "content_count": 0} for index, names in enumerate(paths)
+            {"node_id": node, "parent_node_id": parent, "path": names, "content_count": 0} for node, parent, names in tree
         ],
         "items": items, "truncated": False, "unreadable_folders": 0, **listing,
     }}
-    path.write_bytes(header() + repr(box).encode("utf-8"))
+    path.write_bytes(header(version=version) + repr(box).encode("utf-8"))
     return path
 
 

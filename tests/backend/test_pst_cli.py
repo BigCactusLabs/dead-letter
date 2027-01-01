@@ -10,13 +10,14 @@ import signal
 import subprocess
 import sys
 import time
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 import pytest
 from watchfiles import Change
 
-from dead_letter.backend import cli
+from dead_letter.backend import cli, pst_cli
 from dead_letter.backend.watch import _EmlFilter
 from dead_letter.core import pst
 from tests.pst_archives import attachment, backend_loaded, header, install_shim, mail, write_archive
@@ -237,9 +238,9 @@ def test_an_interrupt_reports_what_was_written(workdir: Path) -> None:
     ])
     code = (
         "import sys\nfrom pathlib import Path\nimport pytest\nfrom tests.pst_archives import install_shim\n"
-        "import dead_letter.core.pst as pst\nfrom dead_letter.backend import cli, pst_cli\n"
-        "install_shim(Path(sys.argv[1]), pytest.MonkeyPatch())\nreal = pst.convert_pst\n"
-        "pst_cli.convert_pst = lambda *args, **options: real(*args, **options, batch_size=1)\n"
+        "from functools import partial\nfrom dead_letter.backend import cli, pst_cli\n"
+        "install_shim(Path(sys.argv[1]), pytest.MonkeyPatch())\n"
+        "pst_cli.PstRun = partial(pst_cli.PstRun, batch_size=1)\n"
         "sys.exit(cli.main(['convert', 'slow.pst', '--json', '--report', '--pst-timeout', '60']))\n"
     )
     environment = {**os.environ, "PYTHONPATH": str(Path(__file__).parents[2])}
@@ -261,6 +262,180 @@ def test_an_interrupt_reports_what_was_written(workdir: Path) -> None:
         "interrupted", 1, str(workdir / "slow.markdown"),
     )
     assert "first-200004.md" in _files(workdir / "slow.markdown") and result["report_path"]
+
+
+def _with_convert(monkeypatch: pytest.MonkeyPatch, *, after: Any = None, interrupt_at: int | None = None) -> None:
+    """Run ``after`` between the conversion and the report, or press Ctrl-C after so many items."""
+    class Run(pst_cli.PstRun):
+        def convert(self, on_item: Any = None) -> pst.PstResult:
+            def seen(item: pst.PstItemResult) -> None:
+                on_item(item)
+                if len(self.result.items) == interrupt_at:
+                    raise KeyboardInterrupt
+
+            try:
+                return super().convert(seen)
+            finally:
+                if after is not None:
+                    after()
+
+    monkeypatch.setattr(pst_cli, "PstRun", Run)
+
+
+# Reports --------------------------------------------------------------------------
+
+REPORT = ".dead-letter-report.json"
+
+
+@pytest.mark.parametrize("flags", [["--report"], ["--dry-run", "--report"], ["--report", "--bundle"]])
+@pytest.mark.parametrize("link", ["symlink", "hardlink"])
+def test_a_report_never_replaces_the_archive(
+    link: str, flags: list[str], workdir: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    box = workdir / "box"
+    box.mkdir()
+    (workdir / "inbox.pst").rename(box / REPORT)
+    if link == "symlink":
+        (box / "mail.pst").symlink_to(REPORT)
+    else:
+        (box / "mail.pst").hardlink_to(box / REPORT)
+    before, info = (box / REPORT).read_bytes(), (box / REPORT).stat()
+    assert cli.main(["convert", "box/mail.pst", "--output", "box", "--json", *flags]) == 1
+    assert _json(capsys, "err")["error_code"] == "report_write_failed"
+    assert cli.main(["convert", "box/mail.pst", "--output", "box", *flags]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "" and "mail.pst: report_write_failed: " in captured.err
+    # It is refused before anything is converted.
+    after = (box / REPORT).stat()
+    assert sorted(os.listdir(box)) == [REPORT, "mail.pst"] and (box / REPORT).read_bytes() == before
+    assert (after.st_ino, after.st_mtime_ns) == (info.st_ino, info.st_mtime_ns)
+    # Without a report there is nothing to refuse.
+    assert cli.main(["convert", "box/mail.pst", "--output", "box"]) == 0
+    assert (box / REPORT).read_bytes() == before
+
+
+@pytest.mark.parametrize("flags", [[], ["--dry-run"]])
+def test_an_archive_that_gets_the_name_of_the_report_is_kept(
+    flags: list[str], workdir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (workdir / "out").mkdir()
+    before = (workdir / "inbox.pst").read_bytes()
+    _with_convert(monkeypatch, after=lambda: (workdir / "inbox.pst").rename(workdir / "out" / REPORT))
+    assert cli.main(["convert", "inbox.pst", "--output", "out", "--report", "--json", *flags]) == 1
+    assert _json(capsys, "err")["error_code"] == "report_write_failed"
+    assert (workdir / "out" / REPORT).read_bytes() == before
+
+
+@pytest.mark.parametrize("exists", [True, False])
+@pytest.mark.parametrize("flags", [[], ["--dry-run"]])
+def test_a_report_does_not_follow_a_replaced_output(
+    flags: list[str], exists: bool, workdir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    elsewhere, out, moved = workdir / "elsewhere", workdir / "out", workdir / "moved"
+    elsewhere.mkdir()
+    if exists:
+        out.mkdir()
+
+    def replace() -> None:
+        if out.exists():
+            out.rename(moved)
+        out.symlink_to(elsewhere)
+
+    _with_convert(monkeypatch, after=replace)
+    assert cli.main(["convert", "inbox.pst", "--output", "out", "--report", "--json", *flags]) == 1
+    assert _json(capsys, "err")["error_code"] == "report_write_failed"
+    assert os.listdir(elsewhere) == []
+    if not flags:
+        assert _files(moved) == ["Inbox/Work/second-200024.md", "Inbox/hello-200004.md"]
+
+
+def test_a_report_does_not_go_to_another_directory_of_the_same_name(
+    workdir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def replace() -> None:
+        (workdir / "out").rename(workdir / "moved")
+        (workdir / "out").mkdir()
+
+    _with_convert(monkeypatch, after=replace)
+    assert cli.main(["convert", "inbox.pst", "--output", "out", "--report"]) == 1
+    assert "report_write_failed" in capsys.readouterr().err and os.listdir(workdir / "out") == []
+
+
+@pytest.fixture
+def ansi(workdir: Path) -> Path:
+    return write_archive(workdir / "ansi.pst", [
+        ([], mail("First")), ([], mail("Second")), (["People"], mail(message_class="IPM.Contact")),
+    ], version=14, store="Old store", truncated=True, unreadable_folders=3)
+
+
+def test_an_interrupted_result_has_all_that_is_known(
+    ansi: Path, workdir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _with_convert(monkeypatch, interrupt_at=1)
+    assert cli.main(["convert", "ansi.pst", "--json", "--report"]) == 130
+    result = _json(capsys)
+    report = json.loads(Path(result["report_path"]).read_text(encoding="utf-8"))
+    skipped = {"total": 1, "by_class": {"IPM.Contact": 1}}
+    assert (result["status"], result["format"], result["store_name"]) == ("interrupted", "ansi", "Old store")
+    assert (result["converted"], result["failed"], len(result["items"])) == (1, 0, 1)
+    for found in (result, report["pst"]):
+        assert (found["skipped_non_mail"], found["truncated"], found["unreadable_folders"]) == (skipped, True, 3)
+        assert (found["format"], found["error_code"]) == ("ansi", None)
+    assert cli.main(["convert", "ansi.pst", "--output", "text"]) == 130
+    line = capsys.readouterr().err
+    assert line.startswith("PST: 1 converted, 0 errors, 1 non-mail items skipped (IPM.Contact: 1), 3 folders")
+    assert line.endswith("(interrupted)\n")
+
+
+def test_an_interrupted_listing(ansi: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    def interrupt(*args: Any, **kwargs: Any) -> Any:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("dead_letter.core.pst_isolation._run_request", interrupt)
+    assert cli.main(["convert", "ansi.pst", "--json"]) == 130
+    result = _json(capsys)
+    assert (result["status"], result["format"], result["items"]) == ("interrupted", "ansi", [])
+
+
+def test_an_interrupted_run_whose_report_fails(
+    ansi: Path, workdir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (workdir / "ansi.markdown" / REPORT).mkdir(parents=True)
+    _with_convert(monkeypatch, interrupt_at=1)
+    assert cli.main(["convert", "ansi.pst", "--json", "--report"]) == 130
+    captured = capsys.readouterr()
+    result = json.loads(captured.out)
+    assert json.loads(captured.err)["error_code"] == "report_write_failed"
+    assert (result["status"], result["format"], result["report_path"]) == ("interrupted", "ansi", None)
+    assert [item["output"] for item in result["items"]] == ["first-200004.md"]
+    assert cli.main(["convert", "ansi.pst", "--report"]) == 130
+    error, line = capsys.readouterr().err.splitlines()
+    assert "report_write_failed" in error and line.endswith("(interrupted)")
+
+
+def test_no_space_after_some_items(
+    workdir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import contextmanager
+
+    from dead_letter.core import pst_isolation
+
+    real, calls = pst_isolation._private_workspace, []
+
+    @contextmanager
+    def workspace(prefix: str) -> Any:
+        calls.append(prefix)
+        if len(calls) == 3:
+            raise OSError(28, "No space left on device")
+        with real(prefix) as name:
+            yield name
+
+    monkeypatch.setattr(pst_isolation, "_private_workspace", workspace)
+    monkeypatch.setattr(pst_cli, "PstRun", partial(pst_cli.PstRun, batch_size=1))
+    assert cli.main(["convert", "inbox.pst", "--json"]) == 1
+    result = _json(capsys)
+    assert (result["status"], result["error_code"], result["converted"]) == ("failed", "pst_storage_error", 1)
+    assert [item["output"] for item in result["items"]] == _files(workdir / "inbox.markdown")
 
 
 @pytest.mark.skipif(importlib.util.find_spec("dead_letter_pst") is None, reason="dead_letter_pst is not installed")

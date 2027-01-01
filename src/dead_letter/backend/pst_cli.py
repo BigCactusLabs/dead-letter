@@ -13,10 +13,8 @@ from dead_letter.backend.cli import (
 )
 from dead_letter.backend.mbox_cli import _terminate_after_cleanup
 from dead_letter.core.mbox_isolation import WorkerBudgets
-from dead_letter.core.pst import (
-    DEFAULT_PST_TIMEOUT_SECONDS, PstError, PstItemResult, PstResult, convert_pst,
-)
-from dead_letter.core.pst_isolation import default_pst_output, open_pst_output
+from dead_letter.core.pst import DEFAULT_PST_TIMEOUT_SECONDS, PstError, PstItemResult, PstResult
+from dead_letter.core.pst_isolation import PstRun
 from dead_letter.core.report import ReportEntry, build_report
 from dead_letter.core.types import ConvertOptions
 
@@ -36,8 +34,10 @@ _HINTS = {
     "pst_budget_apply_failed": "Remove the resource budgets, or run on a system that can apply them.",
     "pst_enumerate_timeout": "Raise --pst-timeout; listing the archive may take ten times that long.",
     "pst_enumerate_resource_limit": "Raise the --pst-... resource budgets.",
+    "pst_storage_error": "Free space in the temporary directory, then run again; converted files are kept.",
     "pst_worker_crashed": "The archive crashed the reader; repair a copy with Outlook's Inbox Repair tool.",
 }
+_REPORT_HINT = "Make the output directory writable, or omit --report; converted files are kept."
 _DEFAULT_HINT = "Check the archive and --output; run again without --json to see the details."
 
 
@@ -91,8 +91,9 @@ def _summary(result: PstResult) -> dict[str, int]:
 
 
 def _write_report(
-    result: PstResult, options: ConvertOptions, input_path: Path, *, status: str, duration_ms: int,
+    run: PstRun, options: ConvertOptions, input_path: Path, *, status: str, duration_ms: int,
 ) -> Path:
+    result = run.result
     entries = [
         ReportEntry(
             source=item.source, output=_entry(item, result.output)["output"], success=item.success,
@@ -111,8 +112,7 @@ def _write_report(
         "format": result.format, "skipped_non_mail": _skipped(result), "truncated": result.truncated,
         "unreadable_folders": result.unreadable_folders, "error_code": result.error_code,
     }
-    with open_pst_output(result.source, result.output) as output:
-        return output.write_report(report)
+    return run.write_report(report)
 
 
 @_terminate_after_cleanup
@@ -120,28 +120,12 @@ def run_pst(args: argparse.Namespace, supplied: Path, input_path: Path, options:
     """Convert one archive and print its result. ``input_path`` is ``supplied`` resolved."""
     started = monotonic()
     name = supplied.name
-    budgets = WorkerBudgets(args.pst_memory_mib, args.pst_cpu_seconds, args.pst_max_output_mib)
-    finished: list[PstItemResult] = []
-
-    def on_item(item: PstItemResult) -> None:
-        finished.append(item)
-        if item.error_code is not None and not args.json:
-            _print_conversion_error(item.source, item.error or "", item.error_code)
-
-    interrupted = False
     try:
-        result = convert_pst(
+        run = PstRun(
             supplied, output=args.output, options=options, bundle=args.bundle,
             timeout_seconds=DEFAULT_PST_TIMEOUT_SECONDS if args.pst_timeout is None else args.pst_timeout,
-            workers=1 if args.pst_workers is None else args.pst_workers, budgets=budgets, on_item=on_item,
-        )
-    except KeyboardInterrupt:
-        # What was published stays, so the result has to name it.
-        interrupted = True
-        result = PstResult(
-            input_path, _output_root(input_path, args.output), "unicode", items=finished,
-            converted=sum(item.success for item in finished), failed=sum(not item.success for item in finished),
-            dry_run=options.dry_run,
+            workers=1 if args.pst_workers is None else args.pst_workers,
+            budgets=WorkerBudgets(args.pst_memory_mib, args.pst_cpu_seconds, args.pst_max_output_mib),
         )
     except PstError as exc:
         return _refuse(args, name, exc.code, exc.message)
@@ -153,6 +137,32 @@ def run_pst(args: argparse.Namespace, supplied: Path, input_path: Path, options:
             hint="Check the values of the --pst-... options; --pst-timeout is in seconds and --pst-workers is 1 to 32 "
                  "or auto.",
         )
+    with run:
+        return _convert(args, run, options, name, input_path, started)
+
+
+def _convert(
+    args: argparse.Namespace, run: PstRun, options: ConvertOptions, name: str, input_path: Path, started: float,
+) -> int:
+    def on_item(item: PstItemResult) -> None:
+        if item.error_code is not None and not args.json:
+            _print_conversion_error(item.source, item.error or "", item.error_code)
+
+    def report_failed(exc: Exception) -> int:
+        return _fail(args, name, f"cannot write report: {exc}", code="report_write_failed", hint=_REPORT_HINT)
+
+    if options.report:
+        try:
+            run.check_report()
+        except OSError as exc:
+            return report_failed(exc)
+    interrupted = False
+    try:
+        run.convert(on_item)
+    except KeyboardInterrupt:
+        # What was published stays, so the result has to name it.
+        interrupted = True
+    result = run.result
 
     status = _status(result, interrupted=interrupted)
     if result.error_code is not None and not args.json:
@@ -161,16 +171,16 @@ def run_pst(args: argparse.Namespace, supplied: Path, input_path: Path, options:
     if options.report and (result.items or result.error_code is None):
         try:
             report_path = _write_report(
-                result, options, input_path, status=status, duration_ms=int((monotonic() - started) * 1000),
+                run, options, input_path, status=status, duration_ms=int((monotonic() - started) * 1000),
             )
         except (OSError, ValueError) as exc:
-            code, hint = "report_write_failed", (
-                "Make the output directory writable, or omit --report; converted files are kept."
-            )
-            return _fail(args, name, f"cannot write report: {exc}", code=code, hint=hint)
+            code = report_failed(exc)
+            if not interrupted:
+                return code
+            # The result of an interrupted run is printed in any case.
 
     if args.json:
-        if result.error_code is not None and not result.items:
+        if result.error_code is not None and not result.items and not interrupted:
             # Nothing was converted: one error, as for every other unusable input.
             _print_json_error(result.error_code, _HINTS.get(result.error_code, _DEFAULT_HINT))
             return 1
@@ -185,7 +195,7 @@ def run_pst(args: argparse.Namespace, supplied: Path, input_path: Path, options:
             "input_path": str(input_path),
             "output_root": str(result.output),
             "report_path": None if report_path is None else str(report_path),
-            "format": None if interrupted else result.format,
+            "format": result.format,
             "store_name": result.store_name,
             "converted": result.converted,
             "failed": result.failed,
@@ -200,12 +210,6 @@ def run_pst(args: argparse.Namespace, supplied: Path, input_path: Path, options:
     if interrupted:
         return 130
     return 0 if result.success and not result.truncated else 1
-
-
-def _output_root(input_path: Path, output: str | None) -> Path:
-    from dead_letter.backend.filesystem import resolve_path
-
-    return resolve_path(default_pst_output(input_path) if output is None else Path(output).expanduser())
 
 
 def _fail(args: argparse.Namespace, name: str, message: str, *, code: str, hint: str) -> int:
