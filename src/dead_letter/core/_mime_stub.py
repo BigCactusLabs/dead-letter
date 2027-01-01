@@ -21,12 +21,15 @@ _STUB_NONCE_BYTES = 8
 _MAX_STUB_PARTS = 0x10000
 _CHUNK_BYTES = 1024 * 1024
 _MAX_MULTIPART_DEPTH = 32
+_HEADER_WINDOW_BYTES = 4096
 
-_B64_WS = b" \t\r\n"
-_B64_ALLOWED = (
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/= \t\r\n"
+_B64_ALPHABET = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+# Byte classes: alphabet -> "A", whitespace -> " ", padding -> "=", and anything
+# else -> 0xFF, so ``isascii()`` is False iff a chunk holds an invalid byte.
+_B64_CLASSES = bytes(
+    0x41 if b in _B64_ALPHABET else 0x20 if b in b" \t\r\n" else 0x3D if b == 0x3D else 0xFF
+    for b in range(256)
 )
-_B64_EQ_AND_WS = b"= \t\r\n"
 
 _EXCLUDED_TYPES = frozenset(
     t.encode("ascii") for t in (CALENDAR_TYPES | REPORT_TYPES | FORWARDED_TYPES)
@@ -49,9 +52,20 @@ def _is_clean_ascii_headers(block: bytes) -> bool:
 
 def _split_headers(raw: bytes, start: int, end: int) -> tuple[bytes, int] | None:
     """Return ``(header_block, body_start)`` for the MIME entity in ``raw[start:end]``."""
-    # Find the earliest blank line separating headers from body.
-    crlf_pos = raw.find(b"\r\n\r\n", start, end)
-    lf_pos = raw.find(b"\n\n", start, end)
+    # Find the earliest blank line separating headers from body. Both searches
+    # share a doubling window: a message normally uses only one line-ending
+    # style, so an unbounded search for the other would scan the whole body.
+    # Mixed blank lines ("\n\r\n") are deliberately not header terminators.
+    window = _HEADER_WINDOW_BYTES
+    pos = start
+    while True:
+        limit = min(pos + window, end)
+        crlf_pos = raw.find(b"\r\n\r\n", pos, limit)
+        lf_pos = raw.find(b"\n\n", pos, limit)
+        if crlf_pos != -1 or lf_pos != -1 or limit >= end:
+            break
+        pos = limit - 3  # keep a terminator straddling the window edge findable
+        window *= 2
     if crlf_pos != -1 and (lf_pos == -1 or crlf_pos < lf_pos):
         header_end, body_start = crlf_pos, crlf_pos + 4
     elif lf_pos != -1:
@@ -206,48 +220,22 @@ def _is_strict_base64(raw: bytes, start: int, end: int) -> bool:
     if end - start < _MIN_PART_BYTES:
         return False
     total_len = 0
-    saw_pad = False
     pad_count = 0
     for pos in range(start, end, _CHUNK_BYTES):
-        chunk = raw[pos : min(pos + _CHUNK_BYTES, end)]
-        if chunk.translate(None, _B64_ALLOWED):
+        classes = b""  # free the previous chunk before allocating the next
+        classes = raw[pos : min(pos + _CHUNK_BYTES, end)].translate(_B64_CLASSES)
+        if not classes.isascii():
             return False
-        if saw_pad:
-            if chunk.translate(None, _B64_EQ_AND_WS):
-                return False
-            extra_eq = chunk.count(b"=")
-            if extra_eq:
-                pad_count += extra_eq
-                if pad_count > 2:
-                    return False
-                ws_count = (
-                    chunk.count(b"\r")
-                    + chunk.count(b"\n")
-                    + chunk.count(b" ")
-                    + chunk.count(b"\t")
-                )
-                total_len += len(chunk) - ws_count
-                # Any non-ws byte after the last "=" fails cleanly via the tail check.
-                last_eq = chunk.rfind(b"=")
-                if chunk[last_eq + 1 :].translate(None, _B64_WS):
-                    return False
+        total_len += len(classes) - classes.count(b" ")
+        # From the first "=" onward (across chunks), only "=" and whitespace may follow.
+        pad_start = 0 if pad_count else classes.find(b"=")
+        if pad_start == -1:
             continue
-        ws_count = (
-            chunk.count(b"\r")
-            + chunk.count(b"\n")
-            + chunk.count(b" ")
-            + chunk.count(b"\t")
-        )
-        total_len += len(chunk) - ws_count
-        eq_pos = chunk.find(b"=")
-        if eq_pos != -1:
-            tail = chunk[eq_pos:]
-            if tail.translate(None, _B64_EQ_AND_WS):
-                return False
-            pad_count = tail.count(b"=")
-            if pad_count > 2:
-                return False
-            saw_pad = True
+        if classes.find(b"A", pad_start) != -1:
+            return False
+        pad_count += classes.count(b"=", pad_start)
+        if pad_count > 2:
+            return False
     return total_len > 0 and total_len % 4 == 0
 
 

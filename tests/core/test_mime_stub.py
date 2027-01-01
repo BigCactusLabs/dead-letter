@@ -3,17 +3,24 @@
 from __future__ import annotations
 
 import base64
+import itertools
+import random
+import re
 from email import policy
 from email.message import EmailMessage
 from pathlib import Path
 
 import pytest
 
+import dead_letter.core._mime_stub as stub_module
 import dead_letter.core.mime as mime_module
 from dead_letter.core._mime_stub import (
     LARGE_MESSAGE_THRESHOLD,
     _MIN_PART_BYTES,
+    _find_stub_spans,
+    _is_clean_ascii_headers,
     _is_strict_base64,
+    _split_headers,
     stub_large_binary_attachments,
 )
 from dead_letter.core.mime import parse_eml_bytes
@@ -475,3 +482,147 @@ def test_stub_with_spans_uses_unique_random_markers_and_zero_copy_on_small() -> 
     assert m1 != m2
     assert base64.b64encode(m1) + b"\r\n" in out1
     assert base64.b64encode(m2) + b"\r\n" in out2
+
+
+_BLOB_HEADERS = (
+    'Content-Type: application/octet-stream; name="blob.bin"\n'
+    "Content-Transfer-Encoding: base64\n"
+    'Content-Disposition: attachment; filename="blob.bin"'
+)
+
+
+class _FindRecorder(bytes):
+    """``bytes`` that records how many bytes each ``find`` call may examine."""
+
+    scanned: int
+
+    def find(  # type: ignore[override]
+        self, sub: bytes, start: int = 0, end: int | None = None, /
+    ) -> int:
+        stop = len(self) if end is None else end
+        self.scanned = getattr(self, "scanned", 0) + max(stop - start, 0)
+        return super().find(sub, start, stop)
+
+
+def _reference_split_headers(raw: bytes, start: int, end: int) -> tuple[bytes, int] | None:
+    """Original semantics: the earlier of two unbounded blank-line searches."""
+    crlf_pos = raw.find(b"\r\n\r\n", start, end)
+    lf_pos = raw.find(b"\n\n", start, end)
+    found = [(p, p + n) for p, n in ((crlf_pos, 4), (lf_pos, 2)) if p != -1]
+    if not found:
+        return None
+    header_end, body_start = min(found)
+    block = raw[start:header_end]
+    return (block, body_start) if _is_clean_ascii_headers(block) else None
+
+
+def _reference_strict_base64(data: bytes) -> bool:
+    compact = re.sub(rb"[ \t\r\n]", b"", data)
+    return (
+        len(compact) > 0
+        and len(compact) % 4 == 0
+        and re.fullmatch(rb"[A-Za-z0-9+/]*={0,2}", compact) is not None
+    )
+
+
+@pytest.mark.parametrize("newline", [b"\r\n", b"\n"], ids=["crlf", "lf"])
+def test_large_attachment_span_is_exact_and_header_split_never_scans_body(newline: bytes) -> None:
+    body = _encoded_lines(_ONE_MIB_PAYLOAD, newline=newline)
+    raw = _build_multipart_raw(_BLOB_HEADERS, body, newline=newline)
+    body_start = raw.index(body)
+    expected = [(body_start, body_start + len(body))]
+    assert _find_stub_spans(raw, include_inline_data_uris=False) == expected
+
+    part_start = raw.index(b"Content-Type: application/octet-stream")
+    for start, end in ((0, len(raw)), (part_start, expected[0][1])):
+        recorder = _FindRecorder(raw)
+        assert _split_headers(recorder, start, end) == _reference_split_headers(raw, start, end)
+        assert 0 < recorder.scanned <= 4 * stub_module._HEADER_WINDOW_BYTES
+
+
+@pytest.mark.parametrize("window", [4, 5, 7, 4096])
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (b"X\n\r\nbody", None),
+        (b"X\r\n\nbody", None),  # LF terminator found, but leaves a bare trailing CR
+        (b"\n\nbody", None),
+        (b"\r\n\r\nbody", None),
+        (b"X: 1\r\n\r\nbody", (b"X: 1", 8)),
+        (b"X: 1\n\nbody", (b"X: 1", 6)),
+        (b"X: 1\r\nY: 2\n\nb\r\n\r\n", (b"X: 1\r\nY: 2", 12)),
+        (b"X: 1\nY: 2\r\n\r\nb\n\n", (b"X: 1\nY: 2", 13)),
+        (b"X: 1\n\r\nbody\n\nrest", (b"X: 1\n\r\nbody", 13)),
+        (b"X: 1\r\n\r", None),
+        (b"X: 1\n", None),
+        (b"", None),
+    ],
+)
+def test_split_headers_edge_cases(
+    monkeypatch: pytest.MonkeyPatch,
+    window: int,
+    raw: bytes,
+    expected: tuple[bytes, int] | None,
+) -> None:
+    monkeypatch.setattr(stub_module, "_HEADER_WINDOW_BYTES", window)
+    assert _reference_split_headers(raw, 0, len(raw)) == expected
+    assert _split_headers(raw, 0, len(raw)) == expected
+
+
+@pytest.mark.parametrize("window", [4, 5, 7])
+def test_split_headers_matches_reference_exhaustively(
+    monkeypatch: pytest.MonkeyPatch, window: int
+) -> None:
+    monkeypatch.setattr(stub_module, "_HEADER_WINDOW_BYTES", window)
+    for size in range(9):
+        for combo in itertools.product(b"X\r\n", repeat=size):
+            # Surrounding newlines must stay invisible outside [start, end).
+            raw = b"\r\n" + bytes(combo) + b"\n\n"
+            start, end = 2, 2 + size
+            assert _split_headers(raw, start, end) == _reference_split_headers(raw, start, end), raw
+
+
+def test_mixed_blank_line_is_never_accepted_as_part_header_terminator() -> None:
+    body = _encoded_lines(_ONE_MIB_PAYLOAD)
+    raw = _build_multipart_raw(_BLOB_HEADERS, body)
+    mixed = raw.replace(b"\r\n\r\n" + body, b"\n\r\n" + body)
+    assert mixed != raw
+    assert _find_stub_spans(raw, include_inline_data_uris=False) != []
+    assert _find_stub_spans(mixed, include_inline_data_uris=False) == []
+
+
+@pytest.mark.parametrize("chunk_bytes", [1, 5, 7, 8])
+def test_strict_base64_matches_reference_across_chunk_boundaries(
+    monkeypatch: pytest.MonkeyPatch, chunk_bytes: int
+) -> None:
+    monkeypatch.setattr(stub_module, "_CHUNK_BYTES", chunk_bytes)
+    monkeypatch.setattr(stub_module, "_MIN_PART_BYTES", 0)
+
+    cases: list[bytes] = [b"", b" \r\n\t", b"=", b"==", b"====", b"AA==", b"AAA=", b"A===", b"AA= ="]
+    for length, pads, gap, tail in itertools.product(
+        range(18), range(4), (b"", b"\r\n", b" \t \r\n  \r\n"), (b"", b"\r\n", b"A", b"-", b"=", b"\n" * 9 + b"=")
+    ):
+        cases.append(b"Qz+/"[: length % 4] + b"Ab9/" * (length // 4) + gap + gap.join([b"="] * pads) + tail)
+    for byte in range(256):
+        for offset in (0, 4, 7, 11):
+            data = bytearray(b"QUJDREVGR0hJ")
+            data[offset] = byte
+            cases.append(bytes(data))
+    rng = random.Random(21)
+    for _ in range(5_000):
+        cases.append(bytes(rng.choices(b"Az9+/=\r\n \t-", (8, 8, 8, 4, 4, 1, 2, 2, 1, 1, 0.3), k=rng.randrange(30))))
+
+    verdicts = set()
+    for data in cases:
+        expected = _reference_strict_base64(data)
+        verdicts.add(expected)
+        # Out-of-range neighbours must not influence the verdict.
+        raw = b"-=" + data + b"=-"
+        assert _is_strict_base64(raw, 2, 2 + len(data)) is expected, data
+    assert verdicts == {True, False}
+
+
+def test_strict_base64_rejects_parts_below_minimum_size() -> None:
+    data = b"A" * _MIN_PART_BYTES
+    assert _is_strict_base64(data, 0, len(data)) is True
+    assert _is_strict_base64(data, 4, len(data)) is False
