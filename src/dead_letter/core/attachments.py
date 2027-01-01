@@ -6,7 +6,7 @@ import base64
 import binascii
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -74,6 +74,7 @@ def isolated_part_name(content_type: str) -> str:
 
 _BASE64_NOISE = re.compile(rb"[^A-Za-z0-9+/]+")
 _BASE64_PADDING = re.compile(rb"=+")
+_BASE64_ALPHABET = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
 
 def decode_mime_base64(
@@ -288,11 +289,69 @@ def _matches_raster_magic(content_type: str, data: bytes) -> bool:
     return False
 
 
+# Base64 characters holding the 12 leading bytes the longest raster signature needs.
+_RASTER_MAGIC_BASE64_CHARS = 16
+
+
+def _decode_inline_base64_bounded(
+    payload: str, *, content_type: str, max_image_bytes: int,
+) -> tuple[bytes | None, str | None]:
+    """Return ``(decoded, None)`` for an eligible image, else ``(None, skip_reason)``."""
+    try:
+        data = payload.encode("utf-8").translate(None, b" \t\r\n\v\f")
+        reason = _strict_base64_skip_reason(data, content_type, max_image_bytes)
+        if reason is not None:
+            return None, reason
+        decoded = decode_mime_base64(data)
+    except ValueError:
+        return None, "undecodable_payload"
+    reason = _inline_image_skip_reason(content_type, decoded, len(decoded), max_image_bytes)
+    return (decoded, None) if reason is None else (None, reason)
+
+
+def _strict_base64_skip_reason(data: bytes, content_type: str, max_image_bytes: int) -> str | None:
+    """Why whitespace-free base64 is not embedded, if known without decoding it in full.
+
+    Only strictly valid base64 has an exact decoded length and reliable leading
+    bytes. Anything else returns None and needs the lenient decode: how much of
+    it is image data is unknown up front. So does an image that looks eligible,
+    whose full decode validates it anyway; only a rejection scans every byte here.
+    """
+    if not data or len(data) % 4:
+        return None
+    try:
+        leading = base64.b64decode(data[:_RASTER_MAGIC_BASE64_CHARS], validate=True)
+    except binascii.Error:
+        return None
+    padding = b"=" * data[-2:].count(b"=")
+    decoded_size = len(data) // 4 * 3 - len(padding)
+    reason = _inline_image_skip_reason(content_type, leading, decoded_size, max_image_bytes)
+    if reason is None:
+        return None
+    # Strict: alphabet bytes, then at most two "=" completing the last quantum.
+    strict = data.endswith(padding) and data.translate(None, _BASE64_ALPHABET) == padding
+    return reason if strict else None
+
+
+def _inline_image_skip_reason(
+    content_type: str, leading: bytes, decoded_size: int, max_image_bytes: int,
+) -> str | None:
+    """Classify an image from its leading bytes and decoded size; magic precedes size."""
+    if not decoded_size:
+        return "undecodable_payload"
+    if not _matches_raster_magic(content_type, leading):
+        return "magic_byte_mismatch"
+    if decoded_size > max_image_bytes:
+        return "size_limit_exceeded"
+    return None
+
+
 def collect_inline_cid_data_uris_with_skips(
     raw_attachments: list[dict[str, Any]],
     *,
     max_image_bytes: int = MAX_INLINE_IMAGE_BYTES,
     extra_content_ids: Sequence[str] = (),
+    decoded_payloads: Mapping[int, bytes] | None = None,
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Build CID -> data URI and CID -> skip-reason mappings for inline parts.
 
@@ -303,6 +362,9 @@ def collect_inline_cid_data_uris_with_skips(
     bytes, re-encoded as canonical base64, and the bare lowercased media type:
     nothing of the part's transfer-encoded text reaches the Markdown. Rejected
     parts are recorded in the skip map with a fixed reason label.
+
+    ``decoded_payloads`` holds already decoded base64 payloads by ``id()`` of
+    their entry in ``raw_attachments``; the other parts are decoded here.
     """
     mapping: dict[str, str] = {}
     skipped: dict[str, str] = {}
@@ -328,19 +390,17 @@ def collect_inline_cid_data_uris_with_skips(
             continue
         # Decode as collect_attachment_parts does, so the embedded image holds
         # the same bytes a bundle would write.
-        try:
-            decoded = decode_mime_base64(str(part.get("payload") or ""))
-        except ValueError:
-            skipped[content_id] = "undecodable_payload"
-            continue
-        if not decoded:
-            skipped[content_id] = "undecodable_payload"
-            continue
-        if not _matches_raster_magic(content_type, decoded):
-            skipped[content_id] = "magic_byte_mismatch"
-            continue
-        if len(decoded) > max_image_bytes:
-            skipped[content_id] = "size_limit_exceeded"
+        decoded = decoded_payloads.get(id(part)) if decoded_payloads is not None else None
+        if decoded is not None:
+            reason = _inline_image_skip_reason(content_type, decoded, len(decoded), max_image_bytes)
+        else:
+            decoded, reason = _decode_inline_base64_bounded(
+                str(part.get("payload") or ""),
+                content_type=content_type,
+                max_image_bytes=max_image_bytes,
+            )
+        if decoded is None or reason is not None:
+            skipped[content_id] = reason or "undecodable_payload"
             continue
 
         mapping[content_id] = f"data:{content_type};base64,{base64.b64encode(decoded).decode('ascii')}"
@@ -371,9 +431,18 @@ def collect_inline_cid_data_uris(
 
 
 def collect_attachment_parts(
-    raw_attachments: list[dict[str, Any]], *, defects: list[PartDefect] | None = None,
+    raw_attachments: list[dict[str, Any]],
+    *,
+    defects: list[PartDefect] | None = None,
+    base64_parts: dict[int, AttachmentPart] | None = None,
 ) -> list[AttachmentPart]:
-    """Decode raw attachment payloads for bundle-writing workflows."""
+    """Decode raw attachment payloads for bundle-writing workflows.
+
+    ``base64_parts``, when given, receives each returned part that was decoded
+    from base64 to at least one byte, by ``id()`` of its ``raw_attachments``
+    entry. It holds parts, not bytes, because the caller may still replace a
+    stub marker payload.
+    """
     parts: list[AttachmentPart] = []
 
     for part in raw_attachments:
@@ -406,16 +475,17 @@ def collect_attachment_parts(
                 ))
             continue
 
-        parts.append(
-            AttachmentPart(
-                filename=filename,
-                content_type=str(part.get("mail_content_type") or "").strip().lower(),
-                payload=decoded,
-                content_id=str(part.get("content-id") or "").strip().strip("<>") or None,
-                disposition=str(part.get("content-disposition") or "").strip().lower() or "attachment",
-                from_attached_message=bool(part.get("_from_attached_message")),
-            )
+        attachment_part = AttachmentPart(
+            filename=filename,
+            content_type=str(part.get("mail_content_type") or "").strip().lower(),
+            payload=decoded,
+            content_id=str(part.get("content-id") or "").strip().strip("<>") or None,
+            disposition=str(part.get("content-disposition") or "").strip().lower() or "attachment",
+            from_attached_message=bool(part.get("_from_attached_message")),
         )
+        parts.append(attachment_part)
+        if base64_parts is not None and transfer_encoding == "base64" and decoded:
+            base64_parts[id(part)] = attachment_part
 
     return parts
 

@@ -57,6 +57,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   quadratic `inset-` repetition slowdown), and deferred `icalendar`, HTML,
   hidden-text, and parent-isolation imports in fresh MBOX workers and plain-text
   conversions.
+- The `embed_inline_images` eligibility check rejects an oversized or mislabeled
+  image sent as strictly valid base64 without decoding it in full, and bundle
+  conversion reuses the decoded attachment bytes of named inline images there
+  instead of decoding them again. Embedded output, skip reasons and attachment
+  bytes are unchanged.
 - MCP `convert_eml` with `output_path` returns the rendered Markdown directly
   from memory instead of reading the written output file back from disk,
   removing the redundant disk read and write-to-read race window.

@@ -111,6 +111,7 @@ from dead_letter.core.types import (
     MAX_METADATA_ADDRESSES,
     MAX_METADATA_MESSAGE_IDS,
     AddressEntry,
+    AttachmentPart,
     AttachmentRef,
     ParsedEmail,
     PartDefect,
@@ -3381,8 +3382,9 @@ def parse_eml_bytes(
     for part in raw_attachments:
         defects.extend(part.get("wire_defects", ()))
 
+    base64_parts: dict[int, AttachmentPart] = {}
     attachment_parts = (
-        collect_attachment_parts(raw_attachments, defects=defects)
+        collect_attachment_parts(raw_attachments, defects=defects, base64_parts=base64_parts)
         if include_attachment_payloads
         else []
     )
@@ -3412,6 +3414,8 @@ def parse_eml_bytes(
         collect_inline_cid_data_uris_with_skips(
             outer_cid_attachments,
             extra_content_ids=outer_body_cids,
+            # Read only now: stub markers were replaced by the real payloads above.
+            decoded_payloads={key: part.payload for key, part in base64_parts.items()},
         )
         if include_inline_data_uris
         else ({}, {})

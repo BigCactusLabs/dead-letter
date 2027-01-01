@@ -9,9 +9,12 @@ from email.message import EmailMessage
 from pathlib import Path
 
 import pytest
+from hypothesis import given, settings, strategies as st
 from markdown_it import MarkdownIt
 
 from dead_letter.core import ConvertOptions, convert
+from dead_letter.core import attachments as attachments_module
+from dead_letter.core import mime as mime_module
 from dead_letter.core._pipeline import convert_to_bundle_with_diagnostics
 from dead_letter.core.attachments import (
     EMBEDDABLE_INLINE_IMAGE_TYPES,
@@ -19,9 +22,12 @@ from dead_letter.core.attachments import (
     MAX_EMBEDDED_INLINE_IMAGE_OCCURRENCES,
     MAX_EMBEDDED_INLINE_IMAGE_REPEATS,
     MAX_INLINE_IMAGE_BYTES,
+    collect_attachment_parts,
     collect_inline_cid_data_uris,
     collect_inline_cid_data_uris_with_skips,
+    decode_mime_base64,
 )
+from dead_letter.core.mime import parse_eml_bytes
 
 _TAGS = "".join(chr(0xE0000 + ord(c)) for c in "HIDDEN")
 _CANONICAL_URI_RE = re.compile(
@@ -1443,3 +1449,290 @@ def test_dropped_code_and_pre_cid_destinations_do_not_emit_skip_warnings(
     assert "content" in res.markdown.read_text(encoding="utf-8")
     assert diag["state"] == "normal"
     assert diag["warnings"] == []
+
+
+def _inline_part(payload: str, content_type: str = "image/png", **extra: str) -> dict[str, str]:
+    return {
+        "content-id": "<pic@x>",
+        "mail_content_type": content_type,
+        "content_transfer_encoding": "base64",
+        "payload": payload,
+        **extra,
+    }
+
+
+class _DecodeSpy:
+    """Record the input size of every decode made by the attachment helpers."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.lenient: list[int] = []
+        self.raw: list[int] = []
+        real_lenient = attachments_module.decode_mime_base64
+        real_raw = base64.b64decode
+
+        def lenient(payload: bytes | str, **kwargs: object) -> bytes:
+            self.lenient.append(len(payload))
+            return real_lenient(payload, **kwargs)  # type: ignore[arg-type]
+
+        class Base64Proxy:
+            b64encode = staticmethod(base64.b64encode)
+
+            @staticmethod
+            def b64decode(data: bytes, *args: object, **kwargs: object) -> bytes:
+                self.raw.append(len(data))
+                return real_raw(data, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(attachments_module, "decode_mime_base64", lenient)
+        monkeypatch.setattr(attachments_module, "base64", Base64Proxy)
+
+
+_OVERSIZED = MAX_INLINE_IMAGE_BYTES + 1
+
+
+@pytest.mark.parametrize("line_length", [0, 76], ids=["unwrapped", "crlf-wrapped"])
+@pytest.mark.parametrize(
+    ("content_type", "leading", "reason"),
+    [
+        ("image/png", _PNG_SIG, "size_limit_exceeded"),
+        ("image/jpeg", _JPEG_SIG, "size_limit_exceeded"),
+        ("image/gif", _GIF89A_SIG, "size_limit_exceeded"),
+        ("image/webp", _WEBP_SIG, "size_limit_exceeded"),
+        ("image/webp", b"RIFF\x18\x00\x00\x00WAVEfmt ", "magic_byte_mismatch"),
+        ("image/png", b"<svg xmlns='http://www.w3.org/2000/svg'>", "magic_byte_mismatch"),
+        ("image/png", b"<html><script>alert(1)</script>", "magic_byte_mismatch"),
+    ],
+)
+def test_oversized_strict_base64_is_rejected_from_its_leading_bytes(
+    monkeypatch: pytest.MonkeyPatch, content_type: str, leading: bytes, reason: str, line_length: int,
+) -> None:
+    payload = base64.b64encode(leading.ljust(_OVERSIZED, b"\x00")).decode("ascii")
+    if line_length:
+        payload = "\r\n".join(payload[i:i + line_length] for i in range(0, len(payload), line_length))
+    spy = _DecodeSpy(monkeypatch)
+
+    result = collect_inline_cid_data_uris_with_skips([_inline_part(payload, content_type)])
+
+    assert result == ({}, {"pic@x": reason})
+    assert spy.lenient == []
+    assert spy.raw == [16]
+
+
+@pytest.mark.parametrize("remainder", [0, 1, 2])
+def test_strict_base64_size_limit_is_exact(remainder: int) -> None:
+    # Each remainder gives a different amount of padding.
+    limit = 300 + remainder
+    at_limit = _PNG_SIG.ljust(limit, b"\x01")
+    payloads = [base64.b64encode(image).decode("ascii") for image in (at_limit, at_limit + b"\x01")]
+
+    assert [
+        collect_inline_cid_data_uris_with_skips([_inline_part(payload)], max_image_bytes=limit)
+        for payload in payloads
+    ] == [
+        ({"pic@x": f"data:image/png;base64,{payloads[0]}"}, {}),
+        ({}, {"pic@x": "size_limit_exceeded"}),
+    ]
+
+
+def test_small_image_with_megabytes_of_trailing_text_is_still_embedded() -> None:
+    encoded = base64.b64encode(_PNG_SIG + b"tiny!").decode("ascii")
+    assert encoded.endswith("==")
+
+    uris, skipped = collect_inline_cid_data_uris_with_skips(
+        [_inline_part(encoded + "\r\n" + "trailing text " * (3 * 1024 * 1024 // 14))]
+    )
+
+    assert uris == {"pic@x": f"data:image/png;base64,{encoded}"}
+    assert skipped == {}
+
+
+@pytest.mark.parametrize("junk", ["!", "\u00e9", "\ud800", " "])
+def test_megabytes_of_junk_are_undecodable_not_oversized(junk: str) -> None:
+    result = collect_inline_cid_data_uris_with_skips([_inline_part(junk * (3 * 1024 * 1024))])
+
+    assert result == ({}, {"pic@x": "undecodable_payload"})
+
+
+def _reference_result(payload: str, content_type: str, limit: int) -> tuple[dict[str, str], dict[str, str]]:
+    """Decode in full first, then check magic and size."""
+    try:
+        decoded = decode_mime_base64(payload)
+    except ValueError:
+        decoded = b""
+    if not decoded:
+        return {}, {"pic@x": "undecodable_payload"}
+    if not attachments_module._matches_raster_magic(content_type, decoded):
+        return {}, {"pic@x": "magic_byte_mismatch"}
+    if len(decoded) > limit:
+        return {}, {"pic@x": "size_limit_exceeded"}
+    return {"pic@x": f"data:{content_type};base64,{base64.b64encode(decoded).decode('ascii')}"}, {}
+
+
+_LEADING = st.sampled_from([_PNG_SIG, _JPEG_SIG, _GIF87A_SIG, _WEBP_SIG, b"RIFF1234WAVE", b"<svg>", b""])
+_ENCODED = st.builds(
+    lambda lead, tail: base64.b64encode(lead + tail).decode("ascii"), _LEADING, st.binary(max_size=40),
+)
+_BASE64ISH = st.text(alphabet="ABCQRSabcz019+/== \r\n\t\v\f!-_\x00\u00e9\ud800", max_size=12)
+
+
+@settings(max_examples=1000, deadline=None)
+@given(
+    payload=st.one_of(
+        _ENCODED,
+        _BASE64ISH,
+        st.builds("".join, st.tuples(_ENCODED, _BASE64ISH)),
+        st.builds(lambda text, cut, noise: text[:cut] + noise + text[cut:], _ENCODED, st.integers(0, 60), _BASE64ISH),
+        st.builds(lambda text, cut: text[:-cut], _ENCODED, st.integers(1, 3)),
+    ),
+    content_type=st.sampled_from(sorted(EMBEDDABLE_INLINE_IMAGE_TYPES)),
+    limit=st.integers(0, 48),
+)
+def test_bounded_decode_matches_full_decode(payload: str, content_type: str, limit: int) -> None:
+    raw = [_inline_part(payload, content_type, filename="pic.png")]
+    expected = _reference_result(payload, content_type, limit)
+
+    assert collect_inline_cid_data_uris_with_skips(raw, max_image_bytes=limit) == expected
+
+    base64_parts: dict = {}
+    collect_attachment_parts(raw, base64_parts=base64_parts)
+    decoded_payloads = {key: part.payload for key, part in base64_parts.items()}
+    assert collect_inline_cid_data_uris_with_skips(
+        raw, max_image_bytes=limit, decoded_payloads=decoded_payloads
+    ) == expected
+
+
+def _mixed_bundle_message() -> tuple[bytes, dict[str, bytes]]:
+    """A message above the stub threshold with every kind of inline part."""
+    images = {
+        "good": _PNG_SIG + b"good" * 40_000,
+        "unnamed": _GIF89A_SIG + b"unnamed",
+        "huge": _PNG_SIG.ljust(_OVERSIZED, b"\x07"),
+        "spoofed": b"<svg>" + b" " * 100,
+        "report": b"%PDF-" + b"stubbed" * 30_000,
+        "stubbed-png": _PNG_SIG + b"no content id" * 10_000,
+    }
+
+    def part(name: str, body: str, *, kind: str = "image/png", cid: bool = True, cte: str = "base64",
+             named: bool = True, disposition: str = "inline") -> str:
+        filename = f'; filename="{name}.bin"' if named else ""
+        return (
+            f"--R\r\nContent-Type: {kind}\r\n"
+            + (f"Content-ID: <{name}@x>\r\n" if cid else "")
+            + f"Content-Disposition: {disposition}{filename}\r\n"
+            f"Content-Transfer-Encoding: {cte}\r\n\r\n{body}\r\n"
+        )
+
+    encoded = {name: base64.encodebytes(data).decode("ascii").replace("\n", "\r\n") for name, data in images.items()}
+    message = (
+        "From: alice@example.com\r\nSubject: Mixed\r\nMIME-Version: 1.0\r\n"
+        'Content-Type: multipart/related; boundary="R"\r\n\r\n'
+        "--R\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+        + "".join(f'<img alt="{n}" src="cid:{n}@x">' for n in ("good", "unnamed", "huge", "spoofed", "empty", "junk"))
+        + "\r\n"
+        + part("good", encoded["good"])
+        + part("unnamed", encoded["unnamed"], kind="image/gif", named=False)
+        + part("huge", encoded["huge"])
+        + part("spoofed", encoded["spoofed"])
+        + part("empty", "")
+        + part("junk", "A")
+        + part("report", encoded["report"], kind="application/pdf", cid=False, disposition="attachment")
+        + part("stubbed-png", encoded["stubbed-png"], cid=False, disposition="attachment")
+        + "--R--\r\n"
+    )
+    return message.encode("ascii"), images
+
+
+def test_bundle_parse_reuses_decoded_attachment_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw, images = _mixed_bundle_message()
+    real_collect = mime_module.collect_inline_cid_data_uris_with_skips
+
+    def parse(**kwargs: bool) -> tuple:
+        parsed = parse_eml_bytes(raw, source="mixed.eml", include_inline_data_uris=True, **kwargs)
+        return parsed, (parsed.inline_cid_to_data_uri, parsed.inline_cid_skip_reasons)
+
+    def without_reuse(*args: object, **kwargs: object) -> object:
+        kwargs.pop("decoded_payloads")
+        return real_collect(*args, **kwargs)  # type: ignore[arg-type]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(mime_module, "collect_inline_cid_data_uris_with_skips", without_reuse)
+        baseline, baseline_inline = parse(include_attachment_payloads=True)
+    _, plain_inline = parse(include_attachment_payloads=False)
+
+    seen: list[tuple[set[bytes], list[int], list[int]]] = []
+    spy = _DecodeSpy(monkeypatch)
+
+    def recorded(*args: object, **kwargs: object) -> object:
+        lenient, strict = len(spy.lenient), len(spy.raw)
+        result = real_collect(*args, **kwargs)  # type: ignore[arg-type]
+        seen.append((set(kwargs["decoded_payloads"].values()), spy.lenient[lenient:], spy.raw[strict:]))  # type: ignore[attr-defined]
+        return result
+
+    monkeypatch.setattr(mime_module, "collect_inline_cid_data_uris_with_skips", recorded)
+    parsed, inline = parse(include_attachment_payloads=True)
+
+    assert parsed == baseline
+    assert inline == baseline_inline == plain_inline
+    assert inline == (
+        {
+            "good@x": "data:image/png;base64," + base64.b64encode(images["good"]).decode("ascii"),
+            "unnamed@x": "data:image/gif;base64," + base64.b64encode(images["unnamed"]).decode("ascii"),
+        },
+        {
+            "huge@x": "size_limit_exceeded",
+            "spoofed@x": "magic_byte_mismatch",
+            "empty@x": "undecodable_payload",
+            "junk@x": "undecodable_payload",
+        },
+    )
+    payloads = {part.filename: part.payload for part in parsed.attachment_parts}
+    for name in ("good", "huge", "spoofed", "report", "stubbed-png"):
+        assert payloads[f"{name}.bin"] == images[name]
+    assert payloads["empty.bin"] == b""
+
+    [(reused, lenient, strict)] = seen
+    # Restored bytes only: no stub marker, empty payload or failed decode.
+    assert {images[name] for name in ("good", "huge", "spoofed", "report", "stubbed-png")} <= reused
+    assert b"" not in reused
+    assert not any(value.startswith(b"\x00DLSTUB:") for value in reused)
+    # Only parts the attachment pass did not decode to bytes are decoded here.
+    assert max([0, *lenient, *strict]) < 100
+
+
+def test_bundle_conversion_decodes_each_named_inline_image_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    images = [_PNG_SIG + bytes([index]) * (5_000 + 3 * index) for index in range(3)]
+    source = _write_related_bundle(
+        tmp_path,
+        html="".join(f'<img alt="p{i}" src="cid:p{i}@x">' for i in range(3)),
+        parts=[(f"p{i}@x", f"p{i}.png", "image/png", image, "base64") for i, image in enumerate(images)],
+    )
+    spy = _DecodeSpy(monkeypatch)
+
+    result, diag = convert_to_bundle_with_diagnostics(
+        source,
+        bundle_root=tmp_path / "cabinet",
+        source_handling="copy",
+        options=ConvertOptions(embed_inline_images=True, strip_signature_images=False),
+    )
+
+    assert result.success and result.markdown is not None and diag is not None
+    assert diag["warnings"] == []
+    markdown = result.markdown.read_text(encoding="utf-8")
+    assert all(
+        f"![p{i}](data:image/png;base64,{base64.b64encode(image).decode('ascii')})" in markdown
+        for i, image in enumerate(images)
+    )
+    assert [path.read_bytes() for path in result.attachments] == images
+    assert len(spy.lenient) == len(spy.raw) == len(images)
+
+
+def test_reused_payloads_never_bypass_the_transfer_encoding_check() -> None:
+    raw = [_inline_part("\x89PNG", filename="pic.png", content_transfer_encoding="8bit")]
+    base64_parts: dict = {}
+
+    assert len(collect_attachment_parts(raw, base64_parts=base64_parts)) == 1
+    assert base64_parts == {}
+    assert collect_inline_cid_data_uris_with_skips(
+        raw, decoded_payloads={id(raw[0]): _PNG_SIG}
+    ) == ({}, {"pic@x": "non_base64_payload"})
