@@ -334,8 +334,13 @@ boundary:
   [encrypted, opaque S/MIME and AMP content](contracts-core.md#signed-encrypted-and-amp-messages):
   their fixed text says that the original is kept as an attachment when it is
   recoverable, and the omission notice in the Markdown names the attachment if
-  there is one. The front matter `security` and `amp` values are never in the
-  diagnostics, but are part of the converted Markdown.
+  there is one. The warnings for
+  [Outlook TNEF parts](contracts-core.md#outlook-tnef-winmaildat-parts) have fixed
+  text too: `tnef_unreadable`, `tnef_budget_exceeded`, `tnef_part_unreadable`,
+  `msg_rtf_unreadable`, `msg_external_reference_attachment`,
+  `msg_ole_attachment_skipped` and `msg_embedded_limit_exceeded`. The front matter
+  `security`, `amp` and `tnef` values are never in the diagnostics, but are part of
+  the converted Markdown.
 - `stripped_images[]` entries contain only `category` and `reason`. The core's
   `reference` (an image URL, which can carry a tracking token, or a `cid:`) is
   dropped.

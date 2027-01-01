@@ -21,8 +21,8 @@ HTML_MODULES = ("html_to_markdown", "nh3", "selectolax", "dead_letter.core.hidde
 OPTIONAL_MODULES = HTML_MODULES
 # What the calendar parser replaced; no conversion may load them again.
 REMOVED_MODULES = ("icalendar", "dateutil", "tzdata", "zoneinfo")
-# Only a .msg file needs these.
-MSG_MODULES = tuple(f"dead_letter.core.{name}" for name in ("_msg", "_mapi", "_rtf"))
+# Only a .msg file or a TNEF part needs these, and only a TNEF part the last one.
+MSG_MODULES = tuple(f"dead_letter.core.{name}" for name in ("_msg", "_mapi", "_rtf", "_tnef"))
 
 PLAIN_EML = (
     b"From: Sender <sender@example.test>\r\nTo: reader@example.test\r\nSubject: Plain\r\n"
@@ -38,6 +38,17 @@ CALENDAR_EML = PLAIN_EML.replace(b"text/plain", b"text/calendar").replace(
     b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//x//EN\r\nBEGIN:VEVENT\r\nUID:1\r\n"
     b"DTSTART:20260302T090000Z\r\nSUMMARY:Planning\r\nEND:VEVENT\r\nEND:VCALENDAR",
 )
+
+# A file beside the text, which is no TNEF container whatever its name ends in.
+ATTACHMENT_EML = PLAIN_EML.replace(
+    b"Content-Type: text/plain; charset=utf-8\r\n\r\nHello from plain text.",
+    b'MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="b"\r\n\r\n--b\r\n'
+    b"Content-Type: text/plain\r\n\r\nHello from plain text.\r\n--b\r\n"
+    b'Content-Type: application/octet-stream; name="data.dat"\r\nContent-Transfer-Encoding: base64\r\n\r\n'
+    b"eJ8+IgEA\r\n--b--",
+)
+# One that holds only its version: without any attribute it would be unreadable.
+TNEF_EML = ATTACHMENT_EML.replace(b"data.dat", b"winmail.dat").replace(b"eJ8+IgEA", b"eJ8+IgEAAQaQCAAEAAAAAAABAAEA")
 
 # Helpers the pipeline loads on first use, with the module that defines each.
 LAZY_HELPERS = {
@@ -85,6 +96,7 @@ def loaded_by() -> dict[str, set[str]]:
         "plain": _loaded_after(_conversion(PLAIN_EML, "Hello from plain text.")),
         "html": _loaded_after(_conversion(HTML_EML, "Hello from **HTML**.")),
         "calendar": _loaded_after(_conversion(CALENDAR_EML, "Planning")),
+        "attachment": _loaded_after(_conversion(ATTACHMENT_EML, "data.dat")),
     }
 
 
@@ -107,6 +119,11 @@ def test_calendar_part_needs_no_other_package(loaded_by: dict[str, set[str]], mo
 def test_eml_conversion_does_not_load_the_msg_reader(loaded_by: dict[str, set[str]], module: str) -> None:
     importlib.import_module(module)  # The name is real.
     assert not any(module in loaded for loaded in loaded_by.values())
+
+
+def test_tnef_part_loads_its_reader_alone() -> None:
+    loaded = _loaded_after(_conversion(TNEF_EML, "body_fallback: none"))
+    assert {"dead_letter.core._tnef", "dead_letter.core._mapi"} <= loaded and "dead_letter.core._msg" not in loaded
 
 
 @pytest.mark.parametrize("module", ["dead_letter.core._cfb", *MSG_MODULES])
@@ -151,7 +168,7 @@ def test_worker_script_converts_without_parent_or_optional_modules(tmp_path: Pat
     assert receipt["success"] is True and receipt["sha256"] == digest
     artifact, = (tmp_path / "artifacts").glob("*.md")
     assert "Hello from plain text." in artifact.read_text(encoding="utf-8")
-    unwanted = {*OPTIONAL_MODULES, "dead_letter.core.mbox_isolation"}
+    unwanted = {*OPTIONAL_MODULES, *MSG_MODULES, "dead_letter.core.mbox_isolation"}
     assert not loaded & unwanted
 
 

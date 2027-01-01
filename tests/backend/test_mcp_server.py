@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import shutil
+import struct
 import threading
 from pathlib import Path
 
@@ -1195,6 +1197,13 @@ CORE_WARNING_CODES = (
     "smime_compressed_unreadable",
     "amp_only_no_static_fallback",
     "inline_pgp_encrypted",
+    "tnef_unreadable",
+    "tnef_budget_exceeded",
+    "tnef_part_unreadable",
+    "msg_rtf_unreadable",
+    "msg_external_reference_attachment",
+    "msg_ole_attachment_skipped",
+    "msg_embedded_limit_exceeded",
 )
 
 BASE_DIAGNOSTICS = {
@@ -1353,6 +1362,59 @@ def test_mcp_diagnostics_redact_security_and_amp_warnings(
     assert sorted(w["code"] for w in diagnostics["warnings"]) == expected_codes
     for warning in diagnostics["warnings"]:
         assert warning["message"] == mcp_server._MCP_DIAGNOSTIC_WARNING_MESSAGES[warning["code"]]
+
+
+def _tnef(*attributes: tuple[int, int, bytes]) -> bytes:
+    return b"\x78\x9f\x3e\x22\x01\x00" + b"".join(
+        struct.pack("<BII", level, identifier, len(data)) + data + struct.pack("<H", sum(data) & 0xFFFF)
+        for level, identifier, data in attributes
+    )
+
+
+_TNEF_FILE = (
+    (2, 0x00069002, bytes(14)), (2, 0x00018010, b"SECRET-NAME.txt\0"), (2, 0x0006800F, b"inner file"),
+)
+_TNEF_REFERENCE = (2, 0x00069005, struct.pack("<IHHi", 1, 0x0003, 0x3705, 2))
+
+
+@pytest.mark.parametrize("tool_name", ["get_diagnostics", "convert_eml_to_bundle"])
+@pytest.mark.parametrize(
+    ("data", "expected_codes", "files"),
+    [
+        (_tnef((1, 0x0002800C, b"Inner text\0"), *_TNEF_FILE), [], ["SECRET-NAME.txt", "winmail.dat"]),
+        (_tnef(*_TNEF_FILE)[:-1], ["tnef_unreadable"], ["winmail.dat"]),
+        (
+            _tnef(*_TNEF_FILE, (2, 0x00069005, b"SECRET")), ["tnef_part_unreadable"],
+            ["SECRET-NAME.txt", "winmail.dat"],
+        ),
+        (_tnef(*_TNEF_FILE, _TNEF_REFERENCE), ["msg_external_reference_attachment"], ["winmail.dat"]),
+    ],
+    ids=["readable", "cut", "damaged properties", "reference"],
+)
+def test_mcp_reads_tnef_parts(
+    tmp_path: Path, tool_name: str, data: bytes, expected_codes: list[str], files: list[str],
+):
+    eml_path = tmp_path / "outlook.eml"
+    eml_path.write_bytes(
+        b"From: a@example.com\nSubject: Outlook\nMIME-Version: 1.0\n"
+        b'Content-Type: application/ms-tnef; name="winmail.dat"\nContent-Transfer-Encoding: base64\n\n'
+        + base64.encodebytes(data)
+    )
+    if tool_name == "get_diagnostics":
+        diagnostics = json.loads(mcp_server.get_diagnostics(str(eml_path)))
+    else:
+        text = mcp_server.convert_eml_to_bundle(str(eml_path), str(tmp_path / "cabinet"))
+        diagnostics = json.loads(text)["diagnostics"]
+        written = {path.name: path.read_bytes() for path in tmp_path.glob("cabinet/*/attachments/*")}
+        assert sorted(written) == files and written["winmail.dat"] == data
+        [note] = tmp_path.glob("cabinet/*/message.md")
+        assert ("Inner text" in note.read_text(encoding="utf-8")) is (expected_codes == [])
+    assert "SECRET" not in json.dumps(diagnostics)
+    assert [(w["code"], w["message"]) for w in diagnostics["warnings"]] == [
+        (code, mcp_server._MCP_DIAGNOSTIC_WARNING_MESSAGES[code]) for code in expected_codes
+    ]
+    if expected_codes == ["tnef_unreadable"]:
+        assert (diagnostics["state"], diagnostics["confidence"]) == ("review_recommended", "low")
 
 
 @pytest.mark.parametrize("tool_name", ["get_diagnostics", "convert_eml_to_bundle"])

@@ -23,7 +23,7 @@ from email.policy import default as _DEFAULT_POLICY
 from email.utils import collapse_rfc2231_value
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Literal, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 from unicodedata import normalize
 from urllib.parse import quote
 
@@ -89,6 +89,7 @@ from dead_letter.core.attachments import (
     CALENDAR_TYPES,
     FORWARDED_TYPES,
     REPORT_TYPES,
+    TNEF_TYPES,
     _sanitize_attachment_filename,
     collect_ambiguous_inline_cids,
     collect_attachment_parts,
@@ -101,7 +102,9 @@ from dead_letter.core.attachments import (
     generated_attachment_name,
     is_isolated_type,
     is_opaque_type,
+    is_tnef_entry,
     isolated_part_name,
+    may_be_tnef,
 )
 from dead_letter.core.charset_labels import (
     MAIL_POLICY,
@@ -146,6 +149,10 @@ from dead_letter.core.types import (
     SequentialFallbackCandidate,
     SequentialFallbackPart,
 )
+
+if TYPE_CHECKING:
+    from dead_letter.core._cfb import CompoundBudget
+    from dead_letter.core._tnef import TnefOccurrence
 
 _FORWARDED_TYPES = FORWARDED_TYPES
 # Parts of a signed, encrypted or AMP message that are never text to read.
@@ -1131,6 +1138,8 @@ def _materialize_stdlib_attachments(
             include_attachment_payloads
             or (include_inline_data_uris and bool(candidate.content_id))
             or (include_calendar_parts and mail_content_type in CALENDAR_TYPES)
+            # Its contents are part of the message whether or not files are written.
+            or may_be_tnef(mail_content_type, candidate.filename)
         )
         encoded_payload = (
             _encode_stdlib_part_payload(part, charset=charset)
@@ -2423,6 +2432,8 @@ def _other_body_text(
         if index in below or (same_tree and index < len(nodes) and _name_was_dropped(nodes[index])):
             continue
         found = listed_parts.get(index)
+        if found is not None and found.part.get_content_type() in TNEF_TYPES:
+            continue  # Never text to read, also when it is damaged.
         data = _attachment_bytes(found.part) if found is not None else None
         if found is not None and data is not None:
             readable = _readable_text(data, _part_charset(found.part))
@@ -3204,6 +3215,7 @@ def _fallback_attachments(
                         options["include_attachment_payloads"]
                         or (cand.content_id and options["include_inline_data_uris"])
                         or (part["mail_content_type"] in CALENDAR_TYPES and options["include_calendar_parts"])
+                        or is_tnef_entry(part)
                     ):
                         part["payload"] = None
                     late.append(part)
@@ -3590,6 +3602,190 @@ def _bounded_headers_defect(count: int) -> PartDefect:
     )
 
 
+def _part_is_actual_tnef(node: Message, filename: str) -> bool:
+    """Whether ``node`` is an actual TNEF container (typed TNEF, or TNEF-named with valid signature)."""
+    kind = node.get_content_type()
+    if not may_be_tnef(kind, filename):
+        return False
+    if kind in TNEF_TYPES:
+        return True
+    # Name-only candidate (e.g. application/octet-stream named winmail.dat): require the 4-byte signature.
+    if str(node.get("Content-Transfer-Encoding") or "").strip().lower() == "base64":
+        raw_payload = node.get_payload()
+        if not isinstance(raw_payload, str):
+            return False
+        # Decode only the first 8 non-whitespace base64 chars to inspect the 4-byte signature cheaply.
+        prefix_chars: list[str] = []
+        for ch in raw_payload:
+            if not ch.isspace():
+                prefix_chars.append(ch)
+                if len(prefix_chars) == 8:
+                    break
+        if len(prefix_chars) < 6:
+            return False
+        try:
+            head = base64.b64decode("".join(prefix_chars[:8]).ljust(8, "="))
+        except binascii.Error:
+            return False
+        return head.startswith(b"\x78\x9f\x3e\x22")
+    raw_bytes = node.get_payload(decode=True)
+    return isinstance(raw_bytes, bytes) and raw_bytes.startswith(b"\x78\x9f\x3e\x22")
+
+
+def _has_tnef_candidate_in_tree(
+    stdlib_message: Message,
+    candidates: Sequence[_StdlibAttachmentCandidate],
+    indexed_isolated: Mapping[int, dict[str, Any]],
+) -> bool:
+    """Whether ``stdlib_message``, ``candidates``, or any opaque forward holds an actual TNEF container."""
+    if any(_part_is_actual_tnef(candidate.part, candidate.filename) for candidate in candidates):
+        return True
+    for node in stdlib_message.walk():
+        if not node.is_multipart() and _part_is_actual_tnef(
+            node, _sanitize_attachment_filename(_declared_filename(node)),
+        ):
+            return True
+    scanned_bytes = 0
+    for attachment in indexed_isolated.values():
+        if (
+            not attachment.get("wire_opaque")
+            or attachment.get("mail_content_type") not in _FORWARDED_TYPES
+            or not attachment.get("payload")
+        ):
+            continue
+        payload = str(attachment["payload"])
+        approx_bytes = (len(payload) * 3) // 4
+        if scanned_bytes + approx_bytes > 64 * 1024 * 1024:
+            break
+        scanned_bytes += approx_bytes
+        try:
+            decoded = base64.b64decode(payload)
+            inner_msg = _parsed_message(decoded)
+        except Exception:
+            continue
+        for node in inner_msg.walk():
+            if not node.is_multipart() and _part_is_actual_tnef(
+                node, _sanitize_attachment_filename(_declared_filename(node)),
+            ):
+                return True
+    return False
+
+
+def _direct_tnef_from_refused_opaque(
+    content: bytes,
+    *,
+    source: Path,
+    state: _ContainerState,
+) -> list[TnefOccurrence]:
+    """Extract direct TNEF container inventory from an over-limit opaque forward without admitting its message."""
+    try:
+        inner_msg = _parsed_message(content)
+    except Exception:
+        return []
+    found_parts: list[tuple[str, bytes]] = []
+    stack = [inner_msg]
+    while stack:
+        node = stack.pop()
+        kind = node.get_content_type()
+        if node is not inner_msg and is_isolated_type(kind):
+            continue
+        if node.is_multipart():
+            payload = node.get_payload()
+            if isinstance(payload, list):
+                stack.extend(reversed([child for child in payload if isinstance(child, Message)]))
+            continue
+        if not may_be_tnef(kind, _sanitize_attachment_filename(_declared_filename(node))):
+            continue
+        data: bytes | None
+        if str(node.get("Content-Transfer-Encoding") or "").strip().lower() == "base64":
+            raw_payload = node.get_payload()
+            try:
+                data = decode_mime_base64(raw_payload) if isinstance(raw_payload, str) else None
+            except binascii.Error:
+                data = None
+        else:
+            raw_bytes = node.get_payload(decode=True)
+            data = raw_bytes if isinstance(raw_bytes, bytes) else None
+        if (data is not None and data.startswith(b"\x78\x9f\x3e\x22")) or kind in TNEF_TYPES:
+            found_parts.append((kind, data or b""))
+    if not found_parts:
+        return []
+    from dead_letter.core._tnef import TnefContent, TnefOccurrence, read_tnef
+    from dead_letter.core._mapi import add_defects, mapi_defect
+
+    budget = state.start_budget()
+    occurrences: list[TnefOccurrence] = []
+    for _kind, data in found_parts:
+        if not data.startswith(b"\x78\x9f\x3e\x22"):
+            occ_content = TnefContent([mapi_defect("tnef_unreadable")])
+        else:
+            occ_content = read_tnef(
+                data,
+                source=source,
+                budget=budget,
+                depth=budget.max_depth,
+                include_inline_data_uris=False,
+                include_calendar_parts=False,
+            )
+        add_defects(state.defects, occ_content.defects)
+        occurrences.append(TnefOccurrence(hashlib.sha256(data).digest(), occ_content, False))
+    return occurrences
+
+
+class _ContainerState:
+    """What the TNEF containers of a message and of the messages attached to it share.
+
+    ``budget`` is only there once a container was found, or when the message came out
+    of a container itself. From then on attached MIME messages count towards it too.
+    A container can be found after more of them were read than it allows in all:
+    ``is_late`` then tells to read the message again, with a budget from the start.
+    """
+
+    __slots__ = ("budget", "defects", "is_late", "_forwards", "_refused")
+
+    def __init__(self, budget: CompoundBudget | None = None) -> None:
+        self.budget = budget
+        self.defects: list[PartDefect] = []
+        self.is_late = False
+        self._forwards = 0
+        self._refused = False
+
+    def start_budget(self) -> CompoundBudget:
+        if self.budget is None:
+            from dead_letter.core._cfb import CompoundBudget
+
+            self.budget = CompoundBudget()
+            self.is_late = self._forwards > self.budget.max_embedded_messages
+            self.budget.embedded_messages = min(self._forwards, self.budget.max_embedded_messages)
+        return self.budget
+
+    def admit_forward(self, position: int, depth: int) -> bool:
+        """Count an attached MIME message that is about to be parsed, or refuse it.
+
+        It is the one at ``position``, from 1, in a message that is ``depth`` deep.
+        """
+        budget = self.budget
+        if (
+            position > MAX_EMBEDDED_MESSAGES or depth >= MAX_EMBEDDED_MESSAGE_DEPTH
+            or (budget is not None and budget.embedded_messages >= budget.max_embedded_messages)
+        ):
+            self._refused = True
+            return False
+        if budget is None:
+            self._forwards += 1
+        else:
+            budget.consume_embedded()
+        return True
+
+    def finish(self) -> list[PartDefect]:
+        """The defects of all containers, and of attached messages that share their limits."""
+        if self.budget is not None and self._refused:
+            from dead_letter.core._mapi import add_defects, mapi_defect
+
+            add_defects(self.defects, [mapi_defect("msg_embedded_limit_exceeded")])
+        return self.defects
+
+
 def parse_eml(
     path: str | Path,
     *,
@@ -3628,6 +3824,8 @@ def parse_eml_bytes(
     _admit_embedded: Callable[[int], bool] | None = None,
     _shown_texts: Counter[tuple[str, bytes]] | None = None,
     _listed_parts: _ListedParts | None = None,
+    _containers: _ContainerState | None = None,
+    _container_budget: CompoundBudget | None = None,
     _source_resolved: bool = False,
 ) -> ParsedEmail:
     """Parse already-read bytes using the same MIME path as ``parse_eml``.
@@ -3646,6 +3844,8 @@ def parse_eml_bytes(
     here or in an attached message, which the enclosing message must not list.
     ``_listed_parts`` holds the unnamed other parts of attached messages that the
     outermost message lists, so a section leaves out only what is kept there.
+    ``_containers`` is the state of the outermost message, for the TNEF containers
+    here; ``_container_budget`` has the limits of the container the message came out of.
     """
     if type(raw) is not bytes:
         raise TypeError("expected_eml_bytes")
@@ -3655,6 +3855,7 @@ def parse_eml_bytes(
         "include_inline_data_uris": include_inline_data_uris,
         "include_calendar_parts": include_calendar_parts,
     }
+    sent = raw
     parse_raw, stub_spans = _stubbed(raw, **stub_options)
     sent_headers: Mapping[str, Any] | None = None
     try:
@@ -3814,6 +4015,13 @@ def parse_eml_bytes(
         _listed_parts = _ListedParts(candidates)
     in_stdlib_tree = sum(1 for _ in stdlib_message.walk()) if indexed_isolated else 0
     forwards = 0
+    containers = _ContainerState(_container_budget) if _containers is None else _containers
+    if _containers is None and _container_budget is None and _has_tnef_candidate_in_tree(
+        stdlib_message, candidates, indexed_isolated,
+    ):
+        # Activate the shared container budget before admitting the first forward so
+        # excess forwards are refused immediately rather than parsed twice (T-R2-1).
+        containers.start_budget()
     for position, attachment in indexed_isolated.items():
         kind = attachment["mail_content_type"]
         payload = attachment["payload"]
@@ -3834,7 +4042,13 @@ def parse_eml_bytes(
         if _admit_embedded is not None:
             if not _admit_embedded(_embedded_depth + 1):
                 continue
-        elif forwards > MAX_EMBEDDED_MESSAGES or _embedded_depth >= MAX_EMBEDDED_MESSAGE_DEPTH:
+        elif not containers.admit_forward(forwards, _embedded_depth):
+            if attachment.get("wire_opaque") and containers.budget is not None:
+                refused_tnef = _direct_tnef_from_refused_opaque(
+                    base64.b64decode(payload), source=source, state=containers,
+                )
+                if refused_tnef:
+                    attachment["_refused_tnef_occurrences"] = refused_tnef
             continue
         content = base64.b64decode(payload)
         embedded_shown: Counter[tuple[str, bytes]] = Counter()
@@ -3854,6 +4068,7 @@ def parse_eml_bytes(
                     _ListedParts([]) if attachment.get("wire_opaque") or position >= in_stdlib_tree
                     else _listed_parts
                 ),
+                _containers=containers,
                 _source_resolved=True,
             )
         except Exception:
@@ -3863,6 +4078,7 @@ def parse_eml_bytes(
             kind, _sanitize_attachment_filename(attachment["filename"]), hashlib.sha256(content).digest(),
         )
         embedded_parsed.append(embedded)
+        attachment["_embedded_message"] = embedded
         # This message's own tree does not hold the decoded parts of an encoded
         # forward, or any part of one it lacks. An equal text in it belongs to
         # another forward.
@@ -3908,8 +4124,16 @@ def parse_eml_bytes(
         )
 
     base64_parts: dict[int, AttachmentPart] = {}
+    has_tnef = (
+        any(map(is_tnef_entry, raw_attachments))
+        or any(embedded._tnef_occurrences for embedded in embedded_parsed)
+        or any(part.get("_refused_tnef_occurrences") for part in raw_attachments)
+    )
+    slot_kinds: list[str] | None = [] if has_tnef and include_attachment_payloads else None
     attachment_parts = (
-        collect_attachment_parts(raw_attachments, defects=defects, base64_parts=base64_parts)
+        collect_attachment_parts(
+            raw_attachments, defects=defects, base64_parts=base64_parts, slot_kinds=slot_kinds,
+        )
         if include_attachment_payloads
         else []
     )
@@ -3999,6 +4223,39 @@ def parse_eml_bytes(
         security_outline=outline,
         _source_resolved=True,
     )
+    if has_tnef:
+        from dead_letter.core._tnef import add_tnef_content  # Few messages need the MAPI modules.
+
+        add_tnef_content(
+            parsed_email,
+            raw_attachments,
+            slot_kinds=slot_kinds,
+            read_bytes=lambda entry: part.payload if (part := base64_parts.get(id(entry))) else _slot_bytes(entry),
+            state=containers,
+            depth=_embedded_depth,
+            include_inline_data_uris=include_inline_data_uris,
+            include_calendar_parts=include_calendar_parts,
+        )
+    if _containers is None:
+        if containers.is_late:
+            # The limits cover the attached messages before the first container too.
+            from dead_letter.core._cfb import CompoundBudget
+
+            return parse_eml_bytes(
+                sent,
+                source=source,
+                include_attachment_payloads=include_attachment_payloads,
+                include_inline_data_uris=include_inline_data_uris,
+                include_calendar_parts=include_calendar_parts,
+                include_header_metadata=include_header_metadata,
+                clean_header_metadata=clean_header_metadata,
+                _container_budget=CompoundBudget(),
+                _source_resolved=True,
+            )
+        parsed_email._tnef_occurrences = []  # No other message lists them.
+        # One warning for all containers, also those in attached messages.
+        codes = {defect.code for defect in parsed_email.defects}
+        parsed_email.defects += [defect for defect in containers.finish() if defect.code not in codes]
     plain_candidates = (
         text_body or "",
         *text_body_parts_list,

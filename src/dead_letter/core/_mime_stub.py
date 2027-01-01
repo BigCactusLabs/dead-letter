@@ -11,7 +11,13 @@ from __future__ import annotations
 import base64
 import os
 
-from dead_letter.core.attachments import CALENDAR_TYPES, FORWARDED_TYPES, REPORT_TYPES
+from dead_letter.core.attachments import (
+    CALENDAR_TYPES,
+    FORWARDED_TYPES,
+    REPORT_TYPES,
+    TNEF_SIGNATURE,
+    TNEF_TYPES,
+)
 
 LARGE_MESSAGE_THRESHOLD = 256 * 1024
 _MIN_PART_BYTES = 64 * 1024
@@ -32,8 +38,9 @@ _B64_CLASSES = bytes(
 )
 
 _EXCLUDED_TYPES = frozenset(
-    t.encode("ascii") for t in (CALENDAR_TYPES | REPORT_TYPES | FORWARDED_TYPES)
+    t.encode("ascii") for t in (CALENDAR_TYPES | REPORT_TYPES | FORWARDED_TYPES | TNEF_TYPES)
 )
+_PREFIX_CHUNK_BYTES = 4096
 _EXCLUDED_MAINTYPES = frozenset({b"text", b"multipart", b"message"})
 _TOKEN_INVALID = frozenset(b'()<>@,;:\\"/[]?=\r\n \t')
 
@@ -239,6 +246,23 @@ def _is_strict_base64(raw: bytes, start: int, end: int) -> bool:
     return total_len > 0 and total_len % 4 == 0
 
 
+def _starts_with_tnef(raw: bytes, start: int, end: int) -> bool:
+    """Whether the base64 in ``raw[start:end]`` starts with the TNEF signature: such a part is always read.
+
+    White space can come before and between the characters, so it is passed over, however
+    long it is. That reads each byte once, as the check of the whole part does.
+    """
+    found = b""
+    for pos in range(start, end, _PREFIX_CHUNK_BYTES):
+        found += raw[pos : min(pos + _PREFIX_CHUNK_BYTES, end)].translate(None, b" \t\r\n")[:8]
+        if len(found) >= 8:
+            break
+    try:
+        return base64.b64decode(found[:8], validate=True).startswith(TNEF_SIGNATURE)
+    except ValueError:
+        return False
+
+
 def _qualifies_for_stub(
     headers: dict[bytes, list[bytes]],
     *,
@@ -376,6 +400,8 @@ def _collect_stub_spans(
         if part_end - part_body_start < _MIN_PART_BYTES:
             continue
         if not _qualifies_for_stub(headers, include_inline_data_uris=include_inline_data_uris):
+            continue
+        if _starts_with_tnef(raw, part_body_start, part_end):
             continue
         if _is_strict_base64(raw, part_body_start, part_end):
             spans.append((part_body_start, part_end))
