@@ -1356,6 +1356,55 @@ def test_mcp_diagnostics_redact_security_and_amp_warnings(
 
 @pytest.mark.parametrize("tool_name", ["get_diagnostics", "convert_eml_to_bundle"])
 @pytest.mark.parametrize(
+    ("headers", "code", "message"),
+    [
+        (
+            "Content-Type: application/pkcs7-mime; smime-type=enveloped-data", "encrypted_body_unreadable",
+            "One or more encrypted parts were not decrypted; "
+            "when recoverable, the original ciphertext is kept as an attachment",
+        ),
+        (
+            "Content-Type: application/pkcs7-mime", "smime_opaque_unreadable",
+            "One or more S/MIME packages could not be read as a signed message; "
+            "when recoverable, the original bytes are kept as an attachment",
+        ),
+        (
+            "Content-Type: application/pkcs7-mime; smime-type=compressed-data", "smime_compressed_unreadable",
+            "One or more compressed S/MIME parts were not decompressed; "
+            "when recoverable, the original bytes are kept as an attachment",
+        ),
+        (
+            "Content-Type: text/x-amp-html", "amp_only_no_static_fallback",
+            "One or more AMP HTML parts had no static body to show; "
+            "when recoverable, the original AMP is kept as an attachment",
+        ),
+    ],
+)
+def test_mcp_warning_does_not_claim_that_undecodable_content_is_kept(
+    tmp_path: Path, tool_name: str, headers: str, code: str, message: str,
+):
+    eml_path = tmp_path / "broken.eml"
+    # One base64 character holds no byte.
+    eml_path.write_text(
+        f"From: a@example.com\nTo: b@example.com\nSubject: Review\nMIME-Version: 1.0\n{headers}\n"
+        "Content-Transfer-Encoding: base64\n\nA\n",
+        encoding="utf-8",
+    )
+    if tool_name == "get_diagnostics":
+        diagnostics = json.loads(mcp_server.get_diagnostics(str(eml_path)))
+    else:
+        text = mcp_server.convert_eml_to_bundle(str(eml_path), str(tmp_path / "cabinet"))
+        diagnostics = json.loads(text)["diagnostics"]
+        assert not list(tmp_path.glob("cabinet/*/attachments/*"))
+        [note] = tmp_path.glob("cabinet/*/message.md")
+        assert "preserved in attachment" not in note.read_text(encoding="utf-8")
+    messages = {warning["code"]: warning["message"] for warning in diagnostics["warnings"]}
+    assert set(messages) == {code, "mime_defect"}
+    assert messages[code] == message
+
+
+@pytest.mark.parametrize("tool_name", ["get_diagnostics", "convert_eml_to_bundle"])
+@pytest.mark.parametrize(
     ("recovery", "expected_fallback", "expected_code"),
     [
         ("fallback", "html_failure_plain_text_fallback", "html_markdown_failed"),

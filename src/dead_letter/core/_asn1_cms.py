@@ -1,8 +1,8 @@
 """Bounded, read-only inspection of CMS (RFC 5652) packages in BER or DER.
 
-Reads the outer ``ContentInfo`` and, for ``SignedData``, the encapsulated
-content. Nothing is decrypted, decompressed or verified, and certificates and
-signatures are skipped over, never read. Every length is checked against the
+Reads the outer ``ContentInfo`` and, for ``SignedData``, its structure and the
+encapsulated content. Nothing is decrypted, decompressed or verified, and
+certificates and signatures are skipped over, never read. Every length is checked against the
 input before it is used, indefinite lengths are followed without recursion, and
 the number of elements visited and the size of the content are limited.
 """
@@ -23,11 +23,14 @@ MAX_ELEMENTS = 200_000
 MAX_NESTING = 32
 _MAX_OID_BYTES = 64
 
+_TAG_INTEGER = 0x02
 _TAG_OCTET_STRING = 0x04
 _TAG_OID = 0x06
 _TAG_CONSTRUCTED_OCTET_STRING = 0x24
 _TAG_SEQUENCE = 0x30
-_TAG_EXPLICIT_0 = 0xA0
+_TAG_SET = 0x31
+_TAG_CONTEXT_0 = 0xA0
+_TAG_CONTEXT_1 = 0xA1
 
 
 def _oid(dotted: str) -> bytes:
@@ -62,7 +65,9 @@ class CmsInspection:
     ``kind`` is None when the bytes do not start with a readable
     ``ContentInfo``. ``content`` is the encapsulated content of a complete
     ``signed`` package; when that could not be read, ``problem`` is a fixed
-    label saying why. ``certs_only`` is a complete package without content.
+    label saying why: ``detached_signature`` is a complete package that signs
+    content it does not hold. ``certs_only`` is a complete package with neither
+    content nor a signature.
     """
 
     kind: CmsKind | None
@@ -152,11 +157,11 @@ class _Reader:
                 raise _BerError("nested_too_deep")
         return pos
 
-    def finish(self, pos: int, element: _Element, limit: int) -> int:
-        """Skip what is left of ``element`` from ``pos``; the position after it."""
-        limit = limit if element.end is None else element.end
-        while (after := self.at_end(pos, element, limit)) is None:
-            pos = self.skip(self.element(pos, limit), limit)
+    def close(self, pos: int, element: _Element, limit: int) -> int:
+        """The position after ``element``, whose content must end at ``pos``."""
+        after = self.at_end(pos, element, limit)
+        if after is None:
+            raise _BerError("unexpected_structure")
         return after
 
     def expect(self, pos: int, limit: int, tag: int) -> _Element:
@@ -235,10 +240,12 @@ def inspect_cms(data: bytes, *, max_content_bytes: int = DEFAULT_MAX_MESSAGE_BYT
             return CmsInspection(kind)
         if outer_error is not None:
             raise outer_error
-        content = _signed_content(reader, pos, outer, outer_limit, max_content_bytes)
+        content, signers = _signed_content(reader, pos, outer, outer_limit, max_content_bytes)
     except _BerError as exc:
         return CmsInspection(kind, problem=str(exc))
-    return CmsInspection("signed", content=content) if content else CmsInspection("certs_only")
+    if content:
+        return CmsInspection("signed", content=content)
+    return CmsInspection("signed", problem="detached_signature") if signers else CmsInspection("certs_only")
 
 
 def _cut_short(data: bytes) -> _Element:
@@ -250,31 +257,43 @@ def _cut_short(data: bytes) -> _Element:
 
 def _signed_content(
     reader: _Reader, pos: int, outer: _Element, limit: int, max_bytes: int,
-) -> bytes | None:
-    """``encapContentInfo.eContent`` of the ``SignedData`` at ``pos``, or None when it has none."""
-    explicit = reader.expect(pos, limit, _TAG_EXPLICIT_0)
+) -> tuple[bytes | None, bool]:
+    """``encapContentInfo.eContent`` of the ``SignedData`` at ``pos``, if any, and whether it has signers.
+
+    The whole structure (RFC 5652, section 5.1) is checked, up to the end of the
+    package: a truncated or malformed one is not shown as a whole message.
+    """
+    explicit = reader.expect(pos, limit, _TAG_CONTEXT_0)
     explicit_limit = limit if explicit.end is None else explicit.end
     signed = reader.expect(explicit.start, explicit_limit, _TAG_SEQUENCE)
     signed_limit = explicit_limit if signed.end is None else signed.end
-    version = reader.expect(signed.start, signed_limit, 0x02)
-    digests = reader.expect(reader.skip(version, signed_limit), signed_limit, 0x31)
+    version = reader.expect(signed.start, signed_limit, _TAG_INTEGER)
+    if version.end == version.start:
+        raise _BerError("unexpected_structure")
+    digests = reader.expect(reader.skip(version, signed_limit), signed_limit, _TAG_SET)
     encapsulated = reader.expect(reader.skip(digests, signed_limit), signed_limit, _TAG_SEQUENCE)
     encapsulated_limit = signed_limit if encapsulated.end is None else encapsulated.end
     inner_type, pos = reader.oid(encapsulated.start, encapsulated_limit)
     content: bytes | None = None
     after = reader.at_end(pos, encapsulated, encapsulated_limit)
     if after is None:
-        wrapper = reader.expect(pos, encapsulated_limit, _TAG_EXPLICIT_0)
+        wrapper = reader.expect(pos, encapsulated_limit, _TAG_CONTEXT_0)
         wrapper_limit = encapsulated_limit if wrapper.end is None else wrapper.end
         octets = reader.element(wrapper.start, wrapper_limit)
         content, pos = reader.octets(octets, wrapper_limit, max_bytes)
-        pos = reader.finish(pos, wrapper, encapsulated_limit)
-        after = reader.finish(pos, encapsulated, signed_limit)
+        pos = reader.close(pos, wrapper, wrapper_limit)
+        after = reader.close(pos, encapsulated, encapsulated_limit)
+    element = reader.element(after, signed_limit)
+    for optional in (_TAG_CONTEXT_0, _TAG_CONTEXT_1):  # Certificates, then revocation lists.
+        if element.tag == optional:
+            element = reader.element(reader.skip(element, signed_limit), signed_limit)
+    if element.tag != _TAG_SET:
+        raise _BerError("unexpected_structure")
+    signers_limit = signed_limit if element.end is None else element.end
+    has_signers = reader.at_end(element.start, element, signers_limit) is None
+    after = reader.close(reader.skip(element, signed_limit), signed, signed_limit)
+    after = reader.close(after, explicit, explicit_limit)
+    reader.close(after, outer, limit)
     if content and inner_type != _ID_DATA:
         raise _BerError("unsupported_content_type")
-    # The certificates and signatures are stepped over only to see that the
-    # package is complete: a truncated one is not shown as a whole message.
-    after = reader.finish(after, signed, explicit_limit)
-    after = reader.finish(after, explicit, limit)
-    reader.finish(after, outer, len(reader.data))
-    return content
+    return content, has_signers

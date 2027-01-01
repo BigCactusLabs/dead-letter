@@ -148,12 +148,12 @@ like any other.
 | --- | --- | --- | --- |
 | `multipart/signed` | the signed part, as usual | `kind: signed`, with `micalg` when declared | the signature, `smime.p7s` or `signature.asc` |
 | `application/pkcs7-mime` opaque signature (`signed-data`) | the MIME message inside it, as usual | `kind: signed`, `wrapper: opaque_cms` | the package, and the attachments inside it |
-| the same, unreadable | omission notice | as above with `readable: false` | the package |
+| the same, unreadable or detached from its content | omission notice | as above with `readable: false` | the package |
 | S/MIME `enveloped-data` or `authEnveloped-data` | omission notice | `kind: encrypted`, `readable: false` | the package |
 | S/MIME `compressed-data` | omission notice | `kind: compressed`, `readable: false` | the package |
 | S/MIME certificates only | unchanged | `kind: certs_only` | the package |
 | S/MIME package of unknown type | omission notice | `kind: indeterminate`, `readable: false` | the package |
-| `multipart/encrypted` (OpenPGP) | omission notice; never the control part or the armor | `kind: encrypted`, `readable: false` | `pgp-version.txt` and `encrypted.asc` |
+| `multipart/encrypted` (OpenPGP) | omission notice; never the control part or the armor | `kind: encrypted`, `readable: false` | `pgp-version.txt` (control part) and `encrypted.asc` (ciphertext) |
 | `text/plain` that is one armored OpenPGP message | the armor as received, and a notice | `kind: encrypted`, `wrapper: inline_armor`, `readable: false` | none |
 | `text/x-amp-html` with a static body | the static HTML or plain-text body | `amp`: `fallback: html` or `plain` | `amp-message.amp.html` |
 | `text/x-amp-html` without one | omission notice | `amp`: `fallback: none` | `amp-message.amp.html` |
@@ -161,32 +161,68 @@ like any other.
 - Front matter `security` is a list with one entry per layer, outermost first.
   `scheme` is `smime`, `openpgp` or `unknown`. `scope` is `message` when the layer
   covers the whole content of the message, and `part` when it is one part among
-  others, such as a signed part followed by a mailing-list footer: content outside
-  the part is then not covered. `malformed: true` marks a structure that breaks
-  its standard. `amp` is a mapping with `present`, `fallback` and `attachment`.
-  Messages without such parts have neither key.
+  others, such as a signed part followed by a mailing-list footer, an attachment or
+  another encrypted part: content outside the part is then not covered. Body text
+  counts only when the options in use leave something of it to show, so a footer
+  that is hidden HTML changes the scope only with `strip_hidden_text=False`.
+  `malformed: true` marks a structure that breaks its standard, such as a
+  `multipart/signed` or `multipart/encrypted` without the required `protocol`
+  parameter. Messages without such parts have no `security` key.
+- `amp` is a mapping with `present`, `fallback` and `attachment`. `fallback` is the
+  kind of static body that was rendered: `plain` also when the HTML had nothing
+  visible and the plain-text alternative took its place, and `none` when nothing
+  visible was left. Only the `multipart/alternative` around the AMP part counts, if
+  there is one, so a footer beside it is no fallback. `attachment` is null when no
+  attachment holds the part.
 - The file names above are used only when a part declares none. In a bundle,
   notices and `amp.attachment` give the name of the written file, collision suffix
-  included.
+  included. Characters that `strip_hidden_text` removes from header values, such as
+  a soft hyphen, are always removed from the name of a security or AMP part; if that
+  makes it the name of another attachment, it gets a suffix such as `-2`.
+- Removing a signature image never removes the attachment of a security or AMP
+  part, even when the image refers to its Content-ID.
 - An omission notice is fixed text on its own paragraph after the body, such as
   ``*[Encrypted S/MIME content omitted; original ciphertext preserved in attachment `smime.p7m`]*``.
   Cleartext beside the part is kept. The only text in it from the message is the
-  attachment name, as a code span.
+  attachment name, as a code span. A notice names an attachment only when that
+  attachment holds the ciphertext, package or AMP itself. Otherwise it is the first
+  clause alone, such as `*[Encrypted OpenPGP/MIME content omitted]*`: for a part
+  whose base64 cannot be decoded (also a `mime_defect`), or for an OpenPGP control
+  part without ciphertext.
 - The content type inside an S/MIME package wins over its `smime-type` parameter.
   A contradiction is a `mime_defect`. The parameter is used only when the package
   cannot be parsed.
-- An opaque signature is unwrapped only from a complete CMS `SignedData` holding a
-  MIME message of at most 64 MiB, at most 3 deep. A signed file, such as
-  `contract.pdf.p7m`, is not a message: it stays an attachment, with a notice.
+- An opaque signature is unwrapped only from a complete CMS `SignedData` (RFC 5652,
+  section 5.1) holding a MIME message of at most 64 MiB, at most 3 deep. Missing,
+  repeated or extra fields make it unreadable. A signed file, such as
+  `contract.pdf.p7m`, is not a message: it stays an attachment, with a notice. A
+  `SignedData` without content is `certs_only` only when it also has no
+  `signerInfos`; with any, it is the detached signature of content it does not hold,
+  and is unreadable.
+- OpenPGP ciphertext is recognized by its type and place: `application/octet-stream`
+  in `multipart/encrypted` or directly after an `application/pgp-encrypted` part. A
+  part of another type counts only when all of its text is one armored message, and
+  a text part is a control part only when it holds `Version: 1` and nothing but
+  blank or `Comment:` lines. Text that mentions either is shown as usual.
+- An armored `text/plain` part is also reported when it is shown in place of HTML
+  without anything visible, and not when another alternative is shown instead.
+- Parts found after the closing boundary of the message, or in a multipart whose
+  boundary is not ASCII or closes the multipart around it, are classified by the same
+  rules, with a `mime_defect`. A signed or encrypted multipart that had to be put
+  together this way is `malformed`; further parts after a complete one are outside of
+  it. A security or AMP part in a structure that cannot be repaired is never body
+  text either.
 - An attached `message/rfc822` is read on its own. Its notices appear in its own
   section and name the attachment that holds the whole attached message, and its
   layers are never in the outer `security`. Attachments inside an opaque signature
   of an attached message stay in the saved package.
 - With `strip_hidden_text=True`, hidden characters are removed from `micalg` and
-  from the attachment names in `amp` and the notices, and counted in
-  `stripped_hidden_text`.
+  from the name of an attached message in the notices, and counted in
+  `stripped_hidden_text`. If the name is then that of another attachment, the notice
+  names none.
 - `ParsedEmail.security_parts`, `ParsedEmail.amp_info` and
-  `ParsedEmail.omission_notices` hold the same information.
+  `ParsedEmail.omission_notices` hold the same information, as the default options
+  render the message.
 
 Warnings are listed in [Quality Diagnostics](quality-diagnostics.md#warning-categories).
 

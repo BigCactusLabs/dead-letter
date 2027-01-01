@@ -6,6 +6,7 @@ import codecs
 import html
 import re
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from typing import cast
 
 from dead_letter.core._yaml import dump_yaml
@@ -58,14 +59,19 @@ def render_markdown(
     include_raw_html: bool = False,
     raw_html: str | None = None,
     options: ConvertOptions | None = None,
-    attachment_name: Callable[[AttachmentRef], str] | None = None,
+    attachment_name: Callable[[AttachmentRef], str | None] | None = None,
 ) -> RenderedMarkdown:
     """Build front matter and markdown body from normalized pipeline outputs.
 
     ``attachment_name`` gives the name an attachment is kept under, for the
-    ``amp`` field and the omission notices. The default is its listed name.
+    ``amp`` field and the omission notices, or None when it is not kept. The
+    default is its listed name.
     """
-    name_of = attachment_name or (lambda ref: ref.filename)
+    def name_of(ref: AttachmentRef | None) -> str | None:
+        if ref is None:
+            return None
+        return ref.filename if attachment_name is None else attachment_name(ref)
+
     opts = options or ConvertOptions()
     front_matter: dict[str, object] = {
         # Basename only: the source .eml lives alongside the .md (sibling convert
@@ -88,7 +94,10 @@ def render_markdown(
         front_matter["security"] = [part.front_matter() for part in parsed.security_parts]
 
     if parsed.amp_info is not None:
-        front_matter["amp"] = parsed.amp_info.front_matter(name_of(parsed.amp_info.attachment))
+        kept_as = name_of(parsed.amp_info.attachment)
+        # A name is given only for an attachment that is kept.
+        amp_info = parsed.amp_info if kept_as is not None else replace(parsed.amp_info, attachment=None)
+        front_matter["amp"] = amp_info.front_matter(kept_as)
 
     if include_all_headers:
         front_matter["headers"] = dict(parsed.headers)
@@ -123,7 +132,7 @@ def render_markdown(
 
     body = "\n\n".join(head_lines).strip()
     notices = [
-        render_omission_notice(notice, name_of(notice.attachment) if notice.attachment is not None else None)
+        render_omission_notice(notice, name_of(notice.attachment))
         for notice in parsed.omission_notices
     ]
 

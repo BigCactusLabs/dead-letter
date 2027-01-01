@@ -85,9 +85,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - S/MIME, OpenPGP/MIME and AMP for Email parts are now recognized and reported in
   new front matter fields, `security` and `amp`. Opaque S/MIME signatures
   (`smime.p7m`) show the message inside them instead of an empty body. Encrypted
-  and compressed content is replaced by a visible notice that names the attachment
-  holding the original bytes, next to any cleartext in the message. Such messages
-  get `confidence="low"`, `state="review_recommended"` and one of the new warnings
+  and compressed content is replaced by a visible notice, next to any cleartext in
+  the message. When the original bytes are recoverable, the notice names the
+  attachment holding them. Detached signatures sent as `smime.p7m`, incomplete
+  packages, missing `protocol` parameters, and such parts behind a closing or
+  non-ASCII boundary are reported too, never shown as text. Messages
+  with a notice get `confidence="low"`, `state="review_recommended"` and one of the new warnings
   `encrypted_body_unreadable`, `smime_opaque_unreadable`,
   `smime_compressed_unreadable`, `inline_pgp_encrypted` and
   `amp_only_no_static_fallback`. Signatures are never verified, and nothing is

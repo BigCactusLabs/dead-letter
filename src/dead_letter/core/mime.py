@@ -9,11 +9,12 @@ import functools
 import hashlib
 import html
 import re
+from bisect import bisect_left
 from collections import Counter, deque
 from collections.abc import Container, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from email.errors import InvalidHeaderDefect
 from email.message import EmailMessage, Message
 from email.parser import BytesParser
@@ -46,7 +47,21 @@ from dead_letter.core._mime_epilogue import (
     _text_part as _text_part,
     _with_boundary as _with_boundary,
 )
-from dead_letter.core._mime_security import AMP_TYPE, PGP_MESSAGE_MARK, SecurityView, inspect_security, is_inline_pgp_message
+from dead_letter.core._mime_security import (
+    AMP_TYPE,
+    SecurityView,
+    content_positions,
+    decoded_digest,
+    holds_only_armor,
+    inspect_security,
+    is_inline_pgp_message,
+    is_special_leaf_type,
+    resolved_amp,
+    resolved_scopes,
+    special_leaves,
+    unmanaged_ciphertext,
+    unmanaged_notice,
+)
 from dead_letter.core._mime_source import (
     APPLEDOUBLE_MAGIC as APPLEDOUBLE_MAGIC,
     CandidateChangedError as CandidateChangedError,
@@ -112,12 +127,17 @@ from dead_letter.core.types import (
     MAX_METADATA_ADDRESSES,
     MAX_METADATA_MESSAGE_IDS,
     AddressEntry,
+    AmpInfo,
     AttachmentPart,
     AttachmentRef,
     OmissionNotice,
+    OutlineAmp,
+    OutlineCover,
+    OutlineLeaf,
     ParsedEmail,
     PartDefect,
     ReportPart,
+    SecurityOutline,
     SecurityPart,
     SequentialBodySegment,
     SequentialFallbackCandidate,
@@ -125,6 +145,11 @@ from dead_letter.core.types import (
 )
 
 _FORWARDED_TYPES = FORWARDED_TYPES
+# Parts of a signed, encrypted or AMP message that are never text to read.
+_ATTACHED_SECURITY_TYPES = frozenset({
+    "application/pkcs7-mime", "application/x-pkcs7-mime", "application/pkcs7-signature",
+    "application/x-pkcs7-signature", "application/pgp-signature", "application/pgp-encrypted", AMP_TYPE,
+})
 # mail-parser defect categories recorded when it rebuilt parts from an epilogue.
 # Those parts are in its body text and mime_tree but in no Message tree.
 _EPILOGUE_RECOVERY_CATEGORIES = frozenset({"MimeEpilogueDefect", "StartBoundaryNotFoundDefect"})
@@ -753,6 +778,8 @@ def _alternative_renditions(
         if parent in shows_body
         and nodes[parent].get_content_type() == "multipart/alternative"
         and not nodes[index].is_multipart() and _is_other_text(nodes[index])
+        # Never another rendition: it is always an attachment.
+        and nodes[index].get_content_type() != AMP_TYPE
     }
     return renditions, attached
 
@@ -3290,14 +3317,25 @@ def read_with_mailparser(raw: bytes, message: Message) -> mailparser.MailParser:
 
 
 def _visible_body_kind(part: Message) -> Literal["html", "plain"] | None:
-    """Whether a part is HTML or plain body text with anything to show."""
+    """Whether a part is HTML or plain body text with anything to show by default."""
     if not _is_body_text_part(part) or not _has_visible_content(part):
         return None
-    return "html" if part.get_content_subtype() == "html" else "plain"
+    if part.get_content_subtype() == "html":
+        return "html"
+    # The header rules remove what the body rules do, and most bidi controls. Those and
+    # the directional marks that stay show nothing either.
+    text = clean_header_value("Subject", _decode_text_part(part))
+    return "plain" if any(not char.isspace() and char not in "\u061c\u200e\u200f" for char in text) else None
 
 
 def _parsed_message(raw: bytes) -> Message:
     return BytesParser(policy=MAIL_POLICY).parsebytes(raw)
+
+
+def _leniently_parsed_message(raw: bytes) -> Message:
+    """The message as mail-parser splits it, which also reads boundaries that are not ASCII."""
+    template_cls, template_policy = _mailparser_template()
+    return BytesParser(_class=template_cls, policy=bounding(template_policy)).parsebytes(raw)
 
 
 def _stubbed(
@@ -3319,11 +3357,66 @@ def _stubbed(
     ), {}
 
 
-def _with_inline_pgp(view: SecurityView | None, shown: list[Message]) -> SecurityView | None:
+def _outlined(view: SecurityView, message: Message, reading: _BodyReading) -> SecurityOutline:
+    """What the scopes, the AMP fallback and the notices of ``view`` depend on, for the ``message`` read from it."""
+    nodes = list(message.walk())
+    shown = {id(part) for part in reading.sequence}
+    fallback = {id(part) for part in reading.fallback_plain_parts}
+    fallback.update(id(part) for found in reading.html_alternatives for part in found.sibling_plain)
+    leaves = []
+    for index in view.contents:
+        part = nodes[index]
+        if _is_body_text_part(part):
+            leaves.append(OutlineLeaf(
+                "html" if part.get_content_subtype() == "html" else "plain", _decode_text_part(part),
+                shown=id(part) in shown, fallback=id(part) in fallback,
+            ))
+        else:
+            leaves.append(OutlineLeaf("other"))
+    amp = []
+    for mark in view.amp_marks:
+        beside = {id(part) for part in nodes[mark.start:mark.end]}
+        amp.append(OutlineAmp(
+            bisect_left(view.contents, mark.start), bisect_left(view.contents, mark.end),
+            whole=mark.root or (bool(shown) and shown <= beside), notice=mark.notice,
+        ))
+    # Body text that only another reading of the structure holds is outside of everything.
+    known = {id(part) for part in nodes}
+    leaves.extend(
+        OutlineLeaf(
+            "html" if part.get_content_subtype() == "html" else "plain", _decode_text_part(part), shown=True,
+        )
+        for part in reading.sequence if id(part) not in known
+    )
+    return SecurityOutline(tuple(leaves), tuple(view.covers), tuple(amp), tuple(view.omission_notices))
+
+
+def _resolve_by_default(view: SecurityView, outline: SecurityOutline) -> None:
+    """Fill in the scopes, AMP fallback and notices of ``view`` as the default options show the message."""
+    visible = functools.cache(lambda index: _leaf_is_visible(outline.leaves[index]))
+    view.security_parts = [
+        replace(part, scope=scope) for part, scope in zip(
+            view.security_parts, resolved_scopes(outline.covers, len(outline.leaves), visible), strict=True,
+        )
+    ]
+    view.omission_notices, fallbacks = resolved_amp(outline, visible)
+    if view.amp_info is not None and fallbacks:
+        view.amp_info = replace(view.amp_info, fallback=fallbacks[0])
+
+
+def _leaf_is_visible(leaf: OutlineLeaf) -> bool:
+    return leaf.kind == "other" or _visible_body_kind(_text_part(leaf.kind, leaf.text)) is not None
+
+
+def _with_inline_pgp(
+    view: SecurityView | None, shown: Sequence[Message], *, only_body: bool,
+) -> SecurityView | None:
     """``view`` with each shown plain text part that is only an armored OpenPGP message.
 
     The text stays in the body: unlike the ciphertext of OpenPGP/MIME it is in
-    no attachment.
+    no attachment. ``only_body`` tells whether a message without other security
+    parts holds nothing but body text. The pipeline repeats this for the text it
+    renders, which depends on the options.
     """
     armored = [
         part for part in shown
@@ -3331,7 +3424,9 @@ def _with_inline_pgp(view: SecurityView | None, shown: list[Message]) -> Securit
     ]
     if not armored:
         return view
-    whole = sum(1 for part in shown if _decode_text_part(part).strip()) == 1
+    whole = sum(1 for part in shown if _decode_text_part(part).strip()) == 1 and (
+        only_body if view is None else len(view.contents) == 1
+    )
     if view is None:
         view = SecurityView(b"")
     for _part in armored:
@@ -3342,26 +3437,106 @@ def _with_inline_pgp(view: SecurityView | None, shown: list[Message]) -> Securit
     return view
 
 
-def _withheld_late_parts(
-    view: SecurityView | None, candidates: list[_StdlibAttachmentCandidate],
-) -> SecurityView | None:
-    """``view`` with a notice for AMP or OpenPGP ciphertext recovered from an epilogue, or None without any.
+def _withheld_parts(
+    view: SecurityView | None, message: Message, parser_message: Message | None,
+    candidates: list[_StdlibAttachmentCandidate], *, body_is_empty: bool,
+) -> tuple[SecurityView | None, bool, list[tuple[int, Message]]]:
+    """``view`` with what only mail-parser found, and whether such text must not become the body.
 
-    Those parts are in no message tree, so they were not made attachments before
-    the body was read. Without other text they would be shown as the body.
+    Also returns each part reported here with the place of its notice.
+
+    ``inspect_security`` makes an attachment of every security and AMP part it can
+    reach. One that is left over is in a structure that could not be repaired. It
+    is reported, and never shown.
     """
     late = [candidate.part for candidate in candidates if candidate.late]
-    amp = any(part.get_content_type() == AMP_TYPE for part in late)
-    ciphertext = any(PGP_MESSAGE_MARK in (_attachment_bytes(part) or b"") for part in late)
-    if not (amp or ciphertext):
-        return None
-    view = SecurityView(b"") if view is None else view
-    if amp:
-        view.omission_notices.append(OmissionNotice("amp_only"))
-    if ciphertext and not any(notice.kind == "openpgp_encrypted" for notice in view.omission_notices):
-        view.security_parts.append(SecurityPart("openpgp", "encrypted", "message", readable=False, malformed=True))
-        view.omission_notices.append(OmissionNotice("openpgp_encrypted"))
-    return view
+    left = [part for part in late if is_special_leaf_type(part.get_content_type())]
+    withheld = bool(left)
+    if parser_message is not None:
+        held = Counter(_raw_leaf(part) for part in special_leaves(message))
+        other = special_leaves(parser_message)
+        left += [part for part in other if _raw_leaf(part) not in held]
+        withheld = bool(left) or any(not _declared_filename(part) for part in other)
+    found = [(part, *unmanaged_notice(part)) for part in left]
+    if body_is_empty and not found and (armored := [part for part in late if holds_only_armor(part)]):
+        found, withheld = [(armored[0], *unmanaged_ciphertext())], True
+    if not found:
+        return view, withheld, []
+    view = SecurityView(b"", contents=content_positions(message)) if view is None else view
+    placed = []
+    for part, security, notice in found:
+        if security is not None:
+            view.security_parts.append(security)
+            view.covers.append(OutlineCover(0, 0))
+        elif view.amp_info is None:
+            view.amp_info = AmpInfo("none", None)
+        placed.append((len(view.omission_notices), part))
+        view.omission_notices.append(notice)
+    return view, withheld, placed
+
+
+def _with_listed_names(
+    outline: SecurityOutline, placed: list[tuple[int, Message]], attachments: list[dict[str, Any]],
+) -> SecurityOutline:
+    """``outline`` whose notices for the ``placed`` parts name the attachments that hold them."""
+    listed: dict[tuple[str, bytes], deque[str]] = {}
+    for entry in attachments:
+        name = _sanitize_attachment_filename(entry.get("filename"))
+        payload = _slot_bytes(entry)
+        if name and payload is not None:
+            key = str(entry.get("mail_content_type") or ""), hashlib.sha256(payload).digest()
+            listed.setdefault(key, deque()).append(name)
+    notices = list(outline.notices)
+    for index, part in placed:
+        digest = decoded_digest(part)
+        names = listed.get((part.get_content_type(), digest)) if digest is not None else None
+        if names and digest is not None:
+            notices[index] = replace(
+                notices[index], attachment=AttachmentRef(part.get_content_type(), names.popleft(), digest),
+            )
+    return replace(outline, notices=tuple(notices))
+
+
+def _hide_attached_security_parts(message: Message) -> bool:
+    """Mark the unnamed security parts of messages attached to ``message`` as attachments; whether there were any.
+
+    An attached message is read on its own, from its bytes. Without the mark
+    mail-parser decodes such a part as body text of the outer message too, and
+    reports a charset defect for a binary one.
+    """
+    hidden = False
+    stack = [(message, False)]
+    while stack:
+        part, attached = stack.pop()
+        kind = part.get_content_type()
+        children = _child_parts(part)
+        attached = attached or is_isolated_type(kind)
+        stack.extend((child, attached) for child in children)
+        if not attached:
+            continue
+        for index, child in enumerate(children):
+            child_kind = child.get_content_type()
+            ciphertext = child_kind == "application/octet-stream" and (
+                kind == "multipart/encrypted"
+                or (index > 0 and children[index - 1].get_content_type() == "application/pgp-encrypted")
+            )
+            if (
+                (ciphertext or child_kind in _ATTACHED_SECURITY_TYPES) and not child.is_multipart()
+                and child.get_content_disposition() != "attachment" and not _declared_filename(child)
+            ):
+                del child["Content-Disposition"]
+                child["Content-Disposition"] = "attachment"
+                hidden = True
+    return hidden
+
+
+def _read_by_mailparser(raw: bytes, message: Message) -> mailparser.MailParser:
+    """``read_with_mailparser``, which also leaves the security parts of attached messages to those."""
+    if not _hide_attached_security_parts(message):
+        return read_with_mailparser(raw, message)
+    parser_message = _leniently_parsed_message(raw)
+    _hide_attached_security_parts(parser_message)
+    return mailparser.MailParser(parser_message)
 
 
 def _bounded_headers_defect(count: int) -> PartDefect:
@@ -3444,8 +3619,8 @@ def parse_eml_bytes(
             stdlib_message,
             parse=_parsed_message,
             declared_filename=_declared_filename,
-            visible_body_kind=_visible_body_kind,
-            stubbed=parse_raw is not raw,
+            parse_lenient=_leniently_parsed_message,
+            stubbed=parse_raw if parse_raw is not raw else None,
             max_depth=MAX_EMBEDDED_MESSAGE_DEPTH,
         )
         if security is not None and security.raw is not raw:
@@ -3455,7 +3630,7 @@ def parse_eml_bytes(
             stdlib_message = _parsed_message(parse_raw)
             if (root_headers := security.root_headers) is not None:
                 sent_headers = read_with_mailparser(root_headers, _parsed_message(root_headers)).headers
-        parsed = read_with_mailparser(parse_raw, stdlib_message)
+        parsed = _read_by_mailparser(parse_raw, stdlib_message)
     except (MailParserRecursionError, RecursionError) as exc:
         # mail-parser wraps the email package's RecursionError in an Exception
         # subclass. Restore the RecursionError (a RuntimeError) that conversion
@@ -3530,8 +3705,10 @@ def parse_eml_bytes(
         not scoped_body and not text_body and not html_bodies
         and not any(c.late and c.part.get_content_type() in CALENDAR_TYPES for c in candidates)
     )
-    if other_text_shown and (withheld := _withheld_late_parts(security, candidates)) is not None:
-        security, other_text_shown = withheld, False
+    security, withheld, placed = _withheld_parts(
+        security, stdlib_message, parser_message, candidates, body_is_empty=other_text_shown,
+    )
+    other_text_shown = other_text_shown and not withheld
     if other_text_shown:
         text_body = _other_body_text(texts, stdlib_message, candidates, _listed_parts)
     shown_texts = (
@@ -3556,7 +3733,6 @@ def parse_eml_bytes(
                 for part in selected_html_parts
                 if (body := _decode_text_part(part)).strip()
             ]
-    security = _with_inline_pgp(security, body_sequence)
     defects = _extract_part_defects(parsed)
     if security is not None:
         defects.extend(security.defects)
@@ -3655,8 +3831,32 @@ def parse_eml_bytes(
     )
     raw_attachments = _with_content_ids_as_sent(raw_attachments, declared)
 
+    outline: SecurityOutline | None = None
+    if security is not None:
+        outline = _outlined(security, stdlib_message, reading)
+        if placed:
+            outline = _with_listed_names(outline, placed, raw_attachments)
+            if security.amp_info is not None and not outline.amp:
+                kept = (notice.attachment for notice in outline.notices if notice.kind == "amp_only")
+                security.amp_info = replace(security.amp_info, attachment=next(kept, None))
+        _resolve_by_default(security, outline)
+    security = _with_inline_pgp(
+        security, reading.fallback_plain_parts if empty_html_alternative else body_sequence,
+        only_body=not declared and not reading.isolated,
+    )
+
     for part in raw_attachments:
         defects.extend(part.get("wire_defects", ()))
+
+    if security is not None and not include_attachment_payloads:
+        # With payloads, this is found when they are decoded.
+        defects.extend(
+            PartDefect(
+                part_id=name, code="mime_defect", severity="warning",
+                message=f"Attachment {name!r} has no decodable payload",
+            )
+            for name in security.undecodable
+        )
 
     base64_parts: dict[int, AttachmentPart] = {}
     attachment_parts = (
@@ -3743,5 +3943,7 @@ def parse_eml_bytes(
         security_parts=security.security_parts if security is not None else [],
         amp_info=security.amp_info if security is not None else None,
         omission_notices=security.omission_notices if security is not None else [],
+        protected_cids=security.protected_cids if security is not None else frozenset(),
+        security_outline=outline,
         _source_resolved=True,
     )
