@@ -2,7 +2,7 @@
 title: dead-letter CLI Contract
 doc_type: reference
 status: canonical
-last_updated: 2026-12-31
+last_updated: 2027-01-01
 audience:
   - maintainers
   - contributors
@@ -36,7 +36,8 @@ be an `.mbox`, `.zip`, `.tgz` or `.tar.gz` archive; the archive options
 `--mbox-member`, `--mbox-staging-dir`, `--mbox-timeout`, `--mbox-memory-mib`,
 `--mbox-cpu-seconds`, `--mbox-max-output-mib`, `--mbox-workers`) are listed with their defaults in
 [Gmail Takeout / MBOX](gmail-takeout.md#cli-options) and specified there, [resumable imports](mbox-resume.md)
-and [MBOX Workers](mbox-workers.md).
+and [MBOX Workers](mbox-workers.md). A directory whose name ends in `.mbox` is
+handled as described in [Apple Mail `.mbox` directories](#apple-mail-mbox-directories).
 
 Options:
 
@@ -83,6 +84,33 @@ Archive options are checked before any conversion. An archive option with `.eml`
 Backward compatibility: bare `dead-letter <path>` (without `convert` subcommand) is treated as `dead-letter convert <path>` when the first argument is not a registered subcommand and does not start with `-`. `diagnostics` is now a subcommand, so a file or directory literally named `diagnostics` needs `dead-letter ./diagnostics` or `dead-letter convert diagnostics`. `watch` is now a subcommand too: use `dead-letter ./watch` or `dead-letter convert watch` for a file or directory literally named `watch`. Invoking the retired `analyze` name (`dead-letter analyze ...` or `dead-letter -- analyze ...`) exits `2` with a fixed migration notice on stderr without echoing arguments; use `dead-letter ./analyze` or `dead-letter convert analyze` for a literal path named `analyze`.
 
 A path that starts with `-` needs the explicit subcommand and the `--` separator: `dead-letter convert -- -file.eml`. The bare-path shorthand ignores arguments that start with `-`, so `dead-letter -- -file.eml` exits `2`, and so does a bare `dead-letter - --stdout`.
+
+#### Apple Mail `.mbox` directories
+
+A directory whose name ends in `.mbox` is classified before any conversion, by
+[the rules of the core contract](contracts-core.md#apple-mail-mbox-directories):
+
+| Contents | Result |
+| --- | --- |
+| A regular file named `mbox`, no `.emlx` files (an export package) | Converted like a flat `.mbox` file, with every MBOX option except `--mbox-member` and `--mbox-staging-dir`. The default output is `<Name>.markdown` beside the package. JSON `mode` is `mbox` |
+| `.emlx` files, no inner `mbox` file (a live or archived mail store) | Converted in directory mode, mirroring the store's subdirectories under `--output`. JSON `mode` is `directory` |
+| Both | Refused with `apple_mail_ambiguous` |
+| Neither | An ordinary directory conversion; MBOX options are refused |
+
+The source directory is never written to or deleted from:
+
+- `--output` equal to or inside a package or store is refused with
+  `apple_mail_output_inside_source`. For a store this includes an `--output`
+  above it from which the mirrored subdirectories would lead back into the store.
+- A store requires `--output` (`apple_mail_output_required`), because directory
+  mode would otherwise write beside each message.
+- `--delete-eml` is refused with `delete_eml_unsupported` for both.
+- MBOX options with a store are refused with `mbox_options_unsupported`.
+- An inner `mbox` entry that is a symlink or special file is refused with
+  `apple_mail_unsafe_package`.
+
+These refusals also apply with `--dry-run`. `--stdout` and `diagnostics` refuse
+every directory.
 
 #### Presets
 
@@ -284,13 +312,17 @@ The error object is one line:
 | `error_code` | Meaning |
 | --- | --- |
 | `invalid_path` | A path argument is invalid or names an unknown home directory |
-| `mbox_options_unsupported` | MBOX or archive option with `.eml`, `.emlx` or directory input |
-| `archive_options_unsupported` | `--mbox-member` or `--mbox-staging-dir` with a flat `.mbox` |
-| `delete_eml_unsupported` | `--delete-eml` with an `.mbox` or archive |
+| `mbox_options_unsupported` | MBOX or archive option with `.eml`, `.emlx` or directory input, including an Apple Mail `.mbox` store |
+| `archive_options_unsupported` | `--mbox-member` or `--mbox-staging-dir` with a flat `.mbox` or an Apple Mail export package |
+| `delete_eml_unsupported` | `--delete-eml` with an `.mbox`, an archive or an Apple Mail `.mbox` store |
+| `apple_mail_ambiguous` | An Apple Mail `.mbox` directory holds both an inner `mbox` file and `.emlx` files |
+| `apple_mail_unsafe_package` | The inner `mbox` entry is a symlink or special file, or changed while it was opened |
+| `apple_mail_output_required` | An Apple Mail `.mbox` store without `--output` |
+| `apple_mail_output_inside_source` | `--output` is equal to, inside or mirrored back into the Apple Mail `.mbox` directory |
 | `delete_partial_emlx_unsupported` | `--delete-eml` with a `.partial.emlx` file as the input |
 | `mbox_resume_unsupported` | `--mbox-resume` with `--dry-run` or compressed input |
 | `output_unusable` | `--output` cannot hold the requested report |
-| `input_unusable` | The input is not a readable `.eml` or `.emlx` file or directory |
+| `input_unusable` | The input is not a readable `.eml` or `.emlx` file or directory, or an Apple Mail `.mbox` directory or its inner file cannot be read |
 | `mbox_import_failed` | The import could not run, for example because of an invalid limit (including numeric worker limits, and `--mbox-workers` out of range or above 1 without `--mbox-timeout`), invalid `--output`, or unrecognized archive failure |
 | `mbox_budget_unsupported` | A requested [worker limit](mbox-workers.md) is not supported on this platform |
 | `report_write_failed` | The report could not be written; converted files are kept |

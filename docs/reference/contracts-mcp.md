@@ -2,7 +2,7 @@
 title: dead-letter MCP Server Contract
 doc_type: reference
 status: canonical
-last_updated: 2026-12-30
+last_updated: 2027-01-01
 audience:
   - maintainers
   - contributors
@@ -142,7 +142,9 @@ These differ from the CLI and the Python API:
   size override are CLI/Python-only.
   - `path` must be one existing, readable regular file whose name ends in
     `.mbox` (case-insensitive). Compressed archives, other suffixes and Apple
-    Mail `.mbox` directories are rejected before any output is written.
+    Mail `.mbox` directories are rejected before any output is written. This
+    limit is specific to MCP: the CLI and Python also convert compressed
+    archives and [Apple Mail `.mbox` directories](contracts-cli.md#apple-mail-mbox-directories).
   - Paths are local to the server host and use the OS permissions of the user
     running the MCP server. `~` is expanded and symlinks are resolved. The tool
     can read a permitted source and write to a permitted output directory;

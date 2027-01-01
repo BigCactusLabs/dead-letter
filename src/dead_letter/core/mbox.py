@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import os
@@ -229,6 +230,35 @@ def _check_source(
         raise MboxFormatError("MBOX changed during import; use an immutable export and rerun")
 
 
+def _open_bound_source(source: Path, expected_signature: tuple[int, int, int, int]) -> BinaryIO:
+    """Open an already admitted source, or refuse whatever replaced it.
+
+    Never follows a link swapped in at the final path component and never
+    blocks on a FIFO. The (st_dev, st_ino, st_size, st_mtime_ns) identity must
+    match before any byte is read.
+    """
+    changed = "MBOX changed during import; use an immutable export and rerun"
+    flags = os.O_RDONLY
+    for name in ("O_NOFOLLOW", "O_NONBLOCK", "O_CLOEXEC", "O_BINARY"):
+        flags |= getattr(os, name, 0)
+    try:
+        fd = os.open(source, flags)
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.EMLINK):
+            raise MboxFormatError(changed) from exc
+        raise
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode):
+            raise MboxFormatError("Expected a regular exported MBOX file")
+        if expected_signature != (opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns):
+            raise MboxFormatError(changed)
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def iter_mbox(
     path: str | Path,
     *,
@@ -332,7 +362,8 @@ def _frame_mbox(
     the staged path exactly as an eager record would carry it. Otherwise
     ``materialize`` is None and the record is the one ``iter_mbox`` yields.
     ``expected_signature`` (st_dev, st_ino, st_size, st_mtime_ns) must match
-    the opened descriptor before any byte is framed.
+    the opened descriptor before any byte is framed. ``path`` must then be
+    resolved already; a link or special file in its place is refused.
 
     By default every record reuses one staged file. With ``unique_staging`` each
     admitted record gets its own closed ``message-<index>.eml`` that advancing
@@ -347,11 +378,18 @@ def _frame_mbox(
     if unescape not in {"preserve", "mboxrd", "mboxo", "mboxcl", "mboxcl2"}:
         raise ValueError(f"Unsupported MBOX unescape mode: {unescape}")
     limits = limits or MboxLimits()
-    source = resolve_path(Path(path).expanduser())
-    if not source.is_file():
-        raise ValueError(f"Expected a regular exported MBOX file: {source}")
+    if expected_signature is None:
+        source = resolve_path(Path(path).expanduser())
+        if not source.is_file():
+            raise ValueError(f"Expected a regular exported MBOX file: {source}")
+    else:
+        # Already resolved at admission. Resolving again would follow a link
+        # that has replaced the source since.
+        source = Path(path)
 
-    with source.open("rb") as stream, (
+    with (
+        source.open("rb") if expected_signature is None else _open_bound_source(source, expected_signature)
+    ) as stream, (
         TemporaryDirectory(prefix="dead-letter-mbox-") if staging_dir is None else nullcontext(str(staging_dir))
     ) as temp:
         fd = stream.fileno()
@@ -362,10 +400,6 @@ def _frame_mbox(
         if not stat.S_ISREG(initial.st_mode):
             raise MboxFormatError("Expected a regular exported MBOX file")
         _check_source(fd, source, initial, initial_path)
-        if expected_signature is not None and expected_signature != (
-            initial.st_dev, initial.st_ino, initial.st_size, initial.st_mtime_ns,
-        ):
-            raise MboxFormatError("MBOX changed during import; use an immutable export and rerun")
         staged = Path(temp) / "message.eml"
 
         def unique_path(token: int) -> Path:

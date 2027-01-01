@@ -2,7 +2,7 @@
 title: dead-letter Core Conversion Contract
 doc_type: reference
 status: canonical
-last_updated: 2026-12-31
+last_updated: 2027-01-01
 audience:
   - maintainers
   - contributors
@@ -272,6 +272,55 @@ callback is called before each 64 KiB copy chunk and at the end. When supplied,
 `staging_check` owns the staging free-space policy; without it, the
 declared-member-size check applies. The MCP tool passes neither callback; see
 its [cancellation limits](contracts-mcp.md#mcp-server-dead_letterbackendmcp_server).
+
+#### Apple Mail `.mbox` directories
+
+Apple Mail uses a directory named `<Name>.mbox` for two different layouts.
+`convert_mbox()` classifies such a directory with
+`dead_letter.core.apple_mail.classify_apple_mail_mbox()`, in this order:
+
+1. An entry named exactly `mbox` is inspected. A subdirectory of that name is
+   ordinary content. A symlink, junction or special file, or a file that changes
+   while it is opened, raises `AppleMailMboxError` with code
+   `apple_mail_unsafe_package`; it is never followed.
+2. The tree is searched for one `.emlx` file, `.partial.emlx` included, without
+   entering linked directories. Links that leave the directory and AppleDouble
+   `._*` sidecars do not count.
+
+| `kind` | Inner `mbox` file | `.emlx` files | `convert_mbox()` |
+| --- | --- | --- | --- |
+| `export_package` | yes | no | converts the inner file |
+| `mail_store` | no | yes | `ValueError`; use `convert_dir()` |
+| `ambiguous` | yes | yes | `AppleMailMboxError`, code `apple_mail_ambiguous` |
+| `plain_directory` | no | no | `ValueError` |
+
+`AppleMailMboxError` is a `ValueError` with a `code`; its message is fixed text.
+`Info.plist`, `table_of_contents` and `mbox.plist` are never opened, and nothing
+in the directory is changed or deleted.
+
+For an export package, every option of `convert_mbox()` works, including bundles,
+workers and resume, and `unescape` still defaults to `"preserve"`:
+
+- Records belong to the package: `source` is `<Name>.mbox#message-00000001`,
+  `source_mbox.archive` is `<Name>.mbox`, never `mbox`, and
+  `source_mbox.package` is `"apple_mail"`. Other sources have no `package` field.
+- The default output is `<Name>.markdown` beside the package. An output equal to
+  or inside the package, also through a symlink, raises `AppleMailMboxError` with
+  code `apple_mail_output_inside_source` before anything is created.
+- The device, inode, size and modification time of the inner file are recorded at
+  classification and required of every later open, which also refuses links and
+  special files. A replaced file ends the import with `mbox_archive_error`, or
+  `mbox_resume_conflict` with resume.
+- `resume=True` binds the inner file's path, size and SHA-256 together with the
+  package name, so a package and a flat import of its inner file never share a
+  journal. See [Resumable MBOX imports](mbox-resume.md).
+- `delete_eml=True` raises `ValueError`, as for every MBOX source.
+
+A mail store holds [`.emlx` files](#apple-mail-emlx-files), so convert it with
+`convert_dir(store, output=...)`. Always pass an `output` outside the store and
+leave `delete_eml` off: unlike the [CLI](contracts-cli.md#apple-mail-mbox-directories),
+`convert_dir()` does not check either for you, and without `output` it writes
+beside each source file. Work on a copy rather than a mailbox Apple Mail has open.
 
 ### Inline images when the source is deleted
 

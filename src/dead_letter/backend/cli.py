@@ -590,6 +590,60 @@ def _is_archive_input(path: Path) -> bool:
     return archive_suffix and (path_is_file(path) or not path_exists(path))
 
 
+# Fixed hints for a refused Apple Mail .mbox directory, by error code.
+_APPLE_MAIL_HINTS = {
+    "apple_mail_ambiguous": (
+        "Convert a copy of the inner mbox file renamed to *.mbox, or pass the Messages/ subdirectory "
+        "with --output outside the store."
+    ),
+    "apple_mail_unsafe_package": (
+        "Ensure the inner mbox entry is a regular file inside the package, not a symlink or special file."
+    ),
+    "apple_mail_output_required": "Pass --output DIR pointing outside the Apple Mail .mbox store.",
+    "apple_mail_output_inside_source": "Choose an --output directory outside the Apple Mail .mbox package.",
+}
+
+
+def _refuse_mail_store(args: argparse.Namespace, store: Path) -> int | None:
+    """Refuse options that could write into or delete from a store of .emlx files."""
+    from dead_letter.core.apple_mail import AppleMailMboxError, ensure_output_outside_package
+
+    if _given_mbox_flags(args):
+        return _print_refusal(
+            args, "MBOX-specific options are not supported for an Apple Mail .mbox store of .emlx files",
+            code="mbox_options_unsupported",
+            hint="Remove MBOX options; this Apple Mail .mbox directory stores .emlx files and converts in "
+                 "directory mode.",
+        )
+    if args.delete_eml:
+        return _print_refusal(
+            args, "--delete-eml is not supported for an Apple Mail .mbox store; the mailbox is always preserved",
+            code="delete_eml_unsupported",
+            hint="Remove --delete-eml; Apple Mail .mbox stores are always preserved.",
+        )
+    if args.output is None:
+        return _print_refusal(
+            args, "--output is required for an Apple Mail .mbox store and must point outside the store",
+            code="apple_mail_output_required", hint=_APPLE_MAIL_HINTS["apple_mail_output_required"],
+        )
+    try:
+        output = ensure_output_outside_package(
+            store, resolve_path(Path(args.output).expanduser()), label="Apple Mail .mbox store",
+        )
+        if store.is_relative_to(output) and path_is_dir(store / store.relative_to(output)):
+            # Output mirrors the store's subdirectories. One that repeats the path
+            # from --output to the store would be written back into the store.
+            raise AppleMailMboxError(
+                "apple_mail_output_inside_source",
+                "--output would place mirrored files inside the Apple Mail .mbox store",
+            )
+    except AppleMailMboxError as exc:
+        return _print_refusal(
+            args, str(exc), code=exc.code, hint="Choose an --output directory outside the Apple Mail .mbox store.",
+        )
+    return None
+
+
 def _run_convert(args: argparse.Namespace) -> int:
     if args.stdout and (conflicts := _stdout_conflicts(args)):
         # A usage error like the parser's own: plain text and exit 2, also with --json.
@@ -917,7 +971,33 @@ def _convert_input(args: argparse.Namespace) -> int:
     started_at = monotonic()
 
     archive_input = _is_archive_input(input_path)
-    if input_path.suffix.lower() == ".mbox" or archive_input:
+    mbox_input = input_path.suffix.lower() == ".mbox" or archive_input
+    if mbox_input and not archive_input and path_is_dir(input_path):
+        from dead_letter.core.apple_mail import (
+            AppleMailMboxError, classify_apple_mail_mbox, ensure_output_outside_package,
+        )
+        try:
+            kind = classify_apple_mail_mbox(input_path).kind
+            if kind == "ambiguous":
+                raise AppleMailMboxError(
+                    "apple_mail_ambiguous",
+                    "Apple Mail .mbox directory contains both an inner mbox file and .emlx files",
+                )
+            if kind == "export_package" and args.output is not None:
+                ensure_output_outside_package(input_path, resolve_path(Path(args.output).expanduser()))
+        except AppleMailMboxError as exc:
+            return _print_refusal(args, str(exc), code=exc.code, hint=_APPLE_MAIL_HINTS[exc.code])
+        except (OSError, ValueError) as exc:
+            return _print_failure(
+                args, input_path.name, str(exc), code="input_unusable",
+                hint="Make the .mbox directory and its inner mbox file readable, or pass a copy of them.",
+            )
+        if kind == "mail_store" and (refused := _refuse_mail_store(args, input_path)) is not None:
+            return refused
+        # Only an export package is one MBOX stream. A store or an ordinary
+        # directory that happens to end in .mbox converts in directory mode.
+        mbox_input = kind == "export_package"
+    if mbox_input:
         if not archive_input and (args.mbox_member is not None or args.mbox_staging_dir is not None):
             return _print_refusal(
                 args, "Archive-specific options require a ZIP/TGZ input", code="archive_options_unsupported",

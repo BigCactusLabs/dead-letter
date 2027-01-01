@@ -744,6 +744,7 @@ def _convert_parallel(
     archive: dict[str, Any] | None, provenance: Callable[[Any], dict[str, Any]],
     cancel_requested: Callable[[], bool] | None,
     expected_signature: tuple[int, int, int, int] | None,
+    package: str | None = None,
 ) -> Iterator[Any]:
     """The resumable import loop for more than one worker.
 
@@ -787,7 +788,7 @@ def _convert_parallel(
         if retained is not None:
             _unlink_staged(record.path)
         elif record.path is not None:
-            job = _WorkerJob(record, label, options, bundles, unescape, timeout, budgets, archive)
+            job = _WorkerJob(record, label, options, bundles, unescape, timeout, budgets, archive, package)
         attempts: list[int] = []
 
         def finish(run: _WorkerRunResult | None) -> Any:
@@ -798,6 +799,7 @@ def _convert_parallel(
             else:  # Rejected while framing; nothing is converted.
                 result = _convert_record(
                     record, label, journal.stage(identity), options, bundles=bundles, unescape=unescape, archive=archive,
+                    package=package,
                 )
             if result.success:
                 expected = journal.stage(identity) / journal.name(identity)
@@ -842,7 +844,8 @@ def convert_mbox_resumable(
     timeout_seconds: float | None, budgets: Any, bundles: bool = False,
     archive: dict[str, Any] | None = None, container: Path | None = None,
     cancel_requested: Callable[[], bool] | None = None, staged: StagedDigest | None = None,
-    workers: int = 1,
+    workers: int = 1, label: Path | None = None, package: str | None = None,
+    expected_signature: tuple[int, int, int, int] | None = None,
 ) -> Iterator[Any]:
     """Implementation behind convert_mbox(resume=True); immutable MBOX only.
 
@@ -860,6 +863,12 @@ def convert_mbox_resumable(
 
     ``workers`` changes only how many messages convert at once, never an output,
     so it is not part of the contract and may differ between runs.
+
+    For an Apple Mail package ``source`` is the inner ``mbox``, whose path and
+    bytes the contract binds. ``label`` is the package that names the records,
+    ``package`` marks their provenance, and both are bound too, so a package
+    never shares a journal with a flat import of the same file.
+    ``expected_signature`` is the file identity admitted at classification.
     """
     from dead_letter.core.mbox import MboxFormatError, _frame_mbox, _raise_if_cancelled
     from dead_letter.core.mbox_import import MboxConversion, _convert_record
@@ -868,27 +877,32 @@ def convert_mbox_resumable(
     if (archive is None) != (container is None):
         raise ValueError("MBOX resume archive metadata and container must be given together")
     mode = cast("UnescapeMode", unescape)
-    label = Path(archive["member_name"]) if archive is not None else source
-    archive_options: dict[str, Any] = {"archive": archive} if archive is not None else {}
+    label_path = label or (Path(archive["member_name"]) if archive is not None else source)
+    provenance_options: dict[str, Any] = {"archive": archive} if archive is not None else {}
+    if package is not None:
+        provenance_options["package"] = package
     cancel_options: dict[str, Any] = {"cancel_requested": cancel_requested} if cancel_requested is not None else {}
 
     def provenance(record: Any) -> dict[str, Any]:
         # Same provenance as a non-resumed import of this source or member.
-        value = {**record.provenance(label), "unescape": unescape}
+        value = {**record.provenance(label_path), "unescape": unescape}
         if archive is not None:
             value["archive"] = archive["container_basename"]
             value["container"] = dict(archive)
+        if package is not None:
+            value["package"] = package
         return value
 
     try:
         _raise_if_cancelled(cancel_requested)
         before = _signature(source.stat())
+        if expected_signature is not None and before != expected_signature:
+            raise _conflict("MBOX changed before fingerprinting")
         reused = None
         if staged is not None and archive is not None and staged.signature == before:
             reused = _staged_digest(source, staged)
         if reused is None:
             size, digest = _digest(source, check=lambda: _raise_if_cancelled(cancel_requested))
-            expected_signature = None
         else:
             size, digest = reused
             expected_signature = cast(StagedDigest, staged).signature
@@ -902,14 +916,17 @@ def convert_mbox_resumable(
                         engine=_engine_fingerprint())
         if archive is not None:
             contract["archive"] = dict(archive)
+        if package is not None:
+            contract["package"] = package
+            contract["package_label"] = label_path.name
         with ResumeJournal(root, contract, bundles=bundles) as journal:
             if _signature(source.stat()) != before:
                 raise _conflict("MBOX changed before framing")
             if timeout_seconds is not None and workers > 1:
                 yield from _convert_parallel(
-                    journal, source, label, options, limits, unescape=mode, timeout=timeout_seconds,
+                    journal, source, label_path, options, limits, unescape=mode, timeout=timeout_seconds,
                     budgets=budgets, workers=workers, archive=archive, provenance=provenance,
-                    cancel_requested=cancel_requested, expected_signature=expected_signature,
+                    cancel_requested=cancel_requested, expected_signature=expected_signature, package=package,
                 )
             else:
                 with closing(_frame_mbox(
@@ -921,7 +938,7 @@ def convert_mbox_resumable(
                         # The staged member name is fixed, so the journal identity
                         # is stable across reruns that stage it again.
                         identity = record.provenance(source)
-                        locator = f"{label.name}#message-{record.index:08d}"
+                        locator = f"{label_path.name}#message-{record.index:08d}"
                         cached = journal.recover(identity)
                         if cached is not None:
                             output, receipt, outcome, attempt = cached
@@ -942,14 +959,14 @@ def convert_mbox_resumable(
                                 )
                             elif timeout_seconds is not None and record.path is not None:
                                 result = convert_record_isolated(
-                                    record, label, journal.stage(identity), options, bundles=bundles,
+                                    record, label_path, journal.stage(identity), options, bundles=bundles,
                                     unescape=mode, timeout=timeout_seconds, budgets=budgets,
-                                    **archive_options, **cancel_options,
+                                    **provenance_options, **cancel_options,
                                 )
                             else:
                                 result = _convert_record(
-                                    record, label, journal.stage(identity), options,
-                                    bundles=bundles, unescape=mode, **archive_options,
+                                    record, label_path, journal.stage(identity), options,
+                                    bundles=bundles, unescape=mode, **provenance_options,
                                 )
                             if result.success:
                                 expected = journal.stage(identity) / journal.name(identity)
@@ -978,15 +995,15 @@ def convert_mbox_resumable(
             if _signature(source.stat()) != before:
                 raise _conflict("MBOX changed during resumed import")
     except (MboxResumeError, MboxBudgetError) as exc:
-        yield MboxConversion(label.name, None, False, error={
+        yield MboxConversion(label_path.name, None, False, error={
             "code": exc.code, "message": exc.message, "stage": "resume",
         })
     except MboxFormatError as exc:
         # Fixed framing text, reported as the non-resume path does.
-        message = str(exc).replace(str(source), label.name)
+        message = str(exc).replace(str(source), label_path.name)
         if archive is not None:
             message = json.dumps(message[:512], ensure_ascii=True)
-        yield MboxConversion(label.name, None, False, error={
+        yield MboxConversion(label_path.name, None, False, error={
             "code": "mbox_archive_error", "message": message, "stage": "mbox",
         })
     except (OSError, sqlite3.Error) as exc:
@@ -998,7 +1015,7 @@ def convert_mbox_resumable(
             name = getattr(exc, "sqlite_errorname", None)
             reason = name if isinstance(name, str) and re.fullmatch(r"SQLITE_[A-Z_]+", name) else None
         detail = f" ({reason})" if reason else ""
-        yield MboxConversion(label.name, None, False, error={
+        yield MboxConversion(label_path.name, None, False, error={
             "code": "mbox_resume_io_error", "message": f"Resume import failed{detail}; journal and outputs retained",
             "stage": "resume",
         })

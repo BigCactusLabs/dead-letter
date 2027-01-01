@@ -19,8 +19,9 @@ from dead_letter.backend._report_publish import (
     RECOVERY_STATUSES as _RECOVERY_STATUSES,
     publish_collision_safe_report,
 )
-from dead_letter.backend.cli import _format_json, _print_json_error, _printable_line, _suppress_json_logging
+from dead_letter.backend.cli import _APPLE_MAIL_HINTS, _format_json, _print_json_error, _printable_line, _suppress_json_logging
 from dead_letter.backend.filesystem import resolve_path
+from dead_letter.core.apple_mail import AppleMailMboxError
 from dead_letter.core.mbox import MboxLimits, UnescapeMode
 from dead_letter.core.mbox_import import convert_mbox
 from dead_letter.core.mbox_archive import _convert_mbox_archive
@@ -308,6 +309,9 @@ def run_mbox(
         except (OSError, ValueError, RuntimeError) as exc:
             # RuntimeError: the archive importer re-raises an archive parser
             # failure it does not recognize.
+            if json_output and isinstance(exc, AppleMailMboxError):
+                _print_json_error(exc.code, _APPLE_MAIL_HINTS[exc.code])
+                return 1
             if json_output:
                 _print_json_error(
                     exc.code if isinstance(exc, MboxBudgetError) else "mbox_import_failed",

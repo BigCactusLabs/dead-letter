@@ -560,6 +560,7 @@ class _WorkerJob:
     timeout: float
     budgets: WorkerBudgets | None = None
     archive: dict[str, Any] | None = None
+    package: str | None = None
 
 
 @dataclass(slots=True)
@@ -593,6 +594,8 @@ def _prepare_and_run_worker(
     if archive is not None:
         provenance["archive"] = archive["container_basename"]
         provenance["container"] = dict(archive)
+    if job.package is not None:
+        provenance["package"] = job.package
 
     budgets = job.budgets or WorkerBudgets()
 
@@ -609,6 +612,7 @@ def _prepare_and_run_worker(
         request.write_text(json.dumps({
             "record": record_data, "archive_name": source.name, "archive": archive,
             "options": asdict(job.options), "bundles": job.bundles, "unescape": job.unescape,
+            **({} if job.package is None else {"package": job.package}),
         }, ensure_ascii=True), encoding="utf-8")
         try:
             # Without budgets, pass no budget arguments or nonce.
@@ -688,10 +692,10 @@ def _publish_worker_result(
 def convert_record_isolated(
     record: MboxRecord, source: Path, root: Path, options: ConvertOptions, *,
     bundles: bool, unescape: UnescapeMode, timeout: float, budgets: WorkerBudgets | None = None,
-    archive: dict[str, Any] | None = None,
+    archive: dict[str, Any] | None = None, package: str | None = None,
     cancel_requested: Callable[[], bool] | None = None,
 ) -> MboxConversion:
-    job = _WorkerJob(record, source, options, bundles, unescape, timeout, budgets, archive)
+    job = _WorkerJob(record, source, options, bundles, unescape, timeout, budgets, archive, package)
     return _publish_worker_result(
         _prepare_and_run_worker(job, cancel_requested=cancel_requested), root, cancel_requested=cancel_requested,
     )

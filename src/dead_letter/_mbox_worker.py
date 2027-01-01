@@ -287,6 +287,7 @@ def run(request_path: Path, budgets: dict[str, int] | None = None,
     result = _convert_record(
         record, Path(request["archive_name"]), request_path.parent / "artifacts", options,
         bundles=request["bundles"], unescape=request["unescape"], archive=request.get("archive"),
+        package=request.get("package"),
         # Under a memory budget an allocation failure is a resource-limit
         # outcome for the parent to report, not an ordinary conversion error.
         # Deferred dependency import failures also remain worker failures
