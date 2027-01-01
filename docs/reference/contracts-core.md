@@ -253,7 +253,8 @@ Arguments are checked at the call, also by `iter_convert_maildir()`:
   that `OSError` instead.
 - `delete_eml=True` raises `ValueError`, also with `dry_run=True`.
 - `output` is a directory, by default `<directory>.markdown` beside the Maildir.
-  An existing file, the Maildir itself or a path inside it raises `ValueError`.
+  An existing file, the Maildir itself or a path inside it raises `ValueError`,
+  and a path that cannot be inspected, for example after an I/O error, `OSError`.
   Directories are created only when a note is written, so a dry run creates none.
   On a volume without inode numbers, a path that differs from the Maildir only in
   letter case counts as inside it.
@@ -264,18 +265,22 @@ Listing rules:
   folder: Maildir++ names (`.Work.Projects`), nested directories
   (`Archive/2025`) and mixtures of both. Links are never followed, and `cur`,
   `new` and `tmp` are never searched for folders, also when a volume that ignores
-  case lists them as `TMP`; on a case-sensitive one that is another folder.
+  case lists them as `TMP`; on a case-sensitive one that is another folder,
+  which is skipped only when the `tmp` beside it cannot be inspected.
   Unreadable directories are skipped.
 - Messages are the regular files directly in `cur/` and `new/`, whatever their
   names end in. `tmp/`, names that start with `.`, symlinks, FIFOs and other
   special files are skipped, and so are Dovecot and Courier files such as
-  `dovecot-uidlist`, `dovecot.index.log` or `maildirsize`, wherever they are. An
+  `dovecot-uidlist`, `dovecot.index.log` or `maildirsize`, wherever they are;
+  only their exact names count, so `dovecot.index.log:2,S` is a message. An
   entry that cannot be inspected, for example after an I/O error, is a failed
   result; one that vanished meanwhile is skipped.
 - The unique name of a message is its file name up to the first `:2,`, or `;2,`
   or `!2,`, which Windows and sync tools write instead. When a folder holds one
   unique name more than once, only one file is converted: one in `cur/` before
-  one in `new/`, then the one whose file name sorts last.
+  one in `new/`, then the one whose file name sorts last. An entry that cannot be
+  inspected takes no part in this: it is always a failed result of its own, and
+  the readable file with the same unique name is still converted.
 - Results are ordered by folder path, the top folder first, then by unique name.
   The listing is taken at the call, and `new/` is read before `cur/`, so a
   message that a mail client moves meanwhile is not lost.
@@ -324,6 +329,10 @@ Maildir, because `output` is a directory above it, fails message by message.
 then on, or from the first note if it does not exist yet, it must stay the same
 directory, and no directory below it may be a symlink or a Windows junction: a
 message whose note would go through one fails, and nothing is written there.
+Where Python cannot work relative to an open directory, as on Windows, these
+checks are made by path, which leaves a short moment between a check and the
+write, rename or removal after it. A partial note is removed after a failed write
+only if its path still leads to the same file; otherwise it is left behind.
 
 Only these two functions and [`dead-letter convert`](contracts-cli.md#maildir-directories)
 read a Maildir. `convert_dir()` and `iter_convert_dir()` do not detect one and

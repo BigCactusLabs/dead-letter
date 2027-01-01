@@ -11,7 +11,7 @@ import shutil
 import stat
 import unicodedata
 from collections import Counter, deque
-from collections.abc import Callable, Container, Generator, Iterator
+from collections.abc import Callable, Collection, Container, Generator, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -338,26 +338,34 @@ _CREATE_FLAGS = (
 )
 
 
-def _create_at(name: str, dir_fd: int) -> tuple[int, str]:
-    """Create ``name``, or its first free ``-N`` variant, in the open directory ``dir_fd``."""
+def _create_at(name: str, dir_fd: int, *, reserved: Collection[str] = ()) -> tuple[int, str]:
+    """Create ``name``, or its first free ``-N`` variant, in the open directory ``dir_fd``.
+
+    ``reserved`` holds case-folded names that are never used, even when they are free.
+    """
     path = PurePath(name)
     candidate = name
     index = 2
 
     while True:
-        try:
-            return os.open(candidate, _CREATE_FLAGS, 0o666, dir_fd=dir_fd), candidate
-        except FileExistsError:
-            if index > _MAX_COLLISION_INDEX:
-                raise RuntimeError(f"collision-safe output naming exhausted for {name}") from None
-            candidate = f"{path.stem}-{index}{path.suffix}"
-            index += 1
+        if candidate.casefold() not in reserved:
+            try:
+                return os.open(candidate, _CREATE_FLAGS, 0o666, dir_fd=dir_fd), candidate
+            except FileExistsError:
+                pass
+        if index > _MAX_COLLISION_INDEX:
+            raise RuntimeError(f"collision-safe output naming exhausted for {name}")
+        candidate = f"{path.stem}-{index}{path.suffix}"
+        index += 1
 
 
-def _open_collision_safe_output(target: Path, *, dir_fd: int | None = None):
-    """Create ``target`` or a free variant; with ``dir_fd``, in that directory instead of by path."""
+def _open_collision_safe_output(target: Path, *, dir_fd: int | None = None, reserved: Collection[str] = ()):
+    """Create ``target`` or a free variant; with ``dir_fd``, in that directory instead of by path.
+
+    ``reserved`` is as for ``_create_at``.
+    """
     if dir_fd is not None:
-        descriptor, name = _create_at(target.name, dir_fd)
+        descriptor, name = _create_at(target.name, dir_fd, reserved=reserved)
         return os.fdopen(descriptor, "w", encoding="utf-8", newline="\n"), target.with_name(name)
     target.parent.mkdir(parents=True, exist_ok=True)
     candidate = target
@@ -366,13 +374,15 @@ def _open_collision_safe_output(target: Path, *, dir_fd: int | None = None):
     index = 2
 
     while True:
-        try:
-            return candidate.open("x", encoding="utf-8", newline="\n"), candidate
-        except FileExistsError:
-            if index > _MAX_COLLISION_INDEX:
-                raise RuntimeError(f"collision-safe output naming exhausted for {target}") from None
-            candidate = target.with_name(f"{stem}-{index}{suffix}")
-            index += 1
+        if candidate.name.casefold() not in reserved:
+            try:
+                return candidate.open("x", encoding="utf-8", newline="\n"), candidate
+            except FileExistsError:
+                pass
+        if index > _MAX_COLLISION_INDEX:
+            raise RuntimeError(f"collision-safe output naming exhausted for {target}")
+        candidate = target.with_name(f"{stem}-{index}{suffix}")
+        index += 1
 
 
 def _planned_collision_safe_bundle_dir(target: Path) -> Path:

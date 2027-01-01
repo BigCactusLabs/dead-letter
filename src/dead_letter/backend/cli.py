@@ -33,6 +33,9 @@ if TYPE_CHECKING:
     from dead_letter.core.maildir import PinnedOutput
 
 SUBCOMMANDS = frozenset({"convert", "watch", "doctor", "diagnostics"})
+_INPUT_HINT = (
+    "Pass a readable .eml or .emlx file, a directory of them, or a .mbox, .zip, .tgz or .tar.gz archive."
+)
 
 _CONVERT_EXAMPLES = """\
 Examples:
@@ -93,10 +96,11 @@ def core_convert_maildir(
     *,
     output: str | Path | None = None,
     options: ConvertOptions | None = None,
+    pinned_output: PinnedOutput | None = None,
 ) -> list[ConvertResult]:
     """Convert a Maildir, loading the conversion pipeline on first use."""
-    from dead_letter.core.maildir import convert_maildir
-    return convert_maildir(directory, output=output, options=options)
+    from dead_letter.core.maildir import _convert_maildir
+    return _convert_maildir(directory, output=output, options=options, pinned_output=pinned_output)
 
 
 def core_render_markdown(
@@ -498,7 +502,14 @@ def _write_cli_report(
 def _write_pinned_report(report: dict[str, Any], output: PinnedOutput) -> Path:
     """``write_report`` into the directory pinned before the conversion; OSError if it was replaced."""
     target = output.path / ".dead-letter-report.json"
-    with output.open() as dir_fd:
+    # Before the file is created: without a dir_fd, one left in a directory moved away cannot be removed.
+    content = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
+    with output.create(f".{target.name}.{uuid.uuid4().hex}.tmp") as (handle, created, dir_fd):
+        handle.write(content)
+        handle.flush()
+        os.fsync(handle.fileno())
+        handle.close()  # Windows cannot rename an open file.
+        output.verify()
         try:
             found = target.lstat() if dir_fd is None else os.stat(target.name, dir_fd=dir_fd, follow_symlinks=False)
         except FileNotFoundError:
@@ -507,25 +518,9 @@ def _write_pinned_report(report: dict[str, Any], output: PinnedOutput) -> Path:
             if not stat.S_ISREG(found.st_mode):
                 raise OSError(f"{target.name} is not a regular file")
         if dir_fd is None:
-            write_report(report, output.path)
+            os.replace(created, target)
         else:
-            from dead_letter.core._pipeline import _open_collision_safe_output
-            handle, created = _open_collision_safe_output(
-                target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp"), dir_fd=dir_fd,
-            )
-            try:
-                with handle:
-                    json.dump(report, handle, ensure_ascii=False, indent=2)
-                    handle.write("\n")
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                os.replace(created.name, target.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-            except BaseException:
-                try:
-                    os.unlink(created.name, dir_fd=dir_fd)
-                except OSError:
-                    pass
-                raise
+            os.replace(created.name, target.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
         # Never name a report that went to a directory moved away meanwhile.
         output.verify()
     return target
@@ -1050,8 +1045,21 @@ def _convert_input(args: argparse.Namespace) -> int:
             args, input_path.name, f"cannot inspect the input directory: {exc.strerror or exc}", code="input_unusable",
             hint="Make the input directory and its cur/ and new/ readable, then run again.",
         )
+    mbox_name = input_path.suffix.lower() == ".mbox"
+    if not directory_input:
+        # A directory that could not be inspected before was not checked for a Maildir.
+        # End here: an output directory created for it could land in the mailbox.
+        unusable = None
+        try:
+            if path_is_dir(input_path):
+                unusable = f"Cannot verify the input directory: {input_path}"
+        except OSError as exc:
+            # An MBOX import reports an unreadable input itself.
+            unusable = None if mbox_name or archive_input else str(exc)
+        if unusable is not None:
+            return _print_failure(args, input_path.name, unusable, code="input_unusable", hint=_INPUT_HINT)
     directory_format = maildir_input or (directory_input and args.input_format is not None)
-    if (input_path.suffix.lower() == ".mbox" and not directory_format) or archive_input:
+    if (mbox_name and not directory_format) or archive_input:
         if args.input_format is not None:
             return _refuse_input_format(args)
         if not archive_input and (args.mbox_member is not None or args.mbox_staging_dir is not None):
@@ -1107,14 +1115,15 @@ def _convert_input(args: argparse.Namespace) -> int:
             )
 
     pinned_output: PinnedOutput | None = None
-    if options.report and output is not None:
+    if output is not None and (options.report or maildir_input):
         # The report goes to the output directory; create it now so an unusable
         # destination is one error line before conversion, not after it.
         try:
             if maildir_input:
                 from dead_letter.core.maildir import PinnedOutput
+                # The notes and the report share this one, so both go to the same directory.
                 pinned_output = PinnedOutput(Path(output), input_path)
-                pinned_output.pin(create=True)
+                pinned_output.pin(create=options.report)
             else:
                 resolve_path(_report_directory(input_path, output)).mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -1125,7 +1134,9 @@ def _convert_input(args: argparse.Namespace) -> int:
 
     try:
         if maildir_input:
-            results = core_convert_maildir(input_path, output=output, options=options)
+            results = core_convert_maildir(
+                input_path, output=output, options=options, pinned_output=pinned_output,
+            )
         elif input_path.is_dir():
             if not directory_input:
                 # It could not be inspected before, so it was not checked for a Maildir.
@@ -1136,8 +1147,7 @@ def _convert_input(args: argparse.Namespace) -> int:
             results = [core_convert(input_path, output=args.output, options=options)]
     except (OSError, ValueError) as exc:
         return _print_failure(
-            args, input_path.name, str(exc), code="input_unusable",
-            hint="Pass a readable .eml or .emlx file, a directory of them, or a .mbox, .zip, .tgz or .tar.gz archive.",
+            args, input_path.name, str(exc), code="input_unusable", hint=_INPUT_HINT,
         )
 
     failed = any(not result.success for result in results)

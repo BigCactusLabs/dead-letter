@@ -103,9 +103,10 @@ included. Everything else in it is ignored, including `.eml` files outside
   Maildir. `--report` writes its file there too, never into the mailbox. If that
   directory was replaced during the run, or the report name is not a regular
   file, no report is written and the run fails with `report_write_failed`, also
-  with `--dry-run`.
+  with `--dry-run`. Notes and report use the same directory, checked before the
+  first note, so no note goes to a replacement either.
 - `--output` at or inside the Maildir is refused with `output_inside_source`, and
-  an existing file with `output_unusable`.
+  an existing file, or a path that cannot be inspected, with `output_unusable`.
 - `--delete-eml` is refused with `delete_eml_unsupported`, also with `--dry-run`.
   The mailbox is always preserved.
 - Results and reports name each message by its path in the Maildir, such as

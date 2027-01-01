@@ -272,6 +272,120 @@ def test_report_is_not_redirected(
 
 
 @pytest.mark.usefixtures("dir_fd_mode")
+@pytest.mark.parametrize("target", ["Mail/new", "elsewhere"])
+def test_notes_and_report_share_one_pinned_output(
+    workdir: Path, sources: list[str], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, target: str,
+) -> None:
+    (workdir / "elsewhere").mkdir()
+    original = cli.core_convert_maildir
+    converted: list[Any] = []
+
+    def swap_then_convert(*args: Any, **kwargs: Any) -> Any:
+        (workdir / "out").rename(workdir / "moved")
+        _symlink(workdir / "out", workdir / target)
+        converted.extend(original(*args, **kwargs))
+        return converted
+
+    monkeypatch.setattr(cli, "core_convert_maildir", swap_then_convert)
+    assert cli.main(["convert", "Mail", "--output", "out", "--report", "--json"]) == 1
+    assert _json(capsys, "err")["error_code"] == "report_write_failed"
+    assert [(result.success, result.output) for result in converted] == [(False, None)] * 2
+    error = "outside the source Maildir" if target == "Mail/new" else "replaced during the conversion"
+    assert all(error in result.error for result in converted)
+    assert _files(workdir / "Mail") == sources
+    assert _files(workdir / "elsewhere") == [] and _files(workdir / "moved") == []
+
+
+@pytest.mark.usefixtures("dir_fd_mode")
+@pytest.mark.parametrize("target", ["link", "directory"])
+@pytest.mark.parametrize(
+    "stage",
+    [
+        "serialize",
+        pytest.param("flush", marks=pytest.mark.skipif(
+            sys.platform == "win32", reason="Windows cannot move a directory with an open file",
+        )),
+    ],
+)
+def test_report_is_not_published_after_a_swap_while_it_is_written(
+    workdir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, stage: str, target: str,
+) -> None:
+    (workdir / "elsewhere").mkdir()
+    swapped: list[str] = []
+
+    def swap_after(owner: Any, name: str) -> None:
+        original = getattr(owner, name)
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            result = original(*args, **kwargs)
+            if not swapped:
+                swapped.append(name)
+                (workdir / "out").rename(workdir / "moved")
+                if target == "link":
+                    _symlink(workdir / "out", workdir / "elsewhere")
+                else:
+                    (workdir / "out").mkdir()
+            return result
+
+        monkeypatch.setattr(owner, name, call)
+
+    if stage == "flush":
+        swap_after(os, "fsync")
+    else:
+        # Whichever the report goes through.
+        swap_after(json, "dump")
+        swap_after(json, "dumps")
+    assert cli.main(["convert", "Mail", "--output", "out", "--report"]) == 1
+    assert len(swapped) == 1 and "cannot write report: " in capsys.readouterr().err
+    assert list(workdir.rglob(".dead-letter-report.json")) == []
+    assert _files(workdir / "elsewhere") == [] and _files(workdir / "out") == []
+    stray = [path for path in _files(workdir / "moved") if path not in {"Work/unread.md", "read.md"}]
+    if stage == "flush" and not maildir._USE_DIR_FD:
+        # By path nothing leads to the directory that was moved away, so its temporary file stays.
+        assert len(stray) == 1 and stray[0].startswith("..dead-letter-report.json.") and stray[0].endswith(".tmp")
+    else:
+        assert stray == []
+
+
+@pytest.mark.usefixtures("dir_fd_mode")
+def test_report_name_replaced_by_a_link_while_it_is_written(
+    workdir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    (workdir / "other.json").write_bytes(b"kept")
+    original = os.fsync
+
+    def sync_then_link(descriptor: int) -> None:
+        original(descriptor)
+        _symlink(workdir / "out" / ".dead-letter-report.json", workdir / "other.json")
+
+    monkeypatch.setattr(os, "fsync", sync_then_link)
+    assert cli.main(["convert", "Mail", "--output", "out", "--report", "--json"]) == 1
+    assert _json(capsys, "err")["error_code"] == "report_write_failed"
+    assert (workdir / "out" / ".dead-letter-report.json").is_symlink()
+    assert (workdir / "other.json").read_bytes() == b"kept"
+    assert _files(workdir / "out") == [".dead-letter-report.json", "Work/unread.md", "read.md"]
+
+
+@pytest.mark.parametrize("extra", [[], ["--report"], ["--dry-run"]])
+def test_output_that_cannot_be_inspected_ends_the_run(
+    workdir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, extra: list[str],
+) -> None:
+    (workdir / "out").mkdir()
+    original = maildir._lstat
+    failures = [errno.EIO]
+
+    def lstat(path: Path, dir_fd: int | None) -> os.stat_result:
+        if path == workdir / "out" and failures:
+            raise OSError(failures.pop(), os.strerror(errno.EIO), str(path))
+        return original(path, dir_fd)
+
+    monkeypatch.setattr(maildir, "_lstat", lstat)
+    assert cli.main(["convert", "Mail", "--output", "out", "--json", *extra]) == 1
+    assert _json(capsys, "err")["error_code"] == "output_unusable"
+    assert _files(workdir / "out") == []
+
+
+@pytest.mark.usefixtures("dir_fd_mode")
 def test_linked_report_file_is_refused(workdir: Path, capsys: pytest.CaptureFixture[str]) -> None:
     (workdir / "out").mkdir()
     (workdir / "other.json").write_bytes(b"kept")
@@ -326,15 +440,40 @@ def test_detection_error_never_deletes(
     assert source.exists() and not (workdir / "out").exists()
 
 
+@pytest.mark.parametrize("name", ["Mail", "Mail.mbox"])
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--delete-eml", "--output", "out"],
+        ["--report", "--output", "{name}/new/notes"],
+        ["--report", "--output", "{name}/new/notes", "--delete-eml"],
+    ],
+)
 def test_directory_that_cannot_be_inspected_at_first_is_not_plain(
+    workdir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, name: str, extra: list[str],
+) -> None:
+    (workdir / "Mail" / "cur" / "one.eml").write_bytes(_raw("One"))
+    if name != "Mail":
+        (workdir / "Mail").rename(workdir / name)
+    before = sorted(workdir.rglob("*"))
+    monkeypatch.setattr(cli, "_is_directory_input", lambda _path: False)
+    assert cli.main(["convert", name, *(value.format(name=name) for value in extra), "--json"]) == 1
+    assert _json(capsys, "err")["error_code"] == "input_unusable"
+    assert sorted(workdir.rglob("*")) == before
+
+
+def test_input_that_cannot_be_probed_creates_nothing(
     workdir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    source = workdir / "Mail" / "cur" / "one.eml"
-    source.write_bytes(_raw("One"))
+    def fail(_path: Path) -> bool:
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    before = sorted(workdir.rglob("*"))
     monkeypatch.setattr(cli, "_is_directory_input", lambda _path: False)
-    assert cli.main(["convert", "Mail", "--delete-eml", "--output", "out", "--json"]) == 1
+    monkeypatch.setattr(cli, "path_is_dir", fail)
+    assert cli.main(["convert", "Mail", "--report", "--output", "Mail/new/notes", "--json"]) == 1
     assert _json(capsys, "err")["error_code"] == "input_unusable"
-    assert source.exists() and not (workdir / "out").exists()
+    assert sorted(workdir.rglob("*")) == before
 
 
 def test_uninspectable_message_fails_the_run(

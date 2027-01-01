@@ -7,15 +7,16 @@ names and messages are untrusted, and the mailbox is only ever read.
 
 from __future__ import annotations
 
+import bz2
 import errno
 import os
 import re
 import stat
-from collections.abc import Generator, Iterator
+from collections.abc import Collection, Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import BinaryIO, NamedTuple
+from typing import BinaryIO, NamedTuple, TextIO
 
 from dead_letter.core._mime_source import _SOURCE_OPEN_FLAGS, _SYMLINK_NOFOLLOW_ERRNOS
 from dead_letter.core._paths import resolve_path
@@ -50,10 +51,17 @@ _INFO_MARKER_RE = re.compile(r"[:;!]2,")
 _FLAG_NAMES = {"D": "draft", "F": "flagged", "P": "passed", "R": "replied", "S": "seen", "T": "trashed"}
 # What Dovecot and Courier keep in a mailbox, in case a copy or sync put it among the messages.
 _SERVER_FILES = frozenset({
-    "dovecot-uidlist", "dovecot-keywords", "dovecot.index", "dovecot.mailbox.log", "maildirsize", "subscriptions",
+    "dovecot-uidlist", "dovecot-keywords", "dovecot-uidvalidity", "dovecot.index", "dovecot.list.index",
+    "dovecot.mailbox.log", "maildirsize", "subscriptions",
     "courierimapuiddb", "courierimapacl", "courierpop3dsizelist",
 })
-_SERVER_FILE_PREFIXES = ("dovecot-uidvalidity", "dovecot.index.", "dovecot.list.index")
+# Whole names only: a message may have a unique name that merely starts like one of these.
+_SERVER_FILE_RE = re.compile(
+    r"dovecot-uidvalidity\.[0-9a-fA-F]+"
+    r"|dovecot\.index(?:\.(?:log(?:\.[0-9]+)?|cache|pvt|backup|thread|tmp))+"
+    r"|dovecot\.list\.index\.(?:log(?:\.[0-9]+)?|backup|tmp)"
+    r"|dovecot\.mailbox\.log\.[0-9]+"
+)
 # gzip, zstd, xz, LZ4 and legacy LZ4 frames. None can start a header line.
 _COMPRESSED_MAGIC = (
     b"\x1f\x8b", b"\x28\xb5\x2f\xfd", b"\xfd7zXZ\x00", b"\x04\x22\x4d\x18", b"\x02\x21\x4c\x18",
@@ -62,8 +70,10 @@ _COMPRESSED_MAGIC = (
 _SKIPPABLE_FRAME_RE = re.compile(rb"[\x50-\x5f]\x2a\x4d\x18")
 # With the start of the first block, or of the end of an empty stream: "BZh" can start a header name.
 _BZIP2_RE = re.compile(rb"BZh[1-9](?:1AY&SY|\x17rE8P\x90)")
-# "BZh91AY&SY" is itself a valid header name, so a complete ASCII header line is mail.
+# "BZh91AY&SY" is itself a valid header name, so a complete ASCII header line can be mail.
 _HEADER_LINE_RE = re.compile(rb"[!-9;-~]+[ \t]*:[\t -~]*\r?\n")
+# How much of a message is decompressed to tell a bzip2 stream from such a header line.
+_BZIP2_SAMPLE_SIZE = 65536
 # A name that is not valid UTF-8 is listed with lone surrogates, which no output name may hold.
 _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 _VANISHED_ERRNOS = frozenset({errno.ENOENT, errno.ENOTDIR}) | _SYMLINK_NOFOLLOW_ERRNOS
@@ -122,7 +132,7 @@ def _identity(info: os.stat_result) -> _Identity:
 
 def _is_same(found: _Identity, expected: _Identity) -> bool:
     """Whether ``found`` can be ``expected``; without inode numbers only the device tells."""
-    return found[1] == expected[1] and (found[0] == expected[0] or not expected[0])
+    return found == expected
 
 
 def _lstat(path: Path, dir_fd: int | None) -> os.stat_result:
@@ -259,13 +269,17 @@ def _entry_names(directory: Path, dir_fd: int | None = None) -> list[str]:
     return names
 
 
-def _is_reserved(name: str, identity: _Identity, reserved: dict[str, _Identity]) -> bool:
+def _is_reserved(
+    name: str, identity: _Identity, reserved: dict[str, _Identity], uncertain_reserved: Collection[str] = (),
+) -> bool:
     """Whether a directory entry is ``cur``, ``new`` or ``tmp``, also spelled ``TMP`` where case is ignored.
 
     ``reserved`` holds the ones that exist beside it. On a case-sensitive
-    volume ``TMP`` is another directory and can be a folder.
+    volume ``TMP`` is another directory and can be a folder, but not while
+    ``tmp`` is in ``uncertain_reserved``: it could not be inspected, so nothing
+    tells them apart.
     """
-    if name in _RESERVED_SUBDIRS:
+    if name in _RESERVED_SUBDIRS or name.casefold() in uncertain_reserved:
         return True
     if identity[1]:
         return identity in reserved.values()
@@ -286,15 +300,21 @@ def _find_folders(source_dir: Path) -> list[_Folder]:
             continue
         try:
             with _open_source_dir(source_dir, rel_parts, chain) as dir_fd:
-                reserved = {
-                    name: identity for name in sorted(_RESERVED_SUBDIRS)
-                    if (identity := _inspect_dir_or_skip(directory / name, dir_fd)) is not None
-                }
+                reserved: dict[str, _Identity] = {}
+                uncertain_reserved: set[str] = set()
+                for name in sorted(_RESERVED_SUBDIRS):
+                    try:
+                        found = _inspect_dir(directory / name, dir_fd)
+                    except (OSError, ValueError):
+                        uncertain_reserved.add(name)
+                    else:
+                        if found is not None:
+                            reserved[name] = found
                 children = [
                     (directory / name, (*rel_parts, name), (*chain, identity))
                     for name in _entry_names(directory, dir_fd)
                     if (identity := _inspect_dir_or_skip(directory / name, dir_fd)) is not None
-                    and not _is_reserved(name, identity, reserved)
+                    and not _is_reserved(name, identity, reserved, uncertain_reserved)
                 ]
         except OSError:
             if rel_parts:
@@ -312,35 +332,45 @@ def _find_folders(source_dir: Path) -> list[_Folder]:
 
 
 def _is_server_file(filename: str) -> bool:
-    return filename in _SERVER_FILES or filename.startswith(_SERVER_FILE_PREFIXES)
+    return filename in _SERVER_FILES or _SERVER_FILE_RE.fullmatch(filename) is not None
 
 
 def _list_folder(source_dir: Path, folder: _Folder) -> list[_Message]:
-    """The messages of one folder, one per unique name, ordered by it."""
+    """The messages of one folder, one per unique name, and every entry that cannot be inspected, in order."""
     # A message caught between "new" and "cur", or renamed twice by a crashed
     # client, is listed twice: prefer "cur", then the greatest file name.
     messages: dict[str, _Message] = {}
+    # Kept apart: nothing tells whether one of these is a copy of a message.
+    inspection_failures: list[_Message] = []
     for subdir in _MESSAGE_SUBDIRS:
         try:
             with _open_source_dir(
                 source_dir, (*folder.rel_parts, subdir), (*folder.chain, folder.subdirs[subdir]),
             ) as dir_fd:
-                found = _list_subdir(folder, subdir, dir_fd)
+                found, failures = _list_subdir(folder, subdir, dir_fd)
         except OSError:
             continue
         # "cur" is listed last, so it replaces an entry kept from "new".
         messages.update(found)
-    return [messages[unique_name] for unique_name in sorted(messages)]
+        inspection_failures.extend(failures)
+    return sorted(
+        [*messages.values(), *inspection_failures],
+        key=lambda message: (
+            message.name.unique_name, message.inspection_error is not None, message.subdir, message.listed.name,
+        ),
+    )
 
 
-def _list_subdir(folder: _Folder, subdir: str, dir_fd: int | None) -> dict[str, _Message]:
+def _list_subdir(folder: _Folder, subdir: str, dir_fd: int | None) -> tuple[dict[str, _Message], list[_Message]]:
+    """The messages of ``cur`` or ``new`` by unique name, and its entries that cannot be inspected."""
     messages: dict[str, _Message] = {}
+    inspection_failures: list[_Message] = []
     directory = folder.path / subdir
     for filename in _entry_names(directory, dir_fd):
         if filename.startswith(".") or _is_server_file(filename):
             continue
         listed = directory / filename
-        identity, inspection_error = (0, 0), None
+        name = parse_maildir_filename(filename)
         try:
             # Not DirEntry.stat(), which reports st_ino 0 on Windows.
             info = _lstat(listed, dir_fd)
@@ -348,16 +378,14 @@ def _list_subdir(folder: _Folder, subdir: str, dir_fd: int | None) -> dict[str, 
             continue  # Moved or removed meanwhile.
         except (OSError, ValueError) as exc:
             # Perhaps a message: it must fail in the results, not disappear from them.
-            inspection_error = str(exc)
-        else:
-            if not stat.S_ISREG(info.st_mode):
-                continue
-            identity = _identity(info)
-        name = parse_maildir_filename(filename)
+            inspection_failures.append(_Message(listed, (0, 0), folder, subdir, name, str(exc)))
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            continue
         previous = messages.get(name.unique_name)
         if previous is None or previous.listed.name < filename:
-            messages[name.unique_name] = _Message(listed, identity, folder, subdir, name, inspection_error)
-    return messages
+            messages[name.unique_name] = _Message(listed, _identity(info), folder, subdir, name)
+    return messages, inspection_failures
 
 
 def is_inside_maildir(path: Path, source_dir: Path) -> bool:
@@ -402,19 +430,31 @@ class PinnedOutput:
         self._pinned: tuple[_Identity, Path] | None = None
 
     def pin(self, *, create: bool) -> None:
-        """Remember the directory, if that was not done yet; without ``create``, only an existing one."""
+        """Remember the directory, if that was not done yet; without ``create``, one that is missing can wait.
+
+        Any other error is raised, also without ``create``: a directory that
+        exists must be pinned now, or a replacement would be accepted later.
+        """
         if self._pinned is not None:
             return
         self._refuse_inside(self.path)
         if create:
             self.path.mkdir(parents=True, exist_ok=True)
-        # Without ``create`` an error can wait: the first write pins again and reports it.
-        found = _inspect_dir(self.path) if create else _inspect_dir_or_skip(self.path)
-        if found is not None:
-            self._refuse_inside(self.path)
-            self._pinned = found, resolve_path(self.path)
-        elif create:
+        try:
+            info = _lstat(self.path, None)
+        except FileNotFoundError:
+            if create:
+                raise
+            return
+        if not stat.S_ISDIR(info.st_mode) or self.path.is_junction():
             raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(self.path))
+        self._refuse_inside(self.path)
+        self._pinned = _identity(info), resolve_path(self.path)
+
+    def require_source(self, source_dir: Path) -> None:
+        """Raise ValueError unless this output was checked against ``source_dir``."""
+        if self._source_dir != source_dir:
+            raise ValueError(f"The output was pinned for another Maildir: {self._source_dir}")
 
     def _refuse_inside(self, path: Path) -> None:
         if is_inside_maildir(path, self._source_dir):
@@ -432,26 +472,29 @@ class PinnedOutput:
         self._refuse_inside(self.path)
 
     @contextmanager
-    def open(self, parts: tuple[str, ...] = ()) -> Iterator[int | None]:
+    def _open(self, parts: tuple[str, ...]) -> Iterator[tuple[int | None, tuple[_Identity, ...]]]:
         """Yield the directory ``parts`` below this one, created as needed, without following links.
 
         Yields None where the platform has no ``dir_fd``; every level was then
-        checked by path.
+        checked by path, and what each one was comes with it.
         """
         self.verify()
         if not _USE_DIR_FD:
             current = self.path
+            chain: list[_Identity] = []
             for part in parts:
                 current /= part
                 try:
                     current.mkdir()
                 except FileExistsError:
                     pass
-                if _inspect_dir(current) is None:
+                found = _inspect_dir(current)
+                if found is None:
                     raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(current))
                 self._refuse_inside(current)
+                chain.append(found)
             self.verify()
-            yield None
+            yield None, tuple(chain)
             return
         fd = os.open(self.path, _DIR_FLAGS)
         try:
@@ -466,9 +509,56 @@ class PinnedOutput:
                 fd = child
                 if self._source_identity[1] and _identity(os.fstat(fd)) == self._source_identity:
                     raise OutputChangedError(f"Maildir output must be outside the source Maildir: {self.path}")
-            yield fd
+            yield fd, ()
         finally:
             os.close(fd)
+
+    @contextmanager
+    def create(
+        self, name: str, parts: tuple[str, ...] = (), *, reserved: Collection[str] = (),
+    ) -> Iterator[tuple[TextIO, Path, int | None]]:
+        """Yield a new file ``name``, or a free variant, in the directory ``parts``, with its ``dir_fd`` if any.
+
+        The file is removed again when the block fails, but only while its name
+        still belongs to it.
+        """
+        with self._open(parts) as (dir_fd, chain):
+            handle, created = _open_collision_safe_output(
+                self.path.joinpath(*parts, name), dir_fd=dir_fd, reserved=reserved,
+            )
+            created_id: _Identity | None = None
+            try:
+                with handle:
+                    created_id = _identity(os.fstat(handle.fileno()))
+                    yield handle, created, dir_fd
+            except BaseException:
+                if created_id is not None:
+                    self._remove_created(created, created_id, dir_fd, parts, chain)
+                raise
+
+    def _remove_created(
+        self, created: Path, created_id: _Identity, dir_fd: int | None,
+        parts: tuple[str, ...], chain: tuple[_Identity, ...],
+    ) -> None:
+        """Remove a partial file, unless ``created`` may now name another one."""
+        try:
+            if dir_fd is None:
+                self.verify()
+                current = self.path
+                for part, identity in zip(parts, chain, strict=True):
+                    current /= part
+                    found = _inspect_dir(current)
+                    if found is None or not _is_same(found, identity):
+                        return
+            info = _lstat(created, dir_fd)
+            if not stat.S_ISREG(info.st_mode) or not _is_same(_identity(info), created_id):
+                return
+            if dir_fd is None:
+                created.unlink()
+            else:
+                os.unlink(created.name, dir_fd=dir_fd)
+        except OSError:
+            pass
 
 
 def convert_maildir(
@@ -478,7 +568,18 @@ def convert_maildir(
     options: ConvertOptions | None = None,
 ) -> list[ConvertResult]:
     """Convert every message of a Maildir or Maildir++ tree; see ``iter_convert_maildir``."""
-    return list(iter_convert_maildir(directory, output=output, options=options))
+    return _convert_maildir(directory, output=output, options=options)
+
+
+def _convert_maildir(
+    directory: str | Path,
+    *,
+    output: str | Path | None = None,
+    options: ConvertOptions | None = None,
+    pinned_output: PinnedOutput | None = None,
+) -> list[ConvertResult]:
+    """``convert_maildir``, into ``pinned_output`` if it is given."""
+    return list(_iter_convert_maildir(directory, output=output, options=options, pinned_output=pinned_output))
 
 
 def iter_convert_maildir(
@@ -495,6 +596,21 @@ def iter_convert_maildir(
     ``delete_eml`` raises ValueError. A message that was replaced since the
     listing, or that is stored compressed, is a per-file failure.
     """
+    return _iter_convert_maildir(directory, output=output, options=options)
+
+
+def _iter_convert_maildir(
+    directory: str | Path,
+    *,
+    output: str | Path | None = None,
+    options: ConvertOptions | None = None,
+    pinned_output: PinnedOutput | None = None,
+) -> Iterator[ConvertResult]:
+    """``iter_convert_maildir``, into ``pinned_output`` if it is given; ``output`` is then not used.
+
+    A pinned directory is never resolved or pinned again. Every note checks it,
+    so the messages fail one by one if it was replaced.
+    """
     source_dir = resolve_path(Path(directory).expanduser())
     if not source_dir.exists():
         raise FileNotFoundError(str(source_dir))
@@ -506,13 +622,16 @@ def iter_convert_maildir(
     opts = replace(options or ConvertOptions())
     if opts.delete_eml:
         raise ValueError("--delete-eml is not supported for Maildir; the mailbox is always preserved")
-    output_root = default_output_root(source_dir) if output is None else resolve_path(Path(output).expanduser())
-    if output_root.exists() and not output_root.is_dir():
-        raise ValueError(f"Maildir output must be a directory: {output_root}")
-    if is_inside_maildir(output_root, source_dir):
-        raise ValueError("Maildir output must be a directory outside the source Maildir")
-    pinned_output = PinnedOutput(output_root, source_dir)
-    pinned_output.pin(create=False)
+    if pinned_output is None:
+        output_root = default_output_root(source_dir) if output is None else resolve_path(Path(output).expanduser())
+        if output_root.exists() and not output_root.is_dir():
+            raise ValueError(f"Maildir output must be a directory: {output_root}")
+        if is_inside_maildir(output_root, source_dir):
+            raise ValueError("Maildir output must be a directory outside the source Maildir")
+        pinned_output = PinnedOutput(output_root, source_dir)
+        pinned_output.pin(create=False)
+    else:
+        pinned_output.require_source(source_dir)
     messages = [message for folder in _find_folders(source_dir) for message in _list_folder(source_dir, folder)]
     return _iter_messages(source_dir, messages, pinned_output, opts)
 
@@ -602,7 +721,18 @@ def _is_compressed(raw: bytes) -> bool:
     """Whether the stored message is compressed, as Dovecot's zlib plugin does without renaming it."""
     if raw.startswith(_COMPRESSED_MAGIC) or _SKIPPABLE_FRAME_RE.match(raw):
         return True
-    return _BZIP2_RE.match(raw) is not None and _HEADER_LINE_RE.match(raw) is None
+    if _BZIP2_RE.match(raw) is None:
+        return False
+    if _HEADER_LINE_RE.match(raw) is None:
+        return True
+    # The checksum after "BZh91AY&SY" can read as the rest of a header line, so only a stream that decodes counts.
+    decompressor = bz2.BZ2Decompressor()
+    try:
+        sample = decompressor.decompress(raw[:_BZIP2_SAMPLE_SIZE], max_length=1)
+    except OSError:
+        return False
+    # One block can be larger than the sample and give nothing yet.
+    return bool(sample or decompressor.eof) or (len(raw) > _BZIP2_SAMPLE_SIZE and not raw[:4096].isascii())
 
 
 def _convert_message(
@@ -649,44 +779,18 @@ def _convert_message(
     if not options.dry_run:
         output.pin(create=True)
         reserved = planned.get(tuple(part.casefold() for part in parts), set())
-        with output.open(parts) as dir_fd:
-            result.output = _write_note(target_dir, dir_fd, result.subject, markdown, reserved)
+        result.output = _write_note(output, parts, result.subject, markdown, reserved)
     return result
 
 
-def _note_target(target_dir: Path, dir_fd: int | None, stem: str, reserved: set[str]) -> Path:
-    """``<stem>.md``, or the first free numbered name when a directory still to come needs that one."""
-    target = target_dir / f"{stem}.md"
-    if not any(name.startswith(stem.casefold()) for name in reserved):
-        return target
-    index = 2
-    while True:
-        if target.name.casefold() not in reserved:
-            try:
-                _lstat(target, dir_fd)
-            except FileNotFoundError:
-                return target
-        target = target_dir / f"{stem}-{index}.md"
-        index += 1
-
-
-def _write_note(target_dir: Path, dir_fd: int | None, subject: str, markdown: str, reserved: set[str]) -> Path:
+def _write_note(
+    output: PinnedOutput, parts: tuple[str, ...], subject: str, markdown: str, reserved: Collection[str],
+) -> Path:
     # Never named after the source file: a Maildir name can hold ":" and other
-    # characters that Windows rejects.
+    # characters that Windows rejects. A name in ``reserved`` is left to a folder.
     slug = slugify_subject(subject, fallback="")[:_MAX_OUTPUT_SLUG_LENGTH].rstrip("-")
-    target = _note_target(target_dir, dir_fd, _device_safe_name(slug or "message"), reserved)
-    handle, created = _open_collision_safe_output(target, dir_fd=dir_fd)
-    try:
-        with handle:
-            handle.write(markdown)
-    except BaseException:
-        try:
-            if dir_fd is None:
-                created.unlink(missing_ok=True)
-            else:
-                os.unlink(created.name, dir_fd=dir_fd)
-        except OSError:
-            pass
-        raise
+    name = f"{_device_safe_name(slug or 'message')}.md"
+    with output.create(name, parts, reserved=reserved) as (handle, created, dir_fd):
+        handle.write(markdown)
     # Opened level by level from the resolved output, so it is resolved already.
     return resolve_path(created) if dir_fd is None else created
