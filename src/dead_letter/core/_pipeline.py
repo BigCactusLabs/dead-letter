@@ -19,6 +19,7 @@ from pathlib import Path, PurePath, PureWindowsPath
 from typing import TYPE_CHECKING, Any, BinaryIO, Literal, cast
 from urllib.parse import unquote
 
+from dead_letter.core._emlx import EmlxFormatError, is_emlx_path, is_partial_emlx_path, unwrap_emlx
 from dead_letter.core._hidden_stats import HiddenTextStats
 from dead_letter.core._html_parser import drop_foreign_raw_text, parse_html
 from dead_letter.core._paths import resolve_path
@@ -51,7 +52,6 @@ from dead_letter.core.mime import (
     NotRegularFileError,
     _open_regular_file,
     is_appledouble_sidecar,
-    parse_eml,
     parse_eml_bytes,
 )
 from dead_letter.core.render import (
@@ -224,12 +224,22 @@ class HtmlMarkdownFailure(RuntimeError):
         self.html_repair_available = html_repair_available
 
 
-def _validate_source(path: str | Path) -> Path:
+# The message files the Python and CLI conversions read.
+_SOURCE_FILE_SUFFIXES = (".eml", ".emlx")
+# MCP, the framework integrations and watch mode read nothing else.
+_EML_ONLY_SUFFIXES = (".eml",)
+
+
+def _require_suffix(source: Path, allowed_suffixes: tuple[str, ...]) -> None:
+    if source.suffix.lower() not in allowed_suffixes:
+        raise ValueError(f"Expected a {' or '.join(allowed_suffixes)} file: {source}")
+
+
+def _validate_source(path: str | Path, *, allowed_suffixes: tuple[str, ...] = _SOURCE_FILE_SUFFIXES) -> Path:
     source = resolve_path(Path(path).expanduser())
     if not source.exists():
         raise FileNotFoundError(str(source))
-    if source.suffix.lower() != ".eml":
-        raise ValueError(f"Expected a .eml file: {source}")
+    _require_suffix(source, allowed_suffixes)
     return source
 
 
@@ -1652,6 +1662,8 @@ def _metadata_truncated_warning() -> dict[str, str]:
 def _convert_error_metadata(exc: Exception) -> tuple[str | None, bool | None, bool | None]:
     if isinstance(exc, HtmlMarkdownFailure):
         return "html_markdown_failed", exc.plain_text_fallback_available, exc.html_repair_available
+    if isinstance(exc, EmlxFormatError):
+        return exc.code, None, None
     return None, None, None
 
 
@@ -1962,7 +1974,13 @@ def _build_pipeline_snapshot(
     ``preserve_cid_images`` keeps the ``cid:`` images so they can be embedded.
     """
     if parsed is None:
-        parsed = parse_eml(source, **_parse_options(options, include_attachment_payloads))
+        resolved_source = source.resolve()
+        with _open_regular_file(resolved_source) as (handle, _opened):
+            raw = handle.read()
+        parsed = _parse_source_bytes(
+            raw, source=resolved_source, options=options, include_attachment_payloads=include_attachment_payloads,
+        )
+        del raw
     referenced_attachments = len(parsed.attachments)
     if include_attachment_payloads and len(parsed.attachment_parts) != referenced_attachments:
         # Keep the original reference count for discard diagnostics, but only
@@ -2032,6 +2050,12 @@ def _build_pipeline_snapshot(
                 headers=cleaned_headers,
                 subject=cleaned_subject,
                 sender=cleaned_sender,
+                _source_resolved=True,
+            )
+        if parsed.source_metadata:
+            parsed = replace(
+                parsed,
+                source_metadata=_clean_source_metadata(parsed.source_metadata, hidden_text_stats),
                 _source_resolved=True,
             )
     # Name each stripped or surviving reference by the Content-ID it matches
@@ -2592,6 +2616,54 @@ def _parse_options(options: ConvertOptions, include_attachment_payloads: bool) -
     }
 
 
+def _parse_source_bytes(
+    raw: bytes,
+    *,
+    source: Path,
+    options: ConvertOptions,
+    include_attachment_payloads: bool,
+    include_header_metadata: bool = False,
+    clean_header_metadata: bool = False,
+    _source_resolved: bool = True,
+) -> ParsedEmail:
+    """Parse the bytes of a source file by the format its name declares.
+
+    Every conversion that reads a file parses through here. ``convert_bytes``
+    and ``convert_stream`` do not: their input has no file format to declare.
+    Raises EmlxFormatError for an ``.emlx`` file whose message cannot be located.
+    """
+    unwrapped = unwrap_emlx(raw, source_name=source.name) if is_emlx_path(source) else None
+    parsed = parse_eml_bytes(
+        raw if unwrapped is None else unwrapped.message_bytes,
+        source=source,
+        include_header_metadata=include_header_metadata,
+        clean_header_metadata=clean_header_metadata,
+        _source_resolved=_source_resolved,
+        **_parse_options(options, include_attachment_payloads),
+    )
+    if unwrapped is not None:
+        parsed.defects.extend(unwrapped.defects)
+        parsed.source_metadata = {"source_emlx": unwrapped.metadata}
+    return parsed
+
+
+def _clean_source_metadata(metadata: dict[str, Any], stats: HiddenTextStats) -> dict[str, Any]:
+    """Clean the strings of ``source_emlx`` like header values, in new dicts.
+
+    A string with nothing left after cleaning is dropped, as an empty one is.
+    """
+    emlx = metadata.get("source_emlx")
+    if not isinstance(emlx, dict):
+        return metadata
+    cleaned = dict(emlx)
+    for key in ("remote_id", "original_mailbox"):
+        if isinstance(value := cleaned.get(key), str):
+            cleaned[key] = clean_text(value, stats, context="header")
+            if not cleaned[key]:
+                del cleaned[key]
+    return {**metadata, "source_emlx": cleaned}
+
+
 def _build_rendered_markdown(
     source: Path,
     options: ConvertOptions,
@@ -2634,6 +2706,8 @@ class _Admission:
     the admitted version; a mismatch is then reported as ``source_changed``.
     ``verify_resolved`` rechecks that the resolved source still satisfies the
     caller's containment rules right before reading and before removal.
+    ``allowed_suffixes`` applies to the resolved source: a caller that lists only
+    .eml files must not be led to another format by a symlink.
     """
 
     source_dir: Path
@@ -2641,6 +2715,7 @@ class _Admission:
     identity: tuple[int, int]
     signature: tuple[int, int, int, int] | None = None
     verify_resolved: Callable[[Path], bool] | None = None
+    allowed_suffixes: tuple[str, ...] = _EML_ONLY_SUFFIXES
 
 
 def _matches_admission(opened: os.stat_result, admission: _Admission) -> bool:
@@ -2939,8 +3014,9 @@ def _scan_eml_paths(
     limit: int | None = None,
     identities: dict[Path, tuple[int, int]] | None = None,
     skip_appledouble: bool = True,
+    suffixes: tuple[str, ...] = _EML_ONLY_SUFFIXES,
 ) -> dict[Path, Path]:
-    """Map each resolved .eml target to its retained path under ``source_dir``.
+    """Map each resolved target of a file named with one of ``suffixes`` to its path under ``source_dir``.
 
     When several in-tree paths resolve to one file, the retained path does not
     depend on walk order: it is the file's own path when that is a candidate,
@@ -2955,7 +3031,7 @@ def _scan_eml_paths(
     entries = _iter_tree_entries(source_dir)
     try:
         for candidate in entries:
-            if candidate.suffix.lower() != ".eml":
+            if candidate.suffix.lower() not in suffixes:
                 continue
             try:
                 # Follows links. DirEntry.stat() reports st_ino 0 on Windows.
@@ -2994,21 +3070,25 @@ def _scan_eml_paths(
     return retained
 
 
-def _iter_source_eml_files(source_dir: Path, *, skip_appledouble: bool = True) -> list[Path]:
-    return sorted(_scan_eml_paths(source_dir, skip_appledouble=skip_appledouble).values())
+def _iter_source_eml_files(
+    source_dir: Path, *, skip_appledouble: bool = True, suffixes: tuple[str, ...] = _EML_ONLY_SUFFIXES,
+) -> list[Path]:
+    return sorted(_scan_eml_paths(source_dir, skip_appledouble=skip_appledouble, suffixes=suffixes).values())
 
 
 def _admit_source_eml_files(source_dir: Path, *, limit: int) -> dict[Path, tuple[int, int]]:
     """Capture the listed paths and their identities in the same bounded walk."""
     identities: dict[Path, tuple[int, int]] = {}
-    retained = _scan_eml_paths(source_dir, limit=limit, identities=identities)
+    retained = _scan_eml_paths(source_dir, limit=limit, identities=identities, suffixes=_EML_ONLY_SUFFIXES)
     return {listed: identities[resolved] for resolved, listed in retained.items()}
 
 
-def _snapshot_eml_files(source_dir: Path) -> list[tuple[Path, Path, tuple[int, int]]]:
+def _snapshot_eml_files(
+    source_dir: Path, *, suffixes: tuple[str, ...] = _EML_ONLY_SUFFIXES,
+) -> list[tuple[Path, Path, tuple[int, int]]]:
     """Every admitted file as ``(listed, resolved, identity)``, in ``convert_dir`` order."""
     identities: dict[Path, tuple[int, int]] = {}
-    retained = _scan_eml_paths(source_dir, identities=identities)
+    retained = _scan_eml_paths(source_dir, identities=identities, suffixes=suffixes)
     return sorted((listed, resolved, identities[resolved]) for resolved, listed in retained.items())
 
 
@@ -3039,7 +3119,7 @@ def convert(
     output: str | Path | None = None,
     options: ConvertOptions | None = None,
 ) -> ConvertResult:
-    """Convert one .eml file into markdown according to the v4 contract."""
+    """Convert one .eml or Apple Mail .emlx file into markdown according to the v4 contract."""
     return _convert(path, output=output, options=options)
 
 
@@ -3049,7 +3129,7 @@ def convert_with_markdown(
     output: str | Path | None = None,
     options: ConvertOptions | None = None,
 ) -> tuple[ConvertResult, str | None]:
-    """Convert one .eml file and return ``(result, markdown)`` without re-reading disk.
+    """Convert one .eml or .emlx file and return ``(result, markdown)`` without re-reading disk.
 
     ``markdown`` is None when ``result.success`` is false.
     """
@@ -3061,12 +3141,12 @@ def render_eml_to_markdown(
     *,
     options: ConvertOptions | None = None,
 ) -> tuple[ConvertResult, str | None]:
-    """Render one .eml file to the Markdown ``convert`` would write, without writing anything.
+    """Render one .eml or .emlx file to the Markdown ``convert`` would write, without writing anything.
 
     Returns ``(result, markdown)``; ``markdown`` is None when ``result.success``
     is false. ``result.output`` is always None. The source is only read, so
     ``delete_eml`` is ignored. Like ``convert``, raises ValueError for an
-    existing path that is not an .eml file.
+    existing path that is not an .eml or .emlx file.
     """
     opts = replace(options or ConvertOptions(), delete_eml=False)
     try:
@@ -3092,7 +3172,7 @@ def _render_source(
     if read is None:
         return None
     raw, opened = read
-    parsed = parse_eml_bytes(raw, source=source, _source_resolved=True, **_parse_options(options, False))
+    parsed = _parse_source_bytes(raw, source=source, options=options, include_attachment_payloads=False)
     del raw, read
     result, markdown_document = _run_pipeline(source, options, parsed, preserve_cid_images=preserve_cid_images)
     return result, markdown_document, opened
@@ -3394,6 +3474,8 @@ def _convert_with_markdown(
     opts = options or ConvertOptions()
     try:
         source = _validate_source(path)
+        if admission is not None:
+            _require_suffix(source, admission.allowed_suffixes)
     except FileNotFoundError as exc:
         if admission is not None:
             return _admission_failure(admission, opts), None
@@ -3405,6 +3487,12 @@ def _convert_with_markdown(
     if not _verify_admission_path(source, admission):
         assert admission is not None
         return _admission_failure(admission, opts), None
+    if opts.delete_eml and not opts.dry_run and is_partial_emlx_path(source):
+        refused = _failed_result(source, opts, ValueError(
+            "delete_partial_emlx_unsupported: cannot delete .partial.emlx source file"
+        ))
+        refused.error_code = "delete_partial_emlx_unsupported"
+        return refused, None
     # Deleting the source leaves the note as the only copy of an embedded image.
     # Set before the dry-run reset below, so a dry run previews the same result.
     preserve_cid_images = bool(opts.delete_eml and opts.embed_inline_images)
@@ -3515,7 +3603,11 @@ def convert_to_bundle_with_diagnostics(
     options: ConvertOptions | None = None,
     source_handling: Literal["move", "copy", "delete"] = "move",
 ) -> tuple[BundleResult, dict[str, Any] | None]:
-    """Convert one .eml file into a self-contained bundle directory."""
+    """Convert one .eml or .emlx file into a self-contained bundle directory.
+
+    Raises ValueError for a move or deletion of a ``.partial.emlx`` source, whose
+    missing content may exist only in the files Apple Mail keeps beside it.
+    """
     return _convert_to_bundle_with_diagnostics(
         path, bundle_root=bundle_root, options=options, source_handling=source_handling,
     )
@@ -3556,6 +3648,8 @@ def _convert_to_bundle_with_diagnostics(
     opts = options or ConvertOptions()
     try:
         source = _validate_source(path)
+        if admission is not None:
+            _require_suffix(source, admission.allowed_suffixes)
     except FileNotFoundError as exc:
         if admission is not None:
             return _refused_bundle(admission, opts), None
@@ -3583,6 +3677,11 @@ def _convert_to_bundle_with_diagnostics(
         opts = replace(opts, delete_eml=False)
     if source_handling not in {"move", "copy", "delete"}:
         raise ValueError(f"unsupported source_handling: {source_handling}")
+    if source_handling != "copy" and is_partial_emlx_path(source):
+        raise ValueError(
+            "Cannot move or delete a .partial.emlx source file (delete_partial_emlx_unsupported); "
+            "use source_handling='copy'"
+        )
 
     bundle_dir: Path | None = None
     bundle_fd: int | None = None
@@ -3612,7 +3711,7 @@ def _convert_to_bundle_with_diagnostics(
             if admission is None:
                 raise
             return _refused_bundle(admission, opts), None
-        parsed = parse_eml_bytes(raw, source=source, _source_resolved=True, **_parse_options(opts, True))
+        parsed = _parse_source_bytes(raw, source=source, options=opts, include_attachment_payloads=True)
         # Only a copy keeps the bytes: the artifact is what was parsed, not a re-read.
         source_bytes = raw if copying else None
         del raw
@@ -3753,7 +3852,7 @@ def convert_dir(
     output: str | Path | None = None,
     options: ConvertOptions | None = None,
 ) -> list[ConvertResult]:
-    """Convert all .eml files in a directory tree with per-file result reporting."""
+    """Convert all .eml and .emlx files in a directory tree with per-file result reporting."""
     source_dir = resolve_path(Path(directory).expanduser())
     if not source_dir.exists():
         raise FileNotFoundError(str(source_dir))
@@ -3764,7 +3863,7 @@ def convert_dir(
     opts = options or ConvertOptions()
 
     results: list[ConvertResult] = []
-    files = _iter_source_eml_files(source_dir)
+    files = _iter_source_eml_files(source_dir, suffixes=_SOURCE_FILE_SUFFIXES)
 
     for file_path in files:
         try:
@@ -3786,7 +3885,7 @@ def iter_convert_dir(
     output: str | Path | None = None,
     options: ConvertOptions | None = None,
 ) -> Iterator[ConvertResult]:
-    """Convert the .eml files of a directory tree one at a time, as they are consumed.
+    """Convert the .eml and .emlx files of a directory tree one at a time, as they are consumed.
 
     The directory is checked and listed before this returns, in the order and
     by the rules of ``convert_dir``. Each file is converted only when its result
@@ -3803,7 +3902,8 @@ def iter_convert_dir(
     output_root = Path(output).expanduser() if output is not None else None
     # A copy: the caller may change its options while it consumes the results.
     opts = replace(options or ConvertOptions())
-    return _iter_admitted_files(source_dir, _snapshot_eml_files(source_dir), output_root, opts)
+    files = _snapshot_eml_files(source_dir, suffixes=_SOURCE_FILE_SUFFIXES)
+    return _iter_admitted_files(source_dir, files, output_root, opts)
 
 
 def _iter_admitted_files(
@@ -3828,7 +3928,10 @@ def _iter_admitted_files(
                     output=_dir_file_output(source_dir, file_path, output_root),
                     options=options,
                     # A filesystem without inode numbers has no identity to compare, only the path.
-                    admission=_Admission(source_dir, file_path, identity) if identity[1] != 0 else None,
+                    admission=(
+                        _Admission(source_dir, file_path, identity, allowed_suffixes=_SOURCE_FILE_SUFFIXES)
+                        if identity[1] != 0 else None
+                    ),
                 )
             else:
                 result = None

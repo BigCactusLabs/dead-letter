@@ -2,7 +2,7 @@
 title: dead-letter Core Conversion Contract
 doc_type: reference
 status: canonical
-last_updated: 2026-12-29
+last_updated: 2026-12-31
 audience:
   - maintainers
   - contributors
@@ -18,11 +18,11 @@ Canonical contract for the Python conversion API. Part of the [Runtime Contracts
 
 ### `convert(path, *, output=None, options=None) -> ConvertResult`
 
-Converts one `.eml` file.
+Converts one `.eml` file or one Apple Mail [`.emlx` file](#apple-mail-emlx-files).
 
 Rules:
 
-- `path` must have a `.eml` suffix (any case); any other suffix raises `ValueError` instead of returning a failed result.
+- `path`, with symlinks resolved, must have a `.eml` or `.emlx` suffix (any case); any other suffix raises `ValueError` instead of returning a failed result.
 - Writes markdown output unless `dry_run=True`.
 - If `output` is omitted, writes next to source using a slugified subject filename. If the subject slugifies to empty (for example a subject in a non-Latin script with no ASCII decomposition), falls back to the slugified source filename stem, and only then to `email`. A name that Windows reserves for a device (such as `nul` or `com1`) gets a leading `_`, by the rule for attachment filenames: `_nul.md`. An explicit `.md` output path is used as given.
 - A `Subject` with an unsupported or non-text charset decodes as UTF-8 with replacement characters; a malformed RFC 2047 encoded word (unterminated, not base64, or base64 padding without data) is kept as its original text, with the white space next to it, and the valid words around it are still decoded. An unterminated word ends where the next one opens. Raw text beside encoded words is read as UTF-8 and is not changed. Encoded words are decoded once. Neither aborts conversion.
@@ -41,19 +41,20 @@ Rules:
 - After a successful write, `delete_eml=True` compares the current source's device, nonzero inode, size and nanosecond modification time with those observed on the descriptor opened for reading. A mismatch or unavailable identity fails conversion before deletion. The check and unlink are separate operations. Another writer can replace the name between them.
 - If source deletion fails or is refused after writing markdown, the written markdown file is removed and conversion returns failure.
 - `delete_eml` is disabled when `dry_run=True`.
+- `delete_eml=True` never deletes a [`.partial.emlx` source](#emlx-source-handling): the conversion fails without writing.
 - If the source file is missing at conversion time, conversion returns a failed `ConvertResult` instead of raising.
 
 ### `convert_dir(directory, *, output=None, options=None) -> list[ConvertResult]`
 
-Converts all `.eml` files under a directory (recursive).
+Converts all `.eml` and `.emlx` files under a directory (recursive).
 
 Rules:
 
 - Processes files in sorted order.
-- Matches `.eml` suffixes case-insensitively.
+- Matches the two suffixes case-insensitively. An `.emlx` file that cannot be converted, or a `.partial.emlx` file with `delete_eml=True`, is a per-file failure. MCP `convert_directory` and the [framework integrations](integrations.md) list only `.eml` files.
 - Skips symlinked files whose resolved paths escape the requested directory tree.
-- Skips macOS AppleDouble metadata sidecars (`._*.eml` starting with the four-byte AppleDouble magic `00 05 16 07`) without blocking on FIFOs or devices; real email whose literal filename starts with `._` is still converted. Unreadable `._*.eml` entries are kept so they report per-file failures instead of disappearing silently, and zero-inode `._*.eml` entries are kept without probing their header (so real mail is still converted by `convert_dir`, while MCP `convert_directory` reports them as per-file failures). Entries that vanish, become non-regular, or change/escape while probing are dropped without reopening.
-- A `.eml` symlink inside the tree whose resolved target does not end in `.eml`, or an admitted path that encounters a symlink loop before conversion, is reported as a per-file failure (`success=False`) instead of aborting the rest of the directory (symlink loops already present during directory discovery are skipped).
+- Skips macOS AppleDouble metadata sidecars (`._*.eml` and `._*.emlx` files starting with the four-byte AppleDouble magic `00 05 16 07`) without blocking on FIFOs or devices; real email whose literal filename starts with `._` is still converted. Unreadable `._*.eml` entries are kept so they report per-file failures instead of disappearing silently, and zero-inode `._*.eml` entries are kept without probing their header (so real mail is still converted by `convert_dir`, while MCP `convert_directory` reports them as per-file failures). Entries that vanish, become non-regular, or change/escape while probing are dropped without reopening.
+- A `.eml` or `.emlx` symlink inside the tree whose resolved target ends in neither suffix, or an admitted path that encounters a symlink loop before conversion, is reported as a per-file failure (`success=False`) instead of aborting the rest of the directory (symlink loops already present during directory discovery are skipped).
 - Deduplicates in-tree alias paths that resolve to the same source file. The retained path is the file's own path when it is among the candidates, otherwise the alias path that sorts first, so it does not depend on directory listing order or Python version.
 - Does not follow symlinked directories. Skips unreadable directories; a directory whose listing fails partway keeps the entries read before the failure.
 - Returns one `ConvertResult` per file. A missing `directory` raises `FileNotFoundError`, and a path that is not a directory raises `ValueError`.
@@ -67,6 +68,7 @@ Converts one message held in memory and returns the Markdown, structured metadat
 Rules:
 
 - `raw` must be `bytes`; any other type raises `TypeError`.
+- `raw` is one RFC 5322 message, whatever `source_name` ends in. The Apple Mail `.emlx` format is not recognized here or in `convert_stream()`.
 - With the same options, `markdown` is byte for byte what non-deleting `convert()` writes for a file named `source_name`, as long as `include_attachment_payloads` is `False` and `source_name` is already in its cleaned form. With `strip_hidden_text` on, `source_name` is cleaned as described below, while `convert()` uses the name on disk. When `convert()` runs with `delete_eml=True` and `embed_inline_images=True`, it exempts `cid:` images from signature-image stripping while `convert_bytes()` ignores `delete_eml`.
 - Pass `options` or `preset`, not both (`ValueError`). `preset` is shorthand for `ConvertOptions.from_preset(preset)`; an unknown preset raises `ValueError`. With neither, the bare `ConvertOptions()` defaults apply, which equal the `default` preset.
 - `delete_eml`, `dry_run` and `report` are ignored, because nothing is written. The caller's `options` object is not changed.
@@ -96,7 +98,7 @@ Reads one message from a binary stream and converts it. It takes the keyword arg
 
 Converts the files `convert_dir()` would convert, in the same order and with the same results, but yields each `ConvertResult` as soon as its file is done.
 
-- The directory is checked and listed when the function is called, not at the first `next()`: a missing `directory` raises `FileNotFoundError` and a path that is not a directory raises `ValueError` at the call. A directory removed after that gives one failed result per listed file, not an empty iterator. The listing holds paths and file identities, never message content. As in `convert_dir()`, listing opens each `._*.eml` file and reads its first 4 bytes to leave out AppleDouble sidecars, so those probes happen before the first result.
+- The directory is checked and listed when the function is called, not at the first `next()`: a missing `directory` raises `FileNotFoundError` and a path that is not a directory raises `ValueError` at the call. A directory removed after that gives one failed result per listed file, not an empty iterator. The listing holds paths and file identities, never message content. As in `convert_dir()`, listing opens each `._*.eml` and `._*.emlx` file and reads its first 4 bytes to leave out AppleDouble sidecars, so those probes happen before the first result.
 - Each file is converted only when its result is requested. Stopping early (`break`, or `close()` on the iterator) leaves the remaining files unread, unconverted and, with `delete_eml=True`, undeleted.
 - `options` is copied at the call, so later changes to the object have no effect.
 - Every file is pinned to the device and inode seen in the listing and compared with the opened descriptor. A file that was replaced, removed or pointed outside the tree in the meantime is a per-file failure: the new file is neither read nor deleted. An in-place edit of the same file is not detected.
@@ -105,11 +107,11 @@ Converts the files `convert_dir()` would convert, in the same order and with the
 
 ### `convert_to_bundle(path, *, bundle_root, options=None, source_handling="move") -> BundleResult`
 
-Converts one `.eml` file into a self-contained bundle directory.
+Converts one `.eml` or `.emlx` file into a self-contained bundle directory.
 
 Rules:
 
-- `path` must have a `.eml` suffix (any case); any other suffix, or an unsupported `source_handling` value, raises `ValueError`.
+- `path`, with symlinks resolved, must have a `.eml` or `.emlx` suffix (any case); any other suffix, or an unsupported `source_handling` value, raises `ValueError`. So does `"move"` (the default) or `"delete"` with a [`.partial.emlx` source](#emlx-source-handling).
 - Bundle directories are created under `<bundle_root>/<source-stem>` with collision-safe numeric suffixes when needed. A source stem that Windows reserves for a device gets a leading `_`.
 - `message.md` is always the bundle markdown filename.
 - Retained extracted attachments and calendar files are written under `attachments/` when present. Inline signature/tracking assets stripped from the rendered output are omitted; other inline assets are written even when the body does not reference them.
@@ -123,15 +125,84 @@ Rules:
 - Each embedded `message/rfc822` or `message/global` part and each delivery, disposition or feedback report (`message/delivery-status`, `message/global-delivery-status`, `message/disposition-notification`, `message/global-disposition-notification`, `message/feedback-report`) is also rendered as its own section after everything derived from the outer body, interleaved in MIME order and in every `thread_mode`. An attached message uses `## Attached message from {From} ({date}) — {subject}`, without the date or subject when absent, or `## Attached message` when the embedded message has no sender; heading values are whitespace-collapsed, cut at 200 characters and escaped as plain text; its section body is converted with the same options as the outer message (image filtering, `strip_hidden_text`, sanitization, thread handling) and hidden text it strips is counted in the outer message's `stripped_hidden_text` diagnostics. A report uses `## Delivery report`, `## Disposition notification`, or `## Feedback report` followed by a fenced `text` code block of unfolded `Field: value` lines (blocks separated by blank lines, fence longer than any backtick run in the content, control characters removed, Unicode Tags and the other invisible Unicode carriers stripped with header rules when `strip_hidden_text=True` and counted in `stripped_hidden_text`); report sections are bounded per document to at most 10 sections, 64 KiB of report text total, 100 blocks per report, 50 fields per block, 100-character field names and 1,000-character values, appending a plain truncation note naming the saved attachment file when blocks, fields or bytes are omitted. Returned headers, `message/partial`, `message/external-body`, unknown `message/*` parts and reports with no valid field lines stay attachments only. An attached message inside an attached message gets its own section directly after its parent's (at most 16 attached messages per message and 3 levels of nesting). The embedded message's inline `cid:` images are not resolved, and neither attached-message sections nor report sections are pipeline zones or counted in `thread_messages`. `ParsedEmail.embedded_messages` and `ParsedEmail.report_parts` hold the parsed parts.
 - When retained attachments are written, markdown front matter includes relative `attachment_files` entries such as `attachments/logo.png`.
 - The source is opened once without blocking and must be a regular file; a FIFO, device or directory named `.eml` returns a failed `BundleResult` at once.
-- `source_handling="move"` moves the original `.eml` into the bundle root.
+- `source_handling="move"` moves the original source file, name and bytes unchanged, into the bundle root.
 - `source_handling="copy"` writes the bytes that were parsed into the bundle root and leaves the source in place. The copy keeps the access and modification times, permission bits, platform file flags and supported Linux extended attributes (including access ACLs) from that descriptor, skipping Linux extended attributes that exceed the destination filesystem's attribute-size limit (`E2BIG`, `ERANGE`) while still surfacing `ENOSPC`. Because bundle `copy` writes the parsed bytes rather than delegating to Windows `CopyFile2`, Windows NTFS alternate data streams (such as `Zone.Identifier`) are not copied.
-- `source_handling="delete"` removes the source after successful bundle creation and leaves no `.eml` artifact in the bundle.
+- `source_handling="delete"` removes the source after successful bundle creation and leaves no source artifact in the bundle.
 - Before a move or deletion, the converter verifies the source's device, nonzero inode, size and nanosecond modification time as for `delete_eml`. If the check fails, it removes the bundle and reports failure. A writer can still change or replace the source after the check, including during a cross-volume move. Use `source_handling="copy"` when writers can change the source name concurrently.
 - With `source_handling="delete"`, the file of a stripped inline signature image is kept in `attachments/`; see [Inline images when the source is deleted](#inline-images-when-the-source-is-deleted).
 - `source_handling` is the only retained-source control for this API; `ConvertOptions.delete_eml` does not change bundle behavior, including which inline images are kept.
 - In `dry_run=True`, planned bundle paths are returned but no bundle directory, attachments, markdown, or source moves/copies/deletes are performed.
 - If bundle creation fails after filesystem work has started, any partial bundle directory is removed.
 - If the source file is missing at conversion time, conversion returns a failed `BundleResult` instead of raising.
+
+### Apple Mail `.emlx` files
+
+An `.emlx` file holds a line with a decimal byte count, the RFC 5322 message of
+that many bytes, and an XML property list. A `.partial.emlx` file has the same
+layout; Apple Mail uses that name when it has not stored the complete message.
+The format is chosen by the name of the resolved source, never by content.
+`convert()`, `convert_dir()`, `iter_convert_dir()` and `convert_to_bundle()` read
+both. `convert_bytes()`, `convert_stream()`, MCP, the framework integrations and
+`dead-letter watch` read RFC 5322 messages only and do not recognize the format.
+
+Only the declared bytes are parsed, by the same rules as an `.eml` file. Nothing
+outside the source file is read: attachments that Apple Mail keeps in an
+`Attachments` directory beside it are not looked for.
+
+The byte count is ASCII digits, optionally with spaces or tabs around them, on a
+first line of at most 32 bytes with its line break. These errors fail the
+conversion, with a fixed `error` text and this `error_code`:
+
+| `error_code` | Meaning |
+| --- | --- |
+| `emlx_invalid_length` | The first line is missing, too long, zero or not a plain decimal number |
+| `emlx_truncated` | The file holds fewer bytes than the byte count declares |
+
+Problems after the message are only [warnings](quality-diagnostics.md#warning-categories):
+`emlx_metadata_unreadable`, `emlx_trailing_bytes` and, for every `.partial.emlx`
+file, `emlx_partial_content_missing`.
+
+The front matter gets one more key, `source_emlx`. It is untrusted and separate
+from the message: no property list key can change `subject`, `sender` or any other
+field. Every other property list key is ignored, and so is a value of another type
+or out of range.
+
+| Key | From | Value |
+| --- | --- | --- |
+| `partial` | file name | `true` for `.partial.emlx`, otherwise `false`; always present |
+| `flags_raw` | `flags` | The integer, from 0 to 2^63 - 1 |
+| `flags` | `flags` | Names of the set bits below, in bit order; other bits appear only in `flags_raw` |
+| `date_received` | `date-received` | The Unix timestamp as an ISO 8601 UTC time, years 1 to 9999 |
+| `remote_id` | `remote-id` | First 512 characters of the string |
+| `original_mailbox` | `original-mailbox` | First 1,024 characters of the string; it can name the account and server |
+
+| Bit | Name |
+| --- | --- |
+| 0 | `read` |
+| 1 | `deleted` |
+| 2 | `answered` |
+| 4 | `flagged` |
+| 6 | `draft` |
+| 8 | `forwarded` |
+| 21 | `junk` |
+
+The property list is parsed as XML only, never as a binary property list, and
+only up to 1 MiB (1,048,576 bytes). One with entity declarations is refused as
+unreadable. With `strip_hidden_text`, `remote_id` and `original_mailbox` are
+cleaned and counted like header values; a value with nothing left is omitted.
+
+<a id="emlx-source-handling"></a>
+
+A complete `.emlx` source can be deleted or moved by the same rules and checks as
+an `.eml` source. A `.partial.emlx` source is never deleted or moved, because the
+Markdown may lack content that was not stored in it:
+
+- `convert()`, `convert_dir()` and `iter_convert_dir()` with `delete_eml=True` give
+  a failed result for that file with `error_code="delete_partial_emlx_unsupported"`.
+  They do not read it or write output for it. Other files are not affected. With
+  `dry_run=True` nothing is deleted, so the file is converted.
+- `convert_to_bundle()` raises `ValueError` unless `source_handling="copy"`, also
+  with `dry_run=True`.
 
 ### Streaming MBOX conversion
 
@@ -582,7 +653,7 @@ Notes:
 
 - `ConvertResult.attachments` and `BundleResult.attachments` reflect retained attachment output after conversion-time stripping; inline signature/tracking assets stripped from the body are omitted.
 - On success, `bundle` points to the bundle directory and `markdown` points to `bundle/message.md`.
-- On success with `source_handling in {"move", "copy"}`, `source_artifact` points to the retained `.eml` inside the bundle.
+- On success with `source_handling in {"move", "copy"}`, `source_artifact` points to the retained source file (`.eml` or `.emlx`) inside the bundle.
 - On success with `source_handling="delete"`, `source_artifact=None`.
 - On failure, `bundle=None`, `markdown=None`, `source_artifact=None`, and `attachments=[]`.
 - In dry-run mode, planned bundle paths are still returned, but no files are written.

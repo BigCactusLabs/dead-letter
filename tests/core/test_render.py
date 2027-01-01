@@ -1216,7 +1216,7 @@ def test_render_eml_to_markdown_rejects_another_suffix_like_convert(tmp_path: Pa
     source = tmp_path / "mail.txt"
     source.write_bytes(b"Subject: x\n\nbody\n")
     for function in (convert, _pipeline.render_eml_to_markdown):
-        with pytest.raises(ValueError, match="Expected a .eml file: "):
+        with pytest.raises(ValueError, match="Expected a .eml or .emlx file: "):
             function(source)
 
 

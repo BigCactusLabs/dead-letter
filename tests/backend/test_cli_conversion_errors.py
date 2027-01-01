@@ -23,7 +23,7 @@ def test_non_eml_prints_one_error(tmp_path, capsys):
 
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert captured.err == f"notes.txt: conversion_error: Expected a .eml file: {source.resolve()}\n"
+    assert captured.err == f"notes.txt: conversion_error: Expected a .eml or .emlx file: {source.resolve()}\n"
 
 
 def test_directory_reports_each_failed_eml(tmp_path, capsys):

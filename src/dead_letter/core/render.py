@@ -81,6 +81,10 @@ def render_markdown(
     if include_raw_html and raw_html is not None:
         front_matter["raw_html"] = raw_html
 
+    for key, value in (parsed.source_metadata or {}).items():
+        # Untrusted container metadata never replaces a field of the message.
+        front_matter.setdefault(key, value)
+
     head_lines = []
     for zone in threaded.zones:
         if not zone.content.strip():

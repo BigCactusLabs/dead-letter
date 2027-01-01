@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Apple Mail `.emlx` and `.partial.emlx` files convert like `.eml` files in
+  `convert()`, `convert_dir()`, `iter_convert_dir()`, `convert_to_bundle()`,
+  `dead-letter convert` (also with `--stdout` and on directories) and
+  `dead-letter diagnostics`. Directory conversions therefore now include the
+  `.emlx` files they used to skip, and `--delete-eml` deletes complete ones. Front
+  matter has a new `source_emlx` field with the message flags, received date,
+  remote ID and original mailbox from the file's property list. A damaged
+  property list is a warning; a wrong byte count fails with `emlx_invalid_length`
+  or `emlx_truncated`. A `.partial.emlx` source always gets the
+  `emlx_partial_content_missing` warning and is never moved or deleted
+  (`delete_partial_emlx_unsupported`), and Apple Mail's `Attachments` directories
+  are not read. MCP, the framework integrations, `dead-letter watch`, stdin,
+  `convert_bytes()` and `convert_stream()` stay `.eml` only. See
+  [Apple Mail `.emlx` files](docs/reference/contracts-core.md#apple-mail-emlx-files).
 - `dead_letter.integrations` provides adapters for three frameworks, with no new
   core dependency: `DeadLetterConverter` for MarkItDown (also discovered through
   a `markitdown.plugin` entry point when MarkItDown plugins are enabled),

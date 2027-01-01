@@ -157,7 +157,7 @@ CONVERSION_HOOKS: tuple[Hook, ...] = (
     *_hooks(_EPILOGUE, "mime_parse", "mime_parse", {"BytesParser": "stdlib_bytes_parser"}, "parser"),
     *_hooks(_PIPELINE, "mime_parse", "mime_parse", {
         # Own time only is interesting here: MIME work outside the named steps.
-        "parse_eml": "parse_eml",
+        "_parse_source_bytes": "parse_source_bytes",
         "parse_eml_bytes": "parse_eml_bytes",
     }),
     *_hooks(_MIME, "mime_parse", "mime_parse", {

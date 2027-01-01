@@ -2,7 +2,7 @@
 title: Quality Diagnostics
 doc_type: reference
 status: canonical
-last_updated: 2026-12-29
+last_updated: 2026-12-31
 audience:
   - operators
   - maintainers
@@ -13,7 +13,7 @@ scope:
 
 # Quality Diagnostics
 
-`dead-letter` records a summary quality signal for each conversion. [`dead-letter diagnostics`](contracts-cli.md#dead-letter-diagnostics) prints it for one `.eml` file without converting it to disk. MCP `convert_eml_to_bundle` and `get_diagnostics` responses contain a redacted form of the same summary. Report entries for MBOX imports from the CLI or MCP `convert_mbox` include it in full; the `.eml` CLI `--report` and `dead-letter watch` events do not include `diagnostics`.
+`dead-letter` records a summary quality signal for each conversion. [`dead-letter diagnostics`](contracts-cli.md#dead-letter-diagnostics) prints it for one `.eml` or `.emlx` file without converting it to disk. MCP `convert_eml_to_bundle` and `get_diagnostics` responses contain a redacted form of the same summary. Report entries for MBOX imports from the CLI or MCP `convert_mbox` include it in full; the `.eml` CLI `--report` and `dead-letter watch` events do not include `diagnostics`.
 
 MCP responses omit `stripped_images[].reference` and replace each warning `message` with fixed text for its `code`, so image URLs, filenames and parser text do not leak through MCP diagnostic fields. Core diagnostics, `dead-letter diagnostics` and reports keep the full details described below. See [Diagnostics privacy](contracts-mcp.md#diagnostics-privacy).
 
@@ -89,6 +89,9 @@ Warning codes emitted by the pipeline:
 - `empty_visible_html_plain_text_fallback` — the selected HTML body (or an HTML `multipart/alternative` branch beside other body parts) produced no visible Markdown (blank HTML or all content hidden/stripped), so the `text/plain` alternative was rendered instead; escalates confidence to `low` (`review_recommended`)
 - `attached_message_empty_visible_html_plain_text_fallback` — one or more rendered attached (or nested attached) `message/rfc822` sections had an HTML body or branch with no visible Markdown and rendered their `text/plain` alternative instead; preserves the outer body's fields while escalating document confidence to `low` (`review_recommended`)
 - `inline_image_embed_skipped` — with `embed_inline_images=True`, one or more surviving rendered inline `cid:` targets were not embedded as `data:` URIs (disallowed non-raster media type, magic-byte mismatch, undecodable payload, duplicate or ambiguous Content-ID, or per-image/cumulative/repeat/occurrence output budget exceeded); the `cid:` references remain unchanged and recoverable attachment bytes are unaffected (subject to independent image filtering or MIME decode defects)
+- `emlx_metadata_unreadable` — the property list of an Apple Mail [`.emlx` file](contracts-core.md#apple-mail-emlx-files) is missing, malformed, binary or over 1 MiB, or is not a dictionary; the message is converted and front matter `source_emlx` holds only `partial`
+- `emlx_partial_content_missing` — the source is a `.partial.emlx` file, so message content or attachments that Apple Mail did not store in it may be missing. Emitted for every such file; external `Attachments` directories are not read
+- `emlx_trailing_bytes` — an `.emlx` file holds other bytes between the declared message and its property list, or after the property list. They are not converted, so a wrong byte count can also mean that the end of the message is missing; compare the source before deleting it
 - `metadata_truncated` — an address header listed more than 256 mailboxes, held one over 2,000 bytes or more than 64 KiB of them, or `In-Reply-To` or `References` listed more than 128 identifiers, so the structured `metadata` keeps only the first ones or the start of the long one. Emitted only by the Python `convert_bytes()` and `convert_stream()`, which return that metadata; the Markdown is unchanged
 
 Warnings are additive. The pipeline prefers preserving extra content over deleting potentially authored content.

@@ -398,7 +398,7 @@ def test_convert_help_has_groups_and_examples(capsys: pytest.CaptureFixture[str]
     assert "  dead-letter convert -- -file.eml" in lines[lines.index("Examples:"):]
     assert "  dead-letter convert mail.eml --stdout > mail.md" in lines[lines.index("Examples:"):]
     text = " ".join(" ".join(lines).split())
-    assert "Write the Markdown of a single .eml file to stdout as UTF-8, without creating any file" in text
+    assert "Write the Markdown of a single .eml or .emlx file to stdout as UTF-8, without creating any file" in text
     assert "untrusted email content" in text
 
 

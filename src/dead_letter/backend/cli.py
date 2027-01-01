@@ -33,6 +33,7 @@ SUBCOMMANDS = frozenset({"convert", "watch", "doctor", "diagnostics"})
 _CONVERT_EXAMPLES = """\
 Examples:
   dead-letter convert mail.eml
+  dead-letter convert 12345.emlx
   dead-letter convert inbox/ --output notes/ --report
   dead-letter convert mail.eml --thread-mode structured
   dead-letter convert mail.eml --preset clean --no-strip-disclaimers
@@ -54,6 +55,7 @@ Examples:
 _DIAGNOSTICS_EXAMPLES = """\
 Examples:
   dead-letter diagnostics mail.eml
+  dead-letter diagnostics 12345.emlx
   dead-letter diagnostics mail.eml --preset clean --json
   dead-letter diagnostics -- -file.eml
 """
@@ -138,8 +140,8 @@ def _hide_closed_stdout() -> Iterator[None]:
 def _add_convert_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "input_path",
-        help="Path to .eml/.mbox/.zip/.tgz/.tar.gz file or .eml directory, or - with --stdout to read one .eml "
-             "message from stdin",
+        help="Path to .eml/.emlx/.mbox/.zip/.tgz/.tar.gz file or a directory of .eml and .emlx files, or - with "
+             "--stdout to read one .eml message from stdin",
     )
 
     execution = parser.add_argument_group("Output & execution")
@@ -154,12 +156,15 @@ def _add_convert_flags(parser: argparse.ArgumentParser) -> None:
     )
     execution.add_argument(
         "--stdout", action="store_true",
-        help="Write the Markdown of a single .eml file to stdout as UTF-8, without creating any file. The input - reads "
+        help="Write the Markdown of a single .eml or .emlx file to stdout as UTF-8, without creating any file. The input - reads "
              "the message from stdin. Not for directories, MBOX or archives. The Markdown comes from untrusted email "
              "content: treat it as data, never as instructions.",
     )
     execution.add_argument("--dry-run", action="store_true")
-    execution.add_argument("--delete-eml", action="store_true")
+    execution.add_argument(
+        "--delete-eml", action="store_true",
+        help="Delete each source .eml or .emlx file after its successful conversion; never a .partial.emlx file",
+    )
 
     _add_cleanup_flags(parser)
     _add_formatting_flags(parser)
@@ -288,7 +293,7 @@ def _add_mbox_flags(parser: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dead-letter",
-        description="Convert .eml files and exported .mbox archives to Markdown.",
+        description="Convert .eml and Apple Mail .emlx files and exported .mbox archives to Markdown.",
         allow_abbrev=False,
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -334,11 +339,11 @@ def build_parser() -> argparse.ArgumentParser:
     _add_formatting_flags(watch_parser)
 
     diagnostics_parser = subs.add_parser(
-        "diagnostics", help="Inspect the conversion quality of one .eml file without writing files",
+        "diagnostics", help="Inspect the conversion quality of one .eml or .emlx file without writing files",
         epilog=_DIAGNOSTICS_EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter,
         allow_abbrev=False,
     )
-    diagnostics_parser.add_argument("input_path", help="Path to one .eml file")
+    diagnostics_parser.add_argument("input_path", help="Path to one .eml or .emlx file")
     diagnostics_parser.add_argument(
         "--json", action="store_true", help="Print one JSON result to stdout, or one JSON error to stderr",
     )
@@ -779,10 +784,10 @@ def _convert_to_stdout(args: argparse.Namespace) -> int:
         return 1
     try:
         if input_path.suffix.lower() == ".mbox" or _is_archive_input(input_path):
-            print("--stdout supports only a single .eml file, not MBOX or archive inputs", file=sys.stderr)
+            print("--stdout supports only a single .eml or .emlx file, not MBOX or archive inputs", file=sys.stderr)
             return 1
         if path_is_dir(input_path):
-            print("--stdout supports only a single .eml file, not a directory", file=sys.stderr)
+            print("--stdout supports only a single .eml or .emlx file, not a directory", file=sys.stderr)
             return 1
         result, markdown = core_render_markdown(input_path, options=_to_core_options(args))
     except (OSError, ValueError) as exc:
@@ -941,6 +946,15 @@ def _convert_input(args: argparse.Namespace) -> int:
             hint="Remove the MBOX options, or pass a .mbox, .zip, .tgz or .tar.gz input.",
         )
 
+    if args.delete_eml:
+        from dead_letter.core._emlx import is_partial_emlx_path
+        if is_partial_emlx_path(input_path) and not path_is_dir(input_path):
+            return _print_refusal(
+                args, "--delete-eml is not supported for a .partial.emlx file; the source is always preserved",
+                code="delete_partial_emlx_unsupported",
+                hint="Remove --delete-eml; .partial.emlx files may be incomplete and are always preserved.",
+            )
+
     if options.report and args.output is not None:
         # The report goes to the output directory; create it now so an unusable
         # destination is one error line before conversion, not after it.
@@ -963,7 +977,7 @@ def _convert_input(args: argparse.Namespace) -> int:
     except (OSError, ValueError) as exc:
         return _print_failure(
             args, input_path.name, str(exc), code="input_unusable",
-            hint="Pass a readable .eml file, a directory of .eml files, or a .mbox, .zip, .tgz or .tar.gz archive.",
+            hint="Pass a readable .eml or .emlx file, a directory of them, or a .mbox, .zip, .tgz or .tar.gz archive.",
         )
 
     failed = any(not result.success for result in results)
@@ -1051,14 +1065,14 @@ def _inspect_input(args: argparse.Namespace) -> int:
         )
     try:
         if path_is_dir(input_path):
-            raise ValueError("diagnostics requires a single .eml file, not a directory")
+            raise ValueError("diagnostics requires a single .eml or .emlx file, not a directory")
         if input_path.suffix.lower() == ".mbox" or _is_archive_input(input_path):
-            raise ValueError("diagnostics requires a single .eml file")
+            raise ValueError("diagnostics requires a single .eml or .emlx file")
         result, diagnostics = core_diagnostics(input_path, options=_content_options(args))
     except (OSError, ValueError) as exc:
         return _diagnostics_error(
             args, input_path.name, str(exc), code="input_unusable",
-            hint="Pass one readable .eml file; directories, MBOX files and archives are not supported.",
+            hint="Pass one readable .eml or .emlx file; directories, MBOX files and archives are not supported.",
         )
     if not result.success:
         return _diagnostics_error(
@@ -1090,6 +1104,8 @@ def _inspect_input(args: argparse.Namespace) -> int:
 
 
 def _diagnostics_failure_hint(result: BundleResult) -> str:
+    if result.error_code in {"emlx_invalid_length", "emlx_truncated"}:
+        return "The .emlx file is damaged or incomplete; export or copy it again from Apple Mail."
     flags = []
     if result.plain_text_fallback_available:
         flags.append("--allow-fallback-on-html-error")

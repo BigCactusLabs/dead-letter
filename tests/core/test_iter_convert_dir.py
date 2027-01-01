@@ -121,7 +121,7 @@ def test_results_match_convert_dir(root: Path, tmp_path: Path) -> None:
     assert summary(actual, tmp_path / "actual") == summary(expected, tmp_path / "expected")
     failures = [item for item in actual if not item.success]
     assert [item.source.name for item in failures] == ["text.eml"]
-    assert "Expected a .eml file" in (failures[0].error or "")
+    assert "Expected a .eml or .emlx file" in (failures[0].error or "")
     names = [item.source.relative_to(root).as_posix() for item in actual]
     assert len(names) == len(set(names)) == 6
     assert "SECRET" not in "".join(

@@ -309,6 +309,9 @@ class ParsedEmail:
     # Structured address and threading headers with a "truncated" flag, still to be
     # cleaned value by value. None on an attached message and unless asked for.
     raw_header_metadata: dict[str, Any] | None = field(default=None, kw_only=True)
+    # Front matter of the container the message came in, such as ``source_emlx``:
+    # untrusted, and never mixed with the message's own headers.
+    source_metadata: dict[str, Any] | None = field(default=None, kw_only=True)
     _source_resolved: InitVar[bool] = False
 
     def __post_init__(self, _source_resolved: bool) -> None:
@@ -327,6 +330,8 @@ class ParsedEmail:
         self.defects = list(self.defects)
         self.embedded_messages = list(self.embedded_messages)
         self.report_parts = list(self.report_parts)
+        if self.source_metadata is not None:
+            self.source_metadata = dict(self.source_metadata)
 
 
 @dataclass(slots=True)
