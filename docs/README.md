@@ -10,6 +10,8 @@ runtime contracts and historical design notes serve different purposes.
 | Understand the product and convert a first email | [README](../README.md) |
 | Follow tested Markdown, RAG, MCP, Cabinet, and audit workflows | [Conversion recipes](recipes/README.md) |
 | Load email into MarkItDown, LangChain, or LlamaIndex (on `main`, unreleased; not in published `0.6.0`) | [Framework integrations](reference/integrations.md) |
+| Convert Outlook `.msg`, Maildir, Apple Mail `.emlx`/`.mbox`, TNEF, S/MIME, or calendar mail (on `main`, unreleased; not in published `0.6.0`) | [Core conversion contract](reference/contracts-core.md) |
+| Convert an Outlook `.pst` archive with the optional native companion (on `main`, unreleased; not in published `0.6.0`) | [Outlook `.pst` archives](reference/contracts-core.md#outlook-pst-archives) / [`dead-letter-pst`](../packages/dead-letter-pst/README.md) |
 | Convert a Gmail Takeout `.mbox` export locally | [Gmail Takeout / MBOX](reference/gmail-takeout.md) |
 | Move a Takeout export into an Obsidian vault, starting from a synthetic sample | [Takeout to Obsidian](recipes/takeout-to-obsidian.md) |
 | Convert `.eml` files automatically as they arrive in a folder | [`dead-letter watch`](reference/contracts-cli.md#dead-letter-watch) |

@@ -2,7 +2,7 @@
 title: Enterprise Security & Procurement Reference
 doc_type: reference
 status: canonical
-last_updated: 2026-12-29
+last_updated: 2027-01-01
 audience:
   - security
   - procurement
@@ -86,6 +86,17 @@ or filesystem writes outside the requested destination.
   limits ([MBOX Workers](mbox-workers.md)). `dead-letter watch` converts
   one message at a time, bounds its pending queue, and LRU-bounds its
   deduplication memory.
+- **S/MIME, OpenPGP/MIME, AMP, Outlook `.msg`, and TNEF (`winmail.dat`) bounds:**
+  Cryptographic containers preserve original bytes and report `verification: "not_performed"`
+  without claiming signature validity; unreadable encrypted content emits a fixed omission
+  notice and escalates to `state="review_recommended"`, and opaque S/MIME `signed-data`
+  `eContent` unwrapping uses a bounded DER/BER parser. `text/x-amp-html` parts are retained
+  as raw attachments with metadata while rendering static HTML/plain fallback. Pure-Python
+  Outlook `.msg` (MS-CFB/MAPI/RTF) and TNEF (`winmail.dat`) parsers enforce a shared
+  `CompoundBudget` (64 MiB total bytes, 16 MiB RTF decompression, 4,096 compound parts,
+  nesting depth 3, 16 embedded messages across MIME forwards and compound containers);
+  external file/URL attachment references and OLE storage objects are never opened, and
+  `.msg` sources are never deleted (`delete_msg_unsupported`).
 - **Outlook `.pst` process isolation:** The optional native reader
   `dead_letter_pst` runs only in short-lived worker processes, never in the
   calling process. Workers have a time limit, optional CPU, memory and output

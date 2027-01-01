@@ -432,9 +432,13 @@ refused, and in `preserve`, `mboxrd` and `mboxo` modes a top-level
 length-framed archives. Folded continuation text containing `Content-Length:`
 is not a new storage header. That refusal is archive-fatal because continuing
 could misidentify body text as additional messages. Unknown postmark
-syntaxes, unsupported compressed formats, live mail spools, PST/MSG and Apple
-Mail bundle directories are outside this slice. ZIP/TGZ support is described
-[above](#compressed-input). See
+syntaxes, unsupported compressed formats, and live mail spools are outside this
+slice. Outlook `.msg` files, Outlook `.pst` archives, and Apple Mail `.mbox`
+directory packages have separate paths documented in
+[Outlook `.msg` files](contracts-core.md#outlook-msg-files),
+[Outlook `.pst` archives](contracts-core.md#outlook-pst-archives), and
+[Apple Mail `.mbox` directories](contracts-cli.md#apple-mail-mbox-directories).
+ZIP/TGZ support is described [above](#compressed-input). See
 the [implementation history](https://github.com/BigCactusLabs/dead-letter/blob/v0.4.12/docs/project/2026-09-18-mbox-ingestion.md).
 
 ### Content-Length framing: mboxcl and mboxcl2
