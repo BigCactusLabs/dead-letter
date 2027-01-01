@@ -3028,7 +3028,7 @@ def _write_attachment_parts(
 
 
 def _iter_tree_entries(root: Path) -> Generator[Path, None, None]:
-    """Yield every entry below ``root`` lazily, without following directory symlinks.
+    """Yield every entry below ``root`` lazily, without following directory symlinks or junctions.
 
     Each directory's entries are read one at a time from an open
     ``os.scandir`` iterator, so a consumer that stops early does not read
@@ -3055,7 +3055,8 @@ def _iter_tree_entries(root: Path) -> Generator[Path, None, None]:
                     break
                 path = directory / entry.name
                 try:
-                    if entry.is_dir(follow_symlinks=False):
+                    # A Windows junction is a directory link that is_dir() reports as a directory.
+                    if entry.is_dir(follow_symlinks=False) and not entry.is_junction():
                         subdirectories.append(path)
                 except OSError:
                     pass

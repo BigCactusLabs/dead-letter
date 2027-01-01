@@ -32,18 +32,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `convert_bytes()` and `convert_stream()` stay `.eml` only. See
   [Apple Mail `.emlx` files](docs/reference/contracts-core.md#apple-mail-emlx-files).
 - `dead-letter convert` and `convert_mbox()` accept an Apple Mail `.mbox` export
-  package, the directory that **Export Mailbox** writes, with bundles, workers,
-  resume and reports as for a flat `.mbox`. Records name the package in
-  `source_mbox.archive` and carry `source_mbox.package: apple_mail`; the default
-  output is `<Name>.markdown` beside the package. The inner `mbox` must be a
-  regular file (`apple_mail_unsafe_package`) and is checked for replacement
-  between classification and conversion. An Apple Mail store of `.emlx` files
-  named `*.mbox` converts in directory mode; it requires `--output` outside it
-  (`apple_mail_output_required`, `apple_mail_output_inside_source`) and
-  refuses `--delete-eml`; a directory with both layouts is refused
-  (`apple_mail_ambiguous`), and any other directory named `*.mbox` converts as
-  an ordinary directory instead of failing. MCP `convert_mbox` still accepts
-  flat `.mbox` files only. See
+  package (including a symlink named `*.mbox` to one), the directory that
+  **Export Mailbox** writes, with bundles, workers, resume and reports as for a
+  flat `.mbox`. Records name the package in `source_mbox.archive` and carry
+  `source_mbox.package: apple_mail`; the default output is `<Name>.markdown`
+  beside the package. The inner `mbox` must be a regular file
+  (`apple_mail_unsafe_package`) and is checked for replacement between
+  classification and conversion. An Apple Mail store of `.emlx` files named
+  `*.mbox` (or reached through a `*.mbox` symlink) converts in directory mode;
+  it requires `--output` outside it (`apple_mail_output_required`,
+  `apple_mail_output_inside_source`) and refuses `--delete-eml`. A directory
+  with both layouts is refused (`apple_mail_ambiguous`), an unreadable
+  directory inside one fails with `input_unusable`, and any other directory
+  named `*.mbox` converts `.eml` files as an ordinary directory instead of
+  failing. MCP `convert_mbox` still accepts flat `.mbox` files only. See
   [Apple Mail `.mbox` directories](docs/reference/contracts-cli.md#apple-mail-mbox-directories).
 - `dead_letter.integrations` provides adapters for three frameworks, with no new
   core dependency: `DeadLetterConverter` for MarkItDown (also discovered through

@@ -99,8 +99,11 @@ bytes match a non-resumed import of the same member.
 The journal binds the resolved path of the inner `mbox` file, its size and its
 SHA-256, plus the package kind and name. Exporting the mailbox again with other
 contents, renaming the package, or importing the inner file under another name
-into the same output is `mbox_resume_mismatch`. An inner file replaced after the
-package was classified is `mbox_resume_conflict`.
+into the same output is `mbox_resume_mismatch`. An inner file that is replaced,
+removed or turned into a link or special file after the package was classified is
+`mbox_resume_conflict`, also while it is being fingerprinted or framed; the
+replacement's SHA-256 never enters the journal. An inner file that is not a valid
+MBOX stream is still `mbox_archive_error`.
 
 ## Source and conversion identity
 

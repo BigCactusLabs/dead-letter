@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import io
 import os
 import sys
@@ -14,7 +15,7 @@ import yaml
 from mcp.server.mcpserver.exceptions import ToolError
 
 from dead_letter.backend import mcp_server
-from dead_letter.core import apple_mail, mbox_resume
+from dead_letter.core import _pipeline, apple_mail, mbox, mbox_resume
 from dead_letter.core import mbox_import as importer
 from dead_letter.core.apple_mail import (
     AppleMailMboxClassification,
@@ -100,9 +101,11 @@ def test_export_package_never_opens_metadata(tmp_path: Path, monkeypatch: pytest
     opened: list[str] = []
     real_os_open, real_io_open = os.open, io.open
 
-    def os_open(path: Any, *args: Any, **kwargs: Any) -> int:
-        opened.append(os.path.basename(os.fspath(path)))
-        return real_os_open(path, *args, **kwargs)
+    def os_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        # Directories are listed through descriptors; only files count here.
+        if not flags & getattr(os, "O_DIRECTORY", 0):
+            opened.append(os.path.basename(os.fspath(path)))
+        return real_os_open(path, flags, *args, **kwargs)
 
     def io_open(path: Any, *args: Any, **kwargs: Any) -> Any:
         if not isinstance(path, int):
@@ -285,7 +288,7 @@ def test_rejected_records_keep_package_provenance(tmp_path: Path, path: str) -> 
     assert (rejected.mbox["archive"], rejected.mbox["package"]) == ("Foo.mbox", "apple_mail")
 
 
-@pytest.mark.parametrize("path", ["in-process", "resume"])
+@pytest.mark.parametrize("path", ["in-process", *RESUMED])
 def test_framing_errors_name_the_package_only(tmp_path: Path, path: str) -> None:
     source = package(tmp_path, data=b"not a postmark\n")
     [result] = run(source, **PATHS[path])
@@ -470,3 +473,313 @@ def test_mcp_still_rejects_an_export_package(tmp_path: Path) -> None:
     with pytest.raises(ToolError, match="not a regular file"):
         mcp_server.convert_mbox(path=str(source), output_directory=str(tmp_path / "out"))
     assert not (tmp_path / "out").exists()
+
+
+# Changes between two looks at the tree ------------------------------------
+
+
+needs_dir_fd = pytest.mark.skipif(not apple_mail._USE_DIR_FD, reason="needs directory descriptors")
+BOTH_LISTINGS = pytest.mark.parametrize("dir_fd", [pytest.param(True, marks=needs_dir_fd), False], ids=["fd", "path"])
+
+
+def _same(listed: Any, directory: Path) -> bool:
+    """Whether a scandir() argument, a path or a descriptor, is ``directory``."""
+    return directory.is_dir() and os.path.samestat(os.stat(listed), os.stat(directory))
+
+
+class _Entry:
+    """A DirEntry whose answers can be overridden."""
+
+    def __init__(self, entry: Any, **answers: Any) -> None:
+        self._entry, self._answers = entry, answers
+
+    def __getattr__(self, name: str) -> Any:
+        return self._answers.get(name) or getattr(self._entry, name)
+
+
+class _Listing:
+    """An os.scandir() result over any iterator."""
+
+    def __init__(self, entries: Any) -> None:
+        self._entries = iter(entries)
+
+    def __enter__(self) -> _Listing:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        pass
+
+    def __iter__(self) -> _Listing:
+        return self
+
+    def __next__(self) -> Any:
+        return next(self._entries)
+
+
+@BOTH_LISTINGS
+@pytest.mark.parametrize("when", ["open", "read"])
+@pytest.mark.parametrize("inner", [False, True], ids=["store", "ambiguous"])
+def test_an_unreadable_directory_fails_the_classification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dir_fd: bool, when: str, inner: bool,
+) -> None:
+    source = package(tmp_path, "INBOX.mbox")
+    if not inner:
+        (source / "mbox").unlink()
+    put(source / "Messages" / "1.emlx", emlx())
+    monkeypatch.setattr(apple_mail, "_USE_DIR_FD", dir_fd)
+    real = os.scandir
+
+    def broken() -> Any:
+        raise OSError(errno.EIO, "I/O error")
+        yield
+
+    def scandir(listed: Any) -> Any:
+        if not _same(listed, source / "Messages"):
+            return real(listed)
+        if when == "open":
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return _Listing(broken())
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "scandir", scandir)
+        with pytest.raises(OSError):
+            classify_apple_mail_mbox(source)
+    assert classify_apple_mail_mbox(source).kind == ("ambiguous" if inner else "mail_store")
+
+
+@needs_symlinks
+@BOTH_LISTINGS
+def test_an_escaping_link_target_is_never_inspected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dir_fd: bool,
+) -> None:
+    outside = put(tmp_path.resolve() / "outside" / "1.emlx", emlx())
+    source = package(tmp_path)
+    (source / "escape.emlx").symlink_to(outside)
+    monkeypatch.setattr(apple_mail, "_USE_DIR_FD", dir_fd)
+    real, inspected = os.stat, []
+
+    def stat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        info = real(path, *args, **kwargs)
+        inspected.append((info.st_dev, info.st_ino))
+        return info
+
+    secret = real(outside)
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "stat", stat)
+        assert not apple_mail._contains_emlx(source)
+    assert (secret.st_dev, secret.st_ino) not in inspected
+    # A link that stays in the tree still leads to a message.
+    put(source / "Messages" / "2.emlx", emlx())
+    (source / "escape.emlx").unlink()
+    (source / "inside").symlink_to(source / "Messages" / "2.emlx")
+    assert apple_mail._is_store_message(source / "inside", source)
+
+
+@needs_symlinks
+@BOTH_LISTINGS
+def test_a_queued_directory_replaced_by_a_link_is_not_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dir_fd: bool,
+) -> None:
+    outside = put(tmp_path.resolve() / "outside" / "1.emlx", emlx()).parent
+    source = package(tmp_path)
+    queued = source / "Messages"
+    queued.mkdir()
+    monkeypatch.setattr(apple_mail, "_USE_DIR_FD", dir_fd)
+    real, listings = os.scandir, []
+
+    def swapping(entries: Any) -> Any:
+        with entries:
+            yield from entries
+        queued.rename(tmp_path / "moved")
+        queued.symlink_to(outside, target_is_directory=True)
+
+    def scandir(listed: Any) -> Any:
+        listings.append(_same(listed, outside))
+        return _Listing(swapping(real(listed))) if len(listings) == 1 else real(listed)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "scandir", scandir)
+        with pytest.raises(OSError):
+            apple_mail._contains_emlx(source)
+    assert listings == [False]
+
+
+def test_directory_conversion_does_not_enter_junctions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    put(tmp_path / "junction" / "1.eml", message(1))
+    put(tmp_path / "ordinary" / "2.eml", message(2))
+    real = os.scandir
+
+    def scandir(path: Any) -> Any:
+        with real(path) as entries:
+            return _Listing([
+                _Entry(entry, is_junction=lambda name=entry.name: name == "junction") for entry in entries
+            ])
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    listed = {path.relative_to(tmp_path).as_posix() for path in _pipeline._iter_tree_entries(tmp_path)}
+    assert listed == {"junction", "ordinary", "ordinary/2.eml"}
+
+
+@pytest.mark.parametrize("inode", [0, None], ids=["zero", "usable"])
+def test_a_sidecar_without_an_inode_number_counts_as_a_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, inode: int | None,
+) -> None:
+    source = package(tmp_path)
+    sidecar = put(source / "._1.emlx", APPLEDOUBLE)
+    monkeypatch.setattr(apple_mail, "_USE_DIR_FD", False)
+    real = os.lstat
+
+    def lstat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        info = real(path, *args, **kwargs)
+        if inode is None or Path(path) != sidecar:
+            return info
+        return os.stat_result((info.st_mode, inode, *info[2:]))
+
+    def probe(path: Path) -> bool:
+        assert inode is None, "opened a file whose identity cannot be checked"
+        return True
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "lstat", lstat)
+        patched.setattr(apple_mail, "is_appledouble_sidecar", probe)
+        assert apple_mail._contains_emlx(source) is (inode == 0)
+
+
+@needs_symlinks
+def test_bound_open_refuses_a_link_without_nofollow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = put(tmp_path.resolve() / "real", stream(1))
+    info = real.stat()
+    signature = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
+    link = tmp_path.resolve() / "link"
+    link.symlink_to(real)
+    monkeypatch.setattr(os, "O_NOFOLLOW", 0)
+    mbox._open_bound_source(real, signature).close()
+    with pytest.raises(MboxFormatError, match="changed during import"):
+        mbox._open_bound_source(link, signature)
+    # Also when the link appears between the check and the open.
+    with monkeypatch.context() as patched:
+        real_open = os.open
+
+        def swapped(path: Any, *args: Any, **kwargs: Any) -> int:
+            real.rename(tmp_path / "moved")
+            real.symlink_to(tmp_path / "moved")
+            return real_open(path, *args, **kwargs)
+
+        patched.setattr(os, "open", swapped)
+        with pytest.raises(MboxFormatError, match="changed during import"):
+            mbox._open_bound_source(real, signature)
+
+
+SWAPS = ["file", "missing", pytest.param("link", marks=needs_symlinks), pytest.param("fifo", marks=needs_fifo)]
+
+
+def _replace(inner: Path, kind: str) -> None:
+    inner.rename(inner.parent.parent / "admitted")
+    if kind == "file":
+        inner.write_bytes(stream(body="Else"))
+    elif kind == "link":
+        inner.symlink_to(inner.parent.parent / "admitted")
+    elif kind == "fifo":
+        os.mkfifo(inner)
+
+
+@pytest.mark.parametrize("when", ["classified", "framing"])
+@pytest.mark.parametrize("kind", SWAPS)
+@pytest.mark.parametrize("path", RESUMED)
+def test_resume_reports_any_replacement_as_a_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str, kind: str, when: str,
+) -> None:
+    source = package(tmp_path)
+    if when == "classified":
+        _swap_after_classification(monkeypatch, lambda inner: _replace(inner, kind))
+    else:
+        real = mbox._open_bound_source
+
+        def opening(path: Path, signature: Any) -> Any:
+            _replace(path, kind)
+            return real(path, signature)
+
+        monkeypatch.setattr(mbox, "_open_bound_source", opening)
+    assert _only_error(run(source, **PATHS[path])) == "mbox_resume_conflict"
+    assert not list(tmp_path.rglob("*.md"))
+
+
+@pytest.mark.parametrize("path", RESUMED)
+def test_resume_never_fingerprints_a_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str,
+) -> None:
+    source = package(tmp_path)
+    inner, admitted = source / "mbox", tmp_path / "admitted"
+    other = put(tmp_path / "other", stream(body="Else"))
+    real = mbox_resume._digest
+
+    def swapped(target: Path, **kwargs: Any) -> tuple[int, str]:
+        if target != inner:
+            return real(target, **kwargs)
+        inner.rename(admitted)
+        other.rename(inner)
+        try:
+            return real(target, **kwargs)
+        finally:
+            inner.rename(other)
+            admitted.rename(inner)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(mbox_resume, "_digest", swapped)
+        assert _only_error(run(source, **PATHS[path])) == "mbox_resume_conflict"
+    assert not (tmp_path / "Foo.markdown").exists()
+    # No journal was bound to the other bytes, so the real import can start.
+    assert [result.success for result in run(source, **PATHS[path])] == [True] * 3
+
+
+# Linked packages ----------------------------------------------------------
+
+
+@needs_symlinks
+def test_a_link_named_mbox_names_the_package(tmp_path: Path) -> None:
+    root = tmp_path.resolve()
+    target = package(tmp_path, "Other")
+    (root / "links").mkdir()
+    link = root / "links" / "Work.mbox"
+    link.symlink_to(target, target_is_directory=True)
+    found = classify_apple_mail_mbox(link)
+    assert (found.kind, found.package_root, found.label) == ("export_package", target, link)
+    assert found.default_output == root / "links" / "Work.markdown"
+    before = tree(target)
+    results = run(link)
+    assert [result.source for result in results] == [f"Work.mbox#message-{n:08d}" for n in (1, 2, 3)]
+    assert all(result.mbox is not None and result.mbox["archive"] == "Work.mbox" for result in results)
+    assert all(result.output is not None and result.output.parent == found.default_output for result in results)
+    for output in (link, link / "out", target / "out"):
+        with pytest.raises(AppleMailMboxError) as caught:
+            run(link, output=output)
+        assert caught.value.code == "apple_mail_output_inside_source"
+    assert tree(target) == before
+    # A target with its own *.mbox name keeps it.
+    named = target.rename(root / "Real.mbox")
+    link.unlink()
+    link.symlink_to(named, target_is_directory=True)
+    assert classify_apple_mail_mbox(link).label == named
+
+
+@needs_symlinks
+def test_a_link_named_mbox_to_a_store_is_refused(tmp_path: Path) -> None:
+    put(tmp_path / "Other" / "Messages" / "1.emlx", emlx())
+    (tmp_path / "INBOX.mbox").symlink_to(tmp_path / "Other", target_is_directory=True)
+    assert classify_apple_mail_mbox(tmp_path / "INBOX.mbox").kind == "mail_store"
+    with pytest.raises(ValueError, match="convert_dir"):
+        run(tmp_path / "INBOX.mbox")
+
+
+# Store output -------------------------------------------------------------
+
+
+def test_mirrors_into_store_compares_identity(tmp_path: Path) -> None:
+    root = tmp_path.resolve()
+    store = root / "Mail" / "INBOX.mbox"
+    put(store / "INBOX.mbox" / "1.emlx", emlx())
+    assert apple_mail.mirrors_into_store(store, root / "Mail")
+    assert not apple_mail.mirrors_into_store(store, root)
+    assert not apple_mail.mirrors_into_store(store, root / "missing")
+    if (root / "MAIL").exists():
+        assert apple_mail.mirrors_into_store(store, root / "MAIL")

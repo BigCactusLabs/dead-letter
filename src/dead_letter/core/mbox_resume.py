@@ -32,6 +32,10 @@ _HEX = re.compile(r"[0-9a-f]{64}\Z")
 _NO_LINK_ERRNOS = frozenset(
     getattr(errno, name) for name in ("EPERM", "ENOTSUP", "EOPNOTSUPP", "EXDEV") if hasattr(errno, name)
 )
+# What opening or inspecting a missing, replaced or linked source reports.
+_REPLACED_ERRNOS = frozenset(
+    getattr(errno, name) for name in ("ENOENT", "ENOTDIR", "ELOOP", "EMLINK") if hasattr(errno, name)
+)
 
 
 class MboxResumeError(ValueError):
@@ -117,6 +121,7 @@ def _sync_directory(path: Path) -> None:
 
 def _digest(
     path: Path, *, sync: bool = False, check: Callable[[], None] | None = None,
+    expected_signature: tuple[int, int, int, int] | None = None,
 ) -> tuple[int, str]:
     flags = (os.O_RDWR if sync else os.O_RDONLY) | getattr(os, "O_NOFOLLOW", 0)
     flags |= getattr(os, "O_NONBLOCK", 0)
@@ -140,6 +145,8 @@ def _digest(
             )
         if not _same_file_identity(before, opened):
             raise _conflict("Resume artifact changed while opening")
+        if expected_signature is not None and _signature(opened) != expected_signature:
+            raise _conflict("MBOX changed before fingerprinting")
         if check is None:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         else:
@@ -870,7 +877,9 @@ def convert_mbox_resumable(
     never shares a journal with a flat import of the same file.
     ``expected_signature`` is the file identity admitted at classification.
     """
-    from dead_letter.core.mbox import MboxFormatError, _frame_mbox, _raise_if_cancelled
+    from dead_letter.core.mbox import (
+        MboxFormatError, _BoundSourceChangedError, _frame_mbox, _raise_if_cancelled,
+    )
     from dead_letter.core.mbox_import import MboxConversion, _convert_record
     from dead_letter.core.mbox_isolation import MboxBudgetError, convert_record_isolated
 
@@ -893,20 +902,42 @@ def convert_mbox_resumable(
             value["package"] = package
         return value
 
+    admitted = expected_signature is not None
+
+    def source_signature() -> tuple[int, ...]:
+        if not admitted:
+            return _signature(source.stat())
+        try:
+            info = source.lstat()
+        except OSError as exc:
+            if exc.errno in _REPLACED_ERRNOS:
+                raise _conflict("MBOX was removed or replaced since it was admitted") from exc
+            raise
+        if not stat.S_ISREG(info.st_mode) or source.is_junction():
+            raise _conflict("MBOX was replaced by a link or special file")
+        return _signature(info)
+
     try:
         _raise_if_cancelled(cancel_requested)
-        before = _signature(source.stat())
+        before = source_signature()
         if expected_signature is not None and before != expected_signature:
             raise _conflict("MBOX changed before fingerprinting")
         reused = None
         if staged is not None and archive is not None and staged.signature == before:
             reused = _staged_digest(source, staged)
         if reused is None:
-            size, digest = _digest(source, check=lambda: _raise_if_cancelled(cancel_requested))
+            try:
+                size, digest = _digest(
+                    source, check=lambda: _raise_if_cancelled(cancel_requested), expected_signature=expected_signature,
+                )
+            except OSError as exc:
+                if admitted and exc.errno in _REPLACED_ERRNOS:
+                    raise _conflict("MBOX changed while fingerprinting") from exc
+                raise
         else:
             size, digest = reused
             expected_signature = cast(StagedDigest, staged).signature
-        if _signature(source.stat()) != before:
+        if source_signature() != before:
             raise _conflict("MBOX changed while fingerprinting")
         conversion = asdict(options)
         conversion.pop("report", None)  # A report can be added/rebuilt without reconversion.
@@ -920,7 +951,7 @@ def convert_mbox_resumable(
             contract["package"] = package
             contract["package_label"] = label_path.name
         with ResumeJournal(root, contract, bundles=bundles) as journal:
-            if _signature(source.stat()) != before:
+            if source_signature() != before:
                 raise _conflict("MBOX changed before framing")
             if timeout_seconds is not None and workers > 1:
                 yield from _convert_parallel(
@@ -992,13 +1023,18 @@ def convert_mbox_resumable(
                                 journal.failed(identity, result.error)
                         result.recovery = {"status": outcome, "attempt": attempt}
                         yield result
-            if _signature(source.stat()) != before:
+            if source_signature() != before:
                 raise _conflict("MBOX changed during resumed import")
     except (MboxResumeError, MboxBudgetError) as exc:
         yield MboxConversion(label_path.name, None, False, error={
             "code": exc.code, "message": exc.message, "stage": "resume",
         })
     except MboxFormatError as exc:
+        if admitted and isinstance(exc, _BoundSourceChangedError):
+            yield MboxConversion(label_path.name, None, False, error={
+                "code": "mbox_resume_conflict", "message": str(exc), "stage": "resume",
+            })
+            return
         # Fixed framing text, reported as the non-resume path does.
         message = str(exc).replace(str(source), label_path.name)
         if archive is not None:

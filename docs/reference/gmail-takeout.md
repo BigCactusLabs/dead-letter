@@ -12,8 +12,9 @@ when working from a development checkout.
 The CLI and Python read a flat `.mbox` file, a compressed Takeout ZIP/TGZ, or an
 [Apple Mail `.mbox` export package](#apple-mail-export-packages), which is a
 directory. The MCP server has a bounded [`convert_mbox` tool](#mcp-bounded-convert_mbox) for
-one small flat `.mbox` file and accepts neither of the others. `dead-letter watch` and recursive directory conversion
-are EML-only. No Google login, API key, or hosted email processing is needed.
+one small flat `.mbox` file and accepts neither of the others. Recursive directory
+conversion reads `.eml` and `.emlx` files, and `dead-letter watch` reads `.eml`
+files only. No Google login, API key, or hosted email processing is needed.
 
 ## Convert an export
 
@@ -58,7 +59,7 @@ name the package: `source_mbox.archive` is `Work.mbox` and `source_mbox.package`
 is `apple_mail`. Output goes to `Work.markdown/` beside the package unless
 `--output` names another directory; a destination inside the package is refused.
 The package is only read, and its `table_of_contents` and property lists are
-never opened.
+never opened. Every directory in the package must be readable.
 
 A mailbox directory from `~/Library/Mail` is not an export. It holds `.emlx`
 files and converts in directory mode, with a required `--output` outside it. See

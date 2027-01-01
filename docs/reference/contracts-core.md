@@ -56,7 +56,7 @@ Rules:
 - Skips macOS AppleDouble metadata sidecars (`._*.eml` and `._*.emlx` files starting with the four-byte AppleDouble magic `00 05 16 07`) without blocking on FIFOs or devices; real email whose literal filename starts with `._` is still converted. Unreadable `._*.eml` entries are kept so they report per-file failures instead of disappearing silently, and zero-inode `._*.eml` entries are kept without probing their header (so real mail is still converted by `convert_dir`, while MCP `convert_directory` reports them as per-file failures). Entries that vanish, become non-regular, or change/escape while probing are dropped without reopening.
 - A `.eml` or `.emlx` symlink inside the tree whose resolved target ends in neither suffix, or an admitted path that encounters a symlink loop before conversion, is reported as a per-file failure (`success=False`) instead of aborting the rest of the directory (symlink loops already present during directory discovery are skipped).
 - Deduplicates in-tree alias paths that resolve to the same source file. The retained path is the file's own path when it is among the candidates, otherwise the alias path that sorts first, so it does not depend on directory listing order or Python version.
-- Does not follow symlinked directories. Skips unreadable directories; a directory whose listing fails partway keeps the entries read before the failure.
+- Does not follow symlinked directories or Windows junctions. Skips unreadable directories; a directory whose listing fails partway keeps the entries read before the failure.
 - Returns one `ConvertResult` per file. A missing `directory` raises `FileNotFoundError`, and a path that is not a directory raises `ValueError`.
 - In directory mode with `output` set, source-relative subdirectories are mirrored under output root.
 - `output` is always a directory, even when a component ends in `.md`; output subdirectories are created only when a file is written, so `dry_run=True` creates nothing.
@@ -277,15 +277,29 @@ its [cancellation limits](contracts-mcp.md#mcp-server-dead_letterbackendmcp_serv
 
 Apple Mail uses a directory named `<Name>.mbox` for two different layouts.
 `convert_mbox()` classifies such a directory with
-`dead_letter.core.apple_mail.classify_apple_mail_mbox()`, in this order:
+`dead_letter.core.apple_mail.classify_apple_mail_mbox()` when the path it is
+given or the directory that path resolves to is named `*.mbox` (any case). A
+symlink `INBOX.mbox` to a directory `Other` is therefore classified too. If only
+the link has such a name, the link's name replaces `<Name>.mbox` below and the
+default output is beside the link; otherwise the resolved directory's name is
+used. Every check applies to the resolved directory, whichever way it is spelled.
+
+The classification works in this order:
 
 1. An entry named exactly `mbox` is inspected. A subdirectory of that name is
    ordinary content. A symlink, junction or special file, or a file that changes
    while it is opened, raises `AppleMailMboxError` with code
    `apple_mail_unsafe_package`; it is never followed.
 2. The tree is searched for one `.emlx` file, `.partial.emlx` included, without
-   entering linked directories. Links that leave the directory and AppleDouble
-   `._*` sidecars do not count.
+   entering symlinked directories or junctions. Links that leave the directory do
+   not count, and their targets are never inspected. AppleDouble `._*` sidecars do
+   not count either, except on a filesystem that reports inode `0`: there a
+   `._*.emlx` file is not opened to look for the AppleDouble magic and counts as a
+   message, as in `convert_dir()`.
+
+A directory in the tree that cannot be listed, or that is replaced during the
+search, raises `OSError`. Skipping it could take a mail store for an ordinary
+directory.
 
 | `kind` | Inner `mbox` file | `.emlx` files | `convert_mbox()` |
 | --- | --- | --- | --- |
@@ -309,8 +323,9 @@ workers and resume, and `unescape` still defaults to `"preserve"`:
   code `apple_mail_output_inside_source` before anything is created.
 - The device, inode, size and modification time of the inner file are recorded at
   classification and required of every later open, which also refuses links and
-  special files. A replaced file ends the import with `mbox_archive_error`, or
-  `mbox_resume_conflict` with resume.
+  special files. A file that was replaced, removed or turned into a link or special
+  file ends the import with `mbox_archive_error`, or `mbox_resume_conflict` with
+  resume. Content that cannot be framed is `mbox_archive_error` in both cases.
 - `resume=True` binds the inner file's path, size and SHA-256 together with the
   package name, so a package and a flat import of its inner file never share a
   journal. See [Resumable MBOX imports](mbox-resume.md).

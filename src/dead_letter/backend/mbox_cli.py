@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from time import monotonic
-from typing import Any, Literal, ParamSpec
+from typing import TYPE_CHECKING, Any, Literal, ParamSpec
 
 from dead_letter.backend._report_publish import (
     RECOVERY_INDEX as _RECOVERY_INDEX,
@@ -21,13 +21,16 @@ from dead_letter.backend._report_publish import (
 )
 from dead_letter.backend.cli import _APPLE_MAIL_HINTS, _format_json, _print_json_error, _printable_line, _suppress_json_logging
 from dead_letter.backend.filesystem import resolve_path
-from dead_letter.core.apple_mail import AppleMailMboxError
+from dead_letter.core.apple_mail import AppleMailMboxError, ensure_output_outside_package
 from dead_letter.core.mbox import MboxLimits, UnescapeMode
-from dead_letter.core.mbox_import import convert_mbox
+from dead_letter.core.mbox_import import _convert_mbox, convert_mbox
 from dead_letter.core.mbox_archive import _convert_mbox_archive
 from dead_letter.core.mbox_isolation import MboxBudgetError, resolve_workers
 from dead_letter.core.stream_report import StreamingReport
 from dead_letter.core.types import ConvertOptions
+
+if TYPE_CHECKING:
+    from dead_letter.core.apple_mail import AppleMailMboxClassification
 
 P = ParamSpec("P")
 
@@ -134,7 +137,9 @@ def run_mbox(
     resume: bool = False,
     json_output: bool = False,
     preset: str | None = None,
+    apple_mail_package: AppleMailMboxClassification | None = None,
 ) -> int:
+    """Run one import. ``apple_mail_package`` is the export package the caller admitted."""
     if resume and (archive_input or options.dry_run):
         if json_output:
             _print_json_error(
@@ -144,10 +149,26 @@ def run_mbox(
         else:
             print("MBOX resume does not support dry runs or compressed input", file=sys.stderr)
         return 1
-    root = (
-        resolve_path(Path(output).expanduser()) if output is not None
-        else resolve_path(Path(source).expanduser()).with_suffix(".markdown")
+    if output is not None:
+        root = resolve_path(Path(output).expanduser())
+    elif apple_mail_package is not None:
+        root = resolve_path(apple_mail_package.default_output)
+    else:
+        root = resolve_path(resolve_path(Path(source).expanduser()).with_suffix(".markdown"))
+    package_root = (
+        apple_mail_package.package_root if apple_mail_package is not None
+        else resolve_path(Path(source).expanduser())
     )
+    if not archive_input and os.path.isdir(package_root):
+        # Before the report and interrupt handling below, which writes to root.
+        try:
+            root = ensure_output_outside_package(package_root, root)
+        except AppleMailMboxError as exc:
+            if json_output:
+                _print_json_error(exc.code, _APPLE_MAIL_HINTS[exc.code])
+            else:
+                print(f"MBOX import failed: {exc}", file=sys.stderr)
+            return 1
     started = monotonic()
     # Single immutable state tuple committed in one assignment per record so an
     # async KeyboardInterrupt never splits counts, samples, and recovery totals:
@@ -233,12 +254,21 @@ def run_mbox(
             worker_count = resolve_workers(workers, worker_mode=timeout_seconds is not None)
             convert = _convert_mbox_archive if archive_input else convert_mbox
             archive_options: dict[str, Any] = dict(member=member, staging_dir=staging_dir, archive_summary=archive_summary) if archive_input else {}
+            import_path = source
+            if apple_mail_package is not None and apple_mail_package.inner_mbox is not None:
+                # Classified once: every open must find the file admitted then.
+                convert, import_path = _convert_mbox, apple_mail_package.inner_mbox
+                archive_options.update(
+                    _label=apple_mail_package.label, _default_root=apple_mail_package.default_output,
+                    _package="apple_mail", _expected_signature=apple_mail_package.inner_signature,
+                    _package_root=apple_mail_package.package_root, _allow_apple_mail_package=False,
+                )
             if resume:
                 archive_options["resume"] = True
             # Finish importer cleanup (and release the resume lock) before the
             # report claims success, including when Ctrl-C closes the iterator.
             with closing(convert(
-                source, output=root, options=options, limits=limits,
+                import_path, output=root, options=options, limits=limits,
                 unescape=unescape, bundles=bundles, timeout_seconds=timeout_seconds,
                 memory_limit_mib=memory_limit_mib, cpu_seconds=cpu_seconds, max_output_mib=max_output_mib,
                 workers=worker_count, **archive_options,

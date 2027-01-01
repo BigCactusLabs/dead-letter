@@ -87,21 +87,35 @@ A path that starts with `-` needs the explicit subcommand and the `--` separator
 
 #### Apple Mail `.mbox` directories
 
-A directory whose name ends in `.mbox` is classified before any conversion, by
-[the rules of the core contract](contracts-core.md#apple-mail-mbox-directories):
+A directory is classified before any conversion when its name, or the name of the
+symlink given for it, ends in `.mbox`, by
+[the rules of the core contract](contracts-core.md#apple-mail-mbox-directories).
+It is classified once, and the run is bound to that result:
 
 | Contents | Result |
 | --- | --- |
 | A regular file named `mbox`, no `.emlx` files (an export package) | Converted like a flat `.mbox` file, with every MBOX option except `--mbox-member` and `--mbox-staging-dir`. The default output is `<Name>.markdown` beside the package. JSON `mode` is `mbox` |
 | `.emlx` files, no inner `mbox` file (a live or archived mail store) | Converted in directory mode, mirroring the store's subdirectories under `--output`. JSON `mode` is `directory` |
 | Both | Refused with `apple_mail_ambiguous` |
-| Neither | An ordinary directory conversion; MBOX options are refused |
+| Neither | An ordinary directory conversion that reads, and with `--delete-eml` deletes, `.eml` files only; MBOX options are refused |
+| Any directory in it that cannot be read | Refused with `input_unusable` |
 
 The source directory is never written to or deleted from:
 
 - `--output` equal to or inside a package or store is refused with
-  `apple_mail_output_inside_source`. For a store this includes an `--output`
+  `apple_mail_output_inside_source`, also as the default destination of a package
+  and by another spelling of the path. For a store this includes an `--output`
   above it from which the mirrored subdirectories would lead back into the store.
+- For a store, `--output` may itself be a symlink to a directory outside it, but
+  an existing mirrored subdirectory below it that is a symlink or junction is
+  refused with `apple_mail_output_inside_source`, wherever it leads.
+- A store's `--output` is created before the first message and stays bound to that
+  directory; one that is not a usable directory ends the run with
+  `output_unusable`. If it, or a subdirectory, is replaced during the run, the
+  messages concerned fail and nothing is written through the replacement.
+- A store's report always goes into the `--output` directory itself, also when its
+  name ends in `.md`. If that directory was replaced, no report is written and the
+  run ends with `report_write_failed`.
 - A store requires `--output` (`apple_mail_output_required`), because directory
   mode would otherwise write beside each message.
 - `--delete-eml` is refused with `delete_eml_unsupported` for both.
@@ -318,11 +332,11 @@ The error object is one line:
 | `apple_mail_ambiguous` | An Apple Mail `.mbox` directory holds both an inner `mbox` file and `.emlx` files |
 | `apple_mail_unsafe_package` | The inner `mbox` entry is a symlink or special file, or changed while it was opened |
 | `apple_mail_output_required` | An Apple Mail `.mbox` store without `--output` |
-| `apple_mail_output_inside_source` | `--output` is equal to, inside or mirrored back into the Apple Mail `.mbox` directory |
+| `apple_mail_output_inside_source` | `--output` is equal to, inside or mirrored back into the Apple Mail `.mbox` directory, or a store's mirrored subdirectory below it is a link |
 | `delete_partial_emlx_unsupported` | `--delete-eml` with a `.partial.emlx` file as the input |
 | `mbox_resume_unsupported` | `--mbox-resume` with `--dry-run` or compressed input |
-| `output_unusable` | `--output` cannot hold the requested report |
-| `input_unusable` | The input is not a readable `.eml` or `.emlx` file or directory, or an Apple Mail `.mbox` directory or its inner file cannot be read |
+| `output_unusable` | `--output` cannot hold the requested report, or the messages of an Apple Mail `.mbox` store |
+| `input_unusable` | The input is not a readable `.eml` or `.emlx` file or directory, or an Apple Mail `.mbox` directory, a directory in it or its inner file cannot be read |
 | `mbox_import_failed` | The import could not run, for example because of an invalid limit (including numeric worker limits, and `--mbox-workers` out of range or above 1 without `--mbox-timeout`), invalid `--output`, or unrecognized archive failure |
 | `mbox_budget_unsupported` | A requested [worker limit](mbox-workers.md) is not supported on this platform |
 | `report_write_failed` | The report could not be written; converted files are kept |

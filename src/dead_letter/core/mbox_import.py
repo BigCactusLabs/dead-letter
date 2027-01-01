@@ -280,7 +280,8 @@ def convert_mbox(
 
     ``path`` may also be an Apple Mail ``.mbox`` export package, a directory
     whose mail is an inner file named ``mbox``. Records are then attributed to
-    the package, and output inside it is refused. A directory of ``.emlx``
+    the package, and output inside it is refused. Either the given path or the
+    directory it resolves to must be named ``*.mbox``. A directory of ``.emlx``
     files is refused; use ``convert_dir`` with an output outside it.
 
     A positive ``timeout_seconds`` opts into a fresh subprocess per admitted
@@ -438,11 +439,14 @@ def _convert_mbox(
     _package: str | None = None,
     _expected_signature: tuple[int, int, int, int] | None = None,
     _package_root: Path | None = None,
+    _allow_apple_mail_package: bool = True,
 ) -> Generator[MboxConversion, None, None]:
     # Both public importers use this pipeline; only the provenance differs.
     # staged is archive staging's internal StagedDigest, used only by resume.
     # The underscored parameters describe an Apple Mail package: source is then
     # its inner mbox, but names, default output and provenance use the package.
+    # A caller that admitted the source itself passes its _expected_signature
+    # with a resolved path, and every open must then find that same file.
     from dead_letter.core.mbox_isolation import MboxBudgetError
 
     if cancel_requested is not None and not callable(cancel_requested):
@@ -453,10 +457,17 @@ def _convert_mbox(
     )
     if budgets is not None:
         from dead_letter.core.mbox_isolation import convert_record_isolated
-    source = resolve_path(Path(path).expanduser())
-    if archive is None and source.suffix.lower() == ".mbox" and os.path.isdir(source):
+    supplied = Path(path).expanduser()
+    # Resolving an admitted path again would follow a link that replaced it.
+    source = resolve_path(supplied) if _expected_signature is None else supplied
+    if (
+        archive is None and _package is None
+        and ".mbox" in (supplied.suffix.lower(), source.suffix.lower()) and os.path.isdir(source)
+    ):
+        if not _allow_apple_mail_package:
+            raise ValueError("Expected a regular exported MBOX file, not a directory")
         from dead_letter.core.apple_mail import AppleMailMboxError, classify_apple_mail_mbox
-        found = classify_apple_mail_mbox(source)
+        found = classify_apple_mail_mbox(supplied)
         if found.kind == "ambiguous":
             raise AppleMailMboxError(
                 "apple_mail_ambiguous",
@@ -469,7 +480,7 @@ def _convert_mbox(
             )
         if found.inner_mbox is None:
             raise ValueError(f"Expected a regular exported MBOX file or Apple Mail .mbox export package: {source}")
-        source, _label, _default_root = found.inner_mbox, found.package_root, found.default_output
+        source, _label, _default_root = found.inner_mbox, found.label, found.default_output
         _package, _expected_signature, _package_root = "apple_mail", found.inner_signature, found.package_root
     opts = options or ConvertOptions()
     if opts.delete_eml:
@@ -497,7 +508,8 @@ def _convert_mbox(
             raise ValueError("MBOX resume bundles must be a boolean")
         if opts.dry_run:
             raise ValueError("MBOX resume does not support dry runs")
-        if (source.suffix.lower() != ".mbox" and _package != "apple_mail") or not source.is_file():
+        # A package's inner file was admitted already; resume reports a replaced one.
+        if _package != "apple_mail" and (source.suffix.lower() != ".mbox" or not source.is_file()):
             raise ValueError("MBOX resume requires an existing flat .mbox file")
         from dead_letter.core.mbox_resume import convert_mbox_resumable
         yield from convert_mbox_resumable(
