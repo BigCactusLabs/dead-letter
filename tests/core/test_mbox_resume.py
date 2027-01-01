@@ -351,3 +351,94 @@ def test_complete_rerun_skips_directory_sync_and_journal_write(tmp_path, monkeyp
     assert database.stat().st_mtime_ns == stamp
     with closing(sqlite3.connect(database)) as db:
         assert db.execute("SELECT * FROM records ORDER BY id").fetchall() == before
+
+
+def _fill_disk_on(monkeypatch, index, phase):
+    """SQLite reports SQLITE_FULL when record ``index`` enters ``phase``."""
+    from dead_letter.core import mbox_resume
+
+    enter = mbox_resume.ResumeJournal.__enter__
+
+    def limited(self):
+        journal = enter(self)
+        event = "INSERT" if phase == "started" else "UPDATE"
+        journal.db.execute(f"""CREATE TEMP TRIGGER fill AFTER {event} ON main.records
+            WHEN NEW.id={index} AND NEW.phase='{phase}' BEGIN
+            INSERT INTO records VALUES (9999, zeroblob(1000000), 'filler', 1, NULL, NULL, NULL); END""")
+        # Room for the ordinary receipts, not for the filler.
+        journal.db.execute("PRAGMA max_page_count=100")
+        return journal
+    monkeypatch.setattr(mbox_resume.ResumeJournal, "__enter__", limited)
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+@pytest.mark.parametrize("phase", ["started", "prepared", "complete"])
+def test_full_disk_stops_the_import_and_the_next_run_finishes_it(tmp_path, monkeypatch, phase, workers):
+    source = archive(tmp_path)
+    root = tmp_path / "out"
+    options = {"resume": True, "timeout_seconds": 30 if workers > 1 else None, "workers": workers}
+    with monkeypatch.context() as patch:
+        _fill_disk_on(patch, 2, phase)
+        *finished, failure = convert_mbox(source, output=root, **options)
+    assert all(row.success for row in finished)
+    assert len(finished) == 1
+    assert failure.mbox is None and failure.error["code"] == "mbox_resume_io_error"
+    assert failure.error["message"] == "Resume import failed (SQLITE_FULL); journal and outputs retained"
+    assert (root / ".dead-letter-resume" / "journal.sqlite3-wal").stat().st_size > 0
+    rows = list(convert_mbox(source, output=root, **options))
+    assert len(rows) == 3 and all(row.success for row in rows)
+    assert rows[0].recovery["status"] == "reused"
+    assert rows[1].recovery["status"] == {"started": "new", "prepared": "retried", "complete": "recovered"}[phase]
+    baseline = list(convert_mbox(source, output=tmp_path / "baseline"))
+    assert [row.output.read_bytes() for row in rows] == [row.output.read_bytes() for row in baseline]
+    assert not (root / ".dead-letter-resume" / "journal.sqlite3-wal").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no directory flushes")
+def test_enospc_at_any_flush_is_recoverable(tmp_path, monkeypatch):
+    import errno
+
+    source = archive(tmp_path)
+    baseline = list(convert_mbox(source, output=tmp_path / "baseline"))
+    flush = os.fsync
+    for failing in range(1, 200):
+        calls = []
+
+        def full(fd):
+            calls.append(fd)
+            if len(calls) == failing:
+                raise OSError(errno.ENOSPC, "private strerror", str(tmp_path / "private-name"))
+            flush(fd)
+
+        root = tmp_path / f"out-{failing}"
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "fsync", full)
+            rows = list(convert_mbox(source, output=root, resume=True))
+        if len(calls) < failing:
+            break  # Every flush of an uninterrupted run has failed once.
+        assert rows[-1].mbox is None
+        assert rows[-1].error["message"] == "Resume import failed (ENOSPC); journal and outputs retained"
+        rows = list(convert_mbox(source, output=root, resume=True))
+        assert len(rows) == 3 and all(row.success for row in rows), (failing, rows)
+        assert [row.output.read_bytes() for row in rows] == [row.output.read_bytes() for row in baseline]
+    assert failing > 10
+
+
+@pytest.mark.parametrize("ending", ["conflict", "last-record"])
+def test_replaced_output_keeps_the_other_directorys_wal(tmp_path, ending):
+    package = tmp_path / "Work.mbox"
+    package.mkdir()
+    archive(tmp_path).rename(package / "mbox")
+    root = tmp_path / "out"
+    foreign = root / ".dead-letter-resume" / "journal.sqlite3-wal"
+    with closing(convert_mbox(package, output=root, resume=True)) as results:
+        for _ in range(1 if ending == "conflict" else 3):
+            assert next(results).success
+        root.rename(tmp_path / "moved")
+        foreign.parent.mkdir(parents=True)
+        foreign.write_bytes(b"another import's receipts")
+        [failure] = results
+    assert failure.mbox is None and failure.error["code"] == "mbox_resume_conflict"
+    # SQLite removes a -wal by path when it closes, but not once its database moved.
+    assert foreign.read_bytes() == b"another import's receipts"
+    assert [path.name for path in foreign.parent.iterdir()] == [foreign.name]

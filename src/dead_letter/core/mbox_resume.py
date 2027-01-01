@@ -14,7 +14,7 @@ import re
 import sqlite3
 import stat
 import sys
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, suppress
 from dataclasses import asdict, replace
 from importlib.metadata import version
 from pathlib import Path
@@ -47,6 +47,18 @@ class MboxResumeError(ValueError):
 
 def _conflict(message: str) -> MboxResumeError:
     return MboxResumeError("mbox_resume_conflict", message)
+
+
+def _io_error(exc: OSError | sqlite3.Error) -> MboxResumeError:
+    """Name only a known errno/SQLite code; never paths, strerror or parser text."""
+    reason = None
+    if isinstance(exc, OSError):
+        reason = errno.errorcode.get(exc.errno) if type(exc.errno) is int else None
+    else:
+        name = getattr(exc, "sqlite_errorname", None)
+        reason = name if isinstance(name, str) and re.fullmatch(r"SQLITE_[A-Z_]+", name) else None
+    detail = f" ({reason})" if reason else ""
+    return MboxResumeError("mbox_resume_io_error", f"Resume import failed{detail}; journal and outputs retained")
 
 
 def _json(value: Any) -> str:
@@ -401,6 +413,11 @@ class ResumeJournal:
         self.bundles = bundles
         self.contract = _json({**contract, "bundles": bundles})
         self._stack = ExitStack()
+        self._wal_mode = False
+        # Default to preserving -wal on close; clear only after an explicit
+        # clean-exit checkpoint succeeds so refused opens and abnormal exits
+        # never trigger SQLite's implicit close-time checkpoint.
+        self._keep_wal = True
 
     def __enter__(self) -> ResumeJournal:
         try:
@@ -418,42 +435,154 @@ class ResumeJournal:
                     raise MboxResumeError("mbox_resume_unsupported", "Bundle staging and output must share a filesystem")
                 _probe_bundle_publication(self.state)
             database = self.state / "journal.sqlite3"
-            # Do not let SQLite follow linked database/rollback-journal files.
-            for path in (database, self.state / "journal.sqlite3-journal"):
-                if path.exists() or path.is_symlink():
-                    if not stat.S_ISREG(path.lstat().st_mode):
-                        raise _conflict("Resume database files must be regular files")
+            # Do not let SQLite follow, replay or remove linked database files.
+            # Use lstat directly so symlink targets are never stat'd and
+            # dangling Windows junctions are caught before SQLite opens them.
+            wal_preexisted = False
+            for suffix in ("", "-journal", "-wal", "-shm"):
+                path = self.state / f"journal.sqlite3{suffix}"
+                try:
+                    info = path.lstat()
+                except FileNotFoundError:
+                    continue
+                if not stat.S_ISREG(info.st_mode) or path.is_junction():
+                    raise _conflict("Resume database files must be regular files")
+                if suffix == "-wal":
+                    wal_preexisted = True
+            # Preserve any pre-existing -wal across a refused open; if no -wal
+            # existed, arm _keep_wal right before mode selection/writes so a
+            # read-only mismatch refusal does not leave an empty 0-byte -wal.
+            self._keep_wal = wal_preexisted
             self.db = self._stack.enter_context(closing(sqlite3.connect(database, timeout=0)))
+            self._stack.callback(self._before_close)
             self.db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_RECEIPT_BYTES + 65536)
             self.db.execute("PRAGMA trusted_schema=OFF")
-            self.db.execute("PRAGMA journal_mode=DELETE")
-            self.db.execute("PRAGMA synchronous=EXTRA")
+            # Set before WAL is first entered, this keeps the WAL index in private
+            # memory: no -shm file, and no second connection of any kind. It must
+            # precede cache_size, which reads the schema and so opens the WAL.
+            self.db.execute("PRAGMA locking_mode=EXCLUSIVE")
             self.db.execute("PRAGMA cache_size=-2048")
-            with self.db:
+            # Selecting WAL rewrites the database header, so a journal that
+            # belongs to another import must be refused before that.
+            bound = self._check_contract()
+            self._keep_wal = True
+            self._select_journal_mode()
+            with self._transaction():
                 self.db.execute("CREATE TABLE IF NOT EXISTS meta (id INTEGER PRIMARY KEY, contract TEXT NOT NULL)")
                 self.db.execute("""CREATE TABLE IF NOT EXISTS records (
                     id INTEGER PRIMARY KEY, identity TEXT NOT NULL, phase TEXT NOT NULL,
                     attempt INTEGER NOT NULL, receipt TEXT, size INTEGER, digest TEXT)""")
-                saved = self.db.execute("SELECT contract FROM meta WHERE id=1").fetchone()
-                if saved is None:
-                    if self.db.execute("SELECT 1 FROM records LIMIT 1").fetchone():
-                        raise _conflict("Resume journal has records but no source contract")
+                if not bound:
                     self.db.execute("INSERT INTO meta VALUES (1, ?)", (self.contract,))
-                elif saved[0] != self.contract:
-                    raise MboxResumeError(
-                        "mbox_resume_mismatch",
-                        "Source, output, converter or options differ from the resume journal; "
-                        "use a new output directory",
-                    )
             _sync_directory(self.state)
             _sync_directory(self.root)
             return self
+        except sqlite3.Error as exc:
+            self._keep_wal = True
+            self._stack.close()
+            raise _io_error(exc) from exc
         except BaseException:
             self._stack.close()
             raise
 
-    def __exit__(self, *args: object) -> None:
-        self._stack.close()
+    def __exit__(self, exc_type: type[BaseException] | None, *args: object) -> None:
+        try:
+            self._rollback()
+            if exc_type is None:
+                if self._wal_mode:
+                    self.check_output()
+                    self._checkpoint()
+                self._keep_wal = False
+        finally:
+            self._stack.close()
+
+    def _check_contract(self) -> bool:
+        """Whether a saved contract matches; raises on any other. Read-only.
+
+        The first read also replays whatever an interrupted run left in -wal
+        (or in a hot rollback journal), so this sees every committed receipt.
+        """
+        tables = {name for (name,) in self.db.execute("SELECT lower(name) FROM sqlite_master WHERE type='table'")}
+        saved = None
+        if "meta" in tables:
+            saved = self.db.execute("SELECT contract FROM meta WHERE id=1").fetchone()
+        if saved is None:
+            if "records" in tables and self.db.execute("SELECT 1 FROM records LIMIT 1").fetchone():
+                raise _conflict("Resume journal has records but no source contract")
+            return False
+        if saved[0] != self.contract:
+            raise MboxResumeError(
+                "mbox_resume_mismatch",
+                "Source, output, converter or options differ from the resume journal; "
+                "use a new output directory",
+            )
+        return True
+
+    def _select_journal_mode(self) -> None:
+        """Use WAL, or the equally durable rollback journal where it is refused.
+
+        SQLite reports a refused mode by returning the old one, not by raising.
+        FULL syncs the WAL on every commit. In DELETE mode only EXTRA also syncs
+        the directory after a commit, so the two are always chosen together.
+        """
+        # Set FULL before switching modes so upgrading a DELETE header is synced
+        # even on SQLite builds with a lower SQLITE_DEFAULT_SYNCHRONOUS.
+        self.db.execute("PRAGMA synchronous=FULL")
+        row = self.db.execute("PRAGMA journal_mode=WAL").fetchone()
+        mode = str(row[0]).lower() if row and row[0] is not None else ""
+        self._wal_mode = mode == "wal"
+        if self._wal_mode:
+            self.db.execute("PRAGMA wal_autocheckpoint=1000")
+        else:
+            fallback = self.db.execute("PRAGMA journal_mode=DELETE").fetchone()
+            fallback_mode = str(fallback[0]).lower() if fallback and fallback[0] is not None else ""
+            if fallback_mode != "delete":
+                raise MboxResumeError(
+                    "mbox_resume_unsupported",
+                    "SQLite journal mode could not be set to WAL or DELETE",
+                )
+            self.db.execute("PRAGMA synchronous=EXTRA")
+
+    def _rollback(self) -> None:
+        if self.db.in_transaction:
+            with suppress(sqlite3.Error):
+                self.db.rollback()
+
+    @contextmanager
+    def _transaction(self) -> Iterator[None]:
+        """One durable commit. A failure keeps the earlier ones and the -wal file."""
+        try:
+            yield
+            self.db.commit()
+        except BaseException as exc:
+            # The first error is the one to report, not a failed rollback.
+            self._rollback()
+            if isinstance(exc, sqlite3.Error):
+                self._keep_wal = True
+                raise _io_error(exc) from exc
+            raise
+
+    def _checkpoint(self) -> None:
+        """Move every commit into the database, so a clean close leaves one file."""
+        try:
+            row = self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        except sqlite3.Error as exc:
+            self._keep_wal = True
+            raise _io_error(exc) from exc
+        if row is None or row[0] != 0 or row[1] != row[2]:
+            self._keep_wal = True
+            raise MboxResumeError(
+                "mbox_resume_io_error", "Resume journal checkpoint did not finish; journal and outputs retained",
+            )
+
+    def _before_close(self) -> None:
+        """Keep SQLite from implicitly checkpointing or removing -wal on close
+        unless a clean exit already completed our explicit checkpoint.
+        """
+        option = getattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE", None)
+        if self._keep_wal and option is not None:
+            with suppress(sqlite3.Error, ValueError):
+                self.db.setconfig(option, True)
 
     def _pin_state(self, pinned: StoreOutput) -> None:
         with _replaced_output_is_a_conflict():
@@ -585,7 +714,7 @@ class ResumeJournal:
             raise _conflict("Unowned resume staging directory already exists")
         attempt = 1 if previous is None else previous["attempt"] + 1
         # Commit intent BEFORE creating staging; a crash leaves owned partial work.
-        with self.db:
+        with self._transaction():
             self.db.execute(
                 "INSERT OR REPLACE INTO records VALUES (?, ?, 'started', ?, NULL, NULL, NULL)",
                 (identity["index"], _json(identity), attempt),
@@ -597,7 +726,7 @@ class ResumeJournal:
 
     def failed(self, identity: dict[str, Any], error: dict[str, str] | None) -> None:
         self.check_output()
-        with self.db:
+        with self._transaction():
             self.db.execute(
                 "UPDATE records SET phase='failed', receipt=? WHERE id=?", (_json(error), identity["index"]),
             )
@@ -614,7 +743,7 @@ class ResumeJournal:
         _directory(stage)
         size, digest = _digest(stage / self.name(identity), sync=True)
         _sync_directory(stage)
-        with self.db:
+        with self._transaction():
             self.db.execute(
                 "UPDATE records SET phase='prepared', receipt=?, size=?, digest=? WHERE id=?",
                 (receipt, size, digest, identity["index"]),
@@ -706,7 +835,7 @@ class ResumeJournal:
                 raise
         self.check_output()
         _sync_directory(self.root)
-        with self.db:
+        with self._transaction():
             self.db.execute("UPDATE records SET phase='complete' WHERE id=?", (identity["index"],))
         self._cleanup(identity)
         outcome = "reused" if row["phase"] == "complete" else "recovered"
@@ -731,7 +860,7 @@ class ResumeJournal:
         size, digest = _manifest_fingerprint(manifest)
         _sync_directory(stage)
         receipt = _json({"diagnostics": diagnostics, "manifest": manifest, "directory_id": directory_id})
-        with self.db:
+        with self._transaction():
             self.db.execute(
                 "UPDATE records SET phase='prepared', receipt=?, size=?, digest=? WHERE id=?",
                 (receipt, size, digest, identity["index"]),
@@ -771,7 +900,7 @@ class ResumeJournal:
         if os.path.lexists(stage):
             _directory(stage)
             _sync_directory(stage)
-        with self.db:
+        with self._transaction():
             self.db.execute("UPDATE records SET phase='complete' WHERE id=?", (identity["index"],))
         self._cleanup(identity)
         outcome = "reused" if row["phase"] == "complete" else "recovered"
@@ -1096,15 +1225,7 @@ def convert_mbox_resumable(
             "code": "mbox_archive_error", "message": message, "stage": "mbox",
         })
     except (OSError, sqlite3.Error) as exc:
-        # Name only a known errno/SQLite code; never paths, strerror or parser text.
-        reason = None
-        if isinstance(exc, OSError) and type(exc.errno) is int:
-            reason = errno.errorcode.get(exc.errno)
-        elif isinstance(exc, sqlite3.Error):
-            name = getattr(exc, "sqlite_errorname", None)
-            reason = name if isinstance(name, str) and re.fullmatch(r"SQLITE_[A-Z_]+", name) else None
-        detail = f" ({reason})" if reason else ""
+        error = _io_error(exc)
         yield MboxConversion(label_path.name, None, False, error={
-            "code": "mbox_resume_io_error", "message": f"Resume import failed{detail}; journal and outputs retained",
-            "stage": "resume",
+            "code": error.code, "message": error.message, "stage": "resume",
         })

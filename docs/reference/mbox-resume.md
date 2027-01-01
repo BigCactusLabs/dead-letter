@@ -279,11 +279,14 @@ delete the lock file** to clear it. Python callers must close an iterator they
 stop consuming. Non-resume runs and external editors do not participate in this
 lock, so do not write to the same output directory concurrently.
 
-SQLite uses rollback-journal `DELETE` mode with `synchronous=EXTRA`. Staged file
-contents are flushed before the prepared receipt. Each newly converted record
-therefore costs several file, directory and database flushes, so a first resume
-run is noticeably slower than an ordinary import; reruns only hash and verify
-completed outputs. POSIX directory flush failures
+Every record transition (`started`, `prepared`, `complete`, `failed`) is its own
+SQLite transaction, flushed before the next step starts. Transitions are never
+combined, within one record or across records. Staged file contents are flushed
+before the prepared receipt. Each newly converted record therefore costs several
+file, directory and database flushes, so a first resume run is noticeably slower
+than an ordinary import; reruns only hash and verify completed outputs, and do
+not write the journal. The [journal durability](#journal-durability) section
+describes the database settings. POSIX directory flush failures
 stop the import; Windows has no portable directory-flush operation here, so its
 power-loss durability is weaker. The database and output still are **not one
 atomic filesystem transaction**; reconciliation bridges their process-crash gap.
@@ -295,6 +298,60 @@ the contract. Do not relocate or restore managed bundles while retaining the old
 journal: directory identity is part of bundle reuse. The recorded identity is the
 bundle directory's inode number, not its device number, so remounting the same
 volume or rebooting does not by itself make completed bundles conflict.
+
+### Journal durability
+
+The journal uses SQLite's write-ahead log (WAL). Opening it takes these steps,
+in this order:
+
+1. `journal.sqlite3` and its `-journal`, `-wal` and `-shm` companions must each be
+   a regular file or absent. A link (also a dangling one), directory or special
+   file is `mbox_resume_conflict`; SQLite is not started and the link's target is
+   not read or changed.
+2. `PRAGMA locking_mode=EXCLUSIVE` is set before anything reads the database,
+   followed by `PRAGMA cache_size=-2048` (which reads the schema and recovers
+   any `-wal` left by an interrupted run without creating a `-shm` file).
+3. The saved contract is compared against the recovered database. A journal
+   that belongs to another import is refused here without checkpointing or
+   mutating its journal mode or `-wal` file.
+4. `PRAGMA journal_mode=WAL` is requested and the returned mode is checked. In WAL
+   mode `synchronous=FULL` flushes the log on every commit.
+   `wal_autocheckpoint=1000`, SQLite's default, bounds the log during long imports.
+5. If SQLite does not report `wal`, the journal uses `journal_mode=DELETE` with
+   `synchronous=EXTRA`. `DELETE` is never combined with `FULL`, which would not
+   flush the directory after a commit.
+
+With exclusive locking set before WAL is first used, SQLite keeps the WAL index in
+private memory, so an import creates no `-shm` file and needs no shared memory.
+It also admits only one connection: while an import runs, any other program that
+queries the journal gets `SQLITE_BUSY`. This is a second barrier behind the resume
+lock. SQLite's WAL-reset defect needs two or more connections that write or
+checkpoint at the same time, which this rules out.
+
+A run that ends normally moves the log into the database with
+`PRAGMA wal_checkpoint(TRUNCATE)` and closes it, which leaves only
+`journal.sqlite3` and `lock`. If that checkpoint fails, the run ends with
+`mbox_resume_io_error` even though every record was already returned; the receipts
+stay in the `-wal`. On any abnormal exit (cancellation, `ENOSPC`, a replaced
+output directory, a refused contract, or another error), `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`
+keeps SQLite from running an implicit checkpoint or removing `-wal` on close,
+and the original error is reported instead of a checkpoint error.
+
+**After a crash or an error, `journal.sqlite3-wal` can hold the only copy of
+committed receipts.** Do not delete it. To move or copy the state directory, first
+let a rerun finish, or keep `journal.sqlite3` and `journal.sqlite3-wal` together.
+Without the `-wal`, the journal goes back to its last checkpoint, which can be
+empty. Outputs published since then have no receipt, so the next run stops with a
+conflict and does not overwrite them.
+
+**When the disk is full**, the failed transition is rolled back and the import
+stops with `mbox_resume_io_error`. It names `SQLITE_FULL` if the database write
+failed, or `ENOSPC` if writing or flushing an output failed. Other write errors are
+named the same way, for example `SQLITE_IOERR`. The database, the `-wal`, staging and
+published outputs are kept. Free some space and run the same command again: it
+continues from the last committed transition.
+
+### Private state
 
 The state directory contains local source paths, hashes, conversion diagnostics
 and bundle attachment filenames; leftover staging can contain message text and
@@ -314,8 +371,11 @@ Real multi-GB Takeout acceptance remains
 
 - [SQLite atomic commit](https://sqlite.org/atomiccommit.html): journal ordering,
   locks and the limits of filesystem flush assumptions.
-- [SQLite synchronous](https://www.sqlite.org/pragma.html#pragma_synchronous):
-  `EXTRA` adds a directory sync after rollback-journal unlink in `DELETE` mode.
+- [SQLite WAL without shared memory](https://sqlite.org/wal.html#use_of_wal_without_shared_memory):
+  exclusive locking before the first WAL access keeps the WAL index out of a `-shm` file.
+- [SQLite synchronous](https://sqlite.org/pragma.html#pragma_synchronous):
+  `FULL` syncs the WAL after each commit; `EXTRA` adds a directory sync after
+  rollback-journal unlink in `DELETE` mode.
 - [Python file operations](https://docs.python.org/3/library/os.html#os.link):
   hard links and Windows rename behavior; ordinary Unix rename can replace destinations.
 - [Linux rename](https://manpages.debian.org/bookworm/manpages-dev/rename.2.en.html):

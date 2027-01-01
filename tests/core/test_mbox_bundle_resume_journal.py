@@ -358,6 +358,9 @@ def test_recover_after_actual_process_death(tmp_path, point):
     result = subprocess.run([sys.executable, "-c", BOOTSTRAP, str(MODULE), str(tmp_path), point],
                             capture_output=True, timeout=30)
     assert result.returncode == 77, result.stderr.decode()
+    state = tmp_path / ".dead-letter-resume"
+    assert (state / "journal.sqlite3-wal").stat().st_size > 0
+    assert not (state / "journal.sqlite3-shm").exists()
     with journal(tmp_path) as j:
         recovered = j.recover(IDENTITY)
         if point in {"started", "staged"}:
@@ -368,6 +371,37 @@ def test_recover_after_actual_process_death(tmp_path, point):
             assert recovered[2] == ("reused" if point == "committed" else "recovered")
             assert tree(recovered[0].parent) == {"message.md": b"markdown", "source.eml": b"source", "attachments/data": b"attachment"}
         assert len(list(tmp_path.glob("00000001-*"))) == 1
+        assert j.load(IDENTITY)["phase"] == "complete"
+        assert not (state / "journal.sqlite3-shm").exists()
+    assert [path.name for path in state.glob("journal.sqlite3*")] == ["journal.sqlite3"]
+
+
+@pytest.mark.parametrize("phase", ["started", "prepared", "complete"])
+def test_disk_full_keeps_bundles_recoverable(tmp_path, phase):
+    with pytest.raises(resume.MboxResumeError) as caught:
+        with journal(tmp_path) as j:
+            if phase != "started":
+                stage(j)
+            if phase == "complete":
+                j.prepare(IDENTITY, None)
+            # Only this connection has the trigger and the page limit, so SQLite
+            # itself reports the full disk here and the next run has room again.
+            j.db.execute(f"""CREATE TEMP TRIGGER fill AFTER {"INSERT" if phase == "started" else "UPDATE"}
+                ON main.records WHEN NEW.phase='{phase}' BEGIN
+                INSERT INTO records VALUES (9999, zeroblob(1000000), 'filler', 1, NULL, NULL, NULL); END""")
+            j.db.execute(f"PRAGMA max_page_count={j.db.execute('PRAGMA page_count').fetchone()[0]}")
+            {"started": j.start, "prepared": lambda i: j.prepare(i, None), "complete": j.recover}[phase](IDENTITY)
+    assert caught.value.code == "mbox_resume_io_error"
+    assert "SQLITE_FULL" in caught.value.message and str(tmp_path) not in str(caught.value)
+    assert (tmp_path / ".dead-letter-resume/journal.sqlite3-wal").stat().st_size > 0
+    with journal(tmp_path) as j:
+        recovered = j.recover(IDENTITY)
+        assert (recovered is not None) is (phase == "complete")
+        if recovered is None:
+            assert prepared(j)[0] == (1 if phase == "started" else 2)
+            recovered = j.recover(IDENTITY)
+        assert tree(recovered[0].parent) == FILES
+    assert not (tmp_path / ".dead-letter-resume/journal.sqlite3-wal").exists()
 
 
 def _overfill(bundle, count):

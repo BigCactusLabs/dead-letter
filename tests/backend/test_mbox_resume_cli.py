@@ -142,3 +142,33 @@ def test_non_flat_input_is_not_silently_resumed(tmp_path, name):
     root = tmp_path / "out"
     assert main(["convert", str(source), "--output", str(root), "--mbox-resume"]) == 1
     assert not root.exists()
+
+
+def test_full_disk_on_closing_checkpoint_fails_then_reuses_everything(tmp_path, monkeypatch, capsys):
+    from dead_letter.core import mbox_resume
+
+    connect = mbox_resume.sqlite3.connect
+
+    class Full(mbox_resume.sqlite3.Connection):
+        def execute(self, sql, *args):
+            if "wal_checkpoint" in sql:
+                error = mbox_resume.sqlite3.OperationalError("private text")
+                error.sqlite_errorname = "SQLITE_FULL"
+                raise error
+            return super().execute(sql, *args)
+
+    source = archive(tmp_path)
+    root = tmp_path / "out"
+    args = ["convert", str(source), "--output", str(root), "--mbox-resume", "--report"]
+    with monkeypatch.context() as patch:
+        patch.setattr(mbox_resume.sqlite3, "connect", lambda *a, **kw: connect(*a, factory=Full, **kw))
+        assert main(args) == 1
+    printed = capsys.readouterr()
+    assert "SQLITE_FULL" in printed.out + printed.err
+    assert "private text" not in printed.out + printed.err
+    assert len(list(root.glob("*.md"))) == 3
+    assert (root / ".dead-letter-resume/journal.sqlite3-wal").stat().st_size > 0
+    assert main(args) == 0
+    report = json.loads((root / ".dead-letter-report-2.json").read_text())
+    assert report["mbox_options"]["recovery_counts"] == {"new": 0, "reused": 3, "recovered": 0, "retried": 0}
+    assert not (root / ".dead-letter-resume/journal.sqlite3-wal").exists()

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -296,3 +297,74 @@ raise SystemExit(main(sys.argv[1:]))
     second = json.loads((root / ".dead-letter-report-2.json").read_text())
     assert second["mbox_options"]["recovery_counts"]["reused"] == 3
     assert len(list(root.glob("0000000*"))) == 3
+
+
+def _fill_disk_on(monkeypatch, index, phase):
+    """SQLite reports SQLITE_FULL when record ``index`` enters ``phase``."""
+    from dead_letter.core import mbox_resume
+
+    enter = mbox_resume.ResumeJournal.__enter__
+
+    def limited(self):
+        journal = enter(self)
+        event = "INSERT" if phase == "started" else "UPDATE"
+        journal.db.execute(f"""CREATE TEMP TRIGGER fill AFTER {event} ON main.records
+            WHEN NEW.id={index} AND NEW.phase='{phase}' BEGIN
+            INSERT INTO records VALUES (9999, zeroblob(1000000), 'filler', 1, NULL, NULL, NULL); END""")
+        # Room for the ordinary receipts, not for the filler.
+        journal.db.execute("PRAGMA max_page_count=100")
+        return journal
+    monkeypatch.setattr(mbox_resume.ResumeJournal, "__enter__", limited)
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+@pytest.mark.parametrize("phase", ["started", "prepared", "complete"])
+def test_full_disk_stops_the_import_and_the_next_run_finishes_it(tmp_path, monkeypatch, phase, workers):
+    source = archive(tmp_path)
+    root = tmp_path / "out"
+    options = {"resume": True, "bundles": True, "timeout_seconds": 30 if workers > 1 else None, "workers": workers}
+    with monkeypatch.context() as patch:
+        _fill_disk_on(patch, 2, phase)
+        *finished, failure = convert_mbox(source, output=root, **options)
+    assert all(row.success for row in finished)
+    assert len(finished) == 1
+    assert failure.mbox is None and failure.error["code"] == "mbox_resume_io_error"
+    assert failure.error["message"] == "Resume import failed (SQLITE_FULL); journal and outputs retained"
+    assert (root / ".dead-letter-resume" / "journal.sqlite3-wal").stat().st_size > 0
+    rows = list(convert_mbox(source, output=root, **options))
+    assert len(rows) == 3 and all(row.success for row in rows)
+    assert rows[0].recovery["status"] == "reused"
+    assert rows[1].recovery["status"] == {"started": "new", "prepared": "retried", "complete": "recovered"}[phase]
+    baseline = list(convert_mbox(source, output=tmp_path / "baseline", bundles=True))
+    assert [tree(row.output.parent) for row in rows] == [tree(row.output.parent) for row in baseline]
+    assert not (root / ".dead-letter-resume" / "journal.sqlite3-wal").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no directory flushes")
+def test_enospc_at_any_flush_is_recoverable(tmp_path, monkeypatch):
+    import errno
+
+    source = archive(tmp_path)
+    baseline = list(convert_mbox(source, output=tmp_path / "baseline", bundles=True))
+    flush = os.fsync
+    for failing in range(1, 200):
+        calls = []
+
+        def full(fd):
+            calls.append(fd)
+            if len(calls) == failing:
+                raise OSError(errno.ENOSPC, "private strerror", str(tmp_path / "private-name"))
+            flush(fd)
+
+        root = tmp_path / f"out-{failing}"
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "fsync", full)
+            rows = list(convert_mbox(source, output=root, resume=True, bundles=True))
+        if len(calls) < failing:
+            break  # Every flush of an uninterrupted run has failed once.
+        assert rows[-1].mbox is None
+        assert rows[-1].error["message"] == "Resume import failed (ENOSPC); journal and outputs retained"
+        rows = list(convert_mbox(source, output=root, resume=True, bundles=True))
+        assert len(rows) == 3 and all(row.success for row in rows), (failing, rows)
+        assert [tree(row.output.parent) for row in rows] == [tree(row.output.parent) for row in baseline]
+    assert failing > 10
