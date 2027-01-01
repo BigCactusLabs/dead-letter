@@ -27,18 +27,31 @@ are derived from ``mail-parser-reply`` 1.36 (MIT License):
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 import re
 import secrets
 
+from dead_letter.core._flowed import MARKED_LINE_RE
+from dead_letter.core.code_fences import may_contain_fence
 from dead_letter.core.conversation import ConversationResult
 from dead_letter.core.forwarding import (
+    CHINESE_WROTE,
+    CLOCK_TIME,
+    EAST_ASIAN_CLOCK_TIME,
     FORWARD_MARKER_RE,
-    OUTLOOK_HEADER_LABELS,
+    JAPANESE_MESSAGE_SUFFIX,
+    NUMERIC_OR_YEAR_DATE,
+    OUTLOOK_HISTORY_LABELS,
+    OUTLOOK_SEPARATOR_LABELS,
+    RUSSIAN_DATE,
+    RUSSIAN_WROTE,
+    east_asian_timestamp,
     followed_by_header_line,
     normalize_marker_text,
 )
+from dead_letter.core.plain_fences import fenced_spans
 from dead_letter.core.types import ConversationZone, ZoneKind
 
 # Match inside multi-quoted lines (e.g. "> > On ... wrote:") and classic
@@ -83,16 +96,64 @@ class EmailReply:
 # one newline. Lazy branches keep the earliest end.
 _WROTE_BODY = r"(?:[^\n]{2,}?|[^\n]+\n[^\n]+?)"
 _WROTE_HEADER = (
-    r"^(?!On[.\s]*On\s(" + _WROTE_BODY + r")\swrote:)("
-    + _QUOTED_MATCH_INCLUDE + r"On\s" + _WROTE_BODY + r"\s?wrote:)$"
+    r"^(?!On[.\s]*On\s(" + _WROTE_BODY + r")\swrote[:：])("
+    + _QUOTED_MATCH_INCLUDE + r"On\s" + _WROTE_BODY + r"\s?wrote[:：])$"
 )
 # Each header iteration must end at a line end, or at a line start with an
 # empty .* branch. Atomic runs keep that order without retrying star suffixes.
-_FROM_HEADER = (
-    r"((?:(?:^|\n|\n" + _QUOTED_MATCH_INCLUDE
+_ENGLISH_FIELD_RUN = (
+    r"(?:(?:^|\n|\n" + _QUOTED_MATCH_INCLUDE
     + r")[* ]*(?:From|Sent|To|Subject|Date|Cc|Organization):"
-    r"(?>[ *]*)(?:\s{,2})(?:(?>.*)|)){2,}(?:\n.*){,1})"
+    r"(?>[ *]*)(?:\s{,2})(?:(?>.*)|)){2,}"
 )
+
+
+def _label_alternation(*fields: str) -> str:
+    labels = {label for field in fields for label in OUTLOOK_HISTORY_LABELS[field]}
+    return "|".join(re.escape(label) for label in sorted(labels, key=lambda label: (-len(label), label)))
+
+
+def _field_label(alternation: str) -> str:
+    """A quoted or bold header label, its colon, and no step to retry."""
+    return r"(?:> ?)*+[* ]*+(?:" + alternation + r")\*{0,2}[ \t\u00a0]?[:：]"
+
+
+# The same block under the localized Outlook labels. Short words such as "A",
+# "An" and "De" are labels too, so two label lines prove nothing: the run must
+# open with a From label and hold both a date and a To or Subject label. A
+# field is one line, or an empty label line and the value line under it. It is
+# atomic, and the lookaheads read at most 12 fields past the From line.
+_ANY_LABEL = _field_label(_label_alternation(*OUTLOOK_HISTORY_LABELS) + r"|Organization")
+_ANY_FIELD = (
+    r"(?>" + _ANY_LABEL + r"(?:[ \t*]*+\n\n?+(?!" + _ANY_LABEL + r")[^\n]++|[^\n]*+))"
+)
+
+
+def _holds_field(*fields: str) -> str:
+    return (
+        r"(?=" + _ANY_FIELD + r"(?:\n" + _ANY_FIELD + r"){0,11}?\n"
+        + _field_label(_label_alternation(*fields)) + r")"
+    )
+
+
+# The labels are also everyday words ("De: Paris / Date: 5 mars / À: Lyon"). A
+# run that is not bold needs a value that only a mail header has: an address,
+# a date with a clock time or a year, or a subject line beside the others.
+_MAIL_ADDRESS = r"[^\s@]@[^\s@]"
+_MAIL_DATE = r"(?:" + CLOCK_TIME + r"|(?<!\d)\d{4}(?!\d))"
+_FIELD_VALUE = r"(?:[ \t*]*+\n\n?+(?!" + _ANY_LABEL + r"))?+[^\n]*?"
+_MAIL_EVIDENCE = (
+    r"(?=(?:> ?)*+ *+\*\*|(?:" + _ANY_FIELD + r"\n){0,11}?(?:"
+    + _field_label(_label_alternation("from", "to", "cc")) + _FIELD_VALUE + _MAIL_ADDRESS
+    + r"|" + _field_label(_label_alternation("date")) + _FIELD_VALUE + _MAIL_DATE
+    + r"|" + _field_label(_label_alternation("subject")) + r"))"
+)
+_LOCALIZED_FIELD_RUN = (
+    r"(?:^|\n)(?=" + _field_label(_label_alternation("from")) + r")"
+    + _holds_field("date") + _holds_field("to", "subject") + _MAIL_EVIDENCE
+    + _ANY_FIELD + r"(?:\n" + _ANY_FIELD + r"){2,}+"
+)
+_FROM_HEADER = r"((?:" + _ENGLISH_FIELD_RUN + r"|" + _LOCALIZED_FIELD_RUN + r")(?:\n.*){,1})"
 # German, French and Spanish forms of "On ... wrote:" (#365). mail-parser-reply
 # 1.36 ships patterns for them, but its German one took about 10 s on a
 # 4,000-character line of repeated "schrieb", and its French and Spanish ones
@@ -109,32 +170,39 @@ _ADDRESSED = r"(?=[^\n]*(?:\n[^\n]*)?@)"
 _REST_OF_LINE = r"(?>[^\n]*)"
 
 
+def _on_either_line(end: str) -> str:
+    """``end`` closing this line, or the next one when an address made it wrap."""
+    return r"(?:" + end + r"|" + _ADDRESSED + _REST_OF_LINE + r"\n" + end + r")"
+
+
 def _trailing_keyword_header(opener: str, keyword: str) -> str:
     """``OPENER date, sender KEYWORD`` on one line or wrapped onto a second."""
-    end = r"[^\n]*?" + _WORD_START + keyword
+    return opener + _SP + _DATED + _on_either_line(r"[^\n]*?" + _WORD_START + keyword)
+
+
+def _middle_keyword_header(opener: str, keyword: str) -> str:
+    """``OPENER date KEYWORD sender:`` on one line or wrapped once.
+
+    The sender follows the keyword, so the line ends in a bare colon: on one
+    line, wrapped after the keyword (usually inside the sender's
+    "<address>"), or wrapped before it.
+    """
+    until = r"(?>[^\n]*?" + _WORD_START + keyword
     return (
-        opener + _SP + _DATED
-        + r"(?:" + end + r"|" + _ADDRESSED + _REST_OF_LINE + r"\n" + end + r")"
+        opener + _SP + _DATED + r"(?:"
+        + until + _SP + r")" + _REST_OF_LINE + r"(?<=[:：])"
+        + r"|" + _ADDRESSED + until + r"(?=\s))" + _REST_OF_LINE + r"\n" + _REST_OF_LINE + r"(?<=[:：])"
+        + r"|" + _ADDRESSED + _REST_OF_LINE + r"\n" + until + _SP + r")" + _REST_OF_LINE + r"(?<=[:：])"
+        + r")"
     )
 
 
-_SCHRIEB = r"(?>[^\n]*?" + _WORD_START + r"schrieb"
-# "Am date schrieb sender:" keeps the sender after the keyword, so the line
-# ends in a bare colon: on one line, wrapped after "schrieb" (usually inside
-# the sender's "<address>"), or wrapped before it.
-_SCHRIEB_HEADER = (
-    r"Am" + _SP + _DATED + r"(?:"
-    + _SCHRIEB + _SP + r")" + _REST_OF_LINE + r"(?<=:)"
-    + r"|" + _ADDRESSED + _SCHRIEB + r"(?=\s))" + _REST_OF_LINE + r"\n" + _REST_OF_LINE + r"(?<=:)"
-    + r"|" + _ADDRESSED + _REST_OF_LINE + r"\n" + _SCHRIEB + _SP + r")" + _REST_OF_LINE + r"(?<=:)"
-    + r")"
-)
 _LOCALIZED_WROTE_HEADER = (
     r"^(" + _QUOTED_MATCH_INCLUDE + r"(?:"
     + "|".join([
-        _SCHRIEB_HEADER,
-        _trailing_keyword_header("Le", r"a" + _SP + r"[ée]crit" + _SP + r"?:"),
-        _trailing_keyword_header("El", r"escribi[óo]" + _SP + r"?:"),
+        _middle_keyword_header("Am", "schrieb"),
+        _trailing_keyword_header("Le", r"a" + _SP + r"[ée]crit" + _SP + r"?[:：]"),
+        _trailing_keyword_header("El", r"escribi[óo]" + _SP + r"?[:：]"),
     ])
     + r"))$"
 )
@@ -153,22 +221,64 @@ _INDENT_SENTINEL_SUFFIX = "\ue001"
 # (atomic), every lookahead stops at a line end, and the address scan is
 # bounded by whitespace and brackets, so each line costs linear time.
 _INDENT_MARKER = re.escape(_INDENT_SENTINEL_PREFIX) + r"[0-9a-f]+" + re.escape(_INDENT_SENTINEL_SUFFIX)
-_CLOCK_TIME = r"(?<!\d)(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?!:?\d)"
+_QUOTE_BELOW = (
+    r"(?=\n(?:" + _SP + r"*(?:" + _INDENT_MARKER + _SP + r"*)?\n)*" + _SP + r"*>)"
+)
 _ADDRESSED_HEADER = (
     r"^(?>(?:" + _INDENT_MARKER + _SP + r"*)?)(?!>)"
-    r"(?P<addressed>(?=[^\n]*" + _CLOCK_TIME + r")"
+    r"(?P<addressed>(?=[^\n]*" + CLOCK_TIME + r")"
     r"(?=[^\n]*<{1,2}[^\s<>@]+@[^\s<>]+>{1,2}" + _SP + r"?[:：]" + _SP + r"*$)"
     r"(?>[^\n]*))"
-    r"(?=\n(?:" + _SP + r"*(?:" + _INDENT_MARKER + _SP + r"*)?\n)*" + _SP + r"*>)"
+    + _QUOTE_BELOW
+)
+# Dutch, Italian, Japanese, Simplified Chinese and Russian forms. Their
+# wording is closer to prose ("Il 5 marzo il cliente ha scritto:"), and some
+# start with the bare date, so beyond the date and the keyword a header needs
+# proof that a mailer wrote it: an "@" on its first line, a clock time and a
+# full date there, or a ``>``-quoted line below. The quote markers, the proof
+# and every opener are consumed once, so each line start reads two lines a
+# fixed number of times.
+_STAMP = east_asian_timestamp(_SP)
+_COLON = _SP + r"?[:：]"
+_WROTE_ZH = r"[^\n]*?" + CHINESE_WROTE + _COLON
+# The line ends in "<address>:" or "<address>のメール:", or in the suffix alone.
+_SENDER_JA = (
+    r"(?:(?=[^\n]*>" + _SP + r"*" + JAPANESE_MESSAGE_SUFFIX + r"?" + _COLON + r"$)" + _REST_OF_LINE
+    + r"|[^\n]*?" + JAPANESE_MESSAGE_SUFFIX + _COLON + r")"
+)
+_DATED_HEADER = (
+    r"^(?P<dated>(?:> ?)*+(?P<proven>(?=[^\n]*@)|(?=[^\n]*" + EAST_ASIAN_CLOCK_TIME + r")(?=[^\n]*"
+    + NUMERIC_OR_YEAR_DATE + r"))?+(?:"
+    + "|".join([
+        _middle_keyword_header("Op", "schreef"),
+        r"(?=[^\n]*(?:\n[^\n]*)?\bheeft\s)" + _trailing_keyword_header("Op", r"geschreven" + _SP + r"?[:：]"),
+        _trailing_keyword_header("Il", r"ha" + _SP + r"scritto" + _SP + r"?[:：]"),
+        _STAMP + r"(?:(?=[^\n]*@)" + _SENDER_JA + r"|[^\n]*?" + JAPANESE_MESSAGE_SUFFIX + _COLON
+        + r"|" + _ADDRESSED + _REST_OF_LINE + r"\n" + _SENDER_JA + r")",
+        # "date time name:" has no keyword at all, so a quote must follow.
+        east_asian_timestamp(_SP, timed=True) + r"[^\n。:：]{1,64}[:：]" + _QUOTE_BELOW,
+        r"(?:在" + _SP + r"?)?" + _STAMP + _on_either_line(_WROTE_ZH),
+        # Gmail: "sender 于date写道：", which can wrap on either side of the date.
+        r"(?>[^\n]*?于" + _SP + r"?" + _STAMP + r")(?:" + _WROTE_ZH
+        + r"|\n(?:上午|下午)?" + _SP + r"?" + EAST_ASIAN_CLOCK_TIME + _WROTE_ZH + r")",
+        r"(?=[^\n]*@)(?>[^\n]*)(?<=>)\n于" + _SP + r"?" + _STAMP + _WROTE_ZH,
+        r"(?:В" + _SP + r")?" + RUSSIAN_DATE
+        + _on_either_line(r"[^\n]*?" + _WORD_START + RUSSIAN_WROTE + _COLON),
+    ])
+    + r"))$(?(proven)|" + _QUOTE_BELOW + r")"
 )
 _LINEAR_HEADER_RE = re.compile(
     "|".join([
-        _WROTE_HEADER, _LOCALIZED_WROTE_HEADER, _ADDRESSED_HEADER, _FROM_HEADER,
+        _WROTE_HEADER, _LOCALIZED_WROTE_HEADER, _DATED_HEADER, _ADDRESSED_HEADER, _FROM_HEADER,
         f"({_GENERIC_MAIL_SEPARATOR})",
     ]),
     re.MULTILINE | re.IGNORECASE,
 )
-_ADDRESSED_GROUP = _LINEAR_HEADER_RE.groupindex["addressed"]
+# Headers whose match offset is used as is. An identical earlier line can lack
+# the quote or the line start that made this one a header.
+_EXACT_GROUPS = frozenset(
+    _LINEAR_HEADER_RE.groupindex[name] for name in ("dated", "addressed")
+)
 _POSSIBLE_DIVIDER_RE = re.compile(r"[_-]{32}")
 _DIVIDER_RE = re.compile(r"([^\n])\n{2,} ?[_-]{32,}")
 _SOURCE_SPACING_RE = re.compile(r"[ \t]$|^[\u3000\u00a0]", re.MULTILINE)
@@ -195,7 +305,7 @@ class _BoundedEmailMessage:
     def read(self) -> _BoundedEmailMessage:
         """Split ``self.text`` into reply parts by ``self.header_regex``.
 
-        An addressed attribution splits at its regex match start so an
+        A dated or addressed attribution splits at its regex match start so an
         identical earlier line without a quote beneath it is never matched
         instead. Other headers keep sequential ``str.find`` lookup.
         """
@@ -205,7 +315,7 @@ class _BoundedEmailMessage:
             for group, header in enumerate(match.groups(), start=1):
                 if not header:
                     continue
-                if group == _ADDRESSED_GROUP:
+                if group in _EXACT_GROUPS:
                     position = match.start(group)
                 else:
                     position = self.text.find(
@@ -224,13 +334,20 @@ class _BoundedEmailMessage:
 
 _HEADER_FLAGS = re.MULTILINE | re.IGNORECASE
 _ATTRIBUTION_RE = re.compile(
-    "|".join([_WROTE_HEADER, _LOCALIZED_WROTE_HEADER, _ADDRESSED_HEADER, _GENERIC_MAIL_SEPARATOR]),
+    "|".join([
+        _WROTE_HEADER, _LOCALIZED_WROTE_HEADER, _DATED_HEADER, _ADDRESSED_HEADER, _GENERIC_MAIL_SEPARATOR,
+    ]),
     _HEADER_FLAGS,
 )
 _FIELD_RE = re.compile(
-    r"(?:> ?)*+[* ]*(From|Sent|To|Subject|Date|Cc|Organization):", re.IGNORECASE,
+    _field_label("(" + _label_alternation(*OUTLOOK_HISTORY_LABELS) + r"|Organization)"), re.IGNORECASE,
 )
 _FIELD_BLOCK_RE = re.compile(_FROM_HEADER, _HEADER_FLAGS)
+_MAIL_ADDRESS_RE = re.compile(_MAIL_ADDRESS)
+_MAIL_DATE_RE = re.compile(_MAIL_DATE)
+# English labels (#365) need no more than the fields themselves.
+_ENGLISH_DATE_LABELS = frozenset({"sent", "date"})
+_ENGLISH_ADDRESS_LABELS = frozenset({"to", "subject"})
 _QUOTE_BELOW_RE = re.compile(
     r"\n(?:(?:" + _INDENT_MARKER + r")?" + _SP + r"*\n)*"
     r"(?:" + _INDENT_MARKER + r")?" + _SP + r"*>"
@@ -243,31 +360,95 @@ def _qualified_from_lines(lines: list[str]) -> set[int]:
     An empty field may put its value on the following line. The base field
     pattern allows up to two whitespace characters before that value.
     Bold (``**Label:**``) and unbolded lines do not combine across styles.
+    An unbolded run that needs a localized label for a required field also
+    needs a value that only a mail header has, as in ``_MAIL_EVIDENCE``.
     Work backwards so even a long form with the same label costs one pass.
     """
     fields = [_FIELD_RE.match(line) for line in lines]
     bold = [_bold_header_field(line) is not None for line in lines]
     dated: set[int] = set()
     addressed: set[int] = set()
+    english_dated: set[int] = set()
+    english_addressed: set[int] = set()
+    evident: set[int] = set()
     starts: set[int] = set()
     for i in reversed(range(len(lines))):
         field = fields[i]
         if field is None:
             continue
         following = i + 1
-        if following < len(lines) and not fields[following] and not lines[i][field.end():].strip(" *"):
+        value = lines[i][field.end():]
+        if following < len(lines) and not fields[following] and not value.strip(" *"):
             if not lines[following] and following + 1 < len(lines) and not fields[following + 1]:
                 following += 1
+            value = lines[following]
             following += 1
         same_style = following < len(lines) and bold[following] == bold[i]
-        label = field[1].lower()
-        if label in ("sent", "date") or (same_style and following in dated):
-            dated.add(i)
-        if label in ("to", "subject") or (same_style and following in addressed):
-            addressed.add(i)
-        if label == "from" and i in dated and i in addressed:
+        name = field[1].casefold()
+        label = _OUTLOOK_HEADER_FIELDS.get(name)
+        for found, here in (
+            (dated, label == "date"),
+            (addressed, label in ("to", "subject")),
+            (english_dated, name in _ENGLISH_DATE_LABELS),
+            (english_addressed, name in _ENGLISH_ADDRESS_LABELS),
+            (evident, bold[i] or label == "subject"
+                or (label == "date" and _MAIL_DATE_RE.search(value) is not None)
+                or (label in ("from", "to", "cc") and _MAIL_ADDRESS_RE.search(value) is not None)),
+        ):
+            if here or (same_style and following in found):
+                found.add(i)
+        english = name == "from" and i in english_dated and i in english_addressed
+        if label == "from" and i in dated and i in addressed and (english or i in evident):
             starts.add(i)
     return starts
+
+
+_INDENT_MARKER_RE = re.compile(r"^" + _INDENT_MARKER, re.MULTILINE)
+
+
+class _FencedLines:
+    """The closed code fences of a text in which indentation can be marked.
+
+    ``spans`` are offsets in ``text``, from the start of the opening line to
+    the end of the closing one.
+    """
+
+    __slots__ = ("spans", "_starts")
+
+    def __init__(self, text: str) -> None:
+        self.spans: list[tuple[int, int]] = []
+        if may_contain_fence(text):
+            plain = _INDENT_MARKER_RE.sub("", text)
+            lines, plain_lines = text.split("\n"), plain.split("\n")
+            starts = [0]
+            plain_starts = [0]
+            for line, plain_line in zip(lines, plain_lines, strict=True):
+                starts.append(starts[-1] + len(line) + 1)
+                plain_starts.append(plain_starts[-1] + len(plain_line) + 1)
+            self.spans = [
+                (starts[bisect_right(plain_starts, start) - 1], starts[bisect_right(plain_starts, end)] - 1)
+                for start, end in fenced_spans(plain)
+            ]
+        self._starts = [start for start, _end in self.spans]
+
+    def end_at(self, offset: int) -> int | None:
+        """Where the fence that holds ``offset`` ends, or ``None`` outside one."""
+        index = bisect_right(self._starts, offset) - 1
+        return self.spans[index][1] if index >= 0 and offset < self.spans[index][1] else None
+
+
+def _history_headers(text: str, start: int, fences: _FencedLines) -> Iterator[tuple[int, str, bool]]:
+    """Every header from ``start`` on that does not begin inside a closed code fence."""
+    while (match := _LINEAR_HEADER_RE.search(text, start)) is not None:
+        # A field run can begin with the line break before its first line.
+        line_start = match.start() + (text[match.start()] == "\n")
+        if (end := fences.end_at(line_start)) is not None:
+            start = end
+            continue
+        for group, header in enumerate(match.groups(), start=1):
+            if header:
+                yield match.start(group), header, bool(fences.spans) or group in _EXACT_GROUPS
+        start = match.end()
 
 
 def _plain_headers(text: str, *, in_history: bool = False) -> Iterator[tuple[int, str, bool]]:
@@ -277,19 +458,29 @@ def _plain_headers(text: str, *, in_history: bool = False) -> Iterator[tuple[int
     can wrap over another header; that line gets its own turn in the loop.
     When ``in_history`` is True, ``text`` is already inside reply history and
     retains base's reader boundaries from offset zero.
+
+    A line inside a closed code fence never starts a header. In a text with a
+    fence every offset is used as matched, since the same line can also stand
+    inside the fence.
     """
+    fences = _FencedLines(text)
     if in_history:
-        for older in _LINEAR_HEADER_RE.finditer(text):
-            for group, header in enumerate(older.groups(), start=1):
-                if header:
-                    yield older.start(group), header, group == _ADDRESSED_GROUP
+        yield from _history_headers(text, 0, fences)
         return
     lines = text.split("\n")
+    if fences.spans:
+        offset = 0
+        for index, line in enumerate(lines):
+            if fences.end_at(offset) is not None:
+                lines[index] = "`" * len(line)  # Code: no field label, no attribution.
+            offset += len(line) + 1
     starts = _qualified_from_lines(lines)
     offset = 0
     for index, line in enumerate(lines):
         start = offset
         offset += len(line) + 1
+        if fences.spans and fences.end_at(start) is not None:
+            continue
         match = None
         if index in starts:
             # The base field pattern can include the preceding newline, even
@@ -309,14 +500,11 @@ def _plain_headers(text: str, *, in_history: bool = False) -> Iterator[tuple[int
             yield (
                 match.start("addressed") if addressed else start,
                 addressed or match[0],
-                bool(addressed or english),
+                bool(addressed or english or match["dated"] or fences.spans),
             )
         # The rest is already reply history. Preserve the base reader's
         # boundaries there (including headers embedded in quoted forwards).
-        for older in _LINEAR_HEADER_RE.finditer(text, match.end()):
-            for group, header in enumerate(older.groups(), start=1):
-                if header:
-                    yield older.start(group), header, group == _ADDRESSED_GROUP
+        yield from _history_headers(text, match.end(), fences)
         return
 
 
@@ -407,19 +595,16 @@ class _PlainEmailMessage(_BoundedEmailMessage):
 
 # Outlook-style reply separator line, which opens a From/Sent header block.
 _OUTLOOK_SEPARATOR_RE = re.compile(
-    r"^[ \t]*(?:_{20,}|-{3,}[ \t]*(?:Original Message|Ursprüngliche Nachricht|"
-    r"Message d['’]origine|Mensaje original|Oorspronkelijk bericht)[ \t]*-{3,})[ \t\r]*$",
+    r"^[ \t]*(?:_{20,}|-{3,}[ \t]*(?:" + "|".join(OUTLOOK_SEPARATOR_LABELS) + r")[ \t]*-{3,})[ \t\r]*$",
     re.IGNORECASE,
 )
 _OUTLOOK_HEADER_FIELDS = {
     label.casefold(): field
-    for field, labels in OUTLOOK_HEADER_LABELS.items()
+    for field, labels in OUTLOOK_HISTORY_LABELS.items()
     for label in labels
 }
 # Locale labels come from the shared table; Outlook headers accept both colon forms.
-_OUTLOOK_HEADER_LABELS = "|".join(
-    re.escape(label) for label in sorted(_OUTLOOK_HEADER_FIELDS, key=len, reverse=True)
-)
+_OUTLOOK_HEADER_LABELS = _label_alternation(*OUTLOOK_HISTORY_LABELS)
 _OUTLOOK_HEADER_RE = re.compile(
     r"^[ \t]*\*{0,2}(?P<label>" + _OUTLOOK_HEADER_LABELS + r")\*{0,2}[ \t\u00a0]?[:：]\*{0,2}",
     re.IGNORECASE,
@@ -476,8 +661,9 @@ def _protect_leading_indentation(text: str, *, sentinel: str) -> str:
 def parse_email_replies(text: str) -> list[EmailReply]:
     """Read content/headers with the bounded reply parser.
 
-    Recognizes English headers, plus the German, French and Spanish
-    attribution lines in ``_LOCALIZED_WROTE_HEADER``.
+    Recognizes English headers, plus the attribution lines in
+    ``_LOCALIZED_WROTE_HEADER`` and ``_DATED_HEADER`` and the Outlook field
+    labels of every locale in ``OUTLOOK_HISTORY_LABELS``.
 
     Plain-text callers also use ``_parse_text_replies`` with the existing
     whitespace-run guard as defense in depth.
@@ -564,12 +750,14 @@ def _outlook_history_boundaries(
     """Offsets of each separator and qualified From/Date block.
 
     Structural splitting requires column zero; the older forward-history
-    guard retains its existing indentation tolerance.
+    guard retains its existing indentation tolerance. Lines inside a closed
+    code fence are not read.
     """
     lines = source.split("\n")
+    fences = _FencedLines(source)
     offset = 0
     for index, line in enumerate(lines):
-        if _OUTLOOK_SEPARATOR_RE.match(line) and not (
+        if _OUTLOOK_SEPARATOR_RE.match(line) and fences.end_at(offset) is None and not (
             column_zero and line.startswith((" ", "\t"))
         ):
             block_start = index + 1
@@ -732,6 +920,14 @@ def _has_reply_header(source: str) -> bool:
     return next(_plain_headers(text), None) is not None
 
 
+def _forward_markers(source: str, normalized: str) -> Iterator[re.Match[str]]:
+    """Forward markers in ``normalized`` text that are not inside a closed code fence."""
+    fences = _FencedLines(source)
+    for match in FORWARD_MARKER_RE.finditer(normalized):
+        if fences.end_at(match.start()) is None:
+            yield match
+
+
 def _forward_matches(
     source: str, *, quoted_forwards: bool, authored_notes: bool = False,
 ) -> list[re.Match[str]]:
@@ -740,7 +936,7 @@ def _forward_matches(
     matches = []
     checked = 0
     in_history = False
-    for match in FORWARD_MARKER_RE.finditer(normalized):
+    for match in _forward_markers(source, normalized):
         quoted = bool(match.group("quote"))
         if quoted and not quoted_forwards:
             continue
@@ -826,7 +1022,7 @@ def _authored_forward_suffix(source: str, marker: re.Match[str]) -> int | None:
     if not marker.group("quote") or not marker[0].rstrip().endswith((":", "：")):
         return None
     normalized = normalize_marker_text(source)
-    markers = FORWARD_MARKER_RE.finditer(normalized)
+    markers = _forward_markers(source, normalized)
     if next(markers).start() != marker.start() or next(markers, None) is not None:
         return None
     start = marker.end()
@@ -968,11 +1164,17 @@ def _interleaved_runs(
         return None
     # The attribution line the quote follows, which may be indented; an
     # earlier line with the same text and no quote under it is not the one.
-    found = re.search(
-        r"^[^\S\n]*(" + re.escape(attribution) + r")(?=[^\S\n]*(?:\n[^\S\n]*)*\n>)",
-        source,
-        re.MULTILINE,
-    )
+    # Nor is a copy inside a code fence.
+    fences = _FencedLines(source)
+    found = next((
+        match
+        for match in re.finditer(
+            r"^[^\S\n]*(" + re.escape(attribution) + r")(?=[^\S\n]*(?:\n[^\S\n]*)*\n>)",
+            source,
+            re.MULTILINE,
+        )
+        if fences.end_at(match.start(1)) is None
+    ), None)
     if found is None:
         return None
     start = found.start(1)
@@ -990,7 +1192,10 @@ def _interleaved_runs(
                 runs[-1][1].append("")
             continue
         is_quoted = quoted(index)
-        if not is_quoted and quoted(index - 1) and quoted(index + 1):
+        if (
+            not is_quoted and quoted(index - 1) and quoted(index + 1)
+            and MARKED_LINE_RE.match(line) is None
+        ):
             # No blank line on either side: a mailer wrapped a long quoted
             # line and left the remainder bare, or a quoted marker lost its
             # prefix. An answer is set off by a blank line or ends the text.

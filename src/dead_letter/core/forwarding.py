@@ -129,6 +129,80 @@ OUTLOOK_HEADER_LABELS: dict[str, tuple[str, ...]] = {
     "reply-to": ("Reply-To",),
 }
 
+# The labels above as reply history reads them. Russian clients label these two
+# fields "Тема" and "Копия" (Apple Mail's ru strings; Mail.ru also writes
+# "Тема"). The forward table keeps reading them as forwarded content.
+OUTLOOK_HISTORY_LABELS: dict[str, tuple[str, ...]] = {
+    **OUTLOOK_HEADER_LABELS,
+    "subject": (*OUTLOOK_HEADER_LABELS["subject"], "Тема"),
+    "cc": (*OUTLOOK_HEADER_LABELS["cc"], "Копия"),
+}
+
+# The other localized wording of reply history, one entry per supported locale
+# (en, de, fr, es, nl, it, ja, zh-Hans, ru). Each tuple holds regex fragments
+# for its callers to anchor: a label alone never marks history or boilerplate.
+# Outlook's label between dash runs above a From/Sent block.
+OUTLOOK_SEPARATOR_LABELS: tuple[str, ...] = (
+    r"Original Message",
+    r"Ursprüngliche Nachricht",
+    r"Message d['’]origine",
+    r"Mensaje original",
+    r"Oorspronkelijk bericht",
+    r"Messaggio originale",
+    r"元のメッセージ",
+    r"原始邮件",
+    r"Исходное сообщение",
+)
+# Formal headings of a legal footer. Everyday words such as "Avertissement",
+# "Advertencia" or "注意" also head ordinary paragraphs and are left out.
+DISCLAIMER_LABELS: tuple[str, ...] = (
+    r"Confidentiality notice", r"Disclaimer",
+    r"Haftungsausschluss", r"Vertraulichkeitshinweis",
+    r"Avis de confidentialité", r"Clause de non-responsabilité",
+    r"Aviso de confidencialidad", r"Cláusula de confidencialidad",
+    r"Aviso legal", r"Descargo de responsabilidad",
+    r"Vertrouwelijkheidsverklaring", r"Vertrouwelijkheidsclausule",
+    r"Avviso di riservatezza", r"Clausola di riservatezza", r"Esclusione di responsabilità",
+    r"免責事項", r"機密保持に関する注意事項",
+    r"免责声明", r"保密声明",
+    r"Отказ от ответственности", r"Уведомление о конфиденциальности",
+)
+
+# Pieces of localized attribution lines, shared by the reader that finds them
+# (``text_conversation``) and the parser that names their sender and date
+# (``attribution``). All are bounded.
+CLOCK_TIME = r"(?<!\d)(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?!:?\d)"
+NUMERIC_OR_YEAR_DATE = r"(?<!\d)(?:\d{4}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})(?!\d)"
+EAST_ASIAN_CLOCK_TIME = r"(?:" + CLOCK_TIME + r"|(?<!\d)\d{1,2}[時时点]\d{1,2}分)"
+JAPANESE_MESSAGE_SUFFIX = (
+    r"(?:(?:さん|様)?の(?:メッセージ|メール|書き込み)|(?:さん|様)?[はが]書きました)"
+)
+CHINESE_WROTE = r"写道"
+RUSSIAN_WROTE = r"(?:(?:на)?писал(?:\(а\)|а)?|пишет)"
+RUSSIAN_DATE = (
+    r"(?:(?:пн|вт|ср|чт|пт|сб|вс|понедельник|вторник|сред[ау]|четверг|пятниц[ау]|суббот[ау]|воскресенье)"
+    r"\.?,?[^\S\n])?"
+    r"(?:\d{1,2}(?:[./-]\d{1,2}[./-]\d{2,4}|[^\S\n][а-я]{3,8}\.?[^\S\n]\d{4}(?:[^\S\n]?г(?:ода|\.)?)?)"
+    r"|\d{4}-\d{1,2}-\d{1,2})(?!\d)"
+)
+
+
+def east_asian_timestamp(space: str, *, timed: bool = False) -> str:
+    """A Japanese or Chinese date with its optional weekday and clock time.
+
+    ``space`` is the white-space class allowed between the parts; ``timed``
+    makes the clock time required.
+    """
+    gap = space + r"{0,2}"
+    return (
+        r"\d{4}(?:年" + gap + r"\d{1,2}" + gap + "月" + gap + r"\d{1,2}" + gap + r"日"
+        r"|[-/.]\d{1,2}[-/.]\d{1,2})(?!\d)"
+        r"(?:" + gap + r"(?:[(（][^()（）\n]{1,4}[)）]|[月火水木金土日]曜日?|(?:周|星期)[一二三四五六日天]))?"
+        r"(?:[,，、]?" + gap + r"(?:午前|午後|上午|下午|中午|晚上|早上|凌晨)?" + gap
+        + EAST_ASIAN_CLOCK_TIME + r")" + ("" if timed else "?")
+    )
+
+
 # Forwarded-header labels per field, across clients and locales. Sources and
 # confidence: docs/reference/contracts-core.md under forwarded content
 # (crisp-oss/email-forward-parser fixtures, Thunderbird l10n, Proton

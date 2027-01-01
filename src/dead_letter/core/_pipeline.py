@@ -22,6 +22,7 @@ from urllib.parse import unquote
 
 from dead_letter.core._cfb import MsgFormatError, is_msg_path, read_compound_file
 from dead_letter.core._emlx import EmlxFormatError, is_emlx_path, is_partial_emlx_path, unwrap_emlx
+from dead_letter.core._flowed import FlowedText, keep_literal_quotes, mark_literal_quotes
 from dead_letter.core._hidden_stats import HiddenTextStats
 from dead_letter.core._html_parser import drop_foreign_raw_text, parse_html
 from dead_letter.core._mime_security import is_inline_pgp_message, resolved_amp, resolved_scopes
@@ -217,11 +218,59 @@ def _serialize_tree(tree: LexborHTMLParser, html: str) -> str:
 
 _MAX_COLLISION_INDEX = 10_000
 _MAX_OUTPUT_SLUG_LENGTH = 100
+# Lowercase wording that says a file comes with this message. Shorter forms such
+# as "siehe Anhang", "zie bijlage", "ver anexo" or "见附件" also name an
+# appendix or occur inside other words, so they are left out.
 _MISSING_ATTACHMENT_REFERENCE_PHRASES = (
     "please find attached",
     "see attached",
     "attached is",
     "attached are",
+    # German
+    "im anhang finden sie",
+    "im anhang findest du",
+    "anbei finden sie",
+    "anbei erhalten sie",
+    "siehe angehängte",
+    # French
+    "veuillez trouver ci-joint",
+    "vous trouverez ci-joint",
+    "voir ci-joint",
+    "voir la pièce jointe",
+    # Spanish
+    "adjunto encontrará",
+    "encontrará adjunto",
+    "adjunto le envío",
+    "adjunto te envío",
+    "ver el archivo adjunto",
+    # Dutch
+    "in de bijlage vindt u",
+    "in de bijlage vind je",
+    "bijgevoegd vindt u",
+    "bijgaand vindt u",
+    "zie de bijlage",
+    # Italian
+    "in allegato trova",
+    "in allegato trovi",
+    "trova in allegato",
+    "in allegato invio",
+    "vedi allegato",
+    # Japanese
+    "添付ファイルをご確認",
+    "添付ファイルをご覧",
+    "添付ファイルをご参照",
+    "添付いたしました",
+    # Simplified Chinese
+    "请见附件",
+    "详见附件",
+    "请查收附件",
+    "请查看附件",
+    "附件请查收",
+    # Russian
+    "во вложении",
+    "см. вложение",
+    "смотрите вложение",
+    "прикрепляю файл",
 )
 
 
@@ -1627,6 +1676,34 @@ def _split_path_b_quoted_zone(zones: list[ConversationZone]) -> list[Conversatio
     return [*zones[:idx], _tag_degenerate(), *zones[idx + 1:]]
 
 
+def _clean_plain_body(text: str, stats: HiddenTextStats | None = None) -> str:
+    """Plain body text without hidden characters, still knowing its literal ``>`` lines."""
+    cleaned = clean_text(text, stats, context="body")
+    if cleaned is text or not isinstance(text, FlowedText):
+        return cleaned
+    return keep_literal_quotes(lambda texts: clean_text(texts[0], context="body"), [text])
+
+
+def _plain_text_zones(text: str, options: ConvertOptions, *, quote_patterns: set[str]) -> ThreadedContent:
+    """Zones of a plain-text body.
+
+    A ``>`` that the sender typed in a ``format=flowed`` part is marked while
+    the text is split and cleaned, so it is never read as a quote marker.
+    """
+    marked, token = mark_literal_quotes(text)
+    threaded = build_zones(marked, quote_patterns=quote_patterns, options=options, source_kind="plain")
+    if not token:
+        return threaded
+    return replace(threaded, zones=[
+        replace(
+            zone,
+            content=zone.content.replace(token, ""),
+            metadata={key: value.replace(token, "") for key, value in zone.metadata.items()},
+        )
+        for zone in threaded.zones
+    ])
+
+
 def _html_markdown_zones(
     markdown: str,
     options: ConvertOptions,
@@ -1989,7 +2066,7 @@ def _resolve_sequential_body(
         if hidden_text_stats is None:
             return text
         found = HiddenTextStats()
-        cleaned = clean_text(text, found, context="body")
+        cleaned = _clean_plain_body(text, found)
         # The caller counts what it removes from ``text_body``; count only parts
         # not already present in ``text_body``, and count each part at most once.
         if found.count and not in_text_body:
@@ -2496,19 +2573,19 @@ def _build_pipeline_snapshot(
     stripped_images = [*replaced_images, *stripped_images]
     if hidden_text_stats is not None and parsed.text_body:
         if parsed.text_body_parts:
-            cleaned_text_body = "\n".join(
-                clean_text(part, hidden_text_stats, context="body") for part in parsed.text_body_parts
+            cleaned_text_body = keep_literal_quotes(
+                "\n".join, [_clean_plain_body(part, hidden_text_stats) for part in parsed.text_body_parts],
             )
         else:
-            cleaned_text_body = clean_text(parsed.text_body, hidden_text_stats, context="body")
+            cleaned_text_body = _clean_plain_body(parsed.text_body, hidden_text_stats)
         if parsed.fallback_text_body is None:
             cleaned_fallback_text = None
         elif parsed.fallback_text_body_parts:
-            cleaned_fallback_text = "\n".join(
-                clean_text(part, context="body") for part in parsed.fallback_text_body_parts
+            cleaned_fallback_text = keep_literal_quotes(
+                "\n".join, [_clean_plain_body(part) for part in parsed.fallback_text_body_parts],
             )
         else:
-            cleaned_fallback_text = clean_text(parsed.fallback_text_body, context="body")
+            cleaned_fallback_text = _clean_plain_body(parsed.fallback_text_body)
         if (
             cleaned_text_body != parsed.text_body
             or cleaned_fallback_text != parsed.fallback_text_body
@@ -2870,12 +2947,7 @@ def _build_pipeline_snapshot(
                 if path_b_skipped:
                     diagnostics_warnings.append(_inline_image_embed_skipped_warning(path_b_skipped))
         else:
-            threaded = build_zones(
-                text_for_threading,
-                quote_patterns=quote_patterns,
-                options=options,
-                source_kind=threading_source_kind,
-            )
+            threaded = _plain_text_zones(text_for_threading, options, quote_patterns=quote_patterns)
         if diagnostics is None:
             diagnostics = _build_diagnostics_summary(
                 parsed,

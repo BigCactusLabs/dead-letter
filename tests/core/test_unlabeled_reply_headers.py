@@ -176,6 +176,13 @@ def test_addressed_line_without_a_following_quote_stays_in_the_body(
     assert body.endswith("Earlier PX-70 question?\n\nIvan")
 
 
+# The Windows Mail block has no subject field, so the parser leaves it as text.
+BOLD_BLOCK_HEADINGS = {
+    "ru_windows_mail": "## Earlier message",
+    "de_outlook": "## From Ivan Petrov <ivan@example.test> (Dienstag, 5. März 2024 09:30) — PX-70",
+}
+
+
 @pytest.mark.parametrize("name", sorted(BOLD_BLOCKS))
 def test_bold_header_block_without_separator_starts_history(name: str, tmp_path: Path) -> None:
     html = f"{AUTHORED_HTML}{BOLD_BLOCKS[name]}{QUOTED_HTML}"
@@ -186,10 +193,13 @@ def test_bold_header_block_without_separator_starts_history(name: str, tmp_path:
 
     front_matter, structured = _convert_html(tmp_path, html, ThreadMode.STRUCTURED)
     assert "thread_messages: 1\n" in front_matter
-    body, _, section = structured.partition("\n\n## Earlier message\n\n")
+    body, _, section = structured.partition(f"\n\n{BOLD_BLOCK_HEADINGS[name]}\n\n")
     assert body == AUTHORED
-    assert "Ivan Petrov" in section
-    assert section.endswith("Earlier PX-70 question?\n\nIvan")
+    if name == "ru_windows_mail":
+        assert "Ivan Petrov" in section
+        assert section.endswith("Earlier PX-70 question?\n\nIvan")
+    else:
+        assert section == "Earlier PX-70 question?\n\nIvan"
 
 
 # Bold label blocks that are not a From line followed by a Sent/Date line.
@@ -258,10 +268,11 @@ def test_forward_under_a_bold_header_block_stays_history(tmp_path: Path) -> None
     front_matter, structured = _convert_html(tmp_path, html, ThreadMode.STRUCTURED)
     assert "thread_messages: 2\n" in front_matter
     assert "## Forwarded" not in structured
-    body, _, section = structured.partition(HISTORY)
-    assert body == AUTHORED
-    assert "**Von:** Ivan Petrov" in section
-    assert "Original PX-69 text." in section
+    assert structured.startswith(f"{AUTHORED}{HISTORY}")
+    _, heading, reply = structured.partition(f"\n\n{BOLD_BLOCK_HEADINGS['de_outlook']}\n\n")
+    assert heading
+    assert reply.startswith("See the forward below.")
+    assert "Original PX-69 text." in structured
 
 
 @pytest.mark.parametrize("mode", MODES)

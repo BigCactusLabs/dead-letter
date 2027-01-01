@@ -31,6 +31,7 @@ import mailparser
 from mailparser.exceptions import MailParserRecursionError
 from mailparser.utils import decode_header_part
 
+from dead_letter.core._flowed import decode_flowed_part, is_flowed, keep_literal_quotes
 from dead_letter.core._hidden_stats import HiddenTextStats
 from dead_letter.core._html_parser import parse_html
 from dead_letter.core._mime_epilogue import (
@@ -1184,13 +1185,67 @@ def _extract_raw_attachments_from_stdlib(
     )
 
 
-def _decode_text_part(part: Message) -> str:
+def _declared_text(part: Message) -> str:
+    """The text of a part in its declared charset, with its line breaks as sent."""
     payload = part.get_payload(decode=True)
     if not isinstance(payload, bytes):
         return ""
 
     charset = str(_part_charset(part) or "utf-8").strip() or "utf-8"
     return decode_labelled(payload, charset)
+
+
+def _decode_text_part(part: Message) -> str:
+    return decode_flowed_part(part, _declared_text(part))
+
+
+_NON_ASCII_RE = re.compile(r"[^\x00-\x7f]+")
+
+
+def _unwrap_flowed_texts(
+    texts: list[str], plain_parts: list[Message], messages: Sequence[Message | None],
+) -> tuple[list[str], bool]:
+    """mail-parser's plain texts with the ``format=flowed`` ones unwrapped, and whether one may be left.
+
+    Only the text of a part that declares the format changes, so every other
+    one keeps mail-parser's reading of it. Texts are matched to parts in MIME
+    order by their ASCII characters: the two readings can differ in how they
+    decode others under a wrong label. A flowed body part without its text is
+    reported only when a text without its part has a line that could be flowed.
+    """
+    expected = max(
+        sum(1 for _ in _flowed_body_parts(message)) if message is not None else 0 for message in messages
+    )
+    if not expected and not any(map(is_flowed, plain_parts)):
+        return texts, False
+    unmatched: dict[str, deque[int]] = {}
+    for index, text in enumerate(texts):
+        unmatched.setdefault(_NON_ASCII_RE.sub("", text), deque()).append(index)
+    texts = list(texts)
+    read: set[int] = set()
+    unwrapped = 0
+    for part in plain_parts:
+        if indexes := unmatched.get(_NON_ASCII_RE.sub("", _declared_text(part))):
+            index = indexes.popleft()
+            read.add(index)
+            unwrapped += is_flowed(part)
+            texts[index] = decode_flowed_part(part, texts[index])
+    return texts, unwrapped < expected and any(
+        " \n" in text or " \r" in text for index, text in enumerate(texts) if index not in read
+    )
+
+
+def _flowed_body_parts(message: Message) -> Iterator[Message]:
+    """The ``format=flowed`` parts of a message that can be body, not files or parts of attached messages."""
+    stack = [message]
+    while stack:
+        part = stack.pop()
+        if part is not message and is_isolated_type(part.get_content_type()):
+            continue
+        if part.is_multipart():
+            stack.extend(reversed(_child_parts(part)))
+        elif is_flowed(part) and _is_body_text_part(part):
+            yield part
 
 
 def _is_body_text_part(
@@ -2282,6 +2337,10 @@ def _join_other_texts(texts: list[str]) -> str:
     ``parsed.body`` puts a literal delimiter line between them, which a reader
     cannot tell from the sender's own text.
     """
+    return keep_literal_quotes(_joined_by_blank_lines, texts)
+
+
+def _joined_by_blank_lines(texts: Sequence[str]) -> str:
     if len(texts) < 2:
         return "".join(texts)
     trimmed = []
@@ -3932,21 +3991,25 @@ def parse_eml_bytes(
     text_body_part_ids: set[int] | None = None
     text_body_part_counts: Counter[str] | None = None
     text_body_parts_list: list[str] = []
+    flowed_unmapped = False
+    flowed_sources = [stdlib_message, parser_message, *(entity.message for entity in reading.recovered)]
     if scoped_body:
         text_body_parts_list = [_decode_text_part(part) for part in plain_parts]
-        text_body = "\n".join(text_body_parts_list)
+        text_body = keep_literal_quotes("\n".join, text_body_parts_list)
         text_body_part_ids = {id(part) for part in plain_parts}
         html_bodies = [body for part in html_parts if (body := _decode_text_part(part))]
     elif recovered_texts is not None:
         plain_texts, html_texts, _ = recovered_texts
         html_bodies = [body for body in html_texts if body]
-        text_body_parts_list = list(plain_texts)
-        text_body = "\n".join(text_body_parts_list)
+        text_body_parts_list, flowed_unmapped = _unwrap_flowed_texts(plain_texts, plain_parts, flowed_sources)
+        text_body = keep_literal_quotes("\n".join, text_body_parts_list)
         text_body_part_counts = Counter(text_body_parts_list)
     else:
         html_bodies = [body for body in (texts.text_html or []) if body]
-        text_body_parts_list = list(texts.text_plain or ())
-        text_body = "\n".join(text_body_parts_list)
+        text_body_parts_list, flowed_unmapped = _unwrap_flowed_texts(
+            list(texts.text_plain or ()), plain_parts, flowed_sources,
+        )
+        text_body = keep_literal_quotes("\n".join, text_body_parts_list)
         text_body_part_counts = Counter(text_body_parts_list)
     # A late calendar part keeps other text out of the body like any calendar
     # part, but mail-parser's own plain and HTML text is still used.
@@ -3983,6 +4046,11 @@ def parse_eml_bytes(
                 if (body := _decode_text_part(part)).strip()
             ]
     defects = _extract_part_defects(parsed)
+    if flowed_unmapped:
+        defects.append(PartDefect(
+            part_id="root", code="format_flowed_unmapped", severity="warning",
+            message="a format=flowed text could not be matched to its part; its line breaks are kept as sent",
+        ))
     if security is not None:
         defects.extend(security.defects)
     if bounded := bounded_header_count(stdlib_message) + reading.bounded_epilogue:
@@ -4002,7 +4070,7 @@ def parse_eml_bytes(
     fallback_text_body_parts_list: list[str] = []
     if len(reading.fallback_plain_parts) < len(plain_parts):
         fallback_text_body_parts_list = [_decode_text_part(part) for part in reading.fallback_plain_parts]
-        fallback_text_body = "\n".join(fallback_text_body_parts_list)
+        fallback_text_body = keep_literal_quotes("\n".join, fallback_text_body_parts_list)
 
     indexed_isolated = reading.isolated
 

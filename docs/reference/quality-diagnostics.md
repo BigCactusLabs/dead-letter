@@ -76,6 +76,7 @@ This summary is intended for operator review. It is not the raw internal convers
 Warning codes emitted by the pipeline:
 
 - `mime_defect` — structural MIME parsing defects (e.g., malformed headers, encoding issues) recovered during parsing, including an attachment whose payload could not be recovered for bundle writing or whose decoded prefix was retained after invalid trailing base64 data
+- `format_flowed_unmapped` — the text of a `text/plain` body part that declares `format=flowed` could not be matched to its part, so its line breaks are kept as sent instead of being unwrapped. Attached text files do not cause it
 - `attachment_parser_disagreement` — stdlib MIME parsing found more named attachments than `mailparser`; the stdlib attachments are added to mail-parser's list instead of replacing it
 - `attachment_reference_without_attachments` — rendered message body references attached files, but no retained attachments were extracted (for a `.msg` file, no attached messages either)
 - `attachment_discarded_with_source_deleted` — `source_handling="delete"` removed the source `.eml`, but the payload of one or more attachment parts could not be recovered (`retained < referenced`, with a `mime_defect`), so bytes were permanently lost; severity `warning`. A stripped inline signature image does not cause it, because its file is [kept when the source is deleted](contracts-core.md#inline-images-when-the-source-is-deleted). Not emitted on dry runs, which never delete the source or discard bytes.

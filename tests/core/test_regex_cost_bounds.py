@@ -155,3 +155,77 @@ def test_line_break_fold_cost_in_killable_process(shape):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert shape + ": done" in result.stdout
+
+
+_LOCALE_COST_SCRIPT = textwrap.dedent("""\
+    import sys
+
+    from dead_letter.core._flowed import decode_flowed
+    from dead_letter.core.attribution import attribution_lead_lines, parse_attribution_line
+    from dead_letter.core.types import ConversationZone, ConvertOptions, ZoneKind
+    from dead_letter.core.zone_cleanup import cleanup_zones
+
+    def strip_disclaimers(text):
+        zone = ConversationZone(kind=ZoneKind.BODY, content=text, source_kind='plain', confidence=1.0)
+        return cleanup_zones([zone], ConvertOptions(strip_disclaimers=True))[0].content
+
+    shape = sys.argv[1]
+    lines = {
+        'parse_op': 'Op 1' + ' schreef x' * 99,
+        'parse_heeft': 'Op 1' + ' heeft x geschreven' * 52,
+        'parse_il': 'Il ' + '1:11 ' * 190,
+        'parse_il_wrote': 'Il 2026 x' + ' ha scritto' * 90,
+        'parse_ja': '2026/3/5 10:23 ' + '@>' * 490,
+        'parse_ja_suffix': '2026/3/5 10:23 ' + 'のメール' * 240,
+        'parse_zh': '2026/3/5 10:23 ' + '写道 ' * 320,
+        'parse_zh_sender': '于2026/3/5 10:23' * 60,
+        'parse_ru': '5 мая 2026 г. в 10:23, ' + ' написал' * 120,
+        'parse_ru_address': '5 мая 2026 г. в 10:23, ' + '@>' * 480,
+        'parse_spaces': '2026/3/5' + ' ' * 980,
+        'parse_spaces_op': 'Op 1' + ' ' * 980,
+        'parse_spaces_il': 'Il 2026' + ' ' * 980,
+        'parse_spaces_zh': 'x' + ' ' * 980,
+        'parse_spaces_ru': '5 мая 2026' + ' ' * 980,
+        'parse_space_runs': '2026/3/5 x' + '   a' * 240,
+    }
+    blocks = {
+        'block_labels': 'Von: x\\nGesendet: y\\nAn: z\\n' + 'Ab cd: x\\n' * 6000,
+        'block_blank_lines': 'Von: x\\nGesendet: y\\nAn: z\\n' + 'Ab: x' + '\\n' * 60000 + 'x',
+        'block_words': 'Von: x\\nGesendet: y\\nAn: z\\n' + 'a' * 60000,
+        'block_spaces': 'Von:' + ' \\u00a0' * 30000,
+    }
+    if shape in lines:
+        text = lines[shape]
+        for candidate in (text, text + '\\n' + text[:900], text[:490] + '\\n' + text[:490]):
+            assert parse_attribution_line(candidate + ' x') is None
+            assert attribution_lead_lines((candidate + ' x:').split('\\n')) in (0, 1, 2)
+    elif shape in blocks:
+        assert parse_attribution_line(blocks[shape]) is None
+    elif shape == 'disclaimer_spaces':
+        text = 'x' + ('\\nDisclaimer' + ' ' * 2000 + 'x') * 200
+        assert strip_disclaimers(text) == text
+    elif shape == 'flowed_lines':
+        assert decode_flowed('a \\n' * 400000, delsp=True) == 'a' * 399999 + 'a \\n'
+    else:
+        text = '> ' * 400000 + 'x'
+        assert decode_flowed(text) == text
+    print(shape + ': done', flush=True)
+""")
+
+
+@pytest.mark.parametrize("shape", [
+    "parse_op", "parse_heeft", "parse_il", "parse_il_wrote", "parse_ja", "parse_ja_suffix", "parse_zh",
+    "parse_zh_sender", "parse_ru", "parse_ru_address", "parse_spaces",
+    "parse_spaces_op", "parse_spaces_il", "parse_spaces_zh", "parse_spaces_ru", "parse_space_runs",
+    "block_labels", "block_blank_lines", "block_words", "block_spaces",
+    "disclaimer_spaces", "flowed_lines", "flowed_quote_marks",
+])
+def test_localized_reply_cost_in_killable_process(shape):
+    # The attribution lines are at the parser's 1,000-character limit, the
+    # Outlook blocks near its 64 KiB one. Each input takes milliseconds.
+    result = subprocess.run(
+        [sys.executable, "-c", _LOCALE_COST_SCRIPT, shape],
+        capture_output=True, text=True, timeout=20, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert shape + ": done" in result.stdout

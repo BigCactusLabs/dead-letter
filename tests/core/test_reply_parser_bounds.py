@@ -103,6 +103,26 @@ _CONVERSION_SCRIPT = textwrap.dedent("""\
         'addressed_blank_lines': '\\n'.join('1:11 <a@b>:' + '\\n  ' * 400 + '\\nx' for _ in range(40)),
         'addressed_repeats': '\\n\\n'.join(['1:11 <a@b>:'] * 4000) + '\\n> q\\n\\nanswer',
         'indented_lines': '\\n'.join(' ' * 64 + 'x ' * 16000 for _ in range(20)),
+        'op_schreef': 'Op 1 @' + ' schreef x:' * 2900 + ' y',
+        'op_geschreven': 'Op 1 @ heeft' + ' geschreven:' * 2700 + ' y',
+        'il_scritto': 'Il 1 @' + ' ha scritto:' * 2700 + ' y',
+        'il_lines': '\\n'.join('Il 1 @ ' + 'x' * 4096 for _ in range(20)),
+        'ja_suffixes': '2026/3/5 10:23 @' + 'のメール:' * 6400 + ' y',
+        'ja_brackets': '2026/3/5 10:23 @' + '> ' * 16000 + ' y',
+        'ja_stamps': '2026/3/5 10:23 ' * 2400 + ' y',
+        'zh_wrote': '2026/3/5 10:23 @' + '写道：' * 10000 + ' y',
+        'zh_sender_first': '于2026/3/5 10:23' * 2400 + ' y',
+        'zh_openers': '于' * 32000,
+        'ru_wrote': '5 мая 2026 @' + ' написал(а):' * 2900 + ' y',
+        'ru_lines': '\\n'.join('5 мая 2026 @ ' + 'x' * 4096 for _ in range(20)),
+        'dated_digits': '1' * 32000,
+        'dated_dates': '1.1.11 ' * 5000,
+        'dated_quotes': '\\n'.join('> ' * 2000 + 'Op 1 @' for _ in range(16)),
+        'dated_blank_lines': '\\n'.join('Op 1 schreef x:' + '\\n  ' * 400 + '\\nx' for _ in range(40)),
+        'localized_from_labels': '\\n'.join('Von: x' for _ in range(4000)),
+        'localized_label_pairs': '\\n'.join('De : x\\nEnvoyé : y' for _ in range(2000)),
+        'localized_empty_labels': 'Von:\\n\\n' * 4000,
+        'localized_label_stars': '*' * 16000 + 'Von: ' + '*' * 16000,
     }
     if shape == 'html_pre':
         body = (
@@ -160,6 +180,10 @@ _CONVERSION_SCRIPT = textwrap.dedent("""\
     "el_escribio", "quoted_openers", "at_signs",
     "addressed_times", "addressed_tokens", "addressed_lines", "bold_labels",
     "addressed_blank_lines", "addressed_repeats", "indented_lines", "html_pre_indented",
+    "op_schreef", "op_geschreven", "il_scritto", "il_lines", "ja_suffixes", "ja_brackets", "ja_stamps",
+    "zh_wrote", "zh_sender_first", "zh_openers", "ru_wrote", "ru_lines", "dated_digits", "dated_dates",
+    "dated_quotes", "dated_blank_lines", "localized_from_labels", "localized_label_pairs",
+    "localized_empty_labels", "localized_label_stars",
 ])
 def test_reply_parser_conversion_cost_in_killable_process(tmp_path, shape):
     result = subprocess.run(
