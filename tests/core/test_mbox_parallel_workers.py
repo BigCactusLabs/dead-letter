@@ -160,7 +160,7 @@ def run(source: Path, root: Path, workers, **kwargs) -> list[tuple]:
 
 
 @pytest.mark.parametrize("value, mode, expected", [
-    (None, False, 1), (None, True, 1), (1, False, 1), (1, True, 1), (2, True, 2), (32, True, 32),
+    (1, False, 1), (1, True, 1), (2, True, 2), (32, True, 32),
 ])
 def test_worker_count_accepts_the_documented_values(value, mode, expected):
     assert isolation.resolve_workers(value, worker_mode=mode) == expected
@@ -175,7 +175,7 @@ def test_auto_is_bounded_by_cpus_and_four(monkeypatch, cpus, expected):
 
 
 @pytest.mark.parametrize("mode", [False, True])
-@pytest.mark.parametrize("value", [0, -1, 33, True, False, 2.0, "2", "AUTO", "", [], 10**30])
+@pytest.mark.parametrize("value", [None, 0, -1, 33, True, False, 2.0, "2", "AUTO", "", [], 10**30])
 def test_worker_count_rejects_everything_else(value, mode):
     with pytest.raises(ValueError, match=r"must be an integer between 1 and 32, or 'auto'"):
         isolation.resolve_workers(value, worker_mode=mode)
@@ -877,3 +877,159 @@ def test_import_module_still_has_no_eager_isolation_import():
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60, check=True)
     assert result.stdout.strip() == "False"
     assert mbox_import.convert_mbox is convert_mbox
+
+
+# --------------------------------------------------------------------------
+# Cross-family review regressions (W01-W08)
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signal handling")
+def test_ctrl_c_waits_for_every_supervisor_to_actually_finish(monkeypatch):
+    """W01: an interrupt during Thread.join() never returns before all supervisors exit."""
+    import _thread
+    from types import SimpleNamespace
+
+    done: list[int] = []
+
+    def fake(job, **kwargs):
+        time.sleep(0.25 if job.record.index == 1 else 0.05)
+        done.append(job.record.index)
+        return isolation._WorkerRunResult(job)
+
+    monkeypatch.setattr(isolation, "_prepare_and_run_worker", fake)
+    timer = threading.Timer(0.02, _thread.interrupt_main)
+    timer.start()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            isolation._run_worker_batch([SimpleNamespace(record=SimpleNamespace(index=i)) for i in (1, 2)])  # type: ignore[arg-type]
+        assert sorted(done) == [1, 2]
+    finally:
+        timer.cancel()
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_persistent_staged_unlink_failure_stops_admitting_new_batches(tmp_path, fakes, scratch, monkeypatch, resume):
+    """W02: unresolved staged-file removal error stops new batches instead of leaking unbounded files."""
+    attempts: list[Path | None] = []
+
+    def stuck(path: Path | None) -> None:
+        attempts.append(path)
+        raise PermissionError(32, "The process cannot access the file")
+
+    monkeypatch.setattr(isolation, "_unlink_staged", stuck)
+    got = run(mailbox(tmp_path, 6), tmp_path / "out", 2, resume=resume)
+    assert fakes.batches == [[1, 2]]
+    assert len(attempts) == 2  # Both staged files in batch 1 were attempted.
+    assert len(got) == 1 and got[0][2] is False and got[0][3] is None
+    assert got[0][5]["code"] == ("mbox_resume_io_error" if resume else "mbox_archive_error")
+
+
+def test_cancellation_during_prepared_recovery_still_yields_published_result(tmp_path, fakes, monkeypatch):
+    """W03: once recover() publishes a prepared record, yield it before checking cancellation."""
+    source, root = mailbox(tmp_path, 3), tmp_path / "out"
+    run(source, root, 2, resume=True)
+    unpublish(root, 1)
+    cancelled = threading.Event()
+    real_recover = mbox_resume.ResumeJournal.recover
+
+    def recover_and_cancel(self, identity):
+        recovered = real_recover(self, identity)
+        if identity["index"] == 1:
+            cancelled.set()
+        return recovered
+
+    monkeypatch.setattr(mbox_resume.ResumeJournal, "recover", recover_and_cancel)
+    with closing(convert_mbox(
+        source, output=root, timeout_seconds=TIMEOUT, workers=2, resume=True,
+        cancel_requested=cancelled.is_set,
+    )) as results:
+        first = next(results)
+        assert first.success and first.mbox["index"] == 1 and first.recovery == {"status": "recovered", "attempt": 1}
+        with pytest.raises(MboxCancelled):
+            next(results)
+
+
+def test_source_mutation_detected_between_results_of_short_final_batch(tmp_path, fakes):
+    """W04: appending to a 2-record archive after result 1 with workers=3 still reports mutation."""
+    source, root = mailbox(tmp_path, 2), tmp_path / "out"
+    with closing(convert_mbox(source, output=root, timeout_seconds=TIMEOUT, workers=3)) as results:
+        first = next(results)
+        assert first.success and first.mbox["index"] == 1
+        with source.open("ab") as handle:
+            handle.write(POSTMARK + message(3))
+        second = next(results)
+        assert not second.success and second.mbox is None
+        assert second.error["code"] == "mbox_archive_error"
+    assert [name[:8] for name in tree(root)] == ["00000001"]
+
+
+def test_cancelled_parallel_batch_preserves_supervisor_cleanup_notes(monkeypatch):
+    """W05: Windows job close/drain cleanup notes on cancelled supervisors propagate on MboxCancelled."""
+    from types import SimpleNamespace
+
+    started = threading.Barrier(2)
+
+    def failing_cleanup(job, *, cancel_requested=None):
+        started.wait(timeout=5)
+        while not (cancel_requested and cancel_requested()):
+            time.sleep(0.01)
+        exc = MboxCancelled("MBOX import cancelled")
+        exc.add_note(f"mbox_budget_apply_failed: job close failed for {job.record.index}")
+        raise exc
+
+    monkeypatch.setattr(isolation, "_prepare_and_run_worker", failing_cleanup)
+    cancelled = threading.Event()
+    threading.Timer(0.05, cancelled.set).start()
+    with pytest.raises(MboxCancelled) as error:
+        isolation._run_worker_batch(
+            [SimpleNamespace(record=SimpleNamespace(index=i)) for i in (1, 2)],  # type: ignore[arg-type]
+            cancel_requested=cancelled.is_set,
+        )
+    notes = getattr(error.value, "__notes__", [])
+    assert any("job close failed for 1" in n for n in notes)
+    assert any("job close failed for 2" in n for n in notes)
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_early_close_surfaces_unpublished_workspace_cleanup_failure(tmp_path, fakes, monkeypatch, resume):
+    """W06: persistent workspace removal failure on early close() is raised, never swallowed."""
+    source, root = mailbox(tmp_path, 3), tmp_path / "out"
+    real_prepare = isolation._prepare_and_run_worker
+    attempted: list[int] = []
+
+    def sticky_workspace(job, *, cancel_requested=None):
+        res = real_prepare(job, cancel_requested=cancel_requested)
+        if job.record.index > 1:
+            def fail_cleanup(idx=job.record.index):
+                attempted.append(idx)
+                raise PermissionError(32, "workspace still locked")
+            res.workspace.callback(fail_cleanup)
+        return res
+
+    monkeypatch.setattr(isolation, "_prepare_and_run_worker", sticky_workspace)
+    with pytest.raises(RuntimeError, match="workspace could not be removed"):
+        with closing(convert_mbox(source, output=root, timeout_seconds=TIMEOUT, workers=3, resume=resume)) as results:
+            first = next(results)
+            assert first.success and first.mbox["index"] == 1
+    assert sorted(attempted) == [2, 3]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signal handling")
+def test_ctrl_c_during_workspace_cleanup_finishes_removal(tmp_path, monkeypatch):
+    """W07: handled POSIX signals are deferred across TemporaryDirectory.cleanup()."""
+    cleaned: list[bool] = []
+
+    class SignalingDir:
+        def __init__(self, **_kwargs):
+            self.name = str(tmp_path)
+
+        def cleanup(self) -> None:
+            signal.raise_signal(signal.SIGINT)
+            cleaned.append(True)
+
+    monkeypatch.setattr(isolation, "TemporaryDirectory", SignalingDir)
+    with pytest.raises(KeyboardInterrupt):
+        with isolation._private_workspace():
+            pass
+    assert cleaned == [True]

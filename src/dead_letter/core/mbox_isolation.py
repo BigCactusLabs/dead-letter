@@ -18,7 +18,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable, Generator, Iterator
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -128,10 +128,8 @@ def validate_budgets(budgets: WorkerBudgets, *, worker_mode: bool) -> None:
             )
 
 
-def resolve_workers(value: int | str | None, *, worker_mode: bool) -> int:
+def resolve_workers(value: int | str, *, worker_mode: bool) -> int:
     """Validate a worker count before conversion and return the effective one."""
-    if value is None:
-        return 1
     automatic = type(value) is str and value == "auto"
     if not automatic and (type(value) is not int or not 1 <= value <= MAX_MBOX_WORKERS):
         raise ValueError(
@@ -509,7 +507,10 @@ def _private_workspace(prefix: str = "dead-letter-worker-") -> Iterator[str]:
         deadline = monotonic() + _WORKSPACE_RELEASE_SECONDS
         while True:
             try:
-                directory.cleanup()
+                # Defer handled POSIX signals across cleanup so Ctrl-C does not
+                # interrupt rmtree after TemporaryDirectory detaches its finalizer.
+                with _signals_held():
+                    directory.cleanup()
                 break
             except PermissionError:
                 if sys.platform != "win32" or monotonic() >= deadline:
@@ -691,10 +692,43 @@ class _WorkerSlot:
 
     job: _WorkerJob
     cancelled: bool = False
+    started: bool = False
+    finished: bool = False
     result: _WorkerRunResult | None = None
     # Set instead of a result when the whole batch has to stop.
     abort: BaseException | None = None
+    cleanup_notes: list[str] = field(default_factory=list)
     thread: threading.Thread | None = None
+
+
+def _attach_slot_notes(target: BaseException, slots: list[_WorkerSlot]) -> None:
+    """Preserve sanitized supervisor cleanup notes on the propagating exception."""
+    existing: set[str] = {str(note) for note in getattr(target, "__notes__", ())}
+    for slot in slots:
+        for note in slot.cleanup_notes:
+            if note not in existing:
+                target.add_note(note)
+                existing.add(note)
+
+
+def _join_slot(slot: _WorkerSlot) -> None:
+    """Wait one bounded slice for ``slot`` without interrupting Thread.join.
+
+    CPython 3.12's Thread.join() can mark a still-running thread as stopped if a
+    signal raises KeyboardInterrupt during the wait. Holding handled signals
+    across each short join slice and requiring ``slot.finished`` closes that race.
+    """
+    if not slot.started or slot.thread is None:
+        return
+    with _signals_held():
+        if slot.thread.is_alive():
+            slot.thread.join(_BATCH_POLL_SECONDS)
+        elif not slot.finished:
+            sleep(0.01)
+
+
+def _slot_running(slot: _WorkerSlot) -> bool:
+    return slot.started and slot.thread is not None and (not slot.finished or slot.thread.is_alive())
 
 
 def _stop_slots(slots: list[_WorkerSlot]) -> BaseException | None:
@@ -708,8 +742,8 @@ def _stop_slots(slots: list[_WorkerSlot]) -> BaseException | None:
             for slot in slots:
                 slot.cancelled = True
             for slot in slots:
-                while slot.thread is not None and slot.thread.is_alive():
-                    slot.thread.join(_BATCH_POLL_SECONDS)
+                while _slot_running(slot):
+                    _join_slot(slot)
             return interrupt
         except BaseException as exc:
             # Keep waiting: each supervisor ends once its worker is reaped.
@@ -720,18 +754,24 @@ def _discard_runs(runs: list[_WorkerRunResult], pending: BaseException) -> None:
     """Remove unpublished workspaces; ``pending`` stays the reported failure.
 
     Only an interrupt during the removal replaces it, and only after every
-    workspace was attempted.
+    workspace was attempted. On explicit iterator closure (GeneratorExit), a
+    persistent cleanup failure is raised as a sanitized RuntimeError instead of
+    being silently discarded with GeneratorExit.
     """
     interrupt: BaseException | None = None
+    cleanup_failed = False
     for run in runs:
         try:
             run.workspace.close()
         except BaseException as exc:
+            cleanup_failed = True
             pending.add_note("A private message worker workspace could not be removed")
             if not isinstance(exc, Exception):
                 interrupt = interrupt or exc
     if interrupt is not None and isinstance(pending, (Exception, GeneratorExit)):
         raise interrupt
+    if cleanup_failed and isinstance(pending, GeneratorExit):
+        raise RuntimeError("A private message worker workspace could not be removed") from None
 
 
 def _run_worker_batch(
@@ -766,12 +806,17 @@ def _run_worker_batch(
                 cancel_requested=lambda: slot.cancelled or (cancel_requested is not None and cancel_requested()),
             )
         except BaseException as exc:
+            notes = getattr(exc, "__notes__", ())
+            if notes:
+                slot.cleanup_notes.extend(str(note) for note in notes)
             if isinstance(exc, Exception) and not isinstance(exc, MboxCancelled):
                 slot.result = _WorkerRunResult(slot.job, error=exc)
                 stop_after(position)
             elif not slot.cancelled:  # Otherwise this is only the requested stop.
                 slot.abort = exc
                 stop_after(-1)
+        finally:
+            slot.finished = True
 
     try:
         # An interrupt inside Thread.start() could hide a started thread.
@@ -782,6 +827,7 @@ def _run_worker_batch(
                 )
                 try:
                     slot.thread.start()
+                    slot.started = True
                 except RuntimeError:
                     # Like a worker that cannot be launched: fatal at this record.
                     slot.result = _WorkerRunResult(slot.job, error=OSError(
@@ -790,11 +836,12 @@ def _run_worker_batch(
                     stop_after(position)
                     break
         for slot in slots:
-            while slot.thread is not None and slot.thread.is_alive():
-                slot.thread.join(_BATCH_POLL_SECONDS)
+            while _slot_running(slot):
+                _join_slot(slot)
                 _raise_if_cancelled(cancel_requested)
         for slot in slots:
             if slot.abort is not None:
+                _attach_slot_notes(slot.abort, slots)
                 raise slot.abort
         runs: list[_WorkerRunResult] = []
         for slot in slots:
@@ -802,13 +849,17 @@ def _run_worker_batch(
             assert slot.result is not None
             runs.append(slot.result)
             if slot.result.error is not None:
+                _attach_slot_notes(slot.result.error, slots)
                 _discard_runs([later.result for later in slots[len(runs):] if later.result], slot.result.error)
                 break
         return runs
     except BaseException as exc:
         interrupt = _stop_slots(slots)
-        _discard_runs([slot.result for slot in slots if slot.result], exc)
-        if interrupt is not None and isinstance(exc, Exception):
+        target = interrupt if (interrupt is not None and isinstance(exc, Exception)) else exc
+        _attach_slot_notes(target, slots)
+        _discard_runs([slot.result for slot in slots if slot.result], target)
+        if target is interrupt:
+            assert interrupt is not None
             raise interrupt
         raise
 
@@ -820,11 +871,14 @@ class _BatchItem:
     ``begin`` runs in archive order when the batch is dispatched. ``finish``
     makes the record's result immediately before that result is yielded, so a
     caller that stops early leaves later records unpublished.
+    ``already_published`` marks a recovered record whose publication already
+    committed during planning so it is yielded before the next cancel poll.
     """
 
     finish: Callable[[_WorkerRunResult | None], MboxConversion]
     job: _WorkerJob | None = None
     begin: Callable[[], None] | None = None
+    already_published: bool = False
 
 
 # (record, materialize) as framed, whether no earlier record is waiting, and
@@ -835,6 +889,7 @@ _BatchPlan = Callable[[Any, "Callable[[], Path] | None", bool, bool], "_BatchIte
 def _convert_in_batches(
     frames: Iterator[tuple[MboxRecord, Callable[[], Path] | None]], plan: _BatchPlan, *,
     workers: int, cancel_requested: Callable[[], bool] | None = None,
+    check_source: Callable[[], None] | None = None,
 ) -> Generator[MboxConversion, None, None]:
     """Convert framed records in barrier batches of up to ``workers`` workers.
 
@@ -889,23 +944,39 @@ def _convert_in_batches(
         jobs = [item.job for item in items if item.job is not None]
         runs: list[_WorkerRunResult] = []
         try:
+            unlink_error: OSError | None = None
             try:
                 if jobs:
                     runs = _run_worker_batch(jobs, cancel_requested=cancel_requested)
-            finally:
+            except BaseException as exc:
                 for job in jobs:
-                    # The staging directory's own removal reports a stuck file.
-                    with suppress(OSError):
+                    try:
                         _unlink_staged(job.record.path)
+                    except OSError:
+                        exc.add_note("A private staged message file could not be removed")
+                raise
+            for job in jobs:
+                try:
+                    _unlink_staged(job.record.path)
+                except OSError as exc:
+                    if unlink_error is None:
+                        unlink_error = exc
+            if unlink_error is not None:
+                raise unlink_error
             completed = iter(runs)
             for item in items:
-                _raise_if_cancelled(cancel_requested)
+                if not item.already_published:
+                    _raise_if_cancelled(cancel_requested)
                 run = next(completed) if item.job is not None else None
                 if run is not None and run.error is not None:
                     raise run.error
+                if check_source is not None and not item.already_published:
+                    check_source()
                 yield item.finish(run)
         except BaseException as exc:
             _discard_runs(runs, exc)
             raise
     if deferred is not None:
         raise deferred
+    if check_source is not None:
+        check_source()

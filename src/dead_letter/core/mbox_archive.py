@@ -262,9 +262,13 @@ def _convert_mbox_archive(
     if conversion_options.get("resume"):
         conversion_options["container"] = source
     # Reject invalid or unsupported worker settings before staging any bytes.
-    _worker_settings(*(conversion_options.get(name) for name in (
-        "timeout_seconds", "memory_limit_mib", "cpu_seconds", "max_output_mib", "workers",
-    )))
+    _worker_settings(
+        conversion_options.get("timeout_seconds"),
+        conversion_options.get("memory_limit_mib"),
+        conversion_options.get("cpu_seconds"),
+        conversion_options.get("max_output_mib"),
+        conversion_options.get("workers", 1),
+    )
     opts = conversion_options.get("options") or ConvertOptions()
     if opts.delete_eml:
         raise ValueError("--delete-eml is not supported for MBOX; the archive is always preserved")

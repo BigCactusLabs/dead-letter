@@ -776,7 +776,7 @@ def _convert_parallel(
             output, receipt, outcome, attempt = cached
             reused = MboxConversion(locator, output, True, provenance(record), receipt["diagnostics"])
             reused.recovery = {"status": outcome, "attempt": attempt}
-            return _BatchItem(lambda _run: reused)
+            return _BatchItem(lambda _run: reused, already_published=first)
         if not fits and (materialize is not None or record.path is not None):
             return None
         if materialize is not None:

@@ -326,7 +326,7 @@ def _worker_budgets(
 
 def _worker_settings(
     timeout_seconds: float | None, memory_limit_mib: int | None,
-    cpu_seconds: int | None, max_output_mib: int | None, workers: int | str | None,
+    cpu_seconds: int | None, max_output_mib: int | None, workers: int | str,
 ) -> tuple[WorkerBudgets | None, int]:
     """``_worker_budgets`` plus the validated number of workers to run at once."""
     from dead_letter.core.mbox_isolation import resolve_workers
@@ -341,10 +341,15 @@ def _convert_parallel(
     workers: int, archive: dict[str, Any] | None, cancel_requested: Callable[[], bool] | None,
 ) -> Generator[MboxConversion, None, None]:
     """The non-resume import loop for more than one worker."""
-    from dead_letter.core.mbox import _frame_mbox
+    import os
+    import stat
+    from dead_letter.core.mbox import _check_source, _frame_mbox
     from dead_letter.core.mbox_isolation import (
         _BatchItem, _WorkerJob, _convert_in_batches, _private_workspace, _publish_worker_result,
     )
+
+    if not source.is_file():
+        raise ValueError(f"Expected a regular exported MBOX file: {source}")
 
     def plan(record: MboxRecord, _materialize: Any, _first: bool, fits: bool) -> _BatchItem | None:
         if record.path is None:
@@ -360,15 +365,27 @@ def _convert_parallel(
 
         return _BatchItem(finish, _WorkerJob(record, label, options, bundles, unescape, timeout, budgets, archive))
 
-    # Outlives the framer: queued records still need their staged files after
-    # the end of the archive, or after a framing error behind them.
-    with _private_workspace("dead-letter-mbox-") as staging, closing(_frame_mbox(
-        source, limits=limits, unescape=unescape, cancel_requested=cancel_requested,
-        unique_staging=True, staging_dir=Path(staging),
-    )) as frames, closing(_convert_in_batches(
-        frames, plan, workers=workers, cancel_requested=cancel_requested,
-    )) as results:
-        yield from results
+    # Keep the source descriptor bound across publication so source mutations
+    # are still caught even after the framer exhausts the last short batch.
+    with source.open("rb") as monitor:
+        fd = monitor.fileno()
+        initial = os.fstat(fd)
+        initial_path = source.stat()
+        if not stat.S_ISREG(initial.st_mode):
+            raise MboxFormatError("Expected a regular exported MBOX file")
+        _check_source(fd, source, initial, initial_path)
+        expected_signature = (initial.st_dev, initial.st_ino, initial.st_size, initial.st_mtime_ns)
+
+        # Outlives the framer: queued records still need their staged files after
+        # the end of the archive, or after a framing error behind them.
+        with _private_workspace("dead-letter-mbox-") as staging, closing(_frame_mbox(
+            source, limits=limits, unescape=unescape, cancel_requested=cancel_requested,
+            expected_signature=expected_signature, unique_staging=True, staging_dir=Path(staging),
+        )) as frames, closing(_convert_in_batches(
+            frames, plan, workers=workers, cancel_requested=cancel_requested,
+            check_source=lambda: _check_source(fd, source, initial, initial_path),
+        )) as results:
+            yield from results
 
 
 def _convert_mbox(

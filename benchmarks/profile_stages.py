@@ -277,6 +277,8 @@ RESUME_HOOKS: tuple[Hook, ...] = (
         "ResumeJournal.__exit__": "journal_close",
         "ResumeJournal.receipt_hint": "journal_receipt_hint",
         "ResumeJournal.retained_limit": "journal_retained_limit",
+        "ResumeJournal.peek_reusable": "journal_peek_reusable",
+        "ResumeJournal.needs_recovery": "journal_needs_recovery",
         "ResumeJournal.recover": "journal_recover",
         "ResumeJournal.start": "journal_start",
         "ResumeJournal.prepare": "journal_prepare",
@@ -969,7 +971,7 @@ def _trial_archive(spec: dict[str, Any]) -> dict[str, Any]:
         import_module(_RESUME)
     imported_rss = peak_rss_bytes()
     profiler = StageProfiler()
-    mode, resume, workers = spec["mode"], spec["resume"], spec["workers"]
+    mode, resume, workers = spec["mode"], spec["resume"], spec.get("workers", 1)
     if mode != "worker":
         owner, attribute = mbox_import, "_convert_record"
     else:
@@ -1241,9 +1243,10 @@ def _notes(mode: str, resume: str, workers: int = 1) -> list[str]:
         ]
         if workers > 1:
             notes.append(
-                "With parallel workers, run_worker_batch is the importer's wait for each batch. run_worker and "
-                "read_receipt run on supervisor threads inside that wait, so only their calls are counted. "
-                "scratch_staged_max_bytes then covers a whole batch."
+                "With parallel workers, run_worker_batch is the importer's wait for each batch. Multi-worker "
+                "batches run run_worker and read_receipt on supervisor threads inside that wait (where only "
+                "their calls are counted); singleton batches run on the main thread and receive timings. "
+                "scratch_staged_max_bytes is sampled after each batch."
             )
     else:
         notes.append(
@@ -1252,8 +1255,9 @@ def _notes(mode: str, resume: str, workers: int = 1) -> list[str]:
         )
     if mode != "single-message":
         notes.append(
-            "scratch_staged_max_bytes is sampled in TMPDIR after each record; it is not a true disk peak. "
-            "It is null if a sample was incomplete."
+            "scratch_staged_max_bytes is sampled in TMPDIR after each "
+            + ("batch" if mode == "worker" and workers > 1 else "record")
+            + "; it is not a true disk peak. It is null if a sample was incomplete."
         )
     if resume != "none":
         notes.append(
