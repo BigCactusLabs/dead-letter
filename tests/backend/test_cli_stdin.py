@@ -127,7 +127,7 @@ def test_a_file_named_dash_needs_an_explicit_path(
     assert cli.main(["convert", "./-.eml", "--stdout"]) == 0
     assert b"\nsource: -.eml\n" in capfdbinary.readouterr().out
     assert cli.main(["convert", "./-", "--stdout"]) == 1  # A path, so the suffix rule applies.
-    assert b"Expected a .eml or .emlx file" in capfdbinary.readouterr().err
+    assert b"Expected a .eml, .emlx or .msg file" in capfdbinary.readouterr().err
 
 
 def test_options_are_passed_on(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

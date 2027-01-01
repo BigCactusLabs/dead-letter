@@ -236,6 +236,10 @@ _NOT_ON_MBOX_PATH = {
     ("dead_letter.core.maildir", "_open_regular_file"),
     ("dead_letter.core.maildir", "parse_eml_bytes"),
     ("dead_letter.core.maildir", "serialize_markdown"),
+    # Only for Outlook .msg files, which an archive never holds.
+    ("dead_letter.core._mapi", "BytesParser"),
+    ("dead_letter.core._mapi", "collect_inline_cid_data_uris_with_skips"),
+    ("dead_letter.core._mapi", "parse_eml_bytes"),
 }
 # Profiled lazy wrappers in _pipeline and the defining modules they forward to.
 _LAZY_PIPELINE_TARGETS = {

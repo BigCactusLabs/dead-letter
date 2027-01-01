@@ -20,6 +20,7 @@ from pathlib import Path, PurePath, PureWindowsPath
 from typing import TYPE_CHECKING, Any, BinaryIO, Literal, cast
 from urllib.parse import unquote
 
+from dead_letter.core._cfb import MsgFormatError, is_msg_path, read_compound_file
 from dead_letter.core._emlx import EmlxFormatError, is_emlx_path, is_partial_emlx_path, unwrap_emlx
 from dead_letter.core._hidden_stats import HiddenTextStats
 from dead_letter.core._html_parser import drop_foreign_raw_text, parse_html
@@ -238,7 +239,7 @@ class HtmlMarkdownFailure(RuntimeError):
 
 
 # The message files the Python and CLI conversions read.
-_SOURCE_FILE_SUFFIXES = (".eml", ".emlx")
+_SOURCE_FILE_SUFFIXES = (".eml", ".emlx", ".msg")
 # MCP, the framework integrations and watch mode read nothing else.
 _EML_ONLY_SUFFIXES = (".eml",)
 _ALLOWED_SOURCE_SUFFIXES: ContextVar[tuple[str, ...]] = ContextVar(
@@ -251,6 +252,11 @@ _STRICT_OPEN_SUFFIXES: ContextVar[tuple[str, ...] | None] = ContextVar(
 
 class _UnsupportedSuffixError(ValueError):
     """Raised when a resolved source file does not have an allowed extension."""
+
+    def __init__(self, source: Path, allowed_suffixes: tuple[str, ...]) -> None:
+        *others, last = allowed_suffixes
+        names = f"{', '.join(others)} or {last}" if others else last
+        super().__init__(f"Expected a {names} file: {source}")
 
 
 @contextmanager
@@ -270,20 +276,20 @@ def _verify_strict_open(source: Path, opened: os.stat_result, strict_suffixes: t
     try:
         resolved_after = resolve_path(source)
     except (OSError, RuntimeError) as exc:
-        raise _UnsupportedSuffixError(f"Expected a {' or '.join(strict_suffixes)} file: {source}") from exc
+        raise _UnsupportedSuffixError(source, strict_suffixes) from exc
     _require_suffix(resolved_after, strict_suffixes)
     if opened.st_ino != 0:
         try:
             current = os.stat(resolved_after)
         except OSError as exc:
-            raise _UnsupportedSuffixError(f"Expected a {' or '.join(strict_suffixes)} file: {source}") from exc
+            raise _UnsupportedSuffixError(source, strict_suffixes) from exc
         if not os.path.samestat(current, opened):
-            raise _UnsupportedSuffixError(f"Expected a {' or '.join(strict_suffixes)} file: {source}")
+            raise _UnsupportedSuffixError(source, strict_suffixes)
 
 
 def _require_suffix(source: Path, allowed_suffixes: tuple[str, ...]) -> None:
     if source.suffix.lower() not in allowed_suffixes:
-        raise _UnsupportedSuffixError(f"Expected a {' or '.join(allowed_suffixes)} file: {source}")
+        raise _UnsupportedSuffixError(source, allowed_suffixes)
 
 
 def _validate_source(path: str | Path, *, allowed_suffixes: tuple[str, ...] | None = None) -> Path:
@@ -1091,17 +1097,28 @@ def _exclude_stripped_inline_attachments(
             stripped_name_counts[filename] += 1
 
     filtered_attachments: list[str] = []
-    remaining_name_counts = stripped_name_counts.copy()
-    for name in parsed.attachments:
-        if remaining_name_counts.get(name, 0) > 0:
-            remaining_name_counts[name] -= 1
-            continue
-        filtered_attachments.append(name)
-
-    return replace(
-        parsed,
-        attachments=filtered_attachments,
-        attachment_parts=[
+    filtered_slot_kinds: list[str] = []
+    if parsed._attachment_slot_kinds and len(parsed._attachment_slot_kinds) == len(parsed.attachments):
+        filtered_parts: list[AttachmentPart] = []
+        part_iter = iter(parsed.attachment_parts)
+        for name, kind in zip(parsed.attachments, parsed._attachment_slot_kinds, strict=True):
+            if kind == "part":
+                part = next(part_iter, None)
+                if part is not None and not part.from_attached_message and part.content_id and part.content_id in removable_cids:
+                    continue
+                if part is not None:
+                    filtered_parts.append(part)
+            filtered_attachments.append(name)
+            filtered_slot_kinds.append(kind)
+        filtered_parts.extend(part_iter)
+    else:
+        remaining_name_counts = stripped_name_counts.copy()
+        for name in parsed.attachments:
+            if remaining_name_counts.get(name, 0) > 0:
+                remaining_name_counts[name] -= 1
+                continue
+            filtered_attachments.append(name)
+        filtered_parts = [
             part
             for part in parsed.attachment_parts
             if not (
@@ -1109,7 +1126,13 @@ def _exclude_stripped_inline_attachments(
                 and part.content_id
                 and part.content_id in removable_cids
             )
-        ],
+        ]
+
+    return replace(
+        parsed,
+        attachments=filtered_attachments,
+        attachment_parts=filtered_parts,
+        _attachment_slot_kinds=filtered_slot_kinds,
         inline_cid_to_filename={
             cid: filename
             for cid, filename in parsed.inline_cid_to_filename.items()
@@ -1127,6 +1150,26 @@ def _exclude_stripped_inline_attachments(
         },
         _source_resolved=True,
     )
+
+
+def _names_with_bytes_or_none_expected(parsed: ParsedEmail) -> list[str]:
+    """The names of the recovered files, with the metadata-only names in their listed places."""
+    if parsed._attachment_slot_kinds and len(parsed._attachment_slot_kinds) == len(parsed.attachments):
+        return [
+            name
+            for name, kind in zip(parsed.attachments, parsed._attachment_slot_kinds, strict=True)
+            if kind in ("part", "meta")
+        ]
+    names = [part.filename for part in parsed.attachment_parts]
+    if not parsed.metadata_only_attachments:
+        return names
+    left = Counter(names) + Counter(parsed.metadata_only_attachments)
+    kept: list[str] = []
+    for name in parsed.attachments:
+        if left[name] > 0:
+            left[name] -= 1
+            kept.append(name)
+    return [*kept, *left.elements()]
 
 
 def _extract_html_cids(html: str) -> set[str]:
@@ -1765,7 +1808,7 @@ def _metadata_truncated_warning() -> dict[str, str]:
 def _convert_error_metadata(exc: Exception) -> tuple[str | None, bool | None, bool | None]:
     if isinstance(exc, HtmlMarkdownFailure):
         return "html_markdown_failed", exc.plain_text_fallback_available, exc.html_repair_available
-    if isinstance(exc, EmlxFormatError):
+    if isinstance(exc, (EmlxFormatError, MsgFormatError)):
         return exc.code, None, None
     return None, None, None
 
@@ -2273,8 +2316,8 @@ def _build_pipeline_snapshot(
     """
     if parsed is None:
         resolved_source = source.resolve()
-        with _open_regular_file(resolved_source) as (handle, _opened):
-            raw = handle.read()
+        with _open_regular_file(resolved_source) as (handle, opened):
+            raw = _read_open_source(resolved_source, handle, opened)
         parsed = _parse_source_bytes(
             raw, source=resolved_source, options=options, include_attachment_payloads=include_attachment_payloads,
         )
@@ -2282,10 +2325,17 @@ def _build_pipeline_snapshot(
     referenced_attachments = len(parsed.attachments)
     if include_attachment_payloads and len(parsed.attachment_parts) != referenced_attachments:
         # Keep the original reference count for discard diagnostics, but only
-        # list files for which the parser actually recovered bytes.
+        # list files for which the parser actually recovered bytes, and names
+        # that never had any.
+        slot_kinds = (
+            [kind for kind in parsed._attachment_slot_kinds if kind in ("part", "meta")]
+            if len(parsed._attachment_slot_kinds) == referenced_attachments
+            else []
+        )
         parsed = replace(
             parsed,
-            attachments=[part.filename for part in parsed.attachment_parts],
+            attachments=_names_with_bytes_or_none_expected(parsed),
+            _attachment_slot_kinds=slot_kinds,
             _source_resolved=True,
         )
 
@@ -2741,7 +2791,10 @@ def _build_pipeline_snapshot(
         added_warnings.append(_calendar_date_unreadable_warning(calendar.unreadable_dates))
     if calendar.text_truncated or calendar_section_cut:
         added_warnings.append(_calendar_text_truncated_warning())
-    if not parsed.attachments:
+    # A message attached to a .msg file is shown below the body, but is no file to list.
+    # One attached to an .eml file is listed, so there the list alone decides.
+    shown_unlisted = parsed.embedded_messages and "source_msg" in (parsed.source_metadata or {})
+    if not parsed.attachments and not shown_unlisted:
         attachment_reference_warning = _attachment_reference_without_attachments_warning(rendered.body)
         if attachment_reference_warning is not None:
             added_warnings.append(attachment_reference_warning)
@@ -2810,7 +2863,7 @@ def _build_pipeline_snapshot(
     if diagnostics is not None and referenced_attachments:
         diagnostics["attachments"] = {
             "referenced": referenced_attachments,
-            "retained": len(parsed.attachments),
+            "retained": len(parsed.attachments) - len(parsed.metadata_only_attachments),
         }
 
     return result, parsed, rendered, diagnostics, threaded
@@ -3028,8 +3081,20 @@ def _parse_source_bytes(
     Every conversion that reads a file parses through here. ``convert_bytes``
     and ``convert_stream`` do not: their input has no file format to declare.
     Raises EmlxFormatError for an ``.emlx`` file whose message cannot be located,
-    or when ``refuse_ambiguous_emlx_delete`` is true and framing is unsafe to delete.
+    or when ``refuse_ambiguous_emlx_delete`` is true and framing is unsafe to delete,
+    and MsgFormatError for a ``.msg`` file that cannot be read.
     """
+    if is_msg_path(source):
+        from dead_letter.core._msg import parse_msg_bytes  # No other format needs these modules.
+
+        return parse_msg_bytes(
+            raw,
+            source=source,
+            include_header_metadata=include_header_metadata,
+            clean_header_metadata=clean_header_metadata,
+            _source_resolved=_source_resolved,
+            **_parse_options(options, include_attachment_payloads),
+        )
     unwrapped = unwrap_emlx(raw, source_name=source.name) if is_emlx_path(source) else None
     if unwrapped is not None and refuse_ambiguous_emlx_delete and unwrapped.framing_unsafe_to_delete:
         raise EmlxFormatError("delete_ambiguous_emlx_unsupported")
@@ -3050,21 +3115,22 @@ def _parse_source_bytes(
 def _clean_source_metadata(metadata: dict[str, Any], stats: HiddenTextStats) -> dict[str, Any]:
     """Clean the strings of the container metadata like header values, in new dicts/lists.
 
-    A ``source_emlx`` string with nothing left after cleaning is dropped, as an
-    empty one is. ``source_maildir`` keeps its ``folder`` key, also when empty.
+    A ``source_emlx`` or ``source_msg`` string with nothing left after cleaning is
+    dropped, as an empty one is. ``source_maildir`` keeps its ``folder`` key, also when empty.
     """
     copied = clone_metadata_value(metadata)
     maildir = copied.get("source_maildir")
     if isinstance(maildir, dict) and isinstance(folder := maildir.get("folder"), str):
         maildir["folder"] = clean_text(folder, stats, context="header")
-    emlx = copied.get("source_emlx")
-    if not isinstance(emlx, dict):
-        return copied
-    for key in ("remote_id", "original_mailbox"):
-        if isinstance(value := emlx.get(key), str):
-            emlx[key] = clean_text(value, stats, context="header")
-            if not emlx[key]:
-                del emlx[key]
+    for name, keys in (("source_emlx", ("remote_id", "original_mailbox")), ("source_msg", ("message_class",))):
+        container = copied.get(name)
+        if not isinstance(container, dict):
+            continue
+        for key in keys:
+            if isinstance(value := container.get(key), str):
+                container[key] = clean_text(value, stats, context="header")
+                if not container[key]:
+                    del container[key]
     return copied
 
 
@@ -3155,6 +3221,11 @@ def _admission_failure(admission: _Admission, options: ConvertOptions) -> Conver
     return failure
 
 
+def _read_open_source(source: Path, handle: BinaryIO, opened: os.stat_result) -> bytes:
+    """All bytes of an open source file; MsgFormatError for a ``.msg`` file over its size limit."""
+    return read_compound_file(handle, opened.st_size) if is_msg_path(source) else handle.read()
+
+
 def _read_source(source: Path, admission: _Admission | None = None) -> tuple[bytes, os.stat_result] | None:
     """Read ``source`` once through one checked descriptor; return its bytes and ``fstat``.
 
@@ -3172,12 +3243,10 @@ def _read_source(source: Path, admission: _Admission | None = None) -> tuple[byt
                 return None
             if strict_suffixes is not None:
                 _verify_strict_open(source, opened, strict_suffixes)
-            return handle.read(), opened
+            return _read_open_source(source, handle, opened), opened
     except OSError as exc:
         if strict_suffixes is not None and exc.errno in {errno.ELOOP, getattr(errno, "EMLINK", errno.ELOOP)}:
-            raise _UnsupportedSuffixError(
-                f"Expected a {' or '.join(strict_suffixes)} file: {source}"
-            ) from exc
+            raise _UnsupportedSuffixError(source, strict_suffixes) from exc
         if isinstance(exc, NotRegularFileError):
             if admission is None:
                 raise
@@ -3582,7 +3651,7 @@ def convert(
     output: str | Path | None = None,
     options: ConvertOptions | None = None,
 ) -> ConvertResult:
-    """Convert one .eml or Apple Mail .emlx file into markdown according to the v4 contract."""
+    """Convert one .eml, Apple Mail .emlx or Outlook .msg file into markdown according to the v4 contract."""
     return _convert(path, output=output, options=options)
 
 
@@ -3592,7 +3661,7 @@ def convert_with_markdown(
     output: str | Path | None = None,
     options: ConvertOptions | None = None,
 ) -> tuple[ConvertResult, str | None]:
-    """Convert one .eml or .emlx file and return ``(result, markdown)`` without re-reading disk.
+    """Convert one .eml, .emlx or .msg file and return ``(result, markdown)`` without re-reading disk.
 
     ``markdown`` is None when ``result.success`` is false.
     """
@@ -3604,12 +3673,12 @@ def render_eml_to_markdown(
     *,
     options: ConvertOptions | None = None,
 ) -> tuple[ConvertResult, str | None]:
-    """Render one .eml or .emlx file to the Markdown ``convert`` would write, without writing anything.
+    """Render one .eml, .emlx or .msg file to the Markdown ``convert`` would write, without writing anything.
 
     Returns ``(result, markdown)``; ``markdown`` is None when ``result.success``
     is false. ``result.output`` is always None. The source is only read, so
     ``delete_eml`` is ignored. Like ``convert``, raises ValueError for an
-    existing path that is not an .eml or .emlx file.
+    existing path that is not an .eml, .emlx or .msg file.
     """
     opts = replace(options or ConvertOptions(), delete_eml=False)
     try:
@@ -3964,6 +4033,12 @@ def _convert_with_markdown(
         ))
         refused.error_code = "delete_partial_emlx_unsupported"
         return refused, None
+    if opts.delete_eml and not opts.dry_run and is_msg_path(source):
+        refused = _failed_result(source, opts, ValueError(
+            "delete_msg_unsupported: cannot delete .msg source file"
+        ))
+        refused.error_code = "delete_msg_unsupported"
+        return refused, None
     # Deleting the source leaves the note as the only copy of an embedded image.
     # Set before the dry-run reset below, so a dry run previews the same result.
     preserve_cid_images = bool(opts.delete_eml and opts.embed_inline_images)
@@ -4088,10 +4163,11 @@ def convert_to_bundle_with_diagnostics(
     options: ConvertOptions | None = None,
     source_handling: Literal["move", "copy", "delete"] = "move",
 ) -> tuple[BundleResult, dict[str, Any] | None]:
-    """Convert one .eml or .emlx file into a self-contained bundle directory.
+    """Convert one .eml, .emlx or .msg file into a self-contained bundle directory.
 
     Raises ValueError for a move or deletion of a ``.partial.emlx`` source, whose
-    missing content may exist only in the files Apple Mail keeps beside it.
+    missing content may exist only in the files Apple Mail keeps beside it, and
+    for the deletion of a ``.msg`` source, which holds more than is converted.
     """
     return _convert_to_bundle_with_diagnostics(
         path, bundle_root=bundle_root, options=options, source_handling=source_handling,
@@ -4167,6 +4243,10 @@ def _convert_to_bundle_with_diagnostics(
             "Cannot move or delete a .partial.emlx source file (delete_partial_emlx_unsupported); "
             "use source_handling='copy'"
         )
+    if source_handling == "delete" and not opts.dry_run and is_msg_path(source):
+        raise ValueError(
+            "Cannot delete a .msg source file (delete_msg_unsupported); use source_handling='copy' or 'move'"
+        )
 
     bundle_dir: Path | None = None
     bundle_fd: int | None = None
@@ -4194,13 +4274,11 @@ def _convert_to_bundle_with_diagnostics(
                     return _refused_bundle(admission, opts), None
                 if strict_suffixes is not None:
                     _verify_strict_open(source, opened, strict_suffixes)
-                raw = handle.read()
+                raw = _read_open_source(source, handle, opened)
                 attrs = _source_xattrs(handle.fileno()) if copying else {}
         except OSError as exc:
             if strict_suffixes is not None and exc.errno in {errno.ELOOP, getattr(errno, "EMLINK", errno.ELOOP)}:
-                raise _UnsupportedSuffixError(
-                    f"Expected a {' or '.join(strict_suffixes)} file: {source}"
-                ) from exc
+                raise _UnsupportedSuffixError(source, strict_suffixes) from exc
             if isinstance(exc, (FileNotFoundError, NotRegularFileError)):
                 if admission is None:
                     raise
@@ -4356,7 +4434,7 @@ def convert_dir(
     output: str | Path | None = None,
     options: ConvertOptions | None = None,
 ) -> list[ConvertResult]:
-    """Convert all .eml and .emlx files in a directory tree with per-file result reporting."""
+    """Convert all .eml, .emlx and .msg files in a directory tree with per-file result reporting."""
     return list(iter_convert_dir(directory, output=output, options=options))
 
 
@@ -4366,7 +4444,7 @@ def iter_convert_dir(
     output: str | Path | None = None,
     options: ConvertOptions | None = None,
 ) -> Iterator[ConvertResult]:
-    """Convert the .eml and .emlx files of a directory tree one at a time, as they are consumed.
+    """Convert the .eml, .emlx and .msg files of a directory tree one at a time, as they are consumed.
 
     The directory is checked and listed before this returns, in the order and
     by the rules of ``convert_dir``. Each file is converted only when its result

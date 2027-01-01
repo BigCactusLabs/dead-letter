@@ -5,7 +5,7 @@ invariants and verification commands, see [AGENTS.md](../../AGENTS.md).
 
 ## Source packages
 
-- `src/dead_letter/core/` — MIME parse (`mime.py`, `_mime_source.py`, `_mime_epilogue.py`, `_mime_stub.py`, `_mime_security.py`, `_asn1_cms.py`) → sanitize → thread/zone (`text_conversation.py`) → Markdown render (`render.py`, `_yaml.py`); `mbox*.py` and `stream_report.py` stream `.mbox` imports through the same pipeline; `hidden_text.py` (backed by `_hidden_css_*.py` and `_unicode_hidden.py`) strips hidden HTML, ANSI/control sequences, and invisible Unicode carriers before sanitization (default on).
+- `src/dead_letter/core/` — MIME parse (`mime.py`, `_mime_source.py`, `_mime_epilogue.py`, `_mime_stub.py`, `_mime_security.py`, `_asn1_cms.py`) → sanitize → thread/zone (`text_conversation.py`) → Markdown render (`render.py`, `_yaml.py`); `mbox*.py` and `stream_report.py` stream `.mbox` imports through the same pipeline; `_msg.py` reads Outlook `.msg` files on top of `_cfb.py` (compound file reader and shared limits), `_mapi.py` (MAPI message to parsed email) and `_rtf.py` (compressed RTF and encapsulated HTML); `hidden_text.py` (backed by `_hidden_css_*.py` and `_unicode_hidden.py`) strips hidden HTML, ANSI/control sequences, and invisible Unicode carriers before sanitization (default on).
 - `src/dead_letter/backend/` — CLI (`mbox_cli.py` for MBOX), directory watching (`watch.py`, `watch_cli.py`), MCP (`mcp_cli.py` launcher, `mcp_server.py`), doctor.
 - `src/dead_letter/integrations/` — MarkItDown, LangChain, and LlamaIndex adapters over the core API, plus the `markitdown.plugin` entry point; implemented on `main` (unreleased; not in published `0.6.0`). The frameworks are never core dependencies. Contract: [Framework integrations](integrations.md).
 

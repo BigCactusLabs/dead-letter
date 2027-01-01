@@ -543,6 +543,13 @@ def _part_charset_label(part: dict[str, Any]) -> str:
     return str(part.get("charset") or "utf-8").strip() or "utf-8"
 
 
+def decode_calendar_bytes(data: bytes, charset: str) -> str:
+    """The text of a calendar in its declared charset, unfolded before decoding where that is possible."""
+    if _is_ascii_compatible(charset):
+        data = unfold_calendar_bytes(data)
+    return decode_labelled(data, charset)
+
+
 def extract_calendar_parts(raw_attachments: list[dict[str, Any]]) -> list[str]:
     """Decode calendar attachment payloads with each part's declared charset.
 
@@ -566,10 +573,7 @@ def extract_calendar_parts(raw_attachments: list[dict[str, Any]]) -> list[str]:
         if data is None or len(data) > MAX_CALENDAR_PARSE_BYTES:
             continue
         if str(part.get("content_transfer_encoding") or "").lower() == "base64":
-            charset = _part_charset_label(part)
-            if _is_ascii_compatible(charset):
-                data = unfold_calendar_bytes(data)
-            parts.append(decode_labelled(data, charset))
+            parts.append(decode_calendar_bytes(data, _part_charset_label(part)))
         elif data:
             parts.append(str(part["payload"]))
     return parts

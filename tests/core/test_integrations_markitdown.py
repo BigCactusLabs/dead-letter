@@ -195,6 +195,10 @@ def test_declared_messages_are_accepted(adapter: Any, info: dict[str, str]) -> N
     {"extension": ".EMLX", "mimetype": "message/rfc822"},
     {"filename": "1.emlx", "mimetype": "message/rfc822"},
     {"local_path": "/tmp/1.partial.emlx", "mimetype": "message/rfc822"},
+    {"extension": ".msg"},
+    {"extension": ".MSG", "mimetype": "message/rfc822"},
+    {"filename": "1.msg", "mimetype": "message/rfc822"},
+    {"local_path": "/tmp/1.msg", "mimetype": "message/rfc822"},
 ])
 def test_anything_else_is_declined_even_if_it_looks_like_mail(adapter: Any, info: dict[str, str]) -> None:
     assert not _accepts(adapter, **info)

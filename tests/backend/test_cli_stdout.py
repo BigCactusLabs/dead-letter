@@ -162,7 +162,7 @@ def test_unsupported_inputs_exit_1_before_reading(
     assert cli.main(["convert", source, "--stdout"]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert captured.err == f"--stdout supports only a single .eml or .emlx file, {message}\n"
+    assert captured.err == f"--stdout supports only a single .eml, .emlx or .msg file, {message}\n"
 
 
 def test_unknown_home_exits_1(

@@ -42,6 +42,8 @@ else:
 __plugin_interface_version__ = 1
 
 _PLUGIN_OPTIONS = ("options", "preset", "max_bytes", "on_error")
+# Message files that are not RFC 5322, whatever media type is declared for them.
+_OTHER_MESSAGE_SUFFIXES = (".emlx", ".msg")
 _ERROR_CODE_RE = re.compile(r"[a-z0-9_]{1,64}")
 
 
@@ -98,10 +100,10 @@ class DeadLetterConverter(_Base):
         """Accept what is declared to be a message; content is never guessed to be one."""
         extension = (getattr(stream_info, "extension", None) or "").lower()
         mimetype = _base_mimetype(getattr(stream_info, "mimetype", None))
-        if extension in {".mbox", ".emlx"} or mimetype == "application/mbox":
+        if extension in {".mbox", *_OTHER_MESSAGE_SUFFIXES} or mimetype == "application/mbox":
             return False
         if any(
-            str(getattr(stream_info, name, None) or "").lower().endswith(".emlx")
+            str(getattr(stream_info, name, None) or "").lower().endswith(_OTHER_MESSAGE_SUFFIXES)
             for name in ("filename", "local_path")
         ):
             return False

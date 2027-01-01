@@ -11,7 +11,7 @@ import html
 import re
 from bisect import bisect_left
 from collections import Counter, deque
-from collections.abc import Container, Iterator, Mapping, Sequence
+from collections.abc import Callable, Container, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -3625,6 +3625,7 @@ def parse_eml_bytes(
     include_header_metadata: bool = False,
     clean_header_metadata: bool = False,
     _embedded_depth: int = 0,
+    _admit_embedded: Callable[[int], bool] | None = None,
     _shown_texts: Counter[tuple[str, bytes]] | None = None,
     _listed_parts: _ListedParts | None = None,
     _source_resolved: bool = False,
@@ -3639,7 +3640,9 @@ def parse_eml_bytes(
     attachments. ``include_header_metadata=True`` also reads the structured
     address and threading headers, which only the in-memory API returns, and
     ``clean_header_metadata`` removes hidden text from them before lists are
-    split. ``_shown_texts`` collects the unnamed other text shown as body
+    split. ``_admit_embedded`` is for a message that came out of a container with
+    limits of its own: it gets the depth of each attached message about to be
+    parsed, counts it, and returns False to leave it out. ``_shown_texts`` collects the unnamed other text shown as body
     here or in an attached message, which the enclosing message must not list.
     ``_listed_parts`` holds the unnamed other parts of attached messages that the
     outermost message lists, so a section leaves out only what is kept there.
@@ -3826,7 +3829,12 @@ def parse_eml_bytes(
         if kind not in _FORWARDED_TYPES:
             continue
         forwards += 1
-        if forwards > MAX_EMBEDDED_MESSAGES or _embedded_depth >= MAX_EMBEDDED_MESSAGE_DEPTH or payload is None:
+        if payload is None:
+            continue
+        if _admit_embedded is not None:
+            if not _admit_embedded(_embedded_depth + 1):
+                continue
+        elif forwards > MAX_EMBEDDED_MESSAGES or _embedded_depth >= MAX_EMBEDDED_MESSAGE_DEPTH:
             continue
         content = base64.b64decode(payload)
         embedded_shown: Counter[tuple[str, bytes]] = Counter()
@@ -3838,6 +3846,7 @@ def parse_eml_bytes(
                 include_inline_data_uris=False,
                 include_calendar_parts=False,
                 _embedded_depth=_embedded_depth + 1,
+                _admit_embedded=_admit_embedded,
                 _shown_texts=embedded_shown,
                 # The parts of a forward that is base64-encoded or uuencoded, or not
                 # in the stdlib tree, are not listed. An equal one belongs to another.

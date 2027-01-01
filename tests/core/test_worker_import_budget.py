@@ -21,6 +21,8 @@ HTML_MODULES = ("html_to_markdown", "nh3", "selectolax", "dead_letter.core.hidde
 OPTIONAL_MODULES = HTML_MODULES
 # What the calendar parser replaced; no conversion may load them again.
 REMOVED_MODULES = ("icalendar", "dateutil", "tzdata", "zoneinfo")
+# Only a .msg file needs these.
+MSG_MODULES = tuple(f"dead_letter.core.{name}" for name in ("_msg", "_mapi", "_rtf"))
 
 PLAIN_EML = (
     b"From: Sender <sender@example.test>\r\nTo: reader@example.test\r\nSubject: Plain\r\n"
@@ -99,6 +101,22 @@ def test_html_path_loads_html_modules(loaded_by: dict[str, set[str]]) -> None:
 @pytest.mark.parametrize("module", [*OPTIONAL_MODULES, *REMOVED_MODULES])
 def test_calendar_part_needs_no_other_package(loaded_by: dict[str, set[str]], module: str) -> None:
     assert module not in loaded_by["calendar"]
+
+
+@pytest.mark.parametrize("module", MSG_MODULES)
+def test_eml_conversion_does_not_load_the_msg_reader(loaded_by: dict[str, set[str]], module: str) -> None:
+    importlib.import_module(module)  # The name is real.
+    assert not any(module in loaded for loaded in loaded_by.values())
+
+
+@pytest.mark.parametrize("module", ["dead_letter.core._cfb", *MSG_MODULES])
+def test_msg_reader_imports_only_the_standard_library_and_this_package(module: str) -> None:
+    source = importlib.import_module(module).__file__
+    assert source is not None
+    tree = ast.parse(Path(source).read_text(encoding="utf-8"))
+    names = {alias.name for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
+    names |= {node.module or "" for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+    assert names and {name.partition(".")[0] for name in names} <= {*sys.stdlib_module_names, "dead_letter"}
 
 
 def test_calendar_parser_imports_only_the_standard_library_and_this_package() -> None:

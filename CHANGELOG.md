@@ -54,6 +54,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the given root). MCP, the framework integrations, `dead-letter watch`, stdin,
   `convert_bytes()` and `convert_stream()` stay `.eml` only. See
   [Apple Mail `.emlx` files](docs/reference/contracts-core.md#apple-mail-emlx-files).
+- Outlook `.msg` files convert like `.eml` files in `convert()`, `convert_dir()`,
+  `iter_convert_dir()`, `convert_to_bundle()`, `dead-letter convert` (also with
+  `--stdout` and on directories) and `dead-letter diagnostics`, with no new
+  dependency. Directory conversions, Apple Mail stores included, therefore now
+  include the `.msg` files they used to skip. HTML, HTML in RTF, plain text and RTF
+  bodies, attachments, inline images, attached messages and S/MIME messages are
+  read within fixed size, count and depth limits. Front matter has a new
+  `source_msg` field. A damaged file fails with `msg_invalid_format`,
+  `msg_truncated` or `msg_budget_exceeded`; damaged, oversized or refused parts
+  are warnings. Attachments that are only paths or links are listed but never
+  opened. `.msg` sources are never deleted (`delete_msg_unsupported`). MCP, the
+  framework integrations, `dead-letter watch`, stdin, `convert_bytes()` and
+  `convert_stream()` stay `.eml` only. See
+  [Outlook `.msg` files](docs/reference/contracts-core.md#outlook-msg-files).
 - `dead-letter convert` and `convert_mbox()` accept an Apple Mail `.mbox` export
   package (including a symlink named `*.mbox` to one), the directory that
   **Export Mailbox** writes, with bundles, workers, resume and reports as for a

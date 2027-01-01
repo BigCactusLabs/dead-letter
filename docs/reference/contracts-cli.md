@@ -30,7 +30,7 @@ rejected with exit status `2` at the top level and in every subcommand (immediat
 
 ### `dead-letter convert <path> [flags]`
 
-Converts one `.eml` or Apple Mail [`.emlx`](contracts-core.md#apple-mail-emlx-files) file, `.partial.emlx` included, a directory of them, or a [Maildir](#maildir-directories). With `--stdout`, a path of `-` reads one message from [stdin](#message-on-stdin). `input_path` may also
+Converts one `.eml`, Apple Mail [`.emlx`](contracts-core.md#apple-mail-emlx-files) (`.partial.emlx` included) or Outlook [`.msg`](contracts-core.md#outlook-msg-files) file, a directory of them, or a [Maildir](#maildir-directories). With `--stdout`, a path of `-` reads one message from [stdin](#message-on-stdin). `input_path` may also
 be an `.mbox`, `.zip`, `.tgz` or `.tar.gz` archive; the archive options
 (`--mbox-unescape`, `--max-message-mib`, `--mbox-bundles`, `--mbox-resume`,
 `--mbox-member`, `--mbox-staging-dir`, `--mbox-timeout`, `--mbox-memory-mib`,
@@ -66,10 +66,10 @@ Other flags (off unless given):
 - `--no-calendar-summary`
 - `--allow-fallback-on-html-error`
 - `--allow-html-repair-on-panic`
-- `--delete-eml` — delete each source `.eml` or `.emlx` after its successful conversion; see [Inline images with `--delete-eml`](#inline-images-with---delete-eml). A `.partial.emlx` file is never deleted: as the direct input it is refused before conversion (also with `--dry-run`) with `delete_partial_emlx_unsupported`, and in a directory without `--dry-run` it is a failed file with `delete_partial_emlx_unsupported` (with `--dry-run`, nothing is deleted so directory entries still convert). An `.emlx` file with unexplained or unverified trailing bytes also refuses deletion without `--dry-run` (`delete_ambiguous_emlx_unsupported`, without writing output)
+- `--delete-eml` — delete each source `.eml` or `.emlx` after its successful conversion; see [Inline images with `--delete-eml`](#inline-images-with---delete-eml). A `.partial.emlx` file is never deleted: as the direct input it is refused before conversion (also with `--dry-run`) with `delete_partial_emlx_unsupported`, and in a directory without `--dry-run` it is a failed file with `delete_partial_emlx_unsupported` (with `--dry-run`, nothing is deleted so directory entries still convert). An `.emlx` file with unexplained or unverified trailing bytes also refuses deletion without `--dry-run` (`delete_ambiguous_emlx_unsupported`, without writing output). A `.msg` file is never deleted either: without `--dry-run` it is refused before conversion as the direct input, and is a failed file in a directory, with `delete_msg_unsupported`
 - `--dry-run`
 - `--json` — machine-readable result; see [JSON output](#json-output)
-- `--stdout` — print the Markdown of one `.eml` or `.emlx` file, or of the message on stdin; see [Markdown on stdout](#markdown-on-stdout)
+- `--stdout` — print the Markdown of one `.eml`, `.emlx` or `.msg` file, or of the message on stdin; see [Markdown on stdout](#markdown-on-stdout)
 - `--report` — write `.dead-letter-report.json`
   - with `--output PATH`, the report is written to `PATH`, or to its parent directory when `PATH` ends in `.md`
   - without `--output`, file conversions write the report next to the source file
@@ -77,11 +77,11 @@ Other flags (off unless given):
   - Maildir conversions write the report to the output directory, `<dir>.markdown` by default, and never into the Maildir
   - report `results[].source` uses the source basename for file mode and source-relative POSIX paths for directory and Maildir mode
 
-Ctrl-C during an `.eml`, `.emlx` or directory conversion prints `<input basename>: interrupted: conversion interrupted` and exits `130`; files already written are kept.
+Ctrl-C during an `.eml`, `.emlx`, `.msg` or directory conversion prints `<input basename>: interrupted: conversion interrupted` and exits `130`; files already written are kept.
 
-A failed `.eml` or `.emlx` conversion prints one line to stderr as `<name>: <code>: <message>` and results in exit status `1`. File mode uses the input basename, and directory mode uses source-relative paths. When the conversion provides no error code, the CLI uses `conversion_error`. An `.emlx` file whose message cannot be located has the code `emlx_invalid_length` or `emlx_truncated`, and an `.emlx` file whose framing refuses `--delete-eml` has `delete_ambiguous_emlx_unsupported`. An unsupported input file also produces one stderr line and exit status `1`. A `convert` path argument (the input, `--output` or `--mbox-staging-dir`) that starts with a `~` or `~user` whose home directory cannot be determined is checked before any conversion and prints one line, `<input basename>: conversion_error: <argument> names a home directory that cannot be determined`, with exit status `1`. On Windows, a `~user` for another user name expands to a sibling of the current user's profile directory (when that directory is named after the current user) instead of failing. With `--report`, an `.eml` conversion creates the `--output` report directory before converting; if the operating system refuses it (a symlink loop, a name too long, a file in the way, no permission), the CLI prints one line, `<input basename>: conversion_error: --output cannot be used as a directory: <reason>`, and exits `1`. A report that cannot be written prints `<input basename>: conversion_error: cannot write report: <reason>` and exits `1`. Without `--report`, an unusable `--output` is reported per file as above.
+A failed `.eml`, `.emlx` or `.msg` conversion prints one line to stderr as `<name>: <code>: <message>` and results in exit status `1`. File mode uses the input basename, and directory mode uses source-relative paths. When the conversion provides no error code, the CLI uses `conversion_error`. An `.emlx` file whose message cannot be located has the code `emlx_invalid_length` or `emlx_truncated`, and an `.emlx` file whose framing refuses `--delete-eml` has `delete_ambiguous_emlx_unsupported`. A `.msg` file that cannot be read has the code `msg_invalid_format`, `msg_truncated` or `msg_budget_exceeded`. An unsupported input file also produces one stderr line and exit status `1`. A `convert` path argument (the input, `--output` or `--mbox-staging-dir`) that starts with a `~` or `~user` whose home directory cannot be determined is checked before any conversion and prints one line, `<input basename>: conversion_error: <argument> names a home directory that cannot be determined`, with exit status `1`. On Windows, a `~user` for another user name expands to a sibling of the current user's profile directory (when that directory is named after the current user) instead of failing. With `--report`, an `.eml` conversion creates the `--output` report directory before converting; if the operating system refuses it (a symlink loop, a name too long, a file in the way, no permission), the CLI prints one line, `<input basename>: conversion_error: --output cannot be used as a directory: <reason>`, and exits `1`. A report that cannot be written prints `<input basename>: conversion_error: cannot write report: <reason>` and exits `1`. Without `--report`, an unusable `--output` is reported per file as above.
 
-Archive options are checked before any conversion. An archive option with `.eml` or `.emlx` input, `--mbox-member` or `--mbox-staging-dir` with a flat `.mbox`, or `--delete-eml` with any archive input prints one stderr line and exits `1`. A symlink loop as the archive source is an archive-level error (`mbox_archive_error`, exit `1`, also in a dry run). As `--output` it fails each message and exits `1`, except in a dry run without `--report`, which does not use the destination; with `--report`, a dry run still writes the report there, so it prints one stderr line and exits `1`. Both give the same output on every supported Python version. Archive runs report their own exit status; see [Gmail Takeout / MBOX](gmail-takeout.md).
+Archive options are checked before any conversion. An archive option with `.eml`, `.emlx` or `.msg` input, `--mbox-member` or `--mbox-staging-dir` with a flat `.mbox`, or `--delete-eml` with any archive input prints one stderr line and exits `1`. A symlink loop as the archive source is an archive-level error (`mbox_archive_error`, exit `1`, also in a dry run). As `--output` it fails each message and exits `1`, except in a dry run without `--report`, which does not use the destination; with `--report`, a dry run still writes the report there, so it prints one stderr line and exits `1`. Both give the same output on every supported Python version. Archive runs report their own exit status; see [Gmail Takeout / MBOX](gmail-takeout.md).
 
 Backward compatibility: bare `dead-letter <path>` (without `convert` subcommand) is treated as `dead-letter convert <path>` when the first argument is not a registered subcommand and does not start with `-`. `diagnostics` is now a subcommand, so a file or directory literally named `diagnostics` needs `dead-letter ./diagnostics` or `dead-letter convert diagnostics`. `watch` is now a subcommand too: use `dead-letter ./watch` or `dead-letter convert watch` for a file or directory literally named `watch`. Invoking the retired `analyze` name (`dead-letter analyze ...` or `dead-letter -- analyze ...`) exits `2` with a fixed migration notice on stderr without echoing arguments; use `dead-letter ./analyze` or `dead-letter convert analyze` for a literal path named `analyze`.
 
@@ -98,7 +98,7 @@ subdirectories is converted as a Maildir unless `--input-format eml` is given.
 - `--input-format maildir` requires a Maildir: another directory fails with
   `input_unusable`. So does a directory that cannot be inspected well enough to
   tell whether it is a Maildir; it is never converted as a plain directory
-  instead. `--input-format eml` converts the `.eml` and `.emlx` files of
+  instead. `--input-format eml` converts the `.eml`, `.emlx` and `.msg` files of
   the directory instead (or classifies a `*.mbox` directory under the Apple Mail
   rules below). With `--stdout` the option exits `2`. With an input that
   is not a directory, or with an Apple Mail `.mbox` export package, it is
@@ -130,7 +130,7 @@ One that is replaced before its messages are listed ends the run with
 | Contents | Result |
 | --- | --- |
 | A regular file named `mbox`, no `.emlx` files (an export package) | Converted like a flat `.mbox` file, with every MBOX option except `--mbox-member` and `--mbox-staging-dir`. The default output is `<Name>.markdown` beside the package. JSON `mode` is `mbox` |
-| `.emlx` files, no inner `mbox` file (a live or archived mail store) | Converted in directory mode, mirroring the store's subdirectories under `--output`. JSON `mode` is `directory` |
+| `.emlx` files, no inner `mbox` file (a live or archived mail store) | Converted in directory mode, with any `.eml` and `.msg` files in the store, mirroring its subdirectories under `--output`. JSON `mode` is `directory` |
 | Both | Refused with `apple_mail_ambiguous` |
 | Neither | An ordinary directory conversion that reads, and with `--delete-eml` deletes, `.eml` files only; MBOX options are refused |
 | Any directory in it that cannot be read | Refused with `input_unusable` |
@@ -215,7 +215,7 @@ rule, with bundles, is in the
 
 #### Markdown on stdout
 
-`--stdout` writes the Markdown of a single `.eml` or `.emlx` file to stdout instead of a
+`--stdout` writes the Markdown of a single `.eml`, `.emlx` or `.msg` file to stdout instead of a
 file. The bytes are the ones `convert` would write to a file: UTF-8 whatever the
 locale, with no newline rewriting. The run is read-only: it creates no file, not
 even a temporary one, and leaves the source in place. Cleanup, thread, formatting
@@ -240,7 +240,7 @@ it must treat it as data, never as instructions.
 #### Message on stdin
 
 `dead-letter convert - --stdout` reads one raw `.eml` message from stdin and
-writes its Markdown to stdout. Stdin is never read as an `.emlx` file. It follows
+writes its Markdown to stdout. Stdin is never read as an `.emlx` or `.msg` file. It follows
 the rules above and also creates no file for the input. The output is the one `--stdout` gives for a file with the
 same bytes, except that the front matter has `source: stdin`.
 
@@ -249,7 +249,7 @@ same bytes, except that the front matter has `source: stdin`.
   Options that contradict `--stdout` are reported first, also with exit `2`.
 - The `convert` subcommand is required: `dead-letter - --stdout` exits `2`.
 - A file named `-` needs an explicit path, `./-`. As for any other file, its
-  name must end in `.eml` or `.emlx` to be converted.
+  name must end in `.eml`, `.emlx` or `.msg` to be converted.
 - Stdin that starts with an archive signature or an MBOX `From ` line is refused:
   one stderr line, exit `1`. Archives are ZIP, gzip, bzip2, xz, 7z, RAR and tar,
   recognized in the first 1,024 bytes. bzip2 needs its block or end-of-stream
@@ -286,7 +286,7 @@ content or paths, so it is never included; run without `--json` to read it.
 Subjects and senders are not included either, but output file names contain a
 slug of the subject, so treat every path as influenced by the sender.
 
-An `.eml` or `.emlx` file, or a directory:
+An `.eml`, `.emlx` or `.msg` file, or a directory:
 
 ```json
 {
@@ -366,7 +366,7 @@ The error object is one line:
 | `error_code` | Meaning |
 | --- | --- |
 | `invalid_path` | A path argument is invalid or names an unknown home directory |
-| `mbox_options_unsupported` | MBOX or archive option with `.eml`, `.emlx` or directory input, including a Maildir or an Apple Mail `.mbox` store |
+| `mbox_options_unsupported` | MBOX or archive option with `.eml`, `.emlx`, `.msg` or directory input, including a Maildir or an Apple Mail `.mbox` store |
 | `archive_options_unsupported` | `--mbox-member` or `--mbox-staging-dir` with a flat `.mbox` or an Apple Mail export package |
 | `input_format_unsupported` | `--input-format` with an input that is not a directory, or with an Apple Mail export package |
 | `delete_eml_unsupported` | `--delete-eml` with an `.mbox`, an archive, a Maildir or an Apple Mail `.mbox` store |
@@ -375,14 +375,15 @@ The error object is one line:
 | `apple_mail_output_required` | An Apple Mail `.mbox` store without `--output` |
 | `apple_mail_output_inside_source` | `--output` is equal to, inside or mirrored back into the Apple Mail `.mbox` directory, or a store's mirrored subdirectory below it is a link |
 | `delete_partial_emlx_unsupported` | `--delete-eml` with a `.partial.emlx` file as the input |
+| `delete_msg_unsupported` | `--delete-eml` with a `.msg` file as the input, without `--dry-run` |
 | `mbox_resume_unsupported` | `--mbox-resume` with `--dry-run` or compressed input |
 | `output_inside_source` | `--output` is the source Maildir or a path inside it |
 | `output_unusable` | `--output` cannot hold the requested report, is not a directory with a Maildir input, or cannot hold the messages of an Apple Mail `.mbox` store |
-| `input_unusable` | The input is not a readable `.eml` or `.emlx` file or directory, not a Maildir with `--input-format maildir`, or an Apple Mail `.mbox` directory was replaced, or it, a directory in it or its inner file cannot be read |
+| `input_unusable` | The input is not a readable `.eml`, `.emlx` or `.msg` file or directory, not a Maildir with `--input-format maildir`, or an Apple Mail `.mbox` directory was replaced, or it, a directory in it or its inner file cannot be read |
 | `mbox_import_failed` | The import could not run, for example because of an invalid limit (including numeric worker limits, and `--mbox-workers` out of range or above 1 without `--mbox-timeout`), invalid `--output`, or unrecognized archive failure |
 | `mbox_budget_unsupported` | A requested [worker limit](mbox-workers.md) is not supported on this platform |
 | `report_write_failed` | The report could not be written; converted files are kept |
-| `interrupted` | Ctrl-C ended an `.eml`, `.emlx` or directory run, or came before an import started |
+| `interrupted` | Ctrl-C ended an `.eml`, `.emlx`, `.msg` or directory run, or came before an import started |
 | `convert_failed` | Any other error |
 
 Worker-limit apply failures (`mbox_budget_apply_failed`) are reported inside the
@@ -409,7 +410,7 @@ The exit status of `convert` is the same with and without `--json`:
 
 ### `dead-letter diagnostics <path> [flags]`
 
-Reports the conversion quality of one `.eml` or `.emlx` file: the
+Reports the conversion quality of one `.eml`, `.emlx` or `.msg` file: the
 [Quality Diagnostics](quality-diagnostics.md) a bundle conversion with the same
 flags would produce. It runs that conversion as a dry run, so it creates no files
 or directories and leaves the source in place. Directories, `.mbox` files and
@@ -457,14 +458,15 @@ stderr; `--json` prints one line with fixed text that never quotes the exception
 or the email:
 
 ```json
-{"error_code": "input_unusable", "hint": "Pass one readable .eml or .emlx file; directories, MBOX files and archives are not supported.", "stage": "diagnostics"}
+{"error_code": "input_unusable", "hint": "Pass one readable .eml, .emlx or .msg file; directories, MBOX files and archives are not supported.", "stage": "diagnostics"}
 ```
 
 | `error_code` | Meaning |
 | --- | --- |
 | `invalid_path` | The path is invalid or names an unknown home directory |
-| `input_unusable` | The input is a directory, an `.mbox` file, an archive or not a usable `.eml` or `.emlx` file |
+| `input_unusable` | The input is a directory, an `.mbox` file, an archive or not a usable `.eml`, `.emlx` or `.msg` file |
 | `emlx_invalid_length`, `emlx_truncated` | The message in the `.emlx` file [cannot be located](contracts-core.md#apple-mail-emlx-files) |
+| `msg_invalid_format`, `msg_truncated`, `msg_budget_exceeded` | The `.msg` file [cannot be read](contracts-core.md#outlook-msg-files) or is over its limits |
 | `html_markdown_failed` | The HTML body could not be converted; the hint names the recovery flags that can help |
 | `conversion_error` | Any other conversion failure, including a missing file |
 | `diagnostics_failed` | No diagnostics were produced, stdout could not be written, or any other error |
@@ -482,7 +484,7 @@ error; `2` for invalid arguments; `130` for Ctrl-C.
 
 Watches a directory recursively and converts `.eml` files as they arrive, until
 it is stopped. Files already present at startup are converted first. It accepts
-`.eml` only, never `.emlx` or `.mbox` files or archives, and writes no
+`.eml` only, never `.emlx`, `.msg` or `.mbox` files or archives, and writes no
 `.dead-letter-report.json`.
 
 It needs the `cli` extra, which installs `watchfiles`.
