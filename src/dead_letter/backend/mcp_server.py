@@ -221,6 +221,9 @@ def _raise_on_failure(result: object) -> None:
 # quote parser errors, exception text or MIME-derived attachment filenames.
 _MCP_DIAGNOSTIC_WARNING_MESSAGES: dict[str, str] = {
     "mime_defect": "The message has a MIME structure or encoding defect; some content may be incomplete",
+    "format_flowed_unmapped": (
+        "A format=flowed plain-text part could not be matched to its MIME parameters and was kept as sent"
+    ),
     "attachment_parser_disagreement": "The MIME parsers disagreed on the attachments; both results were combined",
     "attachment_reference_without_attachments": (
         "The message references attached files but no retained attachments were extracted"

@@ -1178,6 +1178,7 @@ def test_get_diagnostics_default_preset_reports_stripped_images(tmp_path: Path):
 
 CORE_WARNING_CODES = (
     "mime_defect",
+    "format_flowed_unmapped",
     "attachment_parser_disagreement",
     "attachment_reference_without_attachments",
     "attachment_discarded_with_source_deleted",

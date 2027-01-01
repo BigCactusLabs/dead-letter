@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Reply history, attribution metadata, quoted-header stripping, disclaimer
+  stripping, and missing-attachment heuristics now align with `forwarding.py`'s
+  9-language coverage (`en`, `de`, `fr`, `es`, `nl`, `it`, `ja`, `zh-Hans`,
+  `ru`), with structural anchors to prevent mid-body false positives and closed
+  code-fence protection. Plain-text parts declaring `format=flowed` (including
+  `delsp=yes`) are unwrapped per RFC 3676 while preserving space-stuffed literal
+  `>` lines and `-- ` signature separators; unmapped flowed parts keep their
+  sent text with a `format_flowed_unmapped` warning (also surfaced over MCP).
+  Added regression coverage for `ISO-2022-JP`, `UTF-7` (verifying decoded
+  hidden-text sanitization), `format=flowed`, and mislabeled legacy charsets.
 - Calendar invitations keep more than a title and a time. Front matter has a new
   `calendar_events` list beside `calendar`, with `start`, `end`, `tzid`,
   `method`, `status`, `organizer`, `location`, the literal `rrule`,
@@ -183,6 +193,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Resumable MBOX imports (`mbox_resume.py`) now use SQLite `WAL` mode with
+  `PRAGMA locking_mode=EXCLUSIVE` and `PRAGMA synchronous=FULL` (falling back to
+  `DELETE` + `EXTRA` if WAL is unavailable), eliminating `-shm` creation and
+  multi-connection WAL-reset races while cutting `resume_journal` wall time
+  nearly in half on fresh imports. Pre-open `lstat`/junction checks reject
+  linked `-wal`/`-shm` sidecars, contract mismatches are refused without
+  mutating the journal or `-wal`, and abnormal exits / `SQLITE_FULL` / `ENOSPC`
+  preserve `-wal` for clean recovery via `SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE`.
+  See [Resumable MBOX imports](docs/reference/mbox-resume.md#journal-durability).
+- Added an independent read-only `pst` CI job in `.github/workflows/ci.yml`
+  backed by `scripts/smoke_pst_package.py` to run locked Rust tests, build the
+  optional `dead-letter-pst` wheel with pinned `maturin==1.17.3`, and smoke-test
+  it in an isolated temporary venv.
 - Calendar parts are read by a bounded built-in RFC 5545 and RFC 6868 parser.
   The `icalendar` dependency is gone, and with it `python-dateutil`, `tzdata`
   and, for the core package, `typing-extensions`.
