@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 import struct
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -29,6 +29,8 @@ from dead_letter.core._mapi import (
     MapiAttachment,
     MapiMessage,
     MapiRecipient,
+    _content_type,
+    _smime_candidate,
     add_defects,
     attachment_from_properties,
     decode_codepage,
@@ -38,6 +40,7 @@ from dead_letter.core._mapi import (
     resolve_body,
     text_codepage,
 )
+from dead_letter.core.attachments import CALENDAR_TYPES, EMBEDDABLE_INLINE_IMAGE_TYPES
 from dead_letter.core.types import ParsedEmail
 
 _PROPERTIES = "__PROPERTIES_VERSION1.0"
@@ -265,6 +268,26 @@ def read_msg_message(raw: bytes, budget: CompoundBudget) -> MapiMessage:
     return _MessageReader(raw, budget).read_root()
 
 
+def _leave_unread(
+    message: MapiMessage, content_types: Collection[str], *, include_inline_data_uris: bool, include_calendar_parts: bool,
+) -> None:
+    """Empty each file that only a caller of all payloads would read, so that damage in it is not reported."""
+    smime = _smime_candidate(message)
+    for attachment in message.attachments:
+        kind = _content_type(attachment)
+        is_used = (
+            kind in content_types or attachment is smime
+            or (include_inline_data_uris and kind in EMBEDDABLE_INLINE_IMAGE_TYPES)
+            or (include_calendar_parts and (
+                kind in CALENDAR_TYPES or (attachment.filename or attachment.display_name).lower().endswith(".ics")
+            ))
+        )
+        if not is_used and attachment.data is not None:
+            attachment.data = b""
+    for inner in message.embedded_messages:  # Their images and calendars are not read.
+        _leave_unread(inner, content_types, include_inline_data_uris=False, include_calendar_parts=False)
+
+
 def parse_msg_bytes(
     raw: bytes,
     *,
@@ -274,6 +297,7 @@ def parse_msg_bytes(
     include_calendar_parts: bool = True,
     include_header_metadata: bool = False,
     clean_header_metadata: bool = False,
+    attachment_payload_types: Collection[str] | None = None,
     _source_resolved: bool = False,
 ) -> ParsedEmail:
     """Parse the bytes of a ``.msg`` file into what ``parse_eml_bytes`` gives for an ``.eml`` file.
@@ -281,7 +305,8 @@ def parse_msg_bytes(
     ``source`` is provenance only: its contents are never read here. Raises
     ``MsgFormatError`` when the file or its outer message cannot be read or is
     over the limits. A damaged or refused attachment, attached message or
-    recipient is left out with a warning.
+    recipient is left out with a warning. ``attachment_payload_types`` is that of
+    ``parse_eml_bytes``.
     """
     if type(raw) is not bytes:
         raise TypeError("expected_msg_bytes")
@@ -290,16 +315,26 @@ def parse_msg_bytes(
     source = Path(source)
     budget = CompoundBudget()
     message = read_msg_message(raw, budget)
+    payload_types = None if include_attachment_payloads else attachment_payload_types
+    if payload_types is not None:
+        _leave_unread(
+            message, payload_types, include_inline_data_uris=include_inline_data_uris,
+            include_calendar_parts=include_calendar_parts,
+        )
     parsed = mapi_to_parsed_email(
         message,
         source=source if _source_resolved else source.resolve(),
-        include_attachment_payloads=include_attachment_payloads,
+        include_attachment_payloads=include_attachment_payloads or payload_types is not None,
         include_inline_data_uris=include_inline_data_uris,
         include_calendar_parts=include_calendar_parts,
         include_header_metadata=include_header_metadata,
         clean_header_metadata=clean_header_metadata,
         budget=budget,
     )
+    if payload_types is not None:
+        # As in parse_eml_bytes: only these have a file, and nothing tells of the others.
+        parsed.attachment_parts = [part for part in parsed.attachment_parts if part.content_type in payload_types]
+        parsed._attachment_slot_kinds = []
     metadata: dict[str, Any] = {}
     if message.message_class:
         metadata["message_class"] = message.message_class

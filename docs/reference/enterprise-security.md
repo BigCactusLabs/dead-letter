@@ -113,11 +113,30 @@ or filesystem writes outside the requested destination.
   `LPT1`–`LPT9`), invisible/variation-selector smuggling characters, control
   characters, and traversal sequences before writing bundle files.
 
+- **Optional attachment text extraction (Python API only):** By default no
+  attachment content is parsed for its text. A caller can name one external
+  command per MIME type in `attachment_extractor`; a Python callable is refused,
+  and no MCP tool, CLI option or resumable import accepts one. This bounds input
+  bytes, attachment count, nesting depth, output size, wall/CPU time, and
+  process-tree termination; it is NOT an OS filesystem or network sandbox unless
+  the caller wraps the configured executable in an OS sandbox (e.g., `bwrap`,
+  `sandbox-exec`, or a container). The command runs without a shell, on a neutral
+  file name in a private directory, with a minimal environment that holds none of
+  the caller's credentials or proxy settings. Only attachments of a configured
+  type are decoded for it, and nesting is counted at every attached message, also
+  past the limits on how many of those are shown. A file that the user can read,
+  including a credential file, stays readable to the command. Extracted text is
+  escaped line by line, so no chunk of it is live Markdown or HTML. That is a
+  syntax boundary and an advisory label for a model, not protection against prompt
+  injection: downstream tool permissions must stay independent of document content
+  ([core contract](contracts-core.md#attachment-text-extraction)).
+
 ## Filesystem and sandboxing matrix
 
 | Surface | Key controls |
 | --- | --- |
 | Staging and state files (POSIX) | `0o600` files and `0o700` state and staging directories in `mbox_resume.py` and `stream_report.py` (with `O_NOFOLLOW` where used). |
+| `attachment_extractor` commands | Opt-in, Python API only. Private `0o700` directory with a `0o400` input file on POSIX, minimal environment, byte, count, output and time limits, process group or Windows job killed at the end. File system and network access are those of the user unless the command is wrapped in an OS sandbox. |
 | Network listeners | None. The CLI, `dead-letter watch`, and the stdio MCP server open no listening port. |
 | `dead-letter watch` | Leaves sources in place unless `--delete-eml` or `--source-handling move` is given, refuses an `--output` that is or contains the watched directory, and ignores symlinks that resolve outside it ([CLI contract](contracts-cli.md#dead-letter-watch)). |
 | MCP vs Python API source handling | MCP bundle conversion is **copy-only** and rejects move/delete ([MCP contract](contracts-mcp.md)). Python `convert_to_bundle()` defaults to move; callers that must preserve sources pass `source_handling="copy"`. |

@@ -11,7 +11,7 @@ import html
 import re
 from bisect import bisect_left
 from collections import Counter, deque
-from collections.abc import Callable, Container, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Container, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -625,6 +625,7 @@ class _StdlibAttachmentCandidate:
     content_id: str
     disposition: str
     attached: bool = False  # inside an attached message
+    depth: int = 0  # how many attached messages it is inside
     # Only recovered from an epilogue. ``index`` is then the position in
     # mail-parser's ``mime_tree``, or -1 for a part not matched to an entry of it.
     late: bool = False
@@ -726,8 +727,8 @@ def _has_visible_content(part: Message) -> bool:
 
 def _alternative_renditions(
     nodes: list[Message], late: Sequence[_EpilogueEntity] = (),
-) -> tuple[set[int], set[int]]:
-    """Walk positions of other text that renders a shown body, and of parts in attached messages.
+) -> tuple[set[int], dict[int, int]]:
+    """Walk positions of other text that renders a shown body, and of parts in attached messages with their depth.
 
     A rendition is a direct child of a ``multipart/alternative`` that also shows
     a body, directly or nested. The reader sees one HTML part of it, so each one
@@ -739,7 +740,7 @@ def _alternative_renditions(
     index_of = {id(node): index for index, node in enumerate(nodes)}
     root_entities = [reading for entity in late if entity.at_root for reading in entity.readings()]
     parents: dict[int, int] = {}
-    attached: set[int] = set()
+    attached: dict[int, int] = {}
     embedded = {index_of[id(reading)] for entity in late if not entity.at_root for reading in entity.readings()}
     # Positions below an alternative that holds other text. Only the body parts
     # among them are decoded, so ordinary mail pays nothing.
@@ -759,7 +760,7 @@ def _alternative_renditions(
             position = index_of[id(child)]
             parents[position] = index
             if isolated or index in attached:
-                attached.add(position)
+                attached[position] = attached.get(index, 0) + isolated
             if hides_text:
                 embedded.add(position)
             if compares:
@@ -1087,6 +1088,7 @@ def _collect_stdlib_attachment_candidates(
                 content_id=content_id,
                 disposition=disposition,
                 attached=index in attached,
+                depth=attached.get(index, 0),
                 late=is_late,
                 entity=late_owner[0] if late_owner is not None else None,
                 reading_id=late_owner[1] if late_owner is not None else 0,
@@ -1161,7 +1163,8 @@ def _materialize_stdlib_attachments(
                     part.get("Content-Disposition") or candidate.disposition
                 ).strip(),
                 "charset": charset,
-                **({"_from_attached_message": True} if candidate.attached else {}),
+                **({"_from_attached_message": True, "_embedded_depth": candidate.depth} if candidate.attached else {}),
+                **({} if needs_payload else {"_unread_part": part}),
             }
         )
     return extracted
@@ -2404,17 +2407,16 @@ def _positions_below_isolated(tree: list[dict[str, Any]]) -> set[int]:
     return below
 
 
-def _positions_strictly_below_isolated(tree: list[dict[str, Any]]) -> set[int]:
-    """Positions in ``mime_tree`` strictly below an isolated ``message/*`` part."""
-    isolated_or_below: set[int] = set()
-    strictly_below: set[int] = set()
+def _positions_strictly_below_isolated(tree: list[dict[str, Any]]) -> dict[int, int]:
+    """Positions in ``mime_tree`` strictly below an isolated ``message/*`` part, with the number of those."""
+    below: list[int] = []  # How many isolated parts each position is, or is in.
+    strictly_below: dict[int, int] = {}
     for index, entry in enumerate(tree):
         parent = entry.get("parent")
-        if type(parent) is int and 0 <= parent < index and parent in isolated_or_below:
-            isolated_or_below.add(index)
-            strictly_below.add(index)
-        elif is_isolated_type(str(entry.get("content_type") or "")):
-            isolated_or_below.add(index)
+        depth = below[parent] if type(parent) is int and 0 <= parent < index else 0
+        if depth:
+            strictly_below[index] = depth
+        below.append(depth + is_isolated_type(str(entry.get("content_type") or "")))
     return strictly_below
 
 
@@ -3139,18 +3141,18 @@ def _fallback_attachments(
     strictly_below = (
         _positions_strictly_below_isolated(cast("list[dict[str, Any]]", tree))
         if isinstance(tree, list)
-        else set()
+        else {}
     )
     declared_names = set()
     listed_names: dict[str, str] = {}
     parser_calendars = []
     has_isolated = False
     nodes, shadowed = _message_nodes(message)
-    in_attached: set[int] = set()  # By id(); a container comes before its parts.
+    in_attached: dict[int, int] = {}  # The depth by id(); a container comes before its parts.
     for index, part in enumerate(nodes):
         kind = part.get_content_type()
-        if id(part) in in_attached or is_isolated_type(kind):
-            in_attached.update(id(child) for child in _child_parts(part))
+        if depth := in_attached.get(id(part), 0) + is_isolated_type(kind):
+            in_attached.update((id(child), depth) for child in _child_parts(part))
         name = _declared_filename(part)
         if name:
             # Without tree metadata an entry carries mail-parser's own reading.
@@ -3160,6 +3162,7 @@ def _fallback_attachments(
             parser_calendars.append(_StdlibAttachmentCandidate(
                 index, part, name, str(part.get("Content-ID") or "").strip("<>"),
                 part.get_content_disposition() or "", attached=id(part) in in_attached,
+                depth=in_attached.get(id(part), 0),
             ))
         has_isolated |= is_isolated_type(kind)
     listed_names.update((name, name) for name in declared_names)
@@ -3190,7 +3193,7 @@ def _fallback_attachments(
             retained.append(match)
         else:
             extra = (
-                {"_from_attached_message": True}
+                {"_from_attached_message": True, "_embedded_depth": strictly_below[entry["index"]]}
                 if entry is not None and entry.get("index") in strictly_below
                 else {}
             )
@@ -3277,7 +3280,7 @@ def _fallback_attachments(
                         or (part["mail_content_type"] in CALENDAR_TYPES and options["include_calendar_parts"])
                         or is_tnef_entry(part)
                     ):
-                        part["payload"] = None
+                        part.update(payload=None, _unread_part=cand.part)
                     late.append(part)
     retained.extend(late)
 
@@ -3358,7 +3361,7 @@ def _ordered_attachments(
                     index + 1, entry["content_type"], entry["content_disposition"], entry["content_id"],
                 )
             if index in strictly_below:
-                updates["_from_attached_message"] = True
+                updates.update(_from_attached_message=True, _embedded_depth=strictly_below[index])
             if updates:
                 attachment = dict(attachment, **updates)
             by_index[index] = attachment
@@ -4128,8 +4131,12 @@ def _direct_tnef_from_refused_opaque(
     *,
     source: Path,
     state: _ContainerState,
+    depth: int,
 ) -> list[TnefOccurrence]:
-    """Extract direct TNEF container inventory from an over-limit opaque forward without admitting its message."""
+    """Extract direct TNEF container inventory from an over-limit opaque forward without admitting its message.
+
+    ``depth`` is the one of that message.
+    """
     try:
         inner_msg = _parsed_message(content)
     except Exception:
@@ -4180,7 +4187,7 @@ def _direct_tnef_from_refused_opaque(
                 include_calendar_parts=False,
             )
         add_defects(state.defects, occ_content.defects)
-        occurrences.append(TnefOccurrence(hashlib.sha256(data).digest(), occ_content, False))
+        occurrences.append(TnefOccurrence(hashlib.sha256(data).digest(), occ_content, False, depth))
     return occurrences
 
 
@@ -4272,6 +4279,7 @@ def parse_eml_bytes(
     include_calendar_parts: bool = True,
     include_header_metadata: bool = False,
     clean_header_metadata: bool = False,
+    attachment_payload_types: Collection[str] | None = None,
     _embedded_depth: int = 0,
     _admit_embedded: Callable[[int], bool] | None = None,
     _shown_texts: Counter[tuple[str, bytes]] | None = None,
@@ -4290,7 +4298,9 @@ def parse_eml_bytes(
     attachments. ``include_header_metadata=True`` also reads the structured
     address and threading headers, which only the in-memory API returns, and
     ``clean_header_metadata`` removes hidden text from them before lists are
-    split. ``_admit_embedded`` is for a message that came out of a container with
+    split. Without ``include_attachment_payloads``, ``attachment_payload_types`` names
+    the types whose payloads are decoded all the same; the rest is as without it.
+    ``_admit_embedded`` is for a message that came out of a container with
     limits of its own: it gets the depth of each attached message about to be
     parsed, counts it, and returns False to leave it out. ``_shown_texts`` collects the unnamed other text shown as body
     here or in an attached message, which the enclosing message must not list.
@@ -4302,8 +4312,10 @@ def parse_eml_bytes(
     if type(raw) is not bytes:
         raise TypeError("expected_eml_bytes")
     source = (source if isinstance(source, Path) else Path(source)) if _source_resolved else Path(source).resolve()
+    payload_types = None if include_attachment_payloads else attachment_payload_types
+    collects_parts = include_attachment_payloads or payload_types is not None
     stub_options = {
-        "include_attachment_payloads": include_attachment_payloads,
+        "include_attachment_payloads": collects_parts,
         "include_inline_data_uris": include_inline_data_uris,
         "include_calendar_parts": include_calendar_parts,
     }
@@ -4512,7 +4524,7 @@ def parse_eml_bytes(
         elif not containers.admit_forward(forwards, _embedded_depth):
             if attachment.get("wire_opaque") and containers.budget is not None:
                 refused_tnef = _direct_tnef_from_refused_opaque(
-                    base64.b64decode(payload), source=source, state=containers,
+                    base64.b64decode(payload), source=source, state=containers, depth=_embedded_depth + 1,
                 )
                 if refused_tnef:
                     attachment["_refused_tnef_occurrences"] = refused_tnef
@@ -4580,31 +4592,37 @@ def parse_eml_bytes(
     for part in raw_attachments:
         defects.extend(part.get("wire_defects", ()))
 
-    if security is not None and not include_attachment_payloads:
-        # With payloads, this is found when they are decoded.
-        defects.extend(
-            PartDefect(
-                part_id=name, code="mime_defect", severity="warning",
-                message=f"Attachment {name!r} has no decodable payload",
-            )
-            for name in security.undecodable
-        )
-
     base64_parts: dict[int, AttachmentPart] = {}
     has_tnef = (
         any(map(is_tnef_entry, raw_attachments))
         or any(embedded._tnef_occurrences for embedded in embedded_parsed)
         or any(part.get("_refused_tnef_occurrences") for part in raw_attachments)
     )
-    slot_kinds: list[str] | None = [] if has_tnef and include_attachment_payloads else None
+    slot_kinds: list[str] | None = [] if has_tnef and collects_parts else None
+    if payload_types is not None:
+        for entry in raw_attachments:
+            if entry.get("mail_content_type") in payload_types and "_unread_part" in entry:
+                entry["payload"] = _encode_stdlib_part_payload(entry["_unread_part"], charset=entry["charset"])
+    unread_defects = [] if security is None or include_attachment_payloads else [
+        # With payloads, this is found when they are decoded.
+        PartDefect(
+            part_id=name, code="mime_defect", severity="warning",
+            message=f"Attachment {name!r} has no decodable payload",
+        )
+        for name in security.undecodable
+    ]
+    defects.extend(unread_defects)
+    part_defects: list[PartDefect] = []
     attachment_parts = (
         collect_attachment_parts(
-            raw_attachments, defects=defects, base64_parts=base64_parts, slot_kinds=slot_kinds,
+            raw_attachments, defects=part_defects, base64_parts=base64_parts, slot_kinds=slot_kinds,
+            content_types=payload_types,
         )
-        if include_attachment_payloads
+        if collects_parts
         else []
     )
-    if include_attachment_payloads and stub_spans:
+    defects.extend(defect for defect in part_defects if defect not in unread_defects)
+    if collects_parts and stub_spans:
         raw_view = memoryview(raw)
         for part in attachment_parts:
             span = stub_spans.pop(part.payload, None)
@@ -4703,6 +4721,13 @@ def parse_eml_bytes(
             include_inline_data_uris=include_inline_data_uris,
             include_calendar_parts=include_calendar_parts,
         )
+    if payload_types is not None:
+        # The files of a TNEF container have any type. The other two tell which names have a
+        # file, and here most have none for no fault of theirs.
+        parsed_email.attachment_parts = [
+            part for part in parsed_email.attachment_parts if part.content_type in payload_types
+        ]
+        parsed_email._attachment_slot_kinds, parsed_email._attachment_part_refs = [], []
     if _containers is None:
         if containers.is_late:
             # The limits cover the attached messages before the first container too.
@@ -4716,6 +4741,7 @@ def parse_eml_bytes(
                 include_calendar_parts=include_calendar_parts,
                 include_header_metadata=include_header_metadata,
                 clean_header_metadata=clean_header_metadata,
+                attachment_payload_types=attachment_payload_types,
                 _container_budget=CompoundBudget(),
                 _source_resolved=True,
             )

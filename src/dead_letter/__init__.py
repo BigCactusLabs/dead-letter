@@ -5,6 +5,9 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from dead_letter.core import (
+        AttachmentExtractionBudgets,
+        AttachmentExtractor,
+        AttachmentExtractorCommand,
         BundleResult,
         ConversionOutput,
         ConvertOptions,
@@ -16,11 +19,15 @@ if TYPE_CHECKING:
         convert_dir,
         convert_stream,
         convert_to_bundle,
+        frame_untrusted_attachment_text,
         iter_convert_dir,
     )
 
 __all__ = [
     "__version__",
+    "AttachmentExtractionBudgets",
+    "AttachmentExtractor",
+    "AttachmentExtractorCommand",
     "BundleResult",
     "ConversionOutput",
     "ConvertOptions",
@@ -32,6 +39,7 @@ __all__ = [
     "convert_dir",
     "convert_stream",
     "convert_to_bundle",
+    "frame_untrusted_attachment_text",
     "iter_convert_dir",
 ]
 __version__ = "0.6.0"

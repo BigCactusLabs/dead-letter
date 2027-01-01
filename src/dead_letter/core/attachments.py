@@ -7,7 +7,7 @@ import binascii
 import codecs
 import re
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import PurePosixPath
 from typing import Any
 
@@ -460,6 +460,7 @@ def collect_attachment_parts(
     defects: list[PartDefect] | None = None,
     base64_parts: dict[int, AttachmentPart] | None = None,
     slot_kinds: list[str] | None = None,
+    content_types: Collection[str] | None = None,
 ) -> list[AttachmentPart]:
     """Decode raw attachment payloads for bundle-writing workflows.
 
@@ -467,7 +468,8 @@ def collect_attachment_parts(
     from base64 to at least one byte, by ``id()`` of its ``raw_attachments``
     entry. It holds parts, not bytes, because the caller may still replace a
     stub marker payload. ``slot_kinds``, when given, receives ``"part"`` or
-    ``"damaged"`` for each entry with a name.
+    ``"damaged"`` for each entry with a name. With ``content_types``, an entry of any
+    other type is not decoded: it gives no part and no defect, and is ``"skipped"``.
     """
     parts: list[AttachmentPart] = []
 
@@ -477,6 +479,11 @@ def collect_attachment_parts(
         # Metadata-only entries still must not invent an attachment file.
         raw_payload = part.get("payload")
         if not filename:
+            continue
+        content_type = str(part.get("mail_content_type") or "").strip().lower()
+        if content_types is not None and content_type not in content_types:
+            if slot_kinds is not None:
+                slot_kinds.append("skipped")
             continue
 
         transfer_encoding = str(part.get("content_transfer_encoding") or "").strip().lower()
@@ -505,11 +512,12 @@ def collect_attachment_parts(
 
         attachment_part = AttachmentPart(
             filename=filename,
-            content_type=str(part.get("mail_content_type") or "").strip().lower(),
+            content_type=content_type,
             payload=decoded,
             content_id=str(part.get("content-id") or "").strip().strip("<>") or None,
             disposition=str(part.get("content-disposition") or "").strip().lower() or "attachment",
             from_attached_message=bool(part.get("_from_attached_message")),
+            embedded_depth=part.get("_embedded_depth", 0),
         )
         parts.append(attachment_part)
         if base64_parts is not None and transfer_encoding == "base64" and decoded:

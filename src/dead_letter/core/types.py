@@ -155,6 +155,8 @@ class AttachmentPart:
     content_id: str | None = None
     disposition: str = "attachment"
     from_attached_message: bool = field(default=False, kw_only=True)
+    # How many attached messages it is inside. 0 with ``from_attached_message`` is unknown.
+    embedded_depth: int = field(default=0, kw_only=True)
 
     def __post_init__(self) -> None:
         self.payload = bytes(self.payload)

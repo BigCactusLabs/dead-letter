@@ -555,12 +555,14 @@ class TnefOccurrence:
 
     Equal containers can give different files, as the limits depend on the place, so
     each one has its own. ``is_listed`` tells that the container is a part of the
-    message itself, not of a message in it whose parts are not listed.
+    message itself, not of a message in it whose parts are not listed. ``depth`` is that
+    of the message which has the container as a part, as in ``read_tnef``.
     """
 
     digest: bytes
     content: TnefContent
     is_listed: bool
+    depth: int = 0
 
 
 _TNEF_CODES = {"msg_part_unreadable": "tnef_part_unreadable", "msg_budget_exceeded": "tnef_budget_exceeded"}
@@ -761,14 +763,16 @@ def add_tnef_content(
         add_defects(state.defects, content.defects)
         return content
 
-    def add_files(inner: ParsedEmail, *, attached: bool) -> None:
+    def add_files(inner: ParsedEmail, *, attached: bool, levels: int = 0) -> None:
         nonlocal names, kinds, parts, part_refs, files
         names += inner.attachments
         parsed.metadata_only_attachments += inner.metadata_only_attachments
         found = inner.attachment_parts
         refs: list[AttachmentRef | None] = [None] * len(found)
         if attached:
-            found = [replace(part, from_attached_message=True) for part in found]
+            found = [
+                replace(part, from_attached_message=True, embedded_depth=part.embedded_depth + levels) for part in found
+            ]
         else:
             for index, part in enumerate(found):
                 ref = AttachmentRef(part.content_type, part.filename, hashlib.sha256(part.payload).digest())
@@ -782,11 +786,11 @@ def add_tnef_content(
     def add_attached(occurrence: TnefOccurrence) -> None:
         occurrences.append(occurrence)
         if occurrence.content.parsed is not None:
-            add_files(occurrence.content.parsed, attached=True)
+            add_files(occurrence.content.parsed, attached=True, levels=occurrence.depth - depth)
 
     def add_own(entry: dict[str, Any], data: bytes | None, ref: AttachmentRef | None) -> None:
         content = read(data, attached=False)
-        occurrences.append(TnefOccurrence(hashlib.sha256(data or b"").digest(), content, True))
+        occurrences.append(TnefOccurrence(hashlib.sha256(data or b"").digest(), content, True, depth))
         add_defects(parsed.defects, content.defects)
         containers.append(ref)
         # A signature image that names the container, or one in it, never removes it.
@@ -839,6 +843,7 @@ def add_tnef_content(
                 hashlib.sha256(data or b"").digest(),
                 attached_containers.get(place) or read(data, attached=True),
                 True,
+                depth + entry.get("_embedded_depth", 1),
             ))
         for occurrence in attached_containers.unlisted.get(place, ()):
             add_attached(replace(occurrence, is_listed=False))

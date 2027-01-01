@@ -112,6 +112,7 @@ from dead_letter.core.zone_cleanup import cleanup_zones
 if TYPE_CHECKING:
     from selectolax.lexbor import LexborHTMLParser
 
+    from dead_letter.core.attachment_extract import AttachmentExtractor
     from dead_letter.core.conversation import ConversationResult
     from dead_letter.core.html import HtmlConversionResult
 
@@ -2508,6 +2509,8 @@ def _build_pipeline_snapshot(
     preserve_stripped_inline_attachments: bool = False,
     preserve_cid_images: bool = False,
     _source_display_name: str | None = None,
+    attachment_extractor: AttachmentExtractor | None = None,
+    as_bundle_files: bool = False,
 ) -> tuple[ConvertResult, ParsedEmail, RenderedMarkdown, dict[str, Any] | None, ThreadedContent]:
     """Run normalization once, also returning the pre-render zones.
 
@@ -2522,6 +2525,11 @@ def _build_pipeline_snapshot(
 
     ``_source_display_name`` replaces the file name as the front matter
     ``source``. It is untrusted, and is cleaned and counted like a header value.
+
+    ``attachment_extractor`` reads ``parsed.attachment_parts``, so ``parsed`` must
+    have the payloads of its types, also when ``include_attachment_payloads`` is
+    false because no attachment file is written or returned. Its sections name the
+    attachments as declared, or with ``as_bundle_files`` as the files of a bundle.
     """
     if parsed is None:
         resolved_source = source.resolve()
@@ -3072,6 +3080,18 @@ def _build_pipeline_snapshot(
             confidence=str(diagnostics.get("confidence") or "medium"), warnings=summary_warnings,
         )
 
+    if is_outer and attachment_extractor is not None:
+        # Last, so that the text takes no part in anything decided about the message.
+        extraction_warnings = _append_extracted_text(
+            rendered, parsed, attachment_extractor, options, hidden_text_stats, as_bundle_files=as_bundle_files,
+        )
+        if diagnostics is not None and extraction_warnings:
+            summary_warnings = [*(diagnostics.get("warnings") or []), *extraction_warnings]
+            diagnostics["warnings"] = summary_warnings
+            diagnostics["state"] = _quality_state(
+                confidence=str(diagnostics.get("confidence") or "medium"), warnings=summary_warnings,
+            )
+
     result = ConvertResult(
         source=source,
         output=None,
@@ -3106,6 +3126,43 @@ def _build_pipeline_snapshot(
         }
 
     return result, parsed, rendered, diagnostics, threaded
+
+
+def _append_extracted_text(
+    rendered: RenderedMarkdown,
+    parsed: ParsedEmail,
+    extractor: AttachmentExtractor,
+    options: ConvertOptions,
+    hidden_text_stats: HiddenTextStats | None,
+    *,
+    as_bundle_files: bool,
+) -> list[dict[str, str]]:
+    """Append the extracted text of the retained attachments to the body; returns the warnings.
+
+    With ``as_bundle_files``, each one is named as the file ``_write_attachment_parts`` writes for it.
+    """
+    from dead_letter.core.attachment_extract import ExtractableAttachment, extract_attachments
+
+    parts = parsed.attachment_parts
+    names = [part.filename for part in parts]
+    if as_bundle_files:
+        names = _planned_attachment_names(names)
+    extraction = extract_attachments(
+        [
+            ExtractableAttachment(
+                name, part.content_type, part.payload,
+                # A part made without a depth is at least directly attached.
+                max(part.embedded_depth, int(part.from_attached_message)),
+            )
+            for part, name in zip(parts, names, strict=True)
+        ],
+        extractor,
+        strip_hidden_text=options.strip_hidden_text,
+        hidden_text_stats=hidden_text_stats,
+    )
+    if extraction.sections:
+        rendered.body = "\n\n".join([rendered.body, *extraction.sections]).strip()
+    return extraction.warnings
 
 
 class _AttachmentNames:
@@ -3341,6 +3398,7 @@ def _parse_source_bytes(
     include_attachment_payloads: bool,
     include_header_metadata: bool = False,
     clean_header_metadata: bool = False,
+    attachment_payload_types: Collection[str] | None = None,
     _source_resolved: bool = True,
     refuse_ambiguous_emlx_delete: bool = False,
 ) -> ParsedEmail:
@@ -3360,6 +3418,7 @@ def _parse_source_bytes(
             source=source,
             include_header_metadata=include_header_metadata,
             clean_header_metadata=clean_header_metadata,
+            attachment_payload_types=attachment_payload_types,
             _source_resolved=_source_resolved,
             **_parse_options(options, include_attachment_payloads),
         )
@@ -3371,6 +3430,7 @@ def _parse_source_bytes(
         source=source,
         include_header_metadata=include_header_metadata,
         clean_header_metadata=clean_header_metadata,
+        attachment_payload_types=attachment_payload_types,
         _source_resolved=_source_resolved,
         **_parse_options(options, include_attachment_payloads),
     )
@@ -3417,18 +3477,23 @@ def _build_rendered_markdown(
     preserve_stripped_inline_attachments: bool = False,
     preserve_cid_images: bool = False,
     _source_display_name: str | None = None,
+    attachment_extractor: AttachmentExtractor | None = None,
+    as_bundle_files: bool = False,
 ) -> tuple[ConvertResult, ParsedEmail, RenderedMarkdown, dict[str, Any] | None]:
     result, parsed, rendered, diagnostics, _threaded = _build_pipeline_snapshot(
         source, options, include_attachment_payloads=include_attachment_payloads, parsed=parsed,
         preserve_stripped_inline_attachments=preserve_stripped_inline_attachments,
         preserve_cid_images=preserve_cid_images,
         _source_display_name=_source_display_name,
+        attachment_extractor=attachment_extractor,
+        as_bundle_files=as_bundle_files,
     )
     return result, parsed, rendered, diagnostics
 
 
 def _run_pipeline(
     source: Path, options: ConvertOptions, parsed: ParsedEmail, *, preserve_cid_images: bool = False,
+    attachment_extractor: AttachmentExtractor | None = None,
 ) -> tuple[ConvertResult, str]:
     result, _parsed, rendered, _diagnostics = _build_rendered_markdown(
         source,
@@ -3436,6 +3501,7 @@ def _run_pipeline(
         include_attachment_payloads=False,
         parsed=parsed,
         preserve_cid_images=preserve_cid_images,
+        attachment_extractor=attachment_extractor,
     )
     return result, serialize_markdown(rendered)
 
@@ -3924,9 +3990,23 @@ def convert(
     *,
     output: str | Path | None = None,
     options: ConvertOptions | None = None,
+    attachment_extractor: AttachmentExtractor | None = None,
 ) -> ConvertResult:
-    """Convert one .eml, Apple Mail .emlx or Outlook .msg file into markdown according to the v4 contract."""
-    return _convert(path, output=output, options=options)
+    """Convert one .eml, Apple Mail .emlx or Outlook .msg file into markdown according to the v4 contract.
+
+    ``attachment_extractor`` runs the caller's commands on attachments of the types
+    it names and appends their text; a dry run starts none.
+    """
+    _require_extractor(attachment_extractor)
+    return _convert(path, output=output, options=options, attachment_extractor=attachment_extractor)
+
+
+def _require_extractor(value: object) -> None:
+    """Refuse a wrong ``attachment_extractor`` before anything is read; None costs no import."""
+    if value is not None:
+        from dead_letter.core.attachment_extract import require_extractor
+
+        require_extractor(value)
 
 
 def convert_with_markdown(
@@ -3974,6 +4054,7 @@ def render_eml_to_markdown(
 
 def _render_source(
     source: Path, options: ConvertOptions, admission: _Admission | None = None, *, preserve_cid_images: bool = False,
+    attachment_extractor: AttachmentExtractor | None = None,
 ) -> tuple[ConvertResult, str, os.stat_result] | None:
     """Read, parse and render ``source`` in memory; None if it is not the admitted file."""
     read = _read_source(source, admission)
@@ -3985,10 +4066,13 @@ def _render_source(
         source=source,
         options=options,
         include_attachment_payloads=False,
+        attachment_payload_types=None if attachment_extractor is None else attachment_extractor.commands,
         refuse_ambiguous_emlx_delete=options.delete_eml,
     )
     del raw, read
-    result, markdown_document = _run_pipeline(source, options, parsed, preserve_cid_images=preserve_cid_images)
+    result, markdown_document = _run_pipeline(
+        source, options, parsed, preserve_cid_images=preserve_cid_images, attachment_extractor=attachment_extractor,
+    )
     return result, markdown_document, opened
 
 
@@ -4133,6 +4217,7 @@ def _too_large_output(options: ConvertOptions, max_bytes: int) -> ConversionOutp
 
 def _convert_in_memory(
     raw: bytes, source: Path, options: ConvertOptions, *, max_bytes: int, include_attachment_payloads: bool,
+    attachment_extractor: AttachmentExtractor | None,
 ) -> ConversionOutput:
     """Convert already-checked input without using any message, output or temporary file."""
     if not raw:
@@ -4142,12 +4227,15 @@ def _convert_in_memory(
     try:
         parsed = parse_eml_bytes(
             raw, source=source, _source_resolved=True, include_header_metadata=True,
-            clean_header_metadata=options.strip_hidden_text, **_parse_options(options, include_attachment_payloads),
+            clean_header_metadata=options.strip_hidden_text,
+            attachment_payload_types=None if attachment_extractor is None else attachment_extractor.commands,
+            **_parse_options(options, include_attachment_payloads),
         )
         raw_metadata = parsed.raw_header_metadata
         assert raw_metadata is not None  # Requested above.
         _result, parsed, rendered, diagnostics = _build_rendered_markdown(
             source, options, include_attachment_payloads=include_attachment_payloads, parsed=parsed,
+            attachment_extractor=attachment_extractor,
         )
         markdown = serialize_markdown(rendered)
         # ``convert`` fails on text its UTF-8 file cannot hold, such as a lone surrogate.
@@ -4185,18 +4273,24 @@ def convert_bytes(
     preset: str | None = None,
     max_bytes: int = DEFAULT_MAX_MESSAGE_BYTES,
     include_attachment_payloads: bool = False,
+    attachment_extractor: AttachmentExtractor | None = None,
 ) -> ConversionOutput:
     """Convert one message held in memory, without using any message, output or temporary file.
 
     ``source_name`` is a display name for the front matter, never opened. Wrong
     arguments raise; a message that cannot be converted returns a failed output
     with an ``error_code``. The Markdown and metadata are untrusted email content.
+
+    ``attachment_extractor`` is the exception to "no temporary file": it stages
+    each attachment it reads in a private directory for the caller's command.
     """
+    _require_extractor(attachment_extractor)
     if type(raw) is not bytes:
         raise TypeError("raw must be bytes")
     source, effective = _memory_request(source_name, options, preset, max_bytes, include_attachment_payloads)
     return _convert_in_memory(
         raw, source, effective, max_bytes=max_bytes, include_attachment_payloads=include_attachment_payloads,
+        attachment_extractor=attachment_extractor,
     )
 
 
@@ -4234,6 +4328,7 @@ def convert_stream(
     preset: str | None = None,
     max_bytes: int = DEFAULT_MAX_MESSAGE_BYTES,
     include_attachment_payloads: bool = False,
+    attachment_extractor: AttachmentExtractor | None = None,
 ) -> ConversionOutput:
     """Convert one message read from a binary stream, as ``convert_bytes`` does.
 
@@ -4241,6 +4336,7 @@ def convert_stream(
     bytes in total, and never seeks or closes it. A larger chunk from a stream
     that ignores the requested size is refused without a copy.
     """
+    _require_extractor(attachment_extractor)
     if not callable(getattr(stream, "read", None)):
         raise TypeError("stream must provide a readable binary read() method")
     source, effective = _memory_request(source_name, options, preset, max_bytes, include_attachment_payloads)
@@ -4249,6 +4345,7 @@ def convert_stream(
         return raw
     return _convert_in_memory(
         raw, source, effective, max_bytes=max_bytes, include_attachment_payloads=include_attachment_payloads,
+        attachment_extractor=attachment_extractor,
     )
 
 
@@ -4279,6 +4376,7 @@ def _convert_with_markdown(
     output_dir_fd: int | None = None,
     before_commit: Callable[[], None] | None = None,
     classify_output_errors: bool = False,
+    attachment_extractor: AttachmentExtractor | None = None,
 ) -> tuple[ConvertResult, str | None]:
     """``convert`` returning ``(result, markdown)``, optionally for an admitted source and open dir.
 
@@ -4340,7 +4438,11 @@ def _convert_with_markdown(
             pass
 
     try:
-        rendered = _render_source(source, opts, admission, preserve_cid_images=preserve_cid_images)
+        rendered = _render_source(
+            source, opts, admission, preserve_cid_images=preserve_cid_images,
+            # A dry run shows no Markdown, so there is nothing to run a command for.
+            attachment_extractor=None if opts.dry_run else attachment_extractor,
+        )
         if rendered is None:
             assert admission is not None
             return _admission_failure(admission, opts), None
@@ -4396,6 +4498,7 @@ def _convert(
     output_dir_fd: int | None = None,
     before_commit: Callable[[], None] | None = None,
     classify_output_errors: bool = False,
+    attachment_extractor: AttachmentExtractor | None = None,
 ) -> ConvertResult:
     """``convert``, optionally only for an admitted source and into an open directory.
 
@@ -4410,6 +4513,7 @@ def _convert(
         output_dir_fd=output_dir_fd,
         before_commit=before_commit,
         classify_output_errors=classify_output_errors,
+        attachment_extractor=attachment_extractor,
     )
     return result
 
@@ -4420,12 +4524,14 @@ def convert_to_bundle(
     bundle_root: str | Path,
     options: ConvertOptions | None = None,
     source_handling: Literal["move", "copy", "delete"] = "move",
+    attachment_extractor: AttachmentExtractor | None = None,
 ) -> BundleResult:
     result, _diagnostics = convert_to_bundle_with_diagnostics(
         path,
         bundle_root=bundle_root,
         options=options,
         source_handling=source_handling,
+        attachment_extractor=attachment_extractor,
     )
     return result
 
@@ -4436,15 +4542,19 @@ def convert_to_bundle_with_diagnostics(
     bundle_root: str | Path,
     options: ConvertOptions | None = None,
     source_handling: Literal["move", "copy", "delete"] = "move",
+    attachment_extractor: AttachmentExtractor | None = None,
 ) -> tuple[BundleResult, dict[str, Any] | None]:
     """Convert one .eml, .emlx or .msg file into a self-contained bundle directory.
 
     Raises ValueError for a move or deletion of a ``.partial.emlx`` source, whose
     missing content may exist only in the files Apple Mail keeps beside it, and
     for the deletion of a ``.msg`` source, which holds more than is converted.
+    ``attachment_extractor`` runs the caller's commands; a dry run starts none.
     """
+    _require_extractor(attachment_extractor)
     return _convert_to_bundle_with_diagnostics(
         path, bundle_root=bundle_root, options=options, source_handling=source_handling,
+        attachment_extractor=attachment_extractor,
     )
 
 
@@ -4473,6 +4583,7 @@ def _convert_to_bundle_with_diagnostics(
     bundle_root_fd: int | None = None,
     before_commit: Callable[[], None] | None = None,
     classify_output_errors: bool = False,
+    attachment_extractor: AttachmentExtractor | None = None,
 ) -> tuple[BundleResult, dict[str, Any] | None]:
     """The public function, optionally only for an admitted source and into an open root.
 
@@ -4570,6 +4681,7 @@ def _convert_to_bundle_with_diagnostics(
         del raw
         result, parsed, rendered, diagnostics = _build_rendered_markdown(
             source, opts, parsed=parsed, preserve_stripped_inline_attachments=source_handling == "delete",
+            attachment_extractor=None if opts.dry_run else attachment_extractor, as_bundle_files=True,
         )
         attachment_counts = diagnostics.get("attachments") if diagnostics is not None else None
         if (
@@ -4709,9 +4821,12 @@ def convert_dir(
     *,
     output: str | Path | None = None,
     options: ConvertOptions | None = None,
+    attachment_extractor: AttachmentExtractor | None = None,
 ) -> list[ConvertResult]:
     """Convert all .eml, .emlx and .msg files in a directory tree with per-file result reporting."""
-    return list(iter_convert_dir(directory, output=output, options=options))
+    return list(iter_convert_dir(
+        directory, output=output, options=options, attachment_extractor=attachment_extractor,
+    ))
 
 
 def iter_convert_dir(
@@ -4719,6 +4834,7 @@ def iter_convert_dir(
     *,
     output: str | Path | None = None,
     options: ConvertOptions | None = None,
+    attachment_extractor: AttachmentExtractor | None = None,
 ) -> Iterator[ConvertResult]:
     """Convert the .eml, .emlx and .msg files of a directory tree one at a time, as they are consumed.
 
@@ -4727,8 +4843,10 @@ def iter_convert_dir(
     is requested, so stopping early leaves the remaining files untouched. A file
     that was replaced since the listing is a per-file failure and is not read.
     Without an inode number to compare, only a changed path is noticed, and
-    ``delete_eml`` refuses the file.
+    ``delete_eml`` refuses the file. The limits of an ``attachment_extractor``
+    apply to each file on its own.
     """
+    _require_extractor(attachment_extractor)
     source_dir = resolve_path(Path(directory).expanduser())
     if not source_dir.exists():
         raise FileNotFoundError(str(source_dir))
@@ -4738,7 +4856,7 @@ def iter_convert_dir(
     # A copy: the caller may change its options while it consumes the results.
     opts = replace(options or ConvertOptions())
     files = _snapshot_eml_files(source_dir, suffixes=_SOURCE_FILE_SUFFIXES)
-    return _iter_admitted_files(source_dir, files, output_root, opts)
+    return _iter_admitted_files(source_dir, files, output_root, opts, attachment_extractor)
 
 
 def _iter_admitted_files(
@@ -4746,6 +4864,7 @@ def _iter_admitted_files(
     files: list[tuple[Path, Path, tuple[int, int]]],
     output_root: Path | None,
     options: ConvertOptions,
+    attachment_extractor: AttachmentExtractor | None = None,
 ) -> Generator[ConvertResult, None, None]:
     for file_path, admitted, identity in files:
         if identity[1] == 0 and options.delete_eml and not options.dry_run:
@@ -4771,6 +4890,7 @@ def _iter_admitted_files(
                         verify_resolved=lambda path, expected=admitted: path == expected and path.is_relative_to(source_dir),
                         allowed_suffixes=_SOURCE_FILE_SUFFIXES,
                     ),
+                    attachment_extractor=attachment_extractor,
                 )
             else:
                 result = None

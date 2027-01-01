@@ -12,6 +12,12 @@ if TYPE_CHECKING:
         convert_to_bundle,
         iter_convert_dir,
     )
+    from dead_letter.core.attachment_extract import (
+        AttachmentExtractionBudgets,
+        AttachmentExtractor,
+        AttachmentExtractorCommand,
+        frame_untrusted_attachment_text,
+    )
     from dead_letter.core.maildir import convert_maildir, iter_convert_maildir
     from dead_letter.core.mbox_archive import ArchiveLimits, convert_mbox_archive
     from dead_letter.core.mbox_import import convert_mbox
@@ -29,6 +35,9 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ArchiveLimits",
+    "AttachmentExtractionBudgets",
+    "AttachmentExtractor",
+    "AttachmentExtractorCommand",
     "PstItemResult",
     "PstResult",
     "convert_maildir",
@@ -48,6 +57,7 @@ __all__ = [
     "convert_dir",
     "convert_stream",
     "convert_to_bundle",
+    "frame_untrusted_attachment_text",
     "iter_convert_dir",
     "iter_convert_maildir",
 ]
@@ -56,6 +66,10 @@ __all__ = [
 # pipeline pulls in the MIME, HTML and calendar parsers.
 _EXPORT_MODULES = {
     "ArchiveLimits": "mbox_archive",
+    "AttachmentExtractionBudgets": "attachment_extract",
+    "AttachmentExtractor": "attachment_extract",
+    "AttachmentExtractorCommand": "attachment_extract",
+    "frame_untrusted_attachment_text": "attachment_extract",
     "PstItemResult": "pst",
     "PstResult": "pst",
     "convert_maildir": "maildir",

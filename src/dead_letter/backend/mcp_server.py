@@ -231,6 +231,16 @@ _MCP_DIAGNOSTIC_WARNING_MESSAGES: dict[str, str] = {
     "attachment_discarded_with_source_deleted": (
         "Attachment parts were discarded while source handling is set to delete"
     ),
+    "attachment_extraction_failed": (
+        "The configured extractor command failed on one or more attachments; no text of them was included"
+    ),
+    "attachment_extraction_timeout": (
+        "The configured extractor command ran out of time on one or more attachments; no text of them was included"
+    ),
+    "attachment_extraction_budget_exceeded": (
+        "One or more attachments were over a text extraction limit; no text of them was included"
+    ),
+    "attachment_extraction_truncated": "The extracted text of one or more attachments was cut at a limit",
     "calendar_summary_skipped": "One or more oversized calendar parts were not summarized",
     "calendar_date_unreadable": "One or more calendar dates could not be read and were omitted",
     "calendar_text_truncated": "Some calendar event text was over a size limit and was cut or omitted",

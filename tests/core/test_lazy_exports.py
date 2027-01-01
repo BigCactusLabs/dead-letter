@@ -23,6 +23,10 @@ HEAVY_MODULES = (
 
 CORE_EXPORTS = {
     "ArchiveLimits": "mbox_archive",
+    "AttachmentExtractionBudgets": "attachment_extract",
+    "AttachmentExtractor": "attachment_extract",
+    "AttachmentExtractorCommand": "attachment_extract",
+    "frame_untrusted_attachment_text": "attachment_extract",
     "PstItemResult": "pst",
     "PstResult": "pst",
     "convert_maildir": "maildir",
@@ -65,6 +69,8 @@ def _run_fresh(code: str) -> str:
         "from dead_letter import ConvertOptions, ThreadMode",
         "from dead_letter import ConversionOutput, ConvertOptions",
         "from dead_letter import ConvertOptions; ConvertOptions.from_preset('clean')",
+        "from dead_letter import AttachmentExtractor, AttachmentExtractorCommand as Command; "
+        "AttachmentExtractor({'application/pdf': Command(('pdftotext', '{input}', '-'))})",
     ],
 )
 def test_import_does_not_load_the_pipeline(statement: str) -> None:

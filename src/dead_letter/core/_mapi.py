@@ -881,6 +881,7 @@ def mapi_to_parsed_email(
         add_defects(defects, (defect for defect in inner.defects if defect.part_id in MAPI_PART_IDS))
         for part in inner.attachment_parts:
             part.from_attached_message = True
+            part.embedded_depth += 1
         found.names += inner.attachments
         found.metadata_only += inner.metadata_only_attachments
         found.slot_kinds += inner._attachment_slot_kinds
