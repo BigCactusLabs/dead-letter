@@ -1065,17 +1065,28 @@ def _exclude_stripped_inline_attachments(
             stripped_name_counts[filename] += 1
 
     filtered_attachments: list[str] = []
-    remaining_name_counts = stripped_name_counts.copy()
-    for name in parsed.attachments:
-        if remaining_name_counts.get(name, 0) > 0:
-            remaining_name_counts[name] -= 1
-            continue
-        filtered_attachments.append(name)
-
-    return replace(
-        parsed,
-        attachments=filtered_attachments,
-        attachment_parts=[
+    filtered_slot_kinds: list[str] = []
+    if parsed._attachment_slot_kinds and len(parsed._attachment_slot_kinds) == len(parsed.attachments):
+        filtered_parts: list[AttachmentPart] = []
+        part_iter = iter(parsed.attachment_parts)
+        for name, kind in zip(parsed.attachments, parsed._attachment_slot_kinds, strict=True):
+            if kind == "part":
+                part = next(part_iter, None)
+                if part is not None and not part.from_attached_message and part.content_id and part.content_id in removable_cids:
+                    continue
+                if part is not None:
+                    filtered_parts.append(part)
+            filtered_attachments.append(name)
+            filtered_slot_kinds.append(kind)
+        filtered_parts.extend(part_iter)
+    else:
+        remaining_name_counts = stripped_name_counts.copy()
+        for name in parsed.attachments:
+            if remaining_name_counts.get(name, 0) > 0:
+                remaining_name_counts[name] -= 1
+                continue
+            filtered_attachments.append(name)
+        filtered_parts = [
             part
             for part in parsed.attachment_parts
             if not (
@@ -1083,7 +1094,13 @@ def _exclude_stripped_inline_attachments(
                 and part.content_id
                 and part.content_id in removable_cids
             )
-        ],
+        ]
+
+    return replace(
+        parsed,
+        attachments=filtered_attachments,
+        attachment_parts=filtered_parts,
+        _attachment_slot_kinds=filtered_slot_kinds,
         inline_cid_to_filename={
             cid: filename
             for cid, filename in parsed.inline_cid_to_filename.items()
@@ -1105,6 +1122,12 @@ def _exclude_stripped_inline_attachments(
 
 def _names_with_bytes_or_none_expected(parsed: ParsedEmail) -> list[str]:
     """The names of the recovered files, with the metadata-only names in their listed places."""
+    if parsed._attachment_slot_kinds and len(parsed._attachment_slot_kinds) == len(parsed.attachments):
+        return [
+            name
+            for name, kind in zip(parsed.attachments, parsed._attachment_slot_kinds, strict=True)
+            if kind in ("part", "meta")
+        ]
     names = [part.filename for part in parsed.attachment_parts]
     if not parsed.metadata_only_attachments:
         return names

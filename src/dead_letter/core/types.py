@@ -307,6 +307,10 @@ class ParsedEmail:
     # Names in ``attachments`` that stand for no bytes in the message, such as a
     # link to a file: listed also where only files with bytes are, never written.
     metadata_only_attachments: list[str] = field(default_factory=list, kw_only=True)
+    # Per-occurrence status parallel to ``attachments`` when payloads were loaded
+    # by a container reader (``"part"``, ``"meta"``, or ``"damaged"``), so bundle
+    # ordering keeps each recovered or metadata-only item in its exact place.
+    _attachment_slot_kinds: list[str] = field(default_factory=list, kw_only=True)
     # Calendar parts left out of ``calendar_parts`` because of their decoded size.
     oversized_calendar_parts: int = field(default=0, kw_only=True)
     empty_html_alternative: bool = field(default=False, kw_only=True)
@@ -335,6 +339,7 @@ class ParsedEmail:
         self.attachments = list(self.attachments)
         self.attachment_parts = list(self.attachment_parts)
         self.metadata_only_attachments = list(self.metadata_only_attachments)
+        self._attachment_slot_kinds = list(self._attachment_slot_kinds)
         self.inline_cid_to_filename = dict(self.inline_cid_to_filename)
         self.inline_cid_to_data_uri = dict(self.inline_cid_to_data_uri)
         self.inline_cid_skip_reasons = dict(self.inline_cid_skip_reasons)

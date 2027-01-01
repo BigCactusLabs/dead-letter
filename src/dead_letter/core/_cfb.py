@@ -301,21 +301,29 @@ class CfbReader:
         self._sectors(fat_count)
         self._sectors(difat_count)
         header = struct.unpack_from(f"<{_HEADER_DIFAT_ENTRIES}I", self._data, 76)
-        sectors = [sector for sector in header if sector != _FREE_SECTOR]
+        sectors: list[int] = []
+        for sector in header:
+            if sector != _FREE_SECTOR and len(sectors) < fat_count:
+                sectors.append(sector)
         seen: set[int] = set()
         following = first_difat
         for _ in range(difat_count):
             if following in seen:
                 raise MsgFormatError("msg_invalid_format")
             seen.add(following)
-            *entries, following = _uint32_table(self._read_table([following]))
-            sectors += [sector for sector in entries if sector != _FREE_SECTOR]
+            table = _uint32_table(self._read_table([following]))
+            following = table[-1]
+            if len(sectors) < fat_count:
+                for sector in table[:-1]:
+                    if sector != _FREE_SECTOR:
+                        sectors.append(sector)
+                        if len(sectors) == fat_count:
+                            break
         # The last sector ends the chain. Without one, writers also leave the header field free.
         if following != _END_OF_CHAIN and (difat_count or following != _FREE_SECTOR):
             raise MsgFormatError("msg_invalid_format")
         if len(sectors) < fat_count:
             raise MsgFormatError("msg_invalid_format")
-        del sectors[fat_count:]
         if len(set(sectors)) != len(sectors):
             raise MsgFormatError("msg_invalid_format")
         return _uint32_table(self._read_table(sectors))

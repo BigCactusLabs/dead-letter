@@ -1872,3 +1872,80 @@ def test_suffixes_of_other_surfaces_stay_eml_only(root: Path) -> None:
     from dead_letter.integrations._common import detect_format
     with pytest.raises(ValueError, match="Cannot tell the format"):
         detect_format("a.msg", "auto")
+
+
+# Round 2 delta review regressions (C-R2-1..C-R2-4).
+
+
+def test_surplus_difat_entries_do_not_amplify_memory() -> None:
+    base = bytearray(build_cfb({"note": b"hello"}))
+    base_sectors = (len(base) - 512) // 512
+    extra = 512
+    first_difat = base_sectors
+    for index in range(extra):
+        nxt = first_difat + index + 1 if index + 1 < extra else 0xFFFFFFFE
+        base += struct.pack("<128I", *([1000] * 127), nxt)
+    struct.pack_into("<I", base, 68, first_difat)
+    struct.pack_into("<I", base, 72, extra)
+    raw = bytes(base)
+    tracemalloc.start()
+    try:
+        streams = read_all(raw)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert streams["note"] == b"hello"
+    # Before C-R2-1, 512 DIFAT sectors accumulated ~65k Python ints (~3.2 MB peak).
+    assert peak < 512 * 1024
+
+
+@pytest.mark.parametrize("prefix", [b"", b"MIME-Version: 1.0\r\n"])
+def test_smime_commented_media_type_is_recognized_in_either_header_order(prefix: bytes) -> None:
+    signed = (
+        prefix
+        + b'Content-Type: (note) multipart/signed; protocol="application/pkcs7-signature"; boundary="s"\r\n\r\n'
+        + b'--s\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSigned t\xc3\xa9xt\r\n'
+        + b'--s\r\nContent-Type: application/pkcs7-signature\r\n\r\nsig\r\n--s--\r\n'
+    )
+    parsed = parse(build_msg(SMIME, drop=(0x1000,), attachments=[attachment("smime.p7m", signed)]))
+    assert "Signed téxt" in parsed.text_body
+
+    import base64
+
+    cms_entity = (
+        prefix
+        + b'Content-Type: (note) application/pkcs7-mime; name="smime.p7m"\r\n'
+        + b'Content-Transfer-Encoding: base64\r\n\r\n'
+        + base64.encodebytes(b"CMS-BYTES")
+    )
+    cms_parsed = parse(build_msg(SMIME, drop=(0x1000,), attachments=[attachment("smime.p7m", cms_entity)]))
+    assert [part.payload for part in cms_parsed.attachment_parts] == [b"CMS-BYTES"]
+
+
+@pytest.mark.parametrize("raw_html", [b"\x00", b"\xff\xfe\x00", b"\xfe\xff\x00", b"\xef\xbb\xbf\x00\x00"])
+def test_nul_only_utf16_html_property_falls_back_to_rtf(raw_html: bytes) -> None:
+    parsed = parse(build_msg({0x3FDE: 1200, 0x1013: raw_html, 0x1009: mela(html_rtf(b"ok"))}, drop=(0x1000,)))
+    assert "ok" in (parsed.html_body or "")
+    assert "\ufffd" not in (parsed.html_body or "")
+
+
+def test_metadata_only_attachment_does_not_reorder_duplicate_recovered_files(root: Path) -> None:
+    raw = build_msg(
+        attachments=[
+            {0x3705: 1, 0x3707: "dup.txt"},  # Damaged by-value: missing payload.
+            attachment("middle.txt", b"mid"),
+            attachment("dup.txt", b"good"),
+            {0x3705: 2, 0x3707: "link.txt"},
+        ]
+    )
+    source = root / "dup-order.msg"
+    source.write_bytes(raw)
+    bundle = convert_to_bundle(source, bundle_root=root / "out", source_handling="copy")
+    assert bundle.success
+    assert [path.name for path in bundle.attachments] == ["middle.txt", "dup.txt"]
+    parsed = parse(raw)
+    _, _, rendered, _, _ = _pipeline._build_pipeline_snapshot(
+        source, ConvertOptions(), include_attachment_payloads=True, parsed=parsed,
+    )
+    assert rendered.front_matter["attachments"] == ["middle.txt", "dup.txt", "link.txt"]
+

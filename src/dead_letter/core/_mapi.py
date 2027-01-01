@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from email.message import Message
 from email.parser import BytesParser
+from email.policy import default as _DEFAULT_POLICY
 from email.utils import format_datetime
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -34,7 +35,7 @@ from dead_letter.core.attachments import (
     generated_attachment_name,
 )
 from dead_letter.core.calendar import MAX_CALENDAR_PARSE_BYTES
-from dead_letter.core.charset_labels import MAIL_POLICY, decode_labelled
+from dead_letter.core.charset_labels import MAIL_POLICY, bounding, decode_labelled
 from dead_letter.core.header_parser import parse_date, parse_subject
 from dead_letter.core.mime import _header_metadata, _part_charset, _wire_octets, parse_eml_bytes
 from dead_letter.core.mime_selection import build_mime_model, select_body_candidate
@@ -372,7 +373,10 @@ def _decode_html(data: bytes, codepage: int | None, string_codepage: int | None)
     """Decode ``PidTagHtml``: byte order mark, its code page, ``<meta>`` charset, UTF-8, code page of other text."""
     for mark, codec in ((b"\xef\xbb\xbf", "utf-8"), (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be")):
         if data.startswith(mark):
-            return data[len(mark):].decode(codec, "replace")
+            payload = data[len(mark):]
+            return "" if not payload.strip(b"\x00") else payload.decode(codec, "replace")
+    if not data.strip(b"\x00"):
+        return ""
     # Writers declare US-ASCII for anything, so it says nothing about other bytes.
     if codepage_codec(codepage) is not None and (codepage != 20127 or data.isascii()):
         return decode_codepage(data, codepage)
@@ -453,6 +457,7 @@ class _Attachments:
 
     names: list[str] = field(default_factory=list)
     metadata_only: list[str] = field(default_factory=list)  # Those of ``names`` that never had bytes.
+    slot_kinds: list[str] = field(default_factory=list)  # Parallel to ``names`` when payloads are loaded: part/meta/damaged.
     parts: list[AttachmentPart] = field(default_factory=list)
     calendars: list[str] = field(default_factory=list)
     oversized_calendars: int = 0
@@ -516,10 +521,14 @@ def _collect_attachments(
             entries.append({"filename": filename})
             if filename:
                 found.metadata_only.append(filename)
+                if include_payloads:
+                    found.slot_kinds.append("meta")
             continue
         if method not in (ATTACH_NONE, ATTACH_BY_VALUE) or attachment.data is None:
             add_defects(defects, [mapi_defect("msg_part_unreadable")])
             entries.append({"filename": filename})
+            if filename and include_payloads:
+                found.slot_kinds.append("damaged")
             continue
         content_type = _content_type(attachment)
         content_id = _one_line(attachment.content_id).strip("<> ")
@@ -538,11 +547,15 @@ def _collect_attachments(
         entries.append(entry)
         sizes[id(entry)] = attachment, attachment.size
 
-        if include_payloads and (data := read(entry, attachment)) is not None:
-            found.parts.append(AttachmentPart(
-                filename=filename, content_type=content_type, payload=data, content_id=content_id or None,
-                disposition=disposition,
-            ))
+        if include_payloads:
+            if (data := read(entry, attachment)) is not None:
+                found.parts.append(AttachmentPart(
+                    filename=filename, content_type=content_type, payload=data, content_id=content_id or None,
+                    disposition=disposition,
+                ))
+                found.slot_kinds.append("part")
+            else:
+                found.slot_kinds.append("damaged")
         # A file that is a calendar only by its name must also look like one.
         is_calendar = _declared_type(attachment) in CALENDAR_TYPES
         if include_calendars and (is_calendar or filename.lower().endswith(".ics")):
@@ -627,11 +640,14 @@ def _mime_entity(data: bytes) -> bytes | None:
         (name, _BARE_CR_RE.sub(b" ", value.rstrip(b"\r")))
         for name, value in _ENTITY_FIELD_RE.findall(head[:blank.start()]) if name.lower().startswith(b"content-")
     ]
-    declared = next((value for name, value in fields if name.lower() == b"content-type"), b"")
-    media_type = declared.partition(b";")[0].strip().lower().decode("latin-1")
+    sanitized_headers = b"".join(b"%s:%s\r\n" % field_ for field_ in fields)
+    header = BytesParser(policy=bounding(_DEFAULT_POLICY)).parsebytes(
+        sanitized_headers + b"\r\n", headersonly=True,
+    ).get("Content-Type")
+    media_type = str(getattr(header, "content_type", "") or "").lower()
     if not media_type.startswith("multipart/") and media_type not in _SMIME_TYPES:
         return None
-    return b"".join(b"%s:%s\r\n" % field_ for field_ in fields) + b"\r\n" + data[start + blank.end():]
+    return sanitized_headers + b"\r\n" + data[start + blank.end():]
 
 
 def _is_mime_field(name: bytes) -> bool:
@@ -742,6 +758,7 @@ def mapi_to_parsed_email(
             part.from_attached_message = True
         found.names += inner.attachments
         found.metadata_only += inner.metadata_only_attachments
+        found.slot_kinds += inner._attachment_slot_kinds
         found.parts += inner.attachment_parts
         inner.attachment_parts = []
         embedded.append(inner)
@@ -759,6 +776,7 @@ def mapi_to_parsed_email(
         attachments=found.names,
         attachment_parts=found.parts,
         metadata_only_attachments=found.metadata_only,
+        _attachment_slot_kinds=found.slot_kinds,
         inline_cid_to_filename=found.cid_files,
         inline_cid_to_data_uri=found.cid_data_uris,
         calendar_parts=found.calendars,
