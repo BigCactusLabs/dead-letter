@@ -1843,7 +1843,7 @@ def _resolve_sequential_body(
             plain_parts[index] = clean_plain(
                 segment.text, part_id=segment.part_id, in_text_body=segment.in_text_body,
             )
-            if plain_parts[index].strip():
+            if _has_visible_text(plain_parts[index]):
                 visible_branches.update(alts)
             continue
         if not segment.text.strip():
@@ -1878,14 +1878,14 @@ def _resolve_sequential_body(
             cleaned_parts = [
                 cleaned
                 for part in branch_parts
-                if (cleaned := clean_plain(
+                if _has_visible_text(cleaned := clean_plain(
                     part.text, part_id=part.part_id, in_text_body=part.in_text_body,
-                )).strip()
+                ))
             ]
             if cleaned_parts:
                 resolved = _join_other_texts(cleaned_parts)
                 break
-        if resolved.strip():
+        if _has_visible_text(resolved):
             replaced_text[alt_id] = resolved
             visible_branches.update(enclosing_by_alt.get(alt_id, ()))
 
@@ -1993,12 +1993,20 @@ def _build_pipeline_snapshot(
             filtered_html_body, options, hidden_text_stats, preserve_cid_images=preserve_cid_images,
         )
     if hidden_text_stats is not None and parsed.text_body:
-        cleaned_text_body = clean_text(parsed.text_body, hidden_text_stats, context="body")
-        cleaned_fallback_text = (
-            clean_text(parsed.fallback_text_body, context="body")
-            if parsed.fallback_text_body is not None
-            else None
-        )
+        if parsed.text_body_parts:
+            cleaned_text_body = "\n".join(
+                clean_text(part, hidden_text_stats, context="body") for part in parsed.text_body_parts
+            )
+        else:
+            cleaned_text_body = clean_text(parsed.text_body, hidden_text_stats, context="body")
+        if parsed.fallback_text_body is None:
+            cleaned_fallback_text = None
+        elif parsed.fallback_text_body_parts:
+            cleaned_fallback_text = "\n".join(
+                clean_text(part, context="body") for part in parsed.fallback_text_body_parts
+            )
+        else:
+            cleaned_fallback_text = clean_text(parsed.fallback_text_body, context="body")
         if (
             cleaned_text_body != parsed.text_body
             or cleaned_fallback_text != parsed.fallback_text_body
@@ -2026,14 +2034,21 @@ def _build_pipeline_snapshot(
                 sender=cleaned_sender,
                 _source_resolved=True,
             )
-    # Name each stripped or surviving reference by the Content-ID it matches,
-    # so "CID:" and "%40" spellings remove or keep the right part.
+    # Name each stripped or surviving reference by the Content-ID it matches
+    # in the original inventory, so "CID:" and "%40" spellings remove or keep
+    # the right part while unresolved stripped references never acquire a match
+    # after identifier cleaning.
     content_ids = _message_content_ids(parsed)
-    remaining_cids = {_content_id_for(target, content_ids) for target in remaining_cids}
+    remaining_cids = {
+        resolved
+        for target in remaining_cids
+        if (resolved := _content_id_for(target, content_ids)) in content_ids
+    }
     stripped_cids = {
-        _content_id_for(target, content_ids)
+        resolved
         for s in stripped_images
         if (target := cid_url_target(s.reference)) is not None
+        and (resolved := _content_id_for(target, content_ids)) in content_ids
     }
     if stripped_cids and filtered_html_body:
         # Filtering removes image occurrences, not necessarily the whole asset.

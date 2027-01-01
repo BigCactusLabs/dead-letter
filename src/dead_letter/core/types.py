@@ -298,6 +298,11 @@ class ParsedEmail:
     empty_html_alternative: bool = field(default=False, kw_only=True)
     empty_html_only: bool = field(default=False, kw_only=True)
     fallback_text_body: str | None = field(default=None, kw_only=True)
+    # Individual plain-text parts before joining into ``text_body`` /
+    # ``fallback_text_body`` so hidden-text cleaning never lets escape
+    # sequences span MIME boundaries. Empty when a single part or unpopulated.
+    text_body_parts: tuple[str, ...] = field(default=(), kw_only=True)
+    fallback_text_body_parts: tuple[str, ...] = field(default=(), kw_only=True)
     # The consecutive body parts in MIME order, as sent, when there are several
     # and one is HTML (or stands for a text/plain alternative). Empty otherwise.
     sequential_body_segments: tuple[SequentialBodySegment, ...] = field(default=(), kw_only=True)

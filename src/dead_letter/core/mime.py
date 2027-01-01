@@ -1311,6 +1311,7 @@ def _walk_top_level_entity(
     clashes: Mapping[int, _EpilogueEntity] = MappingProxyType({}),
     html_alternatives: list[_HtmlAlternative] | None = None,
     fallback_plain_parts: list[Message] | None = None,
+    text_alternatives: Sequence[_HtmlAlternative] = (),
 ) -> list[Message]:
     """Collect body parts; return the ones a reader is shown, in order.
 
@@ -1333,6 +1334,7 @@ def _walk_top_level_entity(
             isolated_parts=isolated_parts,
             html_alternatives=html_alternatives,
             fallback_plain_parts=fallback_plain_parts,
+            text_alternatives=text_alternatives,
         )
     content_type = part.get_content_type()
     if is_isolated_type(content_type):
@@ -1363,6 +1365,7 @@ def _walk_top_level_entity(
                     clashes=clashes,
                     html_alternatives=html_alternatives,
                     fallback_plain_parts=child_fallback,
+                    text_alternatives=text_alternatives,
                 )
             )
             if branch_plains is not None:
@@ -1403,6 +1406,7 @@ def _walk_recovered_entity(
     isolated_parts: list[Message],
     html_alternatives: list[_HtmlAlternative] | None = None,
     fallback_plain_parts: list[Message] | None = None,
+    text_alternatives: Sequence[_HtmlAlternative] = (),
 ) -> list[Message]:
     """``_walk_top_level_entity`` of an entity rebuilt from an epilogue.
 
@@ -1450,6 +1454,28 @@ def _walk_recovered_entity(
         html_found = [part for part in branch if part.get_content_subtype() == "html"]
         alts_local = []
         fallback_local = list(plain)
+        if text_alternatives:
+            branch_ids = {id(part) for part in branch}
+            known_plain = {id(part) for part in plain}
+            known_fallback = {id(part) for part in fallback_local}
+            covered_shown: set[int] = set()
+            for found in text_alternatives:
+                if not all(id(part) in branch_ids for part in found.shown):
+                    continue
+                for part in found.sibling_plain:
+                    if id(part) not in known_plain:
+                        plain.append(part)
+                        known_plain.add(id(part))
+                if any(id(part) in covered_shown for part in found.shown):
+                    continue
+                for plains in reversed(found.fallback_branches):
+                    if any(_decode_text_part(part).strip() for part in plains):
+                        for part in plains:
+                            if id(part) not in known_fallback:
+                                fallback_local.append(part)
+                                known_fallback.add(id(part))
+                        covered_shown.update(id(part) for part in found.shown)
+                        break
     plain_parts.extend(plain)
     html_parts.extend(html_found)
     isolated_parts.extend(part for part, _ in entity.isolated)
@@ -1598,6 +1624,7 @@ def _walk_reconciled(
     clashes: Mapping[int, _EpilogueEntity],
     html_alternatives: list[_HtmlAlternative] | None = None,
     fallback_plain_parts: list[Message] | None = None,
+    text_alternatives: Sequence[_HtmlAlternative] = (),
 ) -> list[Message]:
     """``_walk_top_level_entity`` over two readings of one message, branch by branch.
 
@@ -1614,6 +1641,7 @@ def _walk_reconciled(
         "clashes": clashes,
         "html_alternatives": html_alternatives,
         "fallback_plain_parts": fallback_plain_parts,
+        "text_alternatives": text_alternatives,
     }
     if id(other) in clashes:
         return _walk_top_level_entity(other, embedded=embedded, **sinks)
@@ -1949,6 +1977,7 @@ def _read_body(
     stdlib_isolated = _top_isolated(stdlib_message)
     parser_isolated = _top_isolated(parser_message) if parser_message is not None else []
     clashes = _clash_entities(parsed, texts_as_sent, stdlib_message, parser_message, text_alternatives)
+    sinks["text_alternatives"] = text_alternatives
     recovered = [*epilogue, *clashes.values()]
     scoped = (
         bool(stdlib_isolated or parser_isolated)
@@ -2001,28 +2030,9 @@ def _read_body(
     if text_alternatives:
         # They come first: an alternative around one of them was recorded above.
         shown_ids = {id(part) for part in sequence}
-        kept_text_alts = [
+        html_alternatives[:0] = [
             found for found in text_alternatives if all(id(part) in shown_ids for part in found.shown)
         ]
-        html_alternatives[:0] = kept_text_alts
-        # When an epilogue/clash entity fell back to mail-parser's flat text list,
-        # its unselected plain alternative parts live only in ``text_alternatives``.
-        # Carry them into ``plain_parts`` and ``fallback_plain_parts`` so scoped
-        # text_body accounting and HTML panic recovery see them consistently.
-        known_plain_ids = {id(part) for part in plain_parts}
-        known_fallback_ids = {id(part) for part in fallback_plain_parts}
-        for found in kept_text_alts:
-            for part in found.sibling_plain:
-                if id(part) not in known_plain_ids:
-                    plain_parts.append(part)
-                    known_plain_ids.add(id(part))
-            for plains in reversed(found.fallback_branches):
-                if any(_decode_text_part(part).strip() for part in plains):
-                    for part in plains:
-                        if id(part) not in known_fallback_ids:
-                            fallback_plain_parts.append(part)
-                            known_fallback_ids.add(id(part))
-                    break
     bounded = sum(bounded_header_count(entity.message) for entity in recovered)
     if not scoped:
         return _BodyReading(
@@ -2166,6 +2176,7 @@ def _sequential_body_segments(
 
     member_alternatives: dict[int, list[int]] = {}
     member_fallbacks: dict[int, list[SequentialFallbackCandidate]] = {}
+    fallback_plain_by_alt: dict[int, str] = {}
     # Inner alternatives come first; keep every enclosing candidate so the
     # pipeline resolves bottom-up and falls outward if an inner fallback cleans
     # to empty.
@@ -2188,6 +2199,9 @@ def _sequential_body_segments(
         if not candidate_branches:
             continue
         candidate = SequentialFallbackCandidate(number, tuple(candidate_branches))
+        # Materialize the compatibility fallback string once per alternative so
+        # multi-member HTML branches share a single object (no N * L growth).
+        fallback_plain_by_alt[number] = _join_other_texts([p.text for p in candidate_branches[0]])
         for member in members:
             member_alternatives.setdefault(member, []).append(number)
             member_fallbacks.setdefault(member, []).append(candidate)
@@ -2199,11 +2213,7 @@ def _sequential_body_segments(
         inner_alt = alts[0] if alts else None
         if subtype == "html":
             cands = tuple(member_fallbacks.get(key, ()))
-            fallback_plain = (
-                _join_other_texts([p.text for p in cands[0].branches[0]])
-                if cands
-                else None
-            )
+            fallback_plain = fallback_plain_by_alt[cands[0].alternative] if cands else None
             if text.strip() or cands:
                 segments.append(
                     SequentialBodySegment(
@@ -3412,20 +3422,23 @@ def parse_eml_bytes(
         scoped_body = recovered_texts is None
     text_body_part_ids: set[int] | None = None
     text_body_part_counts: Counter[str] | None = None
+    text_body_parts_list: list[str] = []
     if scoped_body:
-        text_body = "\n".join(_decode_text_part(part) for part in plain_parts)
+        text_body_parts_list = [_decode_text_part(part) for part in plain_parts]
+        text_body = "\n".join(text_body_parts_list)
         text_body_part_ids = {id(part) for part in plain_parts}
         html_bodies = [body for part in html_parts if (body := _decode_text_part(part))]
     elif recovered_texts is not None:
         plain_texts, html_texts, _ = recovered_texts
         html_bodies = [body for body in html_texts if body]
-        text_body = "\n".join(plain_texts)
-        text_body_part_counts = Counter(plain_texts)
+        text_body_parts_list = list(plain_texts)
+        text_body = "\n".join(text_body_parts_list)
+        text_body_part_counts = Counter(text_body_parts_list)
     else:
         html_bodies = [body for body in (texts.text_html or []) if body]
-        plain_list = list(texts.text_plain or ())
-        text_body = "\n".join(plain_list)
-        text_body_part_counts = Counter(plain_list)
+        text_body_parts_list = list(texts.text_plain or ())
+        text_body = "\n".join(text_body_parts_list)
+        text_body_part_counts = Counter(text_body_parts_list)
     # A late calendar part keeps other text out of the body like any calendar
     # part, but mail-parser's own plain and HTML text is still used.
     other_text_shown = (
@@ -3471,10 +3484,10 @@ def parse_eml_bytes(
     )
     empty_html_only = selected_body_kind is None and all_selected_html
     fallback_text_body: str | None = None
+    fallback_text_body_parts_list: list[str] = []
     if len(reading.fallback_plain_parts) < len(plain_parts):
-        fallback_text_body = "\n".join(
-            _decode_text_part(part) for part in reading.fallback_plain_parts
-        )
+        fallback_text_body_parts_list = [_decode_text_part(part) for part in reading.fallback_plain_parts]
+        fallback_text_body = "\n".join(fallback_text_body_parts_list)
 
     indexed_isolated = reading.isolated
 
@@ -3623,6 +3636,10 @@ def parse_eml_bytes(
         empty_html_alternative=empty_html_alternative,
         empty_html_only=empty_html_only,
         fallback_text_body=fallback_text_body,
+        text_body_parts=tuple(text_body_parts_list) if len(text_body_parts_list) > 1 else (),
+        fallback_text_body_parts=(
+            tuple(fallback_text_body_parts_list) if len(fallback_text_body_parts_list) > 1 else ()
+        ),
         sequential_body_segments=_sequential_body_segments(
             body_sequence,
             reading.html_alternatives,

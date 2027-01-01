@@ -602,3 +602,125 @@ def test_partial_branch_fallback_warning_wording_covers_branch_substitution() ->
     messages = [w["message"] for w in diagnostics["warnings"] if w["code"] == FALLBACK]
     assert len(messages) == 1
     assert "HTML body or branch" in messages[0]
+
+
+# --------------------------------------------------------------------------
+# Delta review regressions (G2-01 .. G2-05)
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("stripped_ref", "attachment_cid"), [("photo", "ph\u200boto"), ("ph\u200boto", "photo")])
+def test_unresolved_stripped_cid_never_excludes_unrelated_attachment_after_cleaning(
+    stripped_ref: str, attachment_cid: str,
+) -> None:
+    """G2-01: a stripped signature CID that did not match originally never removes an unrelated attachment."""
+    img = (
+        f"Content-Type: image/png\nContent-ID: <{attachment_cid}>\n"
+        "Content-Disposition: inline; filename=x.png\n"
+        "Content-Transfer-Encoding: base64\n\niVBORw0KGgo="
+    )
+    raw = _eml(
+        "multipart/mixed",
+        _text("html", '<p>H</p><img src="cid:missing">'),
+        _alt("ALT", f'<div class="gmail_signature"><img src="cid:{stripped_ref}"></div>'),
+        img,
+    )
+    _body, diagnostics = _render(raw, embed_inline_images=True)
+    assert diagnostics["attachments"] == {"referenced": 1, "retained": 1}
+
+
+def test_multipart_fallback_string_is_shared_across_html_members() -> None:
+    """G2-02: materializing fallback_plain once per alternative prevents N * L memory growth."""
+    raw = _eml(
+        "multipart/mixed",
+        _multipart(
+            "alternative",
+            _multipart("mixed", _text("plain", "X" * 1024), _text("plain", "Y"), boundary="g"),
+            _multipart("mixed", *[_text("html", " ") for _ in range(20)], boundary="j"),
+            boundary="o",
+        ),
+    )
+    segments = _parse(raw).sequential_body_segments
+    assert len(segments) == 20
+    assert len({id(s.fallback_plain) for s in segments}) == 1
+    assert segments[0].fallback_plain == ("X" * 1024) + "\n\nY"
+
+
+def test_recovered_epilogue_alternative_does_not_merge_outer_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    """G2-03: epilogue fallback integrates into its branch before root alternative selection."""
+    monkeypatch.setattr(mime, "_match_parser_reading", lambda *_args: None)
+    late = _alt("INNER", HIDDEN, boundary="z" * 2_100)
+    raw = (
+        _eml(
+            "multipart/alternative",
+            _text("plain", "OUTER"),
+            "Content-Type: message/rfc822\n\nFrom: a@example.org\n\nbody",
+        )
+        + f"--b\n{late}--b--\n".encode()
+    )
+    parsed = _parse(raw)
+    assert parsed.fallback_text_body == "INNER"
+    body, _diagnostics = _render(raw)
+    assert "INNER" in body and "OUTER" not in body
+
+
+def test_panic_recovery_cleans_plain_parts_without_joining_escape_sequences(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """G2-04: cleaning parsed.text_body_parts independently prevents cross-part OSC swallowing on panic."""
+    raw = _eml(
+        "multipart/mixed",
+        _text("html", "<p>H</p>"),
+        _multipart(
+            "alternative",
+            _multipart("mixed", _text("plain", "A\x1b]x"), _text("plain", "KEEP\x07C"), boundary="g"),
+            _text("html", " "),
+            boundary="o",
+        ),
+    )
+    normal_body, normal_diag = _render(raw)
+    assert normal_body == "H\n\nAx\n\nKEEPC"
+    assert normal_diag["stripped_hidden_text"]["count"] == 2
+
+    monkeypatch.setattr(_pipeline, "html_to_markdown", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("panic")))
+    panic_body, panic_diag = _render(raw, allow_fallback_on_html_error=True)
+    assert "Ax" in panic_body and "KEEPC" in panic_body
+    assert panic_diag["fallback_used"] == "html_failure_plain_text_fallback"
+    assert panic_diag["stripped_hidden_text"]["count"] == 2
+
+
+@pytest.mark.parametrize("control", ["\u200e", "\u200f", "\u202a\u202c"])
+def test_format_control_only_plain_parts_do_not_suppress_outer_fallback(control: str) -> None:
+    """G2-05: format-control-only plain fallbacks and siblings fall outward to usable alternatives."""
+    nested_fallback = _eml(
+        "multipart/mixed",
+        _text("html", "<p>H</p>"),
+        _multipart("alternative", _text("plain", "OUTER"), _alt(control, HIDDEN, boundary="in"), boundary="o"),
+    )
+    body, diagnostics = _render(nested_fallback)
+    assert body == "H\n\nOUTER"
+    assert diagnostics["fallback_used"] == FALLBACK
+
+    mixed_sibling = _eml(
+        "multipart/mixed",
+        _text("html", "<p>H</p>"),
+        _multipart(
+            "alternative",
+            _text("plain", "OUTER"),
+            _multipart("mixed", _text("plain", control), _text("html", HIDDEN), boundary="g"),
+            boundary="o",
+        ),
+    )
+    body, diagnostics = _render(mixed_sibling)
+    assert body == "H\n\nOUTER"
+    assert diagnostics["fallback_used"] == FALLBACK
+
+    # Directional marks alongside visible text remain intact.
+    visible_marked = _eml(
+        "multipart/mixed",
+        _text("html", "<p>H</p>"),
+        _multipart("alternative", _text("plain", "OUTER"), _alt(f"IN{control}NER", HIDDEN, boundary="in"), boundary="o"),
+    )
+    body, diagnostics = _render(visible_marked)
+    assert body == f"H\n\nIN{control}NER"
+    assert diagnostics["fallback_used"] == FALLBACK
