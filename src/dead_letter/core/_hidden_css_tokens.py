@@ -179,30 +179,88 @@ _MAX_CSS_LENGTH = 1e30
 _FLOAT_SIDES = frozenset({"left", "right", "inline-start", "inline-end"})
 
 
+def _fold_case(text: str) -> str:
+    """Lower ``text`` so that plain patterns match what ``re.IGNORECASE`` ones match in it.
+
+    The result has the length of ``text``, so an offset means the same in both.
+    ``str.lower()`` alone keeps neither promise: it turns U+0130 into two
+    characters, and leaves U+0131 and U+017F, which ``re`` equates with "i" and "s".
+    """
+    if not text.isascii():
+        text = text.replace("\u0130", "i").replace("\u0131", "i").replace("\u017f", "s")
+    return text.lower()
+
+
 # Stage 1 pre-check: any inline construct the DOM walk could act on, plus the
 # encodings (entities, CSS escapes, CSS comments) that could disguise one.
-# Colour-based hiding is covered by the stage 2 scan below. Possessive
-# quantifiers keep the ``style`` branch linear on unterminated quotes.
+# Colour-based hiding is covered by the stage 2 scan (see _colors_may_hide).
+# Each entry is a literal and the pattern that must follow it, if any. Nearly all
+# mail holds few of the literals, and finding one is far cheaper than a regex
+# scan. A pattern starts with its literal and looks behind only after it, which
+# lets ``re`` skip to the literal too. All of them read _fold_case() text.
+_OFFSET_TAIL = r"\s*:\s*(?:-|[a-z]+\()"
+
+
+_HIDDEN_TRIGGERS: tuple[tuple[str, re.Pattern[str] | None], ...] = tuple(
+    (literal, re.compile(literal + tail) if tail else None)
+    for literal, tail in (
+        # Font math and relative sizes can be tiny at any written magnitude.
+        ("font", r"(?:-size)?\s*:"),
+        ("display", r"\s*:\s*none"),
+        ("hidden", r"(?<!\whidden)\b"),
+        ("mso-hide", ""),
+        ("opacity", r"\s*:"),
+        ("visibility", r"\s*:\s*collapse"),
+        ("content-visibility", r"\s*:"),
+        ("left", r"(?<![\w-]left)" + _OFFSET_TAIL),
+        ("top", r"(?<![\w-]top)" + _OFFSET_TAIL),
+        ("margin", r"(?<![\w-]margin)(?:-left|-top)?" + _OFFSET_TAIL),
+        ("text-indent", _OFFSET_TAIL),
+        ("scale", ""),
+        ("matrix", r"(?:3d)?\("),
+        ("translate", r"(?<![\w-]translate)(?:(?:[xyz]|3d)?\s*\(|\s*:)"),
+        ("zoom", r"\s*:"),
+        ("filter", r"\s*:"),
+        ("mask", r"(?:-image)?\s*:"),
+        ("clip", r"(?<!\wclip)\b"),
+        ("-webkit-text-fill-color", r"\s*:"),
+        ("transparent", r"\b"),
+        ("currentcolor", r"\b"),
+        ("rgba", r"\s*\("),
+        ("hsla", r"\s*\("),
+        # An unquoted style, or one with an entity, an escape or a comment.
+        # Possessive, so an unterminated quote is scanned once.
+        ("style", r"""\s*=\s*(?:[^"'\s>]"""
+                  r"""|"[^"&\\/]*+(?:/(?!\*)[^"&\\/]*+)*+(?:[&\\]|/\*)"""
+                  r"""|'[^'&\\/]*+(?:/(?!\*)[^'&\\/]*+)*+(?:[&\\]|/\*))"""),
+    )
+)
+
+
 # ``title``, ``noscript``, ``template``: the walk removes their text from
 # ``<head>``, where nh3 would keep it although a mail client never shows it.
 # The other tags are hidden, or shown only as a fallback, by the client itself.
-_MAY_CONTAIN_HIDDEN_RE = re.compile(
-    r"display\s*:\s*none"
-    r"|<(?:title|noscript|template|dialog|datalist|noembed|noframes|rp|iframe)\b"
-    r"|\bhidden\b"
-    r"|visibility\s*:\s*collapse"
-    r"|mso-hide"
-    r"|opacity\s*:"
-    r"|(?<![\w-])(?:left|top|margin(?:-left|-top)?)\s*:\s*(?:-|[a-z]+\()"
-    r"|scale|matrix(?:3d)?\(|(?<![\w-])translate(?:[xyz]|3d)?\s*\(|(?<![\w-])translate\s*:"
-    r"|(?:zoom|(?:-webkit-)?filter|(?:-webkit-)?mask(?:-image)?|-webkit-text-fill-color|content-visibility|inset(?:-[a-z-]+)?)\s*:"
-    r"|\bclip(?:-path)?\b"
-    r"|text-indent\s*:\s*(?:-|[a-z]+\()"
-    r"|(?:transparent|currentcolor)\b"
-    r"|(?:rgba|hsla)\s*\("
-    r"|style\s*=\s*(?:[^\"'\s>]|\"(?:[^\"&\\/]|/(?!\*))*+(?:[&\\]|/\*)|'(?:[^'&\\/]|/(?!\*))*+(?:[&\\]|/\*))",
-    re.IGNORECASE,
-)
+_HIDDEN_TAG_RE = re.compile(r"<(?:title|noscript|template|dialog|datalist|noembed|noframes|rp|iframe)\b")
+
+
+# ``inset`` or one of its longhands, and the colon that makes it a declaration. A
+# name without one is matched too, so that "inset-inset-..." is read only once.
+_INSET_RE = re.compile(r"inset(?:-[a-z-]++)?+(\s*+:)?")
+
+
+def _has_hidden_trigger(folded: str) -> bool:
+    """Stage 1 pre-check on ``_fold_case()`` text."""
+    for literal, pattern in _HIDDEN_TRIGGERS:
+        start = folded.find(literal)
+        if start >= 0 and (pattern is None or pattern.search(folded, start) is not None):
+            return True
+    if _HIDDEN_TAG_RE.search(folded) is not None:
+        return True
+    return "inset" in folded and any(match[1] for match in _INSET_RE.finditer(folded))
+
+
+# Where a _COLOR_DECL_RE match can start, in _fold_case() text.
+_COLOR_NAME_RE = re.compile(r"background|bgcolor|color|link|text")
 
 
 _COLOR_DECL_RE = re.compile(
@@ -243,10 +301,6 @@ _STYLE_CLOSE_RE = re.compile(r"</style[ \t\n\r\f]*>", re.IGNORECASE | re.ASCII)
 # ``&``: a sheet inside <svg>/<math> has its character references decoded by
 # the parser, so its raw text is not what the walk will see.
 _STYLE_BLOCK_UNSAFE_RE = re.compile(r"[<>\"'&]")
-
-
-# Font math and relative sizes can be tiny at any written magnitude.
-_FONT_DECL_RE = re.compile(r"font(?:-size)?\s*:", re.IGNORECASE)
 
 
 _ESCAPE = r"\\(?:[0-9a-fA-F]{1,6}(?:\r\n|[ \t\r\f\n])?|[^\r\n\f])"

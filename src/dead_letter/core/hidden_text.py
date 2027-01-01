@@ -56,7 +56,6 @@ from dead_letter.core._hidden_css_tokens import (
     _ASCII_WHITESPACE,
     _Axes,
     _CURRENT_COLOR,
-    _FONT_DECL_RE,
     _IMPORTANT_RE as _IMPORTANT_RE,
     _INHERIT,
     _INVALID as _INVALID,
@@ -66,7 +65,6 @@ from dead_letter.core._hidden_css_tokens import (
     _MAX_TINY_FONT_FACTOR,
     _MAX_TINY_FONT_PX,
     _MAX_TINY_SCALED_PX,
-    _MAY_CONTAIN_HIDDEN_RE,
     _NOCHANGE,
     _OFFSCREEN_PX,
     _ONE,
@@ -76,6 +74,8 @@ from dead_letter.core._hidden_css_tokens import (
     _UNIT_SCALE,
     _UNKNOWN,
     _UNKNOWN_TEXT,
+    _fold_case,
+    _has_hidden_trigger,
     _split_declarations as _split_declarations,
 )
 from dead_letter.core._hidden_css_math import (
@@ -372,9 +372,8 @@ def may_contain_hidden_html(html: str) -> bool:
     scan_text = _without_style_sheets(html)
     if scan_text is None:
         return True
-    if _MAY_CONTAIN_HIDDEN_RE.search(scan_text) is not None:
-        return True
-    return _FONT_DECL_RE.search(scan_text) is not None or _colors_may_hide(scan_text)
+    folded = _fold_case(scan_text)
+    return _has_hidden_trigger(folded) or _colors_may_hide(scan_text, folded)
 
 
 def strip_hidden_html(html: str, stats: HiddenTextStats) -> str:

@@ -14,6 +14,7 @@ from dead_letter.core._hidden_css_tokens import (
     _ATTR_VALUE_END,
     _BACKGROUND_BOXES,
     _COLOR_DECL_RE,
+    _COLOR_NAME_RE,
     _CSS_DIMENSION_RE,
     _CSS_NUMBER,
     _CURRENT_COLOR,
@@ -462,11 +463,24 @@ def _foreground_color(value: str) -> Any:
     return _parse_color(value) or _UNKNOWN_TEXT
 
 
-def _colors_may_hide(html: str) -> bool:
-    """Stage 2 pre-check: could any declared colour pair hide text?"""
+def _colors_may_hide(html: str, folded: str) -> bool:
+    """Stage 2 pre-check: could any declared colour pair hide text?
+
+    ``folded`` is ``_fold_case(html)``. It only locates the names; the values are
+    read from ``html``, because a colour attribute's value is not case-folded
+    beyond ASCII. The two have the same length, so offsets agree.
+    """
     foregrounds: set[Color] = set()
     backgrounds: set[Color] = set()
-    for bg_prop, css_value, attr_name, quote, attr_value, after in _COLOR_DECL_RE.findall(html):
+    end = 0
+    for name in _COLOR_NAME_RE.finditer(folded):
+        if name.start() < end:
+            continue  # inside the value of the previous declaration
+        declaration = _COLOR_DECL_RE.match(html, name.start())
+        if declaration is None:
+            continue
+        end = declaration.end()
+        bg_prop, css_value, attr_name, quote, attr_value, after = declaration.groups("")
         if attr_name:
             # A legacy colour depends on the whole value (a whitespace-only
             # value is black), so a value seen only in part (inner or only
