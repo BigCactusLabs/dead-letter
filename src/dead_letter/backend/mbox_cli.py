@@ -21,7 +21,7 @@ from dead_letter.backend._report_publish import (
 )
 from dead_letter.backend.cli import _APPLE_MAIL_HINTS, _format_json, _print_json_error, _printable_line, _suppress_json_logging
 from dead_letter.backend.filesystem import resolve_path
-from dead_letter.core.apple_mail import AppleMailMboxError, ensure_output_outside_package
+from dead_letter.core.apple_mail import AppleMailMboxError, SourceReplacedError, StoreOutput, package_output
 from dead_letter.core.mbox import MboxLimits, UnescapeMode
 from dead_letter.core.mbox_import import _convert_mbox, convert_mbox
 from dead_letter.core.mbox_archive import _convert_mbox_archive
@@ -41,7 +41,11 @@ CLI_MAX_MBOX_JSON_FAILURES = 20
 _DEFER_TERMINATION_SIGNAL = False
 
 
-def _finish_report(report: StreamingReport, root: Path, *, resume: bool, **kwargs) -> Path:
+def _finish_report(
+    report: StreamingReport, root: Path, *, resume: bool, pinned_output: StoreOutput | None = None, **kwargs,
+) -> Path:
+    if pinned_output is not None:
+        return report.finish(root, pinned_output=pinned_output, collision_safe=resume, **kwargs)
     if not resume:
         return report.finish(root, **kwargs)
     return publish_collision_safe_report(report, root, **kwargs)
@@ -159,15 +163,29 @@ def run_mbox(
         apple_mail_package.package_root if apple_mail_package is not None
         else resolve_path(Path(source).expanduser())
     )
-    if not archive_input and os.path.isdir(package_root):
+    pinned_output: StoreOutput | None = None
+    if apple_mail_package is not None or (not archive_input and os.path.isdir(package_root)):
         # Before the report and interrupt handling below, which writes to root.
         try:
-            root = ensure_output_outside_package(package_root, root)
-        except AppleMailMboxError as exc:
-            if json_output:
+            pinned_output = package_output(
+                package_root, root,
+                expected_identity=None if apple_mail_package is None else apple_mail_package.root_identity,
+            )
+            root = pinned_output.root
+        except (AppleMailMboxError, OSError) as exc:
+            if not json_output:
+                print(f"MBOX import failed: {_printable_line(str(exc), stream=sys.stderr)}", file=sys.stderr)
+            elif isinstance(exc, AppleMailMboxError):
                 _print_json_error(exc.code, _APPLE_MAIL_HINTS[exc.code])
+            elif isinstance(exc, SourceReplacedError):
+                _print_json_error(
+                    "input_unusable", "Make the .mbox directory and everything in it readable, or pass a copy of it.",
+                )
             else:
-                print(f"MBOX import failed: {exc}", file=sys.stderr)
+                _print_json_error(
+                    "mbox_import_failed",
+                    "Check --output and the MBOX limits; run again without --json to see the details.",
+                )
             return 1
     started = monotonic()
     # Single immutable state tuple committed in one assignment per record so an
@@ -227,6 +245,8 @@ def run_mbox(
         return True
 
     with ExitStack() as stack:
+        if pinned_output is not None:
+            stack.enter_context(pinned_output)
         if json_output:
             stack.enter_context(_suppress_json_logging())
         stack.push(keep_interrupt)
@@ -262,6 +282,7 @@ def run_mbox(
                     _label=apple_mail_package.label, _default_root=apple_mail_package.default_output,
                     _package="apple_mail", _expected_signature=apple_mail_package.inner_signature,
                     _package_root=apple_mail_package.package_root, _allow_apple_mail_package=False,
+                    _root_identity=apple_mail_package.root_identity, _pinned_output=pinned_output,
                 )
             if resume:
                 archive_options["resume"] = True
@@ -367,8 +388,9 @@ def run_mbox(
                                   "workers": worker_count if timeout_seconds is not None else None}
                 if resume:
                     import_options.update(resume=True, recovery_counts=recovery_dict(state[5]))
+                pinned_options: dict[str, Any] = {} if pinned_output is None else {"pinned_output": pinned_output}
                 report_path = _finish_report(
-                    report, root, resume=resume, options=options, input_path=str(source),
+                    report, root, resume=resume, options=options, input_path=str(source), **pinned_options,
                     duration_ms=int((monotonic() - started) * 1000),
                     status="interrupted" if interrupted else "failed" if state[3] else None,
                     archive_summary=archive_summary, import_options=import_options,

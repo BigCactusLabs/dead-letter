@@ -7,9 +7,12 @@ import os
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, TextIO
 
 from dead_letter.core.report import _sanitize_value, build_report
+
+if TYPE_CHECKING:
+    from dead_letter.core.apple_mail import StoreOutput
 
 
 class StreamingReport:
@@ -83,7 +86,15 @@ class StreamingReport:
         filename: str = ".dead-letter-report.json",
         job_id: str = "cli",
         archive_summary: dict[str, Any] | None = None,
+        pinned_output: StoreOutput | None = None,
+        collision_safe: bool = False,
     ) -> Path:
+        """Publish the committed entries as ``filename`` in ``directory``.
+
+        With ``pinned_output``, which pins ``directory``, the report is only
+        written through it; ``collision_safe`` then keeps an existing report and
+        picks a free name instead.
+        """
         # Ctrl-C may have stopped an append halfway through a JSON token/comma.
         # Publish the committed prefix, never arbitrary bytes beyond it.
         self._entries.seek(self._checkpoint[0])
@@ -108,6 +119,18 @@ class StreamingReport:
         if archive_summary is not None:
             report["archive"] = _sanitize_value(archive_summary)
         del report["results"]
+
+        def write_body(out: TextIO) -> None:
+            # Remove only the closing object brace, then stream the array.
+            out.write(json.dumps(report, ensure_ascii=False, indent=2)[:-1])
+            out.write(',\n"results": [\n')
+            out.flush()
+            self._entries.seek(0)
+            shutil.copyfileobj(self._entries, out.buffer, length=64 * 1024)
+            out.write("\n]}\n")
+
+        if pinned_output is not None:
+            return pinned_output.publish_stream_report(write_body, filename=filename, collision_safe=collision_safe)
         directory.mkdir(parents=True, exist_ok=True)
         target = directory / filename
         fd, temporary = tempfile.mkstemp(prefix=".dead-letter-report-", suffix=".tmp", dir=directory)
@@ -115,13 +138,7 @@ class StreamingReport:
         try:
             out = os.fdopen(fd, "w", encoding="utf-8")
             with out:
-                # Remove only the closing object brace, then stream the array.
-                out.write(json.dumps(report, ensure_ascii=False, indent=2)[:-1])
-                out.write(',\n"results": [\n')
-                out.flush()
-                self._entries.seek(0)
-                shutil.copyfileobj(self._entries, out.buffer, length=64 * 1024)
-                out.write("\n]}\n")
+                write_body(out)
                 out.flush()
                 os.fsync(out.fileno())
             os.replace(temporary, target)

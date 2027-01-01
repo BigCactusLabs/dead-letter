@@ -90,7 +90,9 @@ A path that starts with `-` needs the explicit subcommand and the `--` separator
 A directory is classified before any conversion when its name, or the name of the
 symlink given for it, ends in `.mbox`, by
 [the rules of the core contract](contracts-core.md#apple-mail-mbox-directories).
-It is classified once, and the run is bound to that result:
+It is classified once, and the run is bound to that result and to that directory.
+One that is replaced before its messages are listed ends the run with
+`input_unusable`, and nothing is deleted from the replacement:
 
 | Contents | Result |
 | --- | --- |
@@ -112,10 +114,15 @@ The source directory is never written to or deleted from:
 - A store's `--output` is created before the first message and stays bound to that
   directory; one that is not a usable directory ends the run with
   `output_unusable`. If it, or a subdirectory, is replaced during the run, the
-  messages concerned fail and nothing is written through the replacement.
+  messages concerned fail and nothing is written through the replacement, even if
+  that is another ordinary directory.
+- A package's output directory is bound in the same way, for notes, bundles and
+  timed workers. With `--mbox-resume` a replaced one ends the import with
+  `mbox_resume_conflict`.
 - A store's report always goes into the `--output` directory itself, also when its
-  name ends in `.md`. If that directory was replaced, no report is written and the
-  run ends with `report_write_failed`.
+  name ends in `.md`. For a store or a package, if that directory was replaced, or
+  the report's name belongs to a link or anything else but a regular file, no
+  report is written there and the run ends with `report_write_failed`.
 - A store requires `--output` (`apple_mail_output_required`), because directory
   mode would otherwise write beside each message.
 - `--delete-eml` is refused with `delete_eml_unsupported` for both.
@@ -336,7 +343,7 @@ The error object is one line:
 | `delete_partial_emlx_unsupported` | `--delete-eml` with a `.partial.emlx` file as the input |
 | `mbox_resume_unsupported` | `--mbox-resume` with `--dry-run` or compressed input |
 | `output_unusable` | `--output` cannot hold the requested report, or the messages of an Apple Mail `.mbox` store |
-| `input_unusable` | The input is not a readable `.eml` or `.emlx` file or directory, or an Apple Mail `.mbox` directory, a directory in it or its inner file cannot be read |
+| `input_unusable` | The input is not a readable `.eml` or `.emlx` file or directory, or an Apple Mail `.mbox` directory was replaced, or it, a directory in it or its inner file cannot be read |
 | `mbox_import_failed` | The import could not run, for example because of an invalid limit (including numeric worker limits, and `--mbox-workers` out of range or above 1 without `--mbox-timeout`), invalid `--output`, or unrecognized archive failure |
 | `mbox_budget_unsupported` | A requested [worker limit](mbox-workers.md) is not supported on this platform |
 | `report_write_failed` | The report could not be written; converted files are kept |

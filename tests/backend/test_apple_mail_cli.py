@@ -460,6 +460,174 @@ def test_package_is_bound_to_its_first_classification(
     assert len(classified) == 1
 
 
+def swap(path: Path, target: Path | None) -> None:
+    """Move ``path`` away and put a link to ``target``, or a fresh directory, in its place."""
+    path.rename(path.with_name(f"{path.name}-moved"))
+    if target is None:
+        path.mkdir()
+    else:
+        path.symlink_to(target, target_is_directory=target.is_dir())
+
+
+@pytest.mark.parametrize("output", [[], ["--output", "out", "--report"]], ids=["beside", "output"])
+@pytest.mark.parametrize("name", [
+    pytest.param("external.emlx", marks=needs_symlinks), pytest.param("external", marks=needs_symlinks), None,
+])
+def test_a_replaced_plain_directory_is_never_a_deletion_source(
+    workdir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    name: str | None, output: list[str],
+) -> None:
+    source = workdir / "plain.mbox"
+    source.mkdir()
+    (source / "a.eml").write_bytes(MESSAGE)
+    (workdir / "external").mkdir()
+    (workdir / "external" / "other.eml").write_bytes(MESSAGE)
+    (workdir / "external.emlx").write_bytes(EMLX)
+
+    def replace() -> None:
+        swap(source, None if name is None else workdir / name)
+        if name is None:
+            (source / "other.eml").write_bytes(MESSAGE)
+
+    after_classification(monkeypatch, replace)
+    assert cli.main(["convert", "plain.mbox", "--delete-eml", "--json", *output]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "" and json.loads(captured.err)["error_code"] == "input_unusable"
+    assert (workdir / "external.emlx").read_bytes() == EMLX
+    assert (workdir / "external" / "other.eml").read_bytes() == MESSAGE
+    assert name is not None or (source / "other.eml").read_bytes() == MESSAGE
+    assert (workdir / "plain.mbox-moved" / "a.eml").read_bytes() == MESSAGE
+    assert not list(workdir.rglob("*.md"))
+
+
+@BOTH_OUTPUTS
+@pytest.mark.parametrize("when", ["classified", "pinned"])
+@pytest.mark.parametrize("kind", [pytest.param("link", marks=needs_symlinks), "directory"])
+def test_a_replaced_store_is_refused(
+    store: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    kind: str, when: str, dir_fd: bool,
+) -> None:
+    monkeypatch.setattr(apple_mail, "_USE_DIR_FD", dir_fd)
+    other = store.parent / "other"
+    other.mkdir()
+    (other / "secret.emlx").write_bytes(EMLX)
+
+    def replace() -> None:
+        if kind == "link":
+            swap(store, other)
+        else:
+            store.rename(store.parent / "moved")
+            other.rename(store)
+
+    if when == "classified":
+        after_classification(monkeypatch, replace)
+    else:
+        real = apple_mail.convert_mail_store
+
+        def convert(*args: Any, **kwargs: Any) -> Any:
+            replace()
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(apple_mail, "convert_mail_store", convert)
+    assert cli.main(["convert", "INBOX.mbox", "--output", "out", "--json"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "" and json.loads(captured.err)["error_code"] == "input_unusable"
+    assert not list(store.parent.rglob("*.md"))
+
+
+@pytest.mark.parametrize("flags", [["--delete-eml"], ["--output", "out"]])
+def test_a_message_beside_an_unreadable_directory_is_not_converted(
+    store: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], flags: list[str],
+) -> None:
+    (store / "1.emlx").write_bytes(EMLX)
+    before = tree(store.parent)
+    fail_scandir(monkeypatch, store / "Messages")
+    assert cli.main(["convert", "INBOX.mbox", "--json", *flags]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "" and json.loads(captured.err)["error_code"] == "input_unusable"
+    assert tree(store.parent) == before
+
+
+@needs_symlinks
+@BOTH_OUTPUTS
+@pytest.mark.parametrize("when", ["pinned", "replacing"])
+@pytest.mark.parametrize("fixture", ["store", "package", "package-resume"])
+def test_a_report_is_not_published_through_a_late_swap(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    fixture: str, when: str, dir_fd: bool,
+) -> None:
+    monkeypatch.setattr(apple_mail, "_USE_DIR_FD", dir_fd)
+    source: Path = request.getfixturevalue(fixture.removesuffix("-resume"))
+    resume = ["--mbox-resume"] if fixture.endswith("-resume") else []
+    (source / ".dead-letter-report.json").write_bytes(b"kept")
+    before, out, swapped = tree(source), source.parent / "out", []
+
+    def once() -> None:
+        if not swapped:
+            swapped.append(True)
+            swap(out, source)
+
+    real_pin, real_replace = apple_mail.StoreOutput.pin, os.replace
+    arm = cli.build_report if fixture == "store" else mbox_cli._finish_report
+
+    def pin(self: apple_mail.StoreOutput) -> None:
+        real_pin(self)
+        once()
+
+    def replacing(*args: Any, **kwargs: Any) -> None:
+        once()
+        real_replace(*args, **kwargs)
+
+    def armed(*args: Any, **kwargs: Any) -> Any:
+        # Only the report's own pin and replacement come after this.
+        if when == "pinned":
+            monkeypatch.setattr(apple_mail.StoreOutput, "pin", pin)
+        else:
+            monkeypatch.setattr(os, "replace", replacing)
+        return arm(*args, **kwargs)
+
+    monkeypatch.setattr(*((cli, "build_report") if fixture == "store" else (mbox_cli, "_finish_report")), armed)
+    assert cli.main(["convert", source.name, "--output", "out", "--report", "--json", *resume]) == 1
+    captured = capsys.readouterr()
+    assert swapped and captured.out == "" and json.loads(captured.err)["error_code"] == "report_write_failed"
+    assert tree(source) == before
+
+
+@needs_symlinks
+@BOTH_OUTPUTS
+@pytest.mark.parametrize("fixture", ["store", "package"])
+def test_a_report_does_not_replace_a_link(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    fixture: str, dir_fd: bool,
+) -> None:
+    monkeypatch.setattr(apple_mail, "_USE_DIR_FD", dir_fd)
+    source: Path = request.getfixturevalue(fixture)
+    out, target = source.parent / "out", source.parent / "target"
+    out.mkdir()
+    target.write_bytes(b"kept")
+    (out / ".dead-letter-report.json").symlink_to(target)
+    assert cli.main(["convert", source.name, "--output", "out", "--report", "--json"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "" and json.loads(captured.err)["error_code"] == "report_write_failed"
+    assert target.read_bytes() == b"kept" and (out / ".dead-letter-report.json").is_symlink()
+    assert not list(out.glob("*.tmp"))
+
+
+@BOTH_OUTPUTS
+def test_package_resume_keeps_earlier_reports(
+    package: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], dir_fd: bool,
+) -> None:
+    monkeypatch.setattr(apple_mail, "_USE_DIR_FD", dir_fd)
+    paths = [
+        Path(succeed(capsys, "Foo.mbox", "--output", "out", "--report", "--mbox-resume")["report_path"])
+        for _ in range(2)
+    ]
+    assert [path.name for path in paths] == [".dead-letter-report.json", ".dead-letter-report-2.json"]
+    counts = [json.loads(path.read_text(encoding="utf-8"))["mbox_options"]["recovery_counts"] for path in paths]
+    assert (counts[0]["new"], counts[1]["reused"]) == (3, 3)
+    assert not list((package.parent / "out").glob("*.tmp"))
+
+
 # Linked destinations and inputs -------------------------------------------
 
 

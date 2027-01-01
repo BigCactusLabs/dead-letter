@@ -290,7 +290,7 @@ The classification works in this order:
    ordinary content. A symlink, junction or special file, or a file that changes
    while it is opened, raises `AppleMailMboxError` with code
    `apple_mail_unsafe_package`; it is never followed.
-2. The tree is searched for one `.emlx` file, `.partial.emlx` included, without
+2. The whole tree is searched for `.emlx` files, `.partial.emlx` included, without
    entering symlinked directories or junctions. Links that leave the directory do
    not count, and their targets are never inspected. AppleDouble `._*` sidecars do
    not count either, except on a filesystem that reports inode `0`: there a
@@ -298,8 +298,9 @@ The classification works in this order:
    message, as in `convert_dir()`.
 
 A directory in the tree that cannot be listed, or that is replaced during the
-search, raises `OSError`. Skipping it could take a mail store for an ordinary
-directory.
+search, raises `OSError`, also when a message was already found elsewhere.
+Skipping it could take a mail store for an ordinary directory. The result's
+`root_identity` is the device and inode of the classified directory.
 
 | `kind` | Inner `mbox` file | `.emlx` files | `convert_mbox()` |
 | --- | --- | --- | --- |
@@ -321,6 +322,11 @@ workers and resume, and `unescape` still defaults to `"preserve"`:
 - The default output is `<Name>.markdown` beside the package. An output equal to
   or inside the package, also through a symlink, raises `AppleMailMboxError` with
   code `apple_mail_output_inside_source` before anything is created.
+- The output directory stays bound to the directory used first. If it is replaced
+  or turned into a link during the import, the remaining records fail and nothing
+  is written through the replacement; with resume the import ends with
+  `mbox_resume_conflict`. Where the platform cannot write through directory
+  descriptors, a partly written file may then stay in the original directory.
 - The device, inode, size and modification time of the inner file are recorded at
   classification and required of every later open, which also refuses links and
   special files. A file that was replaced, removed or turned into a link or special

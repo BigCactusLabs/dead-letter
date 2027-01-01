@@ -547,32 +547,117 @@ def test_an_unreadable_directory_fails_the_classification(
     assert classify_apple_mail_mbox(source).kind == ("ambiguous" if inner else "mail_store")
 
 
+@BOTH_LISTINGS
+@pytest.mark.parametrize("when", ["open", "read"])
+@pytest.mark.parametrize("inner", [False, True], ids=["store", "ambiguous"])
+def test_a_message_does_not_hide_an_unreadable_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dir_fd: bool, when: str, inner: bool,
+) -> None:
+    source = package(tmp_path, "INBOX.mbox")
+    if not inner:
+        (source / "mbox").unlink()
+    put(source / "1.emlx", emlx())
+    (source / "Messages").mkdir()
+    monkeypatch.setattr(apple_mail, "_USE_DIR_FD", dir_fd)
+    real = os.scandir
+
+    def broken() -> Any:
+        raise OSError(errno.EIO, "I/O error")
+        yield
+
+    def scandir(listed: Any) -> Any:
+        if not _same(listed, source / "Messages"):
+            return real(listed)
+        if when == "open":
+            raise PermissionError(errno.EACCES, "Permission denied")
+        return _Listing(broken())
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "scandir", scandir)
+        with pytest.raises(OSError):
+            classify_apple_mail_mbox(source)
+    assert classify_apple_mail_mbox(source).kind == ("ambiguous" if inner else "mail_store")
+
+
 @needs_symlinks
 @BOTH_LISTINGS
 def test_an_escaping_link_target_is_never_inspected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dir_fd: bool,
 ) -> None:
-    outside = put(tmp_path.resolve() / "outside" / "1.emlx", emlx())
-    source = package(tmp_path)
-    (source / "escape.emlx").symlink_to(outside)
-    monkeypatch.setattr(apple_mail, "_USE_DIR_FD", dir_fd)
-    real, inspected = os.stat, []
-
-    def stat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
-        info = real(path, *args, **kwargs)
-        inspected.append((info.st_dev, info.st_ino))
-        return info
-
-    secret = real(outside)
-    with monkeypatch.context() as patched:
-        patched.setattr(os, "stat", stat)
-        assert not apple_mail._contains_emlx(source)
-    assert (secret.st_dev, secret.st_ino) not in inspected
-    # A link that stays in the tree still leads to a message.
+    root = tmp_path.resolve()
+    outside = put(root / "outside" / "1.emlx", emlx())
+    source = root / "INBOX.mbox"
     put(source / "Messages" / "2.emlx", emlx())
-    (source / "escape.emlx").unlink()
-    (source / "inside").symlink_to(source / "Messages" / "2.emlx")
-    assert apple_mail._is_store_message(source / "inside", source)
+    (source / "escape.emlx").symlink_to(outside)
+    (source / "relative.emlx").symlink_to("../outside/1.emlx")
+    (source / "folder").symlink_to(outside.parent, target_is_directory=True)
+    (source / "nested.emlx").symlink_to("folder/1.emlx")
+    monkeypatch.setattr(apple_mail, "_USE_DIR_FD", dir_fd)
+    info = os.lstat(outside)
+    secret = info.st_dev, info.st_ino
+    touched: list[str] = []
+
+    def watching(real: Any) -> Any:
+        def inspect(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+            found = real(path, *args, **kwargs)
+            if (found.st_dev, found.st_ino) == secret or os.fspath(path) == str(outside):
+                touched.append(real.__name__)
+            return found
+        return inspect
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "stat", watching(os.stat))
+        patched.setattr(os, "lstat", watching(os.lstat))
+        found = classify_apple_mail_mbox(source)
+        listed = [entry[0].name for entry in _pipeline._snapshot_eml_files(
+            source, suffixes=_pipeline._SOURCE_FILE_SUFFIXES,
+        )]
+        with apple_mail.StoreOutput(
+            source, root / "out", expected_store_identity=found.root_identity,
+        ) as target:
+            results = apple_mail.convert_mail_store(target)
+        assert touched == []
+        os.stat(source / "escape.emlx")
+        assert touched, "the instrumentation sees no inspection"
+    assert found.kind == "mail_store" and listed == ["2.emlx"]
+    assert [(result.source.name, result.success) for result in results] == [("2.emlx", True)]
+
+
+@needs_symlinks
+def test_links_are_resolved_within_the_tree(tmp_path: Path) -> None:
+    base = tmp_path.resolve()
+    root = base / "root"
+    real = put(root / "sub" / "deep" / "1.emlx", emlx())
+    other = put(root / "sub" / "2.emlx", emlx())
+    put(base / "outside" / "3.emlx", emlx())
+    (root / "dir").symlink_to("sub/deep", target_is_directory=True)
+    links = {
+        "absolute.emlx": (str(real), real),
+        "relative.emlx": ("sub/deep/1.emlx", real),
+        "through.emlx": ("dir/1.emlx", real),
+        # ".." after a linked directory is the target's parent, as for the system.
+        "parent.emlx": ("dir/../2.emlx", other),
+        "reentering.emlx": ("../root/sub/2.emlx", other),
+        "chain.emlx": ("through.emlx", real),
+        "out.emlx": ("../outside/3.emlx", None),
+        "up.emlx": ("..", None),
+        "loop.emlx": ("loop.emlx", None),
+    }
+    for name, (target, _expected) in links.items():
+        (root / name).symlink_to(target)
+    for name, (_target, expected) in links.items():
+        assert _pipeline._resolve_within_root(root / name, root) == expected, name
+        if expected is not None:
+            assert (root / name).resolve() == expected
+        assert apple_mail._is_store_message(root / name, root) is (expected is not None)
+    assert _pipeline._resolve_within_root(root / "chain.emlx", root, max_links=2) is None
+    (root / "dangling.emlx").symlink_to("missing.emlx")
+    (root / "through-file.emlx").symlink_to("sub/2.emlx/../2.emlx")
+    for name in ("dangling.emlx", "through-file.emlx"):
+        with pytest.raises(OSError):
+            _pipeline._resolve_within_root(root / name, root)
+        assert not apple_mail._is_store_message(root / name, root)
+    assert set(_pipeline._scan_eml_paths(root, suffixes=(".emlx",)).values()) == {real, other}
 
 
 @needs_symlinks
@@ -704,6 +789,45 @@ def test_resume_reports_any_replacement_as_a_conflict(
     assert not list(tmp_path.rglob("*.md"))
 
 
+@needs_symlinks
+@pytest.mark.parametrize("looped", ["inner", "package"])
+@pytest.mark.parametrize("when", ["opening", "opened"])
+@pytest.mark.parametrize("path", RESUMED)
+def test_resume_reports_a_link_loop_as_a_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str, when: str, looped: str,
+) -> None:
+    source = package(tmp_path)
+    target = source / "mbox" if looped == "inner" else source
+    real = mbox._open_bound_source
+
+    def opening(inner: Path, signature: Any) -> Any:
+        opened = real(inner, signature) if when == "opened" else None
+        target.rename(tmp_path / "admitted")
+        target.symlink_to(target)
+        return opened or real(inner, signature)
+
+    monkeypatch.setattr(mbox, "_open_bound_source", opening)
+    assert _only_error(run(source, **PATHS[path])) == "mbox_resume_conflict"
+
+
+def test_resume_keeps_other_source_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = package(tmp_path)
+    opened, real_open, real_stat = [], mbox._open_bound_source, Path.stat
+
+    def opening(inner: Path, signature: Any) -> Any:
+        opened.append(real_open(inner, signature))
+        return opened[0]
+
+    def failing(self: Path, **kwargs: Any) -> os.stat_result:
+        if opened and self == source / "mbox":
+            raise OSError(errno.EIO, "I/O error")
+        return real_stat(self, **kwargs)
+
+    monkeypatch.setattr(mbox, "_open_bound_source", opening)
+    monkeypatch.setattr(Path, "stat", failing)
+    assert _only_error(run(source, resume=True)) == "mbox_resume_io_error"
+
+
 @pytest.mark.parametrize("path", RESUMED)
 def test_resume_never_fingerprints_a_replacement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str,
@@ -783,3 +907,237 @@ def test_mirrors_into_store_compares_identity(tmp_path: Path) -> None:
     assert not apple_mail.mirrors_into_store(store, root / "missing")
     if (root / "MAIL").exists():
         assert apple_mail.mirrors_into_store(store, root / "MAIL")
+
+
+BOTH_OUTPUTS = BOTH_LISTINGS
+
+
+def _swap(path: Path, target: Path | None) -> None:
+    """Move ``path`` away and put a link to ``target``, or a fresh directory, in its place."""
+    path.rename(path.with_name(f"{path.name}-moved"))
+    if target is None:
+        path.mkdir()
+    else:
+        path.symlink_to(target, target_is_directory=True)
+
+
+@BOTH_OUTPUTS
+def test_a_store_replaced_before_the_listing_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dir_fd: bool,
+) -> None:
+    monkeypatch.setattr(apple_mail, "_USE_DIR_FD", dir_fd)
+    source = tmp_path.resolve() / "INBOX.mbox"
+    put(source / "1.emlx", emlx())
+    identity = classify_apple_mail_mbox(source).root_identity
+    assert identity is not None
+    with apple_mail.StoreOutput(source, tmp_path / "out", expected_store_identity=identity) as target:
+        _swap(source, None)
+        put(source / "other.emlx", emlx())
+        with pytest.raises(apple_mail.SourceReplacedError):
+            apple_mail.convert_mail_store(target)
+    with pytest.raises(apple_mail.SourceReplacedError):
+        apple_mail.StoreOutput(source, tmp_path / "out", expected_store_identity=identity)
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_plain_directory_replaced_during_the_listing_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path.resolve() / "notes.mbox"
+    put(source / "a.eml", message(1))
+    real = _pipeline._snapshot_eml_files
+
+    def snapshot(directory: Path, **kwargs: Any) -> Any:
+        _swap(source, None)
+        put(source / "other.eml", message(2))
+        return real(directory, **kwargs)
+
+    monkeypatch.setattr(_pipeline, "_snapshot_eml_files", snapshot)
+    with pytest.raises(OSError, match="replaced"):
+        apple_mail.convert_plain_directory(
+            source, options=ConvertOptions(delete_eml=True),
+            expected_identity=classify_apple_mail_mbox(source).root_identity,
+        )
+    assert (source / "other.eml").is_file() and not list(tmp_path.rglob("*.md"))
+
+
+@needs_symlinks
+def test_fallback_cleanup_spares_a_file_behind_a_swapped_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(apple_mail, "_USE_DIR_FD", False)
+    source = tmp_path.resolve() / "INBOX.mbox"
+    put(source / "Messages" / "1.emlx", emlx())
+    kept = put(source / "Messages" / "synthetic-1.md", b"kept")
+    before = tree(source)
+    real, calls = apple_mail.StoreOutput.check_directory, []
+
+    def check(self: apple_mail.StoreOutput, *args: Any) -> None:
+        calls.append(args)
+        if len(calls) == 2:  # After the note is written, before it is confirmed.
+            assert (tmp_path / "out" / "Messages" / "synthetic-1.md").is_file()
+            _swap(tmp_path / "out" / "Messages", source / "Messages")
+        real(self, *args)
+
+    monkeypatch.setattr(apple_mail.StoreOutput, "check_directory", check)
+    with apple_mail.StoreOutput(source, tmp_path / "out") as target:
+        [result] = apple_mail.convert_mail_store(target)
+    assert not result.success and kept.read_bytes() == b"kept" and tree(source) == before
+
+
+def test_cleanup_by_path_removes_only_the_file_it_created(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source, note = put(tmp_path / "a.eml", message(1)), tmp_path / "out" / "synthetic-1.md"
+    calls: list[bool] = []
+
+    def convert(replace: bool) -> None:
+        calls.clear()
+
+        def check() -> None:
+            calls.append(True)
+            if len(calls) == 2:
+                if replace:
+                    note.rename(tmp_path / "moved")
+                    note.write_bytes(b"someone else's")
+                raise OSError("refused")
+
+        result = _pipeline._convert(source, output=f"{tmp_path / 'out'}{os.sep}", options=None, before_commit=check)
+        assert not result.success
+
+    convert(False)
+    assert not note.exists()
+    convert(True)
+    assert note.read_bytes() == b"someone else's"
+
+
+@BOTH_OUTPUTS
+@pytest.mark.parametrize("when", ["between", "rendering"])
+def test_a_mirrored_directory_replaced_by_a_real_one_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dir_fd: bool, when: str,
+) -> None:
+    monkeypatch.setattr(apple_mail, "_USE_DIR_FD", dir_fd)
+    source, mirrored = tmp_path.resolve() / "INBOX.mbox", tmp_path / "out" / "Messages"
+    for index in (1, 2, 3):
+        put(source / "Messages" / f"{index}.emlx", emlx())
+    target_name = "_render_source" if when == "rendering" else "_convert"
+    real, calls = getattr(_pipeline, target_name), []
+
+    def second(*args: Any, **kwargs: Any) -> Any:
+        calls.append(True)
+        if when == "rendering" and len(calls) == 2:
+            _swap(mirrored, None)
+        result = real(*args, **kwargs)
+        if when == "between" and len(calls) == 1:
+            _swap(mirrored, None)
+        return result
+
+    monkeypatch.setattr(_pipeline, target_name, second)
+    with apple_mail.StoreOutput(source, tmp_path / "out") as target:
+        results = apple_mail.convert_mail_store(target)
+    assert [result.success for result in results] == [True, False, False]
+    assert list(mirrored.iterdir()) == []
+    assert len(list(mirrored.with_name("Messages-moved").iterdir())) == 1
+
+
+EXPORTS: dict[str, dict[str, Any]] = {
+    f"{path}{'-bundles' * bundles}": {**options, "bundles": bundles}
+    for path, options in PATHS.items() for bundles in (False, True)
+}
+
+
+@BOTH_OUTPUTS
+@pytest.mark.parametrize("replacement", [pytest.param("link", marks=needs_symlinks), "directory"])
+@pytest.mark.parametrize("path", EXPORTS)
+def test_export_output_replaced_between_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dir_fd: bool, path: str, replacement: str,
+) -> None:
+    monkeypatch.setattr(apple_mail, "_USE_DIR_FD", dir_fd)
+    source, output = package(tmp_path), tmp_path / "out"
+    before = tree(source)
+    rest: list[MboxConversion] = []
+    with closing(convert_mbox(source, output=output, **EXPORTS[path])) as results:
+        assert next(results).success
+        _swap(output, source if replacement == "link" else None)
+        rest.extend(results)
+    assert rest and not any(result.success or result.output for result in rest)
+    if EXPORTS[path].get("resume"):
+        assert _only_error(rest) == "mbox_resume_conflict"
+    else:
+        assert len(rest) == 2 and all(result.mbox is not None for result in rest)
+    assert tree(source) == before
+    assert replacement == "link" or list(output.iterdir()) == []
+
+
+@needs_symlinks
+@BOTH_OUTPUTS
+@pytest.mark.parametrize("bundles", [False, True], ids=["flat", "bundles"])
+def test_export_output_replaced_while_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dir_fd: bool, bundles: bool,
+) -> None:
+    """What was created before the swap is not searched for through the replacement."""
+    monkeypatch.setattr(apple_mail, "_USE_DIR_FD", dir_fd)
+    source, output = package(tmp_path, data=stream(1)), tmp_path / "out"
+    with closing(convert_mbox(source, output=tmp_path / "names", bundles=bundles)) as results:
+        [named] = [result.output for result in results]
+    assert named is not None
+    # The same names already exist where the swapped path leads.
+    put(source / named.relative_to(tmp_path.resolve() / "names"), b"kept")
+    before = tree(source)
+    real = importer.serialize_markdown
+
+    def serialize(rendered: Any) -> str:
+        _swap(output, source)
+        return real(rendered)
+
+    monkeypatch.setattr(importer, "serialize_markdown", serialize)
+    [result] = run(source, output=output, bundles=bundles)
+    assert not result.success and tree(source) == before
+    if dir_fd:
+        assert list((tmp_path / "out-moved").iterdir()) == []
+
+
+@BOTH_OUTPUTS
+@pytest.mark.parametrize("bundles", [False, True], ids=["flat", "bundles"])
+def test_export_output_avoids_collisions_and_cleans_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dir_fd: bool, bundles: bool,
+) -> None:
+    monkeypatch.setattr(apple_mail, "_USE_DIR_FD", dir_fd)
+    source, output = package(tmp_path, data=stream(1)), tmp_path.resolve() / "out"
+    [first], [second] = (run(source, output=output, bundles=bundles) for _ in range(2))
+    assert first.output is not None and second.output is not None and first.output != second.output
+    assert first.output.read_bytes() == second.output.read_bytes()
+    before = tree(output)
+    monkeypatch.setattr(importer, "serialize_markdown", lambda _rendered: "\ud800")
+    [failed] = run(source, output=output, bundles=bundles)
+    assert not failed.success and tree(output) == before
+
+
+@BOTH_OUTPUTS
+@pytest.mark.parametrize("path", ["in-process", "timed"])
+def test_export_bundles_keep_attachments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dir_fd: bool, path: str,
+) -> None:
+    monkeypatch.setattr(apple_mail, "_USE_DIR_FD", dir_fd)
+    part = '--b\nContent-Type: application/octet-stream\nContent-Disposition: attachment; filename="a.bin"\n\n{}\n'
+    mail = (
+        "From: sender@example.test\nSubject: Files\nMIME-Version: 1.0\n"
+        'Content-Type: multipart/mixed; boundary="b"\n\n' + part.format("one") + part.format("two") + "--b--\n\n"
+    ).encode()
+    flat = put(tmp_path / "flat.mbox", POSTMARK + mail)
+    source = package(tmp_path, data=POSTMARK + mail)
+    [plain] = run(flat, output=tmp_path / "plain", bundles=True)
+    [pinned] = run(source, output=tmp_path / "pinned", bundles=True, **PATHS[path])
+    assert plain.output is not None and pinned.output is not None
+    expected, got = tree(plain.output.parent), tree(pinned.output.parent)
+    assert len([name for name in got if name.startswith("attachments/")]) == 2
+    assert front_matter(pinned.output)["attachment_files"] == front_matter(plain.output)["attachment_files"]
+    del expected["message.md"], got["message.md"]  # Only the provenance differs.
+    assert got == expected
+
+
+def test_flat_imports_do_not_pin_their_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(apple_mail, "StoreOutput", lambda *_a, **_k: pytest.fail("pinned a flat import"))
+    source = put(tmp_path / "flat.mbox", stream(1))
+    for index, options in enumerate(EXPORTS.values()):
+        assert run(source, output=tmp_path / f"out{index}", **options)[0].success

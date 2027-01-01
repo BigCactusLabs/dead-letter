@@ -163,6 +163,10 @@ class _BoundSourceChangedError(MboxFormatError):
 
 
 _SOURCE_CHANGED = "MBOX changed during import; use an immutable export and rerun"
+# What opening or inspecting a missing, replaced or linked source reports.
+_REPLACED_ERRNOS = frozenset(
+    getattr(errno, name) for name in ("ENOENT", "ENOTDIR", "ELOOP", "EMLINK") if hasattr(errno, name)
+)
 
 
 class MboxCancelled(Exception):
@@ -249,7 +253,9 @@ def _require_named_file(source: Path, opened: os.stat_result | None = None) -> N
             stat.S_ISREG(named.st_mode) and not source.is_junction() and resolve_path(source) == source
             and (opened is None or not opened.st_ino or os.path.samestat(named, opened))
         )
-    except (FileNotFoundError, NotADirectoryError):
+    except OSError as exc:
+        if exc.errno not in _REPLACED_ERRNOS:
+            raise
         unchanged = False
     if not unchanged:
         raise _BoundSourceChangedError(_SOURCE_CHANGED)
@@ -269,7 +275,7 @@ def _open_bound_source(source: Path, expected_signature: tuple[int, int, int, in
     try:
         fd = os.open(source, flags)
     except OSError as exc:
-        if exc.errno in (errno.ELOOP, errno.EMLINK, errno.ENOENT, errno.ENOTDIR):
+        if exc.errno in _REPLACED_ERRNOS:
             raise _BoundSourceChangedError(_SOURCE_CHANGED) from exc
         raise
     try:
@@ -424,8 +430,8 @@ def _frame_mbox(
         # ctime semantics. Compare identity across APIs, timestamps within each.
         try:
             initial_path = source.stat()
-        except (FileNotFoundError, NotADirectoryError) as exc:
-            if expected_signature is None:
+        except OSError as exc:
+            if expected_signature is None or exc.errno not in _REPLACED_ERRNOS:
                 raise
             raise _BoundSourceChangedError(_SOURCE_CHANGED) from exc
         if not stat.S_ISREG(initial.st_mode):

@@ -13,21 +13,23 @@ from __future__ import annotations
 import errno
 import json
 import os
+import shutil
 import stat
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal, TextIO
 
+from dead_letter.core import _pipeline
 from dead_letter.core._emlx import is_emlx_path
 from dead_letter.core._mime_source import CandidateChangedError, NotRegularFileError, is_appledouble_sidecar
 from dead_letter.core._paths import resolve_path
 
 if TYPE_CHECKING:
-    from dead_letter.core.types import ConvertOptions, ConvertResult
+    from dead_letter.core.types import AttachmentPart, ConvertOptions, ConvertResult
 
 AppleMailMboxKind = Literal["export_package", "mail_store", "ambiguous", "plain_directory"]
 
@@ -61,7 +63,8 @@ class AppleMailMboxClassification:
     ``inner_signature`` is the (st_dev, st_ino, st_size, st_mtime_ns) of the
     opened inner file. Later opens must match it, so a replacement is refused.
     ``supplied_root`` is set only when a link named ``*.mbox`` led to a directory
-    of another name; the link then names the package.
+    of another name; the link then names the package. ``root_identity`` is the
+    (st_dev, st_ino) of the classified directory, which later steps require.
     """
 
     kind: AppleMailMboxKind
@@ -70,6 +73,7 @@ class AppleMailMboxClassification:
     inner_mbox: Path | None = None
     inner_signature: tuple[int, int, int, int] | None = None
     supplied_root: Path | None = None
+    root_identity: tuple[int, int] | None = field(default=None, compare=False)
 
     @property
     def label(self) -> Path:
@@ -187,11 +191,10 @@ def _is_store_message(path: Path, package_root: Path, dir_fd: int | None = None)
         info = os.lstat(path) if dir_fd is None else os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
         resolved = path
         if stat.S_ISLNK(info.st_mode):
-            # Not Path.resolve(): on Python 3.12 that also follows the link with stat().
-            resolved = Path(os.path.realpath(path))
-            if not resolved.is_relative_to(package_root):
+            target = _pipeline._resolve_within_root(path, package_root)
+            if target is None:
                 return False
-            info = os.lstat(resolved)
+            resolved, info = target, os.lstat(target)
     except OSError as exc:
         if exc.errno in _BROKEN_LINK_ERRNOS:
             return False
@@ -236,11 +239,13 @@ def _open_listed_directory(path: Path, listed: os.stat_result) -> Iterator[int |
 
 
 def _contains_emlx(package_root: Path) -> bool:
-    """Look for one ``.emlx`` message, without entering linked directories.
+    """Look for ``.emlx`` messages, without entering linked directories.
 
     A directory that cannot be read raises OSError. Skipping it could take a mail
-    store for an ordinary directory and so drop the store's protections.
+    store for an ordinary directory and so drop the store's protections. The
+    whole tree is therefore listed, also after the first message.
     """
+    found = False
     pending = [(package_root, os.lstat(package_root))]
     while pending:
         directory, listed = pending.pop()
@@ -254,9 +259,25 @@ def _contains_emlx(package_root: Path) -> bool:
                     if not entry.is_junction():
                         # DirEntry.stat() reports st_ino 0 on Windows.
                         pending.append((path, os.lstat(path) if dir_fd is None else entry.stat(follow_symlinks=False)))
-                elif (is_emlx_path(path) or entry.is_symlink()) and _is_store_message(path, package_root, dir_fd):
-                    return True
-    return False
+                elif not found and (is_emlx_path(path) or entry.is_symlink()):
+                    found = _is_store_message(path, package_root, dir_fd)
+    return found
+
+
+def _directory_identity(path: Path, expected: tuple[int, int] | None = None) -> tuple[int, int]:
+    """The (st_dev, st_ino) of the real directory at the resolved ``path``.
+
+    A link, a junction, anything but a directory and, with ``expected``, another
+    directory raise OSError.
+    """
+    info = os.lstat(path)
+    identity = info.st_dev, info.st_ino
+    if (
+        not stat.S_ISDIR(info.st_mode) or path.is_junction() or resolve_path(path) != path
+        or (expected is not None and identity != expected)
+    ):
+        raise OSError(f"Directory was replaced: {path}")
+    return identity
 
 
 def classify_apple_mail_mbox(directory: str | Path) -> AppleMailMboxClassification:
@@ -265,14 +286,17 @@ def classify_apple_mail_mbox(directory: str | Path) -> AppleMailMboxClassificati
     Raises ``ValueError`` when it is not an existing directory,
     ``AppleMailMboxError`` (``apple_mail_unsafe_package``) when its inner
     ``mbox`` is a link, special file or changing entry, and ``OSError`` when
-    the directory or anything below it cannot be read.
+    the directory or anything below it cannot be read, or the directory is
+    replaced meanwhile.
     """
     supplied = Path(directory).expanduser()
     package_root = resolve_path(supplied)
     if not os.path.isdir(package_root):
         raise ValueError(f"Expected an existing directory: {package_root}")
+    root_identity = _directory_identity(package_root)
     inner_signature = _admit_inner_mbox(package_root)
     has_emlx = _contains_emlx(package_root)
+    _directory_identity(package_root, root_identity)
     supplied_root: Path | None = None
     if supplied.suffix.lower() == ".mbox" and package_root.suffix.lower() != ".mbox":
         supplied_root = resolve_path(supplied.parent) / supplied.name
@@ -280,45 +304,59 @@ def classify_apple_mail_mbox(directory: str | Path) -> AppleMailMboxClassificati
     if inner_signature is not None and not has_emlx:
         return AppleMailMboxClassification(
             "export_package", package_root, default_output, package_root / _INNER_NAME, inner_signature,
-            supplied_root,
+            supplied_root, root_identity,
         )
     kind: AppleMailMboxKind = (
         "ambiguous" if inner_signature is not None else "mail_store" if has_emlx else "plain_directory"
     )
-    return AppleMailMboxClassification(kind, package_root, default_output, supplied_root=supplied_root)
+    return AppleMailMboxClassification(
+        kind, package_root, default_output, supplied_root=supplied_root, root_identity=root_identity,
+    )
 
 
 # Directory conversion -------------------------------------------------------
 
 
 class StoreOutputError(OSError):
-    """The output directory of a mail store cannot be used, or was replaced."""
+    """The output directory cannot be used, or was replaced."""
 
 
-def _linked_back() -> AppleMailMboxError:
-    return AppleMailMboxError(
-        "apple_mail_output_inside_source",
-        "Output would be written through a link or inside the Apple Mail .mbox store",
-    )
+class SourceReplacedError(OSError):
+    """The Apple Mail directory is no longer the one that was classified."""
+
+
+_OUTPUT_REPLACED = "An output directory was replaced during conversion"
+_PACKAGE_LABEL = "Apple Mail .mbox package"
 
 
 class StoreOutput:
-    """The output directory of one mail store, which never leads back into it.
+    """The output directory of one Apple Mail directory, which never leads back into it.
 
     The resolved directory is pinned by identity, and by an open descriptor
     where the platform can write through one. Directories below it are entered
-    one component at a time; a link, a junction or the store itself on the way
-    raises ``AppleMailMboxError``. Use it as a context manager.
+    one component at a time and must stay the ones entered first; a link, a
+    junction or the source itself on the way raises ``AppleMailMboxError``.
+    ``label`` names the source in messages. With ``expected_store_identity``,
+    ``store`` must be a resolved path that still names that directory, or
+    ``SourceReplacedError`` is raised. Use it as a context manager.
+
+    Where no descriptor is available, a file is removed after a failure only
+    while its path still leads to it; otherwise it is left behind.
     """
 
-    def __init__(self, store: str | Path, output: str | Path) -> None:
-        self.store = resolve_path(Path(store))
-        self.root = ensure_output_outside_package(
-            self.store, Path(output).expanduser(), label="Apple Mail .mbox store",
-        )
-        self._store_stat = os.stat(self.store)
+    def __init__(
+        self, store: str | Path, output: str | Path, *, label: str = "Apple Mail .mbox store",
+        expected_store_identity: tuple[int, int] | None = None,
+    ) -> None:
+        self.label = label
+        self.store = resolve_path(Path(store)) if expected_store_identity is None else Path(store)
+        self._store_identity = expected_store_identity
+        self._store_identity = self.check_source()
+        self.root = ensure_output_outside_package(self.store, Path(output).expanduser(), label=label)
         self._root_stat: os.stat_result | None = None
         self._root_fd: int | None = None
+        # The identity of every directory entered below the root, by its parts.
+        self._dir_identities: dict[tuple[str, ...], tuple[int, int]] = {}
         if os.path.lexists(self.root):
             self.pin()
 
@@ -330,6 +368,19 @@ class StoreOutput:
             os.close(self._root_fd)
             self._root_fd = None
 
+    def check_source(self) -> tuple[int, int]:
+        """Confirm that the source path still names the admitted directory."""
+        try:
+            return _directory_identity(self.store, self._store_identity)
+        except OSError as exc:
+            raise SourceReplacedError(f"The {self.label} directory was replaced or cannot be read") from exc
+
+    def _linked_back(self) -> AppleMailMboxError:
+        return AppleMailMboxError(
+            "apple_mail_output_inside_source",
+            f"Output would be written through a link or inside the {self.label}",
+        )
+
     def pin(self) -> None:
         """Create the output directory if needed and hold on to it from now on."""
         if self._root_stat is not None:
@@ -337,7 +388,7 @@ class StoreOutput:
         fd: int | None = None
         try:
             if resolve_path(self.root) != self.root:
-                raise _linked_back()
+                raise self._linked_back()
             self.root.mkdir(parents=True, exist_ok=True)
             found = self._real_directory(self.root)
             if _USE_DIR_FD:
@@ -355,18 +406,19 @@ class StoreOutput:
         self._root_fd = fd
 
     def _real_directory(self, path: Path, dir_fd: int | None = None) -> os.stat_result:
-        """Inspect ``path``, refusing a link and anything that is, or is in, the store."""
+        """Inspect ``path``, refusing a link and anything that is, or is in, the source."""
         info = os.lstat(path) if dir_fd is None else os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
         if stat.S_ISLNK(info.st_mode) or path.is_junction():
-            raise _linked_back()
+            raise self._linked_back()
         if not stat.S_ISDIR(info.st_mode):
             raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(path))
         self._refuse_store(path, info)
         return info
 
     def _refuse_store(self, path: Path, info: os.stat_result) -> None:
-        if (info.st_ino != 0 and os.path.samestat(info, self._store_stat)) or _is_within(path, self.store):
-            raise _linked_back()
+        same = info.st_ino != 0 and (info.st_dev, info.st_ino) == self._store_identity
+        if same or _is_within(path, self.store):
+            raise self._linked_back()
 
     def _check_root(self) -> None:
         """Confirm that the output path still names the pinned directory."""
@@ -377,11 +429,12 @@ class StoreOutput:
         ):
             raise StoreOutputError("The output directory was replaced during conversion")
 
-    def open_directory(self, parts: tuple[str, ...], *, create: bool) -> int | None:
+    def open_directory(self, parts: tuple[str, ...], *, create: bool, mode: int = 0o777) -> int | None:
         """Enter ``parts`` below the output directory; the caller closes the descriptor.
 
         Returns None where the platform has no usable descriptors, and when a
-        directory is missing and ``create`` is false.
+        directory is missing and ``create`` is false. A directory that is not the
+        one entered under this name before raises ``StoreOutputError``.
         """
         if self._root_stat is None:
             return None  # A dry run into a directory that does not exist yet.
@@ -389,16 +442,16 @@ class StoreOutput:
         path = self.root
         current = None if self._root_fd is None else os.dup(self._root_fd)
         try:
-            for part in parts:
+            for depth, part in enumerate(parts, 1):
                 path /= part
                 if create:
                     with suppress(FileExistsError):
                         if current is None:
-                            path.mkdir()
+                            path.mkdir(mode)
                         else:
-                            os.mkdir(part, dir_fd=current)
+                            os.mkdir(part, mode, dir_fd=current)
                 try:
-                    self._real_directory(path, current)
+                    info = self._real_directory(path, current)
                 except FileNotFoundError:
                     if create:
                         raise
@@ -409,7 +462,11 @@ class StoreOutput:
                     child = os.open(part, _DIR_FLAGS, dir_fd=current)
                     os.close(current)
                     current = child
-                    self._refuse_store(path, os.fstat(current))
+                    info = os.fstat(current)
+                    self._refuse_store(path, info)
+                identity = info.st_dev, info.st_ino
+                if self._dir_identities.setdefault(parts[:depth], identity) != identity:
+                    raise StoreOutputError(_OUTPUT_REPLACED)
         except BaseException:
             if current is not None:
                 with suppress(OSError):
@@ -418,42 +475,275 @@ class StoreOutput:
         return current
 
     def check_directory(self, parts: tuple[str, ...], dir_fd: int | None) -> None:
-        """Confirm, by path, that ``parts`` still leads to the directory entered as ``dir_fd``."""
+        """Confirm, by path, that ``parts`` still leads to the directories entered before."""
         self._check_root()
         path, info = self.root, None
-        for part in parts:
+        for depth, part in enumerate(parts, 1):
             path /= part
             info = self._real_directory(path)
-        if info is not None and dir_fd is not None and info.st_ino != 0:
-            if not os.path.samestat(info, os.fstat(dir_fd)):
-                raise StoreOutputError("An output directory was replaced during conversion")
+            if self._dir_identities.get(parts[:depth]) != (info.st_dev, info.st_ino):
+                raise StoreOutputError(_OUTPUT_REPLACED)
+        if info is not None and dir_fd is not None:
+            entered = os.fstat(dir_fd)
+            if (info.st_dev, info.st_ino) != (entered.st_dev, entered.st_ino):
+                raise StoreOutputError(_OUTPUT_REPLACED)
 
-    def write_report(self, report: dict[str, Any], *, filename: str = ".dead-letter-report.json") -> Path:
-        """Atomically write a report into the pinned directory; any refusal is an OSError."""
-        from dead_letter.core.report import write_report
+    # Publication ------------------------------------------------------------
 
+    @contextmanager
+    def _entered(self, directory: Path | None) -> Iterator[tuple[Path, int | None, Callable[[], None]]]:
+        """Enter ``directory``, the root or an existing directory below it, for one publication.
+
+        Yields its path, its descriptor where available and a check that the path
+        still leads to it.
+        """
+        self.pin()
+        path = self.root if directory is None else directory
+        parts = path.relative_to(self.root).parts
+        known = parts in self._dir_identities
+        dir_fd = self.open_directory(parts, create=False)
+        check = partial(self.check_directory, parts, dir_fd)
+        try:
+            check()
+            yield path, dir_fd, check
+        finally:
+            if not known:
+                # Resume staging has one directory per record; do not collect them.
+                self._dir_identities.pop(parts, None)
+            if dir_fd is not None:
+                os.close(dir_fd)
+
+    def _discard_file(
+        self, path: Path, identity: tuple[int, int] | None, dir_fd: int | None, check: Callable[[], None],
+    ) -> None:
+        """Remove a file created here, unless its name may now belong to something else."""
+        with suppress(OSError, ValueError, RuntimeError):
+            if dir_fd is None:
+                check()
+            info = os.lstat(path) if dir_fd is None else os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == identity:
+                os.unlink(path if dir_fd is None else path.name, dir_fd=dir_fd)
+
+    def publish_note(self, name: str, write: Callable[[TextIO], object], *, directory: Path | None = None) -> Path:
+        """Create ``name`` or a free variant in ``directory`` and fill it with ``write``."""
+        with self._entered(directory) as (parent, dir_fd, check):
+            handle, created = _pipeline._open_collision_safe_output(parent / name, dir_fd=dir_fd)
+            identity: tuple[int, int] | None = None
+            try:
+                with handle:
+                    info = os.fstat(handle.fileno())
+                    identity = info.st_dev, info.st_ino
+                    write(handle)
+                check()
+            except BaseException:
+                self._discard_file(created, identity, dir_fd, check)
+                raise
+            return created
+
+    def publish_bundle(
+        self, stem: str, fill: Callable[[PinnedBundle], object], *, directory: Path | None = None,
+    ) -> Path:
+        """Create the bundle directory ``stem`` or a free variant and fill it with ``fill``."""
+        with self._entered(directory) as (parent, dir_fd, check):
+            if dir_fd is None:
+                path, bundle_fd = _pipeline._collision_safe_bundle_dir(parent / stem), None
+            else:
+                path, bundle_fd = _pipeline._open_bundle_dir_at(parent / stem, dir_fd)
+            bundle = PinnedBundle(path, bundle_fd, check)
+            try:
+                bundle.open()
+                fill(bundle)
+                bundle.check()
+            except BaseException:
+                bundle.discard(dir_fd)
+                raise
+            finally:
+                bundle.close()
+            return path
+
+    def _require_replaceable(self, filename: str) -> None:
+        """Refuse to replace anything but a regular file."""
+        path = self.root / filename
+        try:
+            info = (
+                os.lstat(path) if self._root_fd is None
+                else os.stat(filename, dir_fd=self._root_fd, follow_symlinks=False)
+            )
+        except FileNotFoundError:
+            return
+        if not stat.S_ISREG(info.st_mode) or path.is_junction():
+            raise StoreOutputError("The report path is not a regular file")
+
+    def _replace_file(self, filename: str, write: Callable[[TextIO], object], *, mode: int) -> Path:
+        """Atomically publish a file in the pinned directory; any refusal is an OSError."""
+        if Path(filename).name != filename:
+            raise ValueError("report filename must be a basename")
         try:
             self.pin()
-            if self._root_fd is None:
-                return write_report(report, self.root, filename=filename)
-            temporary = f".{filename}.{uuid.uuid4().hex}.tmp"
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
-            fd = os.open(temporary, flags, 0o666, dir_fd=self._root_fd)
+            self._require_replaceable(filename)
+            temporary = self.root / f".{filename}.{uuid.uuid4().hex}.tmp"
+            by_fd = self._root_fd is not None
+            self._check_root()
+            fd = os.open(temporary.name if by_fd else temporary, _pipeline._CREATE_FLAGS, mode, dir_fd=self._root_fd)
+            info = os.fstat(fd)
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    json.dump(report, handle, ensure_ascii=False, indent=2)
-                    handle.write("\n")
+                    write(handle)
                     handle.flush()
                     os.fsync(handle.fileno())
                 self._check_root()
-                os.replace(temporary, filename, src_dir_fd=self._root_fd, dst_dir_fd=self._root_fd)
+                self._require_replaceable(filename)
+                if by_fd:
+                    os.replace(temporary.name, filename, src_dir_fd=self._root_fd, dst_dir_fd=self._root_fd)
+                else:
+                    os.replace(temporary, self.root / filename)
+                self._check_root()
             except BaseException:
-                with suppress(OSError):
-                    os.unlink(temporary, dir_fd=self._root_fd)
+                self._discard_file(temporary, (info.st_dev, info.st_ino), self._root_fd, self._check_root)
                 raise
         except AppleMailMboxError as exc:
             raise StoreOutputError(str(exc)) from exc
         return self.root / filename
+
+    def write_report(self, report: dict[str, Any], *, filename: str = ".dead-letter-report.json") -> Path:
+        """Atomically write a report into the pinned directory; any refusal is an OSError."""
+
+        def write(handle: TextIO) -> None:
+            json.dump(report, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+
+        return self._replace_file(filename, write, mode=0o666)
+
+    def publish_stream_report(
+        self, write: Callable[[TextIO], object], *, filename: str = ".dead-letter-report.json",
+        collision_safe: bool = False,
+    ) -> Path:
+        """``write_report`` for a body written by ``write``; any refusal is an OSError.
+
+        With ``collision_safe`` an existing report is kept, and the new one gets
+        the first free ``-N`` name.
+        """
+        if not collision_safe:
+            return self._replace_file(filename, write, mode=0o600)
+        try:
+            reserved = self.publish_note(filename, lambda _handle: None)
+            identity = _file_identity(reserved, self._root_fd)
+            try:
+                return self._replace_file(reserved.name, write, mode=0o600)
+            except BaseException:
+                # Not the finished report: that is another file.
+                self._discard_file(reserved, identity, self._root_fd, self._check_root)
+                raise
+        except AppleMailMboxError as exc:
+            raise StoreOutputError(str(exc)) from exc
+
+
+def _file_identity(path: Path, dir_fd: int | None) -> tuple[int, int]:
+    info = os.lstat(path) if dir_fd is None else os.stat(path.name, dir_fd=dir_fd, follow_symlinks=False)
+    return info.st_dev, info.st_ino
+
+
+class PinnedBundle:
+    """One new bundle directory that ``StoreOutput.publish_bundle`` is filling.
+
+    Files are created through descriptors where available. Elsewhere every
+    directory on the way is checked again before each file is created.
+    """
+
+    def __init__(self, path: Path, fd: int | None, check_parent: Callable[[], None]) -> None:
+        self.path = path
+        self._fd = fd
+        self._check_parent = check_parent
+        self._attachments_fd: int | None = None
+        # The bundle directory and, once created, its attachments directory.
+        self._identities: dict[Path, tuple[int, int]] = {}
+
+    def open(self) -> None:
+        self._identities[self.path] = self._identity(self.path, self._fd)
+
+    def close(self) -> None:
+        for fd in (self._attachments_fd, self._fd):
+            if fd is not None:
+                os.close(fd)
+
+    @staticmethod
+    def _identity(path: Path, fd: int | None) -> tuple[int, int]:
+        info = os.lstat(path) if fd is None else os.fstat(fd)
+        if not stat.S_ISDIR(info.st_mode) or path.is_junction():
+            raise StoreOutputError(_OUTPUT_REPLACED)
+        return info.st_dev, info.st_ino
+
+    def check(self) -> None:
+        """Confirm that every path still leads to the directory created here."""
+        self._check_parent()
+        for path, identity in self._identities.items():
+            if self._identity(path, None) != identity:
+                raise StoreOutputError(_OUTPUT_REPLACED)
+
+    def discard(self, parent_fd: int | None) -> None:
+        """Remove the partial bundle, unless its name now belongs to something else."""
+        if self._fd is not None and parent_fd is not None:
+            _pipeline._remove_bundle_dir_at(self.path, self._fd, parent_fd)
+            return
+        with suppress(OSError, ValueError, RuntimeError):
+            if self._identities:
+                self.check()
+                shutil.rmtree(self.path, ignore_errors=True)
+
+    def _create(self, directory: Path, fd: int | None, name: str) -> tuple[BinaryIO, str]:
+        if fd is not None:
+            descriptor, created = _pipeline._create_at(name, fd)
+        else:
+            self.check()
+            target = _pipeline._collision_safe_target(directory / name)
+            descriptor, created = os.open(target, _pipeline._CREATE_FLAGS, 0o666), target.name
+        return os.fdopen(descriptor, "wb"), created
+
+    def write(self, name: str, data: bytes) -> None:
+        with self._create(self.path, self._fd, name)[0] as handle:
+            handle.write(data)
+
+    def copy(self, source: Path, name: str) -> None:
+        with source.open("rb") as stream, self._create(self.path, self._fd, name)[0] as handle:
+            shutil.copyfileobj(stream, handle, length=64 * 1024)
+
+    def _attachments(self) -> Path:
+        path = self.path / "attachments"
+        if path not in self._identities:
+            if self._fd is None:
+                self.check()
+                path.mkdir()
+            else:
+                os.mkdir(path.name, dir_fd=self._fd)
+                self._attachments_fd = _pipeline._open_dir_at(path.name, self._fd)
+            self._identities[path] = self._identity(path, self._attachments_fd)
+        return path
+
+    def write_attachments(self, parts: list[AttachmentPart]) -> list[str]:
+        """Write ``parts`` and return their paths relative to the bundle."""
+        names = []
+        for part in parts:
+            name = part.filename if _pipeline._is_plain_child_name(part.filename) else "attachment"
+            handle, created = self._create(self._attachments(), self._attachments_fd, name)
+            with handle:
+                handle.write(part.payload)
+            names.append(f"attachments/{created}")
+        return names
+
+    def copy_attachment(self, source: Path) -> None:
+        with source.open("rb") as stream:
+            handle, _created = self._create(self._attachments(), self._attachments_fd, source.name)
+            with handle:
+                shutil.copyfileobj(stream, handle, length=64 * 1024)
+
+
+def package_output(
+    package_root: str | Path, output: str | Path, *, expected_identity: tuple[int, int] | None = None,
+) -> StoreOutput:
+    """The pinned output directory of one export-package import."""
+    return StoreOutput(
+        package_root, output, label=_PACKAGE_LABEL, expected_store_identity=expected_identity,
+    )
 
 
 def convert_mail_store(target: StoreOutput, *, options: ConvertOptions | None = None) -> list[ConvertResult]:
@@ -463,6 +753,7 @@ def convert_mail_store(target: StoreOutput, *, options: ConvertOptions | None = 
     leads into the store raises ``AppleMailMboxError`` before anything is
     written, also in a dry run, and ``StoreOutputError`` means that the output
     directory is unusable. A subdirectory that changes later fails its files.
+    A store that is not the admitted directory raises ``SourceReplacedError``.
     """
     from dead_letter.core._pipeline import (
         _SOURCE_FILE_SUFFIXES, _Admission, _admitted_file_failure, _convert, _snapshot_eml_files,
@@ -471,7 +762,9 @@ def convert_mail_store(target: StoreOutput, *, options: ConvertOptions | None = 
 
     opts = replace(options or ConvertOptions(), delete_eml=False)
     store = target.store
+    target.check_source()
     files = _snapshot_eml_files(store, suffixes=_SOURCE_FILE_SUFFIXES)
+    target.check_source()
     for parts in sorted({listed.relative_to(store).parent.parts for listed, _admitted, _identity in files}):
         # Other problems, such as a file in the way, fail only the files below.
         with suppress(OSError):
@@ -521,21 +814,30 @@ def convert_mail_store(target: StoreOutput, *, options: ConvertOptions | None = 
 
 def convert_plain_directory(
     directory: str | Path, *, output: str | Path | None = None, options: ConvertOptions | None = None,
+    expected_identity: tuple[int, int] | None = None,
 ) -> list[ConvertResult]:
     """``convert_dir`` for a ``*.mbox`` directory classified as holding no ``.emlx`` file.
 
     Reads, and with ``delete_eml`` deletes, ``.eml`` files only, so a message
-    store that appears after the classification is left alone.
+    store that appears after the classification is left alone. With
+    ``expected_identity``, the classification's ``root_identity``, ``directory``
+    must be the resolved path and still name that directory; it is never resolved
+    again. A directory replaced before the listing ends raises ``OSError``.
     """
     from dead_letter.core._pipeline import (
         _EML_ONLY_SUFFIXES, _iter_admitted_files, _restrict_source_suffixes, _snapshot_eml_files,
     )
     from dead_letter.core.types import ConvertOptions
 
-    source_dir = resolve_path(Path(directory).expanduser())
-    if not source_dir.is_dir():
-        raise ValueError(f"Expected a directory: {source_dir}")
+    if expected_identity is None:
+        source_dir = resolve_path(Path(directory).expanduser())
+        if not source_dir.is_dir():
+            raise ValueError(f"Expected a directory: {source_dir}")
+    else:
+        source_dir = Path(directory)
+    identity = _directory_identity(source_dir, expected_identity)
     output_root = Path(output).expanduser() if output is not None else None
     with _restrict_source_suffixes(_EML_ONLY_SUFFIXES):
         files = _snapshot_eml_files(source_dir, suffixes=_EML_ONLY_SUFFIXES)
+        _directory_identity(source_dir, identity)
         return list(_iter_admitted_files(source_dir, files, output_root, replace(options or ConvertOptions())))

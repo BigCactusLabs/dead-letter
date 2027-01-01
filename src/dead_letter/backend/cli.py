@@ -30,7 +30,7 @@ from dead_letter.core.report import ReportEntry, build_report, write_report
 from dead_letter.core.types import BundleResult, ConversionOutput, ConvertOptions, ConvertResult, ThreadMode, ThreadOrder
 
 if TYPE_CHECKING:
-    from dead_letter.core.apple_mail import StoreOutput
+    from dead_letter.core.apple_mail import AppleMailMboxClassification, StoreOutput
 
 SUBCOMMANDS = frozenset({"convert", "watch", "doctor", "diagnostics"})
 
@@ -994,7 +994,8 @@ def _convert_input(args: argparse.Namespace) -> int:
     found = None
     if mbox_named and not archive_input and path_is_dir(input_path):
         from dead_letter.core.apple_mail import (
-            AppleMailMboxError, StoreOutput, StoreOutputError, classify_apple_mail_mbox, ensure_output_outside_package,
+            AppleMailMboxError, SourceReplacedError, StoreOutput, StoreOutputError, classify_apple_mail_mbox,
+            ensure_output_outside_package,
         )
         try:
             found = classify_apple_mail_mbox(supplied)
@@ -1021,10 +1022,17 @@ def _convert_input(args: argparse.Namespace) -> int:
                 return refused
             assert args.output is not None  # Refused above.
             try:
-                with StoreOutput(input_path, args.output) as store_output:
+                with StoreOutput(
+                    input_path, args.output, expected_store_identity=found.root_identity,
+                ) as store_output:
                     return _convert_messages(args, input_path, options, started_at, store_output=store_output)
             except AppleMailMboxError as exc:
                 return _print_refusal(args, str(exc), code=exc.code, hint=_STORE_OUTPUT_HINT)
+            except SourceReplacedError as exc:
+                return _print_failure(
+                    args, input_path.name, str(exc), code="input_unusable",
+                    hint="Make the .mbox directory and everything in it readable, or pass a copy of it.",
+                )
             except StoreOutputError as exc:
                 return _print_failure(
                     args, input_path.name, f"--output cannot be used as a directory: {exc.strerror or exc}",
@@ -1071,18 +1079,23 @@ def _convert_input(args: argparse.Namespace) -> int:
                 hint="Remove --delete-eml; .partial.emlx files may be incomplete and are always preserved.",
             )
 
-    return _convert_messages(args, input_path, options, started_at, eml_only=mbox_named)
+    return _convert_messages(
+        args, input_path, options, started_at, plain_directory=found, file_only=mbox_named and found is None,
+    )
 
 
 def _convert_messages(
     args: argparse.Namespace, input_path: Path, options: ConvertOptions, started_at: float, *,
-    eml_only: bool = False, store_output: StoreOutput | None = None,
+    plain_directory: AppleMailMboxClassification | None = None, file_only: bool = False,
+    store_output: StoreOutput | None = None,
 ) -> int:
     """Convert one message file or a directory and report the results.
 
     ``store_output`` is the pinned destination of an Apple Mail store, which is
-    never written to or deleted from. ``eml_only`` keeps a directory named
-    *.mbox that was not classified as a store from being treated like one.
+    never written to or deleted from. ``plain_directory`` is a directory named
+    *.mbox that was classified as an ordinary one; only that directory is
+    converted, whatever its path leads to by now. With ``file_only`` the input
+    was no directory when it was due to be classified, so none is accepted.
     """
     if options.report and args.output is not None and store_output is None:
         # The report goes to the output directory; create it now so an unusable
@@ -1101,11 +1114,14 @@ def _convert_messages(
             from dead_letter.core.apple_mail import convert_mail_store
             mode = "directory"
             results = convert_mail_store(store_output, options=options)
-        elif eml_only and input_path.is_dir():
+        elif plain_directory is not None:
             from dead_letter.core.apple_mail import convert_plain_directory
             mode = "directory"
-            results = convert_plain_directory(input_path, output=args.output, options=options)
-        elif input_path.is_dir():
+            results = convert_plain_directory(
+                plain_directory.package_root, output=args.output, options=options,
+                expected_identity=plain_directory.root_identity,
+            )
+        elif not file_only and input_path.is_dir():
             mode = "directory"
             results = core_convert_dir(input_path, output=args.output, options=options)
         else:
