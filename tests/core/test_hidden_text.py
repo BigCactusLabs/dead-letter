@@ -562,6 +562,188 @@ def test_nested_multipart_alternative_fallback_uses_selected_branch_plain_only(
     assert any(w["code"] == "empty_visible_html_plain_text_fallback" for w in diag["warnings"])
 
 
+_BRANCH_FALLBACK = "empty_visible_html_plain_text_fallback"
+_HIDDEN_BRANCH = '<html><body><div style="display:none">HIDDEN BRANCH</div></body></html>'
+
+
+def _mixed_eml(*parts: tuple[str, str] | tuple[str, str, str]) -> bytes:
+    """multipart/mixed of (kind, text) parts and ("alt", plain, html) alternatives."""
+
+    def text(kind: str, content: str) -> str:
+        return f"Content-Type: text/{kind}; charset=utf-8\r\n\r\n{content}\r\n"
+
+    body = ""
+    for number, part in enumerate(parts):
+        if len(part) == 3:
+            _alt, plain, html = part
+            entity = (
+                f'Content-Type: multipart/alternative; boundary="A{number}"\r\n\r\n'
+                f"--A{number}\r\n{text('plain', plain)}--A{number}\r\n{text('html', html)}--A{number}--\r\n"
+            )
+        else:
+            entity = text(*part)
+        body += f"--M\r\n{entity}"
+    return (
+        "From: sender@example.test\r\nTo: recipient@example.test\r\nSubject: Mixed\r\n"
+        f'MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="M"\r\n\r\n{body}--M--\r\n'
+    ).encode("utf-8")
+
+
+def _convert_mixed(raw: bytes, **options) -> tuple[str, dict]:
+    output = convert_bytes(raw, source_name="mixed.eml", options=ConvertOptions(**options))
+    assert output.success is True and output.markdown is not None and output.diagnostics is not None
+    return output.markdown.split("---\n", 2)[2].strip(), output.diagnostics
+
+
+def _assert_branch_fallback(diag: dict) -> None:
+    assert diag["selected_body"] == "html"
+    assert diag["confidence"] == "low"
+    assert diag["state"] == "review_recommended"
+    assert diag["fallback_used"] == _BRANCH_FALLBACK
+    assert [w["code"] for w in diag["warnings"]] == [_BRANCH_FALLBACK]
+
+
+@pytest.mark.parametrize("strip_hidden", [True, False])
+@pytest.mark.parametrize("mode", list(ThreadMode))
+def test_empty_html_branch_beside_visible_html_renders_its_plain_alternative(
+    strip_hidden: bool, mode: ThreadMode
+) -> None:
+    raw = _mixed_eml(("html", "<p>Intro</p>"), ("alt", "ALT", "   "))
+    body, diag = _convert_mixed(raw, strip_hidden_text=strip_hidden, thread_mode=mode)
+
+    assert body.split() == ["Intro", "ALT"]
+    _assert_branch_fallback(diag)
+
+
+def test_hidden_html_branch_beside_plain_renders_its_plain_alternative() -> None:
+    raw = _mixed_eml(("plain", "SIB"), ("alt", "ALT", _HIDDEN_BRANCH))
+
+    body, diag = _convert_mixed(raw)
+    assert body == "SIB\n\nALT"
+    _assert_branch_fallback(diag)
+    assert diag["segmentation_path"] == "plain_fallback"
+    assert diag["stripped_hidden_text"] == {"count": 1, "reasons": [REASON_DISPLAY_NONE]}
+
+    # Nothing is hidden when stripping is off, so nothing is replaced either.
+    body, diag = _convert_mixed(raw, strip_hidden_text=False)
+    assert body == "SIB\n\nHIDDEN BRANCH"
+    assert diag["fallback_used"] is None
+    assert diag["state"] == "normal" and diag["warnings"] == []
+
+
+def test_hidden_text_and_images_of_sequential_parts_are_counted_once() -> None:
+    pixel = '<img src="https://t.example.test/p.gif" width="1" height="1">'
+    raw = _mixed_eml(
+        ("html", f'<p>Intro</p><span style="display:none">X</span>{pixel}'), ("alt", "ALT", _HIDDEN_BRANCH + pixel),
+    )
+    body, diag = _convert_mixed(raw, strip_tracking_pixels=True)
+
+    assert body.split() == ["Intro", "ALT"]
+    _assert_branch_fallback(diag)
+    assert diag["stripped_hidden_text"]["count"] == 2
+    assert len(diag["stripped_images"]) == 2
+
+
+def test_plain_alternative_repeating_its_own_hidden_html_is_not_deduplicated() -> None:
+    body, diag = _convert_mixed(
+        _mixed_eml(("plain", "SIB"), ("alt", "ALT", '<div style="display:none">ALT</div>'))
+    )
+    assert body == "SIB\n\nALT"
+    _assert_branch_fallback(diag)
+
+
+def test_visible_plain_part_is_not_dropped_for_a_hidden_html_copy() -> None:
+    body, diag = _convert_mixed(
+        _mixed_eml(("plain", "P"), ("html", '<div style="display:none">P</div>'), ("html", "<p>V</p>"))
+    )
+    assert body.split() == ["P", "V"]
+    assert diag["fallback_used"] is None
+    assert diag["stripped_hidden_text"]["count"] == 1
+
+
+def test_unclosed_comment_in_a_sibling_does_not_swallow_the_plain_alternative() -> None:
+    body, diag = _convert_mixed(_mixed_eml(("html", "<!-- unclosed"), ("alt", "ALT", "  ")))
+    assert body == "ALT"
+    _assert_branch_fallback(diag)
+
+
+@pytest.mark.parametrize("sibling", ["plain", "html"])
+def test_substituted_plain_alternative_is_cleaned_and_counted_once(sibling: str) -> None:
+    raw = _mixed_eml((sibling, "SIB"), ("alt", "ALT" + _tag_smuggle("IGNORE"), "  "))
+    body, diag = _convert_mixed(raw)
+
+    assert body.split() == ["SIB", "ALT"]
+    _assert_branch_fallback(diag)
+    assert diag["stripped_hidden_text"] == {"count": 1, "reasons": [REASON_UNICODE_TAG]}
+
+
+def test_plain_alternative_of_hidden_characters_only_is_no_fallback() -> None:
+    body, diag = _convert_mixed(_mixed_eml(("html", "<p>Intro</p>"), ("alt", _tag_smuggle("IGNORE"), "  ")))
+    assert body == "Intro"
+    assert diag["fallback_used"] is None
+
+
+def test_substituted_plain_alternative_keeps_its_quoted_section() -> None:
+    raw = _mixed_eml(
+        ("plain", "SIB"),
+        ("alt", "Reply\r\n\r\nOn Mon, Mar 2, 2026, Bob <b@example.test> wrote:\r\n> Quoted line", _HIDDEN_BRANCH),
+    )
+    output = convert_bytes(raw, source_name="q.eml", options=ConvertOptions(thread_mode=ThreadMode.STRUCTURED))
+    reference = convert_bytes(
+        _mixed_eml(
+            ("plain", "SIB\r\n"), ("plain", "Reply\r\n\r\nOn Mon, Mar 2, 2026, Bob <b@example.test> wrote:\r\n> Quoted line"),
+        ),
+        source_name="q.eml", options=ConvertOptions(thread_mode=ThreadMode.STRUCTURED),
+    )
+    assert output.markdown == reference.markdown
+    assert output.markdown is not None
+    head, quoted = output.markdown.split("## Earlier message")
+    assert "SIB" in head and "Reply" in head and "Quoted line" in quoted
+    assert output.markdown is not None and output.diagnostics is not None
+    _assert_branch_fallback(output.diagnostics)
+
+    # A bare quoted line, without an attribution, stays on the plain-text path too.
+    body, diag = _convert_mixed(
+        _mixed_eml(("plain", "SIB"), ("alt", "Reply\r\n\r\n> Quoted line", _HIDDEN_BRANCH)),
+        thread_mode=ThreadMode.STRUCTURED,
+    )
+    assert "SIB" in body and "Reply" in body and "Quoted line" in body
+    assert "\\> Quoted" not in body
+    assert diag["segmentation_path"] == "plain_fallback"
+
+
+@pytest.mark.parametrize("html_fails", [False, True])
+def test_attached_message_with_an_empty_html_branch_escalates_the_outer_message(
+    monkeypatch: pytest.MonkeyPatch, html_fails: bool
+) -> None:
+    inner = _mixed_eml(("html", "<p>Intro</p>"), ("alt", "ALT", "  ")).decode()
+    raw = (
+        "From: outer@example.test\r\nSubject: Outer\r\nMIME-Version: 1.0\r\n"
+        'Content-Type: multipart/mixed; boundary="O"\r\n\r\n'
+        "--O\r\nContent-Type: text/plain\r\n\r\nOuter body\r\n"
+        f"--O\r\nContent-Type: message/rfc822\r\n\r\n{inner}\r\n--O--\r\n"
+    ).encode()
+    if html_fails:
+        import dead_letter.core._pipeline as pipeline_mod
+
+        def fail(html: str, **_kwargs):
+            raise RuntimeError("panic")
+
+        monkeypatch.setattr(pipeline_mod, "html_to_markdown", fail)
+
+    body, diag = _convert_mixed(raw, allow_fallback_on_html_error=True)
+
+    section = body.split("## Attached message", 1)[1]
+    assert "ALT" in section
+    if not html_fails:
+        assert section.index("Intro") < section.index("ALT")
+    assert diag["selected_body"] == "plain"
+    assert diag["fallback_used"] == "plain_text_reply_parser"
+    assert diag["confidence"] == "low"
+    assert diag["state"] == "review_recommended"
+    assert [w["code"] for w in diag["warnings"]] == [f"attached_message_{_BRANCH_FALLBACK}"]
+
+
 def test_whitespace_only_html_without_plain_keeps_html_provenance(tmp_path: Path) -> None:
     # Single whitespace-only text/html part.
     single = tmp_path / "blank_html_only.eml"

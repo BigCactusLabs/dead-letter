@@ -34,6 +34,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A `multipart/alternative` beside other body parts no longer loses its text
+  when its HTML branch is blank, hidden or otherwise shows nothing. Its
+  `text/plain` alternative is rendered at its place in MIME order, with
+  `confidence="low"`, `state="review_recommended"` and the
+  `empty_visible_html_plain_text_fallback` warning, also inside attached
+  messages. A visible plain part is no longer left out because a hidden HTML
+  part repeats it. Such consecutive parts are now filtered one by one, so an
+  unclosed comment or hidden container in one part cannot swallow the next, and
+  hidden characters of a plain part are counted once. Parts joined as plain text
+  after such a replacement are one blank line apart. `ParsedEmail` has a new
+  `sequential_body_segments` field holding these parts as sent.
 - Hidden-text HTML pre-check (`may_contain_hidden_html`) now detects negative
   later components in `margin` shorthand declarations (for example
   `margin: 0 -9999px` or `margin: 0 calc(...)`), overlapping color declarations

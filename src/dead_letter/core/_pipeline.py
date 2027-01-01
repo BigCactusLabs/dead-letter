@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Literal, cast
 from urllib.parse import unquote
 
 from dead_letter.core._hidden_stats import HiddenTextStats
-from dead_letter.core._html_parser import parse_html
+from dead_letter.core._html_parser import drop_foreign_raw_text, parse_html
 from dead_letter.core._paths import resolve_path
 from dead_letter.core.attachments import (
     MAX_EMBEDDED_INLINE_IMAGE_BYTES,
@@ -44,6 +44,9 @@ from dead_letter.core._unicode_hidden import (
 from dead_letter.core.mime import (
     CandidateChangedError,
     _UNADDRESSABLE_RE,
+    _comparable_text,
+    _join_other_texts,
+    _plain_text_as_html,
     NotRegularFileError,
     _open_regular_file,
     is_appledouble_sidecar,
@@ -76,6 +79,7 @@ from dead_letter.core.types import (
     ParsedEmail,
     RenderedMarkdown,
     ReportPart,
+    SequentialBodySegment,
     StrippedImage,
     ThreadedContent,
     ThreadMode,
@@ -1648,6 +1652,203 @@ def _convert_error_metadata(exc: Exception) -> tuple[str | None, bool | None, bo
     return None, None, None
 
 
+def _filter_body_html(
+    html: str,
+    options: ConvertOptions,
+    hidden_text_stats: HiddenTextStats | None,
+    *,
+    preserve_cid_images: bool,
+) -> tuple[str, list[StrippedImage], set[str]]:
+    """Remove hidden elements and noise images from raw HTML, before sanitization."""
+    if hidden_text_stats is not None:
+        # Hidden-element removal, image filtering and sanitization can each
+        # drop tags and merge adjacent text nodes; isolate interlinear
+        # annotation delimiters to their source text nodes before any filter
+        # mutates the tree.
+        html = isolate_annotation_groups(html)
+    if html and (options.strip_signature_images or options.strip_tracking_pixels):
+        # Share the image filter's parse when the cheap pre-check says hidden
+        # text may be present; otherwise the hidden-text pass costs no parse.
+        share_tree = hidden_text_stats is not None and may_contain_hidden_html(html)
+        return filter_images_with_remaining_cids(
+            html,
+            strip_signature_images=options.strip_signature_images,
+            strip_tracking_pixels=options.strip_tracking_pixels,
+            hidden_text_stats=hidden_text_stats if share_tree else None,
+            preserve_cid_images=preserve_cid_images,
+        )
+    if html and hidden_text_stats is not None:
+        html = strip_hidden_html(html, hidden_text_stats)
+    return html, [], set()
+
+
+def _clean_sanitized_html(sanitized: str, hidden_text_stats: HiddenTextStats | None) -> str:
+    """Remove invisible characters from sanitized HTML.
+
+    After sanitization so entity-encoded characters are decoded first; cleaned
+    as a tree, so context never crosses a block or a tag and escaped text stays
+    text. Re-sanitized whenever that changes the HTML.
+    """
+    cleaned = clean_html(sanitized, hidden_text_stats)
+    return sanitize_html(cleaned) if cleaned != sanitized else sanitized
+
+
+@dataclass(slots=True)
+class _SequentialBody:
+    """Consecutive body parts after filtering, each part cleaned on its own.
+
+    ``html`` is ready to render; ``uncleaned_html`` still has the invisible
+    characters of its ``cid:`` references. ``plain_text`` is set when a plain
+    alternative replaced an HTML branch and no visible HTML is left.
+    """
+
+    html: str
+    uncleaned_html: str
+    plain_text: str | None
+    branch_fallback: bool
+    stripped_images: list[StrippedImage]
+    remaining_cids: set[str]
+
+
+def _needs_segment_resolution(segments: tuple[SequentialBodySegment, ...], options: ConvertOptions) -> bool:
+    """Whether what is shown of the parts depends on what filtering leaves visible."""
+    if not segments:
+        return False
+    if options.strip_hidden_text and any(segment.kind == "plain" for segment in segments):
+        return True
+    # One alternative around the whole body is the ordinary whole-body fallback.
+    whole_body = segments[0].alternative is not None and len({s.alternative for s in segments}) == 1
+    return not whole_body and any(segment.fallback_plain for segment in segments)
+
+
+def _visible_html_content(filtered: str, cleaned: str, *, strip_hidden: bool) -> tuple[bool, str, str]:
+    """Whether a reader sees anything of one HTML part, and its text in two spellings.
+
+    ``filtered`` is the part before sanitization and ``cleaned`` the part as
+    rendered. A document title is no body content, though the sanitizer keeps
+    its text. The first text is that of the rendered part, the second that of
+    the source, where a tag the sanitizer drops still separates words.
+    """
+    tree = parse_html(filtered)
+    body = tree.body
+    source_text = body.text(separator=" ") if body is not None else ""
+    if body is not None and tree.head is not None and tree.head.css_first("title") is not None:
+        drop_foreign_raw_text(tree, filtered)
+        cleaned = sanitize_html(body.html or "")
+        if strip_hidden:
+            cleaned = _clean_sanitized_html(cleaned, None)
+    shown = parse_html(cleaned)
+    text = shown.body.text(separator=" ") if shown.body is not None else ""
+    visible = bool(text.strip()) or any(
+        (img.attributes.get(name) or "").strip() for img in shown.css("img") for name in ("src", "alt")
+    )
+    return visible, text, source_text
+
+
+def _resolve_sequential_body(
+    parsed: ParsedEmail,
+    options: ConvertOptions,
+    hidden_text_stats: HiddenTextStats | None,
+    *,
+    preserve_cid_images: bool,
+) -> _SequentialBody:
+    """Filter each consecutive body part on its own and choose what is shown, in MIME order.
+
+    A ``multipart/alternative`` branch with nothing visible left is replaced by
+    its ``text/plain`` alternative. A plain part that repeats the visible text
+    of an HTML part is a mislabelled alternative and is left out.
+    """
+    segments = parsed.sequential_body_segments
+
+    def clean_plain(text: str) -> str:
+        if hidden_text_stats is None:
+            return text
+        found = HiddenTextStats()
+        cleaned = clean_text(text, found, context="body")
+        # The caller counts what it removes from ``text_body``, which holds the
+        # plain parts. Only a recovered part missing there is counted here.
+        if found.count and text not in parsed.text_body:
+            hidden_text_stats.count += found.count
+            hidden_text_stats.reasons.update(found.reasons)
+        return cleaned
+
+    stripped_images: list[StrippedImage] = []
+    plain_parts: dict[int, str] = {}
+    html_parts: dict[int, tuple[str, str, bool, set[str]]] = {}
+    rendered_texts: set[str] = set()
+    source_texts: dict[str, set[str]] = {}
+    visible_branches: set[int] = set()
+    for index, segment in enumerate(segments):
+        if segment.kind == "plain":
+            plain_parts[index] = clean_plain(segment.text)
+            if segment.alternative is not None and plain_parts[index].strip():
+                visible_branches.add(segment.alternative)
+            continue
+        if not segment.text.strip():
+            html_parts[index] = "", "", False, set()
+            continue
+        filtered, stripped, cids = _filter_body_html(
+            segment.text, options, hidden_text_stats, preserve_cid_images=preserve_cid_images,
+        )
+        stripped_images.extend(stripped)
+        sanitized = sanitize_html(filtered)
+        cleaned = _clean_sanitized_html(sanitized, hidden_text_stats) if hidden_text_stats is not None else sanitized
+        visible, text, source_text = _visible_html_content(
+            filtered, cleaned, strip_hidden=hidden_text_stats is not None,
+        )
+        html_parts[index] = sanitized, cleaned, visible, cids
+        if visible:
+            rendered_texts.add(_comparable_text(text))
+            source_texts.setdefault(_comparable_text(source_text), set()).add("".join(text.split()).casefold())
+            if segment.alternative is not None:
+                visible_branches.add(segment.alternative)
+
+    def repeats_html(text: str) -> bool:
+        comparable = _comparable_text(text)
+        # The source spelling counts only if all of it is rendered too.
+        return comparable in rendered_texts or "".join(text.split()).casefold() in source_texts.get(comparable, ())
+
+    # Each shown part as (kind, text to render, HTML with its cid: references as sent).
+    shown: list[tuple[str, str, str]] = []
+    remaining_cids: set[str] = set()
+    branch_fallback = False
+    any_visible_html = False
+    for index, segment in enumerate(segments):
+        if segment.kind == "plain":
+            text = plain_parts[index]
+            if text.strip() and not repeats_html(text):
+                shown.append(("plain", text, ""))
+            continue
+        sanitized, cleaned, visible, cids = html_parts[index]
+        any_visible_html = any_visible_html or visible
+        if not visible and segment.fallback_plain and segment.alternative not in visible_branches:
+            text = clean_plain(segment.fallback_plain)
+            if text.strip():
+                if segment.alternative is not None:
+                    visible_branches.add(segment.alternative)
+                branch_fallback = True
+                shown.append(("plain", text, ""))
+                continue
+        remaining_cids |= cids
+        if cleaned.strip():
+            shown.append(("html", cleaned, sanitized))
+
+    return _SequentialBody(
+        html="\n".join(
+            text if kind == "html" else sanitize_html(_plain_text_as_html(text)) for kind, text, _source in shown
+        ),
+        uncleaned_html="\n".join(source for kind, _text, source in shown if kind == "html"),
+        plain_text=(
+            _join_other_texts([text for kind, text, _source in shown if kind == "plain"])
+            if branch_fallback and not any_visible_html
+            else None
+        ),
+        branch_fallback=branch_fallback,
+        stripped_images=stripped_images,
+        remaining_cids=remaining_cids,
+    )
+
+
 def _build_pipeline_snapshot(
     source: Path,
     options: ConvertOptions,
@@ -1686,25 +1887,22 @@ def _build_pipeline_snapshot(
     remaining_cids: set[str] = set()
     # Hidden-text stats carry a count and reason labels only, never content.
     hidden_text_stats = HiddenTextStats() if options.strip_hidden_text else None
-    if hidden_text_stats is not None and filtered_html_body:
-        # Hidden-element removal, image filtering and sanitization can each
-        # drop tags and merge adjacent text nodes; isolate interlinear
-        # annotation delimiters to their source text nodes before any filter
-        # mutates the tree.
-        filtered_html_body = isolate_annotation_groups(filtered_html_body)
-    if filtered_html_body and (options.strip_signature_images or options.strip_tracking_pixels):
-        # Share the image filter's parse when the cheap pre-check says hidden
-        # text may be present; otherwise the hidden-text pass costs no parse.
-        share_tree = hidden_text_stats is not None and may_contain_hidden_html(filtered_html_body)
-        filtered_html_body, stripped_images, remaining_cids = filter_images_with_remaining_cids(
-            filtered_html_body,
-            strip_signature_images=options.strip_signature_images,
-            strip_tracking_pixels=options.strip_tracking_pixels,
-            hidden_text_stats=hidden_text_stats if share_tree else None,
-            preserve_cid_images=preserve_cid_images,
+    # Consecutive parts are filtered one by one when what is shown depends on it.
+    sequential: _SequentialBody | None = None
+    if _needs_segment_resolution(parsed.sequential_body_segments, options):
+        sequential = _resolve_sequential_body(
+            parsed, options, hidden_text_stats, preserve_cid_images=preserve_cid_images,
         )
-    elif filtered_html_body and hidden_text_stats is not None:
-        filtered_html_body = strip_hidden_html(filtered_html_body, hidden_text_stats)
+        if parsed.selected_body_kind != "html" and not sequential.branch_fallback:
+            sequential = None  # every HTML part was blank: an ordinary plain body
+    if sequential is not None:
+        filtered_html_body = sequential.html
+        stripped_images = sequential.stripped_images
+        remaining_cids = sequential.remaining_cids
+    elif filtered_html_body:
+        filtered_html_body, stripped_images, remaining_cids = _filter_body_html(
+            filtered_html_body, options, hidden_text_stats, preserve_cid_images=preserve_cid_images,
+        )
     if hidden_text_stats is not None and parsed.text_body:
         cleaned_text_body = clean_text(parsed.text_body, hidden_text_stats, context="body")
         cleaned_fallback_text = (
@@ -1758,7 +1956,11 @@ def _build_pipeline_snapshot(
     # Sanitize the filtered HTML once here; downstream helpers that consume this
     # exact unmodified string pass already_sanitized=True. Reconstructed or
     # mutated HTML fragments must keep already_sanitized=False.
-    sanitized_html_body = sanitize_html(filtered_html_body) if filtered_html_body else filtered_html_body
+    # The parts of a sequential body are already sanitized and cleaned.
+    if sequential is not None:
+        sanitized_html_body: str | None = sequential.uncleaned_html
+    else:
+        sanitized_html_body = sanitize_html(filtered_html_body) if filtered_html_body else filtered_html_body
     if hidden_text_stats is not None:
         # The HTML pass cleans each ``cid:`` reference with identifier rules;
         # outer Content-IDs get the same rules so inline images still resolve,
@@ -1777,13 +1979,15 @@ def _build_pipeline_snapshot(
             stripped_cids = {clean_identifier(cid) for cid in stripped_cids} - {
                 clean_identifier(cid) for cid in remaining_cids
             }
-    if hidden_text_stats is not None and sanitized_html_body:
-        # After sanitization so entity-encoded characters are decoded first;
-        # cleaned as a tree, so context never crosses a block or a tag and
-        # escaped text stays text. Re-sanitize whenever it changes the HTML.
-        cleaned_html_body = clean_html(sanitized_html_body, hidden_text_stats)
-        if cleaned_html_body != sanitized_html_body:
-            sanitized_html_body = sanitize_html(cleaned_html_body)
+    if sequential is not None:
+        sanitized_html_body = sequential.html
+    elif hidden_text_stats is not None and sanitized_html_body:
+        sanitized_html_body = _clean_sanitized_html(sanitized_html_body, hidden_text_stats)
+
+    # A plain alternative replaced an HTML branch. Without visible HTML beside it
+    # the body takes the plain-text path below.
+    branch_fallback = sequential is not None and sequential.branch_fallback
+    sequential_plain_text = sequential.plain_text if sequential is not None else None
 
     raw_html: str | None = None
     threaded: ThreadedContent | None = None
@@ -1793,9 +1997,10 @@ def _build_pipeline_snapshot(
 
     # A body that is only one pre of text is a plain-text message in an HTML
     # wrapper: it takes the plain-text path below, given the pre text.
-    pre_text = pre_only_text(sanitized_html_body or "") if parsed.selected_body_kind == "html" else None
+    render_html_body = parsed.selected_body_kind == "html" and sequential_plain_text is None
+    pre_text = pre_only_text(sanitized_html_body or "") if render_html_body else None
 
-    if parsed.selected_body_kind == "html" and pre_text is None:
+    if render_html_body and pre_text is None:
         try:
             threaded, raw_html, html_context = _threaded_content_from_conversation(
                 parsed,
@@ -1813,8 +2018,11 @@ def _build_pipeline_snapshot(
                 parsed,
                 segmentation_path=html_context["segmentation_path"],
                 client_hint=html_context["client_hint"],
-                confidence=html_context["confidence"],
-                warnings=html_warnings,
+                confidence="low" if branch_fallback else html_context["confidence"],
+                fallback_used="empty_visible_html_plain_text_fallback" if branch_fallback else None,
+                warnings=(
+                    [_empty_visible_html_fallback_warning(), *html_warnings] if branch_fallback else html_warnings
+                ),
             )
 
     if threaded is None:
@@ -1835,7 +2043,12 @@ def _build_pipeline_snapshot(
         path_b_cid_tag = ""
         path_b_slot_map: dict[str, str] = {}
 
-        if pre_text is not None:
+        if sequential_plain_text is not None:
+            diagnostics_selected_body = "html"
+            text_for_threading = sequential_plain_text
+            if options.include_raw_html and parsed.selected_body_kind == "html":
+                raw_html = sanitized_html_body
+        elif pre_text is not None:
             text_for_threading = pre_text
             raw_html = sanitized_html_body if options.include_raw_html else None
         elif parsed.selected_body_kind == "html":
@@ -1982,6 +2195,14 @@ def _build_pipeline_snapshot(
             client_hint = "generic"
             confidence = "medium"
             fallback_used = None
+
+        if branch_fallback:
+            confidence = "low"
+            if fallback_used != "html_failure_plain_text_fallback":
+                fallback_used = "empty_visible_html_plain_text_fallback"
+            warning = _empty_visible_html_fallback_warning()
+            if warning not in diagnostics_warnings:
+                diagnostics_warnings.append(warning)
 
         if threading_source_kind == "html":
             threaded = _html_markdown_zones(
@@ -2225,7 +2446,11 @@ def _attached_message_section(
         reports.attached_empty_html_fallbacks[0] = prev_fallbacks
         return None
     if diagnostics is not None:
-        if diagnostics.get("fallback_used") == "empty_visible_html_plain_text_fallback":
+        # An HTML failure can take over fallback_used; the warning still says so.
+        code = "empty_visible_html_plain_text_fallback"
+        if diagnostics.get("fallback_used") == code or any(
+            warning.get("code") == code for warning in diagnostics.get("warnings") or ()
+        ):
             reports.attached_empty_html_fallbacks[0] += 1
         if hidden_text_stats is not None:
             stripped = diagnostics.get("stripped_hidden_text")

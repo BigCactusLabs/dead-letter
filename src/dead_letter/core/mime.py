@@ -22,7 +22,7 @@ from email.policy import default as _DEFAULT_POLICY
 from email.utils import collapse_rfc2231_value
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 from unicodedata import normalize
 from urllib.parse import quote
 
@@ -116,6 +116,7 @@ from dead_letter.core.types import (
     ParsedEmail,
     PartDefect,
     ReportPart,
+    SequentialBodySegment,
 )
 
 _FORWARDED_TYPES = FORWARDED_TYPES
@@ -1285,6 +1286,19 @@ def _isolated_attachments(
     return attachments
 
 
+class _HtmlAlternative(NamedTuple):
+    """A ``multipart/alternative`` whose chosen branch holds HTML beside a plain one.
+
+    ``shown`` is every part shown of the chosen branch. ``fallback_branches``
+    holds, for each other branch in order, the plain parts that stand for it.
+    """
+
+    chosen_html: list[Message]
+    sibling_plain: list[Message]
+    shown: list[Message]
+    fallback_branches: list[list[Message]]
+
+
 def _walk_top_level_entity(
     part: Message,
     *,
@@ -1293,7 +1307,7 @@ def _walk_top_level_entity(
     html_parts: list[Message],
     isolated_parts: list[Message],
     clashes: Mapping[int, _EpilogueEntity] = MappingProxyType({}),
-    html_alternatives: list[tuple[list[Message], list[Message]]] | None = None,
+    html_alternatives: list[_HtmlAlternative] | None = None,
     fallback_plain_parts: list[Message] | None = None,
 ) -> list[Message]:
     """Collect body parts; return the ones a reader is shown, in order.
@@ -1385,7 +1399,7 @@ def _walk_recovered_entity(
     plain_parts: list[Message],
     html_parts: list[Message],
     isolated_parts: list[Message],
-    html_alternatives: list[tuple[list[Message], list[Message]]] | None = None,
+    html_alternatives: list[_HtmlAlternative] | None = None,
     fallback_plain_parts: list[Message] | None = None,
 ) -> list[Message]:
     """``_walk_top_level_entity`` of an entity rebuilt from an epilogue.
@@ -1395,7 +1409,7 @@ def _walk_recovered_entity(
     """
     plain: list[Message] = []
     html_found: list[Message] = []
-    alts_local: list[tuple[list[Message], list[Message]]] = []
+    alts_local: list[_HtmlAlternative] = []
     fallback_local: list[Message] = []
     branch = _walk_top_level_entity(
         entity.message,
@@ -1409,7 +1423,7 @@ def _walk_recovered_entity(
     if entity.parser_reading is not None:
         parser_plain: list[Message] = []
         parser_html: list[Message] = []
-        alts_parser: list[tuple[list[Message], list[Message]]] = []
+        alts_parser: list[_HtmlAlternative] = []
         fallback_parser: list[Message] = []
         parser_branch = _walk_top_level_entity(
             entity.parser_reading,
@@ -1455,7 +1469,7 @@ def _shown_branches(
     content_type: str,
     branches: list[list[Message]],
     *,
-    html_alternatives: list[tuple[list[Message], list[Message]]] | None = None,
+    html_alternatives: list[_HtmlAlternative] | None = None,
     branch_plains: list[list[Message]] | None = None,
     fallback_plain_parts: list[Message] | None = None,
     branch_fallback_plains: list[list[Message]] | None = None,
@@ -1497,7 +1511,17 @@ def _shown_branches(
                 if part.get_content_subtype() == "plain"
             ]
         if chosen_html and sibling_plain:
-            html_alternatives.append((chosen_html, sibling_plain))
+            other_plains = (
+                branch_fallback_plains
+                if branch_fallback_plains is not None
+                else [[part for part in branch if part.get_content_subtype() == "plain"] for branch in branches]
+            )
+            html_alternatives.append(_HtmlAlternative(
+                chosen_html,
+                sibling_plain,
+                chosen,
+                [plains for index, plains in enumerate(other_plains) if index != chosen_index and plains],
+            ))
     if fallback_plain_parts is not None and branch_fallback_plains is not None and chosen_index is not None:
         if branch_fallback_plains[chosen_index]:
             fallback_plain_parts.extend(branch_fallback_plains[chosen_index])
@@ -1510,10 +1534,10 @@ def _shown_branches(
 
 
 def _has_empty_html_alternative(
-    html_alternatives: Sequence[tuple[list[Message], list[Message]]],
+    html_alternatives: Sequence[_HtmlAlternative],
 ) -> bool:
     """Return True if any chosen multipart/alternative HTML branch is empty while a sibling plain branch is non-empty."""
-    for chosen_html, sibling_plain in html_alternatives:
+    for chosen_html, sibling_plain, _shown, _fallbacks in html_alternatives:
         if not any(_decode_text_part(part).strip() for part in chosen_html):
             if any(_decode_text_part(part).strip() for part in sibling_plain):
                 return True
@@ -1570,7 +1594,7 @@ def _walk_reconciled(
     html_parts: list[Message],
     isolated_parts: list[Message],
     clashes: Mapping[int, _EpilogueEntity],
-    html_alternatives: list[tuple[list[Message], list[Message]]] | None = None,
+    html_alternatives: list[_HtmlAlternative] | None = None,
     fallback_plain_parts: list[Message] | None = None,
 ) -> list[Message]:
     """``_walk_top_level_entity`` over two readings of one message, branch by branch.
@@ -1814,14 +1838,19 @@ def _epilogue_chunk_texts(
     chunk: list[dict[str, Any]],
     found: dict[int, tuple[int, str]],
     hidden: set[int],
+    text_alternatives: list[_HtmlAlternative] | None = None,
 ) -> list[Message]:
-    return _epilogue_chunk_texts_impl(chunk, found, hidden, shown_branches=_shown_branches)
+    return _epilogue_chunk_texts_impl(
+        chunk, found, hidden,
+        shown_branches=functools.partial(_shown_branches, html_alternatives=text_alternatives),
+    )
 
 
 def _epilogue_entities(
     parsed: mailparser.MailParser,
     texts_as_sent: mailparser.MailParser | _BodyTexts | None,
     parser_message: Message | None,
+    text_alternatives: list[_HtmlAlternative] | None = None,
 ) -> list[_EpilogueEntity]:
     return _epilogue_entities_impl(
         parsed,
@@ -1830,7 +1859,7 @@ def _epilogue_entities(
         texts_by_entry=_texts_by_entry,
         positions_below_isolated=_positions_below_isolated,
         retained_parts=_retained_parts,
-        shown_branches=_shown_branches,
+        shown_branches=functools.partial(_shown_branches, html_alternatives=text_alternatives),
         build_entity=_recovered_entity,
     )
 
@@ -1882,7 +1911,7 @@ class _BodyReading:
     scoped: bool
     bounded_epilogue: int
     recovered: list[_EpilogueEntity]
-    html_alternatives: tuple[tuple[list[Message], list[Message]], ...] = ()
+    html_alternatives: tuple[_HtmlAlternative, ...] = ()
     fallback_plain_parts: tuple[Message, ...] = ()
 
 
@@ -1897,7 +1926,7 @@ def _read_body(
     plain_parts: list[Message] = []
     html_parts: list[Message] = []
     isolated: list[Message] = []
-    html_alternatives: list[tuple[list[Message], list[Message]]] = []
+    html_alternatives: list[_HtmlAlternative] = []
     fallback_plain_parts: list[Message] = []
     sinks: dict[str, Any] = {
         "plain_parts": plain_parts,
@@ -1908,14 +1937,16 @@ def _read_body(
     }
     # Epilogue entities are read only when neither tree holds them: both
     # parsers must have ended the root at the same close delimiter.
+    # Alternatives among texts that only mail-parser recovered, kept if shown.
+    text_alternatives: list[_HtmlAlternative] = []
     epilogue = (
-        _epilogue_entities(parsed, texts_as_sent, parser_message)
+        _epilogue_entities(parsed, texts_as_sent, parser_message, text_alternatives)
         if parser_message is not None and stdlib_message.epilogue == parser_message.epilogue
         else []
     )
     stdlib_isolated = _top_isolated(stdlib_message)
     parser_isolated = _top_isolated(parser_message) if parser_message is not None else []
-    clashes = _clash_entities(parsed, texts_as_sent, stdlib_message, parser_message)
+    clashes = _clash_entities(parsed, texts_as_sent, stdlib_message, parser_message, text_alternatives)
     recovered = [*epilogue, *clashes.values()]
     scoped = (
         bool(stdlib_isolated or parser_isolated)
@@ -1965,6 +1996,12 @@ def _read_body(
         )
         if merged_fallback is not None:
             fallback_plain_parts = merged_fallback
+    if text_alternatives:
+        # They come first: an alternative around one of them was recorded above.
+        shown_ids = {id(part) for part in sequence}
+        html_alternatives[:0] = [
+            found for found in text_alternatives if all(id(part) in shown_ids for part in found.shown)
+        ]
     bounded = sum(bounded_header_count(entity.message) for entity in recovered)
     if not scoped:
         return _BodyReading(
@@ -2057,6 +2094,44 @@ def _compose_sequential_body(sequence: list[Message]) -> str | None:
     return "\n".join(
         text if subtype == "html" else _plain_text_as_html(text) for subtype, text in segments
     )
+
+
+def _sequential_body_segments(
+    sequence: list[Message], html_alternatives: Sequence[_HtmlAlternative],
+) -> tuple[SequentialBodySegment, ...]:
+    """The consecutive body parts as sent, with the plain text each HTML branch replaces.
+
+    Empty for a single part or only text/plain. Blank parts are left out, unless
+    a plain alternative stands for them. Which parts are visible is only known
+    after hidden text and images are filtered, so nothing is resolved here.
+    """
+    if len(sequence) < 2 or not any(part.get_content_subtype() == "html" for part in sequence):
+        return ()
+    shown_ids = {id(part) for part in sequence}
+    branches: dict[int, tuple[int, str]] = {}
+    # Inner alternatives come first. An inner fallback already keeps the branch
+    # around it visible, so a part belongs to one alternative at most.
+    for number, alternative in enumerate(html_alternatives):
+        members = [id(part) for part in alternative.shown]
+        if any(member not in shown_ids or member in branches for member in members):
+            continue
+        for plains in reversed(alternative.fallback_branches):
+            fallback = "\n".join(_decode_text_part(part) for part in plains)
+            if fallback.strip():
+                branches.update((member, (number, fallback)) for member in members)
+                break
+    segments: list[SequentialBodySegment] = []
+    for part in sequence:
+        text = _decode_text_part(part)
+        number, fallback = branches.get(id(part), (None, None))
+        if part.get_content_subtype() == "html":
+            if text.strip() or fallback is not None:
+                segments.append(SequentialBodySegment("html", text, fallback, number))
+        elif text.strip():
+            segments.append(SequentialBodySegment("plain", text, None, number))
+    if len(segments) < 2 or not any(segment.kind == "html" for segment in segments):
+        return ()
+    return tuple(segments)
 
 
 def _join_other_texts(texts: list[str]) -> str:
@@ -2465,6 +2540,7 @@ def _clash_entities(
     texts_as_sent: mailparser.MailParser | _BodyTexts | None,
     message: Message,
     parser_message: Message | None,
+    text_alternatives: list[_HtmlAlternative] | None = None,
 ) -> dict[int, _EpilogueEntity]:
     """The multiparts mail-parser rebuilt because their own boundary closed an enclosing one.
 
@@ -2504,7 +2580,8 @@ def _clash_entities(
         same_types = [node.get_content_type() for node in root.walk()] == [entry.get("content_type") for entry in chunk]
         entities[id(nodes[parent])] = _recovered_entity(
             root, wire, sources, chunk, retained,
-            texts=[] if same_types else _epilogue_chunk_texts(chunk, found, below), at_root=False,
+            texts=[] if same_types else _epilogue_chunk_texts(chunk, found, below, text_alternatives),
+            at_root=False,
         )
     return entities
 
@@ -3450,6 +3527,7 @@ def parse_eml_bytes(
         empty_html_alternative=empty_html_alternative,
         empty_html_only=empty_html_only,
         fallback_text_body=fallback_text_body,
+        sequential_body_segments=_sequential_body_segments(body_sequence, reading.html_alternatives),
         raw_header_metadata=(
             _header_metadata(stdlib_message, strip_hidden_text=clean_header_metadata)
             if include_header_metadata and _embedded_depth == 0 else None

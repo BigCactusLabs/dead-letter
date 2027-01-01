@@ -7,7 +7,7 @@ from copy import deepcopy
 from dataclasses import InitVar, dataclass, field, fields, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, TypedDict, cast
+from typing import Any, Literal, TypedDict, cast
 
 from dead_letter.core._paths import resolve_path
 from dead_letter.core.presets import BARE_FLAGS, PRESET_NAMES, PRESETS, resolve_preset_flags
@@ -218,6 +218,22 @@ class PartDefect:
     severity: str
 
 
+@dataclass(frozen=True, slots=True)
+class SequentialBodySegment:
+    """One body part of a message whose body is several consecutive parts.
+
+    ``alternative`` numbers the ``multipart/alternative`` whose chosen branch
+    holds the part; the parts of that branch share the number. ``fallback_plain``
+    is the ``text/plain`` representation of the whole branch. It is set on the
+    branch's HTML parts only, and applies when nothing in the branch is visible.
+    """
+
+    kind: Literal["plain", "html"]
+    text: str
+    fallback_plain: str | None = None
+    alternative: int | None = None
+
+
 @dataclass(slots=True)
 class ParsedEmail:
     """Result of MIME parsing before content normalization."""
@@ -252,6 +268,9 @@ class ParsedEmail:
     empty_html_alternative: bool = field(default=False, kw_only=True)
     empty_html_only: bool = field(default=False, kw_only=True)
     fallback_text_body: str | None = field(default=None, kw_only=True)
+    # The consecutive body parts in MIME order, as sent, when there are several
+    # and one is HTML (or stands for a text/plain alternative). Empty otherwise.
+    sequential_body_segments: tuple[SequentialBodySegment, ...] = field(default=(), kw_only=True)
     # Structured address and threading headers with a "truncated" flag, still to be
     # cleaned value by value. None on an attached message and unless asked for.
     raw_header_metadata: dict[str, Any] | None = field(default=None, kw_only=True)
