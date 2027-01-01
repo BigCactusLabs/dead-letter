@@ -1489,3 +1489,92 @@ def test_malformed_name_of_a_property(name: bytes) -> None:
     assert_part_unreadable(head + sized(name) + struct.pack("<i", 1))
     for good in ("Keywords\0", "", "\U0001f600\0"):
         PropertyStream(memoryview(head + sized(good.encode("utf-16-le")) + struct.pack("<i", 1)), CompoundBudget())
+
+
+# Round 2 delta review regressions (T-R2-1..T-R2-6).
+
+
+def test_shared_limit_activates_before_excess_recursive_parses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """T-R2-1: forwards must not be parsed past 16 and then re-parsed."""
+    from dead_letter.core import mime as mime_mod
+
+    orig = mime_mod.parse_eml_bytes
+    calls = 0
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(mime_mod, "parse_eml_bytes", counted)
+    branches = [
+        forward(eml(*(forward(eml(subject=f"B{i}{j}")) for j in range(9)), subject=f"A{i}"))
+        for i in range(2)
+    ]
+    output = run(eml(part(SIMPLE), *branches))
+    assert "msg_embedded_limit_exceeded" in codes(output)
+    assert shown(output.markdown).count("## Attached message") == 16
+    # Exactly 16 admitted recursive forward parses (no 36-parse double pass).
+    assert calls == 16
+
+
+def test_over_limit_encoded_forward_still_activates_limit_and_lists_direct_container_files() -> None:
+    """T-R2-2: an encoded 17th forward with the only container emits limit warning and lists its files."""
+    encoded_last = part(eml(part(SIMPLE), subject="Last"), "message/rfc822", "last.eml")
+    raw = eml(*(forward(eml(body=f"F{i}", subject=f"F{i}")) for i in range(16)), encoded_last)
+    output = run(raw)
+    assert "msg_embedded_limit_exceeded" in codes(output)
+    assert "report.txt" in output.attachments
+    assert shown(output.markdown).count("## Attached message") == 16
+
+
+def test_non_message_object_and_ole_render_kind_beat_conflicting_methods() -> None:
+    """T-R2-3: IID_ISTORAGE object with method 1 and OLE render data with method 2 stay OLE."""
+    data = tnef(file("winmail.dat", SIMPLE, {0x3705: 1, 0x3701: obj(IID_ISTORAGE, b"x")}))
+    output = run(eml(part(data)))
+    assert "msg_ole_attachment_skipped" in codes(output)
+    assert "report.txt" not in output.attachments
+    assert payloads(output) == {"winmail.dat": data}
+
+    ref_ole = tnef(file("link.doc", None, {0x3705: 2, 0x370D: r"\\server\share\link.doc"}, kind=2))
+    ref_output = run(eml(part(ref_ole)))
+    assert codes(ref_output) == ["msg_ole_attachment_skipped"]
+
+
+def test_hidden_only_html_in_embedded_smime_falls_back_to_signed_body_under_strip_hidden() -> None:
+    """T-R2-4: hidden-only MAPI HTML falls back to clear-signed S/MIME when strip_hidden_text=True."""
+    signed_mime = (
+        b'Content-Type: multipart/signed; protocol="application/pkcs7-signature"; boundary="s"\r\n\r\n'
+        b'--s\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSigned text.\r\n'
+        b'--s\r\nContent-Type: application/pkcs7-signature\r\n\r\nsig\r\n--s--\r\n'
+    )
+    smime_child = tnef(
+        message_class(b"IPM.Note.SMIME.MultipartSigned"),
+        props({0x0037: "Signed", 0x0C1A: "Sender of Signed", 0x1013: b"<p hidden>secret</p>"}),
+        file("smime.p7m", signed_mime, {0x370E: "multipart/signed"}),
+    )
+    raw = eml(part(tnef(embedded(smime_child))))
+    stripped = run(raw, strip_hidden_text=True)
+    assert "Signed text." in shown(stripped.markdown)
+    assert "secret" not in shown(stripped.markdown)
+    unstripped = run(raw, strip_hidden_text=False)
+    assert "secret" in shown(unstripped.markdown)
+    assert "Signed text." not in shown(unstripped.markdown)
+
+
+def test_unreadable_nested_container_emits_omission_notice_and_low_confidence() -> None:
+    """T-R2-6: unreadable nested TNEF container with empty body emits omission notice and review_recommended."""
+    data = tnef(file("inner.dat", b"damaged", {0x370E: "application/ms-tnef"}))
+    output = run(eml(part(data), body=None))
+    assert "tnef_part_unreadable" in codes(output)
+    assert "Unreadable Outlook TNEF content omitted" in shown(output.markdown)
+    assert "inner.dat" in shown(output.markdown)
+    assert output.diagnostics is not None
+    assert output.diagnostics["confidence"] == "low"
+    assert output.diagnostics["state"] == "review_recommended"
+
+    empty_nested = tnef(file("empty.dat", tnef(), {0x370E: "application/ms-tnef"}))
+    empty_out = run(eml(part(empty_nested), body=None))
+    assert "Unreadable Outlook TNEF content omitted" in shown(empty_out.markdown)
+    assert empty_out.diagnostics is not None and empty_out.diagnostics["state"] == "review_recommended"
+

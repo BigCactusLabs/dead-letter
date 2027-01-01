@@ -510,6 +510,11 @@ class ParsedEmail:
     # when nothing of the message's own body is visible with its options.
     tnef_info: TnefInfo | None = field(default=None, kw_only=True)
     tnef_bodies: list[TnefBody] = field(default_factory=list, kw_only=True, repr=False)
+    # Deferred S/MIME handoff for an IPM.Note.SMIME message whose MAPI body candidates
+    # are option-dependent (e.g. hidden-only HTML); invoked only if none show visibly.
+    _tnef_smime_fallback: Callable[[], ParsedEmail | None] | None = field(
+        default=None, kw_only=True, repr=False, compare=False,
+    )
     # What each container listed here gave, for the message around this attached one.
     _tnef_occurrences: list[TnefOccurrence] = field(default_factory=list, kw_only=True, repr=False)
     # What the body does not show, in document order.

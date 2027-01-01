@@ -2354,6 +2354,20 @@ def _with_tnef_body(
                 tnef_info=None if info is None else replace(info, body_fallback=source),
                 _source_resolved=True,
             ), stripped_images, notices
+    if parsed._tnef_smime_fallback is not None and (smime_parsed := parsed._tnef_smime_fallback()) is not None:
+        if hidden_text_stats is not None:
+            hidden_text_stats.count += found.count
+            hidden_text_stats.reasons |= found.reasons
+        merged_defects = _with_body_defects(parsed)
+        seen_codes = {defect.code for defect in merged_defects}
+        merged_defects.extend(defect for defect in smime_parsed.defects if defect.code not in seen_codes)
+        return replace(
+            smime_parsed,
+            source=parsed.source,
+            attachment_ref=parsed.attachment_ref,
+            defects=merged_defects,
+            _source_resolved=True,
+        ), stripped_images, notices
     notices += [OmissionNotice("tnef_unreadable", body.attachment) for body in parsed.tnef_bodies if body.damaged]
     return replace(parsed, defects=_with_body_defects(parsed), _source_resolved=True), [], notices
 

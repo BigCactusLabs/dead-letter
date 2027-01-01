@@ -385,10 +385,11 @@ tnef:
   body_fallback: html
 ```
 
-In a bundle the names are those of the written files, collision suffix included, also
-when an equal file is beside them. They are spelled exactly as in `attachments`: a
-character that `strip_hidden_text` removes from header values but that is part of the
-file name, such as a soft hyphen, stays. An
+In a bundle (and in `convert_bytes()` or `convert_stream()` with
+`include_attachment_payloads=True`), `tnef` names are those of the collision-safe
+written files matching `attachment_files` (such as `a-2.txt`), while `attachments`
+keeps the declared names without collision suffixes. Characters that remain part of
+the file name, such as a soft hyphen, stay unchanged in both fields. An
 inline image removed with a signature is not listed. TNEF parts of an attached
 message are not in the outer `tnef`, but their warnings are in the outer diagnostics,
 those found only when its section is rendered included.

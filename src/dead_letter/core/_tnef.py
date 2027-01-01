@@ -24,6 +24,7 @@ from dead_letter.core._mapi import (
     ATTACH_NONE,
     ATTACH_STORAGE,
     BodySource,
+    MapiAttachment,
     MapiMessage,
     add_defects,
     attachment_from_properties,
@@ -322,6 +323,7 @@ class _Container:
     message: MapiMessage
     damaged: bool = False  # The message properties, which can hold a body.
     legacy_text: str | None = None
+    attachment: AttachmentRef | None = None
     nested: list[_Container] = field(default_factory=list)
 
     def bodies(self, budget: CompoundBudget) -> list[TnefBody]:
@@ -331,10 +333,17 @@ class _Container:
                 html=message.html_body, text=message.text_body, legacy_text=each.legacy_text,
                 rtf=message.rtf_compressed if isinstance(message.rtf_compressed, bytes) else None,
                 codepage=message.codepage, internet_codepage=message.internet_codepage,
-                budget=budget, damaged=each.damaged,
+                budget=budget, damaged=each.damaged, attachment=each.attachment,
             )
             for each in (self, *self.nested) for message in (each.message,)
         ]
+
+
+def _damaged_nested(file: MapiAttachment, data: bytes, content_type: str) -> _Container:
+    """Placeholder body record for an unreadable nested TNEF container (T-R2-6)."""
+    name = _sanitize_attachment_filename(file.filename or file.display_name)
+    ref = AttachmentRef(content_type, name, hashlib.sha256(data).digest()) if name else None
+    return _Container(MapiMessage(), damaged=True, attachment=ref)
 
 
 def _first(current: memoryview | None, found: memoryview) -> memoryview:
@@ -425,10 +434,10 @@ class TnefReader:
                 ATTACH_EMBEDDED_MESSAGE if is_message else ATTACH_BY_VALUE if object_data is None else ATTACH_STORAGE
             )
         is_other_object = (
-            attachment.method == ATTACH_EMBEDDED_MESSAGE and object_data is not None and not is_message
+            attachment.method not in ATTACH_BY_REFERENCE and object_data is not None and not is_message
         )
-        if is_other_object or (record.is_ole and attachment.method not in ATTACH_BY_REFERENCE):
-            # Either sign of an OLE object wins over a method that says otherwise.
+        if is_other_object or record.is_ole:
+            # Either sign of an OLE object wins over a method that says otherwise (T-R2-3).
             attachment.method = ATTACH_STORAGE
         if attachment.method == ATTACH_EMBEDDED_MESSAGE:
             self._read_embedded(message, data if object_data is None else object_data[_GUID_BYTES:])
@@ -504,15 +513,18 @@ class TnefReader:
             if not is_tnef:
                 if file.is_container:
                     add_defects(message.defects, [mapi_defect("tnef_part_unreadable")])
+                    container.nested.append(_damaged_nested(file, data, content_type))
                 continue
             try:
                 with self._budget.enter_depth():
                     inner = self.read(memoryview(data), message.codepage)
             except CompoundBudgetError as exc:
                 add_defects(message.defects, [mapi_defect(_limit_code(exc))])
+                container.nested.append(_damaged_nested(file, data, content_type))
                 continue
             except TnefFormatError:
                 add_defects(message.defects, [mapi_defect("tnef_part_unreadable")])
+                container.nested.append(_damaged_nested(file, data, content_type))
                 continue
             message.attachments += inner.message.attachments
             message.embedded_messages += inner.message.embedded_messages
@@ -661,6 +673,10 @@ class _AttachedContainers:
                 embedded: ParsedEmail | None = entry.get("_embedded_message")
                 if embedded is not None:
                     waiting[owner], embedded._tnef_occurrences = embedded._tnef_occurrences, []
+                refused: list[TnefOccurrence] | None = entry.get("_refused_tnef_occurrences")
+                if refused:
+                    waiting.setdefault(owner, []).extend(refused)
+                    entry["_refused_tnef_occurrences"] = []
 
         attached = [place for place in data if place in owners]
         digests = {place: hashlib.sha256(data[place] or b"").digest() for place in attached}
@@ -789,8 +805,18 @@ def add_tnef_content(
             _name_container(message, ref)
             parsed.embedded_messages.append(message)
         _merge_content_ids(parsed, known_ids, inner)
+        # Bind nested damaged-container refs to the exact identity-tracked TnefFile ref
+        # already recorded in part_refs so collision-safe naming resolves it cleanly (T-R2-6).
+        by_key = {
+            (item.attachment.content_type, item.attachment.filename, item.attachment.digest): item.attachment
+            for item in files
+        }
         for body in content.bodies:
-            body.attachment = ref
+            if body.attachment is not None:
+                key = (body.attachment.content_type, body.attachment.filename, body.attachment.digest)
+                body.attachment = by_key.get(key, body.attachment)
+            else:
+                body.attachment = ref
             parsed.tnef_bodies.append(body)
 
     for place, entry in enumerate(entries):

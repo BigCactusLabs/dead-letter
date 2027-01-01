@@ -702,8 +702,8 @@ _ENTITY_FIELD_RE = re.compile(rb"^([!-9;-~]{1,70}):([^\n]*(?:\n[ \t][^\n]*)*)", 
 _BARE_CR_RE = re.compile(rb"\r(?!\n)")
 
 
-def _smime_attachment(msg: MapiMessage) -> MapiAttachment | None:
-    """The only attachment of a signed or encrypted message that has no readable MAPI body."""
+def _smime_candidate(msg: MapiMessage) -> MapiAttachment | None:
+    """The single S/MIME attachment of a message without an eagerly resolved MAPI body."""
     if not msg.message_class.strip().upper().startswith("IPM.NOTE.SMIME") or msg.body_source != "none":
         return None
     if len(msg.attachments) != 1 or msg.embedded_messages:
@@ -713,6 +713,14 @@ def _smime_attachment(msg: MapiMessage) -> MapiAttachment | None:
     is_smime = content_type in _SMIME_TYPES or content_type == "multipart/signed"
     is_smime = is_smime or attachment.filename.strip().lower().endswith(".p7m")
     if attachment.method != ATTACH_BY_VALUE or attachment.data is None or not is_smime:
+        return None
+    return attachment
+
+
+def _smime_attachment(msg: MapiMessage) -> MapiAttachment | None:
+    """The only attachment of a signed or encrypted message that has no readable MAPI body."""
+    attachment = _smime_candidate(msg)
+    if attachment is None:
         return None
     return None if any(True for body in msg.tnef_bodies for _candidate in body.candidates()) else attachment
 
@@ -802,13 +810,14 @@ def mapi_to_parsed_email(
             return False
         return True
 
-    smime = _smime_attachment(msg)
-    if smime is not None:
+    def parse_smime_attachment(target: MapiAttachment, *, at_depth: int) -> ParsedEmail | None:
         try:
-            entity = _smime_entity(smime.read(), _content_type(smime))
+            entity = _smime_entity(target.read(), _content_type(target))
         except MsgFormatError:
-            pass  # Listed and reported as an ordinary attachment below.
-        else:
+            return None
+        prev_depth = budget.depth
+        budget.depth = at_depth
+        try:
             parsed = parse_eml_bytes(
                 headers.wire() + b"MIME-Version: 1.0\r\n" + entity,
                 source=source,
@@ -817,18 +826,32 @@ def mapi_to_parsed_email(
                 include_calendar_parts=include_calendar_parts,
                 include_header_metadata=include_header_metadata,
                 clean_header_metadata=clean_header_metadata,
-                _embedded_depth=budget.depth,
+                _embedded_depth=at_depth,
                 _admit_embedded=admit_embedded,
                 _container_budget=budget,
                 _source_resolved=True,
             )
-            msg.body_source = "smime"
-            for body in msg.tnef_bodies:  # Read above, and not passed on.
-                add_defects(defects, body.defects)
-            parsed.subject, parsed.sender, parsed.date = headers.subject, headers.sender, headers.date
-            parsed.headers = headers.values
-            parsed.defects = [*defects, *parsed.defects]
-            return parsed
+        finally:
+            budget.depth = prev_depth
+        msg.body_source = "smime"
+        for body in msg.tnef_bodies:  # Read above, and not passed on.
+            add_defects(defects, body.defects)
+        parsed.subject, parsed.sender, parsed.date = headers.subject, headers.sender, headers.date
+        parsed.headers = headers.values
+        parsed.defects = [*defects, *parsed.defects]
+        return parsed
+
+    smime = _smime_attachment(msg)
+    if smime is not None and (smime_parsed := parse_smime_attachment(smime, at_depth=budget.depth)) is not None:
+        return smime_parsed
+
+    deferred_smime_attachment = _smime_candidate(msg) if smime is None and msg.tnef_bodies else None
+    deferred_smime_depth = budget.depth
+    deferred_smime_fallback = (
+        (lambda att=deferred_smime_attachment, depth=deferred_smime_depth: parse_smime_attachment(att, at_depth=depth))
+        if deferred_smime_attachment is not None
+        else None
+    )
 
     found = _collect_attachments(
         msg,
@@ -891,6 +914,7 @@ def mapi_to_parsed_email(
         ambiguous_inline_cids=found.ambiguous_cids,
         protected_cids=frozenset(found.protected_cids),
         tnef_bodies=msg.tnef_bodies,
+        _tnef_smime_fallback=deferred_smime_fallback,
         raw_header_metadata=(
             _header_metadata(
                 BytesParser(policy=MAIL_POLICY).parsebytes(headers.wire(), headersonly=True),
