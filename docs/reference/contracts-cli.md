@@ -94,11 +94,16 @@ included. Everything else in it is ignored, including `.eml` files outside
 `cur/` and `new/`.
 
 - `--input-format maildir` requires a Maildir: another directory fails with
-  `input_unusable`. `--input-format eml` converts the `.eml` and `.emlx` files of
+  `input_unusable`. So does a directory that cannot be inspected well enough to
+  tell whether it is a Maildir; it is never converted as a plain directory
+  instead. `--input-format eml` converts the `.eml` and `.emlx` files of
   the directory instead. With `--stdout` the option exits `2`. With an input that
   is not a directory it is refused with `input_format_unsupported`, exit `1`.
 - Notes go to `--output`, always a directory, or to `<dir>.markdown` beside the
-  Maildir. `--report` writes its file there too, never into the mailbox.
+  Maildir. `--report` writes its file there too, never into the mailbox. If that
+  directory was replaced during the run, or the report name is not a regular
+  file, no report is written and the run fails with `report_write_failed`, also
+  with `--dry-run`.
 - `--output` at or inside the Maildir is refused with `output_inside_source`, and
   an existing file with `output_unusable`.
 - `--delete-eml` is refused with `delete_eml_unsupported`, also with `--dry-run`.
@@ -309,11 +314,13 @@ The error object is one line:
 | `invalid_path` | A path argument is invalid or names an unknown home directory |
 | `mbox_options_unsupported` | MBOX or archive option with `.eml`, `.emlx` or directory input |
 | `archive_options_unsupported` | `--mbox-member` or `--mbox-staging-dir` with a flat `.mbox` |
-| `delete_eml_unsupported` | `--delete-eml` with an `.mbox` or archive |
+| `input_format_unsupported` | `--input-format` with an input that is not a directory |
+| `delete_eml_unsupported` | `--delete-eml` with an `.mbox`, archive or Maildir |
 | `delete_partial_emlx_unsupported` | `--delete-eml` with a `.partial.emlx` file as the input |
 | `mbox_resume_unsupported` | `--mbox-resume` with `--dry-run` or compressed input |
-| `output_unusable` | `--output` cannot hold the requested report |
-| `input_unusable` | The input is not a readable `.eml` or `.emlx` file or directory |
+| `output_inside_source` | `--output` is the source Maildir or a path inside it |
+| `output_unusable` | `--output` cannot hold the requested report, or is not a directory with a Maildir input |
+| `input_unusable` | The input is not a readable `.eml` or `.emlx` file or directory, or not a Maildir with `--input-format maildir` |
 | `mbox_import_failed` | The import could not run, for example because of an invalid limit (including numeric worker limits, and `--mbox-workers` out of range or above 1 without `--mbox-timeout`), invalid `--output`, or unrecognized archive failure |
 | `mbox_budget_unsupported` | A requested [worker limit](mbox-workers.md) is not supported on this platform |
 | `report_write_failed` | The report could not be written; converted files are kept |
@@ -329,11 +336,14 @@ stdout JSON result as an archive-fatal entry (`archive_fatal: true`,
 The exit status of `convert` is the same with and without `--json`:
 
 - `0` — success
-- `1` — a conversion failed, or the run was refused or could not finish
+- `1` — a conversion failed, or the run was refused or could not finish. Refusals
+  include `--input-format` with an input that is not a directory, and a Maildir
+  with `--delete-eml` or with `--output` inside it
 - `2` — invalid arguments, such as an unknown `--preset`, an abbreviated flag or
   an `--mbox-workers` value that is neither an integer nor `auto`,
-  or a contradictory combination: `--stdout` with `--output`, `--delete-eml`,
-  `--report`, `--dry-run`, `--json` or an MBOX option, or `-` without `--stdout`.
+  or a contradictory combination: `--stdout` with `--output`, `--input-format`,
+  `--delete-eml`, `--report`, `--dry-run`, `--json` or an MBOX option, or `-`
+  without `--stdout`.
   The error is plain text on stderr, also with `--json`
 - `130` — Ctrl-C
 

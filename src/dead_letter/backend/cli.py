@@ -9,12 +9,13 @@ import os
 import re
 import stat
 import sys
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
 from time import monotonic
-from typing import Any, BinaryIO, Literal, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal, cast
 
 from dead_letter import __version__
 from dead_letter.backend.filesystem import (
@@ -27,6 +28,9 @@ from dead_letter.backend.filesystem import (
 from dead_letter.core.presets import PRESET_NAMES, resolve_preset_flags
 from dead_letter.core.report import ReportEntry, build_report, write_report
 from dead_letter.core.types import BundleResult, ConversionOutput, ConvertOptions, ConvertResult, ThreadMode, ThreadOrder
+
+if TYPE_CHECKING:
+    from dead_letter.core.maildir import PinnedOutput
 
 SUBCOMMANDS = frozenset({"convert", "watch", "doctor", "diagnostics"})
 
@@ -406,13 +410,7 @@ def _to_core_options(args: argparse.Namespace) -> ConvertOptions:
     )
 
 
-def _report_directory(input_path: Path, output: str | Path | None, *, mode: str | None = None) -> Path:
-    if mode == "maildir":
-        # Always the notes directory, also when it is named like a .md file. A
-        # report must never go into the mailbox, so there is no fallback to it.
-        if output is None:
-            raise ValueError("a Maildir report needs the output directory")
-        return Path(output)
+def _report_directory(input_path: Path, output: str | Path | None) -> Path:
     if output is None:
         return input_path if input_path.is_dir() else input_path.parent
 
@@ -458,9 +456,14 @@ def _write_cli_report(
     options: ConvertOptions,
     results: list[ConvertResult],
     duration_ms: int,
+    pinned_output: PinnedOutput | None = None,
 ) -> Path:
-    report_dir = resolve_path(_report_directory(input_path, output, mode=mode))
-    report_dir.mkdir(parents=True, exist_ok=True)
+    if pinned_output is not None:
+        # Always the notes directory of a Maildir, also when it is named like a .md file.
+        report_dir = pinned_output.path
+    else:
+        report_dir = resolve_path(_report_directory(input_path, output))
+        report_dir.mkdir(parents=True, exist_ok=True)
     entries = [
         ReportEntry(
             source=_report_source(result, input_path=input_path, mode=mode),
@@ -487,7 +490,45 @@ def _write_cli_report(
         input_mode=mode,
         total=len(results),
     )
+    if pinned_output is not None:
+        return _write_pinned_report(report, pinned_output)
     return write_report(report, report_dir)
+
+
+def _write_pinned_report(report: dict[str, Any], output: PinnedOutput) -> Path:
+    """``write_report`` into the directory pinned before the conversion; OSError if it was replaced."""
+    target = output.path / ".dead-letter-report.json"
+    with output.open() as dir_fd:
+        try:
+            found = target.lstat() if dir_fd is None else os.stat(target.name, dir_fd=dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(found.st_mode):
+                raise OSError(f"{target.name} is not a regular file")
+        if dir_fd is None:
+            write_report(report, output.path)
+        else:
+            from dead_letter.core._pipeline import _open_collision_safe_output
+            handle, created = _open_collision_safe_output(
+                target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp"), dir_fd=dir_fd,
+            )
+            try:
+                with handle:
+                    json.dump(report, handle, ensure_ascii=False, indent=2)
+                    handle.write("\n")
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(created.name, target.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            except BaseException:
+                try:
+                    os.unlink(created.name, dir_fd=dir_fd)
+                except OSError:
+                    pass
+                raise
+        # Never name a report that went to a directory moved away meanwhile.
+        output.verify()
+    return target
 
 
 def _print_conversion_error(name: str, message: str, code: str = "conversion_error") -> None:
@@ -621,6 +662,12 @@ def _is_directory_input(path: Path) -> bool:
 def _core_is_maildir(path: Path) -> bool:
     from dead_letter.core.maildir import is_maildir
     return is_maildir(path)
+
+
+def _detect_maildir(path: Path) -> bool:
+    """Whether ``path`` is a Maildir; raises OSError when that cannot be told."""
+    from dead_letter.core.maildir import detect_maildir
+    return detect_maildir(path)
 
 
 def _refuse_maildir(args: argparse.Namespace, input_path: Path, output: Path) -> int | None:
@@ -993,9 +1040,16 @@ def _convert_input(args: argparse.Namespace) -> int:
     archive_input = _is_archive_input(input_path)
     directory_input = _is_directory_input(input_path)
     # A Maildir can itself be named like "export.mbox".
-    maildir_input = directory_input and (
-        args.input_format == "maildir" or (args.input_format is None and _core_is_maildir(input_path))
-    )
+    try:
+        maildir_input = directory_input and (
+            args.input_format == "maildir" or (args.input_format is None and _detect_maildir(input_path))
+        )
+    except OSError as exc:
+        # Never go on as a plain directory: --delete-eml would then delete from a mailbox.
+        return _print_failure(
+            args, input_path.name, f"cannot inspect the input directory: {exc.strerror or exc}", code="input_unusable",
+            hint="Make the input directory and its cur/ and new/ readable, then run again.",
+        )
     directory_format = maildir_input or (directory_input and args.input_format is not None)
     if (input_path.suffix.lower() == ".mbox" and not directory_format) or archive_input:
         if args.input_format is not None:
@@ -1052,11 +1106,17 @@ def _convert_input(args: argparse.Namespace) -> int:
                 hint="Remove --delete-eml; .partial.emlx files may be incomplete and are always preserved.",
             )
 
+    pinned_output: PinnedOutput | None = None
     if options.report and output is not None:
         # The report goes to the output directory; create it now so an unusable
         # destination is one error line before conversion, not after it.
         try:
-            resolve_path(_report_directory(input_path, output, mode=mode)).mkdir(parents=True, exist_ok=True)
+            if maildir_input:
+                from dead_letter.core.maildir import PinnedOutput
+                pinned_output = PinnedOutput(Path(output), input_path)
+                pinned_output.pin(create=True)
+            else:
+                resolve_path(_report_directory(input_path, output)).mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             return _print_failure(
                 args, input_path.name, f"--output cannot be used as a directory: {exc.strerror or exc}",
@@ -1067,6 +1127,9 @@ def _convert_input(args: argparse.Namespace) -> int:
         if maildir_input:
             results = core_convert_maildir(input_path, output=output, options=options)
         elif input_path.is_dir():
+            if not directory_input:
+                # It could not be inspected before, so it was not checked for a Maildir.
+                raise OSError(f"Cannot verify the input directory: {input_path}")
             mode = "directory"
             results = core_convert_dir(input_path, output=args.output, options=options)
         else:
@@ -1096,6 +1159,7 @@ def _convert_input(args: argparse.Namespace) -> int:
                 options=options,
                 results=results,
                 duration_ms=int((monotonic() - started_at) * 1000),
+                pinned_output=pinned_output,
             )
         except OSError as exc:
             return _print_failure(

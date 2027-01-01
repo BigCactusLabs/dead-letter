@@ -248,23 +248,30 @@ Arguments are checked at the call, also by `iter_convert_maildir()`:
 - `directory` must hold real `cur/` and `new/` directories, not symlinks or
   Windows junctions. `tmp/` is optional. A missing path raises
   `FileNotFoundError`; anything else that is not a Maildir raises `ValueError`.
-  `dead_letter.core.maildir.is_maildir(path)` makes the same check.
+  `dead_letter.core.maildir.is_maildir(path)` makes the same check, and returns
+  `False` also when the directories cannot be inspected; the conversion raises
+  that `OSError` instead.
 - `delete_eml=True` raises `ValueError`, also with `dry_run=True`.
 - `output` is a directory, by default `<directory>.markdown` beside the Maildir.
   An existing file, the Maildir itself or a path inside it raises `ValueError`.
   Directories are created only when a note is written, so a dry run creates none.
+  On a volume without inode numbers, a path that differs from the Maildir only in
+  letter case counts as inside it.
 
 Listing rules:
 
 - Every real directory below `directory` that has its own `cur/` and `new/` is a
   folder: Maildir++ names (`.Work.Projects`), nested directories
   (`Archive/2025`) and mixtures of both. Links are never followed, and `cur`,
-  `new` and `tmp` are never searched for folders. Unreadable directories are
-  skipped.
+  `new` and `tmp` are never searched for folders, also when a volume that ignores
+  case lists them as `TMP`; on a case-sensitive one that is another folder.
+  Unreadable directories are skipped.
 - Messages are the regular files directly in `cur/` and `new/`, whatever their
   names end in. `tmp/`, names that start with `.`, symlinks, FIFOs and other
-  special files are skipped, and so are the server files beside `cur/`, such as
-  `dovecot-uidlist`.
+  special files are skipped, and so are Dovecot and Courier files such as
+  `dovecot-uidlist`, `dovecot.index.log` or `maildirsize`, wherever they are. An
+  entry that cannot be inspected, for example after an I/O error, is a failed
+  result; one that vanished meanwhile is skipped.
 - The unique name of a message is its file name up to the first `:2,`, or `;2,`
   or `!2,`, which Windows and sync tools write instead. When a folder holds one
   unique name more than once, only one file is converted: one in `cur/` before
@@ -273,12 +280,20 @@ Listing rules:
   The listing is taken at the call, and `new/` is read before `cur/`, so a
   message that a mail client moves meanwhile is not lost.
 
-Each message is opened once, without following a link. A file that vanished or
-was replaced since the listing is a failed result and is not read. One failed
+Each message is opened once, without following a link at any level below
+`directory`. A file that vanished or was replaced since the listing, or whose
+folder, `cur/` or `new/` was, is a failed result and is not read. One failed
 message never ends the run. Messages are always read as RFC 5322, also when a
 name ends in `.emlx`. A message stored with gzip, bzip2, zstd, xz or LZ4, as
 Dovecot's compression plugin does, fails with
-`error_code="maildir_compressed_message"`; decompress the mailbox first.
+`error_code="maildir_compressed_message"`; decompress the mailbox first. This
+includes legacy LZ4 and streams that start with a zstd or LZ4 skippable frame.
+
+Files and directories are compared by device and inode. As with
+`iter_convert_dir()`, where a filesystem reports no inode numbers (zero), only
+the path, the device and the missing inode number are compared, so another file
+or directory put at the same path on the same device is not detected and is
+converted.
 
 In the front matter, `source` is the unique name, and `source_maildir` always
 has four keys:
@@ -301,9 +316,14 @@ Notes mirror the folders without a `cur` or `new` level
 (`Work/Projects/<subject>.md`). Each folder level follows the rules for
 attachment filenames; a folder with no usable name becomes `folder`. A note is
 named after its subject, or `message.md`, never after the source file, with
-`-2`, `-3` and so on for names already taken. A folder whose notes would land
-inside the Maildir, because `output` is a directory above it, fails message by
-message.
+`-2`, `-3` and so on for names already taken, also by a folder of the same run
+named like the note (`project.md`). A folder whose notes would land inside the
+Maildir, because `output` is a directory above it, fails message by message.
+
+`output` itself may be given as a symlink, which is resolved at the call. From
+then on, or from the first note if it does not exist yet, it must stay the same
+directory, and no directory below it may be a symlink or a Windows junction: a
+message whose note would go through one fails, and nothing is written there.
 
 Only these two functions and [`dead-letter convert`](contracts-cli.md#maildir-directories)
 read a Maildir. `convert_dir()` and `iter_convert_dir()` do not detect one and

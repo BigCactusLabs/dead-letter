@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import gzip
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -11,6 +13,7 @@ from typing import Any
 import pytest
 
 from dead_letter.backend import cli
+from dead_letter.core import maildir
 
 SEP = ";" if sys.platform == "win32" else ":"
 READ = f"1700000000.host{SEP}2,S"
@@ -228,3 +231,126 @@ def test_compressed_message(workdir: Path, capsys: pytest.CaptureFixture[str]) -
         "new/0.host: maildir_compressed_message: Compressed Maildir messages (gzip/bzip2/zstd/xz/lz4) "
         "are not supported; decompress first\n"
     )
+
+
+@pytest.fixture(params=["dir-fd", "by-path"])
+def dir_fd_mode(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    if request.param == "by-path":
+        monkeypatch.setattr(maildir, "_USE_DIR_FD", False)
+    elif not maildir._USE_DIR_FD:
+        pytest.skip("needs dir_fd support")
+
+
+def _symlink(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=target.is_dir())
+    except OSError:
+        pytest.skip("symlinks are unavailable")
+
+
+@pytest.mark.usefixtures("dir_fd_mode")
+@pytest.mark.parametrize("extra", [[], ["--dry-run"]])
+@pytest.mark.parametrize("target", ["Mail/new", "elsewhere"])
+def test_report_is_not_redirected(
+    workdir: Path, sources: list[str], capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+    extra: list[str], target: str,
+) -> None:
+    (workdir / "elsewhere").mkdir()
+    original = cli.core_convert_maildir
+
+    def convert_then_swap(*args: Any, **kwargs: Any) -> Any:
+        results = original(*args, **kwargs)
+        (workdir / "out").rename(workdir / "moved")
+        _symlink(workdir / "out", workdir / target)
+        return results
+
+    monkeypatch.setattr(cli, "core_convert_maildir", convert_then_swap)
+    assert cli.main(["convert", "Mail", "--output", "out", "--report", "--json", *extra]) == 1
+    assert _json(capsys, "err")["error_code"] == "report_write_failed"
+    assert _files(workdir / "Mail") == sources and _files(workdir / "elsewhere") == []
+    assert list(workdir.rglob(".*dead-letter-report*")) == []
+
+
+@pytest.mark.usefixtures("dir_fd_mode")
+def test_linked_report_file_is_refused(workdir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (workdir / "out").mkdir()
+    (workdir / "other.json").write_bytes(b"kept")
+    _symlink(workdir / "out" / ".dead-letter-report.json", workdir / "other.json")
+    assert cli.main(["convert", "Mail", "--output", "out", "--report", "--json"]) == 1
+    assert _json(capsys, "err")["error_code"] == "report_write_failed"
+    assert (workdir / "other.json").read_bytes() == b"kept"
+    assert _files(workdir / "out") == [".dead-letter-report.json", "Work/unread.md", "read.md"]
+
+
+@pytest.mark.usefixtures("dir_fd_mode")
+def test_failed_report_leaves_no_temporary_file(
+    workdir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise OSError(errno.EIO, os.strerror(errno.EIO))
+
+    monkeypatch.setattr(os, "replace", fail)
+    assert cli.main(["convert", "Mail", "--output", "out", "--report", "--json"]) == 1
+    assert _json(capsys, "err")["error_code"] == "report_write_failed"
+    assert _files(workdir / "out") == ["Work/unread.md", "read.md"]
+
+
+@pytest.mark.usefixtures("dir_fd_mode")
+def test_report_replaces_an_earlier_one(workdir: Path) -> None:
+    for _ in range(2):
+        assert cli.main(["convert", "Mail", "--output", "out", "--report", "--dry-run"]) == 0
+    assert _files(workdir / "out") == [".dead-letter-report.json"]
+    report = json.loads((workdir / "out" / ".dead-letter-report.json").read_text(encoding="utf-8"))
+    assert report["summary"]["total"] == 2
+
+
+@pytest.mark.parametrize("code", [errno.EIO, errno.EACCES])
+def test_detection_error_never_deletes(
+    workdir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, code: int,
+) -> None:
+    source = workdir / "Mail" / "cur" / "one.eml"
+    source.write_bytes(_raw("One"))
+    original = Path.lstat
+
+    def lstat(self: Path) -> os.stat_result:
+        if self == workdir / "Mail" / "new":
+            raise OSError(code, os.strerror(code), str(self))
+        return original(self)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    argv = ["convert", "Mail", "--delete-eml", "--output", "out"]
+    assert cli.main([*argv, "--json"]) == 1
+    assert _json(capsys, "err")["error_code"] == "input_unusable"
+    assert cli.main(argv) == 1
+    assert capsys.readouterr().err.startswith("Mail: conversion_error: cannot inspect the input directory: ")
+    assert source.exists() and not (workdir / "out").exists()
+
+
+def test_directory_that_cannot_be_inspected_at_first_is_not_plain(
+    workdir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = workdir / "Mail" / "cur" / "one.eml"
+    source.write_bytes(_raw("One"))
+    monkeypatch.setattr(cli, "_is_directory_input", lambda _path: False)
+    assert cli.main(["convert", "Mail", "--delete-eml", "--output", "out", "--json"]) == 1
+    assert _json(capsys, "err")["error_code"] == "input_unusable"
+    assert source.exists() and not (workdir / "out").exists()
+
+
+def test_uninspectable_message_fails_the_run(
+    workdir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = maildir._lstat
+
+    def lstat(path: Path, dir_fd: int | None) -> os.stat_result:
+        if path.name == READ:
+            raise OSError(errno.EIO, os.strerror(errno.EIO), path.name)
+        return original(path, dir_fd)
+
+    monkeypatch.setattr(maildir, "_lstat", lstat)
+    assert cli.main(["convert", "Mail", "--json"]) == 1
+    payload = _json(capsys)
+    assert payload["status"] == "completed_with_errors"
+    assert payload["results"][0] == {
+        "source": f"cur/{READ}", "output": None, "success": False, "error_code": "conversion_error",
+    }

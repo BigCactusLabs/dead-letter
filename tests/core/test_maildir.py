@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import bz2
+import errno
 import gzip
 import json
 import lzma
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from collections.abc import Generator
@@ -24,6 +26,7 @@ from dead_letter.core.maildir import (
     COMPRESSED_MESSAGE_ERROR,
     _folder_segments,
     _output_parts,
+    detect_maildir,
     is_maildir,
     parse_maildir_filename,
 )
@@ -33,6 +36,7 @@ SEP = ";" if sys.platform == "win32" else ":"
 TAG = "\U000e0041\U000e0042"
 RLO = "\u202e"
 
+both_modes = pytest.mark.usefixtures("dir_fd_mode")
 posix_names = pytest.mark.skipif(sys.platform == "win32", reason="needs names that Windows rejects")
 
 
@@ -82,6 +86,15 @@ def box(tmp_path: Path) -> Path:
     return _make(tmp_path.resolve() / "Mail")
 
 
+@pytest.fixture(params=["dir-fd", "by-path"])
+def dir_fd_mode(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run a test through open directories and as on a platform without them."""
+    if request.param == "by-path":
+        monkeypatch.setattr(maildir, "_USE_DIR_FD", False)
+    elif not maildir._USE_DIR_FD:
+        pytest.skip("needs dir_fd support")
+
+
 # --- detection -------------------------------------------------------------
 
 
@@ -110,6 +123,33 @@ def test_is_maildir_rejects_symlinked_directories(box: Path, tmp_path: Path, lin
 def test_is_maildir_rejects_junctions(box: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Path, "is_junction", lambda self: self.name == "new")
     assert not is_maildir(box)
+
+
+def test_detect_maildir_raises_what_leaves_the_answer_open(box: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    original = Path.lstat
+    code = errno.EIO
+
+    def lstat(self: Path) -> os.stat_result:
+        if self == box / "new":
+            raise OSError(code, os.strerror(code), str(self))
+        return original(self)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    for code in (errno.EIO, errno.EACCES, errno.ELOOP):
+        with pytest.raises(OSError, match="new"):
+            detect_maildir(box)
+        with pytest.raises(OSError, match="new"):
+            convert_maildir(box)
+        assert is_maildir(box) is False
+    for code in (errno.ENOENT, errno.ENOTDIR):
+        assert detect_maildir(box) is False
+
+
+def test_detect_maildir_on_other_paths(box: Path, tmp_path: Path) -> None:
+    _symlink(tmp_path / "loop", tmp_path / "loop")
+    assert detect_maildir(box)
+    for path in (tmp_path, tmp_path / "missing", _put(tmp_path / "file"), tmp_path / "loop"):
+        assert detect_maildir(path) is False
 
 
 def test_is_maildir_on_unusable_paths(tmp_path: Path) -> None:
@@ -154,9 +194,98 @@ def test_output_through_a_link_or_other_case_is_still_inside(box: Path, tmp_path
         iter_convert_maildir(box, output=tmp_path / "link" / "notes")
 
 
+def test_other_case_is_inside_without_inode_numbers(box: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    original = os.stat
+
+    def zero_inode(*args: Any, **kwargs: Any) -> os.stat_result:
+        info = list(original(*args, **kwargs))
+        info[1] = 0
+        return os.stat_result(info)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "stat", zero_inode)
+        found = [
+            maildir.is_inside_maildir(box.parent / name, box)
+            for name in ("MAIL", "MAIL/notes", "Mail/notes", "Mail.markdown", "Mailbox/notes", "")
+        ]
+    assert found == [True, True, True, False, False, False]
+
+
+@both_modes
+@pytest.mark.parametrize("target", ["elsewhere", "Mail/cur"])
+def test_linked_output_folder_is_refused(box: Path, tmp_path: Path, target: str) -> None:
+    _put(box / "cur" / "1", _raw("Root"))
+    _put(_make(box / ".Sent") / "cur" / "1")
+    _put(_make(box / ".Work.Deep") / "cur" / "1")
+    (tmp_path / "elsewhere").mkdir()
+    out = tmp_path / "out"
+    (out / "Work").mkdir(parents=True)
+    _symlink(out / "Sent", tmp_path / target)
+    _symlink(out / "Work" / "Deep", tmp_path / target)
+    before = _tree(box)
+    root, sent, deep = convert_maildir(box, output=out)
+    assert root.success and not sent.success and not deep.success
+    assert _tree(tmp_path / "elsewhere") == [] and _tree(box) == before
+
+
+@both_modes
+@pytest.mark.parametrize("existing", [True, False])
+@pytest.mark.parametrize("target", ["Mail/new", "elsewhere"])
+def test_output_replaced_by_a_link_during_the_run(box: Path, tmp_path: Path, existing: bool, target: str) -> None:
+    for name in "abc":
+        _put(box / "cur" / name, _raw(name))
+    (tmp_path / "elsewhere").mkdir()
+    out = tmp_path / "out"
+    if existing:
+        out.mkdir()
+    before = _tree(box)
+    results = _start(box, output=out)
+    assert next(results).success
+    out.rename(tmp_path / "moved")
+    _symlink(out, tmp_path / target)
+    assert not next(results).success
+    out.unlink()
+    (tmp_path / "moved").rename(out)
+    assert next(results).success  # The pinned directory is back.
+    assert _tree(box) == before and _tree(tmp_path / "elsewhere") == [] and _files(out) == ["a.md", "c.md"]
+
+
+@both_modes
+def test_output_replaced_before_the_first_message(box: Path, tmp_path: Path) -> None:
+    _put(box / "cur" / "1")
+    before = _tree(box)
+    out = tmp_path / "out"
+    out.mkdir()
+    replaced = _start(box, output=out)
+    linked = _start(box, output=tmp_path / "late")
+    out.rename(tmp_path / "moved")
+    out.mkdir()
+    _symlink(tmp_path / "late", box / "new")
+    result, = replaced
+    assert not result.success and "replaced during the conversion" in (result.error or "")
+    assert not next(linked).success
+    assert _tree(box) == before and _tree(out) == [] and _tree(tmp_path / "moved") == []
+
+
+@both_modes
+def test_note_does_not_take_the_name_of_a_folder(box: Path, tmp_path: Path) -> None:
+    for name in "abc":
+        _put(box / "cur" / name, _raw("Project"))
+    _put(_make(box / "Project.md") / "cur" / "1", _raw("In folder"))
+    _put(_make(box / "project-3.md" / "Sub.md") / "cur" / "1", _raw("Deep"))
+    _put(_make(box / "project-3.md") / "cur" / "1", _raw("Sub"))
+    results = convert_maildir(box, output=tmp_path / "out")
+    assert [result.error for result in results] == [None] * 6
+    assert _files(tmp_path / "out") == sorted([
+        "project-2.md", "project-4.md", "project-5.md", "Project.md/in-folder.md",
+        "project-3.md/sub-2.md", "project-3.md/Sub.md/deep.md",
+    ])
+
+
 # --- conversion ------------------------------------------------------------
 
 
+@both_modes
 def test_basic_conversion(box: Path) -> None:
     _put(box / "cur" / f"1.host{SEP}2,S", _raw("Read"))
     _put(box / "new" / "2.host", _raw("Unread"))
@@ -184,6 +313,7 @@ def test_basic_conversion(box: Path) -> None:
     assert _front_matter(results[1])["source_maildir"] == {"folder": "", "subdir": "new", "flags": [], "keywords": []}
 
 
+@both_modes
 def test_folder_layouts_are_mirrored(box: Path, tmp_path: Path) -> None:
     layouts = {
         "": ("", "root.md"),
@@ -265,6 +395,7 @@ def test_hostile_folder_names_stay_inside_the_output(box: Path, tmp_path: Path) 
     assert len(_files(out)) == len(names)
 
 
+@both_modes
 def test_output_above_the_maildir_cannot_lead_back_into_it(box: Path) -> None:
     _put(_make(box / ".Mail") / "cur" / "1")
     _put(box / "cur" / "2")
@@ -274,6 +405,66 @@ def test_output_above_the_maildir_cannot_lead_back_into_it(box: Path) -> None:
         assert root.success and not nested.success
         assert "outside the source Maildir" in (nested.error or "")
     assert _tree(box) == before
+
+
+# --- listing ---------------------------------------------------------------
+
+
+@both_modes
+def test_server_files_among_the_messages_are_skipped(box: Path) -> None:
+    names = [
+        "dovecot-uidlist", "dovecot-keywords", "dovecot-uidvalidity", "dovecot-uidvalidity.5f0c1a2b",
+        "dovecot.index", "dovecot.index.log", "dovecot.index.log.2", "dovecot.index.cache", "dovecot.index.pvt",
+        "dovecot.index.pvt.log", "dovecot.list.index", "dovecot.list.index.log", "dovecot.mailbox.log",
+        "maildirsize", "subscriptions", "courierimapuiddb", "courierimapacl", "courierpop3dsizelist",
+    ]
+    for name in names:
+        _put(box / "cur" / name)
+        _put(box / "new" / name)
+    kept = [_put(box / "cur" / "dovecot.host"), _put(box / "new" / "maildirsize.host")]
+    assert [result.source for result in convert_maildir(box)] == kept
+
+
+@both_modes
+def test_uninspectable_message_is_a_failure(box: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("a-eio", "b-denied", "c-vanished", "d-kept"):
+        _put(box / "cur" / name)
+    errors = {"a-eio": errno.EIO, "b-denied": errno.EACCES, "c-vanished": errno.ENOENT}
+    original = maildir._lstat
+
+    def lstat(path: Path, dir_fd: int | None) -> os.stat_result:
+        if path.name in errors:
+            raise OSError(errors[path.name], os.strerror(errors[path.name]), path.name)
+        return original(path, dir_fd)
+
+    monkeypatch.setattr(maildir, "_lstat", lstat)
+    results = convert_maildir(box, options=ConvertOptions(dry_run=True))
+    assert [(result.source, result.success) for result in results] == [
+        (box / "cur" / "a-eio", False), (box / "cur" / "b-denied", False), (box / "cur" / "d-kept", True),
+    ]
+    assert os.strerror(errno.EIO) in (results[0].error or "")
+
+
+def test_reserved_directories_in_another_case() -> None:
+    reserved = {"cur": (1, 10), "new": (1, 11), "tmp": (1, 12)}
+    assert maildir._is_reserved("TMP", (1, 12), reserved)
+    assert not maildir._is_reserved("TMP", (1, 99), reserved)
+    assert not maildir._is_reserved("TMP", (2, 12), reserved)
+    assert maildir._is_reserved("tmp", (1, 99), {})
+    # Without inode numbers only the name can tell.
+    reserved = {"cur": (1, 0), "tmp": (1, 0)}
+    assert maildir._is_reserved("TMP", (1, 0), reserved)
+    assert not maildir._is_reserved("NEW", (1, 0), reserved)
+    assert not maildir._is_reserved("Sent", (1, 0), reserved)
+
+
+@both_modes
+def test_upper_case_directories(tmp_path: Path) -> None:
+    box = tmp_path.resolve() / "Mail"
+    _put(_make(box / "TMP" / "Nested") / "cur" / "1")
+    ignores_case = (box / "tmp").exists()
+    _make(box, tmp=False)
+    assert len(convert_maildir(box)) == (0 if ignores_case else 1)
 
 
 # --- names, flags, duplicates and order ------------------------------------
@@ -338,7 +529,7 @@ def test_order_and_duplicates_do_not_depend_on_the_listing(
     ):
         _put(path)
     original = maildir._entry_names
-    monkeypatch.setattr(maildir, "_entry_names", lambda directory: sorted(original(directory), reverse=reverse))
+    monkeypatch.setattr(maildir, "_entry_names", lambda *args: sorted(original(*args), reverse=reverse))
     results = convert_maildir(box, options=ConvertOptions(dry_run=True))
     assert [result.source.relative_to(box).as_posix() for result in results] == [
         f"cur/0{SEP}2,S", "new/1", f"cur/2{SEP}2,S", "new/3", ".A/cur/9", "B/new/0",
@@ -350,8 +541,8 @@ def test_message_moved_to_cur_during_the_listing_is_not_lost(box: Path, monkeypa
     original = maildir._entry_names
     target = box / "cur" / f"1.host{SEP}2,S"
 
-    def move_after_first_listing(directory: Path) -> list[str]:
-        names = original(directory)
+    def move_after_first_listing(directory: Path, dir_fd: int | None = None) -> list[str]:
+        names = original(directory, dir_fd)
         if directory.name in {"cur", "new"} and not target.exists():
             (box / "new" / "1.host").rename(target)
         return names
@@ -434,6 +625,7 @@ def test_notes_are_never_named_after_the_source(box: Path) -> None:
     ])
 
 
+@both_modes
 def test_existing_notes_are_kept(box: Path, tmp_path: Path) -> None:
     _put(box / "cur" / "1")
     out = tmp_path / "out.md"
@@ -442,6 +634,7 @@ def test_existing_notes_are_kept(box: Path, tmp_path: Path) -> None:
     assert _files(out) == ["hello-there-2.md", "hello-there.md"]
 
 
+@both_modes
 def test_dry_run_creates_nothing(box: Path, tmp_path: Path) -> None:
     _put(_make(box / ".Sent") / "cur" / "1")
     before = _tree(tmp_path)
@@ -451,6 +644,7 @@ def test_dry_run_creates_nothing(box: Path, tmp_path: Path) -> None:
     assert _tree(tmp_path) == before
 
 
+@both_modes
 def test_failed_write_leaves_no_partial_note(box: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _put(box / "cur" / "1", _raw("First"))
     _put(box / "cur" / "2", _raw("Second"))
@@ -470,8 +664,8 @@ def test_failed_write_leaves_no_partial_note(box: Path, tmp_path: Path, monkeypa
             self._handle.write(text[:5])
             raise OSError(28, "No space left on device")
 
-    def open_output(target: Path) -> Any:
-        handle, created = original(target)
+    def open_output(target: Path, **kwargs: Any) -> Any:
+        handle, created = original(target, **kwargs)
         return (Full(handle) if target.stem == "first" else handle), created
 
     monkeypatch.setattr(maildir, "_open_collision_safe_output", open_output)
@@ -515,8 +709,11 @@ def test_unexpected_parser_error_is_one_failure(box: Path, monkeypatch: pytest.M
         b"\x28\xb5\x2f\xfd" + _raw(),
         lzma.compress(_raw()),
         b"\x04\x22\x4d\x18" + _raw(),
+        b"\x02\x21\x4c\x18" + _raw(),
+        b"\x50\x2a\x4d\x18\x00\x00\x00\x00\x28\xb5\x2f\xfd" + _raw(),
+        b"\x5f\x2a\x4d\x18\x01\x00\x00\x00x\x04\x22\x4d\x18" + _raw(),
     ],
-    ids=["gzip", "bzip2", "bzip2-empty", "zstd", "xz", "lz4"],
+    ids=["gzip", "bzip2", "bzip2-empty", "zstd", "xz", "lz4", "lz4-legacy", "skippable-zstd", "skippable-lz4"],
 )
 @pytest.mark.parametrize("dry_run", [True, False])
 def test_compressed_message_is_refused(box: Path, raw: bytes, dry_run: bool) -> None:
@@ -531,14 +728,24 @@ def test_compressed_message_is_refused(box: Path, raw: bytes, dry_run: bool) -> 
     assert dry_run or _files(box.parent / "Mail.markdown") == ["hello-there.md"]
 
 
-def test_header_that_resembles_bzip2_converts(box: Path) -> None:
-    _put(box / "cur" / "1", b"BZh9-Header: 1\n" + _raw())
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"BZh9-Header: 1\n" + _raw(),
+        b"BZh91AY&SY: hi\nSubject: header\n\nplain",
+        b"BZh91AY&SY : hi\r\nSubject: header\r\n\r\nplain",
+        b"P*M: 1\n" + _raw(),
+    ],
+)
+def test_header_that_resembles_a_signature_converts(box: Path, raw: bytes) -> None:
+    _put(box / "cur" / "1", raw)
     assert convert_maildir(box)[0].success
 
 
 # --- hostile trees and lazy iteration --------------------------------------
 
 
+@both_modes
 def test_symlinks_are_not_followed(box: Path, tmp_path: Path) -> None:
     outside = _make(tmp_path / "outside")
     secret = _put(outside / "cur" / "secret", _raw("Secret"))
@@ -587,6 +794,7 @@ def test_unreadable_entries(box: Path) -> None:
     assert (result.success, result.source) == (False, message)
 
 
+@both_modes
 def test_replaced_messages_are_not_read(box: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     names = ["a-replaced", "b-removed", "c-linked", "d-kept"]
     sources = [_put(box / "cur" / name) for name in names]
@@ -611,6 +819,7 @@ def test_replaced_messages_are_not_read(box: Path, tmp_path: Path, monkeypatch: 
     assert _files(tmp_path / "Mail.markdown") == ["hello-there.md"]
 
 
+@both_modes
 def test_directory_swapped_for_a_link_is_not_read(box: Path, tmp_path: Path) -> None:
     folder = _make(box / ".Sent")
     source = _put(folder / "cur" / "1")
@@ -622,19 +831,87 @@ def test_directory_swapped_for_a_link_is_not_read(box: Path, tmp_path: Path) -> 
     assert (result.success, result.source) == (False, source)
 
 
-def test_zero_inode_entries_still_convert(box: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@both_modes
+@pytest.mark.parametrize(
+    ("listed", "opened", "converts"),
+    [
+        ((12, 0), (12, 0), True),
+        ((12, 0), (21, 0), False),
+        ((12, 0), (12, 99), False),
+        ((12, 0), (21, 99), False),
+        ((12, 5), (12, 0), False),
+        ((0, 0), (12, 0), True),
+    ],
+)
+def test_identity_without_inode_numbers(
+    box: Path, monkeypatch: pytest.MonkeyPatch,
+    listed: tuple[int, int], opened: tuple[int, int], converts: bool,
+) -> None:
     _put(box / "cur" / "1")
-    original = Path.lstat
+    original = maildir._identity
+    current = [listed]
+    monkeypatch.setattr(
+        maildir, "_identity", lambda info: current[0] if stat.S_ISREG(info.st_mode) else original(info),
+    )
+    results = _start(box)
+    current[0] = opened
+    result = next(results)
+    assert result.success is converts
+    assert converts or "Cannot verify the admitted source file" in (result.error or "")
 
-    def lstat(self: Path) -> os.stat_result:
-        info = list(original(self))
-        info[1] = 0
-        return os.stat_result(info)
 
-    with monkeypatch.context() as patched:
-        patched.setattr(Path, "lstat", lstat)
-        results = _start(box)
-    assert next(results).success
+@both_modes
+@pytest.mark.parametrize("folder", ["", ".Sent"])
+def test_cur_replaced_before_it_is_listed(
+    box: Path, monkeypatch: pytest.MonkeyPatch, folder: str,
+) -> None:
+    directory = _make(box / folder) if folder else box
+    _put(directory / "tmp" / "delivering", _raw("Unfinished"))
+    original = maildir._find_folders
+
+    def find_then_swap(source_dir: Path) -> Any:
+        folders = original(source_dir)
+        (directory / "cur").rename(directory / "old")
+        _symlink(directory / "cur", directory / "tmp")
+        return folders
+
+    monkeypatch.setattr(maildir, "_find_folders", find_then_swap)
+    assert convert_maildir(box) == []
+
+
+@both_modes
+@pytest.mark.parametrize("swapped", ["cur", "parent"])
+def test_directory_replaced_before_the_message_is_read(
+    box: Path, monkeypatch: pytest.MonkeyPatch, swapped: str,
+) -> None:
+    folder = _make(box / "Archive" / "2025")
+    message = _put(folder / "cur" / "delivering")
+    _make(box / "Other" / "2025")
+    # The same file, so only the directory shows the replacement.
+    os.link(message, folder / "tmp" / "delivering")
+    os.link(message, box / "Other" / "2025" / "cur" / "delivering")
+    monkeypatch.setattr(maildir, "parse_eml_bytes", lambda *_args, **_kwargs: pytest.fail("read a replaced message"))
+    results = _start(box, options=ConvertOptions(dry_run=True))
+    if swapped == "cur":
+        (folder / "cur").rename(folder / "old")
+        _symlink(folder / "cur", folder / "tmp")
+    else:
+        (box / "Archive").rename(box / "Old")
+        _symlink(box / "Archive", box / "Other")
+    first = next(results)
+    assert (first.source, first.success) == (message, False)
+    assert "Cannot verify the admitted source file" in (first.error or "")
+
+
+@both_modes
+def test_real_directory_in_place_of_cur_is_not_read(box: Path) -> None:
+    source = _put(box / "cur" / "1")
+    results = _start(box)
+    (box / "cur").rename(box / "old")
+    (box / "cur").mkdir()
+    os.link(box / "old" / "1", source)
+    result, = results
+    assert (result.success, result.source) == (False, source)
 
 
 @pytest.mark.parametrize("how", ["break", "close"])
@@ -642,13 +919,13 @@ def test_stopping_early_leaves_the_rest(box: Path, monkeypatch: pytest.MonkeyPat
     for name in "abc":
         _put(box / "cur" / name, _raw(name))
     opened: list[str] = []
-    original = maildir._open_regular_file
+    original = maildir._open_message
 
-    def record(path: Path, **kwargs: Any) -> Any:
-        opened.append(path.name)
-        return original(path, **kwargs)
+    def record(listed: Path, dir_fd: int | None) -> Any:
+        opened.append(listed.name)
+        return original(listed, dir_fd)
 
-    monkeypatch.setattr(maildir, "_open_regular_file", record)
+    monkeypatch.setattr(maildir, "_open_message", record)
     options = ConvertOptions()
     results = _start(box, options=options)
     assert opened == [] and not (box.parent / "Mail.markdown").exists()
@@ -663,6 +940,7 @@ def test_stopping_early_leaves_the_rest(box: Path, monkeypatch: pytest.MonkeyPat
     assert opened == ["a"] and _files(box.parent / "Mail.markdown") == ["a.md"]
 
 
+@both_modes
 def test_removed_maildir_gives_one_failure_per_message(box: Path) -> None:
     _put(box / "cur" / "1")
     _put(box / "new" / "2")
