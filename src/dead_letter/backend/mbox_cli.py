@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from time import monotonic
-from typing import Any, ParamSpec
+from typing import Any, Literal, ParamSpec
 
 from dead_letter.backend._report_publish import (
     RECOVERY_INDEX as _RECOVERY_INDEX,
@@ -24,7 +24,7 @@ from dead_letter.backend.filesystem import resolve_path
 from dead_letter.core.mbox import MboxLimits, UnescapeMode
 from dead_letter.core.mbox_import import convert_mbox
 from dead_letter.core.mbox_archive import _convert_mbox_archive
-from dead_letter.core.mbox_isolation import MboxBudgetError
+from dead_letter.core.mbox_isolation import MboxBudgetError, resolve_workers
 from dead_letter.core.stream_report import StreamingReport
 from dead_letter.core.types import ConvertOptions
 
@@ -126,6 +126,7 @@ def run_mbox(
     memory_limit_mib: int | None = None,
     cpu_seconds: int | None = None,
     max_output_mib: int | None = None,
+    workers: int | Literal["auto"] = 1,
     archive_input: bool = False,
     member: str | None = None,
     staging_dir: str | None = None,
@@ -161,6 +162,7 @@ def run_mbox(
     archive_summary = {} if archive_input else None
     max_message_bytes = max_message_mib * 1024 * 1024
     max_line_bytes = 1024 * 1024
+    worker_count = 1
 
     def recovery_dict(counts: tuple[int, int, int, int]) -> dict[str, int]:
         return dict(zip(_RECOVERY_STATUSES, counts, strict=True))
@@ -227,6 +229,7 @@ def run_mbox(
         try:
             limits = MboxLimits(max_message_bytes=max_message_bytes)
             max_line_bytes = limits.max_line_bytes
+            worker_count = resolve_workers(workers, worker_mode=timeout_seconds is not None)
             convert = _convert_mbox_archive if archive_input else convert_mbox
             archive_options: dict[str, Any] = dict(member=member, staging_dir=staging_dir, archive_summary=archive_summary) if archive_input else {}
             if resume:
@@ -237,7 +240,7 @@ def run_mbox(
                 source, output=root, options=options, limits=limits,
                 unescape=unescape, bundles=bundles, timeout_seconds=timeout_seconds,
                 memory_limit_mib=memory_limit_mib, cpu_seconds=cpu_seconds, max_output_mib=max_output_mib,
-                **archive_options,
+                workers=worker_count, **archive_options,
             )) as results:
                 for item in results:
                     entry: dict[str, Any] = {"source": item.source, "output": None, "success": item.success}
@@ -326,7 +329,8 @@ def run_mbox(
                                   "timeout_seconds": timeout_seconds,
                                   "memory_limit_mib": memory_limit_mib,
                                   "cpu_seconds": cpu_seconds,
-                                  "max_output_mib": max_output_mib}
+                                  "max_output_mib": max_output_mib,
+                                  "workers": worker_count if timeout_seconds is not None else None}
                 if resume:
                     import_options.update(resume=True, recovery_counts=recovery_dict(state[5]))
                 report_path = _finish_report(

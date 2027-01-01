@@ -18,11 +18,11 @@ from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
-from typing import IO, Any, BinaryIO
+from typing import IO, Any, BinaryIO, Literal
 
 from dead_letter.core._paths import resolve_path
 from dead_letter.core.mbox import MboxFormatError, MboxLimits, UnescapeMode, _check_source, _source_signature, _raise_if_cancelled
-from dead_letter.core.mbox_import import MboxConversion, _convert_mbox, _worker_budgets
+from dead_letter.core.mbox_import import MboxConversion, _convert_mbox, _worker_settings
 from dead_letter.core.mbox_resume import StagedDigest
 from dead_letter.core.types import ConvertOptions
 
@@ -214,6 +214,7 @@ def convert_mbox_archive(
     memory_limit_mib: int | None = None,
     cpu_seconds: int | None = None,
     max_output_mib: int | None = None,
+    workers: int | Literal["auto"] = 1,
     cancel_requested: Callable[[], bool] | None = None,
     staging_check: Callable[[Path, int], None] | None = None,
     resume: bool = False,
@@ -228,7 +229,7 @@ def convert_mbox_archive(
     each copy chunk (64 KiB), including the final check; exceptions stop the import.
     When supplied it owns staging free-space policy instead of the default
     declared-member-size check.
-    Worker ``timeout_seconds`` and resource budgets behave as in ``convert_mbox``
+    Worker ``timeout_seconds``, resource budgets and ``workers`` behave as in ``convert_mbox``
     and are validated before the archive is read.
     ``resume=True`` uses the ``convert_mbox`` resume journal. Each run stages the
     member again; the journal binds the resolved archive path, the selected
@@ -238,7 +239,7 @@ def convert_mbox_archive(
         path, member=member, staging_dir=staging_dir, archive_limits=archive_limits,
         output=output, options=options, limits=limits, unescape=unescape,
         bundles=bundles, timeout_seconds=timeout_seconds, memory_limit_mib=memory_limit_mib,
-        cpu_seconds=cpu_seconds, max_output_mib=max_output_mib,
+        cpu_seconds=cpu_seconds, max_output_mib=max_output_mib, workers=workers,
         cancel_requested=cancel_requested, staging_check=staging_check, resume=resume,
     )
 
@@ -260,9 +261,9 @@ def _convert_mbox_archive(
     source = resolve_path(Path(path).expanduser())
     if conversion_options.get("resume"):
         conversion_options["container"] = source
-    # Reject invalid or unsupported worker budgets before staging any bytes.
-    _worker_budgets(*(conversion_options.get(name) for name in (
-        "timeout_seconds", "memory_limit_mib", "cpu_seconds", "max_output_mib",
+    # Reject invalid or unsupported worker settings before staging any bytes.
+    _worker_settings(*(conversion_options.get(name) for name in (
+        "timeout_seconds", "memory_limit_mib", "cpu_seconds", "max_output_mib", "workers",
     )))
     opts = conversion_options.get("options") or ConvertOptions()
     if opts.delete_eml:

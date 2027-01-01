@@ -34,7 +34,7 @@ Converts one `.eml` file or a directory of `.eml` files. With `--stdout`, a path
 be an `.mbox`, `.zip`, `.tgz` or `.tar.gz` archive; the archive options
 (`--mbox-unescape`, `--max-message-mib`, `--mbox-bundles`, `--mbox-resume`,
 `--mbox-member`, `--mbox-staging-dir`, `--mbox-timeout`, `--mbox-memory-mib`,
-`--mbox-cpu-seconds`, `--mbox-max-output-mib`) are listed with their defaults in
+`--mbox-cpu-seconds`, `--mbox-max-output-mib`, `--mbox-workers`) are listed with their defaults in
 [Gmail Takeout / MBOX](gmail-takeout.md#cli-options) and specified there, [resumable imports](mbox-resume.md)
 and [MBOX Workers](mbox-workers.md).
 
@@ -290,7 +290,7 @@ The error object is one line:
 | `mbox_resume_unsupported` | `--mbox-resume` with `--dry-run` or compressed input |
 | `output_unusable` | `--output` cannot hold the requested report |
 | `input_unusable` | The input is not a readable `.eml` file or directory |
-| `mbox_import_failed` | The import could not run, for example because of an invalid limit (including numeric worker limits), invalid `--output`, or unrecognized archive failure |
+| `mbox_import_failed` | The import could not run, for example because of an invalid limit (including numeric worker limits, and `--mbox-workers` out of range or above 1 without `--mbox-timeout`), invalid `--output`, or unrecognized archive failure |
 | `mbox_budget_unsupported` | A requested [worker limit](mbox-workers.md) is not supported on this platform |
 | `report_write_failed` | The report could not be written; converted files are kept |
 | `interrupted` | Ctrl-C ended an `.eml` or directory run, or came before an import started |
@@ -306,7 +306,8 @@ The exit status of `convert` is the same with and without `--json`:
 
 - `0` — success
 - `1` — a conversion failed, or the run was refused or could not finish
-- `2` — invalid arguments, such as an unknown `--preset` or an abbreviated flag,
+- `2` — invalid arguments, such as an unknown `--preset`, an abbreviated flag or
+  an `--mbox-workers` value that is neither an integer nor `auto`,
   or a contradictory combination: `--stdout` with `--output`, `--delete-eml`,
   `--report`, `--dry-run`, `--json` or an MBOX option, or `-` without `--stdout`.
   The error is plain text on stderr, also with `--json`

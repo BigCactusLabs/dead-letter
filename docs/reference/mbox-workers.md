@@ -30,7 +30,7 @@ with closing(convert_mbox("archive.mbox", output="markdown", timeout_seconds=30)
 
 Python callers can pass `None` to disable the option. Zero, negative values,
 booleans, NaN, and infinities are rejected. The flag is MBOX-specific; it cannot
-silently change standalone EML, MCP or web conversion. `--dry-run` also uses the
+silently change standalone EML or MCP conversion. `--dry-run` also uses the
 worker when a timeout is selected, but does not publish message files.
 `--dry-run --report` still explicitly writes the normal conversion report.
 
@@ -60,8 +60,66 @@ The parent then copies completed artifacts with the existing collision-safe
 writers. Temporary parser output is discarded on timeout or abnormal exit.
 The worker is killed and reaped before its input EML is reused or its workspace
 is removed; [precise limits](#precise-limits) covers Windows
-virtual-environment launchers. There is only one worker active for this import, with no parallel
-fan-out, shared result queue or worker pool.
+virtual-environment launchers. By default only one worker is active at a time;
+[parallel workers](#parallel-workers) are opt-in. There is never a shared result
+queue or a reused worker process.
+
+## Parallel workers
+
+Starting a fresh interpreter for every message takes most of the time of a timed
+import. `--mbox-workers` (`workers` in Python) runs several of them at once:
+
+```bash
+dead-letter convert archive.mbox --output markdown/ --report \
+  --mbox-timeout 30 --mbox-workers 4
+```
+
+```python
+convert_mbox("archive.mbox", output="markdown", timeout_seconds=30, workers="auto")
+```
+
+The value is an integer from 1 to 32, or `auto`, which uses one worker per CPU
+up to 4. The default is 1. More than one worker, or `auto`, requires
+`--mbox-timeout` (`timeout_seconds`) on every host; without it, or with a value
+out of range, the import is refused before any archive staging or output. The
+MCP tool has no such option.
+
+**Output does not depend on the count.** Files, provenance, diagnostics, errors
+and their order are those of a one-worker import.
+
+**How a batch runs.** The importer stages up to N admitted messages, each in
+its own private file, and runs one fresh worker for each at the same time. It
+waits until every worker of the batch has exited and been reaped, and removes
+the staged files. Then it publishes and yields one message at a time, in archive
+order, before it frames the next batch. So no worker runs while the caller holds
+a result, and stopping after a message leaves the later messages of its batch
+unpublished. The slowest message of a batch decides how long that batch takes.
+
+**Limits are per worker.** The timeout and every [resource
+budget](#optional-resource-budgets) apply to each worker separately. Plan for N
+times the memory, CPU and temporary disk space of one worker: with
+`--mbox-memory-mib 2048 --mbox-workers 4`, workers may use up to 8 GiB together.
+A batch also stops growing before its stored messages exceed 128 MiB
+(`DEFAULT_MAX_INFLIGHT_BYTES`). One message always runs, even if it is larger
+than that, and one more may already be staged for the next batch. This bounds the
+stored input, not what workers allocate while parsing it.
+
+**Failures.** A timeout, crash, invalid receipt or exceeded budget fails one
+message and leaves the others of its batch alone. An error that ends the import
+is reported where a one-worker import reports it:
+
+| Event | Earlier messages of the batch | Later messages of the batch |
+| --- | --- | --- |
+| A worker cannot be started, or cannot apply its budget | Finish, and are published and yielded | Stopped and discarded |
+| Malformed archive data or a resume conflict behind queued messages | Converted, published and yielded before the error | Not started |
+| Cancellation or Ctrl-C | Already yielded ones stay; all others are discarded | Stopped and discarded |
+
+On cancellation or Ctrl-C every worker of the batch is stopped, killed and
+reaped at once, and all staged files and workspaces are removed.
+
+With [`--mbox-resume`](mbox-resume.md), only the importer's own thread writes the
+journal or publishes, in archive order. The worker count is not part of the
+journal's contract, so a rerun may use another one.
 
 ## Errors and reports
 
@@ -88,6 +146,8 @@ The report stores the effective setting in `mbox_options.timeout_seconds`, with
 `null` meaning the default in-process path. Report layout and exit status are
 otherwise the same as for in-process conversion
 ([reports and exit status](gmail-takeout.md#large-archives-and-failures)).
+`mbox_options.workers` holds the number of workers used, also for `auto`, and is
+`null` in-process.
 
 **Storage transport:** a failure receipt carries
 `mbox_storage_error` when conversion catches an actual `ENOSPC`/`EDQUOT`.
@@ -105,15 +165,15 @@ worker protocol result, not proof of a particular native failure's cause.
 `convert_mbox()` and `convert_mbox_archive()` accept a thread-safe
 `cancel_requested` callback, with or without `resume=True`. The framer checks it between bounded reads and
 writes; the timed-worker supervisor polls every 100 ms and kills/reaps its
-direct child before raising `dead_letter.core.mbox.MboxCancelled`. Cancellation
+direct child, or every worker of a [parallel batch](#parallel-workers), before raising `dead_letter.core.mbox.MboxCancelled`. Cancellation
 before final publication withholds that message. Once publication starts, the
 result is yielded before another cancellation check so the caller can count
 any completed output. Close the iterator on every early exit.
 
 This does not preempt blocked OS calls or an in-process MIME conversion.
-Without a callback, existing CLI/Python callers keep their behavior. The web
-runner always supplies timed workers and the callback; the MCP tool does not
-gain cancellation implicitly. A resume run retries the record that was in
+With parallel workers the callback is also called from supervisor threads.
+Without a callback, existing CLI/Python callers keep their behavior, and the MCP
+tool does not gain cancellation implicitly. A resume run retries the record that was in
 progress. See the [core runtime contract](contracts-core.md#streaming-mbox-conversion).
 
 ## Optional resource budgets
@@ -193,8 +253,8 @@ breakaway flags. This also rejects ordinary child-process creation by the
 budgeted parser. Existing host/CI job policies remain in force: incompatible
 nested-job assignment aborts instead of retrying without enforcement. The
 parent closes the handle on launch failure, timeout, cancellation, query
-failure and normal exit. This is containment for the current single-worker
-pipeline, not a general hostile-process-tree or security-sandbox promise.
+failure and normal exit. Each [parallel worker](#parallel-workers) has its own
+job. This is containment for a pipeline of one process per message, not a general hostile-process-tree or security-sandbox promise.
 
 In a Windows virtual environment `sys.executable` can be a launcher that runs
 the real interpreter as its child, so the direct worker the parent reaps is not
@@ -324,7 +384,7 @@ dumps before importing native parsers. External crash collectors and Windows
 dump services remain host policy; this is not a universal no-dump guarantee.
 
 One fresh interpreter per message adds startup overhead and an extra output-copy
-step. In bundle mode, reserve disk space for the worker's temporary source and
+step; [parallel workers](#parallel-workers) overlap the startup, not avoid it. In bundle mode, reserve disk space for the worker's temporary source and
 attachment copies as well as final output. Worker-local allocations disappear
 with the process, but without a supported memory budget a single message can
 still exhaust host memory before its time budget expires. Do not interpret the

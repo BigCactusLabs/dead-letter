@@ -24,6 +24,7 @@ from dead_letter.core._rename import NoReplaceRenameUnavailable, rename_noreplac
 
 if TYPE_CHECKING:
     from dead_letter.core.mbox import UnescapeMode
+    from dead_letter.core.mbox_isolation import _BatchItem, _WorkerRunResult
 
 MAX_RECEIPT_BYTES = 1024 * 1024
 _HEX = re.compile(r"[0-9a-f]{64}\Z")
@@ -581,6 +582,38 @@ class ResumeJournal:
         row = self.db.execute("SELECT phase FROM records WHERE id=?", (index,)).fetchone()
         return row is not None and row[0] in ("prepared", "complete")
 
+    def peek_reusable(self, identity: dict[str, Any]) -> tuple[Path, dict[str, Any], str, int] | None:
+        """The verified result of a completed record, without changing anything.
+
+        Accepts and rejects an existing output exactly as recover() does, but
+        never publishes, syncs or writes the journal, so a record may be looked
+        at while earlier ones are still converting. None means not complete, or
+        the output is wholly missing, or needs_recovery().
+        """
+        row = self.load(identity)
+        target = self.root / self.name(identity)
+        if (
+            row is None or row["phase"] != "complete"
+            or os.path.lexists(self.stage(identity)) or not os.path.lexists(target)
+        ):
+            return None
+        if self.bundles:
+            manifest, directory_id = _bundle_snapshot(target)
+            if manifest != row["receipt"]["manifest"] or directory_id != row["receipt"]["directory_id"]:
+                raise _conflict(f"Bundle for record {identity['index']} was modified or replaced; nothing was overwritten")
+            return target / "message.md", row["receipt"], "reused", row["attempt"]
+        if _digest(target) != (row["size"], row["digest"]):
+            raise _conflict(f"Output for record {identity['index']} was modified; nothing was overwritten")
+        return target, row["receipt"], "reused", row["attempt"]
+
+    def needs_recovery(self, identity: dict[str, Any]) -> bool:
+        """Whether recover() may publish or write for this record. Read-only."""
+        row = self.load(identity)
+        return row is not None and (
+            row["phase"] == "prepared"
+            or (row["phase"] == "complete" and os.path.lexists(self.root / self.name(identity)))
+        )
+
     def recover(self, identity: dict[str, Any]) -> tuple[Path, dict[str, Any], str, int] | None:
         row = self.load(identity)
         if row is None or row["phase"] not in {"prepared", "complete"}:
@@ -705,11 +738,111 @@ def _engine_fingerprint() -> dict[str, Any]:
             "dependencies": {name: version(name) for name in dependencies}}
 
 
+def _convert_parallel(
+    journal: ResumeJournal, source: Path, label: Path, options: Any, limits: Any, *,
+    unescape: UnescapeMode, timeout: float, budgets: Any, workers: int,
+    archive: dict[str, Any] | None, provenance: Callable[[Any], dict[str, Any]],
+    cancel_requested: Callable[[], bool] | None,
+    expected_signature: tuple[int, int, int, int] | None,
+) -> Iterator[Any]:
+    """The resumable import loop for more than one worker.
+
+    Every journal write and publication happens on the consuming thread, in
+    archive order: start() for a whole batch before its workers launch, the rest
+    for one record immediately before its result is yielded. A record whose
+    recovery could write anything waits until no earlier record is pending.
+    """
+    from dead_letter.core.mbox import _frame_mbox
+    from dead_letter.core.mbox_import import MboxConversion, _convert_record
+    from dead_letter.core.mbox_isolation import (
+        _BatchItem, _WorkerJob, _convert_in_batches, _private_workspace, _publish_worker_result, _unlink_staged,
+    )
+
+    bundles = journal.bundles
+
+    def plan(record: Any, materialize: Callable[[], Path] | None, first: bool, fits: bool) -> _BatchItem | None:
+        identity = record.provenance(source)
+        locator = f"{label.name}#message-{record.index:08d}"
+        if first:
+            cached = journal.recover(identity)
+        else:
+            try:
+                cached = journal.peek_reusable(identity)
+                if cached is None and journal.needs_recovery(identity):
+                    return None
+            except (MboxResumeError, OSError, sqlite3.Error):
+                return None  # recover() reports it once the earlier records are settled.
+        if cached is not None:
+            output, receipt, outcome, attempt = cached
+            reused = MboxConversion(locator, output, True, provenance(record), receipt["diagnostics"])
+            reused.recovery = {"status": outcome, "attempt": attempt}
+            return _BatchItem(lambda _run: reused)
+        if not fits and (materialize is not None or record.path is not None):
+            return None
+        if materialize is not None:
+            # A likely hit missed: stage the EML only now.
+            record = replace(record, path=materialize())
+        retained = journal.retained_limit(identity)
+        job = None
+        if retained is not None:
+            _unlink_staged(record.path)
+        elif record.path is not None:
+            job = _WorkerJob(record, label, options, bundles, unescape, timeout, budgets, archive)
+        attempts: list[int] = []
+
+        def finish(run: _WorkerRunResult | None) -> Any:
+            if run is not None:
+                result = _publish_worker_result(run, journal.stage(identity), cancel_requested=cancel_requested)
+            elif retained is not None:
+                result = MboxConversion(locator, None, False, provenance(record), error=retained)
+            else:  # Rejected while framing; nothing is converted.
+                result = _convert_record(
+                    record, label, journal.stage(identity), options, bundles=bundles, unescape=unescape, archive=archive,
+                )
+            if result.success:
+                expected = journal.stage(identity) / journal.name(identity)
+                if bundles:
+                    expected /= "message.md"
+                if result.output != expected:
+                    raise _conflict("Converter returned an unexpected resume artifact")
+                try:
+                    journal.prepare(identity, result.diagnostics)
+                except MboxResumeError as exc:
+                    if exc.code != "mbox_resume_receipt_limit":
+                        raise
+                    # As in a serial run: withhold and fail only this record.
+                    error = {"code": exc.code, "message": exc.message, "stage": "resume"}
+                    journal.failed(identity, error)
+                    result = MboxConversion(result.source, None, False, result.mbox, error=error)
+                else:
+                    published = journal.recover(identity)
+                    assert published is not None
+                    result.output = published[0]
+            else:
+                journal.failed(identity, result.error)
+            [attempt] = attempts
+            result.recovery = {"status": "new" if attempt == 1 else "retried", "attempt": attempt}
+            return result
+
+        return _BatchItem(finish, job, begin=lambda: attempts.append(journal.start(identity)))
+
+    # Outlives the framer, as in a non-resumed parallel import.
+    with _private_workspace("dead-letter-mbox-") as staging, closing(_frame_mbox(
+        source, limits=limits, unescape=unescape, defer=journal.receipt_hint,
+        expected_signature=expected_signature, cancel_requested=cancel_requested,
+        unique_staging=True, staging_dir=Path(staging),
+    )) as frames, closing(_convert_in_batches(
+        frames, plan, workers=workers, cancel_requested=cancel_requested,
+    )) as results:
+        yield from results
+
+
 def convert_mbox_resumable(
     source: Path, root: Path, options: Any, limits: Any, *, unescape: str,
     timeout_seconds: float | None, budgets: Any, bundles: bool = False,
     archive: dict[str, Any] | None = None, container: Path | None = None,
     cancel_requested: Callable[[], bool] | None = None, staged: StagedDigest | None = None,
+    workers: int = 1,
 ) -> Iterator[Any]:
     """Implementation behind convert_mbox(resume=True); immutable MBOX only.
 
@@ -724,6 +857,9 @@ def convert_mbox_resumable(
     It replaces the full rehash only while the opened file still has the exact
     post-write identity; framing then requires that identity on its own
     descriptor. Anything else hashes every byte, as for a plain MBOX.
+
+    ``workers`` changes only how many messages convert at once, never an output,
+    so it is not part of the contract and may differ between runs.
     """
     from dead_letter.core.mbox import MboxFormatError, _frame_mbox, _raise_if_cancelled
     from dead_letter.core.mbox_import import MboxConversion, _convert_record
@@ -769,69 +905,76 @@ def convert_mbox_resumable(
         with ResumeJournal(root, contract, bundles=bundles) as journal:
             if _signature(source.stat()) != before:
                 raise _conflict("MBOX changed before framing")
-            with closing(_frame_mbox(
-                source, limits=limits, unescape=mode, defer=journal.receipt_hint,
-                expected_signature=expected_signature, **cancel_options,
-            )) as records:
-                for record, materialize in records:
-                    _raise_if_cancelled(cancel_requested)
-                    # The staged member name is fixed, so the journal identity
-                    # is stable across reruns that stage it again.
-                    identity = record.provenance(source)
-                    locator = f"{label.name}#message-{record.index:08d}"
-                    cached = journal.recover(identity)
-                    if cached is not None:
-                        output, receipt, outcome, attempt = cached
-                        result = MboxConversion(
-                            locator, output, True, provenance(record), receipt["diagnostics"],
-                        )
-                    else:
-                        if materialize is not None:
-                            # A likely hit missed: stage the EML only now.
-                            record = replace(record, path=materialize())
-                        retained = journal.retained_limit(identity)
-                        attempt = journal.start(identity)
-                        outcome = "new" if attempt == 1 else "retried"
-                        if retained is not None:
-                            journal.failed(identity, retained)
+            if timeout_seconds is not None and workers > 1:
+                yield from _convert_parallel(
+                    journal, source, label, options, limits, unescape=mode, timeout=timeout_seconds,
+                    budgets=budgets, workers=workers, archive=archive, provenance=provenance,
+                    cancel_requested=cancel_requested, expected_signature=expected_signature,
+                )
+            else:
+                with closing(_frame_mbox(
+                    source, limits=limits, unescape=mode, defer=journal.receipt_hint,
+                    expected_signature=expected_signature, **cancel_options,
+                )) as records:
+                    for record, materialize in records:
+                        _raise_if_cancelled(cancel_requested)
+                        # The staged member name is fixed, so the journal identity
+                        # is stable across reruns that stage it again.
+                        identity = record.provenance(source)
+                        locator = f"{label.name}#message-{record.index:08d}"
+                        cached = journal.recover(identity)
+                        if cached is not None:
+                            output, receipt, outcome, attempt = cached
                             result = MboxConversion(
-                                locator, None, False, provenance(record), error=retained,
-                            )
-                        elif timeout_seconds is not None and record.path is not None:
-                            result = convert_record_isolated(
-                                record, label, journal.stage(identity), options, bundles=bundles,
-                                unescape=mode, timeout=timeout_seconds, budgets=budgets,
-                                **archive_options, **cancel_options,
+                                locator, output, True, provenance(record), receipt["diagnostics"],
                             )
                         else:
-                            result = _convert_record(
-                                record, label, journal.stage(identity), options,
-                                bundles=bundles, unescape=mode, **archive_options,
-                            )
-                        if result.success:
-                            expected = journal.stage(identity) / journal.name(identity)
-                            if bundles:
-                                expected /= "message.md"
-                            if result.output != expected:
-                                raise _conflict("Converter returned an unexpected resume artifact")
-                            try:
-                                journal.prepare(identity, result.diagnostics)
-                            except MboxResumeError as exc:
-                                if exc.code != "mbox_resume_receipt_limit":
-                                    raise
-                                # One untrusted message must not stop the import:
-                                # withhold its output and fail only this record.
-                                error = {"code": exc.code, "message": exc.message, "stage": "resume"}
-                                journal.failed(identity, error)
-                                result = MboxConversion(result.source, None, False, result.mbox, error=error)
+                            if materialize is not None:
+                                # A likely hit missed: stage the EML only now.
+                                record = replace(record, path=materialize())
+                            retained = journal.retained_limit(identity)
+                            attempt = journal.start(identity)
+                            outcome = "new" if attempt == 1 else "retried"
+                            if retained is not None:
+                                journal.failed(identity, retained)
+                                result = MboxConversion(
+                                    locator, None, False, provenance(record), error=retained,
+                                )
+                            elif timeout_seconds is not None and record.path is not None:
+                                result = convert_record_isolated(
+                                    record, label, journal.stage(identity), options, bundles=bundles,
+                                    unescape=mode, timeout=timeout_seconds, budgets=budgets,
+                                    **archive_options, **cancel_options,
+                                )
                             else:
-                                published = journal.recover(identity)
-                                assert published is not None
-                                result.output = published[0]
-                        else:
-                            journal.failed(identity, result.error)
-                    result.recovery = {"status": outcome, "attempt": attempt}
-                    yield result
+                                result = _convert_record(
+                                    record, label, journal.stage(identity), options,
+                                    bundles=bundles, unescape=mode, **archive_options,
+                                )
+                            if result.success:
+                                expected = journal.stage(identity) / journal.name(identity)
+                                if bundles:
+                                    expected /= "message.md"
+                                if result.output != expected:
+                                    raise _conflict("Converter returned an unexpected resume artifact")
+                                try:
+                                    journal.prepare(identity, result.diagnostics)
+                                except MboxResumeError as exc:
+                                    if exc.code != "mbox_resume_receipt_limit":
+                                        raise
+                                    # One untrusted message must not stop the import:
+                                    # withhold its output and fail only this record.
+                                    error = {"code": exc.code, "message": exc.message, "stage": "resume"}
+                                    journal.failed(identity, error)
+                                    result = MboxConversion(result.source, None, False, result.mbox, error=error)
+                                else:
+                                    published = journal.recover(identity)
+                                    assert published is not None
+                                    result.output = published[0]
+                            else:
+                                journal.failed(identity, result.error)
+                        result.recovery = {"status": outcome, "attempt": attempt}
+                        yield result
             if _signature(source.stat()) != before:
                 raise _conflict("MBOX changed during resumed import")
     except (MboxResumeError, MboxBudgetError) as exc:

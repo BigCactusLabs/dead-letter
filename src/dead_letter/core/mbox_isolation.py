@@ -6,6 +6,7 @@ validated output after a clean exit; neither mail nor MIME objects cross a pipe.
 
 from __future__ import annotations
 
+import errno
 import json
 import math
 import os
@@ -16,9 +17,9 @@ import stat
 import subprocess
 import sys
 import threading
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from collections.abc import Callable, Generator, Iterator
+from contextlib import ExitStack, contextmanager, suppress
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
@@ -37,6 +38,11 @@ if TYPE_CHECKING:
     from dead_letter.core.types import ConvertOptions
 
 MAX_RECEIPT_BYTES = 1024 * 1024
+# Parallel mode runs up to this many fresh workers at once, in barrier batches.
+MAX_MBOX_WORKERS = 32
+_AUTO_WORKERS = 4
+# Stored message bytes of one batch. One record always runs, whatever its size.
+DEFAULT_MAX_INFLIGHT_BYTES = 128 * 1024 * 1024
 _ERROR_MESSAGES = {
     "mbox_message_timeout": "Message worker exceeded its configured time budget",
     "mbox_worker_crashed": "Message worker exited abnormally; no output published",
@@ -120,6 +126,23 @@ def validate_budgets(budgets: WorkerBudgets, *, worker_mode: bool) -> None:
                 "mbox_budget_unsupported",
                 f"the {control} budget ({field} / {flag}) is not available on {platform}",
             )
+
+
+def resolve_workers(value: int | str | None, *, worker_mode: bool) -> int:
+    """Validate a worker count before conversion and return the effective one."""
+    if value is None:
+        return 1
+    automatic = type(value) is str and value == "auto"
+    if not automatic and (type(value) is not int or not 1 <= value <= MAX_MBOX_WORKERS):
+        raise ValueError(
+            f"MBOX workers (--mbox-workers) must be an integer between 1 and {MAX_MBOX_WORKERS}, or 'auto'"
+        )
+    # "auto" needs worker mode even on a host where it resolves to one worker.
+    if not worker_mode and value != 1:
+        raise ValueError(
+            "MBOX parallel workers (workers / --mbox-workers) require worker mode (timeout_seconds / --mbox-timeout)"
+        )
+    return min(_AUTO_WORKERS, max(1, os.cpu_count() or 1)) if automatic else int(value)
 
 
 def _budget_outcome(workspace: Path, returncode: int, nonce: str) -> str | None:
@@ -471,7 +494,7 @@ _WORKSPACE_RELEASE_SECONDS = 5.0
 
 
 @contextmanager
-def _private_workspace() -> Iterator[str]:
+def _private_workspace(prefix: str = "dead-letter-worker-") -> Iterator[str]:
     """Yield a worker workspace that is removed even after a Windows kill.
 
     A killed venv launcher's interpreter dies asynchronously, and one that has
@@ -479,7 +502,7 @@ def _private_workspace() -> Iterator[str]:
     working directory and open files lock the workspace (WinError 32), so the
     removal is retried for a bounded time before failing as before.
     """
-    directory = TemporaryDirectory(prefix="dead-letter-worker-")
+    directory = TemporaryDirectory(prefix=prefix)
     try:
         yield directory.name
     finally:
@@ -494,38 +517,82 @@ def _private_workspace() -> Iterator[str]:
                 sleep(0.05)
 
 
-def convert_record_isolated(
-    record: MboxRecord, source: Path, root: Path, options: ConvertOptions, *,
-    bundles: bool, unescape: UnescapeMode, timeout: float, budgets: WorkerBudgets | None = None,
-    archive: dict[str, Any] | None = None,
-    cancel_requested: Callable[[], bool] | None = None,
-) -> MboxConversion:
+def _unlink_staged(path: Path | None) -> None:
+    """Remove one staged EML, waiting like ``_private_workspace`` on Windows."""
+    if path is None:
+        return
+    deadline = monotonic() + _WORKSPACE_RELEASE_SECONDS
+    while True:
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if sys.platform != "win32" or monotonic() >= deadline:
+                raise
+            sleep(0.05)
+
+
+@dataclass(frozen=True, slots=True)
+class _WorkerJob:
+    """Everything one worker run needs; none of it chosen by email content."""
+
+    record: MboxRecord
+    source: Path
+    options: ConvertOptions
+    bundles: bool
+    unescape: UnescapeMode
+    timeout: float
+    budgets: WorkerBudgets | None = None
+    archive: dict[str, Any] | None = None
+
+
+@dataclass(slots=True)
+class _WorkerRunResult:
+    """A finished worker run: a failed record, an error, or unpublished output.
+
+    ``conversion`` is the record's result so far, without an output path.
+    ``workspace`` is open only for a success that still has to be published.
+    ``error`` ends the import at this record; only a batch fills it in.
+    """
+
+    job: _WorkerJob
+    conversion: MboxConversion | None = None
+    workspace: ExitStack = field(default_factory=ExitStack)
+    staged_artifact_path: Path | None = None
+    error: Exception | None = None
+
+
+def _prepare_and_run_worker(
+    job: _WorkerJob, *, cancel_requested: Callable[[], bool] | None = None,
+) -> _WorkerRunResult:
+    """Run one worker and validate its receipt, without publishing anything."""
     from dead_letter.core.mbox_import import MboxConversion
 
+    record, source, archive, timeout = job.record, job.source, job.archive, job.timeout
     validate_timeout(timeout)
     _raise_if_cancelled(cancel_requested)
     locator = f"{source.name}#message-{record.index:08d}"
-    provenance = {**record.provenance(source), "unescape": unescape}
+    provenance = {**record.provenance(source), "unescape": job.unescape}
 
     if archive is not None:
         provenance["archive"] = archive["container_basename"]
         provenance["container"] = dict(archive)
 
-    budgets = budgets or WorkerBudgets()
+    budgets = job.budgets or WorkerBudgets()
 
-    def failed(code: str, message: str | None = None) -> MboxConversion:
-        return MboxConversion(locator, None, False, provenance, error={
+    def failed(code: str, message: str | None = None) -> _WorkerRunResult:
+        return _WorkerRunResult(job, MboxConversion(locator, None, False, provenance, error={
             "code": code, "stage": "worker", "message": message or _ERROR_MESSAGES[code],
-        })
+        }))
 
-    with _private_workspace() as temporary:
-        workspace = Path(temporary)
+    with ExitStack() as stack:
+        workspace = Path(stack.enter_context(_private_workspace()))
         request = workspace / "request.json"
         record_data = asdict(record)
         record_data["path"] = str(record.path)
         request.write_text(json.dumps({
             "record": record_data, "archive_name": source.name, "archive": archive,
-            "options": asdict(options), "bundles": bundles, "unescape": unescape,
+            "options": asdict(job.options), "bundles": job.bundles, "unescape": job.unescape,
         }, ensure_ascii=True), encoding="utf-8")
         try:
             # Without budgets, pass no budget arguments or nonce.
@@ -565,17 +632,280 @@ def convert_record_isolated(
             return failed("mbox_worker_invalid_result")
         if not data["success"]:
             return failed(data["error_code"])
+        stem = f"{record.index:08d}-{record.sha256[:16]}"
+        return _WorkerRunResult(
+            job, MboxConversion(locator, None, True, provenance, data["diagnostics"]),
+            workspace=stack.pop_all(),
+            staged_artifact_path=workspace / "artifacts" / (stem if job.bundles else f"{stem}.md"),
+        )
+
+
+def _publish_worker_result(
+    result: _WorkerRunResult, root: Path, *, cancel_requested: Callable[[], bool] | None = None,
+) -> MboxConversion:
+    """Publish a validated success below ``root`` and remove its workspace.
+
+    Failed records pass through. Runs on the thread that consumes the import.
+    """
+    conversion, staged = result.conversion, result.staged_artifact_path
+    assert conversion is not None
+    if staged is None:
+        return conversion
+    with result.workspace:
         # A cancelled successful worker must not publish a new partial result.
         # Once publication starts, let it finish and yield its result so caller
         # reports cannot omit a completed artifact.
         _raise_if_cancelled(cancel_requested)
-        published = None
-        if not options.dry_run:
-            stem = f"{record.index:08d}-{record.sha256[:16]}"
-            staged = workspace / "artifacts" / (stem if bundles else f"{stem}.md")
+        if not result.job.options.dry_run:
             try:
-                _directory(workspace / "artifacts")
-                published = _publish(staged, root, bundles=bundles)
+                _directory(staged.parent)
+                conversion.output = _publish(staged, root, bundles=result.job.bundles)
             except (OSError, ValueError, RuntimeError):
-                return failed("mbox_publish_failed")
-        return MboxConversion(locator, published, True, provenance, data["diagnostics"])
+                conversion.success, conversion.diagnostics = False, None
+                conversion.error = {
+                    "code": "mbox_publish_failed", "stage": "worker",
+                    "message": _ERROR_MESSAGES["mbox_publish_failed"],
+                }
+        return conversion
+
+
+def convert_record_isolated(
+    record: MboxRecord, source: Path, root: Path, options: ConvertOptions, *,
+    bundles: bool, unescape: UnescapeMode, timeout: float, budgets: WorkerBudgets | None = None,
+    archive: dict[str, Any] | None = None,
+    cancel_requested: Callable[[], bool] | None = None,
+) -> MboxConversion:
+    job = _WorkerJob(record, source, options, bundles, unescape, timeout, budgets, archive)
+    return _publish_worker_result(
+        _prepare_and_run_worker(job, cancel_requested=cancel_requested), root, cancel_requested=cancel_requested,
+    )
+
+
+# Longest wait between two looks at cancel_requested while a batch runs.
+_BATCH_POLL_SECONDS = 0.05
+
+
+@dataclass(slots=True)
+class _WorkerSlot:
+    """One supervisor thread. Plain flags: an interrupted lock could deadlock a batch."""
+
+    job: _WorkerJob
+    cancelled: bool = False
+    result: _WorkerRunResult | None = None
+    # Set instead of a result when the whole batch has to stop.
+    abort: BaseException | None = None
+    thread: threading.Thread | None = None
+
+
+def _stop_slots(slots: list[_WorkerSlot]) -> BaseException | None:
+    """Stop every supervisor and wait for it, even if Ctrl-C is pressed again.
+
+    Returns the first exception a signal handler raised meanwhile.
+    """
+    interrupt: BaseException | None = None
+    while True:
+        try:
+            for slot in slots:
+                slot.cancelled = True
+            for slot in slots:
+                while slot.thread is not None and slot.thread.is_alive():
+                    slot.thread.join(_BATCH_POLL_SECONDS)
+            return interrupt
+        except BaseException as exc:
+            # Keep waiting: each supervisor ends once its worker is reaped.
+            interrupt = interrupt or exc
+
+
+def _discard_runs(runs: list[_WorkerRunResult], pending: BaseException) -> None:
+    """Remove unpublished workspaces; ``pending`` stays the reported failure.
+
+    Only an interrupt during the removal replaces it, and only after every
+    workspace was attempted.
+    """
+    interrupt: BaseException | None = None
+    for run in runs:
+        try:
+            run.workspace.close()
+        except BaseException as exc:
+            pending.add_note("A private message worker workspace could not be removed")
+            if not isinstance(exc, Exception):
+                interrupt = interrupt or exc
+    if interrupt is not None and isinstance(pending, (Exception, GeneratorExit)):
+        raise interrupt
+
+
+def _run_worker_batch(
+    jobs: list[_WorkerJob], *, cancel_requested: Callable[[], bool] | None = None,
+) -> list[_WorkerRunResult]:
+    """Run one fresh worker per job at the same time and wait for all of them.
+
+    Results are in job order, with nothing published. An archive-fatal error is
+    the last result: workers after it are stopped and their output is discarded,
+    while earlier ones finish. Cancellation or an interrupt stops every worker.
+    Either way no worker or supervisor thread is alive when this ends.
+    """
+    if len(jobs) == 1:
+        try:
+            return [_prepare_and_run_worker(jobs[0], cancel_requested=cancel_requested)]
+        except MboxCancelled:
+            raise
+        except Exception as exc:
+            return [_WorkerRunResult(jobs[0], error=exc)]
+
+    slots = [_WorkerSlot(job) for job in jobs]
+
+    def stop_after(position: int) -> None:
+        for later in slots[position + 1:]:
+            later.cancelled = True
+
+    def supervise(position: int) -> None:
+        slot = slots[position]
+        try:
+            slot.result = _prepare_and_run_worker(
+                slot.job,
+                cancel_requested=lambda: slot.cancelled or (cancel_requested is not None and cancel_requested()),
+            )
+        except BaseException as exc:
+            if isinstance(exc, Exception) and not isinstance(exc, MboxCancelled):
+                slot.result = _WorkerRunResult(slot.job, error=exc)
+                stop_after(position)
+            elif not slot.cancelled:  # Otherwise this is only the requested stop.
+                slot.abort = exc
+                stop_after(-1)
+
+    try:
+        # An interrupt inside Thread.start() could hide a started thread.
+        with _signals_held():
+            for position, slot in enumerate(slots):
+                slot.thread = threading.Thread(
+                    target=supervise, args=(position,), name=f"dead-letter-worker-{slot.job.record.index}",
+                )
+                try:
+                    slot.thread.start()
+                except RuntimeError:
+                    # Like a worker that cannot be launched: fatal at this record.
+                    slot.result = _WorkerRunResult(slot.job, error=OSError(
+                        errno.EAGAIN, "Could not start a message worker supervisor",
+                    ))
+                    stop_after(position)
+                    break
+        for slot in slots:
+            while slot.thread is not None and slot.thread.is_alive():
+                slot.thread.join(_BATCH_POLL_SECONDS)
+                _raise_if_cancelled(cancel_requested)
+        for slot in slots:
+            if slot.abort is not None:
+                raise slot.abort
+        runs: list[_WorkerRunResult] = []
+        for slot in slots:
+            # Only a fatal result leaves later slots without one.
+            assert slot.result is not None
+            runs.append(slot.result)
+            if slot.result.error is not None:
+                _discard_runs([later.result for later in slots[len(runs):] if later.result], slot.result.error)
+                break
+        return runs
+    except BaseException as exc:
+        interrupt = _stop_slots(slots)
+        _discard_runs([slot.result for slot in slots if slot.result], exc)
+        if interrupt is not None and isinstance(exc, Exception):
+            raise interrupt
+        raise
+
+
+@dataclass(slots=True)
+class _BatchItem:
+    """One record's place in a batch. Both callbacks run on the consuming thread.
+
+    ``begin`` runs in archive order when the batch is dispatched. ``finish``
+    makes the record's result immediately before that result is yielded, so a
+    caller that stops early leaves later records unpublished.
+    """
+
+    finish: Callable[[_WorkerRunResult | None], MboxConversion]
+    job: _WorkerJob | None = None
+    begin: Callable[[], None] | None = None
+
+
+# (record, materialize) as framed, whether no earlier record is waiting, and
+# whether the batch has room for its bytes. None: settle earlier records first.
+_BatchPlan = Callable[[Any, "Callable[[], Path] | None", bool, bool], "_BatchItem | None"]
+
+
+def _convert_in_batches(
+    frames: Iterator[tuple[MboxRecord, Callable[[], Path] | None]], plan: _BatchPlan, *,
+    workers: int, cancel_requested: Callable[[], bool] | None = None,
+) -> Generator[MboxConversion, None, None]:
+    """Convert framed records in barrier batches of up to ``workers`` workers.
+
+    Results, and the error that ends an import, come in the order a serial import
+    gives them: an error found while a batch fills waits until the records before
+    it are yielded. No worker runs while the caller holds a result.
+    """
+    # Also bounds records that need no worker, such as empty ones.
+    max_items = max(workers * 4, 16)
+    held: tuple[MboxRecord, Callable[[], Path] | None] | None = None
+    deferred: Exception | None = None
+    finished = False
+    while not finished:
+        items: list[_BatchItem] = []
+        running = inflight = 0
+        while running < workers and len(items) < max_items:
+            _raise_if_cancelled(cancel_requested)
+            try:
+                if held is None:
+                    held = next(frames, None)
+                if held is None:
+                    finished = True
+                    break
+                record, materialize = held
+                size = record.end_offset - record.message_offset
+                fits = not running or inflight + size <= DEFAULT_MAX_INFLIGHT_BYTES
+                item = plan(record, materialize, not items, fits)
+            except MboxCancelled:
+                raise
+            except Exception as exc:
+                deferred, finished = exc, True
+                break
+            if item is None:
+                # Keep it framed, without advancing, so it can still be staged.
+                assert items, "A record can only wait for earlier ones"
+                break
+            held = None
+            items.append(item)
+            if item.job is not None:
+                running += 1
+                inflight += size
+            elif not running:
+                break  # Nothing to wait for: yield it at once.
+        for position, item in enumerate(items):
+            try:
+                if item.begin is not None:
+                    item.begin()
+            except Exception as exc:
+                deferred, finished = exc, True
+                del items[position:]
+                break
+        jobs = [item.job for item in items if item.job is not None]
+        runs: list[_WorkerRunResult] = []
+        try:
+            try:
+                if jobs:
+                    runs = _run_worker_batch(jobs, cancel_requested=cancel_requested)
+            finally:
+                for job in jobs:
+                    # The staging directory's own removal reports a stuck file.
+                    with suppress(OSError):
+                        _unlink_staged(job.record.path)
+            completed = iter(runs)
+            for item in items:
+                _raise_if_cancelled(cancel_requested)
+                run = next(completed) if item.job is not None else None
+                if run is not None and run.error is not None:
+                    raise run.error
+                yield item.finish(run)
+        except BaseException as exc:
+            _discard_runs(runs, exc)
+            raise
+    if deferred is not None:
+        raise deferred

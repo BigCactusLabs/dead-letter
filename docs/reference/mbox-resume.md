@@ -50,6 +50,11 @@ See [worker limits](mbox-workers.md) before choosing a timeout or resource budge
 The example value is not a performance recommendation. Worker crashes/timeouts
 remain per-record failures; a later resume retries failed records.
 
+`--mbox-workers` is the exception: it changes how many messages convert at once,
+not the output, so it may differ on every run. After an interruption, all messages
+of the unfinished [batch](mbox-workers.md#parallel-workers) count as started and
+are reported as `retried`.
+
 <a id="cancellation-and-compressed-input-0411"></a>
 
 ### Cancellation and compressed input
@@ -90,7 +95,7 @@ bytes match a non-resumed import of the same member.
 The journal is `output/.dead-letter-resume/journal.sqlite3`. Its versioned
 contract binds the full source SHA-256 and size, resolved source/output paths,
 conversion options, flat/bundle layout, quoting/framing policy, message/line
-limits, worker settings, Python version, dependency versions and a fingerprint
+limits, worker settings except the worker count, Python version, dependency versions and a fingerprint
 of the installed core Python sources. Editable-checkout changes invalidate reuse
 too. Do not upgrade or edit the converter halfway through an import; use a fresh
 destination for a changed contract. There is no force/ignore-mismatch switch.

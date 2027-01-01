@@ -21,6 +21,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   zero-content YAML failure stub when a conversion fails (or a `.eml` input
   starts with an MBOX postmark), because MarkItDown would otherwise fall back
   to the raw MIME text. See [Framework integrations](docs/reference/integrations.md).
+- `--mbox-workers N|auto` and the `workers` parameter of `convert_mbox()` and
+  `convert_mbox_archive()` run up to 32 timed message workers at once (`auto`: at
+  most 4). They require `--mbox-timeout` / `timeout_seconds`; the default stays
+  one worker. Every message still gets its own fresh process, and output bytes,
+  errors and result order match a one-worker import, also with `--mbox-resume`,
+  where the count may change between runs. Timeouts and resource budgets apply per
+  worker, so memory and temporary space grow with the count. Reports record it in
+  `mbox_options.workers`. See
+  [Parallel workers](docs/reference/mbox-workers.md#parallel-workers).
 
 ### Fixed
 

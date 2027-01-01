@@ -14,7 +14,7 @@ from contextlib import contextmanager, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
 from time import monotonic
-from typing import Any, BinaryIO, cast
+from typing import Any, BinaryIO, Literal, cast
 
 from dead_letter import __version__
 from dead_letter.backend.filesystem import (
@@ -229,6 +229,16 @@ def _add_formatting_flags(parser: argparse.ArgumentParser) -> None:
     formatting.add_argument("--allow-html-repair-on-panic", action="store_true")
 
 
+def _parse_mbox_workers(value: str) -> int | Literal["auto"]:
+    """Parse the form only; the importer checks the range like other worker limits."""
+    if value == "auto":
+        return "auto"
+    try:
+        return int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be an integer or 'auto'") from None
+
+
 def _add_mbox_flags(parser: argparse.ArgumentParser) -> None:
     mbox = parser.add_argument_group("MBOX & archive options")
     mbox.add_argument(
@@ -267,6 +277,11 @@ def _add_mbox_flags(parser: argparse.ArgumentParser) -> None:
     limits.add_argument(
         "--mbox-max-output-mib", type=int, default=None, metavar="MIB",
         help="MBOX worker mode: maximum size of each file a worker writes, in MiB (Linux, macOS).",
+    )
+    limits.add_argument(
+        "--mbox-workers", type=_parse_mbox_workers, default=None, metavar="N|auto",
+        help="MBOX worker mode: convert up to N messages at once, 1 to 32, or auto for at most 4 (default: 1); "
+             "the limits above apply to each worker.",
     )
 
 
@@ -541,6 +556,7 @@ def _given_mbox_flags(args: argparse.Namespace) -> list[str]:
         "--mbox-memory-mib": args.mbox_memory_mib is not None,
         "--mbox-cpu-seconds": args.mbox_cpu_seconds is not None,
         "--mbox-max-output-mib": args.mbox_max_output_mib is not None,
+        "--mbox-workers": args.mbox_workers is not None,
         "--mbox-member": args.mbox_member is not None,
         "--mbox-staging-dir": args.mbox_staging_dir is not None,
     }
@@ -915,7 +931,8 @@ def _convert_input(args: argparse.Namespace) -> int:
             unescape=args.mbox_unescape or "preserve",
             bundles=args.mbox_bundles, timeout_seconds=args.mbox_timeout,
             memory_limit_mib=args.mbox_memory_mib, cpu_seconds=args.mbox_cpu_seconds,
-            max_output_mib=args.mbox_max_output_mib, resume=args.mbox_resume,
+            max_output_mib=args.mbox_max_output_mib,
+            workers=1 if args.mbox_workers is None else args.mbox_workers, resume=args.mbox_resume,
             json_output=args.json, preset=args.preset,
         )
     if _given_mbox_flags(args):

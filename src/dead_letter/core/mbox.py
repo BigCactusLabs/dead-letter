@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import re
 import stat
 from collections.abc import Callable, Generator
-from contextlib import closing
+from contextlib import ExitStack, closing, nullcontext, suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -318,6 +319,8 @@ def _frame_mbox(
     cancel_requested: Callable[[], bool] | None = None,
     defer: Callable[[int], bool] | None = None,
     expected_signature: tuple[int, int, int, int] | None = None,
+    unique_staging: bool = False,
+    staging_dir: Path | None = None,
 ) -> Generator[tuple[MboxRecord, Callable[[], Path] | None], None, None]:
     """The ``iter_mbox`` framer, yielding ``(record, materialize)`` pairs.
 
@@ -330,6 +333,13 @@ def _frame_mbox(
     ``materialize`` is None and the record is the one ``iter_mbox`` yields.
     ``expected_signature`` (st_dev, st_ino, st_size, st_mtime_ns) must match
     the opened descriptor before any byte is framed.
+
+    By default every record reuses one staged file. With ``unique_staging`` each
+    admitted record gets its own closed ``message-<index>.eml`` that advancing
+    the iterator leaves alone, so parallel workers can read several at once; the
+    caller removes each file. ``staging_dir`` is an existing private directory
+    the caller owns. Pass it to keep staged files usable after this generator
+    ends or raises; otherwise they go with its own temporary directory.
     """
     if cancel_requested is not None and not callable(cancel_requested):
         raise ValueError("MBOX cancel_requested must be callable")
@@ -341,7 +351,9 @@ def _frame_mbox(
     if not source.is_file():
         raise ValueError(f"Expected a regular exported MBOX file: {source}")
 
-    with source.open("rb") as stream, TemporaryDirectory(prefix="dead-letter-mbox-") as temp:
+    with source.open("rb") as stream, (
+        TemporaryDirectory(prefix="dead-letter-mbox-") if staging_dir is None else nullcontext(str(staging_dir))
+    ) as temp:
         fd = stream.fileno()
         initial = os.fstat(fd)
         # Keep independent baselines: Windows stat/fstat can expose different
@@ -355,6 +367,10 @@ def _frame_mbox(
         ):
             raise MboxFormatError("MBOX changed during import; use an immutable export and rerun")
         staged = Path(temp) / "message.eml"
+
+        def unique_path(token: int) -> Path:
+            return Path(temp) / f"message-{token:08d}.eml"
+
         index = 0
         offset = 0
         line_start = True
@@ -375,11 +391,41 @@ def _frame_mbox(
         chunk_size = 0
         # Identifies the record a materialize() call may still stage.
         current = 0
-        with staged.open("wb") as output:
+        with ExitStack() as opened:
+            output: BinaryIO
+            if unique_staging:
+                # A closed placeholder: each eager record opens its own file.
+                output = io.BytesIO()
+                output.close()
+
+                def discard_partial() -> None:
+                    # Only a record still being framed has its file open.
+                    if not output.closed:
+                        output.close()
+                        with suppress(OSError):
+                            unique_path(index).unlink(missing_ok=True)
+
+                opened.callback(discard_partial)
+            else:
+                output = opened.enter_context(staged.open("wb"))
 
             def replay(begin: int, end: int, expected: str, token: int) -> Path:
                 if token != current:
                     raise RuntimeError("MBOX record can only be materialized before the iterator advances")
+                if not unique_staging:
+                    copy_record(output, begin, end, expected)
+                    return staged
+                path = unique_path(token)
+                try:
+                    with path.open("wb") as sink:
+                        copy_record(sink, begin, end, expected)
+                except BaseException:
+                    with suppress(OSError):
+                        path.unlink(missing_ok=True)
+                    raise
+                return path
+
+            def copy_record(sink: BinaryIO, begin: int, end: int, expected: str) -> None:
                 _check_source(fd, source, initial, initial_path)
                 resume_at = stream.tell()
                 try:
@@ -387,8 +433,8 @@ def _frame_mbox(
                     # Force a raw seek before replay so the digest checks the file again.
                     stream.seek(0, os.SEEK_END)
                     stream.seek(begin)
-                    output.seek(0)
-                    output.truncate()
+                    sink.seek(0)
+                    sink.truncate()
                     hasher = hashlib.sha256()
                     position, headers = begin, True
                     while position < end:
@@ -405,7 +451,7 @@ def _frame_mbox(
                             if chunk:
                                 position += len(chunk)
                                 hasher.update(chunk)
-                                output.write(_stored_lines(chunk, unescape) if unquotes else chunk)
+                                sink.write(_stored_lines(chunk, unescape) if unquotes else chunk)
                                 continue
                         # An admitted record has only complete lines within the
                         # line limit, so these reads repeat the framing reads.
@@ -415,16 +461,15 @@ def _frame_mbox(
                             raise MboxFormatError("MBOX changed during import; use an immutable export and rerun")
                         position += len(line)
                         hasher.update(line)
-                        output.write(_stored_line(line, headers, True, unescape) if unquotes else line)
+                        sink.write(_stored_line(line, headers, True, unescape) if unquotes else line)
                         if headers and line in {b"\n", b"\r\n"}:
                             headers = False
                     if hasher.hexdigest() != expected:
                         raise MboxFormatError("MBOX changed during import; use an immutable export and rerun")
-                    output.flush()
+                    sink.flush()
                 finally:
                     stream.seek(resume_at)
                 _check_source(fd, source, initial, initial_path)
-                return staged
 
             while True:
                 _raise_if_cancelled(cancel_requested)
@@ -478,24 +523,31 @@ def _frame_mbox(
                         # No header-ending blank line, so no declared body start.
                         framing = _length_fallback(unescape, index, envelope_offset)
                     if index:
-                        output.flush()
-                        _raise_if_cancelled(cancel_requested)
                         admitted = error is None and size > 0
+                        if not unique_staging:
+                            output.flush()
+                        elif not deferred:
+                            output.close()
+                            if not admitted:
+                                unique_path(index).unlink()
+                        _raise_if_cancelled(cancel_requested)
                         materialize = None
                         if deferred and admitted:
                             materialize = partial(replay, message_offset, start, digest.hexdigest(), index)
                         current = index
+                        path_staged = unique_path(index) if unique_staging else staged
                         yield MboxRecord(
                             index, envelope_offset, message_offset, start,
-                            digest.hexdigest(), staged if admitted and not deferred else None,
+                            digest.hexdigest(), path_staged if admitted and not deferred else None,
                             error or ("mbox_empty_message" if not size else None),
                             framing,
                         ), materialize
                         current = 0
                         _raise_if_cancelled(cancel_requested)
                         _check_source(fd, source, initial, initial_path)
-                        output.seek(0)
-                        output.truncate()
+                        if not unique_staging:
+                            output.seek(0)
+                            output.truncate()
                     if not fragment:
                         break
                     index += 1
@@ -508,6 +560,8 @@ def _frame_mbox(
                     lengths = _ContentLength()
                     framing = None
                     deferred = defer is not None and bool(defer(index))
+                    if unique_staging and not deferred:
+                        output = unique_path(index).open("wb")
                     chunk_size = min(_FIRST_CHUNK_BYTES, chunk_limit)
                     continue
                 if not index:

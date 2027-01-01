@@ -140,13 +140,24 @@ it under `contextlib.closing`, without collecting the archive in a list. See
 the [Takeout contract](gmail-takeout.md) for source preservation, framing,
 bundle output and reports, and [workers](mbox-workers.md) for process limits.
 
+`convert_mbox()` and `convert_mbox_archive()` accept `workers`, an integer from 1
+to 32 or `"auto"`, default `1`. Anything above 1, and `"auto"` always, requires
+`timeout_seconds`; other values and types raise `ValueError` before the archive
+is staged or an output is created. Results, their order and output bytes do not
+depend on it. Messages are converted in batches: no worker process or supervisor
+thread is alive while the caller holds a result, and a message is published
+immediately before it is yielded, so closing the iterator early leaves later
+messages unpublished. Limits apply per worker; see
+[parallel workers](mbox-workers.md#parallel-workers).
+
 `convert_mbox()`, `convert_mbox_archive()` and the lower-level `iter_mbox()`
 accept `cancel_requested`, a thread-safe zero-argument callback such as
 `threading.Event.is_set`. A true result raises
 `dead_letter.core.mbox.MboxCancelled`, rather than yielding a failed message.
 Framing checks between bounded reads and writes, including oversized-record
 drains. Timed workers poll at most every 100 ms, then kill and reap the direct
-worker before raising. Once final artifact publication begins, it finishes
+worker, or every worker of a parallel batch, before raising. With `workers`
+above 1 the callback is called from several threads. Once final artifact publication begins, it finishes
 and its result is yielded before the next cancellation check, so callers can
 account for completed output. Already yielded results remain valid.
 

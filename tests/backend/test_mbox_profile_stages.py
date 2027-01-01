@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 from collections import defaultdict
 from collections.abc import Callable
 from contextlib import closing
@@ -358,6 +359,7 @@ def test_worker_mode(tmp_path: Path) -> None:
     assert {name: worker[name]["calls"] for name in ("run_worker", "read_receipt", "publish")} == {
         "run_worker": 3, "read_receipt": 3, "publish": 3,
     }
+    assert "run_worker_batch" not in worker and document["config"]["workers"] == 1
     assert document["exclusive_stages"]["worker_subprocess_wall"]["wall_seconds"] > 0
     assert document["exclusive_stages"]["parent_publish"]["wall_seconds"] > 0
     # Stages inside the worker process are not observable, so none are claimed.
@@ -366,6 +368,52 @@ def test_worker_mode(tmp_path: Path) -> None:
     assert len(probes["samples"]) == 3 and probes["worker_launches"] == 3
     for probe in probes["samples"]:
         assert 0 < probe["dependency_import_seconds"] < probe["process_elapsed_seconds"]
+
+
+@pytest.mark.parametrize("resume", [(), ("--resume", "fresh")])
+def test_parallel_worker_mode(tmp_path: Path, resume: tuple[str, ...]) -> None:
+    document = _profile(
+        tmp_path, "--profile", "message-dense", "--messages", "5", "--mode", "worker", "--workers", "2", *resume,
+    )
+    _assert_partition(document, bench.WORKER_STAGES)
+    summary = document["summary"]
+    assert (summary["messages"], summary["succeeded"]) == (5, 5)
+    assert summary["scratch_staged_max_bytes"] > 0
+    _assert_rss(summary, worker=True)
+    worker = document["substages"]["worker"]
+    # Calls on supervisor threads are counted once each; only the batch wait is timed.
+    assert {name: item["calls"] for name, item in worker.items()} == {
+        "run_worker": 5, "read_receipt": 5, "publish": 5, "run_worker_batch": 3, "workspace_and_request": 0,
+    }
+    assert worker["run_worker_batch"]["inclusive_wall_seconds"] > 0
+    assert document["exclusive_stages"]["worker_subprocess_wall"]["wall_seconds"] > 0
+    assert document["import_probes"]["worker_launches"] == 5
+    assert document["import_probes"]["estimated_startup_share_of_worker_wall"] is None
+    assert document["config"]["workers"] == 2
+    assert any("supervisor threads" in note for note in document["notes"])
+
+
+def test_hooks_on_other_threads_are_counted_without_touching_the_timer() -> None:
+    profiler = bench.StageProfiler()
+    hooked = profiler.call(lambda: None, "inner", ("g", "inner"))
+
+    def many() -> None:
+        for _ in range(500):
+            hooked()
+
+    def wait() -> None:
+        threads = [threading.Thread(target=many) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+    with profiler.conversion():
+        profiler.call(wait, "outer", ("g", "outer"))()
+        hooked()
+    assert profiler.substages["g", "inner"].calls == 2001 and profiler.hook_calls == 2002
+    assert not profiler._stack
+    assert sum(wall for wall, _cpu in profiler.stages.values()) == pytest.approx(profiler.wall_seconds, rel=0.02)
 
 
 @pytest.mark.parametrize("bundles", [False, True])
@@ -770,6 +818,12 @@ def test_report_replaces_longer_content_and_rejects_special_files(tmp_path: Path
     ("--single-message", "--messages", "5"),
     ("--single-message", "--mode", "worker"),
     ("--profile", "html-heavy", "--worker-timeout", "nan"),
+    ("--profile", "html-heavy", "--workers", "1"),
+    ("--profile", "html-heavy", "--mode", "direct", "--workers", "2"),
+    ("--single-message", "--workers", "2"),
+    ("--profile", "html-heavy", "--mode", "worker", "--workers", "0"),
+    ("--profile", "html-heavy", "--mode", "worker", "--workers", "33"),
+    ("--profile", "html-heavy", "--mode", "worker", "--workers", "many"),
     ("--profile", "html-heavy", "--work-dir", "/no/such/directory"),
     ("--profile", "html-heavy", "--json", "/no/such/directory/out.json"),
 ])
@@ -793,3 +847,6 @@ def test_defaults() -> None:
         200, 4096, "direct", "none", "default",
     )
     assert (args.worker_timeout, args.max_message_mib, args.bundles, args.trace_memory) == (30.0, 32, False, False)
+    assert args.workers == 1
+    auto = bench.parse_args(["--profile", "message-dense", "--mode", "worker", "--workers", "auto"])
+    assert 1 <= auto.workers <= 4

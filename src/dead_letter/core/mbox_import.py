@@ -12,7 +12,7 @@ from contextlib import closing
 from dataclasses import dataclass, replace
 from email.parser import BytesParser
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from dead_letter.core._paths import resolve_path
 from dead_letter.core._pipeline import (
@@ -32,7 +32,7 @@ from dead_letter.core.render import serialize_markdown
 from dead_letter.core.types import ConvertOptions
 
 if TYPE_CHECKING:
-    from dead_letter.core.mbox_isolation import WorkerBudgets
+    from dead_letter.core.mbox_isolation import WorkerBudgets, _BatchItem, _WorkerRunResult
 
 
 def __getattr__(name: str) -> Any:
@@ -262,6 +262,7 @@ def convert_mbox(
     memory_limit_mib: int | None = None,
     cpu_seconds: int | None = None,
     max_output_mib: int | None = None,
+    workers: int | Literal["auto"] = 1,
     resume: bool = False,
     cancel_requested: Callable[[], bool] | None = None,
 ) -> Generator[MboxConversion, None, None]:
@@ -279,6 +280,12 @@ def convert_mbox(
     per-worker resource limits and require ``timeout_seconds``. A budget this
     platform cannot enforce raises ``MboxBudgetError`` before any conversion.
     They are resource limits, not filesystem or network isolation.
+
+    ``workers`` runs up to that many fresh workers at once (1 to 32, or
+    ``"auto"`` for at most 4) and requires ``timeout_seconds`` unless it is 1.
+    Results keep archive order and no worker runs while you hold one, but each
+    timeout, resource limit and temporary copy applies per worker, so totals
+    grow with the count. It may differ between resumed runs.
 
     ``resume=True`` opts into a source/options-bound journal for Markdown or
     bundles. Reuse verifies every output hash; conflicts stop without overwriting.
@@ -298,7 +305,7 @@ def convert_mbox(
         path, output=output, options=options, limits=limits, unescape=unescape,
         bundles=bundles, timeout_seconds=timeout_seconds,
         memory_limit_mib=memory_limit_mib, cpu_seconds=cpu_seconds, max_output_mib=max_output_mib,
-        resume=resume, cancel_requested=cancel_requested,
+        workers=workers, resume=resume, cancel_requested=cancel_requested,
     )
 
 
@@ -317,6 +324,53 @@ def _worker_budgets(
     return budgets
 
 
+def _worker_settings(
+    timeout_seconds: float | None, memory_limit_mib: int | None,
+    cpu_seconds: int | None, max_output_mib: int | None, workers: int | str | None,
+) -> tuple[WorkerBudgets | None, int]:
+    """``_worker_budgets`` plus the validated number of workers to run at once."""
+    from dead_letter.core.mbox_isolation import resolve_workers
+
+    budgets = _worker_budgets(timeout_seconds, memory_limit_mib, cpu_seconds, max_output_mib)
+    return budgets, resolve_workers(workers, worker_mode=timeout_seconds is not None)
+
+
+def _convert_parallel(
+    source: Path, label: Path, root: Path, options: ConvertOptions, *, limits: MboxLimits | None,
+    unescape: UnescapeMode, bundles: bool, timeout: float, budgets: WorkerBudgets | None,
+    workers: int, archive: dict[str, Any] | None, cancel_requested: Callable[[], bool] | None,
+) -> Generator[MboxConversion, None, None]:
+    """The non-resume import loop for more than one worker."""
+    from dead_letter.core.mbox import _frame_mbox
+    from dead_letter.core.mbox_isolation import (
+        _BatchItem, _WorkerJob, _convert_in_batches, _private_workspace, _publish_worker_result,
+    )
+
+    def plan(record: MboxRecord, _materialize: Any, _first: bool, fits: bool) -> _BatchItem | None:
+        if record.path is None:
+            return _BatchItem(lambda _run: _convert_record(
+                record, label, root, options, bundles=bundles, unescape=unescape, archive=archive,
+            ))
+        if not fits:
+            return None
+
+        def finish(run: _WorkerRunResult | None) -> MboxConversion:
+            assert run is not None
+            return _publish_worker_result(run, root, cancel_requested=cancel_requested)
+
+        return _BatchItem(finish, _WorkerJob(record, label, options, bundles, unescape, timeout, budgets, archive))
+
+    # Outlives the framer: queued records still need their staged files after
+    # the end of the archive, or after a framing error behind them.
+    with _private_workspace("dead-letter-mbox-") as staging, closing(_frame_mbox(
+        source, limits=limits, unescape=unescape, cancel_requested=cancel_requested,
+        unique_staging=True, staging_dir=Path(staging),
+    )) as frames, closing(_convert_in_batches(
+        frames, plan, workers=workers, cancel_requested=cancel_requested,
+    )) as results:
+        yield from results
+
+
 def _convert_mbox(
     path: str | Path,
     *,
@@ -329,6 +383,7 @@ def _convert_mbox(
     memory_limit_mib: int | None = None,
     cpu_seconds: int | None = None,
     max_output_mib: int | None = None,
+    workers: int | Literal["auto"] = 1,
     archive: dict[str, Any] | None = None,
     resume: bool = False,
     cancel_requested: Callable[[], bool] | None = None,
@@ -342,7 +397,9 @@ def _convert_mbox(
     if cancel_requested is not None and not callable(cancel_requested):
         raise ValueError("MBOX cancel_requested must be callable")
     _raise_if_cancelled(cancel_requested)
-    budgets = _worker_budgets(timeout_seconds, memory_limit_mib, cpu_seconds, max_output_mib)
+    budgets, worker_count = _worker_settings(
+        timeout_seconds, memory_limit_mib, cpu_seconds, max_output_mib, workers,
+    )
     if budgets is not None:
         from dead_letter.core.mbox_isolation import convert_record_isolated
     source = resolve_path(Path(path).expanduser())
@@ -369,11 +426,18 @@ def _convert_mbox(
         from dead_letter.core.mbox_resume import convert_mbox_resumable
         yield from convert_mbox_resumable(
             source, root, opts, limits or MboxLimits(), unescape=unescape,
-            timeout_seconds=timeout_seconds, budgets=budgets, bundles=bundles,
+            timeout_seconds=timeout_seconds, budgets=budgets, bundles=bundles, workers=worker_count,
             archive=archive, container=container, cancel_requested=cancel_requested, staged=staged,
         )
         return
     try:
+        if timeout_seconds is not None and worker_count > 1:
+            yield from _convert_parallel(
+                source, label, root, opts, limits=limits, unescape=unescape, bundles=bundles,
+                timeout=timeout_seconds, budgets=budgets, workers=worker_count, archive=archive,
+                cancel_requested=cancel_requested,
+            )
+            return
         cancel_options: dict[str, Any] = {"cancel_requested": cancel_requested} if cancel_requested is not None else {}
         with closing(iter_mbox(source, limits=limits, unescape=unescape, **cancel_options)) as records:
             for record in records:

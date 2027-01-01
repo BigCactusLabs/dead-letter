@@ -62,6 +62,7 @@ the linked sections and pages own the details.
 | `--mbox-staging-dir DIR` | system temporary directory | ZIP/TGZ only: existing parent directory for private member staging. |
 | `--mbox-timeout SECONDS` | none (in-process) | Convert each message in a fresh worker process with this time budget ([workers](#optional-timed-message-workers)). |
 | `--mbox-cpu-seconds N`, `--mbox-memory-mib N`, `--mbox-max-output-mib N` | none | Worker resource budgets; each requires `--mbox-timeout` and is platform-dependent ([budgets](mbox-workers.md#optional-resource-budgets)). |
+| `--mbox-workers N\|auto` | `1` | Convert up to N messages at once, 1 to 32, or `auto` for at most 4; more than 1 requires `--mbox-timeout`, and limits apply per worker ([parallel workers](mbox-workers.md#parallel-workers)). |
 
 The ordinary conversion flags (`--thread-mode`, `--strip-*`, `--dry-run` and
 the rest of the [CLI contract](contracts-cli.md)) apply to every message.
@@ -371,6 +372,11 @@ an unsupported control is refused before conversion. The
 [worker contract](mbox-workers.md) covers error codes, the
 [budget matrix](mbox-workers.md#optional-resource-budgets), Python usage and
 precise limits.
+
+Most of a timed import is process startup. `--mbox-workers 4` overlaps it by
+converting several messages at once, with the same output in the same order, for
+up to four times the memory and temporary space
+([parallel workers](mbox-workers.md#parallel-workers)).
 
 ## Dialects: do not guess away quoting
 

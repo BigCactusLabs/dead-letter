@@ -23,6 +23,7 @@ Usage:
     uv run python benchmarks/profile_stages.py --profile message-dense --markdown
     uv run python benchmarks/profile_stages.py --profile html-heavy --messages 100 --json html.json
     uv run python benchmarks/profile_stages.py --profile attachment-heavy --bundles --mode worker --markdown
+    uv run python benchmarks/profile_stages.py --profile html-heavy --mode worker --workers 4 --markdown
     uv run python benchmarks/profile_stages.py --profile message-dense --resume rerun --markdown
     uv run python benchmarks/profile_stages.py --archive ~/export.mbox --trace-memory --markdown
     uv run python benchmarks/profile_stages.py --single-message --markdown
@@ -45,6 +46,7 @@ import stat
 import statistics
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from collections import Counter
@@ -259,6 +261,12 @@ WORKER_HOOKS: tuple[Hook, ...] = (
     *_hooks(_ISOLATION, UNATTRIBUTED, "worker", {"convert_record_isolated": "workspace_and_request"}),
 )
 
+# The importer waits for a whole batch here; the workers' own supervisors run on
+# other threads, where hooks only count calls.
+PARALLEL_HOOKS: tuple[Hook, ...] = (
+    *_hooks(_ISOLATION, "worker_subprocess_wall", "worker", {"_run_worker_batch": "run_worker_batch"}),
+)
+
 RESUME_HOOKS: tuple[Hook, ...] = (
     Hook(_RESUME, "_digest", "resume_journal", "resume_journal", "artifact_digest", "digest"),
     *_hooks(_RESUME, "resume_journal", "resume_journal", {
@@ -277,9 +285,9 @@ RESUME_HOOKS: tuple[Hook, ...] = (
 )
 
 
-def hooks_for(mode: str, resume: str = "none") -> tuple[Hook, ...]:
+def hooks_for(mode: str, resume: str = "none", workers: int = 1) -> tuple[Hook, ...]:
     base = {"direct": DIRECT_HOOKS, "worker": WORKER_HOOKS, "single-message": SINGLE_HOOKS}[mode]
-    return (*base, *(RESUME_HOOKS if resume != "none" else ()))
+    return (*base, *(PARALLEL_HOOKS if workers > 1 else ()), *(RESUME_HOOKS if resume != "none" else ()))
 
 
 def stages_for(mode: str) -> tuple[str, ...]:
@@ -318,6 +326,8 @@ class StageProfiler:
     Every hook interval belongs to exactly one stage: the time of nested hooks
     is subtracted from their parent. A frame with ``stage=None`` is our own
     observation work (disk checks); it is removed from all enclosing totals.
+    A hooked call on another thread is counted but not timed: it overlaps the
+    owner's wait for it, which is already timed.
     """
 
     def __init__(self) -> None:
@@ -327,8 +337,16 @@ class StageProfiler:
         self.wall_seconds = self.cpu_seconds = 0.0
         self._stack: list[_Frame] = []
         self._active: Counter[Key] = Counter()
+        self._owner_thread_id = threading.get_ident()
+        self._lock = threading.Lock()
 
     def enter(self, stage: str | None, key: Key | None = None) -> None:
+        if threading.get_ident() != self._owner_thread_id:
+            if key is not None:
+                with self._lock:
+                    self.hook_calls += 1
+                    self.substages.setdefault(key, Totals()).calls += 1
+            return
         frame = _Frame(stage, key)
         if key is not None:
             self._active[key] += 1
@@ -338,6 +356,8 @@ class StageProfiler:
         frame.wall = time.perf_counter()
 
     def leave(self) -> None:
+        if threading.get_ident() != self._owner_thread_id:
+            return
         wall, cpu = time.perf_counter(), time.process_time()
         frame = self._stack.pop()
         wall, cpu = wall - frame.wall, cpu - frame.cpu
@@ -502,7 +522,9 @@ def _hook_cost_seconds(samples: int = 2000) -> float:
     return (time.perf_counter() - started) / samples
 
 
-def stage_document(profiler: StageProfiler, mode: str, resume: str, messages: int) -> dict[str, Any]:
+def stage_document(
+    profiler: StageProfiler, mode: str, resume: str, messages: int, workers: int = 1,
+) -> dict[str, Any]:
     wall = profiler.wall_seconds
     names = stages_for(mode)
     unknown = profiler.stages.keys() - set(names)
@@ -517,7 +539,7 @@ def stage_document(profiler: StageProfiler, mode: str, resume: str, messages: in
             "percent_of_wall": 100 * own_wall / wall if wall else 0.0,
         }
     substages: dict[str, dict[str, Any]] = {}
-    keys = dict.fromkeys((hook.group, hook.name) for hook in hooks_for(mode, resume))
+    keys = dict.fromkeys((hook.group, hook.name) for hook in hooks_for(mode, resume, workers))
     if resume != "none":
         keys["resume_journal", "initial_source_digest"] = None
     for key in (*keys, *(key for key in profiler.substages if key not in keys)):
@@ -895,6 +917,7 @@ def _convert_archive(spec: dict[str, Any], profiler: StageProfiler | None) -> di
         rows = stack.enter_context(closing(convert_mbox(
             spec["source"], output=spec["output"], options=options, limits=limits, bundles=spec["bundles"],
             timeout_seconds=spec["worker_timeout"] if spec["mode"] == "worker" else None,
+            workers=spec.get("workers", 1),
             resume=spec["resume"] != "none",
         )))
         for item in rows:
@@ -918,7 +941,7 @@ def _convert_archive(spec: dict[str, Any], profiler: StageProfiler | None) -> di
 def _observing(
     profiler: StageProfiler, function: Callable[..., Any], scratch: Path, peak: list[int | None],
 ) -> Callable[..., Any]:
-    """Measure staged bytes after each record, outside every measured total.
+    """Measure staged bytes after each record or batch, outside every measured total.
 
     An incomplete sample never fails the conversion; it makes the peak unknown.
     """
@@ -946,10 +969,13 @@ def _trial_archive(spec: dict[str, Any]) -> dict[str, Any]:
         import_module(_RESUME)
     imported_rss = peak_rss_bytes()
     profiler = StageProfiler()
-    mode, resume = spec["mode"], spec["resume"]
-    owner, attribute = (mbox_isolation, "_run_worker") if mode == "worker" else (mbox_import, "_convert_record")
+    mode, resume, workers = spec["mode"], spec["resume"], spec["workers"]
+    if mode != "worker":
+        owner, attribute = mbox_import, "_convert_record"
+    else:
+        owner, attribute = mbox_isolation, "_run_worker" if workers == 1 else "_run_worker_batch"
     staged: list[int | None] = [0]
-    with installed(profiler, hooks_for(mode, resume)):
+    with installed(profiler, hooks_for(mode, resume, workers)):
         observed = _observing(profiler, getattr(owner, attribute), Path(os.environ["TMPDIR"]), staged)
         with patch.object(owner, attribute, observed):
             gc.collect()
@@ -984,7 +1010,7 @@ def _trial_archive(spec: dict[str, Any]) -> dict[str, Any]:
     if resume != "none":
         summary["resume_state_bytes"] = tree_bytes(output / JOURNAL_DIR)
         summary["recovery_status"] = recovery
-    return {"summary": summary, **stage_document(profiler, mode, resume, messages)}
+    return {"summary": summary, **stage_document(profiler, mode, resume, messages, workers)}
 
 
 def _single_operation(spec: dict[str, Any]) -> Callable[[Path], None]:
@@ -1197,7 +1223,7 @@ def metadata_block() -> dict[str, Any]:
     }
 
 
-def _notes(mode: str, resume: str) -> list[str]:
+def _notes(mode: str, resume: str, workers: int = 1) -> list[str]:
     notes = [
         "exclusive_stages partitions conversion_wall_seconds; do not add inclusive substage times together.",
         "Hooks slow every hooked call and inflate their callers' own time. "
@@ -1213,6 +1239,12 @@ def _notes(mode: str, resume: str) -> list[str]:
             "conversion_cpu_seconds covers the importer only; reaped_worker_cpu_seconds covers its workers.",
             "import_probes is a reference for worker start-up, measured outside the trial.",
         ]
+        if workers > 1:
+            notes.append(
+                "With parallel workers, run_worker_batch is the importer's wait for each batch. run_worker and "
+                "read_receipt run on supervisor threads inside that wait, so only their calls are counted. "
+                "scratch_staged_max_bytes then covers a whole batch."
+            )
     else:
         notes.append(
             "output_write is the record writer's own time: creating, writing and copying files, plus a little "
@@ -1273,6 +1305,7 @@ def profile_archive(args: argparse.Namespace, work: Workspace) -> dict[str, Any]
         "kind": "archive", "source": str(source), "output": str(work.root / "output"), "mode": args.mode,
         "bundles": args.bundles, "resume": args.resume, "preset": args.preset,
         "worker_timeout": args.worker_timeout, "max_message_mib": args.max_message_mib,
+        "workers": args.workers,
     }
     before = source.stat()
     probes = [import_probe() for _ in range(IMPORT_PROBES)] if args.mode == "worker" else None
@@ -1297,7 +1330,10 @@ def profile_archive(args: argparse.Namespace, work: Workspace) -> dict[str, Any]
             "median_process_seconds": typical,
             "worker_launches": launches,
             "estimated_startup_seconds": typical * launches,
-            "estimated_startup_share_of_worker_wall": typical * launches / worker_wall if worker_wall else None,
+            # Overlapping start-ups are not a share of the importer's wait.
+            "estimated_startup_share_of_worker_wall": (
+                typical * launches / worker_wall if worker_wall and args.workers == 1 else None
+            ),
         }
     if args.archive is not None:
         document["privacy_note"] = PRIVACY_NOTE
@@ -1341,9 +1377,11 @@ def build_document(args: argparse.Namespace) -> dict[str, Any]:
             bundles=args.bundles, resume=args.resume, max_message_mib=args.max_message_mib,
             worker_timeout_seconds=args.worker_timeout if mode == "worker" else None,
         )
+        if mode == "worker":
+            config["workers"] = args.workers
     return {
         "schema": SCHEMA, "mode": mode, "metadata": metadata_block(), "config": config, **measured,
-        "notes": _notes(mode, args.resume),
+        "notes": _notes(mode, args.resume, args.workers),
     }
 
 
@@ -1460,6 +1498,13 @@ def positive_seconds(value: str) -> float:
     return number
 
 
+def worker_count(value: str) -> int:
+    """The effective worker count; argparse turns a ValueError into a usage error."""
+    from dead_letter.core.mbox_isolation import resolve_workers
+
+    return resolve_workers("auto" if value == "auto" else int(value), worker_mode=True)
+
+
 def _is_private(argv: list[str]) -> bool:
     """Whether the raw arguments name an archive, even if they do not parse.
 
@@ -1501,6 +1546,8 @@ def build_parser(*, private: bool = False) -> _Parser:
                         help="rerun profiles a second run over a completed resume directory")
     parser.add_argument("--preset", choices=("bare", "default"), default="default")
     parser.add_argument("--worker-timeout", type=positive_seconds, default=30.0, help="seconds per message")
+    parser.add_argument("--workers", type=worker_count, metavar="N|auto",
+                        help="workers to run at once with --mode worker, 1 to 32 or auto (default: 1)")
     parser.add_argument("--max-message-mib", type=positive_int, default=32)
     parser.add_argument("--trace-memory", action="store_true", help="add a separate tracemalloc run")
     parser.add_argument("--work-dir", type=Path, help="existing directory for temporary files")
@@ -1517,6 +1564,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     args.messages = args.messages or 200
     if args.single_message and (args.mode != "direct" or args.bundles or args.resume != "none"):
         parser.reject("--mode, --bundles and --resume do not apply to --single-message")
+    if args.workers is not None and args.mode != "worker":
+        parser.reject("--workers applies only to --mode worker")
+    args.workers = args.workers or 1
     if args.work_dir is not None and not args.work_dir.is_dir():
         parser.reject("--work-dir must be an existing directory")
     if args.json is not None:
