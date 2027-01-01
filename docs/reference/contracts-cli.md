@@ -9,6 +9,7 @@ audience:
 scope:
   - src/dead_letter/backend/cli.py
   - src/dead_letter/backend/mbox_cli.py
+  - src/dead_letter/backend/pst_cli.py
   - src/dead_letter/backend/watch_cli.py
   - src/dead_letter/backend/watch.py
   - src/dead_letter/core/presets.py
@@ -30,7 +31,7 @@ rejected with exit status `2` at the top level and in every subcommand (immediat
 
 ### `dead-letter convert <path> [flags]`
 
-Converts one `.eml`, Apple Mail [`.emlx`](contracts-core.md#apple-mail-emlx-files) (`.partial.emlx` included) or Outlook [`.msg`](contracts-core.md#outlook-msg-files) file, a directory of them, or a [Maildir](#maildir-directories). With `--stdout`, a path of `-` reads one message from [stdin](#message-on-stdin). `input_path` may also
+Converts one `.eml`, Apple Mail [`.emlx`](contracts-core.md#apple-mail-emlx-files) (`.partial.emlx` included) or Outlook [`.msg`](contracts-core.md#outlook-msg-files) file, a directory of them, a [Maildir](#maildir-directories) or an Outlook [`.pst` archive](#outlook-pst-archives). With `--stdout`, a path of `-` reads one message from [stdin](#message-on-stdin). `input_path` may also
 be an `.mbox`, `.zip`, `.tgz` or `.tar.gz` archive; the archive options
 (`--mbox-unescape`, `--max-message-mib`, `--mbox-bundles`, `--mbox-resume`,
 `--mbox-member`, `--mbox-staging-dir`, `--mbox-timeout`, `--mbox-memory-mib`,
@@ -166,6 +167,41 @@ The source directory is never written to or deleted from:
 These refusals also apply with `--dry-run`. `--stdout` and `diagnostics` refuse
 every directory.
 
+#### Outlook `.pst` archives
+
+`dead-letter convert archive.pst` converts the mail of an Outlook archive with
+[`convert_pst()`](contracts-core.md#outlook-pst-archives). It needs the optional
+native package [`dead-letter-pst`](distribution.md#outlook-pst-reader); without
+it, the run ends with `pst_backend_unavailable` and an install hint. The archive
+is only read.
+
+Notes go to `<name>.markdown` beside the archive, or to `--output`, in directories
+that mirror the mail folders. `--report` writes the report there too, with the
+extra object `pst`. Cleanup, thread, formatting, preset, `--dry-run` and `--json`
+flags apply as usual. These options are only for `.pst` archives and are refused
+with `pst_options_unsupported` for any other input:
+
+- `--bundle` — write a directory with `message.md` and `attachments/` for each message
+- `--pst-timeout SECONDS` — time budget of each worker process; defaults to 30. Listing the archive may take ten times as long
+- `--pst-workers N|auto` — run up to N workers at once, 1 to 32, or `auto` for at most 4; defaults to 1
+- `--pst-memory-mib MIB` (Linux, Windows), `--pst-cpu-seconds SECONDS`, `--pst-max-output-mib MIB` (Linux, macOS) — limits of each worker, as for [MBOX Workers](mbox-workers.md)
+
+`--delete-eml` (`delete_eml_unsupported`, also with `--dry-run`), every MBOX
+option (`mbox_options_unsupported`), `--input-format` (`input_format_unsupported`)
+and an `--output` that is the archive or a path in it
+(`pst_output_inside_source`) are refused.
+
+An `.ost` file is refused with `ost_unsupported` and exit `1`, whether or not the
+native package is installed: by its name, or by its header when it is named
+`.pst`. `--stdout` and `diagnostics` refuse both kinds of file.
+
+Without `--json`, each failed message prints
+`<archive>#message-<node id>: <code>: <message>` to stderr, and the run ends with
+one line such as
+`PST: 12 converted, 1 errors, 3 non-mail items skipped (IPM.Contact: 3)`. The
+exit status is `1` when a message failed, a folder could not be read completely
+or a limit left items out. Ctrl-C prints the result so far and exits `130`.
+
 #### Presets
 
 The CLI and the [MCP server](contracts-mcp.md) share one preset table
@@ -225,10 +261,10 @@ The Markdown comes from untrusted email content. A program or agent that reads
 it must treat it as data, never as instructions.
 
 - `--output`, `--input-format`, `--delete-eml`, `--report`, `--dry-run`, `--json`
-  and any MBOX or archive option contradict `--stdout` (even when passed with its default value).
+  and any MBOX, archive or PST option contradict `--stdout` (even when passed with its default value).
   The run prints one plain-text line to stderr, also with `--json`, and exits `2`
   before it looks at the input path.
-- A directory, an `.mbox` file or a compressed archive is refused before it is
+- A directory, an `.mbox`, `.pst` or `.ost` file or a compressed archive is refused before it is
   read: one stderr line, exit `1`.
 - A missing or unusable file, or a failed conversion, prints the usual
   `<name>: <code>: <message>` line and exits `1`. Stdout stays empty in each of
@@ -357,6 +393,21 @@ With `--dry-run`, `skipped` counts the messages that were processed without
 being written. A subdirectory that cannot be read is skipped and not counted.
 An explicit `--report` still writes the report.
 
+A `.pst` archive:
+
+```json
+{"schema_version": 1, "mode": "pst", "status": "succeeded", "error_code": null, "dry_run": false, "bundle": false, "preset": null, "input_path": "/mail/archive.pst", "output_root": "/mail/archive.markdown", "report_path": null, "format": "unicode", "store_name": "Personal Folders", "converted": 1, "failed": 0, "skipped_non_mail": {"total": 1, "by_class": {"IPM.Contact": 1}}, "truncated": false, "unreadable_folders": 0, "summary": {"total": 1, "written": 1, "skipped": 0, "errors": 0}, "items": [{"source": "archive.pst#message-00200024", "output": "Inbox/hello-200024.md", "node_id": 2097188, "folder": "Inbox", "message_class": "IPM.Note", "success": true}]}
+```
+
+- `status` is `succeeded`, `completed_with_errors`, `failed` or `interrupted`. An
+  `error_code` that is not `null` ended the run early; `items` has what was done
+  until then. If nothing was done, only the error object below is printed.
+- `items[].output` is relative to `output_root`, and `null` for a failed message
+  or a dry run. A failed message has an `error_code`. Subjects and error messages
+  are left out; use `--report` for diagnostics.
+- `store_name`, `folder`, `message_class` and the keys of `by_class` are untrusted
+  text from the archive.
+
 The error object is one line:
 
 ```json
@@ -366,10 +417,10 @@ The error object is one line:
 | `error_code` | Meaning |
 | --- | --- |
 | `invalid_path` | A path argument is invalid or names an unknown home directory |
-| `mbox_options_unsupported` | MBOX or archive option with `.eml`, `.emlx`, `.msg` or directory input, including a Maildir or an Apple Mail `.mbox` store |
+| `mbox_options_unsupported` | MBOX or archive option with `.eml`, `.emlx`, `.msg`, `.pst` or directory input, including a Maildir or an Apple Mail `.mbox` store |
 | `archive_options_unsupported` | `--mbox-member` or `--mbox-staging-dir` with a flat `.mbox` or an Apple Mail export package |
 | `input_format_unsupported` | `--input-format` with an input that is not a directory, or with an Apple Mail export package |
-| `delete_eml_unsupported` | `--delete-eml` with an `.mbox`, an archive, a Maildir or an Apple Mail `.mbox` store |
+| `delete_eml_unsupported` | `--delete-eml` with an `.mbox`, a `.pst`, an archive, a Maildir or an Apple Mail `.mbox` store |
 | `apple_mail_ambiguous` | An Apple Mail `.mbox` directory holds both an inner `mbox` file and `.emlx` files |
 | `apple_mail_unsafe_package` | The inner `mbox` entry is a symlink or special file, or changed while it was opened |
 | `apple_mail_output_required` | An Apple Mail `.mbox` store without `--output` |
@@ -382,6 +433,11 @@ The error object is one line:
 | `input_unusable` | The input is not a readable `.eml`, `.emlx` or `.msg` file or directory, not a Maildir with `--input-format maildir`, or an Apple Mail `.mbox` directory was replaced, or it, a directory in it or its inner file cannot be read |
 | `mbox_import_failed` | The import could not run, for example because of an invalid limit (including numeric worker limits, and `--mbox-workers` out of range or above 1 without `--mbox-timeout`), invalid `--output`, or unrecognized archive failure |
 | `mbox_budget_unsupported` | A requested [worker limit](mbox-workers.md) is not supported on this platform |
+| `ost_unsupported` | The input is an Outlook `.ost` file, by its name or its header |
+| `pst_options_unsupported` | `--bundle` or a `--pst-...` option with an input that is no `.pst` archive |
+| `pst_invalid_option` | A `--pst-...` value is out of range |
+| `pst_backend_unavailable` | The native package `dead-letter-pst` is not installed or cannot be loaded |
+| other `pst_...` codes | The `.pst` archive, its `--output` or its listing is refused or failed; see the [core contract](contracts-core.md#outlook-pst-archives) |
 | `report_write_failed` | The report could not be written; converted files are kept |
 | `interrupted` | Ctrl-C ended an `.eml`, `.emlx`, `.msg` or directory run, or came before an import started |
 | `convert_failed` | Any other error |
@@ -401,7 +457,7 @@ The exit status of `convert` is the same with and without `--json`:
 - `2` — invalid arguments, such as an unknown `--preset`, an abbreviated flag or
   an `--mbox-workers` value that is neither an integer nor `auto`,
   or a contradictory combination: `--stdout` with `--output`, `--input-format`,
-  `--delete-eml`, `--report`, `--dry-run`, `--json` or an MBOX option, or `-`
+  `--delete-eml`, `--report`, `--dry-run`, `--json` or an MBOX or PST option, or `-`
   without `--stdout`.
   The error is plain text on stderr, also with `--json`
 - `130` — Ctrl-C
@@ -458,13 +514,13 @@ stderr; `--json` prints one line with fixed text that never quotes the exception
 or the email:
 
 ```json
-{"error_code": "input_unusable", "hint": "Pass one readable .eml, .emlx or .msg file; directories, MBOX files and archives are not supported.", "stage": "diagnostics"}
+{"error_code": "input_unusable", "hint": "Pass one readable .eml, .emlx or .msg file; directories, MBOX, PST and archive files are not supported.", "stage": "diagnostics"}
 ```
 
 | `error_code` | Meaning |
 | --- | --- |
 | `invalid_path` | The path is invalid or names an unknown home directory |
-| `input_unusable` | The input is a directory, an `.mbox` file, an archive or not a usable `.eml`, `.emlx` or `.msg` file |
+| `input_unusable` | The input is a directory, an `.mbox`, `.pst` or `.ost` file, an archive or not a usable `.eml`, `.emlx` or `.msg` file |
 | `emlx_invalid_length`, `emlx_truncated` | The message in the `.emlx` file [cannot be located](contracts-core.md#apple-mail-emlx-files) |
 | `msg_invalid_format`, `msg_truncated`, `msg_budget_exceeded` | The `.msg` file [cannot be read](contracts-core.md#outlook-msg-files) or is over its limits |
 | `html_markdown_failed` | The HTML body could not be converted; the hint names the recovery flags that can help |

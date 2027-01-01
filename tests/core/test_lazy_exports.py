@@ -23,9 +23,12 @@ HEAVY_MODULES = (
 
 CORE_EXPORTS = {
     "ArchiveLimits": "mbox_archive",
+    "PstItemResult": "pst",
+    "PstResult": "pst",
     "convert_maildir": "maildir",
     "convert_mbox": "mbox_import",
     "convert_mbox_archive": "mbox_archive",
+    "convert_pst": "pst",
     "AddressEntry": "types",
     "BundleResult": "types",
     "ConversionOutput": "types",

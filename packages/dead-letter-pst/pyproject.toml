@@ -1,0 +1,22 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "dead-letter-pst"
+version = "0.1.0"
+description = "Optional native Outlook .pst reader for dead-letter"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Rust",
+  "Topic :: Communications :: Email",
+]
+
+[tool.maturin]
+module-name = "dead_letter_pst"
+features = ["pyo3/extension-module"]
+locked = true

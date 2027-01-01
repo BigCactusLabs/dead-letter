@@ -5,8 +5,10 @@ invariants and verification commands, see [AGENTS.md](../../AGENTS.md).
 
 ## Source packages
 
-- `src/dead_letter/core/` — MIME parse (`mime.py`, `_mime_source.py`, `_mime_epilogue.py`, `_mime_stub.py`, `_mime_security.py`, `_asn1_cms.py`) → sanitize → thread/zone (`text_conversation.py`) → Markdown render (`render.py`, `_yaml.py`); `mbox*.py` and `stream_report.py` stream `.mbox` imports through the same pipeline; `_msg.py` reads Outlook `.msg` files on top of `_cfb.py` (compound file reader and shared limits), `_mapi.py` (MAPI message to parsed email) and `_rtf.py` (compressed RTF and encapsulated HTML); `hidden_text.py` (backed by `_hidden_css_*.py` and `_unicode_hidden.py`) strips hidden HTML, ANSI/control sequences, and invisible Unicode carriers before sanitization (default on).
-- `src/dead_letter/backend/` — CLI (`mbox_cli.py` for MBOX), directory watching (`watch.py`, `watch_cli.py`), MCP (`mcp_cli.py` launcher, `mcp_server.py`), doctor.
+- `src/dead_letter/core/` — MIME parse (`mime.py`, `_mime_source.py`, `_mime_epilogue.py`, `_mime_stub.py`, `_mime_security.py`, `_asn1_cms.py`) → sanitize → thread/zone (`text_conversation.py`) → Markdown render (`render.py`, `_yaml.py`); `mbox*.py` and `stream_report.py` stream `.mbox` imports through the same pipeline; `_msg.py` reads Outlook `.msg` files on top of `_cfb.py` (compound file reader and shared limits), `_mapi.py` (MAPI message to parsed email) and `_rtf.py` (compressed RTF and encapsulated HTML); `pst.py` (header check, message bridge, `convert_pst()`) and `pst_isolation.py` (worker runs, receipts, publication) convert Outlook `.pst` archives through the same MAPI layer; `hidden_text.py` (backed by `_hidden_css_*.py` and `_unicode_hidden.py`) strips hidden HTML, ANSI/control sequences, and invisible Unicode carriers before sanitization (default on).
+- `src/dead_letter/_mbox_worker.py`, `_pst_worker.py` — scripts of the worker processes. `_pst_worker.py` is the only module that imports the native `dead_letter_pst`.
+- `packages/dead-letter-pst/` — optional native companion (Rust, PyO3, maturin) around `outlook-pst`, with its own `Cargo.lock`. It is not a dependency, extra or uv workspace member of the root package, and is not published.
+- `src/dead_letter/backend/` — CLI (`mbox_cli.py` for MBOX, `pst_cli.py` for Outlook `.pst`), directory watching (`watch.py`, `watch_cli.py`), MCP (`mcp_cli.py` launcher, `mcp_server.py`), doctor.
 - `src/dead_letter/integrations/` — MarkItDown, LangChain, and LlamaIndex adapters over the core API, plus the `markitdown.plugin` entry point; implemented on `main` (unreleased; not in published `0.6.0`). The frameworks are never core dependencies. Contract: [Framework integrations](integrations.md).
 
 ## Distribution, packaging, and discovery
@@ -25,6 +27,7 @@ invariants and verification commands, see [AGENTS.md](../../AGENTS.md).
 - `benchmarks/discovery_probe/` — opt-in AI discovery probe (offline `--dry-run` by default).
 - `tests/{core,backend,plugin}/` — suites split by module; synthetic `.eml` fixtures under `tests/core/fixtures/`.
 - `tests/plugin/test_doc_facts.py` — pins the MCP tool names, per-call caps, presets, and flag names that READMEs, skills, and commands restate to `mcp_server.py`; add a document to its lists when it starts restating them.
+- `tests/pst_archives.py`, `tests/pst_writer.py` — a stand-in for the native PST reader, and a writer of small real `.pst` files. Tests of the native package are skipped when it is not installed.
 - `tests/timing.py` — `reference_seconds()` for tests with a time limit; plain wall-clock limits calibrated on a fast host fail on slow CI runners.
 
 ## Scripts (`scripts/`)

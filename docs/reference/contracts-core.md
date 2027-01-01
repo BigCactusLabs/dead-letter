@@ -571,6 +571,143 @@ still convert only the `.eml`, `.emlx` and `.msg` files in it. MCP, the
 [framework integrations](integrations.md), `dead-letter watch` and bundles do
 not support Maildir.
 
+### Outlook `.pst` archives
+
+`dead_letter.core` exports `convert_pst()`, `PstResult` and `PstItemResult`. The
+errors and `inspect_pst_header()` are in `dead_letter.core.pst`.
+
+A `.pst` archive is read by the optional native package `dead-letter-pst`
+(import name `dead_letter_pst`), which wraps Microsoft's `outlook-pst` and is
+built from [`packages/dead-letter-pst`](../../packages/dead-letter-pst/README.md)
+in a source checkout. It is not on PyPI and is no extra of `dead-letter`. This
+process only looks it up with `importlib.util.find_spec()`; only worker
+processes import it.
+
+#### `inspect_pst_header(source) -> "unicode" | "ansi"`
+
+Reads at most the first 520 bytes of a path or `bytes` in pure Python, without
+the native package. It raises `PstFormatError`, a `ValueError` with a `code`:
+
+| `code` | Meaning |
+| --- | --- |
+| `ost_unsupported` | The name ends in `.ost` (also through a link), or the header is that of an `.ost` file whatever the name is: client `SO`, version 21 or 36, or encryption `0x10` |
+| `pst_invalid_format` | Not a `.pst` file, or cut off inside the header |
+| `pst_unsupported_version` | Not version 14 or 15 (ANSI) or 23 (Unicode) |
+| `pst_unsupported_encryption` | An encryption other than none, permute or cyclic |
+
+An `.ost` file is an offline Exchange cache. Export the mail to `.pst` or `.msg`
+in Outlook instead.
+
+#### `convert_pst(pst_path, *, output=None, options=None, bundle=False, timeout_seconds=30.0, workers=1, budgets=None, max_items=None, batch_size=32, cancel_event=None, on_item=None) -> PstResult`
+
+- Every check is made before any worker starts, the `.ost` check first and the
+  look-up of the native package last. A refusal raises `PstError` with a `code`:
+  one of those above, `delete_eml_unsupported` (`delete_eml=True`, also with
+  `dry_run=True`), `pst_output_inside_source` (`output` is the archive or a path
+  in it), `pst_output_unusable`, `pst_budget_unsupported` or
+  `pst_backend_unavailable`. Other invalid arguments raise `ValueError`, and a
+  path that is no readable regular file `OSError`.
+- Notes go to `output`, by default `<name>.markdown` beside the archive, as
+  `<subject>-<node id>.md` in directories that mirror the mail folders. With
+  `bundle=True`, each message is a directory with `message.md` and
+  `attachments/`.
+- The archive is only read. It is never changed or deleted.
+- `max_items` converts only the first mail items. `on_item` is called in the
+  calling thread after each item. Setting `cancel_event` ends the run with
+  `pst_cancelled`.
+
+Folder names come from the archive and are untrusted. Path separators become `_`,
+a leading dot gets a `_` before it, and control characters, trailing dots and
+Windows device names are made safe as for attachments. Every folder gets a
+directory of its own: a name that is empty, or equal to another one on a file
+system that ignores case or Unicode form, gets the node id of its folder. Nothing
+is written through a symlink below the output directory.
+
+#### Worker isolation
+
+Native code that reads untrusted files can crash, so the archive is read only in
+fresh worker processes, in two phases:
+
+1. One worker lists folders and items, without opening any item. It may take ten
+   times `timeout_seconds`.
+2. Up to `batch_size` items share a worker and its `timeout_seconds`. `workers`
+   runs that many at once (1 to 32, or `"auto"` for at most 4). `budgets` is the
+   `WorkerBudgets` of [MBOX Workers](mbox-workers.md), for each worker.
+
+Workers write to private temporary directories. The parent publishes a file only
+after the worker ended normally with a receipt that names this launch and is valid
+in every field. If a worker crashes, runs out of time or exceeds a budget, all
+of its output is discarded and each of its items gets a worker of its own. So only
+an item that fails alone is reported as failed, and no partial file of it is
+published. This contains crashes and runaway use of resources. It is not an
+operating system sandbox: a worker has the same file access as the user.
+
+#### What is converted
+
+Mail is `IPM.Note`, `IPM.Post` and `IPM.Schedule.Meeting` with everything below
+them, `REPORT.IPM.*`, and items without a class. Everything else, such as
+appointments, contacts, tasks, sticky notes and distribution lists, is never
+opened and is counted in `skipped_non_mail` by message class (256 classes, then
+`(other)`). Search folders and everything outside the top of the mail folders are
+not listed. A listing ends at 20,000 folders, 64 levels or 1,000,000 items, with
+`truncated`.
+
+A message is then read like a [`.msg` file](#outlook-msg-files), with the same
+bodies, attached messages, S/MIME, calendars, [limits](#msg-limits) and `msg_*`
+warnings. A file that an attachment only refers to (methods 2, 3, 4 and 7) is
+never opened and its path is not read out. An OLE object (method 6) is listed by
+name and its bytes are not loaded.
+
+The front matter gets the untrusted key `source_pst`:
+
+| Key | Value |
+| --- | --- |
+| `archive` | File name of the archive |
+| `folder` | Names of the mail folders joined with `/`, as in the archive; empty for the top folder |
+| `message_class` | Message class, such as `IPM.Note`; omitted when empty |
+| `node_id` | Node id of the message, unique in the archive |
+
+`source` is `<archive>#message-<node id as 8 hexadecimal digits>`.
+
+#### `PstResult`
+
+`source`, `output`, `format`, `store_name`, `converted`, `failed`,
+`skipped_non_mail` (`total`, `by_class`), `items`, `error_code`, `error`,
+`dry_run`, `truncated` and `unreadable_folders`. `success` is true without an
+`error_code`, a failed item or an unreadable folder. A `PstItemResult` has
+`source`, `node_id`, `folder`, `message_class`, `success`, `output`, `subject`,
+`diagnostics`, `error_code` and `error`.
+
+An error after the first worker started is in the result and not raised.
+`PstResult.error_code` ends the run, and what was published until then is kept:
+
+| `error_code` | Meaning |
+| --- | --- |
+| `pst_backend_unavailable` | The native package is installed but cannot be loaded in a worker |
+| `ost_unsupported`, `pst_invalid_format`, `pst_unreadable` | The native reader refuses the archive, or its folders are damaged |
+| `pst_enumerate_timeout`, `pst_enumerate_resource_limit` | The listing ran out of time or of a budget |
+| `pst_worker_crashed`, `pst_worker_invalid_result`, `pst_storage_error` | As for an item below, but during the listing |
+| `pst_source_changed` | The archive was changed or replaced during the run |
+| `pst_budget_apply_failed`, `pst_worker_unavailable` | A budget could not be applied, or no worker could be started |
+| `pst_cancelled` | `cancel_event` was set |
+
+`PstItemResult.error_code` is for one message, and the others go on:
+
+| `error_code` | Meaning |
+| --- | --- |
+| `pst_worker_crashed` | The worker of this message ended abnormally |
+| `pst_message_timeout`, `pst_message_resource_limit` | It ran out of time or of a budget |
+| `pst_worker_invalid_result` | Its receipt or files are not valid |
+| `pst_message_unreadable` | The message is damaged |
+| `pst_budget_exceeded` | The message itself is over the size or part limits |
+| `pst_storage_error`, `pst_publish_failed` | The temporary or the output directory could not be written |
+| `conversion_error`, `html_markdown_failed` | The conversion failed, as for other mail |
+
+Only `convert_pst()` and [`dead-letter convert`](contracts-cli.md#outlook-pst-archives)
+read a `.pst` archive. `convert()`, `convert_dir()`, `convert_bytes()`,
+`convert_stream()`, MCP, the [framework integrations](integrations.md) and
+`dead-letter watch` do not.
+
 ### Streaming MBOX conversion
 
 `dead_letter.core.mbox_import.convert_mbox()` returns a lazy iterator; consume

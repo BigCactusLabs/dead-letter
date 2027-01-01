@@ -274,9 +274,10 @@ def _signals_held() -> Iterator[None]:
 
 def _run_worker(
     request: Path, timeout: float, budget_args: tuple[str, ...] = (), *,
-    cancel_requested: Callable[[], bool] | None = None,
+    cancel_requested: Callable[[], bool] | None = None, command: list[str] | None = None,
 ) -> int:
-    # Checked before the job exists: a cancel here needs no handle cleanup.
+    # ``command`` replaces the message worker with another one that applies the
+    # same limits. Checked before the job exists: a cancel here needs no handle cleanup.
     _raise_if_cancelled(cancel_requested)
     job = None
     if sys.platform == "win32" and budget_args:
@@ -307,7 +308,7 @@ def _run_worker(
             # A new group/session leaves terminal Ctrl-C handling to the parent.
             with _signals_held():
                 process = subprocess.Popen(
-                    _worker_command(request, *budget_args), cwd=request.parent, env=env,
+                    command or _worker_command(request, *budget_args), cwd=request.parent, env=env,
                     stdin=stdin, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     close_fds=True, start_new_session=os.name == "posix",
                     creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0,

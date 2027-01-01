@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from dead_letter.core.maildir import convert_maildir, iter_convert_maildir
     from dead_letter.core.mbox_archive import ArchiveLimits, convert_mbox_archive
     from dead_letter.core.mbox_import import convert_mbox
+    from dead_letter.core.pst import PstItemResult, PstResult, convert_pst
     from dead_letter.core.types import (
         AddressEntry,
         BundleResult,
@@ -28,9 +29,12 @@ if TYPE_CHECKING:
 
 __all__ = [
     "ArchiveLimits",
+    "PstItemResult",
+    "PstResult",
     "convert_maildir",
     "convert_mbox",
     "convert_mbox_archive",
+    "convert_pst",
     "AddressEntry",
     "BundleResult",
     "ConversionOutput",
@@ -52,9 +56,12 @@ __all__ = [
 # pipeline pulls in the MIME, HTML and calendar parsers.
 _EXPORT_MODULES = {
     "ArchiveLimits": "mbox_archive",
+    "PstItemResult": "pst",
+    "PstResult": "pst",
     "convert_maildir": "maildir",
     "convert_mbox": "mbox_import",
     "convert_mbox_archive": "mbox_archive",
+    "convert_pst": "pst",
     "AddressEntry": "types",
     "BundleResult": "types",
     "ConversionOutput": "types",

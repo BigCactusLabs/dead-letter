@@ -68,6 +68,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   framework integrations, `dead-letter watch`, stdin, `convert_bytes()` and
   `convert_stream()` stay `.eml` only. See
   [Outlook `.msg` files](docs/reference/contracts-core.md#outlook-msg-files).
+- Outlook `.pst` archives convert with the new `convert_pst()` in
+  `dead_letter.core` and with `dead-letter convert archive.pst`. This needs the
+  new optional native package `dead-letter-pst`, built from
+  `packages/dead-letter-pst` in a source checkout; it is not on PyPI, and
+  `dead-letter` itself stays pure Python with the same dependencies. The archive
+  is read only in worker processes, so a message that crashes or hangs the reader
+  is reported as failed and the others still convert. Notes mirror the mail
+  folders, `--bundle` adds attachments, and `--pst-timeout`, `--pst-workers` and
+  three `--pst-...` budgets limit the workers. Appointments, contacts and other
+  items that are not mail are counted in `skipped_non_mail`. Front matter has a
+  new `source_pst` field. Archives are never changed (`--delete-eml` is refused),
+  and `.ost` files are refused with `ost_unsupported` by name or header. MCP, the
+  framework integrations, `dead-letter watch`, `--stdout` and directory runs do
+  not read `.pst`. See
+  [Outlook `.pst` archives](docs/reference/contracts-core.md#outlook-pst-archives).
 - `dead-letter convert` and `convert_mbox()` accept an Apple Mail `.mbox` export
   package (including a symlink named `*.mbox` to one), the directory that
   **Export Mailbox** writes, with bundles, workers, resume and reports as for a

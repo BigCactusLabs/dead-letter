@@ -86,6 +86,17 @@ or filesystem writes outside the requested destination.
   limits ([MBOX Workers](mbox-workers.md)). `dead-letter watch` converts
   one message at a time, bounds its pending queue, and LRU-bounds its
   deduplication memory.
+- **Outlook `.pst` process isolation:** The optional native reader
+  `dead_letter_pst` runs only in short-lived worker processes, never in the
+  calling process. Workers have a time limit, optional CPU, memory and output
+  limits, and a private staging directory; the parent publishes files only after
+  a clean exit with a valid one-time receipt. A crash or timeout on one message
+  therefore ends neither the run nor the calling process and publishes no partial
+  file. This is not an operating system sandbox: workers have the file access of
+  the user. `.ost` files are refused from their header in pure Python before any
+  worker starts. Archives are opened read-only, linked attachments are never
+  followed, and folder names are sanitized
+  ([core contract](contracts-core.md#outlook-pst-archives)).
 - **Attachment filename sanitization:** Normalizes path separators, Windows
   reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`,
   `LPT1`–`LPT9`), invisible/variation-selector smuggling characters, control
@@ -160,3 +171,16 @@ BSD-3-Clause):
 | `watchfiles` | `cli` | MIT |
 | `mcp` (`mcp[skills]`) | `mcp` | MIT |
 | `anyio` | `mcp` | MIT |
+
+The separate native package `dead-letter-pst` is not a dependency of
+`dead-letter` and not in its lockfile. It is Apache-2.0 and has its own
+`Cargo.lock`:
+
+| Crate | License |
+| --- | --- |
+| `outlook-pst` ([microsoft/outlook-pst-rs](https://github.com/microsoft/outlook-pst-rs), pinned to one commit) | MIT |
+| `pyo3` | MIT OR Apache-2.0 |
+
+All crates they pull in have permissive licenses (MIT, Apache-2.0, Unlicense or
+Unicode-3.0, alone or as alternatives); none is GPL, LGPL, AGPL or MPL. `pip-audit`
+and Dependabot do not cover this `Cargo.lock`.

@@ -180,9 +180,10 @@ def test_diagnostics_has_every_conversion_flag_of_convert() -> None:
     convert = vars(parser.parse_args(["convert", "mail.eml"]))
     diagnostics = vars(parser.parse_args(["diagnostics", "mail.eml"]))
     mbox = {name for name in convert if name.startswith("mbox_")} | {"max_message_mib"}
+    pst = {name for name in convert if name.startswith("pst_")} | {"bundle"}
     assert convert.keys() - diagnostics.keys() == {
         "output", "input_format", "report", "stdout", "dry_run", "delete_eml",
-    } | mbox
+    } | mbox | pst
     assert diagnostics.keys() <= convert.keys()
     shared = diagnostics.keys() - {"command"}
     assert {name: convert[name] for name in shared} == {name: diagnostics[name] for name in shared}
