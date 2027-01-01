@@ -21,13 +21,14 @@ from __future__ import annotations
 import math
 import unicodedata
 from collections.abc import Iterable
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, fields
 from decimal import Decimal
 from fractions import Fraction
 from operator import attrgetter
 from typing import Any
 
 from dead_letter.core import _html_parser
+from dead_letter.core._hidden_stats import HiddenTextStats
 from dead_letter.core._unicode_hidden import (
     REASON_UNICODE_BIDI_CONTROL,
     REASON_UNICODE_INVISIBLE_FORMAT,
@@ -261,23 +262,6 @@ _BLANK_CHARS = " \t\r\n\f\v\u00a0\u00ad\u034f\u200b\u200c\u200d\u2060\ufeff"
 
 
 _BACKGROUND_TAGS = frozenset({"body", "table", "thead", "tbody", "tfoot", "tr", "td", "th"})
-
-
-@dataclass(slots=True)
-class HiddenTextStats:
-    """Count and reason labels for removed hidden text. Never holds content."""
-
-    count: int = 0
-    reasons: set[str] = field(default_factory=set)
-
-    def record(self, reason: str) -> None:
-        self.count += 1
-        self.reasons.add(reason)
-
-    def as_diagnostics(self) -> dict[str, Any] | None:
-        if self.count <= 0:
-            return None
-        return {"count": self.count, "reasons": sorted(self.reasons)}
 
 
 @dataclass(slots=True)

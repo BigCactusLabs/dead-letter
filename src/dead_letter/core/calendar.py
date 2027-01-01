@@ -4,16 +4,30 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime
+from typing import Any
 
-from icalendar import Calendar
-
+from dead_letter.core._hidden_stats import HiddenTextStats
 from dead_letter.core._unicode_hidden import clean_text
-from dead_letter.core.hidden_text import HiddenTextStats
 
 # As icalendar unfolds; a fold after a blank line is left to it.
 _FOLD_RE = re.compile(r"(?:(?<!\n)\r\n|(?<![\r\n])\n)[ \t]")
 _COMPONENT_RE = re.compile(r"(BEGIN|END)[ \t]*:[ \t]*(\S*)", re.IGNORECASE)
 _SHOWN_PROPERTY_RE = re.compile(r"(?:SUMMARY|DTSTART|DTEND)[ \t]*[;:]", re.IGNORECASE)
+
+
+def __getattr__(name: str) -> Any:
+    """Load icalendar on the first use of ``Calendar``: most mail has no invitation."""
+    if name != "Calendar":
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from icalendar import Calendar
+
+    globals()[name] = Calendar
+    return Calendar
+
+
+def _calendar_class() -> Any:
+    """This module's ``Calendar``, including a replacement set on the module."""
+    return globals().get("Calendar") or __getattr__("Calendar")
 
 
 def _without_invisible_text(raw: str, stats: HiddenTextStats) -> str:
@@ -104,6 +118,8 @@ def summarize_calendar_parts_with_skips(
     With ``hidden_text_stats``, invisible characters are removed by the rules for
     header values and counted there.
     """
+    if not parts:
+        return [], 0, 0
     summaries: list[str] = []
     oversized = 0
     unreadable_dates = 0
@@ -117,8 +133,9 @@ def summarize_calendar_parts_with_skips(
             continue
         if hidden_text_stats is not None:
             data = _without_invisible_text(raw, hidden_text_stats).encode("utf-8", "replace")
+        calendar_class = _calendar_class()  # outside the try: a failed import is no bad part
         try:
-            cal = Calendar.from_ical(data)
+            cal = calendar_class.from_ical(data)
         except Exception:
             continue
 

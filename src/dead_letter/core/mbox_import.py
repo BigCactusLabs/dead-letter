@@ -12,7 +12,7 @@ from contextlib import closing
 from dataclasses import dataclass, replace
 from email.parser import BytesParser
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from dead_letter.core._paths import resolve_path
 from dead_letter.core._pipeline import (
@@ -27,10 +27,21 @@ from dead_letter.core.charset_labels import MAIL_POLICY
 from dead_letter.core.mbox import (
     MboxFormatError, MboxLimits, MboxRecord, UnescapeMode, _raise_if_cancelled, iter_mbox,
 )
-from dead_letter.core.mbox_isolation import MboxBudgetError, WorkerBudgets
 from dead_letter.core.mime import _normalize_header_value, read_with_mailparser
 from dead_letter.core.render import serialize_markdown
 from dead_letter.core.types import ConvertOptions
+
+if TYPE_CHECKING:
+    from dead_letter.core.mbox_isolation import WorkerBudgets
+
+
+def __getattr__(name: str) -> Any:
+    """Load the parent-side isolation module only when needed, never in a worker."""
+    if name not in {"MboxBudgetError", "WorkerBudgets"}:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from dead_letter.core import mbox_isolation
+
+    return getattr(mbox_isolation, name)
 
 
 _TAKEOUT_HEADER_FIELDS = (
@@ -295,7 +306,7 @@ def _worker_budgets(
     budget_values = (memory_limit_mib, cpu_seconds, max_output_mib)
     if timeout_seconds is None and all(value is None for value in budget_values):
         return None
-    from dead_letter.core.mbox_isolation import validate_budgets, validate_timeout
+    from dead_letter.core.mbox_isolation import WorkerBudgets, validate_budgets, validate_timeout
     validate_timeout(timeout_seconds)
     budgets = WorkerBudgets(*budget_values)
     validate_budgets(budgets, worker_mode=timeout_seconds is not None)
@@ -322,6 +333,8 @@ def _convert_mbox(
 ) -> Generator[MboxConversion, None, None]:
     # Both public importers use this pipeline; only the provenance differs.
     # staged is archive staging's internal StagedDigest, used only by resume.
+    from dead_letter.core.mbox_isolation import MboxBudgetError
+
     if cancel_requested is not None and not callable(cancel_requested):
         raise ValueError("MBOX cancel_requested must be callable")
     _raise_if_cancelled(cancel_requested)

@@ -7,9 +7,9 @@ import unicodedata
 
 from selectolax.lexbor import LexborNode
 
+from dead_letter.core._hidden_stats import HiddenTextStats
 from dead_letter.core._html_parser import drop_foreign_raw_text, parse_html
 from dead_letter.core.hidden_text import (
-    HiddenTextStats,
     matched_sheet_styles,
     strip_hidden_from_tree,
 )

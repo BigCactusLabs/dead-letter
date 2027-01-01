@@ -33,6 +33,9 @@ BUDGET_STATUS_FILE = "budget-status.json"
 NONCE_LENGTH = 32
 _OUTCOMES = {EXIT_BUDGET_APPLY_FAILED: "apply_failed", EXIT_MEMORY_LIMIT: "memory_limit"}
 _MIB = 1024 * 1024
+# Same value as mbox_isolation.MAX_RECEIPT_BYTES, the parent's read limit. Importing
+# that module here would load the parent's process-control code in every worker.
+MAX_RECEIPT_BYTES = _MIB
 
 
 def _exception_status(exc: BaseException) -> int:
@@ -266,7 +269,6 @@ def run(request_path: Path, budgets: dict[str, int] | None = None,
         watch: _MemoryErrorWatch | None = None) -> int:
     from dead_letter.core.mbox import MboxRecord
     from dead_letter.core.mbox_import import _convert_record
-    from dead_letter.core.mbox_isolation import MAX_RECEIPT_BYTES
     from dead_letter.core.report import _sanitize_value
     from dead_letter.core.types import ConvertOptions
 

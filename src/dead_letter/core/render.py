@@ -10,9 +10,9 @@ from typing import cast
 
 from dead_letter.core._yaml import dump_yaml
 from dead_letter.core.forwarding import parse_forward_headers
-from dead_letter.core._unicode_hidden import clean_text
+from dead_letter.core._hidden_stats import HiddenTextStats
+from dead_letter.core._unicode_hidden import REASON_UNICODE_TAG, clean_text
 from dead_letter.core.code_fences import _LINE_END_RE
-from dead_letter.core.hidden_text import REASON_UNICODE_TAG, HiddenTextStats
 from dead_letter.core.plain_fences import (
     escape_cut_code,
     escape_image_text,

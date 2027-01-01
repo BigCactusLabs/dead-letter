@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from selectolax.lexbor import LexborDocumentOptions, LexborHTMLParser
+if TYPE_CHECKING:
+    from selectolax.lexbor import LexborHTMLParser
 
 _FOREIGN_ROOT_RE = re.compile(r"<(?:svg|math)", re.IGNORECASE)
 # The serializer writes the text of these tags unescaped in every namespace.
@@ -25,6 +26,8 @@ def parse_html(html: str) -> LexborHTMLParser:
     cloning the selected ``<option>`` into ``<selectedcontent>``), which would
     duplicate email text. ``WO_EVENTS`` keeps the tree as written.
     """
+    from selectolax.lexbor import LexborDocumentOptions, LexborHTMLParser
+
     return LexborHTMLParser(html, options=LexborDocumentOptions.WO_EVENTS)
 
 

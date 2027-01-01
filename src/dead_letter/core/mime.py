@@ -30,6 +30,7 @@ import mailparser
 from mailparser.exceptions import MailParserRecursionError
 from mailparser.utils import decode_header_part
 
+from dead_letter.core._hidden_stats import HiddenTextStats
 from dead_letter.core._html_parser import parse_html
 from dead_letter.core._mime_epilogue import (
     _EpilogueEntity,
@@ -104,7 +105,6 @@ from dead_letter.core.header_parser import (
     parse_date,
     parse_subject,
 )
-from dead_letter.core.hidden_text import HiddenTextStats, strip_hidden_html
 from dead_letter.core.mime_selection import build_mime_model, select_body_candidate
 from dead_letter.core.slugs import slugify_subject
 from dead_letter.core.types import (
@@ -660,6 +660,9 @@ def _has_visible_content(part: Message) -> bool:
     text = _decode_text_part(part)
     if part.get_content_subtype() != "html":
         return bool(text.strip())
+    # Only HTML bodies need this. Outside the try: a failed import is no blank part.
+    from dead_letter.core.hidden_text import strip_hidden_html
+
     try:
         body = parse_html(strip_hidden_html(text, HiddenTextStats())).body
         return body is not None and any(

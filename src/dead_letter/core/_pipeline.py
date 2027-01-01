@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import errno
 import hashlib
-import inspect
 import os
 import re
 import sys
@@ -16,9 +15,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from html import unescape
 from pathlib import Path, PurePath, PureWindowsPath
-from typing import Any, BinaryIO, Literal, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal, cast
 from urllib.parse import unquote
 
+from dead_letter.core._hidden_stats import HiddenTextStats
 from dead_letter.core._html_parser import parse_html
 from dead_letter.core._paths import resolve_path
 from dead_letter.core.attachments import (
@@ -31,7 +31,6 @@ from dead_letter.core.attribution import annotate_quoted_zones
 from dead_letter.core.calendar import MAX_CALENDAR_PARSE_BYTES, summarize_calendar_parts_with_skips
 from dead_letter.core.code_fences import CodeFenceVault, may_contain_fence
 from dead_letter.core.forwarding import split_forward_marker
-from dead_letter.core.html import html_has_italic_nodes, html_to_markdown, pre_only_text, unwrap_italic_tags
 from dead_letter.core._unicode_hidden import (
     clean_header_value,
     clean_headers,
@@ -42,14 +41,6 @@ from dead_letter.core._unicode_hidden import (
     has_invisible_candidates,
     isolate_annotation_groups,
 )
-from dead_letter.core.hidden_text import (
-    HiddenTextStats,
-    may_contain_hidden_html,
-    strip_hidden_html,
-)
-from dead_letter.core.html_conversation import segment_html_conversation
-from dead_letter.core.html_to_markdown_adapter import _serialize_tree
-from dead_letter.core.image_filter import cid_url_target, filter_images_with_remaining_cids
 from dead_letter.core.mime import (
     CandidateChangedError,
     _UNADDRESSABLE_RE,
@@ -66,7 +57,6 @@ from dead_letter.core.render import (
     render_report_section,
     serialize_markdown,
 )
-from dead_letter.core.sanitize import sanitize_html
 from dead_letter.core.slugs import slugify_subject
 from dead_letter.core.text_conversation import parse_email_replies
 from dead_letter.core.threads import build_zones
@@ -94,6 +84,113 @@ from dead_letter.core.types import (
     _empty_metadata,
 )
 from dead_letter.core.zone_cleanup import cleanup_zones
+
+if TYPE_CHECKING:
+    from selectolax.lexbor import LexborHTMLParser
+
+    from dead_letter.core.conversation import ConversationResult
+    from dead_letter.core.html import HtmlConversionResult
+
+
+# HTML helpers, loaded on first use: a plain-text message needs none of them, and
+# an MBOX worker starts a new interpreter per message. The names stay module
+# attributes with the signatures of their targets, because the pipeline, tests and
+# benchmarks/profile_stages.py look them up, compare and replace them here.
+
+
+def sanitize_html(html: str) -> str:
+    from dead_letter.core import sanitize
+
+    return sanitize.sanitize_html(html)
+
+
+def may_contain_hidden_html(html: str) -> bool:
+    from dead_letter.core import hidden_text
+
+    return hidden_text.may_contain_hidden_html(html)
+
+
+def strip_hidden_html(html: str, stats: HiddenTextStats) -> str:
+    from dead_letter.core import hidden_text
+
+    return hidden_text.strip_hidden_html(html, stats)
+
+
+def cid_url_target(url: str) -> str | None:
+    from dead_letter.core import image_filter
+
+    return image_filter.cid_url_target(url)
+
+
+def filter_images_with_remaining_cids(
+    html: str,
+    *,
+    strip_signature_images: bool,
+    strip_tracking_pixels: bool,
+    hidden_text_stats: HiddenTextStats | None = None,
+    preserve_cid_images: bool = False,
+) -> tuple[str, list[StrippedImage], set[str]]:
+    from dead_letter.core import image_filter
+
+    return image_filter.filter_images_with_remaining_cids(
+        html,
+        strip_signature_images=strip_signature_images,
+        strip_tracking_pixels=strip_tracking_pixels,
+        hidden_text_stats=hidden_text_stats,
+        preserve_cid_images=preserve_cid_images,
+    )
+
+
+def segment_html_conversation(
+    html: str, *, client_hint: str | None = None, already_sanitized: bool = False
+) -> ConversationResult:
+    from dead_letter.core import html_conversation
+
+    return html_conversation.segment_html_conversation(
+        html, client_hint=client_hint, already_sanitized=already_sanitized
+    )
+
+
+def html_to_markdown(
+    html: str,
+    *,
+    include_raw_html: bool = False,
+    already_sanitized: bool = False,
+    detect_quotes: bool = True,
+) -> HtmlConversionResult:
+    from dead_letter.core import html as html_module
+
+    return html_module.html_to_markdown(
+        html,
+        include_raw_html=include_raw_html,
+        already_sanitized=already_sanitized,
+        detect_quotes=detect_quotes,
+    )
+
+
+def html_has_italic_nodes(html: str, *, already_sanitized: bool = False) -> bool:
+    from dead_letter.core import html as html_module
+
+    return html_module.html_has_italic_nodes(html, already_sanitized=already_sanitized)
+
+
+def unwrap_italic_tags(html: str, *, already_sanitized: bool = False) -> str:
+    from dead_letter.core import html as html_module
+
+    return html_module.unwrap_italic_tags(html, already_sanitized=already_sanitized)
+
+
+def pre_only_text(html: str) -> str | None:
+    from dead_letter.core import html as html_module
+
+    return html_module.pre_only_text(html)
+
+
+def _serialize_tree(tree: LexborHTMLParser, html: str) -> str:
+    from dead_letter.core import html_to_markdown_adapter
+
+    return html_to_markdown_adapter._serialize_tree(tree, html)
+
 
 _MAX_COLLISION_INDEX = 10_000
 _MAX_OUTPUT_SLUG_LENGTH = 100
@@ -1044,6 +1141,8 @@ _DEFAULT_UNWRAP_ITALIC_TAGS = unwrap_italic_tags
 
 def _accepted_optional_kwargs(func: Any, optional_kwargs: dict[str, Any]) -> dict[str, Any]:
     """Filter optional optimization flags when a helper is monkeypatched in tests."""
+    import inspect  # not needed unless a helper was replaced
+
     try:
         params = inspect.signature(func).parameters.values()
     except (TypeError, ValueError):
