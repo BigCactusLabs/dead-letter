@@ -501,8 +501,12 @@ def _private_workspace(prefix: str = "dead-letter-worker-") -> Iterator[str]:
     removal is retried for a bounded time before failing as before.
     """
     directory = TemporaryDirectory(prefix=prefix)
+    active: BaseException | None = None
     try:
         yield directory.name
+    except BaseException as exc:
+        active = exc
+        raise
     finally:
         deadline = monotonic() + _WORKSPACE_RELEASE_SECONDS
         while True:
@@ -512,10 +516,21 @@ def _private_workspace(prefix: str = "dead-letter-worker-") -> Iterator[str]:
                 with _signals_held():
                     directory.cleanup()
                 break
-            except PermissionError:
-                if sys.platform != "win32" or monotonic() >= deadline:
+            except OSError as exc:
+                if isinstance(exc, PermissionError) and sys.platform == "win32" and monotonic() < deadline:
+                    sleep(0.05)
+                    continue
+                if active is None:
                     raise
-                sleep(0.05)
+                note = (
+                    "A private message staging workspace could not be removed"
+                    if prefix == "dead-letter-mbox-"
+                    else "A private message worker workspace could not be removed"
+                )
+                _add_unique_note(active, note)
+                if isinstance(active, GeneratorExit):
+                    raise RuntimeError(note) from None
+                break
 
 
 def _unlink_staged(path: Path | None) -> None:
@@ -701,14 +716,21 @@ class _WorkerSlot:
     thread: threading.Thread | None = None
 
 
+def _add_unique_note(target: BaseException, note: str) -> None:
+    if note not in getattr(target, "__notes__", ()):
+        target.add_note(note)
+
+
 def _attach_slot_notes(target: BaseException, slots: list[_WorkerSlot]) -> None:
     """Preserve sanitized supervisor cleanup notes on the propagating exception."""
-    existing: set[str] = {str(note) for note in getattr(target, "__notes__", ())}
     for slot in slots:
         for note in slot.cleanup_notes:
-            if note not in existing:
-                target.add_note(note)
-                existing.add(note)
+            _add_unique_note(target, note)
+
+
+def _slot_started(slot: _WorkerSlot) -> bool:
+    thread = slot.thread
+    return thread is not None and (slot.started or thread.ident is not None or thread.is_alive())
 
 
 def _join_slot(slot: _WorkerSlot) -> None:
@@ -718,7 +740,7 @@ def _join_slot(slot: _WorkerSlot) -> None:
     signal raises KeyboardInterrupt during the wait. Holding handled signals
     across each short join slice and requiring ``slot.finished`` closes that race.
     """
-    if not slot.started or slot.thread is None:
+    if not _slot_started(slot) or slot.thread is None:
         return
     with _signals_held():
         if slot.thread.is_alive():
@@ -728,7 +750,7 @@ def _join_slot(slot: _WorkerSlot) -> None:
 
 
 def _slot_running(slot: _WorkerSlot) -> bool:
-    return slot.started and slot.thread is not None and (not slot.finished or slot.thread.is_alive())
+    return _slot_started(slot) and slot.thread is not None and (not slot.finished or slot.thread.is_alive())
 
 
 def _stop_slots(slots: list[_WorkerSlot]) -> BaseException | None:
@@ -800,6 +822,7 @@ def _run_worker_batch(
 
     def supervise(position: int) -> None:
         slot = slots[position]
+        slot.started = True
         try:
             slot.result = _prepare_and_run_worker(
                 slot.job,
@@ -953,7 +976,7 @@ def _convert_in_batches(
                     try:
                         _unlink_staged(job.record.path)
                     except OSError:
-                        exc.add_note("A private staged message file could not be removed")
+                        _add_unique_note(exc, "A private staged message file could not be removed")
                 raise
             for job in jobs:
                 try:
@@ -962,6 +985,10 @@ def _convert_in_batches(
                     if unlink_error is None:
                         unlink_error = exc
             if unlink_error is not None:
+                fatal = next((run.error for run in runs if run.error is not None), None)
+                if fatal is not None:
+                    _add_unique_note(fatal, "A private staged message file could not be removed")
+                    raise fatal
                 raise unlink_error
             completed = iter(runs)
             for item in items:

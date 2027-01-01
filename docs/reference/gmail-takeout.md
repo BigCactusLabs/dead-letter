@@ -290,7 +290,8 @@ Reading and reporting are incremental. By default (in-process or one worker)
 only one staged EML and one parsed message are processed at a time; with
 `--mbox-workers`, up to one [barrier batch](mbox-workers.md#parallel-workers)
 is staged and parsed at a time (bounded by worker count and 128 MiB of in-flight
-message bytes). The JSON entries are spooled to disk rather
+message bytes, except that one oversized message still runs alone and one
+additional message may already be staged for the next batch). The JSON entries are spooled to disk rather
 than accumulated in a Python list. The default per-message stored-byte limit is
 64 MiB, with a 1 MiB physical-line limit. A single message still goes through the
 existing in-memory MIME/render pipeline: **64 MiB of source is not a 64 MiB
@@ -344,7 +345,8 @@ without a traceback; a failed or interrupted write before replacement leaves a
 previous report intact. A previous report may describe an older run, so inspect
 its timestamps/status and the files on disk. A hard kill/power loss cannot
 guarantee a new report or cleanup. Reserve disk space for outputs, one staged
-message (or up to one parallel batch when `--mbox-workers` is above 1), the
+message (or up to one parallel batch plus one lookahead staged message when
+`--mbox-workers` is above 1), the
 growing report spool, and its final atomic copy; the spool can
 approach the report size.
 

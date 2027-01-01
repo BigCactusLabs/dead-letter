@@ -51,9 +51,10 @@ The example value is not a performance recommendation. Worker crashes/timeouts
 remain per-record failures; a later resume retries failed records.
 
 `--mbox-workers` is the exception: it changes how many messages convert at once,
-not the output, so it may differ on every run. After an interruption, any
-already-completed messages in the batch remain `reused`, while dispatched messages
-that did not finish publication stay `started` and are reported as `retried`.
+not the output, so it may differ on every run. After an interruption,
+already-completed messages remain `reused`, messages that reached a `prepared`
+receipt before publication finished are completed and reported as `recovered`,
+and unprepared `started` attempts are reported as `retried`.
 
 <a id="cancellation-and-compressed-input-0411"></a>
 
@@ -180,7 +181,9 @@ before any manual removal. Do not remove the active journal or lock to clear a c
 The SQLite database grows with record count; in serial mode only the current
 record is loaded into Python, while with `--mbox-workers` above 1 a bounded
 barrier batch (at most `max(workers * 4, 16)` buffered items and `workers`
-in-flight worker jobs within 128 MiB) is held at once. Receipts are capped at 1 MiB, bundle manifests at 4096 total files,
+in-flight worker jobs within 128 MiB, except that a single oversized message still
+runs alone and one additional message may already be staged for the next batch)
+is held at once. Receipts are capped at 1 MiB, bundle manifests at 4096 total files,
 and the SQLite page cache is configured for approximately 2 MiB. Duplicate JSON
 receipt keys are rejected. These bounds are not a cap on the existing MIME parser's
 memory use. Reserve space for output, journal, one staged output/bundle, retained

@@ -1033,3 +1033,118 @@ def test_ctrl_c_during_workspace_cleanup_finishes_removal(tmp_path, monkeypatch)
         with isolation._private_workspace():
             pass
     assert cleaned == [True]
+
+
+def test_interrupt_immediately_after_thread_start_waits_for_supervisor(monkeypatch):
+    """G2-01: KeyboardInterrupt right after Thread.start() still joins the started supervisor."""
+    from types import SimpleNamespace
+
+    done: list[int] = []
+
+    def fake(job, **kwargs):
+        time.sleep(0.08)
+        done.append(job.record.index)
+        return isolation._WorkerRunResult(job)
+
+    real_start = threading.Thread.start
+    raised = False
+
+    def interrupting_start(self) -> None:
+        nonlocal raised
+        real_start(self)
+        if not raised:
+            raised = True
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(isolation, "_prepare_and_run_worker", fake)
+    monkeypatch.setattr(threading.Thread, "start", interrupting_start)
+    with pytest.raises(KeyboardInterrupt):
+        isolation._run_worker_batch([SimpleNamespace(record=SimpleNamespace(index=i)) for i in (1, 2)])  # type: ignore[arg-type]
+    assert done == [1]
+
+
+@pytest.mark.parametrize("batch_size", [1, 2])
+def test_worker_fatal_error_precedes_staged_unlink_error_and_stops_admission(tmp_path, monkeypatch, batch_size):
+    """G2-02: archive-fatal run.error + notes survive a concurrent staged unlink failure."""
+    from types import SimpleNamespace
+
+    unlinked: list[Path] = []
+    admitted: list[int] = []
+
+    def fake_prepare(job, *, cancel_requested=None):
+        if job.record.index == batch_size:
+            exc = isolation.MboxBudgetError("mbox_budget_apply_failed", "worker could not apply budget")
+            exc.add_note("mbox_budget_apply_failed: job close failed")
+            raise exc
+        return isolation._WorkerRunResult(job)
+
+    def stuck_unlink(path: Path | None) -> None:
+        assert path is not None
+        unlinked.append(path)
+        raise PermissionError(32, "staged file locked")
+
+    monkeypatch.setattr(isolation, "_prepare_and_run_worker", fake_prepare)
+    monkeypatch.setattr(isolation, "_unlink_staged", stuck_unlink)
+
+    records = []
+    for index in range(1, batch_size + 2):
+        staged = tmp_path / f"message-{index:08d}.eml"
+        staged.write_bytes(b"From: a@b.test\n\nBody\n")
+        records.append((SimpleNamespace(index=index, path=staged, message_offset=0, end_offset=20), None))
+
+    def plan(record, _materialize, _first, _fits):
+        admitted.append(record.index)
+        job = SimpleNamespace(record=record)
+        return isolation._BatchItem(lambda _run: None, job)  # type: ignore[arg-type]
+
+    with pytest.raises(isolation.MboxBudgetError) as error:
+        list(isolation._convert_in_batches(iter(records), plan, workers=batch_size))  # type: ignore[arg-type]
+    notes = getattr(error.value, "__notes__", [])
+    assert any("job close failed" in note for note in notes)
+    assert any("staged message file could not be removed" in note for note in notes)
+    assert len(unlinked) == batch_size
+    assert admitted == list(range(1, batch_size + 1))
+
+
+@pytest.mark.parametrize("resume", [False, True])
+@pytest.mark.parametrize("inner_also_fails", [False, True])
+def test_early_close_surfaces_outer_staging_cleanup_failure(
+    tmp_path, fakes, monkeypatch, resume, inner_also_fails,
+):
+    """G2-03: outer dead-letter-mbox- cleanup failure on GeneratorExit never triggers ignored-GeneratorExit."""
+    source, root = mailbox(tmp_path, 3), tmp_path / "out"
+    real_tempdir = isolation.TemporaryDirectory
+    real_prepare = isolation._prepare_and_run_worker
+
+    class StickyStaging:
+        def __init__(self, *args, **kwargs):
+            self._inner = real_tempdir(*args, **kwargs)
+            self.name = self._inner.name
+            self._fail = kwargs.get("prefix") == "dead-letter-mbox-"
+
+        def cleanup(self) -> None:
+            self._inner.cleanup()
+            if self._fail:
+                raise PermissionError(32, "staging workspace locked")
+
+    if inner_also_fails:
+        def sticky_worker(job, *, cancel_requested=None):
+            res = real_prepare(job, cancel_requested=cancel_requested)
+            if job.record.index > 1:
+                res.workspace.callback(lambda: (_ for _ in ()).throw(PermissionError(32, "worker locked")))
+            return res
+
+        monkeypatch.setattr(isolation, "_prepare_and_run_worker", sticky_worker)
+
+    monkeypatch.setattr(isolation, "TemporaryDirectory", StickyStaging)
+    with pytest.raises(RuntimeError) as error:
+        with closing(convert_mbox(source, output=root, timeout_seconds=TIMEOUT, workers=3, resume=resume)) as results:
+            first = next(results)
+            assert first.success and first.mbox["index"] == 1
+    message = str(error.value)
+    assert "ignored GeneratorExit" not in message
+    if inner_also_fails:
+        assert "worker workspace could not be removed" in message
+        assert any("staging workspace could not be removed" in note for note in getattr(error.value, "__notes__", []))
+    else:
+        assert "staging workspace could not be removed" in message
