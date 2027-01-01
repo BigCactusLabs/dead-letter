@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import InitVar, dataclass, field, fields, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 
 from dead_letter.core._paths import resolve_path
 from dead_letter.core.presets import BARE_FLAGS, PRESET_NAMES, PRESETS, resolve_preset_flags
+
+if TYPE_CHECKING:
+    from dead_letter.core._tnef import TnefBody
 
 # Default input bound of ``convert_bytes`` and ``convert_stream``; the same as
 # ``MboxLimits.max_message_bytes``.
@@ -263,12 +267,56 @@ class AmpInfo:
 
 
 @dataclass(slots=True, frozen=True)
+class TnefFile:
+    """A file extracted from a TNEF container. ``content_id`` is what the body can name it by."""
+
+    attachment: AttachmentRef
+    content_id: str | None = None
+
+
+@dataclass(slots=True, frozen=True)
+class TnefInfo:
+    """The Outlook TNEF containers (``winmail.dat``) of a message and what came out of them.
+
+    An entry of ``containers`` or ``unreadable`` is None when the bytes of the part
+    cannot be decoded, so nothing of it is kept. ``unreadable`` lists those
+    containers that could not be read.
+    """
+
+    containers: tuple[AttachmentRef | None, ...]
+    unreadable: tuple[AttachmentRef | None, ...] = ()
+    files: tuple[TnefFile, ...] = ()
+    body_fallback: Literal["html", "rtf_html", "plain", "rtf_plain", "none"] = "none"
+
+    def front_matter(self, name_of: Callable[[AttachmentRef], str | None] | None = None) -> dict[str, Any]:
+        """The ``tnef`` front matter value.
+
+        ``name_of`` gives the name an attachment is kept under, or None when it is
+        not kept; the default is its listed name.
+        """
+        def kept(ref: AttachmentRef | None) -> str | None:
+            return ref if ref is None else ref.filename if name_of is None else name_of(ref)
+
+        names = [kept(ref) for ref in self.containers]
+        entry: dict[str, Any] = {"present": True, "attachment": names[0]}
+        if len(names) > 1:
+            entry["containers"] = [name for name in names if name is not None]
+        if self.unreadable:
+            entry["readable"] = False
+        if len(self.unreadable) < len(self.containers):
+            if files := [name for file in self.files if (name := kept(file.attachment)) is not None]:
+                entry["extracted_attachments"] = files
+            entry["body_fallback"] = self.body_fallback
+        return entry
+
+
+@dataclass(slots=True, frozen=True)
 class OmissionNotice:
     """Content that is not shown in the body, and the attachment that holds its original bytes."""
 
     kind: Literal[
         "smime_encrypted", "smime_compressed", "smime_unreadable",
-        "openpgp_encrypted", "openpgp_inline", "unknown_encrypted", "amp_only",
+        "openpgp_encrypted", "openpgp_inline", "unknown_encrypted", "amp_only", "tnef_unreadable",
     ]
     attachment: AttachmentRef | None = None
 
@@ -454,6 +502,11 @@ class ParsedEmail:
     # attached message are on its own entry of ``embedded_messages`` only.
     security_parts: list[SecurityPart] = field(default_factory=list, kw_only=True)
     amp_info: AmpInfo | None = field(default=None, kw_only=True)
+    # The Outlook TNEF containers of this message. Their files and attached messages
+    # are in the lists above; their bodies are only used by a conversion, and only
+    # when nothing of the message's own body is visible with its options.
+    tnef_info: TnefInfo | None = field(default=None, kw_only=True)
+    tnef_bodies: list[TnefBody] = field(default_factory=list, kw_only=True, repr=False)
     # What the body does not show, in document order.
     omission_notices: list[OmissionNotice] = field(default_factory=list, kw_only=True)
     # The Content-IDs of parts kept for the fields above. A signature image that
@@ -482,6 +535,7 @@ class ParsedEmail:
         self.report_parts = list(self.report_parts)
         self.security_parts = list(self.security_parts)
         self.omission_notices = list(self.omission_notices)
+        self.tnef_bodies = list(self.tnef_bodies)
         if self.source_metadata is not None:
             self.source_metadata = clone_metadata_value(self.source_metadata)
 

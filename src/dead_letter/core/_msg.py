@@ -30,15 +30,15 @@ from dead_letter.core._mapi import (
     MapiMessage,
     MapiRecipient,
     add_defects,
-    codepage_codec,
+    attachment_from_properties,
     decode_codepage,
     mapi_defect,
     mapi_to_parsed_email,
+    message_from_properties,
     resolve_body,
+    text_codepage,
 )
 from dead_letter.core.types import ParsedEmail
-
-MAX_MESSAGE_CLASS_CHARS = 128
 
 _PROPERTIES = "__PROPERTIES_VERSION1.0"
 _VALUE_PREFIX = "__SUBSTG1.0_"
@@ -53,7 +53,6 @@ _RECORDS_PER_NODE = 64
 _STRING8, _UNICODE, _TIME, _OBJECT, _BINARY, _MULTIPLE = 0x001E, 0x001F, 0x0040, 0x000D, 0x0102, 0x1000
 _INTEGERS = {0x0002: "<h", 0x0003: "<i", 0x000B: "<H", 0x0014: "<q"}
 _NUMBERS = {**_INTEGERS, 0x0004: "<f", 0x0005: "<d", _TIME: "<Q"}
-_UTF16_CODEPAGES = frozenset({1200, 1201})
 
 
 class PropertyStorage:
@@ -176,36 +175,9 @@ class _MessageReader:
         limits can end a list of them without losing content: their names are
         also in the message itself.
         """
-        declared = storage.number(0x3FFD)
         internet = storage.number(0x3FDE)
-        storage.codepage = next((
-            page for page in (declared, internet, parent_codepage)
-            if page not in _UTF16_CODEPAGES and codepage_codec(page) is not None
-        ), None)
-        text = _text_reader(storage)
-        message = MapiMessage(
-            message_class=text(0x001A).strip()[:MAX_MESSAGE_CLASS_CHARS],
-            codepage=storage.codepage,
-            internet_codepage=internet,
-            subject=text(0x0037),
-            sender_name=text(0x0C1A),
-            sender_address_type=text(0x0C1E),
-            sender_address=text(0x0C1F),
-            sender_smtp_address=text(0x5D01),
-            representing_name=text(0x0042),
-            representing_address_type=text(0x0064),
-            representing_address=text(0x0065),
-            representing_smtp_address=text(0x5D02),
-            submit_time=storage.time(0x0039),
-            delivery_time=storage.time(0x0E06),
-            message_id=text(0x1035),
-            in_reply_to=text(0x1042),
-            references=text(0x1039),
-            display_to=text(0x0E04),
-            display_cc=text(0x0E03),
-            display_bcc=text(0x0E02),
-            transport_headers=text(0x007D),
-        )
+        storage.codepage = text_codepage(storage.number(0x3FFD), internet, parent_codepage)
+        message = message_from_properties(storage, codepage=storage.codepage, internet_codepage=internet)
         html = storage.binary(0x1013)
         message.html_body = storage.text(0x1013) if html is None else html
         message.text_body = storage.text(0x1000)
@@ -237,17 +209,7 @@ class _MessageReader:
         return message
 
     def _attachment(self, row: PropertyStorage) -> MapiAttachment:
-        text = _text_reader(row)
-        method = row.number(0x3705)
-        attachment = MapiAttachment(
-            method=ATTACH_NONE if method is None else method,
-            filename=text(0x3707) or text(0x3704),
-            display_name=text(0x3001),
-            extension=text(0x3703),
-            content_type=text(0x370E),
-            content_id=text(0x3712),
-            hidden=bool(row.number(0x7FFE)),
-        )
+        attachment = attachment_from_properties(row)
         data = row.binary_entry(0x3701)
         if data is not None and attachment.method in (ATTACH_NONE, ATTACH_BY_VALUE):
             attachment.size = data.size
@@ -296,6 +258,11 @@ def _embedded_count(parsed: ParsedEmail) -> int:
     return sum(1 + _embedded_count(inner) for inner in parsed.embedded_messages)
 
 
+def read_msg_message(raw: bytes, budget: CompoundBudget) -> MapiMessage:
+    """The message of a compound file, with every byte and part of it charged to ``budget``."""
+    return _MessageReader(raw, budget).read_root()
+
+
 def parse_msg_bytes(
     raw: bytes,
     *,
@@ -320,7 +287,7 @@ def parse_msg_bytes(
         raise CompoundBudgetError("bytes")
     source = Path(source)
     budget = CompoundBudget()
-    message = _MessageReader(raw, budget).read_root()
+    message = read_msg_message(raw, budget)
     parsed = mapi_to_parsed_email(
         message,
         source=source if _source_resolved else source.resolve(),

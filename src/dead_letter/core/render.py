@@ -70,7 +70,7 @@ def render_markdown(
     """Build front matter and markdown body from normalized pipeline outputs.
 
     ``attachment_name`` gives the name an attachment is kept under, for the
-    ``amp`` field and the omission notices, or None when it is not kept. The
+    ``amp`` and ``tnef`` fields and the omission notices, or None when it is not kept. The
     default is its listed name.
     """
     def name_of(ref: AttachmentRef | None) -> str | None:
@@ -107,6 +107,9 @@ def render_markdown(
         # A name is given only for an attachment that is kept.
         amp_info = parsed.amp_info if kept_as is not None else replace(parsed.amp_info, attachment=None)
         front_matter["amp"] = amp_info.front_matter(kept_as)
+
+    if parsed.tnef_info is not None:
+        front_matter["tnef"] = parsed.tnef_info.front_matter(name_of)
 
     if include_all_headers:
         front_matter["headers"] = dict(parsed.headers)
@@ -174,6 +177,7 @@ _OMISSION_TEXTS = {
     "smime_unreadable": ("Unreadable S/MIME package omitted", "original bytes"),
     "openpgp_encrypted": ("Encrypted OpenPGP/MIME content omitted", "original ciphertext"),
     "unknown_encrypted": ("Encrypted content omitted", "original ciphertext"),
+    "tnef_unreadable": ("Unreadable Outlook TNEF content omitted", "original bytes"),
     "amp_only": ("Dynamic AMP HTML body omitted (no static fallback)", "original AMP content"),
 }
 

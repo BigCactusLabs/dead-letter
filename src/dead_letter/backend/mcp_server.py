@@ -260,6 +260,26 @@ _MCP_DIAGNOSTIC_WARNING_MESSAGES: dict[str, str] = {
         "when recoverable, the original AMP is kept as an attachment"
     ),
     "inline_pgp_encrypted": "One or more plain-text bodies hold only an inline OpenPGP message that was not decrypted",
+    "tnef_unreadable": (
+        "One or more Outlook TNEF (winmail.dat) parts could not be read; "
+        "when recoverable, the original is kept as an attachment"
+    ),
+    "tnef_budget_exceeded": (
+        "One or more Outlook TNEF (winmail.dat) parts, or messages in them, are over a size or part limit "
+        "and were not read; when recoverable, the original is kept as an attachment"
+    ),
+    "tnef_part_unreadable": (
+        "Some content of an Outlook TNEF (winmail.dat) part is damaged and was not included; "
+        "the original is kept as an attachment"
+    ),
+    "msg_rtf_unreadable": "The RTF body of an Outlook message is damaged or over its size limit and was not used",
+    "msg_external_reference_attachment": (
+        "One or more attachments are only references to files outside the message; they were not opened or included"
+    ),
+    "msg_ole_attachment_skipped": "One or more embedded OLE objects were not read or included",
+    "msg_embedded_limit_exceeded": (
+        "One or more attached messages are over the limits on their number or nesting depth and were not rendered"
+    ),
     "inline_image_embed_skipped": (
         "One or more inline cid: references were not embedded as data URIs; cid: references remain unchanged"
     ),

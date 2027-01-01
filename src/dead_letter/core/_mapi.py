@@ -18,7 +18,7 @@ from email.parser import BytesParser
 from email.policy import default as _DEFAULT_POLICY
 from email.utils import format_datetime
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import Literal, Protocol
 
 from dead_letter.core._cfb import CompoundBudget, CompoundBudgetError, MsgFormatError
 from dead_letter.core.attachments import (
@@ -42,6 +42,7 @@ from dead_letter.core.mime_selection import build_mime_model, select_body_candid
 from dead_letter.core.types import AttachmentPart, ParsedEmail, PartDefect
 
 MAX_TRANSPORT_HEADER_CHARS = 1024 * 1024
+MAX_MESSAGE_CLASS_CHARS = 128
 
 # PidTagAttachMethod ([MS-OXCMSG] 2.2.2.9). These are values, never bit flags.
 ATTACH_NONE = 0
@@ -67,14 +68,29 @@ _WARNINGS = {
     "msg_budget_exceeded": (
         "The message exceeds the limits on its total size or number of parts; the parts over them were not included"
     ),
+    "tnef_unreadable": (
+        "One or more Outlook TNEF (winmail.dat) parts are damaged or not TNEF and were not read; "
+        "when recoverable, the original is kept as an attachment"
+    ),
+    "tnef_budget_exceeded": (
+        "One or more Outlook TNEF (winmail.dat) parts, or messages in them, exceed the limits on their size or "
+        "number of parts and were not read; when recoverable, the original is kept as an attachment"
+    ),
+    "tnef_part_unreadable": (
+        "Some properties, attachments or attached messages in an Outlook TNEF (winmail.dat) part are damaged and were "
+        "not included; the original is kept as an attachment"
+    ),
 }
+
+# ``part_id`` of the defects that an attached message passes on to the message around it.
+MAPI_PART_IDS = frozenset({"msg", "tnef"})
 
 BodySource = Literal["html", "rtf_html", "plain", "rtf_plain", "smime", "none"]
 
 
 def mapi_defect(code: str) -> PartDefect:
     """The warning with this code. Its text is fixed: it never quotes input."""
-    return PartDefect(part_id="msg", code=code, message=_WARNINGS[code], severity="warning")
+    return PartDefect(part_id="tnef" if code.startswith("tnef_") else "msg", code=code, message=_WARNINGS[code], severity="warning")
 
 
 def add_defects(defects: list[PartDefect], added: Iterable[PartDefect]) -> None:
@@ -210,6 +226,72 @@ class MapiMessage:
     defects: list[PartDefect] = field(default_factory=list)
     body_source: BodySource = "none"
     body_resolved: bool = False
+
+
+class MapiProperties(Protocol):
+    """The properties of a message or an attachment, as its container reader gives them."""
+
+    def text(self, identifier: int) -> str | None: ...
+
+    def number(self, identifier: int) -> int | None: ...
+
+    def time(self, identifier: int) -> int | None: ...
+
+
+def text_codepage(*codepages: int | None) -> int | None:
+    """The first code page that is known and can be that of 8-bit text."""
+    return next((
+        page for page in codepages if page not in (1200, 1201) and codepage_codec(page) is not None
+    ), None)
+
+
+def message_from_properties(
+    properties: MapiProperties, *, codepage: int | None, internet_codepage: int | None,
+) -> MapiMessage:
+    """A message with the properties its headers come from; the rest is left to the container reader."""
+    def text(identifier: int) -> str:
+        return properties.text(identifier) or ""
+
+    return MapiMessage(
+        message_class=text(0x001A).strip()[:MAX_MESSAGE_CLASS_CHARS],
+        codepage=codepage,
+        internet_codepage=internet_codepage,
+        subject=text(0x0037),
+        sender_name=text(0x0C1A),
+        sender_address_type=text(0x0C1E),
+        sender_address=text(0x0C1F),
+        sender_smtp_address=text(0x5D01),
+        representing_name=text(0x0042),
+        representing_address_type=text(0x0064),
+        representing_address=text(0x0065),
+        representing_smtp_address=text(0x5D02),
+        submit_time=properties.time(0x0039),
+        delivery_time=properties.time(0x0E06),
+        message_id=text(0x1035),
+        in_reply_to=text(0x1042),
+        references=text(0x1039),
+        display_to=text(0x0E04),
+        display_cc=text(0x0E03),
+        display_bcc=text(0x0E02),
+        transport_headers=text(0x007D),
+    )
+
+
+def attachment_from_properties(properties: MapiProperties) -> MapiAttachment:
+    """An attachment without its data, which the container reader adds."""
+    def text(identifier: int) -> str:
+        return properties.text(identifier) or ""
+
+    method = properties.number(0x3705)
+    return MapiAttachment(
+        method=ATTACH_NONE if method is None else method,
+        filename=text(0x3707) or text(0x3704),
+        display_name=text(0x3001),
+        extension=text(0x3703),
+        content_type=text(0x370E),
+        content_id=text(0x3712),
+        hidden=bool(properties.number(0x7FFE)),
+    )
 
 
 # --- Headers ------------------------------------------------------------------
@@ -720,6 +802,7 @@ def mapi_to_parsed_email(
                 clean_header_metadata=clean_header_metadata,
                 _embedded_depth=budget.depth,
                 _admit_embedded=admit_embedded,
+                _container_budget=budget,
                 _source_resolved=True,
             )
             msg.body_source = "smime"
@@ -753,7 +836,7 @@ def mapi_to_parsed_email(
         except (ValueError, RuntimeError):
             add_defects(defects, [mapi_defect("msg_part_unreadable")])
             continue
-        add_defects(defects, (defect for defect in inner.defects if defect.part_id == "msg"))
+        add_defects(defects, (defect for defect in inner.defects if defect.part_id in MAPI_PART_IDS))
         for part in inner.attachment_parts:
             part.from_attached_message = True
         found.names += inner.attachments

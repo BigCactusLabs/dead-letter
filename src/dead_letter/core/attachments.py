@@ -77,6 +77,25 @@ def isolated_part_name(content_type: str) -> str:
     return _ISOLATED_PART_NAMES.get(content_type, "message-part.txt")
 
 
+# Outlook containers. Only the bytes decide whether a part is one, see ``_tnef``.
+TNEF_TYPES = frozenset({"application/ms-tnef", "application/vnd.ms-tnef"})
+TNEF_SIGNATURE = b"\x78\x9f\x3e\x22"
+
+
+def may_be_tnef(content_type: str, filename: str) -> bool:
+    """Whether the type or the name of a part makes it worth looking for a TNEF signature in it."""
+    name = filename.lower()
+    return content_type in TNEF_TYPES or name in {"winmail.dat", "win.dat"} or name.endswith(".tnef")
+
+
+def is_tnef_entry(part: Mapping[str, Any]) -> bool:
+    """``may_be_tnef`` for an entry of the attachment inventory."""
+    content_type = str(part.get("mail_content_type") or "").strip().lower()
+    return not is_isolated_type(content_type) and may_be_tnef(
+        content_type, _sanitize_attachment_filename(part.get("filename")),
+    )
+
+
 _BASE64_NOISE = re.compile(rb"[^A-Za-z0-9+/]+")
 _BASE64_PADDING = re.compile(rb"=+")
 _BASE64_ALPHABET = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -440,13 +459,15 @@ def collect_attachment_parts(
     *,
     defects: list[PartDefect] | None = None,
     base64_parts: dict[int, AttachmentPart] | None = None,
+    slot_kinds: list[str] | None = None,
 ) -> list[AttachmentPart]:
     """Decode raw attachment payloads for bundle-writing workflows.
 
     ``base64_parts``, when given, receives each returned part that was decoded
     from base64 to at least one byte, by ``id()`` of its ``raw_attachments``
     entry. It holds parts, not bytes, because the caller may still replace a
-    stub marker payload.
+    stub marker payload. ``slot_kinds``, when given, receives ``"part"`` or
+    ``"damaged"`` for each entry with a name.
     """
     parts: list[AttachmentPart] = []
 
@@ -472,6 +493,8 @@ def collect_attachment_parts(
                     pass
             else:
                 decoded = encode_labelled(str(raw_payload), charset)
+        if slot_kinds is not None:
+            slot_kinds.append("damaged" if decoded is None else "part")
         if decoded is None:
             if defects is not None:
                 defects.append(PartDefect(

@@ -11,7 +11,7 @@ from __future__ import annotations
 import base64
 import os
 
-from dead_letter.core.attachments import CALENDAR_TYPES, FORWARDED_TYPES, REPORT_TYPES
+from dead_letter.core.attachments import CALENDAR_TYPES, FORWARDED_TYPES, REPORT_TYPES, TNEF_TYPES
 
 LARGE_MESSAGE_THRESHOLD = 256 * 1024
 _MIN_PART_BYTES = 64 * 1024
@@ -32,8 +32,10 @@ _B64_CLASSES = bytes(
 )
 
 _EXCLUDED_TYPES = frozenset(
-    t.encode("ascii") for t in (CALENDAR_TYPES | REPORT_TYPES | FORWARDED_TYPES)
+    t.encode("ascii") for t in (CALENDAR_TYPES | REPORT_TYPES | FORWARDED_TYPES | TNEF_TYPES)
 )
+# Base64 of the TNEF signature, whatever byte follows it: those parts are always read.
+_TNEF_BASE64_PREFIX = b"eJ8+I"
 _EXCLUDED_MAINTYPES = frozenset({b"text", b"multipart", b"message"})
 _TOKEN_INVALID = frozenset(b'()<>@,;:\\"/[]?=\r\n \t')
 
@@ -376,6 +378,8 @@ def _collect_stub_spans(
         if part_end - part_body_start < _MIN_PART_BYTES:
             continue
         if not _qualifies_for_stub(headers, include_inline_data_uris=include_inline_data_uris):
+            continue
+        if b"".join(raw[part_body_start : part_body_start + 64].split()).startswith(_TNEF_BASE64_PREFIX):
             continue
         if _is_strict_base64(raw, part_body_start, part_end):
             spans.append((part_body_start, part_end))

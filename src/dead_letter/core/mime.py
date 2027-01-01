@@ -23,7 +23,7 @@ from email.policy import default as _DEFAULT_POLICY
 from email.utils import collapse_rfc2231_value
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Literal, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 from unicodedata import normalize
 from urllib.parse import quote
 
@@ -89,6 +89,7 @@ from dead_letter.core.attachments import (
     CALENDAR_TYPES,
     FORWARDED_TYPES,
     REPORT_TYPES,
+    TNEF_TYPES,
     _sanitize_attachment_filename,
     collect_ambiguous_inline_cids,
     collect_attachment_parts,
@@ -101,7 +102,9 @@ from dead_letter.core.attachments import (
     generated_attachment_name,
     is_isolated_type,
     is_opaque_type,
+    is_tnef_entry,
     isolated_part_name,
+    may_be_tnef,
 )
 from dead_letter.core.charset_labels import (
     MAIL_POLICY,
@@ -146,6 +149,10 @@ from dead_letter.core.types import (
     SequentialFallbackCandidate,
     SequentialFallbackPart,
 )
+
+if TYPE_CHECKING:
+    from dead_letter.core._cfb import CompoundBudget
+    from dead_letter.core._tnef import TnefContent
 
 _FORWARDED_TYPES = FORWARDED_TYPES
 # Parts of a signed, encrypted or AMP message that are never text to read.
@@ -1131,6 +1138,8 @@ def _materialize_stdlib_attachments(
             include_attachment_payloads
             or (include_inline_data_uris and bool(candidate.content_id))
             or (include_calendar_parts and mail_content_type in CALENDAR_TYPES)
+            # Its contents are part of the message whether or not files are written.
+            or may_be_tnef(mail_content_type, candidate.filename)
         )
         encoded_payload = (
             _encode_stdlib_part_payload(part, charset=charset)
@@ -2423,6 +2432,8 @@ def _other_body_text(
         if index in below or (same_tree and index < len(nodes) and _name_was_dropped(nodes[index])):
             continue
         found = listed_parts.get(index)
+        if found is not None and found.part.get_content_type() in TNEF_TYPES:
+            continue  # Never text to read, also when it is damaged.
         data = _attachment_bytes(found.part) if found is not None else None
         if found is not None and data is not None:
             readable = _readable_text(data, _part_charset(found.part))
@@ -3204,6 +3215,7 @@ def _fallback_attachments(
                         options["include_attachment_payloads"]
                         or (cand.content_id and options["include_inline_data_uris"])
                         or (part["mail_content_type"] in CALENDAR_TYPES and options["include_calendar_parts"])
+                        or is_tnef_entry(part)
                     ):
                         part["payload"] = None
                     late.append(part)
@@ -3590,6 +3602,45 @@ def _bounded_headers_defect(count: int) -> PartDefect:
     )
 
 
+class _ContainerState:
+    """What the TNEF containers of a message and of the messages attached to it share.
+
+    ``budget`` is only there once a container was found, or when the message came out
+    of a container itself. From then on attached MIME messages count towards it too.
+    ``contents`` holds what the containers in attached messages gave, by the digest
+    of their bytes, so the outer message lists their files without reading them again.
+    """
+
+    __slots__ = ("budget", "contents", "defects", "_forwards")
+
+    def __init__(self, budget: CompoundBudget | None = None) -> None:
+        self.budget = budget
+        self.contents: dict[bytes, TnefContent] = {}
+        self.defects: list[PartDefect] = []
+        self._forwards = 0
+
+    def start_budget(self) -> CompoundBudget:
+        if self.budget is None:
+            from dead_letter.core._cfb import CompoundBudget
+
+            self.budget = CompoundBudget()
+            self.budget.embedded_messages = min(self._forwards, self.budget.max_embedded_messages)
+        return self.budget
+
+    def admit_forward(self) -> bool:
+        """Count an attached MIME message that is about to be parsed, or refuse it."""
+        if self.budget is None:
+            self._forwards += 1
+            return True
+        if self.budget.embedded_messages >= self.budget.max_embedded_messages:
+            from dead_letter.core._mapi import add_defects, mapi_defect
+
+            add_defects(self.defects, [mapi_defect("msg_embedded_limit_exceeded")])
+            return False
+        self.budget.consume_embedded()
+        return True
+
+
 def parse_eml(
     path: str | Path,
     *,
@@ -3628,6 +3679,8 @@ def parse_eml_bytes(
     _admit_embedded: Callable[[int], bool] | None = None,
     _shown_texts: Counter[tuple[str, bytes]] | None = None,
     _listed_parts: _ListedParts | None = None,
+    _containers: _ContainerState | None = None,
+    _container_budget: CompoundBudget | None = None,
     _source_resolved: bool = False,
 ) -> ParsedEmail:
     """Parse already-read bytes using the same MIME path as ``parse_eml``.
@@ -3646,6 +3699,8 @@ def parse_eml_bytes(
     here or in an attached message, which the enclosing message must not list.
     ``_listed_parts`` holds the unnamed other parts of attached messages that the
     outermost message lists, so a section leaves out only what is kept there.
+    ``_containers`` is the state of the outermost message, for the TNEF containers
+    here; ``_container_budget`` has the limits of the container the message came out of.
     """
     if type(raw) is not bytes:
         raise TypeError("expected_eml_bytes")
@@ -3814,6 +3869,7 @@ def parse_eml_bytes(
         _listed_parts = _ListedParts(candidates)
     in_stdlib_tree = sum(1 for _ in stdlib_message.walk()) if indexed_isolated else 0
     forwards = 0
+    containers = _ContainerState(_container_budget) if _containers is None else _containers
     for position, attachment in indexed_isolated.items():
         kind = attachment["mail_content_type"]
         payload = attachment["payload"]
@@ -3836,6 +3892,8 @@ def parse_eml_bytes(
                 continue
         elif forwards > MAX_EMBEDDED_MESSAGES or _embedded_depth >= MAX_EMBEDDED_MESSAGE_DEPTH:
             continue
+        elif not containers.admit_forward():
+            continue
         content = base64.b64decode(payload)
         embedded_shown: Counter[tuple[str, bytes]] = Counter()
         try:
@@ -3854,6 +3912,7 @@ def parse_eml_bytes(
                     _ListedParts([]) if attachment.get("wire_opaque") or position >= in_stdlib_tree
                     else _listed_parts
                 ),
+                _containers=containers,
                 _source_resolved=True,
             )
         except Exception:
@@ -3908,8 +3967,12 @@ def parse_eml_bytes(
         )
 
     base64_parts: dict[int, AttachmentPart] = {}
+    has_tnef = any(map(is_tnef_entry, raw_attachments))
+    slot_kinds: list[str] | None = [] if has_tnef and include_attachment_payloads else None
     attachment_parts = (
-        collect_attachment_parts(raw_attachments, defects=defects, base64_parts=base64_parts)
+        collect_attachment_parts(
+            raw_attachments, defects=defects, base64_parts=base64_parts, slot_kinds=slot_kinds,
+        )
         if include_attachment_payloads
         else []
     )
@@ -3999,6 +4062,23 @@ def parse_eml_bytes(
         security_outline=outline,
         _source_resolved=True,
     )
+    if has_tnef:
+        from dead_letter.core._tnef import add_tnef_content  # Few messages need the MAPI modules.
+
+        add_tnef_content(
+            parsed_email,
+            raw_attachments,
+            slot_kinds=slot_kinds,
+            read_bytes=lambda entry: part.payload if (part := base64_parts.get(id(entry))) else _slot_bytes(entry),
+            state=containers,
+            depth=_embedded_depth,
+            include_inline_data_uris=include_inline_data_uris,
+            include_calendar_parts=include_calendar_parts,
+        )
+    if _containers is None and containers.defects:
+        # One warning for all containers, also those in attached messages.
+        codes = {defect.code for defect in parsed_email.defects}
+        parsed_email.defects += [defect for defect in containers.defects if defect.code not in codes]
     plain_candidates = (
         text_body or "",
         *text_body_parts_list,

@@ -68,6 +68,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   framework integrations, `dead-letter watch`, stdin, `convert_bytes()` and
   `convert_stream()` stay `.eml` only. See
   [Outlook `.msg` files](docs/reference/contracts-core.md#outlook-msg-files).
+- Outlook TNEF parts (`winmail.dat`) of MIME messages are read, in `.eml`, `.emlx`,
+  MBOX and Maildir sources, in `convert_bytes()` and over MCP, with no new
+  dependency. Their files, calendars and attached messages are extracted, and the
+  original part stays an attachment with its exact bytes. Their HTML, HTML in RTF,
+  plain text or RTF body is shown only when the message has no visible body of its
+  own. Front matter has a new `tnef` field. Parts that are damaged or over the limits
+  on size, count and depth are kept and reported with `tnef_unreadable`,
+  `tnef_budget_exceeded` or `tnef_part_unreadable`; files that are only paths or
+  links are listed but never opened. See
+  [Outlook TNEF parts](docs/reference/contracts-core.md#outlook-tnef-winmaildat-parts).
 - `dead-letter convert` and `convert_mbox()` accept an Apple Mail `.mbox` export
   package (including a symlink named `*.mbox` to one), the directory that
   **Export Mailbox** writes, with bundles, workers, resume and reports as for a
