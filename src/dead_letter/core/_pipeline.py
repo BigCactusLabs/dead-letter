@@ -1137,12 +1137,19 @@ def _exclude_stripped_inline_attachments(
             if file.content_id is None
             or removable_cids.isdisjoint((file.content_id, clean_identifier(file.content_id)))
         ))
+    part_refs: list[AttachmentRef | None] = []
+    if len(parsed._attachment_part_refs) == len(parsed.attachment_parts):
+        ref_of = {
+            id(part): ref for part, ref in zip(parsed.attachment_parts, parsed._attachment_part_refs, strict=True)
+        }
+        part_refs = [ref_of[id(part)] for part in filtered_parts]
     return replace(
         parsed,
         tnef_info=tnef_info,
         attachments=filtered_attachments,
         attachment_parts=filtered_parts,
         _attachment_slot_kinds=filtered_slot_kinds,
+        _attachment_part_refs=part_refs,
         inline_cid_to_filename={
             cid: filename
             for cid, filename in parsed.inline_cid_to_filename.items()
@@ -1919,14 +1926,8 @@ def _inside_code_or_pre(node: Any) -> bool:
     return False
 
 
-def _visible_html_content(filtered: str, cleaned: str, *, strip_hidden: bool) -> tuple[bool, str, str]:
-    """Whether a reader sees anything of one HTML part, and its text in two spellings.
-
-    ``filtered`` is the part before sanitization and ``cleaned`` the part as
-    rendered. A document title is no body content, though the sanitizer keeps
-    its text. The first text is that of the rendered part, the second that of
-    the source, where a tag the sanitizer drops still separates words.
-    """
+def _without_title(filtered: str, cleaned: str, *, strip_hidden: bool) -> tuple[str, str]:
+    """``cleaned`` without the text of a document title, and the body text of ``filtered``."""
     tree = parse_html(filtered)
     body = tree.body
     source_text = body.text(separator=" ") if body is not None else ""
@@ -1935,6 +1936,28 @@ def _visible_html_content(filtered: str, cleaned: str, *, strip_hidden: bool) ->
         cleaned = sanitize_html(body.html or "")
         if strip_hidden:
             cleaned = _clean_sanitized_html(cleaned, None)
+    return cleaned, source_text
+
+
+def _renders_visibly(cleaned: str) -> bool:
+    """Whether the Markdown of sanitized HTML has anything to see, such as a rule or a link without text."""
+    if not cleaned.strip():
+        return False
+    try:
+        return _has_visible_text(html_to_markdown(cleaned, already_sanitized=True).markdown)
+    except RuntimeError:
+        return False
+
+
+def _visible_html_content(filtered: str, cleaned: str, *, strip_hidden: bool) -> tuple[bool, str, str]:
+    """Whether a reader sees anything of one HTML part, and its text in two spellings.
+
+    ``filtered`` is the part before sanitization and ``cleaned`` the part as
+    rendered. A document title is no body content, though the sanitizer keeps
+    its text. The first text is that of the rendered part, the second that of
+    the source, where a tag the sanitizer drops still separates words.
+    """
+    cleaned, source_text = _without_title(filtered, cleaned, strip_hidden=strip_hidden)
     shown = parse_html(cleaned)
     text = shown.body.text(separator=" ") if shown.body is not None else ""
     visible = _has_visible_text(text) or any(
@@ -2176,11 +2199,8 @@ def _shows_html(
     if stats is not None:
         cleaned = _clean_sanitized_html(cleaned, None)
     visible = _visible_html_content(filtered, cleaned, strip_hidden=stats is not None)[0]
-    if not visible and standalone and "<hr" in cleaned.lower():
-        try:
-            visible = bool(html_to_markdown(cleaned, already_sanitized=True).markdown.strip())
-        except RuntimeError:
-            visible = False
+    if not visible and standalone:
+        visible = _renders_visibly(_without_title(filtered, cleaned, strip_hidden=stats is not None)[0])
     return visible, stripped, remaining
 
 
@@ -2283,10 +2303,12 @@ def _with_tnef_body(
     """``parsed`` with a body from its TNEF containers, when its own shows nothing with these options.
 
     Then the images taken out of the body that was replaced, and a notice for each
-    container whose content is missing. A visible body is never changed.
+    container whose content is missing. A visible body is never changed. A message
+    attached in a container has bodies from it too, but no ``tnef_info``.
     """
     info = parsed.tnef_info
-    if info is None or not (parsed.tnef_bodies or info.unreadable):
+    unreadable = () if info is None else info.unreadable
+    if not (parsed.tnef_bodies or unreadable):
         return parsed, [], []
     found = HiddenTextStats()
     html_visible, plain_parts, stripped_images, _remaining = _body_as_shown(
@@ -2298,10 +2320,14 @@ def _with_tnef_body(
 
     if html_visible or any([shows_text(part, found) for part in plain_parts]):
         return parsed, [], []
+    if _needs_segment_resolution(parsed.sequential_body_segments, options) and _renders_visibly(
+        _resolve_sequential_body(parsed, options, HiddenTextStats(), preserve_cid_images=preserve_cid_images).html,
+    ):
+        return parsed, [], []
 
-    notices = [OmissionNotice("tnef_unreadable", ref) for ref in info.unreadable]
+    notices = [OmissionNotice("tnef_unreadable", ref) for ref in unreadable]
     for body in parsed.tnef_bodies:
-        for source, content, beside in body.candidates():
+        for source, content in body.candidates():
             is_html = source in {"html", "rtf_html"}
             if not (
                 _shows_html(content, options, preserve_cid_images=preserve_cid_images, standalone=True)[0]
@@ -2315,7 +2341,7 @@ def _with_tnef_body(
             return replace(
                 parsed,
                 html_body=content if is_html else None,
-                text_body=beside if is_html else content,
+                text_body=next(filter(shows_text, body.texts()), "") if is_html else content,
                 text_body_parts=(),
                 fallback_text_body=None,
                 fallback_text_body_parts=(),
@@ -2325,7 +2351,7 @@ def _with_tnef_body(
                 selected_body_kind=kind,
                 body_candidates=[BodyCandidate(kind, content, "tnef")],
                 defects=_with_body_defects(parsed),
-                tnef_info=replace(info, body_fallback=source),
+                tnef_info=None if info is None else replace(info, body_fallback=source),
                 _source_resolved=True,
             ), stripped_images, notices
     notices += [OmissionNotice("tnef_unreadable", body.attachment) for body in parsed.tnef_bodies if body.damaged]
@@ -2853,6 +2879,13 @@ def _build_pipeline_snapshot(
         parsed, options, html_visible=html_visible, plain_parts=plain_parts, preserve_cid_images=preserve_cid_images,
         removed_cids=removed_cids,
     )
+    # Every attachment of a message whose only copy is deleted goes with it.
+    originals_deleted = (
+        options.delete_eml and not options.dry_run and not include_attachment_payloads
+        if _reports is None else _reports.originals_deleted
+    )
+    if originals_deleted:
+        tnef_notices = [replace(notice, attachment=None) for notice in tnef_notices]
     if tnef_notices:
         parsed = replace(
             parsed, omission_notices=[*parsed.omission_notices, *tnef_notices], _source_resolved=True,
@@ -2868,8 +2901,10 @@ def _build_pipeline_snapshot(
     if _reports is None:
         names = _AttachmentNames(
             parsed.attachment_parts if include_attachment_payloads else None, listed=parsed.attachments,
+            refs=parsed._attachment_part_refs,
         )
-        _reports = _ReportContext(ReportBudget(), names)
+        _reports = _ReportContext(ReportBudget(), names, originals_deleted=originals_deleted)
+    enclosing, kept_names = _reports.enclosing, _reports.names
     rendered = render_markdown(
         parsed,
         threaded,
@@ -2879,7 +2914,11 @@ def _build_pipeline_snapshot(
         include_raw_html=options.include_raw_html,
         raw_html=raw_html,
         options=options,
-        attachment_name=_kept_name_reader(_reports, hidden_text_stats),
+        attachment_name=_kept_name_reader(
+            _reports, hidden_text_stats,
+            exact=[notice.attachment for notice in tnef_notices if notice.attachment is not None],
+        ),
+        container_file_name=lambda ref: enclosing or kept_names(ref),
     )
     calendar_sections, calendar_section_cut = render_calendar_sections(calendar.events, rendered.body)
     added_warnings: list[dict[str, str]] = _omission_warnings(_omission_codes(parsed))
@@ -2933,6 +2972,18 @@ def _build_pipeline_snapshot(
         diagnostics["confidence"] = "low"
         diagnostics["state"] = _quality_state(confidence="low", warnings=summary_warnings)
 
+    if is_outer and diagnostics is not None and _reports.attached_defects:
+        summary_warnings = list(diagnostics.get("warnings") or [])
+        known = {warning.get("code") for warning in summary_warnings}
+        for defect in _reports.attached_defects:
+            if defect.code not in known:
+                known.add(defect.code)
+                summary_warnings.append({"code": defect.code, "message": defect.message, "severity": "warning"})
+        diagnostics["warnings"] = summary_warnings
+        diagnostics["state"] = _quality_state(
+            confidence=str(diagnostics.get("confidence") or "medium"), warnings=summary_warnings,
+        )
+
     result = ConvertResult(
         source=source,
         output=None,
@@ -2976,10 +3027,14 @@ class _AttachmentNames:
     the part in a bundle, collision suffix included, or None when none of them is
     the attachment; otherwise the name among those ``listed``. An entry is matched
     by type, name and content, each one used once; asked for the same reference again,
-    it gives the same name.
+    it gives the same name. A part that has a reference in ``refs``, which is parallel
+    to ``parts``, is found by that one only, never by an equal one.
     """
 
-    def __init__(self, parts: list[AttachmentPart] | None, *, listed: Sequence[str] = ()) -> None:
+    def __init__(
+        self, parts: list[AttachmentPart] | None, *, listed: Sequence[str] = (),
+        refs: Sequence[AttachmentRef | None] = (),
+    ) -> None:
         self._parts = parts
         self._files = _planned_attachment_names([part.filename for part in parts]) if parts else []
         self._kept = frozenset(listed if parts is None else self._files)
@@ -2987,6 +3042,12 @@ class _AttachmentNames:
         self._unused: dict[tuple[str, str], dict[bytes, deque[int]]] = {}
         # By id(); the refs are held, so no other one gets their id.
         self._found: dict[int, tuple[AttachmentRef, str | None]] = {}
+        self._tied: set[int] = set()
+        if parts is not None and len(refs) == len(parts):
+            for index, ref in enumerate(refs):
+                if ref is not None:
+                    self._tied.add(index)
+                    self._found[id(ref)] = ref, self._files[index]
 
     def is_kept(self, name: str) -> bool:
         """Whether an attachment of this name is kept, whichever it is."""
@@ -3003,7 +3064,8 @@ class _AttachmentNames:
         if self._by_name is None:
             self._by_name = {}
             for index, part in enumerate(parts):
-                self._by_name.setdefault((part.content_type, part.filename), []).append(index)
+                if index not in self._tied:
+                    self._by_name.setdefault((part.content_type, part.filename), []).append(index)
         key = (ref.content_type, ref.filename)
         unused = self._unused.get(key)
         if unused is None:
@@ -3021,6 +3083,7 @@ class _ReportContext:
 
     ``enclosing`` is set inside an attached message: its own attachments are
     not written, so a report there points to the outer attachment holding it.
+    ``originals_deleted`` tells that no attachment is written and the source is deleted.
     """
 
     budget: ReportBudget
@@ -3029,18 +3092,22 @@ class _ReportContext:
     attached_empty_html_fallbacks: list[int] = field(default_factory=lambda: [0])
     # Warning codes of what the attached messages shown did not show.
     attached_omissions: Counter[str] = field(default_factory=Counter)
+    # Damage in the TNEF bodies of attached messages, which is found when they are rendered.
+    attached_defects: list[PartDefect] = field(default_factory=list)
+    originals_deleted: bool = False
 
 
 def _kept_name_reader(
-    reports: _ReportContext, hidden_text_stats: HiddenTextStats | None,
+    reports: _ReportContext, hidden_text_stats: HiddenTextStats | None, *, exact: Sequence[AttachmentRef] = (),
 ) -> Callable[[AttachmentRef], str | None]:
     """Reads the name an attachment is kept under, once for each of them, without hidden text.
 
     Inside an attached message that is the attachment holding the whole message.
     None when it is not kept, or when its name without hidden text is that of
-    another file.
+    another file. One of the ``exact`` ones has no name when hidden text is in it.
     """
     known: dict[int, str | None] = {}
+    exact_ids = set(map(id, exact))
 
     def kept_name(ref: AttachmentRef) -> str | None:
         if id(ref) not in known:
@@ -3048,7 +3115,8 @@ def _kept_name_reader(
             if hidden_text_stats is not None and name is not None:
                 cleaned = clean_text(name, hidden_text_stats, context="header")
                 if cleaned != name:
-                    name = None if not cleaned or reports.names.is_kept(cleaned) else cleaned
+                    unnamed = not cleaned or id(ref) in exact_ids or reports.names.is_kept(cleaned)
+                    name = None if unnamed else cleaned
             known[id(ref)] = name
         return known[id(ref)]
 
@@ -3111,6 +3179,7 @@ def _attached_message_section(
     left = budget.sections, budget.text_bytes
     prev_fallbacks = reports.attached_empty_html_fallbacks[0]
     prev_omissions = reports.attached_omissions.copy()
+    prev_defects = len(reports.attached_defects)
     try:
         _result, inner, rendered, diagnostics, _threaded = _build_pipeline_snapshot(
             source,
@@ -3133,8 +3202,11 @@ def _attached_message_section(
         reports.attached_empty_html_fallbacks[0] = prev_fallbacks
         reports.attached_omissions.clear()
         reports.attached_omissions.update(prev_omissions)
+        del reports.attached_defects[prev_defects:]
         return None
     reports.attached_omissions.update(_omission_codes(inner))
+    for body in embedded.tnef_bodies:
+        reports.attached_defects.extend(body.defects)
     if diagnostics is not None:
         # An HTML failure can take over fallback_used; the warning still says so.
         code = "empty_visible_html_plain_text_fallback"

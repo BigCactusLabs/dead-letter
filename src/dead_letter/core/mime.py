@@ -152,7 +152,6 @@ from dead_letter.core.types import (
 
 if TYPE_CHECKING:
     from dead_letter.core._cfb import CompoundBudget
-    from dead_letter.core._tnef import TnefContent
 
 _FORWARDED_TYPES = FORWARDED_TYPES
 # Parts of a signed, encrypted or AMP message that are never text to read.
@@ -3607,38 +3606,53 @@ class _ContainerState:
 
     ``budget`` is only there once a container was found, or when the message came out
     of a container itself. From then on attached MIME messages count towards it too.
-    ``contents`` holds what the containers in attached messages gave, by the digest
-    of their bytes, so the outer message lists their files without reading them again.
+    A container can be found after more of them were read than it allows in all:
+    ``is_late`` then tells to read the message again, with a budget from the start.
     """
 
-    __slots__ = ("budget", "contents", "defects", "_forwards")
+    __slots__ = ("budget", "defects", "is_late", "_forwards", "_refused")
 
     def __init__(self, budget: CompoundBudget | None = None) -> None:
         self.budget = budget
-        self.contents: dict[bytes, TnefContent] = {}
         self.defects: list[PartDefect] = []
+        self.is_late = False
         self._forwards = 0
+        self._refused = False
 
     def start_budget(self) -> CompoundBudget:
         if self.budget is None:
             from dead_letter.core._cfb import CompoundBudget
 
             self.budget = CompoundBudget()
+            self.is_late = self._forwards > self.budget.max_embedded_messages
             self.budget.embedded_messages = min(self._forwards, self.budget.max_embedded_messages)
         return self.budget
 
-    def admit_forward(self) -> bool:
-        """Count an attached MIME message that is about to be parsed, or refuse it."""
-        if self.budget is None:
+    def admit_forward(self, position: int, depth: int) -> bool:
+        """Count an attached MIME message that is about to be parsed, or refuse it.
+
+        It is the one at ``position``, from 1, in a message that is ``depth`` deep.
+        """
+        budget = self.budget
+        if (
+            position > MAX_EMBEDDED_MESSAGES or depth >= MAX_EMBEDDED_MESSAGE_DEPTH
+            or (budget is not None and budget.embedded_messages >= budget.max_embedded_messages)
+        ):
+            self._refused = True
+            return False
+        if budget is None:
             self._forwards += 1
-            return True
-        if self.budget.embedded_messages >= self.budget.max_embedded_messages:
+        else:
+            budget.consume_embedded()
+        return True
+
+    def finish(self) -> list[PartDefect]:
+        """The defects of all containers, and of attached messages that share their limits."""
+        if self.budget is not None and self._refused:
             from dead_letter.core._mapi import add_defects, mapi_defect
 
             add_defects(self.defects, [mapi_defect("msg_embedded_limit_exceeded")])
-            return False
-        self.budget.consume_embedded()
-        return True
+        return self.defects
 
 
 def parse_eml(
@@ -3710,6 +3724,7 @@ def parse_eml_bytes(
         "include_inline_data_uris": include_inline_data_uris,
         "include_calendar_parts": include_calendar_parts,
     }
+    sent = raw
     parse_raw, stub_spans = _stubbed(raw, **stub_options)
     sent_headers: Mapping[str, Any] | None = None
     try:
@@ -3890,9 +3905,7 @@ def parse_eml_bytes(
         if _admit_embedded is not None:
             if not _admit_embedded(_embedded_depth + 1):
                 continue
-        elif forwards > MAX_EMBEDDED_MESSAGES or _embedded_depth >= MAX_EMBEDDED_MESSAGE_DEPTH:
-            continue
-        elif not containers.admit_forward():
+        elif not containers.admit_forward(forwards, _embedded_depth):
             continue
         content = base64.b64decode(payload)
         embedded_shown: Counter[tuple[str, bytes]] = Counter()
@@ -3922,6 +3935,7 @@ def parse_eml_bytes(
             kind, _sanitize_attachment_filename(attachment["filename"]), hashlib.sha256(content).digest(),
         )
         embedded_parsed.append(embedded)
+        attachment["_embedded_message"] = embedded
         # This message's own tree does not hold the decoded parts of an encoded
         # forward, or any part of one it lacks. An equal text in it belongs to
         # another forward.
@@ -3967,7 +3981,9 @@ def parse_eml_bytes(
         )
 
     base64_parts: dict[int, AttachmentPart] = {}
-    has_tnef = any(map(is_tnef_entry, raw_attachments))
+    has_tnef = any(map(is_tnef_entry, raw_attachments)) or any(
+        embedded._tnef_occurrences for embedded in embedded_parsed
+    )
     slot_kinds: list[str] | None = [] if has_tnef and include_attachment_payloads else None
     attachment_parts = (
         collect_attachment_parts(
@@ -4075,10 +4091,26 @@ def parse_eml_bytes(
             include_inline_data_uris=include_inline_data_uris,
             include_calendar_parts=include_calendar_parts,
         )
-    if _containers is None and containers.defects:
+    if _containers is None:
+        if containers.is_late:
+            # The limits cover the attached messages before the first container too.
+            from dead_letter.core._cfb import CompoundBudget
+
+            return parse_eml_bytes(
+                sent,
+                source=source,
+                include_attachment_payloads=include_attachment_payloads,
+                include_inline_data_uris=include_inline_data_uris,
+                include_calendar_parts=include_calendar_parts,
+                include_header_metadata=include_header_metadata,
+                clean_header_metadata=clean_header_metadata,
+                _container_budget=CompoundBudget(),
+                _source_resolved=True,
+            )
+        parsed_email._tnef_occurrences = []  # No other message lists them.
         # One warning for all containers, also those in attached messages.
         codes = {defect.code for defect in parsed_email.defects}
-        parsed_email.defects += [defect for defect in containers.defects if defect.code not in codes]
+        parsed_email.defects += [defect for defect in containers.finish() if defect.code not in codes]
     plain_candidates = (
         text_body or "",
         *text_body_parts_list,

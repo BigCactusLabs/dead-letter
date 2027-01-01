@@ -264,12 +264,21 @@ signature `78 9F 3E 22`:
 The original part always stays an attachment with its exact decoded bytes, also in
 the `attachments/` directory of a bundle. It is never removed with a signature image
 that names its `Content-ID`, never replaced by what came out of
-it, and its bytes are never shown as text.
+it, and its bytes are never shown as text. The same goes for a TNEF part inside
+another one. Only flat output with `delete_eml=True` keeps no copy, as for every
+attachment: it writes the Markdown file alone and then deletes the source.
 
 A stream is read whole or not at all: a wrong checksum on any attribute, an unknown
 attribute level, a length past the end or a missing byte makes the whole part
-unreadable, with `tnef_unreadable`. Damage inside an intact attribute, such as the
-property list of one attachment, loses only that list, with `tnef_part_unreadable`.
+unreadable, with `tnef_unreadable`, and so does a stream that ends after the
+signature and key, without any attribute. Damage inside an intact attribute, such as
+the property list of one attachment, loses only that list, with `tnef_part_unreadable`.
+
+A property list must hold exactly the properties it declares. Bytes after the last
+one damage the list, and so does a named property whose name has an odd length or is
+not valid UTF-16LE. One deviation is accepted: the 1 to 3 bytes that pad the value of
+the very last property to a multiple of 4 can be missing, all or in part. Padding
+before another property is always required.
 
 #### Body
 
@@ -277,7 +286,8 @@ The message's own body always wins. When anything of it is visible with the opti
 in use, no text from a TNEF part is shown, added or compared; its files, attached
 messages and calendars are still extracted. "Visible" is what conversion would show,
 so an HTML body that is blank or hidden, or holds only a removed tracking pixel, does
-not count, unless `strip_hidden_text=False` or the image options keep it.
+not count, unless `strip_hidden_text=False` or the image options keep it. HTML without
+text counts when it renders to something, such as a rule or a link with no label.
 
 Only when nothing is visible is the first visible body of these used:
 
@@ -286,6 +296,13 @@ Only when nothing is visible is the first visible body of these used:
 3. The plain-text property.
 4. The older body attribute (`attBody`).
 5. The text of the RTF body.
+
+Each is tried with the options in use: a plain-text property of only characters that
+`strip_hidden_text` removes makes way for the older attribute. An Outlook message
+attached in a TNEF part gets its body by the same rules, from its own properties and
+then from TNEF parts among its files; only one that is a complete `.msg` file first
+gets its own body as [such a file](#outlook-msg-files) does. `ParsedEmail` has no body
+text for the others, as the options that choose it belong to a conversion.
 
 It then goes through the same hidden-text removal, sanitizing, image handling and
 rendering as the body of a MIME part. Text that RTF marks as hidden is left out.
@@ -298,7 +315,12 @@ When nothing is visible and a TNEF part, or the properties that can hold its bod
 could not be read, the body gets the fixed notice
 ``*[Unreadable Outlook TNEF content omitted; original bytes preserved in attachment `winmail.dat`]*``
 and diagnostics report `confidence: low` and `state: review_recommended`. With a visible body of its
-own, the message only gets the warning.
+own, the message only gets the warning. The notice is only
+`*[Unreadable Outlook TNEF content omitted]*` when no kept file can be named: the
+bytes cannot be decoded, the name of the file has characters that `strip_hidden_text`
+removes, or flat output deletes the source (`delete_eml=True`, without `dry_run`), so
+that no copy is left. The same holds in the section of an attached message. Bundles
+always keep the part, and name it.
 
 #### Attachments
 
@@ -308,14 +330,20 @@ own, the message only gets the warning.
   `msg_external_reference_attachment`, and an embedded OLE object with
   `msg_ole_attachment_skipped`. As for [`.msg` files](#outlook-msg-files), no path or
   link is opened, inspected or resolved, and no file is written for them.
+- An object property is read as an attached message only when its interface is
+  `IID_IMessage`; any other is an OLE object, whatever the attachment method says. An
+  attachment whose rendering data declares an OLE object is always treated as one.
 - Calendar files take part in [Calendar events](#calendar-events).
 - An attached Outlook message is rendered as an attached message after those of the
   MIME message. Its files are listed with those of the TNEF part.
-- A TNEF part among the files of another one is kept and read too.
+- A TNEF part among the files of another one, or of a `.msg` file attached in one, is
+  kept and read too.
 - Icons that stand for an attachment are ignored. A signed or encrypted S/MIME
   package is listed as a file, not read.
 - Files from a TNEF part of an attached message are listed with the outer ones, and
-  its body is used in the section of that message.
+  its body is used in the section of that message. This also holds when the attached
+  message is encoded or in an opaque signature: the TNEF part itself then stays in the
+  saved message, like its other files, and the files from the part are listed after it.
 
 #### Limits
 
@@ -325,8 +353,12 @@ read, and those of a TNEF part or message inside it count again. Attributes,
 properties and the values of a multiple text or binary property count as parts.
 
 Attached Outlook messages and attached MIME messages share the limits of 16 messages
-and 3 levels, and a TNEF part inside another takes one level. What is over them is
-left out with `msg_embedded_limit_exceeded`. A TNEF part over another limit is not
+and 3 levels, and a TNEF part inside another takes one level, also for what is in the
+messages attached in it. In a message with a TNEF part anywhere, all attached messages
+count, wherever that part is. What is over the limits is
+left out with `msg_embedded_limit_exceeded`. Of a TNEF part in such a message, the
+files are still listed, but nothing nested in it is read. Equal TNEF parts count one
+by one, each with the limits of its own place. A TNEF part over another limit is not
 read, with `tnef_budget_exceeded`; so is an attached message, while the part around
 it is kept. RTF over its limit gives `msg_rtf_unreadable`, only when it was needed for
 the body.
@@ -353,9 +385,13 @@ tnef:
   body_fallback: html
 ```
 
-In a bundle the names are those of the written files, collision suffix included. An
+In a bundle the names are those of the written files, collision suffix included, also
+when an equal file is beside them. They are spelled exactly as in `attachments`: a
+character that `strip_hidden_text` removes from header values but that is part of the
+file name, such as a soft hyphen, stays. An
 inline image removed with a signature is not listed. TNEF parts of an attached
-message are not in the outer `tnef`, but their warnings are in the outer diagnostics.
+message are not in the outer `tnef`, but their warnings are in the outer diagnostics,
+those found only when its section is rendered included.
 `ParsedEmail.tnef_info` holds the same information before a body is chosen, which
 only a conversion does.
 

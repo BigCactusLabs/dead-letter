@@ -14,7 +14,7 @@ from dead_letter.core._paths import resolve_path
 from dead_letter.core.presets import BARE_FLAGS, PRESET_NAMES, PRESETS, resolve_preset_flags
 
 if TYPE_CHECKING:
-    from dead_letter.core._tnef import TnefBody
+    from dead_letter.core._tnef import TnefBody, TnefOccurrence
 
 # Default input bound of ``convert_bytes`` and ``convert_stream``; the same as
 # ``MboxLimits.max_message_bytes``.
@@ -291,8 +291,8 @@ class TnefInfo:
     def front_matter(self, name_of: Callable[[AttachmentRef], str | None] | None = None) -> dict[str, Any]:
         """The ``tnef`` front matter value.
 
-        ``name_of`` gives the name an attachment is kept under, or None when it is
-        not kept; the default is its listed name.
+        ``name_of`` gives the exact name an attachment is kept under, or None when it
+        is not kept; the default is its listed name.
         """
         def kept(ref: AttachmentRef | None) -> str | None:
             return ref if ref is None else ref.filename if name_of is None else name_of(ref)
@@ -479,6 +479,9 @@ class ParsedEmail:
     # by a container reader (``"part"``, ``"meta"``, or ``"damaged"``), so bundle
     # ordering keeps each recovered or metadata-only item in its exact place.
     _attachment_slot_kinds: list[str] = field(default_factory=list, kw_only=True)
+    # Parallel to ``attachment_parts`` in a message with TNEF containers: the reference
+    # that ``tnef_info`` has for that very part, or None. Equal files stay apart by it.
+    _attachment_part_refs: list[AttachmentRef | None] = field(default_factory=list, kw_only=True, repr=False)
     # Calendar parts left out of ``calendar_parts`` because of their decoded size.
     oversized_calendar_parts: int = field(default=0, kw_only=True)
     empty_html_alternative: bool = field(default=False, kw_only=True)
@@ -507,6 +510,8 @@ class ParsedEmail:
     # when nothing of the message's own body is visible with its options.
     tnef_info: TnefInfo | None = field(default=None, kw_only=True)
     tnef_bodies: list[TnefBody] = field(default_factory=list, kw_only=True, repr=False)
+    # What each container listed here gave, for the message around this attached one.
+    _tnef_occurrences: list[TnefOccurrence] = field(default_factory=list, kw_only=True, repr=False)
     # What the body does not show, in document order.
     omission_notices: list[OmissionNotice] = field(default_factory=list, kw_only=True)
     # The Content-IDs of parts kept for the fields above. A signature image that
@@ -523,6 +528,7 @@ class ParsedEmail:
         self.attachment_parts = list(self.attachment_parts)
         self.metadata_only_attachments = list(self.metadata_only_attachments)
         self._attachment_slot_kinds = list(self._attachment_slot_kinds)
+        self._attachment_part_refs = list(self._attachment_part_refs)
         self.inline_cid_to_filename = dict(self.inline_cid_to_filename)
         self.inline_cid_to_data_uri = dict(self.inline_cid_to_data_uri)
         self.inline_cid_skip_reasons = dict(self.inline_cid_skip_reasons)
@@ -536,6 +542,7 @@ class ParsedEmail:
         self.security_parts = list(self.security_parts)
         self.omission_notices = list(self.omission_notices)
         self.tnef_bodies = list(self.tnef_bodies)
+        self._tnef_occurrences = list(self._tnef_occurrences)
         if self.source_metadata is not None:
             self.source_metadata = clone_metadata_value(self.source_metadata)
 

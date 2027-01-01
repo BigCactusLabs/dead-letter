@@ -221,7 +221,9 @@ class _MessageReader:
             with self._budget.enter_depth():
                 self._budget.consume_embedded()
                 storage = PropertyStorage(self._reader, entry, _EMBEDDED_HEADER, self._budget)
-                message.embedded_messages.append(self._message(storage, codepage))
+                inner = self._message(storage, codepage)
+                inner.depth = self._budget.depth
+                message.embedded_messages.append(inner)
         except CompoundBudgetError as exc:
             code = "msg_embedded_limit_exceeded" if exc.limit in ("depth", "embedded") else "msg_budget_exceeded"
             add_defects(message.defects, [mapi_defect(code)])

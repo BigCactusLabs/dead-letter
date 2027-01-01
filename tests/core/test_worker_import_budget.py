@@ -47,7 +47,8 @@ ATTACHMENT_EML = PLAIN_EML.replace(
     b'Content-Type: application/octet-stream; name="data.dat"\r\nContent-Transfer-Encoding: base64\r\n\r\n'
     b"eJ8+IgEA\r\n--b--",
 )
-TNEF_EML = ATTACHMENT_EML.replace(b"data.dat", b"winmail.dat")
+# One that holds only its version: without any attribute it would be unreadable.
+TNEF_EML = ATTACHMENT_EML.replace(b"data.dat", b"winmail.dat").replace(b"eJ8+IgEA", b"eJ8+IgEAAQaQCAAEAAAAAAABAAEA")
 
 # Helpers the pipeline loads on first use, with the module that defines each.
 LAZY_HELPERS = {

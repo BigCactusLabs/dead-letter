@@ -18,13 +18,13 @@ from uuid import UUID
 
 from dead_letter.core._cfb import SIGNATURE as CFB_SIGNATURE, CompoundBudget, CompoundBudgetError, MsgFormatError
 from dead_letter.core._mapi import (
+    ATTACH_BY_REFERENCE,
     ATTACH_BY_VALUE,
     ATTACH_EMBEDDED_MESSAGE,
     ATTACH_NONE,
     ATTACH_STORAGE,
     BodySource,
     MapiMessage,
-    _visible,
     add_defects,
     attachment_from_properties,
     decode_codepage,
@@ -38,6 +38,7 @@ from dead_letter.core.attachments import (
     TNEF_SIGNATURE,
     TNEF_TYPES,
     _sanitize_attachment_filename,
+    is_isolated_type,
     is_tnef_entry,
     may_be_tnef,
 )
@@ -99,8 +100,9 @@ def iter_attributes(data: memoryview, budget: CompoundBudget) -> Iterator[tuple[
     """The ``(level, identifier)`` and the bytes of each attribute, in place.
 
     Each one is charged before its bytes are touched, and its checksum must match.
+    A stream without any attribute is no TNEF stream.
     """
-    if len(data) < _HEADER_BYTES or data[: len(TNEF_SIGNATURE)] != TNEF_SIGNATURE:
+    if len(data) <= _HEADER_BYTES or data[: len(TNEF_SIGNATURE)] != TNEF_SIGNATURE:
         raise TnefFormatError
     budget.consume_bytes(_HEADER_BYTES)
     position = _HEADER_BYTES
@@ -153,6 +155,8 @@ class PropertyStream:
 
     Named and multiple-valued properties are checked and passed over, as nothing
     here uses one. Of several with one identifier, the first of each type counts.
+    The stream must end with the last property; only the 1 to 3 bytes that pad its
+    value to a multiple of 4 can be missing.
     """
 
     def __init__(self, data: memoryview, budget: CompoundBudget) -> None:
@@ -171,6 +175,8 @@ class PropertyStream:
             value = self._read_value(cursor, kind, budget)
             if value is not None and not named:
                 self._values.setdefault((identifier, kind), value)
+        if cursor.remaining:
+            raise TnefFormatError
 
     @staticmethod
     def _skip_name(cursor: _Cursor) -> None:
@@ -179,7 +185,10 @@ class PropertyStream:
         if kind == 0:
             cursor.number()
         elif kind == 1:
-            cursor.sized()
+            try:
+                bytes(cursor.sized()).decode("utf-16-le")
+            except UnicodeDecodeError:  # Also for an odd length.
+                raise TnefFormatError from None
         else:
             raise TnefFormatError
 
@@ -246,12 +255,14 @@ _NO_PROPERTIES = memoryview(b"\x00\x00\x00\x00")
 class TnefBody:
     """The bodies of one container, decoded only when the message around it shows none.
 
-    ``attachment`` is the kept container, and ``damaged`` tells that properties
-    which can hold a body could not be read.
+    ``legacy_text`` is that of ``attBody``, which counts when ``text``, that of
+    ``PidTagBody``, shows nothing. ``attachment`` is the kept container, and
+    ``damaged`` tells that properties which can hold a body could not be read.
     """
 
     html: bytes | str | None
     text: str | None
+    legacy_text: str | None
     rtf: bytes | None
     codepage: int | None
     internet_codepage: int | None
@@ -267,15 +278,19 @@ class TnefBody:
         resolve_body(message, self.budget)
         return message
 
-    def candidates(self) -> Iterator[tuple[BodySource, str, str]]:
-        """``(source, content, plain text beside it)`` of each body in order of preference.
+    def texts(self) -> list[str]:
+        """The plain texts that are not blank, in order of preference."""
+        found = [self._resolve(text_body=text).text_body for text in (self.text, self.legacy_text) if text]
+        return [text for text in found if text]
+
+    def candidates(self) -> Iterator[tuple[BodySource, str]]:
+        """The source and content of each body in order of preference.
 
         The RTF is read only after the HTML was refused, and only once.
         """
-        text = self._resolve(text_body=self.text).text_body or ""
         html = self._resolve(html_body=self.html).html_body
         if isinstance(html, str) and html:
-            yield "html", html, text
+            yield "html", html
         rtf = self._from_rtf
         if rtf is None:
             rtf = self._from_rtf = self._resolve(rtf_compressed=self.rtf)
@@ -283,11 +298,11 @@ class TnefBody:
             add_defects(self.defects, rtf.defects)
             self.damaged = self.damaged or bool(rtf.defects)
         if rtf.body_source == "rtf_html" and isinstance(rtf.html_body, str):
-            yield "rtf_html", rtf.html_body, text
-        if text:
-            yield "plain", text, ""
+            yield "rtf_html", rtf.html_body
+        for text in self.texts():
+            yield "plain", text
         if rtf.body_source == "rtf_plain" and rtf.text_body:
-            yield "rtf_plain", rtf.text_body, ""
+            yield "rtf_plain", rtf.text_body
 
 
 @dataclass(slots=True)
@@ -306,7 +321,20 @@ class _Container:
 
     message: MapiMessage
     damaged: bool = False  # The message properties, which can hold a body.
+    legacy_text: str | None = None
     nested: list[_Container] = field(default_factory=list)
+
+    def bodies(self, budget: CompoundBudget) -> list[TnefBody]:
+        """What can be the body: that of the container itself, then those of the containers in it."""
+        return [
+            TnefBody(
+                html=message.html_body, text=message.text_body, legacy_text=each.legacy_text,
+                rtf=message.rtf_compressed if isinstance(message.rtf_compressed, bytes) else None,
+                codepage=message.codepage, internet_codepage=message.internet_codepage,
+                budget=budget, damaged=each.damaged,
+            )
+            for each in (self, *self.nested) for message in (each.message,)
+        ]
 
 
 def _first(current: memoryview | None, found: memoryview) -> memoryview:
@@ -349,8 +377,7 @@ class TnefReader:
 
         message.message_class = message.message_class or legacy(_MESSAGE_CLASS).strip()
         message.subject = message.subject or legacy(_SUBJECT)
-        if _BODY in singles and not _visible(message.text_body):
-            message.text_body = legacy(_BODY)
+        container.legacy_text = legacy(_BODY)
         for record in records:
             self._read_attachment(message, record)
         self._read_nested(container)
@@ -392,11 +419,17 @@ class TnefReader:
         data = record.data or properties.view(_ATTACH_DATA_ID, _BINARY)
         if data is None:
             data = record.data  # An empty file.
+        is_message = object_data is not None and object_data[:_GUID_BYTES] == _IID_IMESSAGE
         if properties.number(_ATTACH_METHOD_ID) is None:
-            if object_data is not None and object_data[:_GUID_BYTES] == _IID_IMESSAGE:
-                attachment.method = ATTACH_EMBEDDED_MESSAGE
-            else:
-                attachment.method = ATTACH_STORAGE if record.is_ole or object_data is not None else ATTACH_BY_VALUE
+            attachment.method = (
+                ATTACH_EMBEDDED_MESSAGE if is_message else ATTACH_BY_VALUE if object_data is None else ATTACH_STORAGE
+            )
+        is_other_object = (
+            attachment.method == ATTACH_EMBEDDED_MESSAGE and object_data is not None and not is_message
+        )
+        if is_other_object or (record.is_ole and attachment.method not in ATTACH_BY_REFERENCE):
+            # Either sign of an OLE object wins over a method that says otherwise.
+            attachment.method = ATTACH_STORAGE
         if attachment.method == ATTACH_EMBEDDED_MESSAGE:
             self._read_embedded(message, data if object_data is None else object_data[_GUID_BYTES:])
             return
@@ -421,7 +454,10 @@ class TnefReader:
         if data[: len(CFB_SIGNATURE)] == CFB_SIGNATURE:
             from dead_letter.core._msg import read_msg_message  # Rare, and no other container needs it.
 
-            return read_msg_message(bytes(data), self._budget)
+            message = read_msg_message(bytes(data), self._budget)
+            self._read_compound(message)
+            message.depth = self._budget.depth
+            return message
         if data[: len(TNEF_SIGNATURE)] == TNEF_SIGNATURE:
             container = self.read(data, codepage)
         else:
@@ -429,15 +465,23 @@ class TnefReader:
             container = self._message(data, None, codepage)
             if container.damaged:
                 raise TnefFormatError
+        # Which body is shown depends on the conversion options, as for the outer container.
         message = container.message
-        resolve_body(message, self._budget)
-        for nested in container.nested:
-            if message.body_source != "none":
-                break
-            resolve_body(nested.message, self._budget)
-            message.html_body, message.text_body = nested.message.html_body, nested.message.text_body
-            message.body_source = nested.message.body_source
+        message.tnef_bodies = container.bodies(self._budget)
+        message.html_body, message.text_body, message.rtf_compressed = "", "", None
+        message.body_resolved = True
+        message.depth = self._budget.depth
         return message
+
+    def _read_compound(self, message: MapiMessage) -> None:
+        """Read the containers among the files of a compound message and of the messages attached to it."""
+        for child in message.embedded_messages:
+            if child.depth is not None:
+                with self._budget.at_depth(child.depth):
+                    self._read_compound(child)
+        container = _Container(message)
+        self._read_nested(container)
+        message.tnef_bodies = container.bodies(self._budget)[1:]  # Its own is settled.
 
     def _read_nested(self, container: _Container) -> None:
         """Put what the containers among the files hold beside them. Each one takes a level of depth."""
@@ -447,17 +491,23 @@ class TnefReader:
         for file in files:
             message.attachments.append(file)
             content_type = file.content_type.partition(";")[0].strip().lower()
-            if not isinstance(file.data, bytes) or not may_be_tnef(
-                content_type, _sanitize_attachment_filename(file.filename),
+            if file.data is None or not may_be_tnef(
+                content_type, _sanitize_attachment_filename(file.filename or file.display_name),
             ):
                 continue
-            if not file.data.startswith(TNEF_SIGNATURE):
-                if content_type in TNEF_TYPES:
+            try:
+                file.data = data = file.read()
+            except MsgFormatError:
+                continue  # Found again, and reported, when the files are listed.
+            is_tnef = data.startswith(TNEF_SIGNATURE)
+            file.is_container = is_tnef or content_type in TNEF_TYPES
+            if not is_tnef:
+                if file.is_container:
                     add_defects(message.defects, [mapi_defect("tnef_part_unreadable")])
                 continue
             try:
                 with self._budget.enter_depth():
-                    inner = self.read(memoryview(file.data), message.codepage)
+                    inner = self.read(memoryview(data), message.codepage)
             except CompoundBudgetError as exc:
                 add_defects(message.defects, [mapi_defect(_limit_code(exc))])
                 continue
@@ -487,6 +537,20 @@ class TnefContent:
     bodies: list[TnefBody] = field(default_factory=list)
 
 
+@dataclass(slots=True)
+class TnefOccurrence:
+    """One container of a message, for the message around that one to list its files too.
+
+    Equal containers can give different files, as the limits depend on the place, so
+    each one has its own. ``is_listed`` tells that the container is a part of the
+    message itself, not of a message in it whose parts are not listed.
+    """
+
+    digest: bytes
+    content: TnefContent
+    is_listed: bool
+
+
 _TNEF_CODES = {"msg_part_unreadable": "tnef_part_unreadable", "msg_budget_exceeded": "tnef_budget_exceeded"}
 
 
@@ -502,16 +566,7 @@ def read_tnef(
     budget.depth = depth
     try:
         container = TnefReader(budget).read(memoryview(data))
-        containers = [container, *container.nested]
-        bodies = [
-            TnefBody(
-                html=message.html_body, text=message.text_body,
-                rtf=message.rtf_compressed if isinstance(message.rtf_compressed, bytes) else None,
-                codepage=message.codepage, internet_codepage=message.internet_codepage,
-                budget=budget, damaged=each.damaged,
-            )
-            for each in containers for message in (each.message,)
-        ]
+        bodies = container.bodies(budget)
         # The rest of the message is that of the MIME message around it: no body, and no
         # class, so that a signed or encrypted package in it is listed like any other file.
         message = replace(
@@ -544,17 +599,6 @@ def _container_ref(entry: Mapping[str, Any], data: bytes | None) -> AttachmentRe
     )
 
 
-def _files(parsed: ParsedEmail) -> list[TnefFile]:
-    """The files of a container, without those that are only listed by name."""
-    return [
-        TnefFile(
-            AttachmentRef(part.content_type, part.filename, hashlib.sha256(part.payload).digest()),
-            None if part.from_attached_message else part.content_id,
-        )
-        for part in parsed.attachment_parts
-    ]
-
-
 def _content_ids(parsed: ParsedEmail) -> set[str]:
     return {
         *(part.content_id for part in parsed.attachment_parts if part.content_id and not part.from_attached_message),
@@ -581,6 +625,71 @@ def _merge_content_ids(parsed: ParsedEmail, known: set[str], inner: ParsedEmail)
     known |= _content_ids(inner)
 
 
+def _name_container(message: ParsedEmail, ref: AttachmentRef | None) -> None:
+    """Let the bodies of an attached message, and of those in it, name the container they came in."""
+    for body in message.tnef_bodies:
+        body.attachment = body.attachment or ref
+    for inner in message.embedded_messages:
+        _name_container(inner, ref)
+
+
+class _AttachedContainers:
+    """What the containers in attached messages gave, by the place of the entry that lists them.
+
+    An attached message was read on its own, with the containers in it, so each entry
+    gets what its own container gave there. The entries of an attached message follow
+    it; what it has no entries for, as when it is encoded, goes after the last of them.
+    """
+
+    def __init__(self, entries: Sequence[dict[str, Any]], data: Mapping[int, bytes | None]) -> None:
+        self.unlisted: dict[int, list[TnefOccurrence]] = {}
+        self._found: dict[int, TnefOccurrence] = {}
+        # By the place of the attached message; ``owners`` has the one of each entry.
+        waiting: dict[int, list[TnefOccurrence]] = {}
+        last: dict[int, int] = {}
+        owners: dict[int, int | None] = {}
+        owner: int | None = None
+        for place, entry in enumerate(entries):
+            if entry.get("_from_attached_message"):
+                owners[place] = owner
+                if owner is not None:
+                    last[owner] = place
+                continue
+            owner = None
+            if is_isolated_type(str(entry.get("mail_content_type") or "").strip().lower()):
+                owner = last[place] = place
+                embedded: ParsedEmail | None = entry.get("_embedded_message")
+                if embedded is not None:
+                    waiting[owner], embedded._tnef_occurrences = embedded._tnef_occurrences, []
+
+        attached = [place for place in data if place in owners]
+        digests = {place: hashlib.sha256(data[place] or b"").digest() for place in attached}
+
+        def take(place: int, queue: list[TnefOccurrence]) -> bool:
+            for index, occurrence in enumerate(queue):
+                if occurrence.is_listed and occurrence.digest == digests[place]:
+                    self._found[place] = queue.pop(index)
+                    return True
+            return False
+
+        # An entry without a place among those of a message that was read is an artefact
+        # of the reading around it: for that message only its own reading counts.
+        self.ignored: set[int] = set()
+        for place in attached:
+            if (owner := owners[place]) in waiting and not take(place, waiting[owner]):
+                self.ignored.add(place)
+        for place in attached:
+            if owners[place] is None:
+                any(take(place, queue) for queue in waiting.values())
+        for owner, queue in waiting.items():
+            if queue:
+                self.unlisted.setdefault(last[owner], []).extend(queue)
+
+    def get(self, place: int) -> TnefContent | None:
+        occurrence = self._found.get(place)
+        return None if occurrence is None else occurrence.content
+
+
 def add_tnef_content(
     parsed: ParsedEmail,
     entries: Sequence[dict[str, Any]],
@@ -597,20 +706,98 @@ def add_tnef_content(
     The files of a container follow it in the attachment list, and it stays there
     itself. Its body is only kept aside in ``tnef_bodies``: whether the message
     shows one of its own depends on the conversion options. ``slot_kinds`` tells,
-    when payloads are loaded, which of the named entries have a part.
+    when payloads are loaded, which of the named entries have a part. The
+    ``_embedded_message`` of an entry is the attached message that was read from it.
     """
-    budget = state.start_budget()
     names: list[str] = []
     kinds: list[str] = []
     parts: list[AttachmentPart] = []
+    part_refs: list[AttachmentRef | None] = []
     containers: list[AttachmentRef | None] = []
     unreadable: list[AttachmentRef | None] = []
     files: list[TnefFile] = []
+    occurrences: list[TnefOccurrence] = []
     own_kinds = iter(slot_kinds or ())
     own_parts = iter(parsed.attachment_parts)
     known_ids = _content_ids(parsed)
+    data_by_place: dict[int, bytes | None] = {}
+    for place, entry in enumerate(entries):
+        if is_tnef_entry(entry):
+            data = read_bytes(entry)
+            if (data is not None and data.startswith(TNEF_SIGNATURE)) or (
+                str(entry.get("mail_content_type") or "").strip().lower() in TNEF_TYPES
+            ):  # Else some other file with this name.
+                data_by_place[place] = data
+    attached_containers = _AttachedContainers(entries, data_by_place)
 
-    for entry in entries:
+    def read(data: bytes | None, *, attached: bool) -> TnefContent:
+        budget = state.start_budget()
+        if data is None or not data.startswith(TNEF_SIGNATURE):
+            content = TnefContent([mapi_defect("tnef_unreadable")])
+        else:
+            content = read_tnef(
+                # An attached message that was not read is over the limits, or damaged:
+                # the files in its containers are listed, and nothing nested in them.
+                data, source=parsed.source, budget=budget, depth=budget.max_depth if attached else depth,
+                include_inline_data_uris=include_inline_data_uris and not attached,
+                include_calendar_parts=include_calendar_parts and not attached,
+            )
+        add_defects(state.defects, content.defects)
+        return content
+
+    def add_files(inner: ParsedEmail, *, attached: bool) -> None:
+        nonlocal names, kinds, parts, part_refs, files
+        names += inner.attachments
+        parsed.metadata_only_attachments += inner.metadata_only_attachments
+        found = inner.attachment_parts
+        refs: list[AttachmentRef | None] = [None] * len(found)
+        if attached:
+            found = [replace(part, from_attached_message=True) for part in found]
+        else:
+            for index, part in enumerate(found):
+                ref = AttachmentRef(part.content_type, part.filename, hashlib.sha256(part.payload).digest())
+                refs[index] = ref
+                files.append(TnefFile(ref, None if part.from_attached_message else part.content_id))
+        if slot_kinds is not None:
+            kinds += inner._attachment_slot_kinds
+            parts += found
+            part_refs += refs
+
+    def add_attached(occurrence: TnefOccurrence) -> None:
+        occurrences.append(occurrence)
+        if occurrence.content.parsed is not None:
+            add_files(occurrence.content.parsed, attached=True)
+
+    def add_own(entry: dict[str, Any], data: bytes | None, ref: AttachmentRef | None) -> None:
+        content = read(data, attached=False)
+        occurrences.append(TnefOccurrence(hashlib.sha256(data or b"").digest(), content, True))
+        add_defects(parsed.defects, content.defects)
+        containers.append(ref)
+        # A signature image that names the container, or one in it, never removes it.
+        if content_id := str(entry.get("content-id") or "").strip().strip("<>"):
+            parsed.protected_cids |= {content_id}
+        inner = content.parsed
+        if inner is None:
+            unreadable.append(ref)
+            return
+        add_files(inner, attached=False)
+        parsed.protected_cids |= inner.protected_cids
+        parsed.calendar_parts += inner.calendar_parts
+        parsed.oversized_calendar_parts += inner.oversized_calendar_parts
+        for message in inner.embedded_messages:
+            message.attachment_ref = ref
+            _name_container(message, ref)
+            parsed.embedded_messages.append(message)
+        _merge_content_ids(parsed, known_ids, inner)
+        for body in content.bodies:
+            body.attachment = ref
+            parsed.tnef_bodies.append(body)
+
+    for place, entry in enumerate(entries):
+        attached = bool(entry.get("_from_attached_message"))
+        is_container = place in data_by_place
+        data = data_by_place.get(place)
+        ref = _container_ref(entry, data) if is_container and not attached else None
         name = _sanitize_attachment_filename(entry.get("filename"))
         if name:
             names.append(name)
@@ -618,60 +805,23 @@ def add_tnef_content(
                 kinds.append(next(own_kinds))
                 if kinds[-1] == "part":
                     parts.append(next(own_parts))
-        if not is_tnef_entry(entry):
-            continue
-        data = read_bytes(entry)
-        is_tnef = data is not None and data.startswith(TNEF_SIGNATURE)
-        if not is_tnef and str(entry.get("mail_content_type") or "").strip().lower() not in TNEF_TYPES:
-            continue  # Some other file with this name.
-        attached = bool(entry.get("_from_attached_message"))
-        digest = hashlib.sha256(data or b"").digest()
-        # An attached message that was read on its own has read its containers.
-        content = state.contents.get(digest) if attached else None
-        if content is None:
-            content = TnefContent([mapi_defect("tnef_unreadable")]) if data is None or not is_tnef else read_tnef(
-                data, source=parsed.source, budget=budget, depth=depth + attached,
-                include_inline_data_uris=include_inline_data_uris and not attached,
-                include_calendar_parts=include_calendar_parts and not attached,
-            )
-            if depth or attached:
-                state.contents.setdefault(digest, content)
-            add_defects(state.defects, content.defects)
-        ref = _container_ref(entry, data)
-        if not attached:
-            add_defects(parsed.defects, content.defects)
-            containers.append(ref)
-            # A signature image that names the container never removes it.
-            if content_id := str(entry.get("content-id") or "").strip().strip("<>"):
-                parsed.protected_cids |= {content_id}
-            if content.parsed is None:
-                unreadable.append(ref)
-        inner = content.parsed
-        if inner is None:
-            continue
-        names += inner.attachments
-        parsed.metadata_only_attachments += inner.metadata_only_attachments
-        if slot_kinds is not None:
-            kinds += inner._attachment_slot_kinds
-            parts += [replace(part, from_attached_message=True) for part in inner.attachment_parts] if (
-                attached
-            ) else inner.attachment_parts
-        if attached:
-            continue
-        files += _files(inner)
-        parsed.calendar_parts += inner.calendar_parts
-        parsed.oversized_calendar_parts += inner.oversized_calendar_parts
-        for message in inner.embedded_messages:
-            message.attachment_ref = ref
-            parsed.embedded_messages.append(message)
-        _merge_content_ids(parsed, known_ids, inner)
-        for body in content.bodies:
-            body.attachment = ref
-            parsed.tnef_bodies.append(body)
+                    part_refs.append(ref)
+        if is_container and not attached:
+            add_own(entry, data, ref)
+        elif is_container and place not in attached_containers.ignored:
+            add_attached(TnefOccurrence(
+                hashlib.sha256(data or b"").digest(),
+                attached_containers.get(place) or read(data, attached=True),
+                True,
+            ))
+        for occurrence in attached_containers.unlisted.get(place, ()):
+            add_attached(replace(occurrence, is_listed=False))
 
     parsed.attachments = names
     if slot_kinds is not None:
         parsed.attachment_parts = parts
         parsed._attachment_slot_kinds = kinds
+        parsed._attachment_part_refs = part_refs
+    parsed._tnef_occurrences = occurrences
     if containers:
         parsed.tnef_info = TnefInfo(tuple(containers), tuple(unreadable), tuple(files))

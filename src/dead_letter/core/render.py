@@ -66,12 +66,14 @@ def render_markdown(
     raw_html: str | None = None,
     options: ConvertOptions | None = None,
     attachment_name: Callable[[AttachmentRef], str | None] | None = None,
+    container_file_name: Callable[[AttachmentRef], str | None] | None = None,
 ) -> RenderedMarkdown:
     """Build front matter and markdown body from normalized pipeline outputs.
 
     ``attachment_name`` gives the name an attachment is kept under, for the
-    ``amp`` and ``tnef`` fields and the omission notices, or None when it is not kept. The
-    default is its listed name.
+    ``amp`` field and the omission notices, or None when it is not kept. The
+    default is its listed name. ``container_file_name`` does so for the ``tnef``
+    field, with the name exactly as ``attachments`` has it.
     """
     def name_of(ref: AttachmentRef | None) -> str | None:
         if ref is None:
@@ -109,7 +111,7 @@ def render_markdown(
         front_matter["amp"] = amp_info.front_matter(kept_as)
 
     if parsed.tnef_info is not None:
-        front_matter["tnef"] = parsed.tnef_info.front_matter(name_of)
+        front_matter["tnef"] = parsed.tnef_info.front_matter(container_file_name)
 
     if include_all_headers:
         front_matter["headers"] = dict(parsed.headers)

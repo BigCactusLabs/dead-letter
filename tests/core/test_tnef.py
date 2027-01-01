@@ -24,11 +24,19 @@ from dead_letter.core import ConversionOutput, ConvertOptions, convert, convert_
 from dead_letter.core import _cfb, _msg
 from dead_letter.core._cfb import CompoundBudget, CompoundBudgetError
 from dead_letter.core._msg import parse_msg_bytes
-from dead_letter.core._pipeline import convert_to_bundle_with_diagnostics
+from dead_letter.core._pipeline import convert_to_bundle_with_diagnostics, convert_with_markdown
 from dead_letter.core._tnef import PropertyStream, TnefFormatError, TnefReader, iter_attributes
 from dead_letter.core.mime import parse_eml_bytes
 from dead_letter.core.types import ParsedEmail
-from tests.core.test_msg import attachment as msg_attachment, build_msg, html_rtf, lzfu, mela
+from tests.core.test_msg import (
+    attachment as msg_attachment,
+    build_msg,
+    html_rtf,
+    lzfu,
+    mela,
+    message as msg_message,
+    nested as msg_nested,
+)
 
 SIGNATURE = b"\x78\x9f\x3e\x22"
 PNG = b"\x89PNG\r\n\x1a\n" + b"synthetic image"
@@ -928,3 +936,556 @@ def test_container_in_a_signed_outlook_message_shares_its_limits(monkeypatch: py
     assert parsed.tnef_info is not None
     monkeypatch.setattr(_msg, "CompoundBudget", partial(CompoundBudget, max_embedded_messages=3))
     assert len(parse_msg_bytes(raw, source="mail.msg").embedded_messages) == 3
+
+
+# Shared limits over attached MIME messages ------------------------------------------------
+
+
+def encoded_forward(raw: bytes, kind: str = "message/rfc822", name: str = "forward.eml") -> bytes:
+    """An attached message in base64, whose parts are in no list of the message around it."""
+    return part(raw, kind, name)
+
+
+def plain_eml(subject: str) -> bytes:
+    return eml(subject=subject, body=f"Text of {subject}.")
+
+
+@pytest.mark.parametrize("at_end", [True, False])
+@pytest.mark.parametrize("wrap", [forward, encoded_forward])
+def test_forwards_before_the_container_count_in_all(wrap: Any, at_end: bool) -> None:
+    """T-1 (a): 2 forwards with 9 more in each are 20 messages."""
+    branches = [
+        wrap(eml(*(wrap(plain_eml(f"B{b}N{n}")) for n in range(9)), subject=f"B{b}", body=f"Text of B{b}."))
+        for b in range(2)
+    ]
+    container = part(tnef(embedded(child("Inner", body="Inner text.")), file("a.txt", b"a")))
+    output = run(eml(*([*branches, container] if at_end else [container, *branches])))
+    body = shown(output.markdown)
+    assert body.count("## Attached message") == 16 and "Text of B1N4." in body and "Text of B1N5." not in body
+    assert "a.txt" in output.attachments
+    # The encoding of a message is a defect of its own.
+    assert [code for code in codes(output) if code != "mime_defect"] == ["msg_embedded_limit_exceeded"]
+    # Without a container nothing changes: only the forwards of each message are limited.
+    output = run(eml(*branches))
+    assert shown(output.markdown).count("## Attached message") == 20
+    assert "msg_embedded_limit_exceeded" not in codes(output)
+
+
+@pytest.mark.parametrize("at_end", [True, False])
+def test_forward_over_the_limit_is_reported_with_a_container(at_end: bool) -> None:
+    """T-1 (b): the 17th direct forward is left out, and with a container that is not silent."""
+    forwards = [forward(plain_eml(f"F{index}")) for index in range(17)]
+    container = part(SIMPLE)
+    output = run(eml(*([*forwards, container] if at_end else [container, *forwards])))
+    body = shown(output.markdown)
+    assert body.count("## Attached message") == 16 and "Text of F16." not in body
+    assert codes(output) == ["msg_embedded_limit_exceeded"] and "report.txt" in output.attachments
+    # Exactly the limit, no container, and a file that only has the name of one: no warning.
+    assert codes(run(eml(*forwards[:16], container))) == []
+    other = part(b"other", "application/octet-stream", "winmail.dat")
+    for raw in (eml(*forwards), eml(*forwards, other)):
+        output = run(raw)
+        assert codes(output) == [] and shown(output.markdown).count("## Attached message") == 16
+
+
+def test_forward_too_deep_is_reported_with_a_container() -> None:
+    raw = plain_eml("D4")
+    for level in (3, 2, 1):
+        raw = eml(forward(raw), subject=f"D{level}", body=f"Text of D{level}.")
+    assert codes(run(eml(forward(raw)))) == []
+    output = run(eml(forward(raw), part(SIMPLE)))
+    assert codes(output) == ["msg_embedded_limit_exceeded"]
+    assert "Text of D3." in shown(output.markdown) and "Text of D4." not in shown(output.markdown)
+
+
+def test_container_only_in_a_forward_over_the_limit() -> None:
+    """The container is found only when more messages are read than it allows, whatever comes of it."""
+    branches = [
+        forward(eml(*(forward(plain_eml(f"B{b}N{n}")) for n in range(9)), subject=f"B{b}")) for b in range(2)
+    ]
+    output = run(eml(*branches, forward(eml(part(SIMPLE), subject="Last"))))
+    assert shown(output.markdown).count("## Attached message") == 16
+    assert codes(output) == ["msg_embedded_limit_exceeded"]
+    assert "winmail.dat" in output.attachments and "report.txt" in output.attachments
+
+
+def nest(data: bytes, levels: int) -> bytes:
+    for _ in range(levels):
+        data = tnef(file("winmail.dat", data))
+    return data
+
+
+def signed_child(*parts: bytes) -> bytes:
+    """An attached Outlook message that is only a signed MIME message with ``parts``."""
+    signed = eml(*parts, body="Signed text.", subject="Signed")
+    return tnef(
+        message_class(b"IPM.Note.SMIME.MultipartSigned"), props({0x0037: "Signed"}),
+        file("smime.p7m", signed[signed.index(b"Content-Type"):], {0x370E: "multipart/signed"}),
+    )
+
+
+@pytest.mark.parametrize(("levels", "expected"), [(1, True), (2, False)])
+def test_depth_of_containers_counts_for_what_is_in_their_messages(levels: int, expected: bool) -> None:
+    """T-2: containers 1 and 2, the signed message 3, and the message forwarded in it 4."""
+    data = nest(tnef(embedded(signed_child(forward(plain_eml("Deep"))))), levels)
+    output = run(eml(part(data)))
+    body = shown(output.markdown)
+    assert "Signed text." in body and ("Text of Deep." in body) is expected
+    assert codes(output) == ([] if expected else ["msg_embedded_limit_exceeded"])
+
+
+def test_depth_of_compound_messages_in_nested_containers() -> None:
+    signed = eml(forward(plain_eml("Deep")), body="Signed text.")
+    compound = build_msg(
+        {0x001A: "IPM.Note.SMIME.MultipartSigned"}, drop=(0x1000,),
+        attachments=[msg_attachment("smime.p7m", signed[signed.index(b"Content-Type"):], "multipart/signed")],
+    )
+    outer = build_msg(attachments=[msg_nested(msg_message(
+        {0x001A: "IPM.Note.SMIME.MultipartSigned", 0x0037: "Signed"}, embedded=True,
+        attachments=[msg_attachment("smime.p7m", signed[signed.index(b"Content-Type"):], "multipart/signed")],
+    ))])
+    for data, levels, expected in ((compound, 1, True), (compound, 2, False), (outer, 0, True), (outer, 1, False)):
+        output = run(eml(part(nest(tnef(embedded(data)), levels))))
+        body = shown(output.markdown)
+        assert "Signed text." in body and ("Text of Deep." in body) is expected
+        assert codes(output) == ([] if expected else ["msg_embedded_limit_exceeded"])
+
+
+@pytest.mark.parametrize("names", ["ab", "ba", "aab", "bab"])
+def test_equal_containers_at_different_depths_are_independent(names: str) -> None:
+    """T-3: the same bytes give a file at depth 1, and none at depth 3, in any order."""
+    data = nest(tnef(file("report.txt", b"report")), 1)
+    shallow = eml(part(data), subject="Shallow")
+    deep = eml(forward(eml(forward(eml(part(data), subject="D3")), subject="D2")), subject="D1")
+    output = run(eml(*(forward({"a": shallow, "b": deep}[name]) for name in names)))
+    assert output.attachments.count("report.txt") == names.count("a")
+    assert codes(output) == ["msg_embedded_limit_exceeded"]
+    # Each file follows its own container: the message, the part, the container in it, and the file.
+    at = 0
+    for name in names:
+        expected = ["shallow.eml", "winmail.dat", "winmail.dat", "report.txt"] if name == "a" else ["d1.eml"]
+        assert output.attachments[at : at + len(expected)] == expected
+        at = next((i for i in range(at + 1, len(output.attachments)) if output.attachments[i].endswith("w.eml")
+                   or output.attachments[i] == "d1.eml"), len(output.attachments))
+
+
+def test_equal_containers_in_one_forward_are_independent() -> None:
+    data = nest(tnef(file("report.txt", b"report")), 1)
+    deep = forward(eml(forward(eml(part(data), subject="D3")), subject="D2"))
+    for parts in ([part(data), deep], [deep, part(data)]):
+        output = run(eml(forward(eml(*parts, subject="D1"))))
+        assert output.attachments.count("report.txt") == 1
+        found = output.attachments.index("report.txt")
+        containers = [i for i, name in enumerate(output.attachments) if name == "winmail.dat"]
+        # Both containers list the one in them, and only that of the message at depth 1 is read.
+        assert len(containers) == 4 and found == containers[1 if parts[0] != deep else 3] + 1
+
+
+# Large messages -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("lead", [b"", b"\r\n" * 33, b" \t\r\n" * 30_000, b"e\r\nJ  8\t+\r\nI"],
+    ids=["none", "33 lines", "120 kB", "between"])
+def test_large_container_after_white_space_is_not_stubbed(lead: bytes) -> None:
+    """T-4: white space says nothing about the base64 that follows, however much there is."""
+    big = random.Random(2).randbytes(300_000)
+    data = tnef(props({0x1000: "Inner"}), file("big", big))
+    wired = base64.encodebytes(data).replace(b"\n", b"\r\n")
+    if lead.startswith(b"e"):
+        assert wired.startswith(b"eJ8+I")
+        wired = wired[5:]
+    raw = eml(
+        b'Content-Type: application/octet-stream; name="winmail.dat"\r\nContent-Transfer-Encoding: base64\r\n'
+        b'Content-Disposition: attachment; filename="winmail.dat"\r\n\r\n' + lead + wired,
+        body=None,
+    )
+    assert len(raw) > 240 * 1024
+    for include_payloads in (False, True):
+        output = convert_bytes(raw, options=ConvertOptions(), include_attachment_payloads=include_payloads)
+        assert output.success and output.attachments == ["winmail.dat", "big"] and codes(output) == []
+        assert shown(output.markdown).strip() == "Inner"
+        assert front(output.markdown)["tnef"]["extracted_attachments"] == ["big"]
+        assert [entry.payload for entry in output.attachment_parts] == ([data, big] if include_payloads else [])
+
+
+# Objects ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("iid", [IID_ISTORAGE, bytes(16)], ids=["storage", "unknown"])
+def test_object_that_is_no_message_is_never_read_as_one(iid: bytes) -> None:
+    """T-5: the interface decides, whatever the method says."""
+    for content in (child("X", body="OLE text."), properties({0x1000: "OLE text."}), build_msg({0x1000: "OLE text."})):
+        output = run(eml(part(tnef(file("object", None, {0x3705: 5, 0x3701: obj(iid, content)})))))
+        assert output.attachments == ["winmail.dat", "object"] and list(payloads(output)) == ["winmail.dat"]
+        assert codes(output) == ["msg_ole_attachment_skipped"]
+        assert "OLE text" not in shown(output.markdown) and "## Attached message" not in shown(output.markdown)
+
+
+@pytest.mark.parametrize("values", [
+    None, {0x3705: 1}, {0x3705: 0}, {0x3705: 1, 0x3701: b"property bytes"},
+    {0x3705: 5, 0x3701: obj(IID_IMESSAGE, child("X", body="OLE text."))},
+])
+def test_ole_render_data_wins_over_the_method(values: dict[int, Any] | None) -> None:
+    """T-5: nothing of what is declared as an OLE object is extracted or read."""
+    output = run(eml(part(tnef(file("Drawing", b"ole bytes", values, kind=2), file("a.txt", b"a")))))
+    assert output.attachments == ["winmail.dat", "Drawing", "a.txt"]
+    assert list(payloads(output)) == ["winmail.dat", "a.txt"] and codes(output) == ["msg_ole_attachment_skipped"]
+    assert front(output.markdown)["tnef"]["extracted_attachments"] == ["a.txt"]
+    assert "OLE text" not in shown(output.markdown)
+
+
+def test_attached_message_in_binary_data_is_still_read() -> None:
+    for content in (properties({0x1000: "Bare text."}), build_msg({0x1000: "Bare text."}), child("B", body="Bare text.")):
+        for attached in (file("m", content, {0x3705: 5}), file("m", None, {0x3705: 5, 0x3701: content})):
+            output = run(eml(part(tnef(attached))))
+            assert "Bare text." in shown(output.markdown) and codes(output) == []
+
+
+# Kept containers and their names ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("inner", [SIMPLE, b"damaged"])
+@pytest.mark.parametrize("levels", [0, 1])
+def test_signature_image_never_removes_a_nested_container(inner: bytes, levels: int, tmp_path: Path) -> None:
+    """T-6: the container in the container is the only copy of what could not be read from it."""
+    html = '<p>Hello</p><div class="gmail_signature"><img src="cid:nested@x"><img src="cid:logo@x"></div>'
+    data = tnef(
+        file("inner.dat", inner, {0x3705: 1, 0x3712: "nested@x", 0x370E: "application/ms-tnef"}),
+        image("logo.png", "logo@x"),
+    )
+    source = tmp_path / "mail.eml"
+    source.write_bytes(eml(text(html, "text/html"), part(nest(data, levels)), body=None))
+    extracted = ["report.txt"] if inner == SIMPLE else []
+    names = ["winmail.dat"] * (levels + 1) + ["inner.dat", *extracted]
+    assert convert(source, output=tmp_path / "flat.md").attachments == names
+    bundle = convert_to_bundle(source, bundle_root=tmp_path / "out", source_handling="copy")
+    assert bundle.markdown is not None
+    assert inner in [path.read_bytes() for path in bundle.attachments]
+    assert "logo.png" not in [path.name for path in bundle.attachments]
+    assert front(bundle.markdown.read_text())["tnef"]["extracted_attachments"][levels:] == ["inner.dat", *extracted]
+
+
+LINKS = ['<a href="https://example.org" title="OUTER"></a>', '<a href="https://example.org"></a>']
+
+
+@pytest.mark.parametrize("html", [
+    *LINKS, "<hr>", '<p>&nbsp;</p><a href="mailto:a@example.org"><span></span></a>',
+    f"<html><head><title>T</title></head><body>{LINKS[1]}</body></html>",
+])
+def test_outer_link_without_text_wins(html: str) -> None:
+    """T-7: what renders to something is a body of the message."""
+    data = tnef(props({0x1013: b"<p>INNER</p>", 0x1000: "INNER"}), file("a.txt", b"a"))
+    for raw in (eml(text(html, "text/html"), part(data), body=None),
+                eml(text("<br>", "text/html"), text(html, "text/html"), text(" "), part(data), body=None)):
+        output = run(raw)
+        body = shown(output.markdown).strip()
+        assert body and "INNER" not in body and front(output.markdown)["tnef"]["body_fallback"] == "none"
+        assert ("https://example.org" in body) is ("https:" in html) and "a.txt" in output.attachments
+
+
+@pytest.mark.parametrize("html", [
+    "<a></a>", '<a href="javascript:x()"></a>', "<table><tr><td>&nbsp;</td></tr></table>", "<p>\u200b</p>",
+    "<html><head><title>Only a title</title></head><body><br></body></html>",
+    f'<div style="display:none">{LINKS[0]}</div>',
+])
+def test_outer_html_that_renders_to_nothing_does_not_win(html: str) -> None:
+    output = run(eml(text(html, "text/html"), part(SIMPLE), body=None))
+    assert shown(output.markdown).strip() == "Inner text."
+
+
+# Bodies with the options in use -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("mark", ["\u00ad", "\u200e", "\u202e", "\u2066"])
+def test_legacy_body_is_used_when_the_property_cleans_to_nothing(mark: str) -> None:
+    """T-8: ``attBody`` comes before the text of the RTF, in the container and in a message in it."""
+    body = (legacy_body(b"From attBody"), props({0x1000: mark * 3, 0x1009: RTF_TEXT}))
+    output = run(eml(part(tnef(*body)), body=None))
+    assert shown(output.markdown).strip() == "From attBody"
+    assert front(output.markdown)["tnef"]["body_fallback"] == "plain"
+    output = run(eml(part(tnef(embedded(tnef(*body))))))
+    assert "From attBody" in shown(output.markdown) and "From RTF" not in shown(output.markdown)
+    # Without either text the RTF is still read.
+    output = run(eml(part(tnef(legacy_body(mark.encode("cp1252", "ignore")), body[1])), body=None))
+    assert shown(output.markdown).strip() == "From RTF text"
+
+
+def test_visible_property_still_comes_before_the_legacy_body() -> None:
+    output = run(eml(part(tnef(legacy_body(b"From attBody"), props({0x1000: "From PR\u00adBODY"}))), body=None))
+    assert shown(output.markdown).strip() == "From PRBODY"
+
+
+HIDDEN = b"<p hidden>hide</p>"
+
+
+@pytest.mark.parametrize("wrap", [embedded, lambda data: embedded(nest_message(data))])
+def test_body_of_an_attached_message_follows_the_options(wrap: Any) -> None:
+    """T-9: HTML that shows nothing makes way for the next body, as in the container itself."""
+    for data, expected in (
+        (tnef(props({0x1013: HIDDEN, 0x1009: RTF_HTML, 0x1000: "PLAIN"})), "From RTF HTML"),
+        (tnef(props({0x1013: HIDDEN}), file("winmail.dat", tnef(props({0x1000: "Nested text."})))), "Nested text."),
+        (tnef(props({0x1013: HIDDEN, 0x1000: "From PR_BODY"}), legacy_body(b"LEGACY")), "From PR_BODY"),
+    ):
+        raw = eml(part(tnef(wrap(data))))
+        output = run(raw)
+        assert expected in shown(output.markdown) and "hide" not in shown(output.markdown) and codes(output) == []
+        body = shown(run(raw, strip_hidden_text=False).markdown)
+        assert "hide" in body and expected not in body
+
+
+def nest_message(data: bytes) -> bytes:
+    return child("Around", embedded(data), body="Around text.")
+
+
+def test_damaged_body_of_an_attached_message_leaves_a_notice() -> None:
+    data = tnef(attribute(1, 0x00069003, b"\xff" * 9), message_class(b"IPM.Note"))
+    output = run(eml(part(tnef(embedded(data)))))
+    assert codes(output) == ["tnef_part_unreadable"] and output.diagnostics is not None
+    assert "original bytes preserved in attachment `winmail.dat`]*" in shown(output.markdown)
+    assert output.diagnostics["confidence"] == "low"
+
+
+# Containers in other attached messages ------------------------------------------------------
+
+
+def test_container_in_an_attached_compound_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    """T-10: the file readers of a compound message are no reason to pass a container over."""
+    inner = tnef(props({0x1000: "Nested text."}), file("deep.txt", b"deep"), embedded(child("N", body="N text.")))
+    attached = msg_attachment("winmail.dat", inner, "application/ms-tnef")
+    for compound in (
+        build_msg({0x0037: "C"}, drop=(0x1000,), attachments=[attached]),
+        build_msg({0x0037: "C", 0x1013: HIDDEN}, drop=(0x1000,), attachments=[attached]),
+    ):
+        output = run(eml(part(tnef(embedded(compound), file("a.txt", b"a")))))
+        assert payloads(output)["deep.txt"] == b"deep" and codes(output) == []
+        assert output.attachments == ["winmail.dat", "a.txt", "winmail.dat", "deep.txt"]
+        assert "Nested text." in shown(output.markdown) and "N text." in shown(output.markdown)
+    # In a message attached to that one, where the one attached in the container is a level too deep.
+    compound = build_msg({0x0037: "C"}, attachments=[msg_nested(msg_message(
+        {0x0037: "D"}, embedded=True, attachments=[msg_attachment("win.dat", inner)],
+    ))])
+    output = run(eml(part(tnef(embedded(compound)))))
+    assert output.attachments == ["winmail.dat", "win.dat", "deep.txt"]
+    assert "Nested text." in shown(output.markdown) and "N text." not in shown(output.markdown)
+    assert codes(output) == ["msg_embedded_limit_exceeded"]
+    compound = build_msg({0x0037: "C"}, attachments=[attached])
+    limit(monkeypatch, max_embedded_messages=1)
+    output = run(eml(part(tnef(embedded(compound)))))
+    assert codes(output) == ["msg_embedded_limit_exceeded"] and "N text." not in shown(output.markdown)
+    assert "deep.txt" in output.attachments
+
+
+def test_container_in_an_attached_compound_message_shares_every_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    def holding(data: bytes) -> bytes:
+        return tnef(embedded(build_msg(attachments=[msg_attachment("winmail.dat", data, "application/ms-tnef")])))
+
+    output = run(eml(part(holding(nest(SIMPLE, 2)))))  # The message 1, and containers 2, 3 and 4.
+    assert codes(output) == ["msg_embedded_limit_exceeded"] and "report.txt" not in output.attachments
+    assert codes(run(eml(part(holding(b"damaged"))))) == ["tnef_part_unreadable"]
+    data = holding(tnef(file("big.bin", bytes(200_000))))
+    limit(monkeypatch, max_total_bytes=len(data) * 2 + 100_000)
+    output = run(eml(part(data)))
+    assert codes(output) == ["tnef_budget_exceeded"] and "big.bin" not in output.attachments
+
+
+@pytest.mark.parametrize("kind", ["message/rfc822", "message/global"])
+def test_files_from_a_container_in_an_encoded_forward_are_listed(kind: str, tmp_path: Path) -> None:
+    """T-10: the parts of such a message are in its attachment only, the files of its container are not."""
+    inner = eml(part(SIMPLE), file_part("own.csv"), body=None, subject="F")
+    raw = eml(encoded_forward(inner, kind), file_part("tail.csv"))
+    output = run(raw)
+    assert output.attachments == ["forward.eml", "report.txt", "tail.csv"]
+    assert codes(output) == ["mime_defect"]  # For the encoding, which a message must not have.
+    assert payloads(output) == {"forward.eml": inner, "report.txt": b"report bytes", "tail.csv": b"csv"}
+    assert [entry.from_attached_message for entry in output.attachment_parts] == [False, True, False]
+    assert "Inner text." in shown(output.markdown) and "tnef" not in front(output.markdown)
+    source = tmp_path / "mail.eml"
+    source.write_bytes(raw)
+    assert convert(source, output=tmp_path / "flat.md").attachments == output.attachments
+    bundle = convert_to_bundle(source, bundle_root=tmp_path / "out", source_handling="copy")
+    assert [path.name for path in bundle.attachments] == output.attachments
+    # Inside another forward, and beside an equal container of this message.
+    output = run(eml(forward(eml(encoded_forward(inner, kind), subject="G")), part(SIMPLE)))
+    assert output.attachments == ["g.eml", "report.txt", "winmail.dat", "report.txt"]
+    assert front(output.markdown)["tnef"]["extracted_attachments"] == ["report-2.txt"]
+
+
+def file_part(name: str) -> bytes:
+    return part(b"csv", "text/csv", name)
+
+
+# Names in front matter -----------------------------------------------------------------------
+
+
+def bundled(raw: bytes, tmp_path: Path) -> tuple[dict[str, Any], dict[str, bytes], str]:
+    source = tmp_path / "mail.eml"
+    source.write_bytes(raw)
+    bundle = convert_to_bundle(source, bundle_root=tmp_path / "out", source_handling="copy")
+    assert bundle.success and bundle.markdown is not None and bundle.bundle is not None
+    markdown = bundle.markdown.read_text()
+    return front(markdown)["tnef"], {path.name: path.read_bytes() for path in bundle.attachments}, shown(markdown)
+
+
+def test_equal_files_keep_their_own_names(tmp_path: Path) -> None:
+    """T-11: an equal file that comes first is not the one from the container."""
+    data = tnef(file("a.txt", b"same", {0x370E: "text/csv"}))
+    raw = eml(part(b"same", "text/csv", "a.txt"), part(data), part(b"same", "text/csv", "a.txt"))
+    info, files, _body = bundled(raw, tmp_path)
+    assert list(files) == ["a.txt", "winmail.dat", "a-2.txt", "a-3.txt"]
+    assert info["extracted_attachments"] == ["a-2.txt"] and info["attachment"] == "winmail.dat"
+    assert front(run(raw).markdown)["tnef"]["extracted_attachments"] == ["a-2.txt"]
+
+
+def test_equal_containers_keep_their_own_names(tmp_path: Path) -> None:
+    """T-11: the same container in another one and beside it."""
+    inner = tnef(file("x.txt", b"x"))
+    outer = tnef(file("winmail.dat", inner, {0x370E: "application/ms-tnef"}))
+    info, files, _body = bundled(eml(part(outer), part(inner)), tmp_path)
+    assert files == {"winmail.dat": outer, "winmail-2.dat": inner, "x.txt": b"x", "winmail-3.dat": inner, "x-2.txt": b"x"}
+    assert info["containers"] == ["winmail.dat", "winmail-3.dat"]
+    assert info["extracted_attachments"] == ["winmail-2.dat", "x.txt", "x-2.txt"]
+
+
+def test_equal_files_keep_their_own_names_after_an_image_is_removed(tmp_path: Path) -> None:
+    html = '<p>Hello</p><div class="gmail_signature"><img src="cid:logo@x"></div>'
+    data = tnef(image("logo.png", "logo@x"), file("logo.png", PNG, {0x370E: "image/png"}))
+    raw = eml(text(html, "text/html"), part(PNG, "image/png", "logo.png"), part(data), body=None)
+    info, files, _body = bundled(raw, tmp_path)
+    assert files == {"logo.png": PNG, "winmail.dat": data, "logo-2.png": PNG}
+    assert info["extracted_attachments"] == ["logo-2.png"]
+
+
+@pytest.mark.parametrize("colliding", [False, True])
+@pytest.mark.parametrize("strip", [False, True])
+def test_names_in_front_matter_are_those_of_the_files(colliding: bool, strip: bool, tmp_path: Path) -> None:
+    """T-12: a soft hyphen is part of the name of a file, so it is part of the name given for it."""
+    data = tnef(file(None, b"ab", {0x3707: "a\u00adb.txt"}))
+    container = (
+        b"Content-Type: application/ms-tnef\r\nContent-Transfer-Encoding: base64\r\n"
+        b"Content-Disposition: attachment; filename*=utf-8''win%C2%ADmail.dat\r\n\r\n" + base64.encodebytes(data)
+    )
+    others = [part(b"other", "text/csv", "winmail.dat"), part(b"other", "text/csv", "ab.txt")] if colliding else []
+    raw = eml(*others, container)
+    source = tmp_path / "mail.eml"
+    source.write_bytes(raw)
+    options = ConvertOptions(strip_hidden_text=strip)
+    assert convert(source, output=tmp_path / "flat.md", options=options).success
+    bundle = convert_to_bundle(source, bundle_root=tmp_path / "out", source_handling="copy", options=options)
+    assert bundle.markdown is not None
+    written = {path.name: path.read_bytes() for path in bundle.attachments}
+    assert written["win\u00admail.dat"] == data and written["a\u00adb.txt"] == b"ab"
+    for markdown in (tmp_path / "flat.md", bundle.markdown):
+        matter = front(markdown.read_text())
+        assert matter["tnef"]["attachment"] == "win\u00admail.dat" in matter["attachments"]
+        assert matter["tnef"]["extracted_attachments"] == ["a\u00adb.txt"] and "a\u00adb.txt" in matter["attachments"]
+    # A notice has no hidden characters, and no name that no file has.
+    (tmp_path / "damaged").mkdir()
+    damaged = container.replace(base64.encodebytes(data), b"AAAA\r\n")
+    _info, _files, body = bundled(eml(damaged, body=None), tmp_path / "damaged")
+    assert body.strip() == "*[Unreadable Outlook TNEF content omitted]*"
+
+
+# Warnings and notices ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("wrap", [
+    lambda data: forward(eml(part(data), body=None, subject="F")),
+    lambda data: forward(eml(forward(eml(part(data), body=None, subject="F")), subject="G")),
+    lambda data: part(tnef(embedded(data))),
+])
+@pytest.mark.parametrize("text_body", [None, "From PR_BODY"])
+def test_damage_found_while_an_attached_message_is_shown_is_reported(wrap: Any, text_body: str | None) -> None:
+    """T-13: with a notice, and with another body in its place."""
+    values: dict[int, Any] = {0x1009: b"broken rtf"} | ({} if text_body is None else {0x1000: text_body})
+    attached = wrap(tnef(props(values)))
+    output = run(eml(attached, attached))
+    assert codes(output) == ["msg_rtf_unreadable"] and output.diagnostics is not None
+    body = shown(output.markdown)
+    assert body.count("content omitted" if text_body is None else text_body) == 2
+    assert output.diagnostics["state"] == ("review_recommended" if text_body is None else "degraded")
+    assert output.diagnostics["confidence"] == ("low" if text_body is None else "medium")
+    # Once, also when the message itself has the same damage.
+    assert codes(run(eml(attached, part(tnef(props(values))), body=None))) == ["msg_rtf_unreadable"]
+
+
+BARE_NOTICE = "*[Unreadable Outlook TNEF content omitted]*"
+FULL_NOTICE = "*[Unreadable Outlook TNEF content omitted; original bytes preserved in attachment `{}`]*"
+
+
+@pytest.mark.parametrize("forwarded", [False, True])
+def test_notice_claims_no_copy_when_the_only_one_is_deleted(forwarded: bool, tmp_path: Path) -> None:
+    """T-14: flat output writes no attachment, and ``delete_eml`` removes the source."""
+    raw = eml(part(b"damaged"), body=None)
+    if forwarded:
+        raw = eml(forward(eml(part(b"damaged"), body=None, subject="F")), body=None)
+    full = FULL_NOTICE.format("f.eml" if forwarded else "winmail.dat")
+    source = tmp_path / "mail.eml"
+    for options, notice in (
+        (ConvertOptions(), full), (ConvertOptions(delete_eml=True, dry_run=True), full),
+        (ConvertOptions(delete_eml=True), BARE_NOTICE),
+    ):
+        source.write_bytes(raw)
+        result, markdown = convert_with_markdown(source, output=tmp_path / "flat.md", options=options)
+        assert result.success and markdown is not None and source.exists() is (notice == full)
+        assert notice in markdown and ("preserved in attachment" in markdown) is (notice == full)
+    source.write_bytes(raw)
+    bundle = convert_to_bundle(
+        source, bundle_root=tmp_path / "out", source_handling="delete", options=ConvertOptions(delete_eml=True),
+    )
+    assert bundle.markdown is not None and full in bundle.markdown.read_text() and not source.exists()
+
+
+# Framing ---------------------------------------------------------------------------------------
+
+
+def test_stream_without_attributes_is_unreadable() -> None:
+    """T-15: a signature and a key hold nothing that could have been left out on purpose."""
+    with pytest.raises(TnefFormatError):
+        read(tnef())
+    output = run(eml(part(tnef()), body=None))
+    assert codes(output) == ["tnef_unreadable"] and payloads(output) == {"winmail.dat": tnef()}
+    assert front(output.markdown)["tnef"]["readable"] is False and "content omitted" in shown(output.markdown)
+
+
+def assert_part_unreadable(stream: bytes) -> None:
+    with pytest.raises(TnefFormatError):
+        PropertyStream(memoryview(stream), CompoundBudget())
+    data = tnef(
+        attribute(1, 0x00069003, stream), legacy_body(b"Legacy text"),
+        file("a.txt", b"a") + attribute(2, 0x00069005, stream), embedded(stream),
+    )
+    output = run(eml(part(data), body=None))
+    assert codes(output) == ["tnef_part_unreadable"] and shown(output.markdown).strip() == "Legacy text"
+    assert payloads(output) == {"winmail.dat": data, "a.txt": b"a"}
+
+
+@pytest.mark.parametrize("tail", [b"\0", b"\0\0\0", b"\0\0\0\0", b"garbage"])
+@pytest.mark.parametrize("values", [{}, {0x1000: "Text"}, {0x1000: "Text", 0x0017: 1}])
+def test_bytes_after_the_last_property(values: dict[int, Any], tail: bytes) -> None:
+    """T-15: the declared properties must be all there is."""
+    assert_part_unreadable(properties(values) + tail)
+
+
+def test_padding_of_the_last_value_can_be_missing() -> None:
+    """T-15: the one exception, pinned here and in the contract."""
+    for size in range(1, 5):
+        value = b"x" * size
+        whole = properties({0x0017: 7, 0x1013: value})
+        for missing in range(-size % 4 + 1):
+            stream = PropertyStream(memoryview(whole[: len(whole) - missing]), CompoundBudget())
+            assert stream.binary(0x1013) == value and stream.number(0x0017) == 7
+        with pytest.raises(TnefFormatError):  # Never a byte of the value itself.
+            PropertyStream(memoryview(whole[: len(whole) - (-size % 4) - 1]), CompoundBudget())
+    # Not before another property.
+    with pytest.raises(TnefFormatError):
+        whole = properties({0x1013: b"x", 0x0017: 7})
+        PropertyStream(memoryview(whole.replace(b"x\0\0\0", b"x")), CompoundBudget())
+
+
+@pytest.mark.parametrize("name", [b"abc", b"\x00\xd8\0\0", b"a\0\x00\xdc\0\0", b"\0"])
+def test_malformed_name_of_a_property(name: bytes) -> None:
+    """T-15: an odd length, and halves of a surrogate pair."""
+    head = struct.pack("<IHH", 1, 0x0003, 0x8001) + bytes(16) + struct.pack("<I", 1)
+    assert_part_unreadable(head + sized(name) + struct.pack("<i", 1))
+    for good in ("Keywords\0", "", "\U0001f600\0"):
+        PropertyStream(memoryview(head + sized(good.encode("utf-16-le")) + struct.pack("<i", 1)), CompoundBudget())

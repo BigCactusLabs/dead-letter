@@ -134,6 +134,17 @@ class CompoundBudget:
         finally:
             self.depth -= 1
 
+    @contextmanager
+    def at_depth(self, depth: int) -> Generator[None, None, None]:
+        """Go back to ``depth`` levels of embedded messages for the duration of the block."""
+        if depth > self.max_depth:
+            raise CompoundBudgetError("depth")
+        outer, self.depth = self.depth, depth
+        try:
+            yield
+        finally:
+            self.depth = outer
+
 
 def is_msg_path(path: Path) -> bool:
     """Whether ``path`` is named like an Outlook message file."""
