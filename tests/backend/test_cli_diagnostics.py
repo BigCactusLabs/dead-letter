@@ -218,13 +218,13 @@ def test_core_wrapper_forces_a_dry_run(workdir: Path) -> None:
 
 
 @pytest.mark.parametrize(("source", "message"), [
-    ("inbox", "diagnostics requires a single .eml or .emlx file, not a directory"),
-    ("inbox.eml", "diagnostics requires a single .eml or .emlx file, not a directory"),
-    ("inbox.zip", "diagnostics requires a single .eml or .emlx file, not a directory"),
-    ("a.mbox", "diagnostics requires a single .eml or .emlx file"),
-    ("missing.mbox", "diagnostics requires a single .eml or .emlx file"),
-    ("a.zip", "diagnostics requires a single .eml or .emlx file"),
-    ("missing.tgz", "diagnostics requires a single .eml or .emlx file"),
+    ("inbox", "diagnostics requires a single .eml, .emlx or .msg file, not a directory"),
+    ("inbox.eml", "diagnostics requires a single .eml, .emlx or .msg file, not a directory"),
+    ("inbox.zip", "diagnostics requires a single .eml, .emlx or .msg file, not a directory"),
+    ("a.mbox", "diagnostics requires a single .eml, .emlx or .msg file"),
+    ("missing.mbox", "diagnostics requires a single .eml, .emlx or .msg file"),
+    ("a.zip", "diagnostics requires a single .eml, .emlx or .msg file"),
+    ("missing.tgz", "diagnostics requires a single .eml, .emlx or .msg file"),
 ])
 def test_unsupported_inputs_are_refused_before_reading(
     workdir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, source: str, message: str,

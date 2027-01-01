@@ -862,7 +862,7 @@ def test_directory_admission(root: Path, tmp_path: Path, run: Any) -> None:
     assert [(item.source.relative_to(root).as_posix(), item.success) for item in results] == [
         ("a.eml", True), ("b.emlx", True), ("d.partial.emlx", True), ("sub/c.EMLX", True), ("text.emlx", False),
     ]
-    assert "Expected a .eml or .emlx file" in (results[-1].error or "")
+    assert "Expected a .eml, .emlx or .msg file" in (results[-1].error or "")
     assert (tmp_path / "out" / "sub" / "quarterly-plan.md").exists()
     assert not any("SECRET" in path.read_text(encoding="utf-8") for path in (tmp_path / "out").rglob("*.md"))
 

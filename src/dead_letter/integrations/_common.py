@@ -564,7 +564,8 @@ def iter_path(
     if not source.exists():
         raise FileNotFoundError(str(source))
     name = given.name or source.name
-    detect_name = source.name if (settings.input_format == "auto" and source.suffix.lower() == ".emlx") else name
+    other_format = settings.input_format == "auto" and source.suffix.lower() in {".emlx", ".msg"}
+    detect_name = source.name if other_format else name
     if source.is_dir() and settings.input_format != "mbox":
         messages = _iter_directory(source, settings, policy)
     elif detect_format(detect_name, settings.input_format) == "mbox":

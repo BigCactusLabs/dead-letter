@@ -1,0 +1,687 @@
+"""MAPI messages, whatever container they came in, as the pipeline's ``ParsedEmail``.
+
+A container reader fills a ``MapiMessage``; ``mapi_to_parsed_email`` turns it
+into what the MIME parser gives for an ``.eml`` file, so everything downstream is
+shared. Written from the Microsoft Open Specifications only. Every property is
+untrusted, and no path, link or object that a message names is ever followed.
+"""
+
+from __future__ import annotations
+
+import base64
+import re
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from email.message import Message
+from email.parser import BytesParser
+from email.utils import format_datetime
+from pathlib import Path, PurePosixPath
+from typing import Literal
+
+from dead_letter.core._cfb import CompoundBudget, CompoundBudgetError, MsgFormatError
+from dead_letter.core.attachments import (
+    _ATTACHMENT_EXTENSIONS,
+    CALENDAR_TYPES,
+    EMBEDDABLE_INLINE_IMAGE_TYPES,
+    MAX_INLINE_IMAGE_BYTES,
+    _sanitize_attachment_filename,
+    collect_ambiguous_inline_cids,
+    collect_attachment_names,
+    collect_inline_cid_data_uris_with_skips,
+    collect_inline_cid_map,
+    generated_attachment_name,
+)
+from dead_letter.core.calendar import MAX_CALENDAR_PARSE_BYTES, unfold_calendar_bytes
+from dead_letter.core.charset_labels import MAIL_POLICY, decode_labelled
+from dead_letter.core.header_parser import parse_date, parse_subject
+from dead_letter.core.mime import _header_metadata, _wire_octets, parse_eml_bytes
+from dead_letter.core.mime_selection import build_mime_model, select_body_candidate
+from dead_letter.core.types import AttachmentPart, ParsedEmail, PartDefect
+
+MAX_TRANSPORT_HEADER_CHARS = 1024 * 1024
+
+# PidTagAttachMethod ([MS-OXCMSG] 2.2.2.9). These are values, never bit flags.
+ATTACH_NONE = 0
+ATTACH_BY_VALUE = 1
+ATTACH_BY_REFERENCE = frozenset({2, 3, 4, 7})  # File paths, and web links (7).
+ATTACH_EMBEDDED_MESSAGE = 5
+ATTACH_STORAGE = 6
+
+_WARNINGS = {
+    "msg_rtf_unreadable": (
+        "The compressed RTF body is damaged or exceeds its size limit; the body comes from the other properties"
+    ),
+    "msg_external_reference_attachment": (
+        "One or more attachments are only references to files outside the message; they were not opened or included"
+    ),
+    "msg_ole_attachment_skipped": "One or more embedded OLE objects were not read or included",
+    "msg_embedded_limit_exceeded": (
+        "One or more attached messages exceed the limits on their number or nesting depth and were not rendered"
+    ),
+    "msg_part_unreadable": (
+        "One or more recipients, attachments or attached messages are damaged and were not included"
+    ),
+    "msg_budget_exceeded": (
+        "The message exceeds the limits on its total size or number of parts; the parts over them were not included"
+    ),
+}
+
+BodySource = Literal["html", "rtf_html", "plain", "rtf_plain", "smime", "none"]
+
+
+def mapi_defect(code: str) -> PartDefect:
+    """The warning with this code. Its text is fixed: it never quotes input."""
+    return PartDefect(part_id="msg", code=code, message=_WARNINGS[code], severity="warning")
+
+
+def add_defects(defects: list[PartDefect], added: Iterable[PartDefect]) -> None:
+    """Append each defect whose code is not listed yet: one warning covers all parts."""
+    codes = {defect.code for defect in defects}
+    for defect in added:
+        if defect.code not in codes:
+            codes.add(defect.code)
+            defects.append(defect)
+
+
+# --- Code pages and time ------------------------------------------------------
+
+# Windows code page identifiers to Python codecs. UTF-7 is left out on purpose.
+_CODECS = {
+    437: "cp437", 737: "cp737", 775: "cp775", 850: "cp850", 852: "cp852", 855: "cp855", 857: "cp857",
+    858: "cp858", 860: "cp860", 861: "cp861", 862: "cp862", 863: "cp863", 864: "cp864", 865: "cp865",
+    866: "cp866", 869: "cp869", 874: "cp874", 932: "cp932", 936: "gb18030", 949: "cp949", 950: "cp950",
+    1200: "utf-16-le", 1201: "utf-16-be", **{page: f"cp{page}" for page in range(1250, 1259)},
+    1361: "johab", 10000: "mac-roman", 10006: "mac-greek", 10007: "mac-cyrillic", 10029: "mac-latin2",
+    10081: "mac-turkish", 20127: "ascii", 20866: "koi8-r", 20932: "euc_jp", 20936: "gb2312", 21866: "koi8-u",
+    **{28590 + part: f"iso8859-{part}" for part in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 14, 15, 16)},
+    38598: "iso8859-8", 50220: "iso2022_jp_ext", 50221: "iso2022_jp_ext", 50222: "iso2022_jp_ext",
+    50225: "iso2022_kr", 51932: "euc_jp", 51936: "gb18030", 51949: "euc_kr", 52936: "hz", 54936: "gb18030",
+    65001: "utf-8",
+}
+
+
+def codepage_codec(codepage: int | None) -> str | None:
+    """The Python codec of a Windows code page, or None when it is not known."""
+    return None if codepage is None else _CODECS.get(codepage)
+
+
+def decode_codepage(data: bytes, codepage: int | None) -> str:
+    """Decode text in a Windows code page; an unknown one reads as Windows-1252."""
+    return data.decode(codepage_codec(codepage) or "cp1252", "replace")
+
+
+_FILETIME_EPOCH = datetime(1601, 1, 1, tzinfo=UTC)
+_TICKS_PER_SECOND = 10_000_000
+
+
+def filetime_to_iso(value: int) -> str | None:
+    """A FILETIME (100 ns ticks since 1601, UTC) in ISO 8601, or None outside years 1 to 9999."""
+    moment = _filetime(value)
+    return None if moment is None else moment.isoformat()
+
+
+def _filetime(value: int) -> datetime | None:
+    if not 0 <= value < 1 << 64:
+        return None
+    try:
+        return _FILETIME_EPOCH + timedelta(microseconds=value // 10)
+    except OverflowError:
+        return None
+
+
+# --- The message as read from its container -----------------------------------
+
+
+@dataclass(slots=True)
+class MapiRecipient:
+    """One row of the recipient table. ``kind`` is 1 for To, 2 for Cc and 3 for Bcc."""
+
+    kind: int = 1
+    name: str = ""
+    address_type: str = ""
+    address: str = ""
+    smtp_address: str = ""
+
+
+@dataclass(slots=True)
+class MapiAttachment:
+    """One row of the attachment table.
+
+    ``data`` can be a function that reads the bytes, so a container reader
+    charges only what is used. It raises ``MsgFormatError``.
+    """
+
+    method: int = ATTACH_BY_VALUE
+    filename: str = ""
+    display_name: str = ""
+    extension: str = ""
+    content_type: str = ""
+    content_id: str = ""
+    hidden: bool = False
+    size: int = 0
+    data: bytes | Callable[[], bytes] | None = None
+
+    def read(self) -> bytes:
+        if self.data is None:
+            raise MsgFormatError("msg_invalid_format")
+        return self.data if isinstance(self.data, bytes) else self.data()
+
+
+@dataclass(slots=True)
+class MapiMessage:
+    """Decoded properties of one message.
+
+    ``embedded_messages`` holds the messages of its attachments, already read
+    within the limits. ``body_source`` is set by ``mapi_to_parsed_email``.
+    """
+
+    message_class: str = ""
+    codepage: int | None = None
+    internet_codepage: int | None = None
+    subject: str = ""
+    sender_name: str = ""
+    sender_address_type: str = ""
+    sender_address: str = ""
+    sender_smtp_address: str = ""
+    representing_name: str = ""
+    representing_address_type: str = ""
+    representing_address: str = ""
+    representing_smtp_address: str = ""
+    submit_time: int | None = None
+    delivery_time: int | None = None
+    message_id: str = ""
+    in_reply_to: str = ""
+    references: str = ""
+    display_to: str = ""
+    display_cc: str = ""
+    display_bcc: str = ""
+    transport_headers: str = ""
+    html_body: bytes | str | None = None
+    text_body: str | None = None
+    rtf_compressed: bytes | None = None
+    recipients: list[MapiRecipient] = field(default_factory=list)
+    attachments: list[MapiAttachment] = field(default_factory=list)
+    embedded_messages: list[MapiMessage] = field(default_factory=list)
+    defects: list[PartDefect] = field(default_factory=list)
+    body_source: BodySource = "none"
+
+
+# --- Headers ------------------------------------------------------------------
+
+_LINE_RE = re.compile(r"[\x00\t-\r\x85\u2028\u2029]+")
+_ADDRESS_RE = re.compile(r"[^\s@<>()\x00-\x1f]+@[^\s@<>()\x00-\x1f]+")
+_NAME_SPECIALS_RE = re.compile(r'[()<>@,;:\\"\[\]]')
+_HEADER_NAME_RE = re.compile(r"[!-9;-~]{1,100}")
+# Outlook can put this line before the first header.
+_TRANSPORT_PREAMBLE_RE = re.compile(r"Microsoft Mail Internet Headers[^\r\n]*[\r\n]+", re.IGNORECASE)
+_SUBJECT_PREFIX_MARK = "\x01"
+
+
+@dataclass(slots=True)
+class _Headers:
+    values: dict[str, str]
+    sender: str
+    subject: str
+    date: str | None
+
+    def wire(self) -> bytes:
+        """The headers as an RFC 5322 block, with text beyond ASCII as UTF-8."""
+        return b"".join(
+            f"{name}: {value}\r\n".encode("utf-8", "replace") for name, value in self.values.items() if value
+        )
+
+
+def _one_line(text: str) -> str:
+    """Header text without line breaks, so that no value can add a header."""
+    return _LINE_RE.sub(" ", text).strip()
+
+
+def _smtp_address(*candidates: tuple[str, str]) -> str:
+    """The first ``(address type, address)`` that is an SMTP address; never an X.500 name."""
+    for address_type, address in candidates:
+        address = address.strip()
+        if address[:5].upper() == "SMTP:":
+            address = address[5:]
+        if address_type.strip().upper() != "EX" and _ADDRESS_RE.fullmatch(address):
+            return address
+    return ""
+
+
+def _mailbox(name: str, address: str) -> str:
+    name = _one_line(name)
+    if not address or not name or name == address:
+        return address or name
+    if _NAME_SPECIALS_RE.search(name):
+        name = '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return f"{name} <{address}>"
+
+
+def _transport_message(text: str) -> Message:
+    text = text[:MAX_TRANSPORT_HEADER_CHARS].lstrip()
+    if (preamble := _TRANSPORT_PREAMBLE_RE.match(text)) is not None:
+        text = text[preamble.end():]
+    return BytesParser(policy=MAIL_POLICY).parsebytes(text.encode("utf-8", "replace"), headersonly=True)
+
+
+def _transport_values(message: Message) -> dict[str, str]:
+    """Decoded transport headers, except those that describe the MIME body the message no longer has."""
+    copies: dict[str, tuple[str, list[str]]] = {}
+    for name, value in message.raw_items():
+        key = name.lower()
+        if _HEADER_NAME_RE.fullmatch(name) and not key.startswith("content-") and key != "mime-version":
+            copies.setdefault(key, (name, []))[1].append(_one_line(parse_subject(_wire_octets(value))))
+    return {name: ", ".join(value for value in values if value) for name, values in copies.values()}
+
+
+def _sender(msg: MapiMessage, transport: Message) -> tuple[str, str]:
+    """The sender's ``(name, address)``: MAPI SMTP address, transport ``From``, then any name."""
+    identities = (
+        (msg.sender_name, msg.sender_address_type, msg.sender_address, msg.sender_smtp_address),
+        (
+            msg.representing_name, msg.representing_address_type, msg.representing_address,
+            msg.representing_smtp_address,
+        ),
+    )
+    for name, _kind, _address, smtp in identities:
+        if found := _smtp_address(("SMTP", smtp)):
+            return name, found
+    for name, kind, address, _smtp in identities:
+        if found := _smtp_address((kind, address)):
+            return name, found
+    if msg.transport_headers:
+        for entry in _header_metadata(transport, strip_hidden_text=False)["from"]:
+            if entry["address"]:
+                return entry["name"], entry["address"]
+    for name, _kind, address, _smtp in identities:
+        if text := _one_line(name) or _one_line(address):
+            return text, ""
+    return "", ""
+
+
+def _resolve_headers(msg: MapiMessage) -> _Headers:
+    """Headers in which every MAPI property replaces the transport header of that name."""
+    transport = _transport_message(msg.transport_headers)
+    from_transport = _transport_values(transport)
+    fallback = {name.lower(): value for name, value in from_transport.items()}
+    sender_name, sender_address = _sender(msg, transport)
+
+    subject = msg.subject
+    if subject.startswith(_SUBJECT_PREFIX_MARK):
+        subject = subject[2:]  # The mark and the length of the "RE: " prefix.
+    subject = _one_line(subject) or fallback.get("subject", "")
+
+    date: str | None = None
+    date_header = ""
+    for ticks in (msg.submit_time, msg.delivery_time):
+        # Zero is how writers say "no time". Mail dates are in whole seconds.
+        moment = _filetime(ticks - ticks % _TICKS_PER_SECOND) if ticks else None
+        if moment is not None:
+            date, date_header = moment.isoformat(), format_datetime(moment)
+            break
+    else:
+        date_header = fallback.get("date", "")
+        date = parse_date(date_header)
+
+    values = {"From": _mailbox(sender_name, sender_address)}
+    for kind, name, display in ((1, "To", msg.display_to), (2, "Cc", msg.display_cc), (3, "Bcc", msg.display_bcc)):
+        listed = ", ".join(
+            mailbox for recipient in msg.recipients
+            # The high bits are delivery flags.
+            if recipient.kind & 0xF == kind and (mailbox := _mailbox(
+                recipient.name or recipient.address,
+                _smtp_address(("SMTP", recipient.smtp_address), (recipient.address_type, recipient.address)),
+            ))
+        )
+        values[name] = listed or fallback.get(name.lower(), "") or _one_line(display)
+    values |= {
+        "Subject": subject,
+        "Date": date_header,
+        "Message-ID": _one_line(msg.message_id) or fallback.get("message-id", ""),
+        "In-Reply-To": _one_line(msg.in_reply_to) or fallback.get("in-reply-to", ""),
+        "References": _one_line(msg.references) or fallback.get("references", ""),
+    }
+    values = {name: value for name, value in values.items() if value}
+    resolved = {name.lower() for name in values}
+    values |= {name: value for name, value in from_transport.items() if name.lower() not in resolved}
+    return _Headers(values, sender_address or _one_line(sender_name) or "unknown", subject, date)
+
+
+# --- Body ---------------------------------------------------------------------
+
+_META_CHARSET_RE = re.compile(rb"<meta\b[^>]{0,512}?\bcharset\s{0,8}=\s{0,8}[\"']?\s{0,8}([A-Za-z0-9_.:-]{1,40})", re.IGNORECASE)
+_META_SCAN_BYTES = 4_096
+
+
+def _decode_html(data: bytes, codepage: int | None, string_codepage: int | None) -> str:
+    """Decode ``PidTagHtml``: byte order mark, its code page, ``<meta>`` charset, UTF-8, code page of other text."""
+    for mark, codec in ((b"\xef\xbb\xbf", "utf-8"), (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be")):
+        if data.startswith(mark):
+            return data[len(mark):].decode(codec, "replace")
+    # Writers declare US-ASCII for anything, so it says nothing about other bytes.
+    if codepage_codec(codepage) is not None and (codepage != 20127 or data.isascii()):
+        return decode_codepage(data, codepage)
+    declared = _META_CHARSET_RE.search(data, 0, _META_SCAN_BYTES)
+    if declared is not None:
+        return decode_labelled(data, declared[1].decode("ascii"))
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return decode_codepage(data, string_codepage)
+
+
+def _unix_lines(text: str) -> str:
+    return text.replace("\x00", "").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _resolve_body(msg: MapiMessage, budget: CompoundBudget, defects: list[PartDefect]) -> tuple[str, str]:
+    """The ``(text, HTML)`` of the message, "" for one it does not have. Sets ``msg.body_source``."""
+    text = _unix_lines(msg.text_body or "")
+    html = msg.html_body or ""
+    if isinstance(html, bytes):
+        html = _decode_html(html, msg.internet_codepage, msg.codepage)
+    html = _unix_lines(html)
+    msg.body_source = "html" if html.strip() else "plain" if text.strip() else "none"
+    if msg.body_source != "html" and msg.rtf_compressed:
+        from dead_letter.core._rtf import RtfFormatError, decompress_rtf, extract_rtf_body  # It imports this module.
+
+        try:
+            rtf = decompress_rtf(msg.rtf_compressed, budget=budget)
+            result = extract_rtf_body(
+                rtf, default_codepage=msg.codepage or msg.internet_codepage or 1252, budget=budget,
+            )
+        except (RtfFormatError, CompoundBudgetError):
+            add_defects(defects, [mapi_defect("msg_rtf_unreadable")])
+        else:
+            if result.html is not None and result.html.strip():
+                html, msg.body_source = result.html, "rtf_html"
+            elif not text.strip() and result.text is not None and result.text.strip():
+                text, msg.body_source = result.text, "rtf_plain"
+    return text, html
+
+
+# --- Attachments --------------------------------------------------------------
+
+_CONTENT_TYPE_RE = re.compile(r"[a-z0-9!#$&^_.+-]{1,100}/[a-z0-9!#$&^_.+-]{1,100}")
+_EXTENSION_RE = re.compile(r"\.[A-Za-z0-9]{1,10}")
+_MAX_CONTENT_ID_CHARS = 2_000
+_TYPES_BY_EXTENSION = {
+    ".jpeg": "image/jpeg", ".tiff": "image/tiff", ".htm": "text/html", ".eml": "message/rfc822",
+    ".p7m": "application/pkcs7-mime", ".p7s": "application/pkcs7-signature",
+    **{extension: kind for kind, extension in _ATTACHMENT_EXTENSIONS.items()},
+    ".ics": "text/calendar", ".rtf": "application/rtf", ".vcf": "text/vcard",
+}
+
+
+@dataclass(slots=True)
+class _Attachments:
+    """The attachment lists of one message, in the shape the MIME helpers read and give."""
+
+    names: list[str] = field(default_factory=list)
+    parts: list[AttachmentPart] = field(default_factory=list)
+    calendars: list[str] = field(default_factory=list)
+    oversized_calendars: int = 0
+    cid_files: dict[str, str] = field(default_factory=dict)
+    cid_data_uris: dict[str, str] = field(default_factory=dict)
+    cid_skips: dict[str, str] = field(default_factory=dict)
+    ambiguous_cids: frozenset[str] = frozenset()
+
+
+def _declared_type(attachment: MapiAttachment) -> str:
+    declared = attachment.content_type.partition(";")[0].strip().lower()
+    return declared if _CONTENT_TYPE_RE.fullmatch(declared) else ""
+
+
+def _content_type(attachment: MapiAttachment) -> str:
+    if declared := _declared_type(attachment):
+        return declared
+    suffix = PurePosixPath(attachment.filename).suffix.lower() or attachment.extension.strip().lower()
+    return _TYPES_BY_EXTENSION.get(suffix, "application/octet-stream")
+
+
+def _collect_attachments(
+    msg: MapiMessage, *, include_payloads: bool, include_data_uris: bool, include_calendars: bool,
+    defects: list[PartDefect],
+) -> _Attachments:
+    """List the attachments, and read only those whose bytes the caller uses."""
+    entries: list[dict[str, str]] = []
+    payloads: dict[int, bytes] = {}  # By id() of the entry, as the data URI helper reads them.
+    sizes: dict[int, tuple[MapiAttachment, int]] = {}
+    found = _Attachments()
+
+    def read(entry: dict[str, str], attachment: MapiAttachment) -> bytes | None:
+        known = payloads.get(id(entry))
+        if known is not None:
+            return known
+        try:
+            payloads[id(entry)] = data = attachment.read()
+            return data
+        except CompoundBudgetError:
+            add_defects(defects, [mapi_defect("msg_budget_exceeded")])
+        except MsgFormatError:
+            add_defects(defects, [mapi_defect("msg_part_unreadable")])
+        return None
+
+    for index, attachment in enumerate(msg.attachments, start=1):
+        method = attachment.method
+        if method == ATTACH_EMBEDDED_MESSAGE:
+            continue  # In ``msg.embedded_messages``.
+        filename = _sanitize_attachment_filename(attachment.filename)
+        if method in ATTACH_BY_REFERENCE or method == ATTACH_STORAGE:
+            # Only the name is used: the path, link or object it stands for is never touched.
+            code = "msg_ole_attachment_skipped" if method == ATTACH_STORAGE else "msg_external_reference_attachment"
+            add_defects(defects, [mapi_defect(code)])
+            entries.append({"filename": filename})
+            continue
+        if method not in (ATTACH_NONE, ATTACH_BY_VALUE) or attachment.data is None:
+            add_defects(defects, [mapi_defect("msg_part_unreadable")])
+            entries.append({"filename": filename})
+            continue
+        content_type = _content_type(attachment)
+        content_id = _one_line(attachment.content_id).strip("<> ")
+        if len(content_id) > _MAX_CONTENT_ID_CHARS:
+            content_id = ""
+        disposition = "inline" if content_id and attachment.hidden else "attachment"
+        filename = filename or _sanitize_attachment_filename(attachment.display_name)
+        if not filename:
+            filename = generated_attachment_name(index, content_type, disposition, content_id)
+            if filename.endswith(".bin") and _EXTENSION_RE.fullmatch(attachment.extension):
+                filename = filename.removesuffix(".bin") + attachment.extension
+        entry = {
+            "filename": filename, "mail_content_type": content_type, "content-id": content_id,
+            "content-disposition": disposition, "content_transfer_encoding": "base64",
+        }
+        entries.append(entry)
+        sizes[id(entry)] = attachment, attachment.size
+
+        if include_payloads and (data := read(entry, attachment)) is not None:
+            found.parts.append(AttachmentPart(
+                filename=filename, content_type=content_type, payload=data, content_id=content_id or None,
+                disposition=disposition,
+            ))
+        # A file that is a calendar only by its name must also look like one.
+        is_calendar = _declared_type(attachment) in CALENDAR_TYPES
+        if include_calendars and (is_calendar or filename.lower().endswith(".ics")):
+            if attachment.size > MAX_CALENDAR_PARSE_BYTES:
+                found.oversized_calendars += 1
+            elif (data := read(entry, attachment)) is not None and (
+                is_calendar or b"BEGIN:VCALENDAR" in data.upper()
+            ):
+                if len(data) > MAX_CALENDAR_PARSE_BYTES:
+                    found.oversized_calendars += 1
+                elif data:
+                    found.calendars.append(unfold_calendar_bytes(data).decode("utf-8-sig", "replace"))
+
+    found.names = collect_attachment_names(entries)
+    found.cid_files = collect_inline_cid_map(entries)
+    found.ambiguous_cids = collect_ambiguous_inline_cids(entries)
+    if include_data_uris:
+        oversized: list[str] = []
+        embeddable: list[dict[str, str]] = []
+        for entry in entries:
+            content_id = entry.get("content-id")
+            if not content_id or id(entry) not in sizes:
+                continue
+            embeddable.append(entry)
+            if entry["mail_content_type"] not in EMBEDDABLE_INLINE_IMAGE_TYPES or content_id in found.ambiguous_cids:
+                continue
+            attachment, size = sizes[id(entry)]
+            if size > MAX_INLINE_IMAGE_BYTES:
+                oversized.append(content_id)
+            else:
+                read(entry, attachment)
+        found.cid_data_uris, found.cid_skips = collect_inline_cid_data_uris_with_skips(
+            embeddable, decoded_payloads=payloads,
+        )
+        for content_id in oversized:
+            if content_id not in found.cid_data_uris:
+                found.cid_skips[content_id] = "size_limit_exceeded"
+    return found
+
+
+# --- S/MIME -------------------------------------------------------------------
+
+_SMIME_TYPES = frozenset({"application/pkcs7-mime", "application/x-pkcs7-mime"})
+_BLANK_LINE_RE = re.compile(rb"\r?\n\r?\n")
+_CONTENT_HEADER_RE = re.compile(rb"^content-[!-9;-~]{1,60}:[^\n]*(?:\n[ \t][^\n]*)*\n?", re.IGNORECASE | re.MULTILINE)
+
+
+def _smime_attachment(msg: MapiMessage, text: str, html: str) -> MapiAttachment | None:
+    """The only attachment of a signed or encrypted message that has no readable MAPI body."""
+    if not msg.message_class.strip().upper().startswith("IPM.NOTE.SMIME") or text.strip() or html.strip():
+        return None
+    if len(msg.attachments) != 1 or msg.embedded_messages:
+        return None
+    attachment = msg.attachments[0]
+    content_type = _content_type(attachment)
+    is_smime = content_type in _SMIME_TYPES or content_type == "multipart/signed"
+    is_smime = is_smime or attachment.filename.strip().lower().endswith(".p7m")
+    return attachment if attachment.method == ATTACH_BY_VALUE and attachment.data is not None and is_smime else None
+
+
+def _smime_entity(data: bytes, content_type: str) -> bytes:
+    """The MIME entity of an S/MIME attachment: itself for clear-signed mail, else the CMS object in base64."""
+    head_end = _BLANK_LINE_RE.search(data, 0, 65_536)
+    if data[:65_536].lstrip()[:8].lower() == b"content-" and head_end is not None:
+        # Only its Content-* fields: the message headers are those of the MAPI properties.
+        kept = b"".join(
+            field_[0].rstrip(b"\r\n") + b"\r\n" for field_ in _CONTENT_HEADER_RE.finditer(data, 0, head_end.end())
+        )
+        return kept + b"\r\n" + data[head_end.end():]
+    if content_type not in _SMIME_TYPES:
+        content_type = "application/pkcs7-mime"
+    return (
+        f'Content-Type: {content_type}; name="smime.p7m"\r\nContent-Transfer-Encoding: base64\r\n'
+        'Content-Disposition: attachment; filename="smime.p7m"\r\n\r\n'
+    ).encode("ascii") + base64.encodebytes(data)
+
+
+# --- Conversion ---------------------------------------------------------------
+
+
+def mapi_to_parsed_email(
+    msg: MapiMessage,
+    *,
+    source: Path,
+    include_attachment_payloads: bool,
+    include_inline_data_uris: bool,
+    include_calendar_parts: bool,
+    include_header_metadata: bool = False,
+    clean_header_metadata: bool = False,
+    budget: CompoundBudget,
+) -> ParsedEmail:
+    """Build the ``ParsedEmail`` of a message and of the messages embedded in it.
+
+    ``source`` is a label: it is kept as given and never looked up. A part that
+    is damaged or over a limit of ``budget`` is left out with a warning.
+    Files of an embedded message become attachments of the outer one, as they
+    do for a forwarded message in an ``.eml`` file.
+    """
+    defects: list[PartDefect] = []
+    add_defects(defects, msg.defects)
+    headers = _resolve_headers(msg)
+    text, html = _resolve_body(msg, budget, defects)
+
+    smime = _smime_attachment(msg, text, html)
+    if smime is not None:
+        try:
+            entity = _smime_entity(smime.read(), _content_type(smime))
+        except MsgFormatError:
+            pass  # Listed and reported as an ordinary attachment below.
+        else:
+            parsed = parse_eml_bytes(
+                headers.wire() + b"MIME-Version: 1.0\r\n" + entity,
+                source=source,
+                include_attachment_payloads=include_attachment_payloads,
+                include_inline_data_uris=include_inline_data_uris,
+                include_calendar_parts=include_calendar_parts,
+                include_header_metadata=include_header_metadata,
+                clean_header_metadata=clean_header_metadata,
+                _source_resolved=True,
+            )
+            msg.body_source = "smime"
+            parsed.subject, parsed.sender, parsed.date = headers.subject, headers.sender, headers.date
+            parsed.headers = headers.values
+            parsed.defects = [*defects, *parsed.defects]
+            return parsed
+
+    found = _collect_attachments(
+        msg,
+        include_payloads=include_attachment_payloads,
+        include_data_uris=include_inline_data_uris,
+        include_calendars=include_calendar_parts,
+        defects=defects,
+    )
+    embedded: list[ParsedEmail] = []
+    for child in msg.embedded_messages:
+        try:
+            inner = mapi_to_parsed_email(
+                child,
+                source=source,
+                include_attachment_payloads=include_attachment_payloads,
+                include_inline_data_uris=False,
+                include_calendar_parts=False,
+                budget=budget,
+            )
+        except (ValueError, RuntimeError):
+            add_defects(defects, [mapi_defect("msg_part_unreadable")])
+            continue
+        add_defects(defects, (defect for defect in inner.defects if defect.part_id == "msg"))
+        for part in inner.attachment_parts:
+            part.from_attached_message = True
+        found.names += inner.attachments
+        found.parts += inner.attachment_parts
+        inner.attachment_parts = []
+        embedded.append(inner)
+
+    model = build_mime_model(text_body=text, html_bodies=[html] if html else [], defects=defects)
+    selected = select_body_candidate(model) if model.body_candidates else None
+    return ParsedEmail(
+        source=source,
+        subject=headers.subject,
+        sender=headers.sender,
+        date=headers.date,
+        text_body=text,
+        html_body=selected.content if selected is not None and selected.kind == "html" else None,
+        headers=headers.values,
+        attachments=found.names,
+        attachment_parts=found.parts,
+        inline_cid_to_filename=found.cid_files,
+        inline_cid_to_data_uri=found.cid_data_uris,
+        calendar_parts=found.calendars,
+        oversized_calendar_parts=found.oversized_calendars,
+        body_candidates=model.body_candidates,
+        selected_body_kind=None if selected is None else selected.kind,
+        defects=defects,
+        embedded_messages=embedded,
+        inline_cid_skip_reasons=found.cid_skips,
+        ambiguous_inline_cids=found.ambiguous_cids,
+        raw_header_metadata=(
+            _header_metadata(
+                BytesParser(policy=MAIL_POLICY).parsebytes(headers.wire(), headersonly=True),
+                strip_hidden_text=clean_header_metadata,
+            )
+            if include_header_metadata else None
+        ),
+        _source_resolved=True,
+    )

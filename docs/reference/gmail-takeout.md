@@ -13,7 +13,7 @@ The CLI and Python read a flat `.mbox` file, a compressed Takeout ZIP/TGZ, or an
 [Apple Mail `.mbox` export package](#apple-mail-export-packages), which is a
 directory. The MCP server has a bounded [`convert_mbox` tool](#mcp-bounded-convert_mbox) for
 one small flat `.mbox` file and accepts neither of the others. Recursive directory
-conversion reads `.eml` and `.emlx` files, and `dead-letter watch` reads `.eml`
+conversion reads `.eml`, `.emlx` and `.msg` files, and `dead-letter watch` reads `.eml`
 files only. No Google login, API key, or hosted email processing is needed.
 
 ## Convert an export

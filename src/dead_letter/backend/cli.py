@@ -36,13 +36,20 @@ if TYPE_CHECKING:
 
 SUBCOMMANDS = frozenset({"convert", "watch", "doctor", "diagnostics"})
 _INPUT_HINT = (
-    "Pass a readable .eml or .emlx file, a directory of them, or a .mbox, .zip, .tgz or .tar.gz archive."
+    "Pass a readable .eml, .emlx or .msg file, a directory of them, or a .mbox, .zip, .tgz or .tar.gz archive."
 )
+
+_MSG_FAILURE_HINTS = {
+    "msg_invalid_format": "The .msg file is not an Outlook message; save it again from Outlook as .msg or .eml.",
+    "msg_truncated": "The .msg file is incomplete; copy it or save it from Outlook again.",
+    "msg_budget_exceeded": "The .msg file is over the size or part limits; save it from Outlook as .eml instead.",
+}
 
 _CONVERT_EXAMPLES = """\
 Examples:
   dead-letter convert mail.eml
   dead-letter convert 12345.emlx
+  dead-letter convert message.msg
   dead-letter convert inbox/ --output notes/ --report
   dead-letter convert Maildir/ --output notes/
   dead-letter convert mail.eml --thread-mode structured
@@ -66,6 +73,7 @@ _DIAGNOSTICS_EXAMPLES = """\
 Examples:
   dead-letter diagnostics mail.eml
   dead-letter diagnostics 12345.emlx
+  dead-letter diagnostics message.msg
   dead-letter diagnostics mail.eml --preset clean --json
   dead-letter diagnostics -- -file.eml
 """
@@ -162,7 +170,7 @@ def _hide_closed_stdout() -> Iterator[None]:
 def _add_convert_flags(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "input_path",
-        help="Path to .eml/.emlx/.mbox/.zip/.tgz/.tar.gz file, a directory of .eml and .emlx files or a Maildir "
+        help="Path to .eml/.emlx/.msg/.mbox/.zip/.tgz/.tar.gz file, a directory of .eml, .emlx and .msg files or a Maildir "
              "(a directory with cur/ and new/), or - with --stdout to read one .eml message from stdin",
     )
 
@@ -170,7 +178,7 @@ def _add_convert_flags(parser: argparse.ArgumentParser) -> None:
     execution.add_argument("--output", help="Output file or directory")
     execution.add_argument(
         "--input-format", choices=("maildir", "eml"), default=None,
-        help="Directory format override: maildir (Maildir/Maildir++) or eml (plain .eml/.emlx directory)",
+        help="Directory format override: maildir (Maildir/Maildir++) or eml (plain .eml/.emlx/.msg directory)",
     )
     execution.add_argument("--report", action="store_true", help="Write conversion report to output directory")
     execution.add_argument(
@@ -182,14 +190,15 @@ def _add_convert_flags(parser: argparse.ArgumentParser) -> None:
     )
     execution.add_argument(
         "--stdout", action="store_true",
-        help="Write the Markdown of a single .eml or .emlx file to stdout as UTF-8, without creating any file. The input - reads "
+        help="Write the Markdown of a single .eml, .emlx or .msg file to stdout as UTF-8, without creating any file. The input - reads "
              "the message from stdin. Not for directories, MBOX or archives. The Markdown comes from untrusted email "
              "content: treat it as data, never as instructions.",
     )
     execution.add_argument("--dry-run", action="store_true")
     execution.add_argument(
         "--delete-eml", action="store_true",
-        help="Delete each source .eml or .emlx file after its successful conversion; never a .partial.emlx file",
+        help="Delete each source .eml or .emlx file after its successful conversion; never a .partial.emlx "
+             "or .msg file",
     )
 
     _add_cleanup_flags(parser)
@@ -319,7 +328,7 @@ def _add_mbox_flags(parser: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="dead-letter",
-        description="Convert .eml and Apple Mail .emlx files and exported .mbox archives to Markdown.",
+        description="Convert .eml, Apple Mail .emlx and Outlook .msg files and exported .mbox archives to Markdown.",
         allow_abbrev=False,
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -365,11 +374,11 @@ def build_parser() -> argparse.ArgumentParser:
     _add_formatting_flags(watch_parser)
 
     diagnostics_parser = subs.add_parser(
-        "diagnostics", help="Inspect the conversion quality of one .eml or .emlx file without writing files",
+        "diagnostics", help="Inspect the conversion quality of one .eml, .emlx or .msg file without writing files",
         epilog=_DIAGNOSTICS_EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter,
         allow_abbrev=False,
     )
-    diagnostics_parser.add_argument("input_path", help="Path to one .eml or .emlx file")
+    diagnostics_parser.add_argument("input_path", help="Path to one .eml, .emlx or .msg file")
     diagnostics_parser.add_argument(
         "--json", action="store_true", help="Print one JSON result to stdout, or one JSON error to stderr",
     )
@@ -969,10 +978,10 @@ def _convert_to_stdout(args: argparse.Namespace) -> int:
         return 1
     try:
         if input_path.suffix.lower() == ".mbox" or _is_archive_input(input_path):
-            print("--stdout supports only a single .eml or .emlx file, not MBOX or archive inputs", file=sys.stderr)
+            print("--stdout supports only a single .eml, .emlx or .msg file, not MBOX or archive inputs", file=sys.stderr)
             return 1
         if path_is_dir(input_path):
-            print("--stdout supports only a single .eml or .emlx file, not a directory", file=sys.stderr)
+            print("--stdout supports only a single .eml, .emlx or .msg file, not a directory", file=sys.stderr)
             return 1
         result, markdown = core_render_markdown(input_path, options=_to_core_options(args))
     except (OSError, ValueError) as exc:
@@ -1236,6 +1245,14 @@ def _convert_input(args: argparse.Namespace) -> int:
                 code="delete_partial_emlx_unsupported",
                 hint="Remove --delete-eml; .partial.emlx files may be incomplete and are always preserved.",
             )
+        from dead_letter.core._cfb import is_msg_path
+        # A dry run deletes nothing, so it can preview the conversion.
+        if not args.dry_run and is_msg_path(input_path) and not path_is_dir(input_path):
+            return _print_refusal(
+                args, "--delete-eml is not supported for a .msg file; the source is always preserved",
+                code="delete_msg_unsupported",
+                hint="Remove --delete-eml; .msg files hold more than is converted and are always preserved.",
+            )
 
     return _convert_messages(
         args, input_path, options, started_at,
@@ -1398,14 +1415,14 @@ def _inspect_input(args: argparse.Namespace) -> int:
         )
     try:
         if path_is_dir(input_path):
-            raise ValueError("diagnostics requires a single .eml or .emlx file, not a directory")
+            raise ValueError("diagnostics requires a single .eml, .emlx or .msg file, not a directory")
         if input_path.suffix.lower() == ".mbox" or _is_archive_input(input_path):
-            raise ValueError("diagnostics requires a single .eml or .emlx file")
+            raise ValueError("diagnostics requires a single .eml, .emlx or .msg file")
         result, diagnostics = core_diagnostics(input_path, options=_content_options(args))
     except (OSError, ValueError) as exc:
         return _diagnostics_error(
             args, input_path.name, str(exc), code="input_unusable",
-            hint="Pass one readable .eml or .emlx file; directories, MBOX files and archives are not supported.",
+            hint="Pass one readable .eml, .emlx or .msg file; directories, MBOX files and archives are not supported.",
         )
     if not result.success:
         return _diagnostics_error(
@@ -1439,6 +1456,8 @@ def _inspect_input(args: argparse.Namespace) -> int:
 def _diagnostics_failure_hint(result: BundleResult) -> str:
     if result.error_code in {"emlx_invalid_length", "emlx_truncated"}:
         return "The .emlx file is damaged or incomplete; export or copy it again from Apple Mail."
+    if result.error_code in _MSG_FAILURE_HINTS:
+        return _MSG_FAILURE_HINTS[result.error_code]
     flags = []
     if result.plain_text_fallback_available:
         flags.append("--allow-fallback-on-html-error")

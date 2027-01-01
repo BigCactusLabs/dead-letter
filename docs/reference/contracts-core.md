@@ -18,11 +18,11 @@ Canonical contract for the Python conversion API. Part of the [Runtime Contracts
 
 ### `convert(path, *, output=None, options=None) -> ConvertResult`
 
-Converts one `.eml` file or one Apple Mail [`.emlx` file](#apple-mail-emlx-files).
+Converts one `.eml` file, one Apple Mail [`.emlx` file](#apple-mail-emlx-files) or one Outlook [`.msg` file](#outlook-msg-files).
 
 Rules:
 
-- `path`, with symlinks resolved, must have a `.eml` or `.emlx` suffix (any case); any other suffix raises `ValueError` instead of returning a failed result.
+- `path`, with symlinks resolved, must have a `.eml`, `.emlx` or `.msg` suffix (any case); any other suffix raises `ValueError` instead of returning a failed result.
 - Writes markdown output unless `dry_run=True`.
 - If `output` is omitted, writes next to source using a slugified subject filename. If the subject slugifies to empty (for example a subject in a non-Latin script with no ASCII decomposition), falls back to the slugified source filename stem, and only then to `email`. A name that Windows reserves for a device (such as `nul` or `com1`) gets a leading `_`, by the rule for attachment filenames: `_nul.md`. An explicit `.md` output path is used as given.
 - A `Subject` with an unsupported or non-text charset decodes as UTF-8 with replacement characters; a malformed RFC 2047 encoded word (unterminated, not base64, or base64 padding without data) is kept as its original text, with the white space next to it, and the valid words around it are still decoded. An unterminated word ends where the next one opens. Raw text beside encoded words is read as UTF-8 and is not changed. Encoded words are decoded once. Neither aborts conversion.
@@ -41,20 +41,20 @@ Rules:
 - After a successful write, `delete_eml=True` compares the current source's device, nonzero inode, size and nanosecond modification time with those observed on the descriptor opened for reading. A mismatch or unavailable identity fails conversion before deletion. The check and unlink are separate operations. Another writer can replace the name between them.
 - If source deletion fails or is refused after writing markdown, the written markdown file is removed and conversion returns failure.
 - `delete_eml` is disabled when `dry_run=True`.
-- `delete_eml=True` never deletes a [`.partial.emlx` source or an `.emlx` source with unexplained or unverified trailing bytes](#emlx-source-handling): the conversion fails without writing.
+- `delete_eml=True` never deletes a [`.partial.emlx` source or an `.emlx` source with unexplained or unverified trailing bytes](#emlx-source-handling), or a [`.msg` source](#msg-source-handling): the conversion fails without writing.
 - If the source file is missing at conversion time, conversion returns a failed `ConvertResult` instead of raising.
 
 ### `convert_dir(directory, *, output=None, options=None) -> list[ConvertResult]`
 
-Converts all `.eml` and `.emlx` files under a directory (recursive).
+Converts all `.eml`, `.emlx` and `.msg` files under a directory (recursive).
 
 Rules:
 
 - Processes files in sorted order.
-- Matches the two suffixes case-insensitively. An `.emlx` file that cannot be converted, or a `.partial.emlx` or ambiguous-framing `.emlx` file with `delete_eml=True` (unless `dry_run=True`), is a per-file failure. Shares `iter_convert_dir()`'s snapshot, resolved-path containment and inode identity checks so an entry replaced or repointed after discovery is reported as a per-file failure without reading or deleting the replacement. MCP `convert_directory` and the [framework integrations](integrations.md) list only `.eml` files.
+- Matches the three suffixes case-insensitively. An `.emlx` or `.msg` file that cannot be converted, or a `.partial.emlx`, ambiguous-framing `.emlx` or `.msg` file with `delete_eml=True` (unless `dry_run=True`), is a per-file failure. Shares `iter_convert_dir()`'s snapshot, resolved-path containment and inode identity checks so an entry replaced or repointed after discovery is reported as a per-file failure without reading or deleting the replacement. MCP `convert_directory` and the [framework integrations](integrations.md) list only `.eml` files.
 - Skips symlinked files whose resolved paths escape the requested directory tree.
-- Skips macOS AppleDouble metadata sidecars (`._*.eml` and `._*.emlx` files starting with the four-byte AppleDouble magic `00 05 16 07`) without blocking on FIFOs or devices; real email whose literal filename starts with `._` is still converted. Unreadable `._*.eml` entries are kept so they report per-file failures instead of disappearing silently, and zero-inode `._*.eml` entries are kept without probing their header (so real mail is still converted by `convert_dir`, while MCP `convert_directory` reports them as per-file failures). Entries that vanish, become non-regular, or change/escape while probing are dropped without reopening.
-- A `.eml` or `.emlx` symlink inside the tree whose resolved target ends in neither suffix, or an admitted path that encounters a symlink loop before conversion, is reported as a per-file failure (`success=False`) instead of aborting the rest of the directory (symlink loops already present during directory discovery are skipped).
+- Skips macOS AppleDouble metadata sidecars (`._*.eml`, `._*.emlx` and `._*.msg` files starting with the four-byte AppleDouble magic `00 05 16 07`) without blocking on FIFOs or devices; real email whose literal filename starts with `._` is still converted. Unreadable `._*.eml` entries are kept so they report per-file failures instead of disappearing silently, and zero-inode `._*.eml` entries are kept without probing their header (so real mail is still converted by `convert_dir`, while MCP `convert_directory` reports them as per-file failures). Entries that vanish, become non-regular, or change/escape while probing are dropped without reopening.
+- A `.eml`, `.emlx` or `.msg` symlink inside the tree whose resolved target ends in none of these suffixes, or an admitted path that encounters a symlink loop before conversion, is reported as a per-file failure (`success=False`) instead of aborting the rest of the directory (symlink loops already present during directory discovery are skipped).
 - Deduplicates in-tree alias paths that resolve to the same source file. The retained path is the file's own path when it is among the candidates, otherwise the alias path that sorts first, so it does not depend on directory listing order or Python version.
 - Does not follow symlinked directories or Windows junctions. Skips unreadable directories; a directory whose listing fails partway keeps the entries read before the failure.
 - Returns one `ConvertResult` per file. A missing `directory` raises `FileNotFoundError`, and a path that is not a directory raises `ValueError`.
@@ -68,7 +68,7 @@ Converts one message held in memory and returns the Markdown, structured metadat
 Rules:
 
 - `raw` must be `bytes`; any other type raises `TypeError`.
-- `raw` is one RFC 5322 message, whatever `source_name` ends in. The Apple Mail `.emlx` format is not recognized here or in `convert_stream()`.
+- `raw` is one RFC 5322 message, whatever `source_name` ends in. The Apple Mail `.emlx` and Outlook `.msg` formats are not recognized here or in `convert_stream()`.
 - With the same options, `markdown` is byte for byte what non-deleting `convert()` writes for a `.eml` file named `source_name`, as long as `include_attachment_payloads` is `False` and `source_name` is already in its cleaned form. With `strip_hidden_text` on, `source_name` is cleaned as described below, while `convert()` writes the exact filename on disk (YAML-escaped, retaining any invisible Unicode characters in the filename). When `convert()` runs with `delete_eml=True` and `embed_inline_images=True`, it exempts `cid:` images from signature-image stripping while `convert_bytes()` ignores `delete_eml`.
 - Pass `options` or `preset`, not both (`ValueError`). `preset` is shorthand for `ConvertOptions.from_preset(preset)`; an unknown preset raises `ValueError`. With neither, the bare `ConvertOptions()` defaults apply, which equal the `default` preset.
 - `delete_eml`, `dry_run` and `report` are ignored, because nothing is written. The caller's `options` object is not changed.
@@ -98,7 +98,7 @@ Reads one message from a binary stream and converts it. It takes the keyword arg
 
 Converts the files `convert_dir()` would convert, in the same order and with the same results, but yields each `ConvertResult` as soon as its file is done.
 
-- The directory is checked and listed when the function is called, not at the first `next()`: a missing `directory` raises `FileNotFoundError` and a path that is not a directory raises `ValueError` at the call. A directory removed after that gives one failed result per listed file, not an empty iterator. The listing holds paths and file identities, never message content. As in `convert_dir()`, listing opens each `._*.eml` and `._*.emlx` file and reads its first 4 bytes to leave out AppleDouble sidecars, so those probes happen before the first result.
+- The directory is checked and listed when the function is called, not at the first `next()`: a missing `directory` raises `FileNotFoundError` and a path that is not a directory raises `ValueError` at the call. A directory removed after that gives one failed result per listed file, not an empty iterator. The listing holds paths and file identities, never message content. As in `convert_dir()`, listing opens each `._*.eml`, `._*.emlx` and `._*.msg` file and reads its first 4 bytes to leave out AppleDouble sidecars, so those probes happen before the first result.
 - Each file is converted only when its result is requested. Stopping early (`break`, or `close()` on the iterator) leaves the remaining files unread, unconverted and, with `delete_eml=True`, undeleted.
 - `options` is copied at the call, so later changes to the object have no effect.
 - Every file is pinned to the device and inode seen in the listing and compared with the opened descriptor. A file that was replaced, removed or pointed outside the tree in the meantime is a per-file failure: the new file is neither read nor deleted. An in-place edit of the same file is not detected.
@@ -107,11 +107,11 @@ Converts the files `convert_dir()` would convert, in the same order and with the
 
 ### `convert_to_bundle(path, *, bundle_root, options=None, source_handling="move") -> BundleResult`
 
-Converts one `.eml` or `.emlx` file into a self-contained bundle directory.
+Converts one `.eml`, `.emlx` or `.msg` file into a self-contained bundle directory.
 
 Rules:
 
-- `path`, with symlinks resolved, must have a `.eml` or `.emlx` suffix (any case); any other suffix, or an unsupported `source_handling` value, raises `ValueError`. So does `"move"` (the default) or `"delete"` with a [`.partial.emlx` source](#emlx-source-handling).
+- `path`, with symlinks resolved, must have a `.eml`, `.emlx` or `.msg` suffix (any case); any other suffix, or an unsupported `source_handling` value, raises `ValueError`. So does `"move"` (the default) or `"delete"` with a [`.partial.emlx` source](#emlx-source-handling), and `"delete"` without `dry_run=True` with a [`.msg` source](#msg-source-handling).
 - Bundle directories are created under `<bundle_root>/<source-stem>` with collision-safe numeric suffixes when needed. A source stem that Windows reserves for a device gets a leading `_`.
 - `message.md` is always the bundle markdown filename.
 - Retained extracted attachments and calendar files are written under `attachments/` when present. Inline signature/tracking assets stripped from the rendered output are omitted; other inline assets are written even when the body does not reference them.
@@ -149,7 +149,7 @@ Only the declared bytes are parsed, by the same rules as an `.eml` file.
 Converting an individual message reads only that file: it never looks for
 external files in an Apple Mail `Attachments` directory beside it. A recursive
 `convert_dir()` or `iter_convert_dir()` still walks every subdirectory under
-the requested root and converts any `.eml` or `.emlx` files stored there as
+the requested root and converts any `.eml`, `.emlx` or `.msg` files stored there as
 independent messages.
 
 The byte count is ASCII digits, optionally with spaces or tabs around them, on a
@@ -235,6 +235,118 @@ source may hold bytes that were not converted:
     `source_handling="copy"` and `source_handling="move"` remain permitted for
     complete `.emlx` files because both preserve the original source bytes.
 
+### Outlook `.msg` files
+
+A `.msg` file is a Microsoft compound file (MS-CFB) that holds one Outlook item
+as MAPI properties (MS-OXMSG), not as an RFC 5322 message. The reader uses only
+the Python standard library and needs no extra. The format is chosen by the name
+of the resolved source, never by content. `convert()`, `convert_dir()`,
+`iter_convert_dir()` and `convert_to_bundle()` read it. `convert_bytes()`,
+`convert_stream()`, MCP, the framework integrations and `dead-letter watch` read
+RFC 5322 messages only and do not recognize the format.
+
+These errors fail the conversion, with a fixed `error` text and this
+`error_code`:
+
+| `error_code` | Meaning |
+| --- | --- |
+| `msg_invalid_format` | The file is not a compound file, its structure is damaged, or it is not an Outlook message |
+| `msg_truncated` | The file ends before data that its structure declares |
+| `msg_budget_exceeded` | The outer message is over one of the [limits](#msg-limits) |
+| `delete_msg_unsupported` | `delete_eml=True` (without `dry_run=True`) on a `.msg` file |
+
+Damage to the RTF body, a recipient, an attachment or an attached message is only
+a [warning](quality-diagnostics.md#warning-categories), and the rest is converted.
+
+#### Headers
+
+Each field comes from the first source that has a value:
+
+| Field | Sources, in order |
+| --- | --- |
+| Sender | SMTP address of the sender, then of the represented sender; their plain addresses when they are SMTP addresses; `From` in the transport headers; the display name alone. Exchange (`EX`) addresses are not used as email addresses |
+| `To`, `Cc`, `Bcc` | Recipient table; transport header; display list |
+| Subject | Subject property; transport header |
+| Date | Submit time; delivery time; transport `Date`. In UTC and whole seconds |
+| `Message-ID`, `In-Reply-To`, `References` | Property; transport header |
+
+For mail sent on behalf of someone else, the sender is the person who sent it.
+Other transport headers are kept, except `MIME-Version` and `Content-*`, which
+describe a MIME body that the file does not have. Only the first 1,048,576
+characters of the transport headers are read.
+
+#### Body
+
+The body is the HTML property if it has content, then HTML that Outlook
+encapsulated in the compressed RTF body, then the plain text property, then the
+text of the RTF body. RTF formatting is not converted, and text that RTF marks as
+hidden is left out. An RTF body that is damaged or over its limit gives the
+`msg_rtf_unreadable` warning. From there on, the message goes through the same
+steps as an `.eml` file.
+
+An S/MIME message with no readable body and a single S/MIME attachment is read as
+the signed or encrypted MIME message in that attachment. A clear-signed body is
+converted; an encrypted or opaque one is listed as an attachment and never
+decrypted. No signature is verified.
+
+#### Attachments
+
+- A file stored in the message becomes an attachment as in an `.eml` file, inline
+  images and calendar files included.
+- An attachment that is only a path or web link to a file is listed by name, with
+  `msg_external_reference_attachment`. The path or link is never opened,
+  inspected or resolved.
+- An embedded OLE object is listed by name, with `msg_ole_attachment_skipped`.
+- An attached Outlook message is rendered as an attached message. Its files are
+  listed with those of the outer message, and no `.msg` file is written for it.
+
+<a id="msg-limits"></a>
+
+The limits apply to one `.msg` file with all messages in it:
+
+| Limit | Value |
+| --- | --- |
+| Bytes read from the compound file | 64 MiB |
+| Decompressed RTF | 16 MiB |
+| Storages, streams and other parts | 4,096 |
+| Nesting depth of attached messages | 3 |
+| Attached messages | 16 |
+
+An attached message over the last two limits is left out with
+`msg_embedded_limit_exceeded`. An attachment, attached message or recipient table
+over the first or third limit is left out with a `msg_budget_exceeded` warning;
+the recipients then come from the transport headers or display lists.
+
+#### Front matter
+
+The front matter gets one more key, `source_msg`. It is untrusted and separate
+from the message.
+
+| Key | Value |
+| --- | --- |
+| `message_class` | First 128 characters of the message class, such as `IPM.Note`; omitted when empty |
+| `codepage` | Windows code page used for text that is not Unicode; omitted when the file names none that is known |
+| `body_source` | `html`, `rtf_html`, `plain`, `rtf_plain`, `smime` or `none`; always present |
+| `embedded_message_count` | Number of attached messages read, at every depth; omitted when 0 |
+
+With `strip_hidden_text`, `message_class` is cleaned and counted like a header
+value; one with nothing left is omitted.
+
+<a id="msg-source-handling"></a>
+
+#### Source handling
+
+A `.msg` source is never deleted, because it holds properties that the Markdown
+does not:
+
+- `convert()`, `convert_dir()` and `iter_convert_dir()` with `delete_eml=True`
+  give a failed result for that file with `error_code="delete_msg_unsupported"`.
+  They do not read it or write output for it. Other files are not affected. With
+  `dry_run=True` nothing is deleted, so the file is converted.
+- `convert_to_bundle()` with `source_handling="delete"` raises `ValueError`, except
+  with `dry_run=True`. `"move"` and `"copy"` are allowed, because both keep the
+  original file.
+
 ### Maildir / Maildir++
 
 `convert_maildir(directory, *, output=None, options=None) -> list[ConvertResult]`
@@ -289,7 +401,7 @@ Each message is opened once, without following a link at any level below
 `directory`. A file that vanished or was replaced since the listing, or whose
 folder, `cur/` or `new/` was, is a failed result and is not read. One failed
 message never ends the run. Messages are always read as RFC 5322, also when a
-name ends in `.emlx`. A message stored with gzip, bzip2, zstd, xz or LZ4, as
+name ends in `.emlx` or `.msg`. A message stored with gzip, bzip2, zstd, xz or LZ4, as
 Dovecot's compression plugin does, fails with
 `error_code="maildir_compressed_message"`; decompress the mailbox first. This
 includes legacy LZ4 and streams that start with a zstd or LZ4 skippable frame.
@@ -336,7 +448,7 @@ only if its path still leads to the same file; otherwise it is left behind.
 
 Only these two functions and [`dead-letter convert`](contracts-cli.md#maildir-directories)
 read a Maildir. `convert_dir()` and `iter_convert_dir()` do not detect one and
-still convert only the `.eml` and `.emlx` files in it. MCP, the
+still convert only the `.eml`, `.emlx` and `.msg` files in it. MCP, the
 [framework integrations](integrations.md), `dead-letter watch` and bundles do
 not support Maildir.
 
@@ -900,7 +1012,7 @@ Notes:
 
 - `ConvertResult.attachments` and `BundleResult.attachments` reflect retained attachment output after conversion-time stripping; inline signature/tracking assets stripped from the body are omitted.
 - On success, `bundle` points to the bundle directory and `markdown` points to `bundle/message.md`.
-- On success with `source_handling in {"move", "copy"}`, `source_artifact` points to the retained source file (`.eml` or `.emlx`) inside the bundle.
+- On success with `source_handling in {"move", "copy"}`, `source_artifact` points to the retained source file (`.eml`, `.emlx` or `.msg`) inside the bundle.
 - On success with `source_handling="delete"`, `source_artifact=None`.
 - On failure, `bundle=None`, `markdown=None`, `source_artifact=None`, and `attachments=[]`.
 - In dry-run mode, planned bundle paths are still returned, but no files are written.
