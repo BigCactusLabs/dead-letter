@@ -111,6 +111,10 @@ Warning codes emitted by the pipeline:
 
 The five S/MIME, OpenPGP and AMP codes above set `confidence` to `low` and `state` to `review_recommended`. They also cover attached messages shown as sections: a separate warning with the same code then starts with "in attached messages". A malformed `multipart/signed` or `multipart/encrypted` (also one without its required `protocol` parameter), a multipart holding security or AMP parts that cannot be split, a security or AMP part whose base64 cannot be decoded, or an `smime-type` that contradicts the package's own content type, is a `mime_defect`. A well-formed signature gives no warning, and no code means that a signature was or was not valid: none is ever verified. See [Signed, encrypted and AMP messages](contracts-core.md#signed-encrypted-and-amp-messages).
 
+The `msg_*` codes also apply to messages in an Outlook `.pst` archive, which are read in the same way.
+
+`pst_*` codes and `ost_unsupported` are not warnings. They are the error codes of a `.pst` run or of one message in it, such as `pst_worker_crashed`, `pst_message_timeout` or `pst_backend_unavailable`; a message that fails has no diagnostics. Items that are not mail are counted in `skipped_non_mail` and get no code. See [Outlook `.pst` archives](contracts-core.md#outlook-pst-archives).
+
 Warnings are additive. The pipeline prefers preserving extra content over deleting potentially authored content.
 
 ## Common Outcomes

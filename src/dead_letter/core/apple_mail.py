@@ -561,17 +561,27 @@ class StoreOutput:
                 bundle.close()
             return path
 
-    def _require_replaceable(self, filename: str) -> None:
-        """Refuse to replace anything but a regular file."""
-        path = self.root / filename
+    def refuse_source_at(self, filename: str = ".dead-letter-report.json") -> os.stat_result | None:
+        """Refuse a report name that the source itself has; return what is there now.
+
+        A source that is a file can be in the output directory, and a link with
+        another name can lead to it, so its path alone does not tell.
+        """
         try:
             info = (
-                os.lstat(path) if self._root_fd is None
+                os.lstat(self.root / filename) if self._root_fd is None
                 else os.stat(filename, dir_fd=self._root_fd, follow_symlinks=False)
             )
         except FileNotFoundError:
-            return
-        if not stat.S_ISREG(info.st_mode) or path.is_junction():
+            return None
+        if info.st_ino != 0 and (info.st_dev, info.st_ino) == self._store_identity:
+            raise StoreOutputError(f"The report would replace the {self.label}")
+        return info
+
+    def require_replaceable(self, filename: str = ".dead-letter-report.json") -> None:
+        """Refuse to replace anything but a regular file, or the source."""
+        info = self.refuse_source_at(filename)
+        if info is not None and (not stat.S_ISREG(info.st_mode) or (self.root / filename).is_junction()):
             raise StoreOutputError("The report path is not a regular file")
 
     def _replace_file(self, filename: str, write: Callable[[TextIO], object], *, mode: int) -> Path:
@@ -580,7 +590,7 @@ class StoreOutput:
             raise ValueError("report filename must be a basename")
         try:
             self.pin()
-            self._require_replaceable(filename)
+            self.require_replaceable(filename)
             temporary = self.root / f".{filename}.{uuid.uuid4().hex}.tmp"
             by_fd = self._root_fd is not None
             self._check_root()
@@ -592,7 +602,7 @@ class StoreOutput:
                     handle.flush()
                     os.fsync(handle.fileno())
                 self._check_root()
-                self._require_replaceable(filename)
+                self.require_replaceable(filename)
                 if by_fd:
                     os.replace(temporary.name, filename, src_dir_fd=self._root_fd, dst_dir_fd=self._root_fd)
                 else:

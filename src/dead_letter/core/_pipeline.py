@@ -2944,9 +2944,11 @@ def _build_pipeline_snapshot(
         added_warnings.append(_calendar_date_unreadable_warning(calendar.unreadable_dates))
     if calendar.text_truncated or calendar_section_cut:
         added_warnings.append(_calendar_text_truncated_warning())
-    # A message attached to a .msg file is shown below the body, but is no file to list.
+    # A message attached to a .msg file or .pst item is shown below the body, but is no file to list.
     # One attached to an .eml file is listed, so there the list alone decides.
-    shown_unlisted = parsed.embedded_messages and "source_msg" in (parsed.source_metadata or {})
+    shown_unlisted = parsed.embedded_messages and not {"source_msg", "source_pst"}.isdisjoint(
+        parsed.source_metadata or {}
+    )
     if not parsed.attachments and not shown_unlisted:
         attachment_reference_warning = _attachment_reference_without_attachments_warning(rendered.body)
         if attachment_reference_warning is not None:
@@ -3309,14 +3311,20 @@ def _parse_source_bytes(
 def _clean_source_metadata(metadata: dict[str, Any], stats: HiddenTextStats) -> dict[str, Any]:
     """Clean the strings of the container metadata like header values, in new dicts/lists.
 
-    A ``source_emlx`` or ``source_msg`` string with nothing left after cleaning is
-    dropped, as an empty one is. ``source_maildir`` keeps its ``folder`` key, also when empty.
+    A ``source_emlx``, ``source_msg`` or ``source_pst`` string with nothing left after
+    cleaning is dropped, as an empty one is. ``source_maildir`` and ``source_pst`` keep
+    their ``folder`` key, also when empty.
     """
     copied = clone_metadata_value(metadata)
-    maildir = copied.get("source_maildir")
-    if isinstance(maildir, dict) and isinstance(folder := maildir.get("folder"), str):
-        maildir["folder"] = clean_text(folder, stats, context="header")
-    for name, keys in (("source_emlx", ("remote_id", "original_mailbox")), ("source_msg", ("message_class",))):
+    for name in ("source_maildir", "source_pst"):
+        container = copied.get(name)
+        if isinstance(container, dict) and isinstance(folder := container.get("folder"), str):
+            container["folder"] = clean_text(folder, stats, context="header")
+    for name, keys in (
+        ("source_emlx", ("remote_id", "original_mailbox")),
+        ("source_msg", ("message_class",)),
+        ("source_pst", ("archive", "message_class")),
+    ):
         container = copied.get(name)
         if not isinstance(container, dict):
             continue

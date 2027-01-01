@@ -37,6 +37,25 @@ converts `.eml` files only. The MCP server accepts `.eml`
 and one bounded flat `.mbox` through `convert_mbox`; it does not resume
 imports.
 
+### Outlook PST reader
+
+Converting an Outlook `.pst` archive needs one more package, `dead-letter-pst`.
+It is a native (Rust) companion in `packages/dead-letter-pst`, not part of
+`dead-letter`: the `dead-letter` wheel stays pure Python (`py3-none-any`) with the
+same dependencies, and finds the companion at run time.
+
+`dead-letter-pst` is not published on PyPI and is not an extra, a dependency or a
+workspace member of `dead-letter`. Build it from a source checkout, with a Rust
+toolchain:
+
+```bash
+uv pip install ./packages/dead-letter-pst
+```
+
+Everything else, `.msg` files included, works without it. See the
+[package README](../../packages/dead-letter-pst/README.md) and the
+[CLI contract](contracts-cli.md#outlook-pst-archives).
+
 ## Artifacts are not listings
 
 | Surface | Role | Release authority |

@@ -13,6 +13,7 @@ import json
 import math
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 # Distinct exit statuses read by the parent (mbox_isolation). The parent trusts
@@ -310,7 +311,13 @@ def run(request_path: Path, budgets: dict[str, int] | None = None,
     return 0
 
 
-def _run_budgeted(request_path: Path, budgets: dict[str, int], nonce: str) -> int:
+# Handles one request: its path, the applied budgets and the MemoryError watch.
+type _RunRequest = Callable[[Path, dict[str, int] | None, _MemoryErrorWatch | None], int]
+
+
+def _run_budgeted(
+    request_path: Path, budgets: dict[str, int], nonce: str, run_request: _RunRequest | None = None,
+) -> int:
     # Pre-open the tiny control file and pre-encode both outcomes before any
     # limit exists: signalling later needs no allocation, JSON encoding or new
     # file, and a ~70-byte write cannot reach the >= 1 MiB output budget.
@@ -343,7 +350,7 @@ def _run_budgeted(request_path: Path, budgets: dict[str, int], nonce: str) -> in
         except Exception:
             return signal_outcome(EXIT_BUDGET_APPLY_FAILED)
         try:
-            return run(request_path, budgets, watch)
+            return (run_request or run)(request_path, budgets, watch)
         except (MemoryError, _MemoryLimit):
             return signal_outcome(EXIT_MEMORY_LIMIT) if "memory_mib" in budgets else 1
         except KeyboardInterrupt:
@@ -357,7 +364,8 @@ def _run_budgeted(request_path: Path, budgets: dict[str, int], nonce: str) -> in
         os.close(fd)
 
 
-def main() -> int:
+def main(run_request: _RunRequest | None = None) -> int:
+    """Apply every limit, then handle the request. ``_pst_worker`` passes its own handler."""
     try:
         _bound_lifetime()
     except (OSError, ValueError):
@@ -370,9 +378,9 @@ def main() -> int:
         return 2
     _disable_core_dumps()
     if nonce is not None:
-        return _run_budgeted(Path(sys.argv[1]), budgets, nonce)
+        return _run_budgeted(Path(sys.argv[1]), budgets, nonce, run_request)
     try:
-        return run(Path(sys.argv[1]))
+        return (run_request or run)(Path(sys.argv[1]), None, None)
     except KeyboardInterrupt:
         raise
     except BaseException as exc:
