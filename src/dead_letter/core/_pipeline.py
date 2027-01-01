@@ -20,7 +20,7 @@ from pathlib import Path, PurePath, PureWindowsPath
 from typing import TYPE_CHECKING, Any, BinaryIO, Literal, cast
 from urllib.parse import unquote
 
-from dead_letter.core._cfb import MsgFormatError, is_msg_path
+from dead_letter.core._cfb import MsgFormatError, is_msg_path, read_compound_file
 from dead_letter.core._emlx import EmlxFormatError, is_emlx_path, is_partial_emlx_path, unwrap_emlx
 from dead_letter.core._hidden_stats import HiddenTextStats
 from dead_letter.core._html_parser import drop_foreign_raw_text, parse_html
@@ -1103,6 +1103,20 @@ def _exclude_stripped_inline_attachments(
     )
 
 
+def _names_with_bytes_or_none_expected(parsed: ParsedEmail) -> list[str]:
+    """The names of the recovered files, with the metadata-only names in their listed places."""
+    names = [part.filename for part in parsed.attachment_parts]
+    if not parsed.metadata_only_attachments:
+        return names
+    left = Counter(names) + Counter(parsed.metadata_only_attachments)
+    kept: list[str] = []
+    for name in parsed.attachments:
+        if left[name] > 0:
+            left[name] -= 1
+            kept.append(name)
+    return [*kept, *left.elements()]
+
+
 def _extract_html_cids(html: str) -> set[str]:
     """Return raw ``cid:`` targets from ``src``/``href`` attributes in ``html``."""
     if not html or "cid:" not in html.lower():
@@ -2055,8 +2069,8 @@ def _build_pipeline_snapshot(
     """
     if parsed is None:
         resolved_source = source.resolve()
-        with _open_regular_file(resolved_source) as (handle, _opened):
-            raw = handle.read()
+        with _open_regular_file(resolved_source) as (handle, opened):
+            raw = _read_open_source(resolved_source, handle, opened)
         parsed = _parse_source_bytes(
             raw, source=resolved_source, options=options, include_attachment_payloads=include_attachment_payloads,
         )
@@ -2064,10 +2078,11 @@ def _build_pipeline_snapshot(
     referenced_attachments = len(parsed.attachments)
     if include_attachment_payloads and len(parsed.attachment_parts) != referenced_attachments:
         # Keep the original reference count for discard diagnostics, but only
-        # list files for which the parser actually recovered bytes.
+        # list files for which the parser actually recovered bytes, and names
+        # that never had any.
         parsed = replace(
             parsed,
-            attachments=[part.filename for part in parsed.attachment_parts],
+            attachments=_names_with_bytes_or_none_expected(parsed),
             _source_resolved=True,
         )
 
@@ -2477,7 +2492,9 @@ def _build_pipeline_snapshot(
     if calendar.text_truncated or calendar_section_cut:
         added_warnings.append(_calendar_text_truncated_warning())
     # A message attached to a .msg file is shown below the body, but is no file to list.
-    if not parsed.attachments and not parsed.embedded_messages:
+    # One attached to an .eml file is listed, so there the list alone decides.
+    shown_unlisted = parsed.embedded_messages and "source_msg" in (parsed.source_metadata or {})
+    if not parsed.attachments and not shown_unlisted:
         attachment_reference_warning = _attachment_reference_without_attachments_warning(rendered.body)
         if attachment_reference_warning is not None:
             added_warnings.append(attachment_reference_warning)
@@ -2541,7 +2558,7 @@ def _build_pipeline_snapshot(
     if diagnostics is not None and referenced_attachments:
         diagnostics["attachments"] = {
             "referenced": referenced_attachments,
-            "retained": len(parsed.attachments),
+            "retained": len(parsed.attachments) - len(parsed.metadata_only_attachments),
         }
 
     return result, parsed, rendered, diagnostics, threaded
@@ -2858,6 +2875,11 @@ def _admission_failure(admission: _Admission, options: ConvertOptions) -> Conver
     return failure
 
 
+def _read_open_source(source: Path, handle: BinaryIO, opened: os.stat_result) -> bytes:
+    """All bytes of an open source file; MsgFormatError for a ``.msg`` file over its size limit."""
+    return read_compound_file(handle, opened.st_size) if is_msg_path(source) else handle.read()
+
+
 def _read_source(source: Path, admission: _Admission | None = None) -> tuple[bytes, os.stat_result] | None:
     """Read ``source`` once through one checked descriptor; return its bytes and ``fstat``.
 
@@ -2875,7 +2897,7 @@ def _read_source(source: Path, admission: _Admission | None = None) -> tuple[byt
                 return None
             if strict_suffixes is not None:
                 _verify_strict_open(source, opened, strict_suffixes)
-            return handle.read(), opened
+            return _read_open_source(source, handle, opened), opened
     except OSError as exc:
         if strict_suffixes is not None and exc.errno in {errno.ELOOP, getattr(errno, "EMLINK", errno.ELOOP)}:
             raise _UnsupportedSuffixError(source, strict_suffixes) from exc
@@ -3906,7 +3928,7 @@ def _convert_to_bundle_with_diagnostics(
                     return _refused_bundle(admission, opts), None
                 if strict_suffixes is not None:
                     _verify_strict_open(source, opened, strict_suffixes)
-                raw = handle.read()
+                raw = _read_open_source(source, handle, opened)
                 attrs = _source_xattrs(handle.fileno()) if copying else {}
         except OSError as exc:
             if strict_suffixes is not None and exc.errno in {errno.ELOOP, getattr(errno, "EMLINK", errno.ELOOP)}:

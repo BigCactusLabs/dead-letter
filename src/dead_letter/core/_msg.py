@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from dead_letter.core._cfb import (
+    MAX_COMPOUND_BYTES,
     CfbEntry,
     CfbReader,
     CompoundBudget,
@@ -33,6 +34,7 @@ from dead_letter.core._mapi import (
     decode_codepage,
     mapi_defect,
     mapi_to_parsed_email,
+    resolve_body,
 )
 from dead_letter.core.types import ParsedEmail
 
@@ -167,10 +169,12 @@ class _MessageReader:
         return self._message(storage, None)
 
     def _message(self, storage: PropertyStorage, parent_codepage: int | None) -> MapiMessage:
-        """Read one message, then its attachments, the messages in them, and its recipients.
+        """Read one message and its body, then its attachments, the messages in them, and its recipients.
 
-        The recipients come last because the limits can end a list of them
-        without losing content: their names are also in the message itself.
+        The body comes before every part that can be left out, so none of them
+        can use up the limits it needs. The recipients come last because the
+        limits can end a list of them without losing content: their names are
+        also in the message itself.
         """
         declared = storage.number(0x3FFD)
         internet = storage.number(0x3FDE)
@@ -205,11 +209,9 @@ class _MessageReader:
         html = storage.binary(0x1013)
         message.html_body = storage.text(0x1013) if html is None else html
         message.text_body = storage.text(0x1000)
-        if not (message.html_body or "").strip():
-            try:
-                message.rtf_compressed = storage.binary(0x1009)
-            except MsgFormatError:
-                add_defects(message.defects, [mapi_defect("msg_rtf_unreadable")])
+        if (rtf := storage.binary_entry(0x1009)) is not None:
+            message.rtf_compressed = partial(self._reader.read_stream, rtf)
+        resolve_body(message, self._budget)
 
         embedded: list[CfbEntry] = []
         for entry in storage.rows(_ATTACHMENT_RE):
@@ -314,6 +316,8 @@ def parse_msg_bytes(
     """
     if type(raw) is not bytes:
         raise TypeError("expected_msg_bytes")
+    if len(raw) > MAX_COMPOUND_BYTES:
+        raise CompoundBudgetError("bytes")
     source = Path(source)
     budget = CompoundBudget()
     message = _MessageReader(raw, budget).read_root()

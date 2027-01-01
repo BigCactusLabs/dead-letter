@@ -61,7 +61,7 @@ def decompress_rtf(data: bytes, *, budget: CompoundBudget) -> bytes:
     if end < _HEADER_BYTES or end > len(data):
         raise RtfFormatError
     if kind == _UNCOMPRESSED:
-        if _HEADER_BYTES + raw_size > len(data):
+        if raw_size > end - _HEADER_BYTES:
             raise RtfFormatError
         budget.consume_rtf(raw_size)
         return data[_HEADER_BYTES : _HEADER_BYTES + raw_size]
@@ -99,6 +99,8 @@ def _decompress(contents: bytes, raw_size: int) -> bytes:
                 written = len(output)
                 distance = (written - (reference >> 4)) & _DICTIONARY_MASK
                 if not distance:
+                    if written != limit:  # Cut short, with a checksum made to match.
+                        raise RtfFormatError
                     return bytes(output[len(RTF_DICTIONARY):])
                 length = (reference & 0xF) + 2
                 start = written - distance
@@ -172,7 +174,7 @@ def extract_rtf_body(rtf_bytes: bytes, *, default_codepage: int = 1252, budget: 
 
     ``default_codepage`` applies until the document declares one with
     ``\ansicpg``. Text formatted as hidden (``\v``) is not part of the result,
-    as it is never displayed. Raises ``RtfFormatError`` for input that is not
+    as it is never displayed; encapsulated HTML tags inside it are. Raises ``RtfFormatError`` for input that is not
     RTF or nests too deep; a document that ends early gives the text before it.
     """
     start = re.match(rb"[\s\x00]*", rtf_bytes)
@@ -221,7 +223,7 @@ def _read_document(rtf: bytes, position: int, *, is_html: bool, codepage: int) -
     # State that a group inherits and its end restores.
     stack: list[tuple[int, bool, bool, int, int]] = []
     destination = _BODY
-    suppressed = hidden = False  # By \htmlrtf and by \v.
+    suppressed = hidden = False  # By \htmlrtf and by \v. The second never applies to an HTML tag.
     fallback_length = 1  # \ucN.
     font = 0
     fallback = 0  # Characters still to skip after \uN.
@@ -239,7 +241,7 @@ def _read_document(rtf: bytes, position: int, *, is_html: bool, codepage: int) -
         assert token is not None  # Every byte starts some alternative.
         position = token.end()
         kind = token.lastgroup
-        shown = destination <= _TAG and not suppressed and not hidden
+        shown = not suppressed and (destination == _TAG or destination == _BODY and not hidden)
 
         if kind == "text":
             if not fallback:
@@ -342,7 +344,7 @@ def _read_document(rtf: bytes, position: int, *, is_html: bool, codepage: int) -
                 elif word == b"f":
                     font = number or 0
                 elif word == b"v":
-                    hidden = not is_html and number != 0
+                    hidden = number != 0
                 elif word == b"plain":
                     font, hidden = default_font, False
                 elif word == b"fonttbl":

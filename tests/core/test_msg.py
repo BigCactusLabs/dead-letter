@@ -7,11 +7,13 @@ mailbox or of another project is used.
 from __future__ import annotations
 
 import builtins
+import io
 import os
 import random
 import struct
+import tracemalloc
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -27,14 +29,16 @@ from dead_letter.core import (
     convert_to_bundle,
     iter_convert_dir,
 )
-from dead_letter.core import _msg
+from dead_letter.core import _cfb, _msg
 from dead_letter.core._cfb import (
+    MAX_COMPOUND_BYTES,
     SIGNATURE,
     CfbReader,
     CompoundBudget,
     CompoundBudgetError,
     MsgFormatError,
     is_msg_path,
+    read_compound_file,
 )
 from dead_letter.core._mapi import (
     MapiAttachment,
@@ -53,7 +57,8 @@ from dead_letter.core._rtf import (
     extract_rtf_body,
     rtf_crc32,
 )
-from dead_letter.core.calendar import MAX_CALENDAR_PARSE_BYTES
+from dead_letter.core.calendar import MAX_CALENDAR_PARSE_BYTES, extract_calendar_events
+from dead_letter.core.mime import parse_eml_bytes
 from dead_letter.core.types import ParsedEmail
 from tests.timing import reference_seconds
 
@@ -141,6 +146,7 @@ def build_cfb(
         for entry in entries
     )
     directory_start = allocate(directory)
+    directory_sectors = -(-len(directory) // sector) if version == 4 else 0  # Version 3 has no such count.
 
     fat_count = difat_count = 0
     while True:
@@ -164,7 +170,7 @@ def build_cfb(
             f"<{per_sector}I", *chunk, *[FREE] * (per_sector - 1 - len(chunk)), following,
         ))
     header = SIGNATURE + bytes(16) + struct.pack(
-        "<5H6x9I", 0x3E, version, 0xFFFE, 9 if version == 3 else 12, 6, 0, fat_count, directory_start, 0, 4096,
+        "<5H6x9I", 0x3E, version, 0xFFFE, 9 if version == 3 else 12, 6, directory_sectors, fat_count, directory_start, 0, 4096,
         mini_fat_start, mini_fat_count, difat_sectors[0] if difat_sectors else END, difat_count,
     ) + struct.pack("<109I", *fat_sectors[:109], *[FREE] * (109 - len(fat_sectors[:109])))
     return header.ljust(sector, b"\0") + b"".join(sectors)
@@ -380,7 +386,10 @@ def test_cfb_difat_sectors() -> None:
     data = random.Random(1).randbytes(7_300_000)
     raw = build_cfb({"big": data, "small": b"x"})
     assert struct.unpack_from("<I", raw, 72)[0] == 1
-    assert read_all(raw) == {"big": data, "small": b"x"}
+    budget = CompoundBudget()
+    assert read_all(raw, budget) == {"big": data, "small": b"x"}
+    # Header, one sector each of DIFAT, directory and mini FAT, the FAT sectors, and the two streams.
+    assert budget.total_bytes == 512 * (4 + struct.unpack_from("<I", raw, 44)[0]) + len(data) + 1
     # A DIFAT sector that names itself as the next one, with more FAT sectors declared than it lists.
     difat = struct.unpack_from("<I", raw, 68)[0]
     broken = bytearray(raw)
@@ -390,6 +399,69 @@ def test_cfb_difat_sectors() -> None:
     with pytest.raises(MsgFormatError) as caught:
         read_all(bytes(broken))
     assert caught.value.code == "msg_invalid_format"
+    # The declared DIFAT sectors must be the whole chain, and the last one must say so.
+    for offset, value in (
+        *(((difat + 2) * 512 - 4, last) for last in (FREE, FAT_SECTOR, DIFAT_SECTOR, 0, difat)), (72, 0), (72, 2),
+        (68, FREE), (68, END),
+    ):
+        broken = bytearray(raw)
+        struct.pack_into("<I", broken, offset, value)
+        with pytest.raises(MsgFormatError) as caught:
+            read_all(bytes(broken))
+        assert caught.value.code == "msg_invalid_format", (offset, value)
+
+
+def test_cfb_difat_header_without_difat_sectors() -> None:
+    for first, readable in ((END, True), (FREE, True), (0, False), (DIFAT_SECTOR, False)):
+        raw = bytearray(build_cfb({"a": b"abc"}))
+        struct.pack_into("<I", raw, 68, first)
+        if readable:
+            assert read_all(bytes(raw)) == {"a": b"abc"}
+        else:
+            with pytest.raises(MsgFormatError, match="not a valid Outlook"):
+                read_all(bytes(raw))
+
+
+@pytest.mark.parametrize("sectors", [0, 1, 3, 10_000_000, 0xFFFFFFFF])
+def test_cfb_version_4_directory_sector_count(sectors: int) -> None:
+    raw = bytearray(build_cfb({f"stream {n}": b"" for n in range(40)}, version=4))
+    assert struct.unpack_from("<I", raw, 40)[0] == 2
+    struct.pack_into("<I", raw, 40, sectors)
+    with pytest.raises(MsgFormatError) as caught:
+        read_all(bytes(raw))
+    assert caught.value.code == ("msg_truncated" if sectors > 3 else "msg_invalid_format")
+
+
+@pytest.mark.parametrize("mark", [FREE, FAT_SECTOR, DIFAT_SECTOR, "itself", "another"])
+def test_cfb_counted_chains_must_end_where_their_size_does(mark: int | str) -> None:
+    raw = build_cfb({"big": bytes(range(256)) * 20, "small": bytes(200)})
+    fat = (struct.unpack_from("<I", raw, 76)[0] + 1) * 512
+    mini_fat = struct.unpack_from("<I", raw, 60)[0]
+    # "big" takes sectors 0 to 9, the mini stream sector 10, and "small" mini sectors 0 to 3.
+    for table, last, other in ((fat, 9, 10), (fat, 10, 9), (fat, mini_fat, 9), ((mini_fat + 1) * 512, 3, 4)):
+        assert struct.unpack_from("<I", raw, table + 4 * last)[0] == END
+        broken = bytearray(raw)
+        value = {"itself": last, "another": other}[mark] if isinstance(mark, str) else mark
+        struct.pack_into("<I", broken, table + 4 * last, value)
+        with pytest.raises(MsgFormatError) as caught:
+            read_all(bytes(broken))
+        assert caught.value.code == "msg_invalid_format", (table, last)
+
+
+def test_cfb_mini_stream_ends_at_its_declared_byte() -> None:
+    def resize(size: int) -> Callable[[list[dict[str, Any]]], None]:
+        return lambda entries: entries[0].update(size=size)
+
+    tree = {"a": b"x" * 64, "one": b"xyz"}
+    # The last mini sector can be cut short, but not within a stream.
+    assert read_all(build_cfb(tree, patch=resize(67))) == tree
+    for raw in (
+        build_cfb({"one": b"xyz"}, patch=resize(1)), build_cfb(tree, patch=resize(66)),
+        build_cfb(tree, patch=resize(64)), build_cfb({"one": b"xyz"}, patch=resize(0)),
+    ):
+        with pytest.raises(MsgFormatError) as caught:
+            read_all(raw)
+        assert caught.value.code == "msg_truncated"
 
 
 def test_cfb_version_3_ignores_the_high_half_of_a_size() -> None:
@@ -532,13 +604,74 @@ def _with_budget(monkeypatch: pytest.MonkeyPatch, **limits: int) -> None:
     monkeypatch.setattr(_msg, "CompoundBudget", lambda: CompoundBudget(**limits))
 
 
+def structure_bytes(raw: bytes) -> int:
+    """What opening the container charges: header, allocation tables and directory."""
+    budget = CompoundBudget()
+    CfbReader(raw, budget=budget)
+    return budget.total_bytes
+
+
+def test_container_structure_is_charged(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = build_cfb({"one": bytes(2048)})
+    assert len(raw) == 4096
+    # All but the mini stream, whose bytes are charged with the streams in it.
+    assert structure_bytes(raw) == 2048
+    for limit in (511, 512, 1024, 2047):
+        with pytest.raises(CompoundBudgetError) as caught:
+            CfbReader(raw, budget=CompoundBudget(max_total_bytes=limit))
+        assert caught.value.limit == "bytes"
+    assert read_all(raw, CompoundBudget(max_total_bytes=4096)) == {"one": bytes(2048)}
+    with pytest.raises(CompoundBudgetError):
+        read_all(raw, CompoundBudget(max_total_bytes=4095))
+    _with_budget(monkeypatch, max_total_bytes=512)
+    with pytest.raises(MsgFormatError) as failed:
+        parse(raw)
+    assert failed.value.code == "msg_budget_exceeded"
+
+
+def test_raw_bytes_over_the_limit_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = build_msg()
+    assert MAX_COMPOUND_BYTES == CompoundBudget().max_total_bytes == 64 * 1024 * 1024
+    monkeypatch.setattr(_msg, "MAX_COMPOUND_BYTES", len(raw))
+    assert parse(raw).subject == "Hello there"
+    with pytest.raises(MsgFormatError) as caught:
+        parse(raw + b"\0")
+    assert caught.value.code == "msg_budget_exceeded"
+
+
+def test_source_reads_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Source(io.BytesIO):
+        asked: list[int | None]
+
+        def read(self, size: int | None = -1, /) -> bytes:
+            self.asked.append(size)
+            return super().read(size)
+
+    def source(data: bytes) -> Source:
+        handle = Source(data)
+        handle.asked = []
+        return handle
+
+    monkeypatch.setattr(_cfb, "MAX_COMPOUND_BYTES", 1000)
+    monkeypatch.setattr(_cfb, "_READ_CHUNK_BYTES", 300)
+    whole = random.Random(2).randbytes(1000)
+    handle = source(whole)
+    assert read_compound_file(handle, 1000) == whole and handle.asked == [300, 300, 300, 101, 1]
+    # A size that is known to be over the limit needs no read; a file that grew is read to the first byte over it.
+    for size, asked in ((1001, []), (10, [300, 300, 300, 101])):
+        handle = source(whole * 9)
+        with pytest.raises(CompoundBudgetError):
+            read_compound_file(handle, size)
+        assert handle.asked == asked
+
+
 def test_outer_structure_over_the_limits_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     raw = build_msg()
     _with_budget(monkeypatch, max_nodes=5)
     with pytest.raises(MsgFormatError) as caught:
         parse(raw)
     assert caught.value.code == "msg_budget_exceeded"
-    _with_budget(monkeypatch, max_total_bytes=150)
+    _with_budget(monkeypatch, max_total_bytes=structure_bytes(raw) + 150)
     with pytest.raises(MsgFormatError) as caught:
         parse(raw)
     assert caught.value.code == "msg_budget_exceeded"
@@ -546,7 +679,7 @@ def test_outer_structure_over_the_limits_fails(monkeypatch: pytest.MonkeyPatch) 
 
 def test_attachment_over_the_byte_limit_is_left_out(monkeypatch: pytest.MonkeyPatch) -> None:
     raw = build_msg(attachments=[attachment("big.bin", bytes(9000)), attachment("small.bin", b"small")])
-    _with_budget(monkeypatch, max_total_bytes=6000)
+    _with_budget(monkeypatch, max_total_bytes=structure_bytes(raw) + 6000)
     parsed = parse(raw)
     assert parsed.attachments == ["big.bin", "small.bin"]
     assert [part.payload for part in parsed.attachment_parts] == [b"small"]
@@ -565,9 +698,28 @@ def test_streams_that_share_sectors_are_charged_each_time(monkeypatch: pytest.Mo
     tree = message(BASE, attachments=[
         attachment("0.bin", bytes(50_000)), *(attachment(f"{n}.bin", bytes([n]) * 5_000) for n in range(1, 30)),
     ])
-    _with_budget(monkeypatch, max_total_bytes=210_000)
-    parsed = parse(build_cfb(tree, patch=share))
+    raw = build_cfb(tree, patch=share)
+    _with_budget(monkeypatch, max_total_bytes=structure_bytes(raw) + 210_000)
+    parsed = parse(raw)
     assert len(parsed.attachment_parts) == 4 and codes(parsed) == ["msg_budget_exceeded"]
+
+
+def test_outer_rtf_body_comes_before_an_embedded_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    body = b"Outer body text. " * 60 + b"end."
+    child = {"__substg1.0_1000001E": b"c" * 3000}
+    raw = build_cfb({
+        "__substg1.0_10090102": lzfu(rb"{\rtf1 " + body + b"}"),
+        "__attach_version1.0_#00000000": storage({0x3705: 5, 0x3701: child}, bytes(8)),
+    })
+    _with_budget(monkeypatch, max_total_bytes=6000)
+    # Each fits without the other, so the order decides which one is left out.
+    assert len(body) == 1024 and 3000 < 6000 - structure_bytes(raw) < 3000 + 2 * 1024
+    parsed = parse(raw)
+    assert parsed.text_body == body.decode() and source_msg(parsed)["body_source"] == "rtf_plain"
+    assert codes(parsed) == ["msg_budget_exceeded"] and parsed.embedded_messages == []
+    _with_budget(monkeypatch)
+    parsed = parse(raw)
+    assert codes(parsed) == [] and parsed.embedded_messages[0].text_body == "c" * 3000
 
 
 def test_recipients_over_the_node_limit_fall_back_to_the_display_names() -> None:
@@ -659,10 +811,22 @@ def test_date_precedence() -> None:
         assert parsed.date == "2026-03-02T09:31:07+00:00"
         parsed = parse(build_msg({0x0039: Time(unusable)} | transport))
         assert (parsed.date, parsed.headers["Date"]) == (
-            "2026-03-03T10:00:00+02:00", "Tue, 03 Mar 2026 10:00:00 +0200",
+            "2026-03-03T08:00:00+00:00", "Tue, 03 Mar 2026 08:00:00 +0000",
         )
         parsed = parse(build_msg({0x0039: Time(unusable)}))
         assert parsed.date is None and "Date" not in parsed.headers
+
+
+@pytest.mark.parametrize(("header", "date", "value"), [
+    ("Mon, 02 Mar 2026 23:30:15 -0530", "2026-03-03T05:00:15+00:00", "Tue, 03 Mar 2026 05:00:15 +0000"),
+    ("Mon, 02 Mar 2026 09:30:00 GMT", "2026-03-02T09:30:00+00:00", "Mon, 02 Mar 2026 09:30:00 +0000"),
+    ("Mon, 02 Mar 2026 09:30:00 -0000", "2026-03-02T09:30:00+00:00", "Mon, 02 Mar 2026 09:30:00 +0000"),
+    ("some\tday", None, "some day"),
+    ("Fri, 31 Dec 9999 23:59:59 -0200", None, "Fri, 31 Dec 9999 23:59:59 -0200"),  # Year 10000 in UTC.
+])
+def test_transport_date_is_in_utc(header: str, date: str | None, value: str) -> None:
+    parsed = parse(build_msg({0x007D: f"Date: {header}\r\n"}, drop=(0x0039,)))
+    assert (parsed.date, parsed.headers["Date"]) == (date, value)
 
 
 DN = "/O=EXCHANGELABS/OU=GROUP/CN=RECIPIENTS/CN=ANN"
@@ -790,6 +954,22 @@ def test_rtf_bodies(pack: Callable[[bytes], bytes]) -> None:
     assert parsed.text_body == "Body text\n" and source_msg(parsed)["body_source"] == "plain"
 
 
+@pytest.mark.parametrize("blank", [
+    b"\x00", b"", b"\xef\xbb\xbf", b"\xc2\xa0", b" \t\r\n", b"\xff\xfe", b"\xff\xfe\xa0\x00",
+    b"\xef\xbb\xbf\x00\xc2\xa0\r\n\xef\xbb\xbf",
+])
+def test_html_that_shows_nothing_does_not_hide_the_rtf(blank: bytes) -> None:
+    html = lzfu(html_rtf(rb"{\*\htmltag64 <p>}From RTF{\*\htmltag72 </p>}"))
+    parsed = parse(build_msg({0x1009: html, 0x1013: blank}))
+    assert (parsed.html_body, source_msg(parsed)["body_source"]) == ("<p>From RTF</p>", "rtf_html")
+    plain = lzfu(rb"{\rtf1\ansi From RTF}")
+    parsed = parse(build_msg({0x1009: plain, 0x1013: blank, 0x1000: "\ufeff\u00a0\0"}))
+    assert (parsed.text_body, parsed.html_body, source_msg(parsed)["body_source"]) == ("From RTF", None, "rtf_plain")
+    # Without RTF, it is no body either.
+    parsed = parse(build_msg({0x1013: blank}))
+    assert (parsed.html_body, parsed.selected_body_kind, source_msg(parsed)["body_source"]) == (None, "plain", "plain")
+
+
 def test_unreadable_rtf_falls_back_to_the_text(monkeypatch: pytest.MonkeyPatch) -> None:
     good = lzfu(html_rtf(b"Hello"))
     for data in (b"short", good[:12] + b"\0\0\0\0" + good[16:], mela(b"not rtf")):
@@ -798,9 +978,15 @@ def test_unreadable_rtf_falls_back_to_the_text(monkeypatch: pytest.MonkeyPatch) 
         assert source_msg(parsed)["body_source"] == "plain"
     _with_budget(monkeypatch, max_rtf_bytes=10)
     assert codes(parse(build_msg({0x1009: good}))) == ["msg_rtf_unreadable"]
-    _with_budget(monkeypatch, max_total_bytes=3000)
-    parsed = parse(build_msg({0x1009: mela(b"{\\rtf1 " + b"x" * 9000 + b"}")}))
+    raw = build_msg({0x1009: mela(b"{\\rtf1 " + b"x" * 9000 + b"}")})
+    _with_budget(monkeypatch, max_total_bytes=structure_bytes(raw) + 3000)
+    parsed = parse(raw)
     assert parsed.text_body == "Body text\n" and codes(parsed) == ["msg_rtf_unreadable"]
+
+
+def test_empty_rtf_property_is_no_damage() -> None:
+    parsed = parse(build_msg({0x1009: b""}))
+    assert codes(parsed) == [] and source_msg(parsed)["body_source"] == "plain"
 
 
 def test_message_without_a_body() -> None:
@@ -859,11 +1045,24 @@ def test_compressed_round_trip_past_the_dictionary_size() -> None:
     lzfu_packet(b"\x01\xff\x00", 8),  # A reference to what was never written.
     lzfu_packet(b"\x00abcdefgh\x01\x0d\x70", 4),  # More output than declared.
     mela(b"{\\rtf1}")[:4] + struct.pack("<I", 100) + mela(b"{\\rtf1}")[8:],
+    # Uncompressed text past the end of its packet, though not past the end of the data.
+    struct.pack("<4I", 12 + 7, 20, 0x414C454D, 0) + b"{\\rtf1}" + b"x" * 20,
+    struct.pack("<4I", 12, 1, 0x414C454D, 0) + b"{",
+    struct.pack("<4I", 11, 0, 0x414C454D, 0) + b"{\\rtf1}",
+    struct.pack("<4I", 12 + 8, 7, 0x414C454D, 0) + b"{\\rtf1}",
+    # A closing reference before the declared size: 8 bytes of 9, and none of 1.
+    lzfu_packet(b"\x00abcdefgh\x01\x0d\x70", 9), lzfu_packet(b"\x01\x0c\xf0", 1),
 ])
 def test_damaged_packets(data: bytes) -> None:
     with pytest.raises(RtfFormatError) as caught:
         decompress_rtf(data, budget=CompoundBudget())
     assert "compressed RTF body" in str(caught.value)
+
+
+def test_packets_end_where_they_declare() -> None:
+    assert decompress_rtf(mela(b"{\\rtf1}") + b"padding", budget=CompoundBudget()) == b"{\\rtf1}"
+    assert decompress_rtf(lzfu_packet(b"\x00abcdefgh\x01\x0d\x70", 8), budget=CompoundBudget()) == b"abcdefgh"
+    assert decompress_rtf(lzfu_packet(b"\x01\x0c\xf0", 0), budget=CompoundBudget()) == b""
 
 
 def _bomb(size: int) -> bytes:
@@ -935,6 +1134,36 @@ def test_encapsulated_html() -> None:
 
 def test_htmlrtf_is_restored_at_the_end_of_a_group() -> None:
     assert html_of(html_rtf(rb"a{\htmlrtf b{c\htmlrtf0 d}e}f\htmlrtf1 g\htmlrtf0 h")) == "adfh"
+
+
+@pytest.mark.parametrize(("body", "expected"), [
+    (rb"a{\v hidden}b", "ab"),
+    (rb"a{\v1 hidden}b", "ab"),
+    (rb"a\v hidden\v0 b", "ab"),
+    (rb"a{\v hid{\b den}hidden}b", "ab"),  # Inherited by a group.
+    (rb"a{\v hidden{\v0 shown}hidden}b", "ashownb"),
+    (rb"a{\v hidden{\plain shown}hidden}b", "ashownb"),
+    (rb"a{\v hidden\plain shown}b", "ashownb"),
+    (rb"a{\v hidden\v0 shown\v hidden}b", "ashownb"),
+    (rb"a{\v \'68idden\u104 h\tab\par\~\{}b", "ab"),
+    (rb"a{\b\v0 shown}b", "ashownb"),
+    # A tag is markup, not text: it stays, and \v in it means nothing.
+    (rb"{\*\htmltag84 <i>}{\v hidden{\*\htmltag84 <b>}hidden}c{\*\htmltag92 </b></i>}", "<i><b>c</b></i>"),
+    (rb"{\v{\*\htmltag84 <b title='\v x\'41\tab\u66 ?'>}}c", "<b title='xA\tB'>c"),
+    (rb"a{\*\htmltag84 <b>\v }b", "a<b>b"),
+    (rb"{\v{\*\mhtmltag84 <i>}hidden}c", "c"),
+    # The formatting of an \htmlrtf region reaches past it, as its font does.
+    (rb"a\htmlrtf {\v\htmlrtf0 hidden\htmlrtf }\htmlrtf0 b", "ab"),
+    (rb"a{\v hidden\htmlrtf \v0\htmlrtf0 shown}b", "ashownb"),
+])
+def test_hidden_text_is_left_out_of_encapsulated_html(body: bytes, expected: str, root: Path) -> None:
+    assert html_of(html_rtf(body)) == expected
+    wrapped = rb"{\*\htmltag64 <p>}Start " + body + rb" end{\*\htmltag72 </p>}"
+    source = write(root / "a.msg", build_msg({0x1009: lzfu(html_rtf(wrapped))}))
+    head, markdown = render(source, strip_hidden_text=False)
+    assert head["source_msg"]["body_source"] == "rtf_html"
+    assert "Start" in markdown and "end" in markdown and "hid" not in markdown
+    assert ("shown" in markdown) == ("shown" in expected)
 
 
 def test_escaped_bytes_are_decoded_together() -> None:
@@ -1058,6 +1287,41 @@ def test_calendar_attachments() -> None:
     assert (parsed.calendar_parts, parsed.oversized_calendar_parts) == ([], 0)
 
 
+def calendar_lines(raw: bytes) -> list[str]:
+    return [line for part in parse(raw).calendar_parts for line in part.splitlines() if line.startswith("SUMMARY")]
+
+
+@pytest.mark.parametrize(("tag", "codec"), [
+    ("text/calendar; charset=windows-1252", "cp1252"),
+    ('Text/Calendar; method=REQUEST; charset="ISO-8859-1"; name=a.ics', "latin-1"),
+    ("application/ics; charset=utf-16", "utf-16"),
+    ("text/calendar; charset=utf-8", "utf-8-sig"),
+    ("text/calendar; charset=no-such-charset", "utf-8"),
+    ("text/calendar; charset=", "utf-8"),
+    ("text/calendar", "utf-8"),
+])
+def test_calendar_attachments_use_their_declared_charset(tag: str, codec: str, root: Path) -> None:
+    raw = build_msg(attachments=[attachment("invite.ics", ICS.decode().encode(codec), tag)])
+    head, _body = render(write(root / "a.msg", raw))
+    assert len(head["calendar"]) == 1 and "Plänning session" in head["calendar"][0]
+    assert parse(raw).attachment_parts[0].content_type == tag.partition(";")[0].lower()
+
+
+def test_calendar_fold_within_a_character_and_byte_limits() -> None:
+    folded = ICS.replace("ä".encode(), b"\xc3\r\n \xa4")
+    assert calendar_lines(build_msg(attachments=[attachment("", folded, "text/calendar")])) == ["SUMMARY:Plänning session"]
+    # The limit is on the bytes of the attachment, then on the text as UTF-8.
+    wide = ICS.replace("ä".encode(), b"\xe4") + b"X:" + b"\xe4" * (MAX_CALENDAR_PARSE_BYTES - 1000) + b"\r\n"
+    assert len(wide) <= MAX_CALENDAR_PARSE_BYTES
+    parsed = parse(build_msg(attachments=[attachment("", wide, "text/calendar; charset=windows-1252")]))
+    assert (len(parsed.calendar_parts), parsed.oversized_calendar_parts) == (1, 0)
+    found = extract_calendar_events(parsed.calendar_parts)
+    assert (found.events, found.oversized_parts) == ([], 1)
+    wide += b" " * 1000
+    parsed = parse(build_msg(attachments=[attachment("", wide, "text/calendar; charset=windows-1252")]))
+    assert (parsed.calendar_parts, parsed.oversized_calendar_parts) == ([], 1)
+
+
 @pytest.mark.parametrize("method", [2, 3, 4, 7])
 def test_external_references_are_never_touched(method: int, monkeypatch: pytest.MonkeyPatch) -> None:
     target = "\\\\server.example.test\\share\\secret.docx"
@@ -1082,8 +1346,60 @@ def test_external_references_are_never_touched(method: int, monkeypatch: pytest.
 def test_ole_objects_are_skipped() -> None:
     row = {0x3705: 6, 0x3001: "Picture (Device Independent Bitmap)", 0x3701: {"CONTENTS": b"payload"}}
     parsed = parse(build_msg(attachments=[row, attachment("a.bin", b"a")]))
-    assert parsed.attachments == ["a.bin"] and codes(parsed) == ["msg_ole_attachment_skipped"]
-    assert b"payload" not in [part.payload for part in parsed.attachment_parts]
+    assert parsed.attachments == ["Picture (Device Independent Bitmap)", "a.bin"]
+    assert parsed.metadata_only_attachments == ["Picture (Device Independent Bitmap)"]
+    assert codes(parsed) == ["msg_ole_attachment_skipped"]
+    assert [part.payload for part in parsed.attachment_parts] == [b"a"]
+
+
+METADATA_ONLY: list[Properties] = [
+    {0x3705: 6, 0x3707: "sheet.xls", 0x3001: "Not used", 0x3701: {"CONTENTS": b"payload"}},
+    {0x3705: 6, 0x3001: "Picture (Device Independent Bitmap)", 0x3701: {"CONTENTS": b"payload"}},
+    {0x3705: 7, 0x3707: "plan.docx", 0x370D: "https://files.example.test/secret"},
+    {0x3705: 2, 0x3704: "SHORT~1.DOC", 0x3001: "Not used"},
+    {0x3705: 4, 0x3001: "\\\\server.example.test\\share\\..\\budget\u202e.xlsx", 0x3701: b"decoy"},
+    {0x3705: 4, 0x370D: "\\\\server.example.test\\no-name"},
+]
+METADATA_ONLY_NAMES = ["sheet.xls", "Picture (Device Independent Bitmap)", "plan.docx", "SHORT~1.DOC", "budget_.xlsx"]
+
+
+def test_names_without_files_are_listed_in_flat_and_bundle_front_matter(root: Path) -> None:
+    html = b'<p>Hi</p><img src="cid:logo@x" width="80" height="20" alt="logo">'
+    inner = message({0x1000: "x"}, attachments=[*METADATA_ONLY[:1], attachment("a.bin", b"inner")], embedded=True)
+    raw = build_msg({0x1013: html}, attachments=[
+        *METADATA_ONLY[:3], attachment("a.bin", b"outer"), attachment("logo.png", PNG, cid="logo@x"),
+        {0x3705: 1, 0x3707: "damaged.bin"}, *METADATA_ONLY[3:], nested(inner),
+    ])
+    source = write(root / "a.msg", raw)
+    names = [*METADATA_ONLY_NAMES[:3], "a.bin", "damaged.bin", *METADATA_ONLY_NAMES[3:], "sheet.xls", "a.bin"]
+    result = convert(source, output=root / "flat")
+    assert result.success and result.attachments == names and result.output is not None
+    head, _body = front_matter(result.output.read_text(encoding="utf-8"))
+    assert head["attachments"] == names and "attachment_files" not in head
+    assert [path.name for path in (root / "flat").iterdir()] == [result.output.name]
+
+    bundle, diagnostics = convert_to_bundle_with_diagnostics(source, bundle_root=root / "out", source_handling="copy")
+    assert bundle.success and bundle.markdown is not None and bundle.bundle is not None and diagnostics is not None
+    head, _body = front_matter(bundle.markdown.read_text(encoding="utf-8"))
+    # A damaged file is not listed with the files of a bundle; names that never had one are, in place.
+    names.remove("damaged.bin")
+    assert head["attachments"] == names and "example.test\\" not in repr(head)
+    written = sorted(path.relative_to(bundle.bundle).as_posix() for path in (bundle.bundle / "attachments").iterdir())
+    assert written == sorted(head["attachment_files"]) and len(written) == len(bundle.attachments) == 2
+    assert sorted(path.read_bytes() for path in bundle.attachments) == [b"inner", b"outer"]
+    # Besides the two files: six names, the damaged file and the removed logo.
+    assert diagnostics["attachments"] == {"referenced": 10, "retained": 2}
+
+
+def test_only_names_write_no_attachment_directory(root: Path) -> None:
+    source = write(root / "a.msg", build_msg({0x1000: "See attached."}, attachments=METADATA_ONLY))
+    assert render(source)[0]["attachments"] == METADATA_ONLY_NAMES
+    bundle, diagnostics = convert_to_bundle_with_diagnostics(source, bundle_root=root / "out", source_handling="copy")
+    assert bundle.success and bundle.bundle is not None and bundle.markdown is not None and bundle.attachments == []
+    head, _body = front_matter(bundle.markdown.read_text(encoding="utf-8"))
+    assert head["attachments"] == METADATA_ONLY_NAMES and "attachment_files" not in head
+    assert sorted(path.name for path in bundle.bundle.iterdir()) == ["a.msg", "message.md"]
+    assert diagnostics is not None and diagnostics["attachments"] == {"referenced": 5, "retained": 0}
 
 
 def _level(depth: int) -> Tree:
@@ -1190,6 +1506,124 @@ def test_clear_signed_smime_shows_the_signed_body() -> None:
     assert parsed.text_body.strip() == "Signed téxt" and parsed.attachments == ["smime.p7s"]
     assert (parsed.sender, parsed.subject) == ("ann@example.test", "Hello there")
     assert "spoof" not in repr(parsed.headers).lower()
+
+
+SIGNED_TYPE = b'Content-Type: multipart/signed; protocol="application/pkcs7-signature"; boundary="s"\r\n'
+
+
+def signed(content: bytes, head: bytes = SIGNED_TYPE) -> bytes:
+    """A clear-signed MIME entity around another entity."""
+    return head + b"\r\n--s\r\n" + content + (
+        b"\r\n--s\r\nContent-Type: application/pkcs7-signature; name=smime.p7s\r\n"
+        b"Content-Transfer-Encoding: base64\r\n\r\nMIA=\r\n--s--\r\n"
+    )
+
+
+def smime_message(entity: bytes, **options: Any) -> Tree:
+    rows = [attachment("smime.p7m", entity, "multipart/signed")]
+    return message(SMIME | {0x0037: "Signed"}, attachments=rows, **options)
+
+
+SIGNED_TEXT = b"Content-Type: text/plain; charset=utf-8\r\n\r\nSigned t\xc3\xa9xt"
+
+
+@pytest.mark.parametrize("head", [
+    b"MIME-Version: 1.0\r\n" + SIGNED_TYPE,
+    b"mime-version: 1.0\n" + SIGNED_TYPE.replace(b"\r\n", b"\n"),
+    b"\r\nMIME-Version: 1.0 (made\r\n by hand)\r\nContent-Transfer-Encoding: 7bit\r\n" + SIGNED_TYPE,
+    b"MIME-Version: 1.0\r\nFrom: spoof@example.test\r\nSubject: Spoof\r\n" + SIGNED_TYPE + b"Date: spoof\r\n",
+    SIGNED_TYPE + b"Content-Description: x\rFrom: spoof@example.test\rSubject: Spoof\r\n",
+    b"Content-Type:\r\n" + SIGNED_TYPE[len(b"Content-Type:"):],
+])
+def test_clear_signed_entity_is_found_behind_other_mime_fields(head: bytes) -> None:
+    parsed = parse(build_msg(
+        SMIME, drop=(0x1000,), attachments=[attachment("smime.p7m", signed(SIGNED_TEXT, head), "multipart/signed")],
+    ), include_header_metadata=True)
+    assert parsed.text_body.strip() == "Signed téxt" and parsed.attachments == ["smime.p7s"]
+    assert source_msg(parsed)["body_source"] == "smime"
+    assert (parsed.sender, parsed.subject) == ("ann@example.test", "Hello there")
+    assert "spoof" not in repr((parsed.headers, parsed.raw_header_metadata)).lower()
+
+
+@pytest.mark.parametrize("head", [
+    b"From: spoof@example.test\r\nSubject: Spoof\r\nMIME-Version: 1.0\r\n" + SIGNED_TYPE,
+    b"Received: from spoof\r\n" + SIGNED_TYPE,
+    b"MIME-Version: 1.0\r\nContent-Type: text/html\r\n",
+    b"MIME-Version: 1.0\r\nSubject: Spoof\r\n",
+    b"MIME-Version: 1.0\r\nContent-Description: " + b"x" * 70_000 + b"\r\n" + SIGNED_TYPE,
+    b"\x30\x80\r\n" + SIGNED_TYPE,
+])
+def test_other_data_is_not_read_as_a_mime_entity(head: bytes) -> None:
+    data = signed(SIGNED_TEXT, head)
+    parsed = parse(build_msg(
+        SMIME, drop=(0x1000,), attachments=[attachment("smime.p7m", data, "application/pkcs7-mime")],
+    ), include_header_metadata=True)
+    assert [part.payload for part in parsed.attachment_parts] == [data] and parsed.text_body == ""
+    assert (parsed.sender, parsed.subject) == ("ann@example.test", "Hello there")
+    assert "spoof" not in repr((parsed.headers, parsed.raw_header_metadata)).lower()
+
+
+def forwards(count: int, depth: int = 1, name: str = "") -> bytes:
+    """A MIME entity with ``count`` forwarded messages, each of which holds ``depth - 1`` levels of one more."""
+    parts = [b"Content-Type: text/plain\r\n\r\nText " + name.encode()]
+    for number in range(count):
+        label = f"{name}{number}"
+        inner = forwards(1, depth - 1, f"{label}.") if depth > 1 else b"Content-Type: text/plain\r\n\r\nEnd"
+        parts.append(
+            b"Content-Type: message/rfc822\r\n\r\nFrom: a@example.test\r\nSubject: F" + label.encode()
+            + b"\r\nMIME-Version: 1.0\r\n" + inner
+        )
+    boundary = b"b%d" % depth
+    return b'Content-Type: multipart/mixed; boundary="' + boundary + b'"\r\n\r\n' + b"".join(
+        b"--" + boundary + b"\r\n" + part + b"\r\n" for part in parts
+    ) + b"--" + boundary + b"--"
+
+
+def subjects(parsed: ParsedEmail) -> list[Any]:
+    return [[inner.subject, *subjects(inner)] for inner in parsed.embedded_messages]
+
+
+def test_messages_forwarded_in_smime_count_with_the_attached_ones() -> None:
+    children = [nested(smime_message(signed(forwards(16, name=letter)), embedded=True)) for letter in "ab"]
+    parsed = parse(build_msg(attachments=children))
+    # The container's own two are read first, and leave 14.
+    assert subjects(parsed) == [["Signed", *([f"Fa{n}"] for n in range(14))], ["Signed"]]
+    assert codes(parsed) == ["msg_embedded_limit_exceeded"] and source_msg(parsed)["embedded_message_count"] == 16
+    parsed = parse(build_msg(attachments=[nested(smime_message(signed(forwards(7, name=n)), embedded=True)) for n in "ab"]))
+    assert codes(parsed) == [] and source_msg(parsed)["embedded_message_count"] == 16
+    for count, expected in ((16, []), (17, ["msg_embedded_limit_exceeded"])):
+        parsed = parse(build_cfb(smime_message(signed(forwards(count)))))
+        assert codes(parsed) == expected and source_msg(parsed)["embedded_message_count"] == 16
+
+
+def test_messages_forwarded_in_smime_nest_with_the_attached_ones() -> None:
+    def parsed_at(level: int, depth: int) -> ParsedEmail:
+        tree = smime_message(signed(forwards(1, depth)), embedded=level > 0)
+        for outer in range(level - 1, -1, -1):
+            tree = message({0x0037: f"Level {outer}", 0x1000: "Text"}, attachments=[nested(tree)], embedded=outer > 0)
+        return parse(build_cfb(tree))
+
+    def depth_of(tree: list[Any]) -> int:
+        return max((1 + depth_of(inner[1:]) for inner in tree), default=0)
+
+    for level in range(4):
+        allowed = 3 - level
+        if allowed:
+            parsed = parsed_at(level, allowed)
+            assert depth_of(subjects(parsed)) == 3 and codes(parsed) == [], level
+        parsed = parsed_at(level, allowed + 1)
+        assert depth_of(subjects(parsed)) == 3 and codes(parsed) == ["msg_embedded_limit_exceeded"], level
+
+
+def test_eml_limits_on_forwarded_messages_are_unchanged() -> None:
+    def parsed_eml(count: int, depth: int) -> ParsedEmail:
+        raw = b"From: a@example.test\r\nSubject: Eml\r\nMIME-Version: 1.0\r\n" + forwards(count, depth)
+        return parse_eml_bytes(raw, source="/nowhere/a.eml", _source_resolved=True)
+
+    parsed = parsed_eml(20, 2)  # 16 on each level, not in all, and without a warning.
+    assert len(parsed.embedded_messages) == 16 and all(len(inner.embedded_messages) == 1 for inner in parsed.embedded_messages)
+    assert codes(parsed) == []
+    assert subjects(parsed_eml(1, 5)) == [["F0", ["F0.0", ["F0.0.0"]]]]
 
 
 def test_smime_with_a_readable_body_or_other_files_is_an_ordinary_message() -> None:
@@ -1306,6 +1740,29 @@ def test_attached_message_counts_as_an_attachment_the_text_mentions(root: Path) 
         assert ("attachment_reference_without_attachments" in found) is expected
 
 
+def test_forwarded_message_in_an_eml_file_and_the_attachment_warning(root: Path) -> None:
+    text = b"Content-Type: text/plain\r\n\r\nPlease see attached.\r\n"
+    forward = b"--b\r\nContent-Type: message/rfc822\r\n\r\nFrom: c@example.test\r\nSubject: Inner\r\n\r\nInner\r\n"
+    head = b"From: a@example.test\r\nSubject: S\r\nMIME-Version: 1.0\r\n"
+    for raw, names, expected in (
+        (head + text, [], True),
+        # An .eml file lists the forward itself as a file, so there is something attached.
+        (head + b"Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n" + text + forward + b"--b--\r\n", ["inner.eml"], False),
+    ):
+        (root / "a.eml").write_bytes(raw)
+        parsed = parse_eml_bytes(raw, source=root / "a.eml")
+        assert parsed.attachments == names and len(parsed.embedded_messages) == len(names)
+        # The list decides, not the section that shows the message: that is for .msg files only.
+        for unlisted in (False, True):
+            _result, _parsed, _rendered, diagnostics = _pipeline._build_rendered_markdown(
+                root / "a.eml", ConvertOptions(), include_attachment_payloads=False,
+                parsed=replace(parsed, attachments=[]) if unlisted else parsed,
+            )
+            assert diagnostics is not None
+            found = [warning["code"] for warning in diagnostics["warnings"]]
+            assert ("attachment_reference_without_attachments" in found) is (expected or unlisted)
+
+
 def test_bundles_keep_the_source(root: Path) -> None:
     inner = message({0x1000: "x"}, attachments=[attachment("a.bin", b"inner")], embedded=True)
     raw = build_msg(attachments=[
@@ -1319,7 +1776,8 @@ def test_bundles_keep_the_source(root: Path) -> None:
         assert [path.read_bytes() for path in result.attachments] == [bytes(range(256)) * 300, b"inner"]
         assert result.markdown is not None
         head, _body = front_matter(result.markdown.read_text(encoding="utf-8"))
-        assert head["attachments"] == ["a.bin", "a.bin"]
+        assert head["attachments"] == ["a.bin", "link.doc", "a.bin"]
+        assert head["attachment_files"] == ["attachments/a.bin", "attachments/a-2.bin"]
 
 
 def test_deletion_is_refused(root: Path) -> None:
@@ -1369,6 +1827,40 @@ def test_failures_have_codes(root: Path) -> None:
     assert (result.success, result.error_code) == (False, "msg_truncated")
     bundle = convert_to_bundle(source, bundle_root=root / "out")
     assert (bundle.success, bundle.error_code) == (False, "msg_truncated") and source.exists()
+
+
+def test_oversized_sources_are_refused_before_they_are_read(root: Path) -> None:
+    source = root / "big.msg"
+    with source.open("wb") as handle:
+        handle.write(build_msg())
+        handle.truncate(MAX_COMPOUND_BYTES + 1)  # Sparse where the file system allows it.
+    before = source.stat()
+    tracemalloc.start()
+    try:
+        results = [
+            convert(source, output=root / "flat"), render_eml_to_markdown(source)[0],
+            *convert_dir(root, output=root.parent / "notes"), *iter_convert_dir(root, output=root.parent / "notes"),
+            *(convert_to_bundle(source, bundle_root=root.parent / "out", source_handling=handling)  # type: ignore[arg-type]
+              for handling in ("copy", "move")),
+            convert_to_bundle_with_diagnostics(source, bundle_root=root, options=ConvertOptions(dry_run=True))[0],
+        ]
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert [(result.success, result.error_code) for result in results] == [(False, "msg_budget_exceeded")] * 7
+    assert peak < 8 * 1024 * 1024
+    after = source.stat()
+    assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+    assert not list(root.parent.rglob("*.md")) and not list(root.parent.rglob("message*"))
+
+
+def test_only_msg_sources_have_the_size_limit(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = write(root / "a.msg")
+    (root / "b.eml").write_bytes(b"From: a@example.test\nSubject: Eml\n\n" + b"Text\n" * 5000)
+    monkeypatch.setattr(_cfb, "MAX_COMPOUND_BYTES", source.stat().st_size)
+    assert convert(source).success and convert(root / "b.eml").success
+    monkeypatch.setattr(_cfb, "MAX_COMPOUND_BYTES", source.stat().st_size - 1)
+    assert convert(source).error_code == "msg_budget_exceeded" and convert(root / "b.eml").success
 
 
 def test_suffixes_of_other_surfaces_stay_eml_only(root: Path) -> None:

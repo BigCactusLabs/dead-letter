@@ -277,7 +277,8 @@ characters of the transport headers are read.
 
 #### Body
 
-The body is the HTML property if it has content, then HTML that Outlook
+The body is the HTML property if it has content (white space, no-break spaces,
+NUL characters and a byte order mark alone are none), then HTML that Outlook
 encapsulated in the compressed RTF body, then the plain text property, then the
 text of the RTF body. RTF formatting is not converted, and text that RTF marks as
 hidden is left out. An RTF body that is damaged or over its limit gives the
@@ -297,8 +298,14 @@ decrypted. No signature is verified.
   `msg_external_reference_attachment`. The path or link is never opened,
   inspected or resolved.
 - An embedded OLE object is listed by name, with `msg_ole_attachment_skipped`.
+- The name in these two cases is the file name, or else the display name. It is in
+  `attachments` of a flat and a bundle conversion alike, but no file is written
+  for it: it is not in `attachment_files` or `BundleResult.attachments`, and
+  diagnostics count it as `referenced`, not as `retained`.
 - An attached Outlook message is rendered as an attached message. Its files are
   listed with those of the outer message, and no `.msg` file is written for it.
+- A calendar file is decoded with the `charset` of its declared type, UTF-8
+  without a usable one.
 
 <a id="msg-limits"></a>
 
@@ -306,11 +313,18 @@ The limits apply to one `.msg` file with all messages in it:
 
 | Limit | Value |
 | --- | --- |
-| Bytes read from the compound file | 64 MiB |
+| Size of the file, and bytes read from it | 64 MiB |
 | Decompressed RTF | 16 MiB |
 | Storages, streams and other parts | 4,096 |
 | Nesting depth of attached messages | 3 |
 | Attached messages | 16 |
+
+A larger file is refused with `msg_budget_exceeded` without being read into
+memory. The byte limit also counts the header, allocation tables and directory of
+the compound file. The body of a message is read before its attachments and
+attached messages, so those are what a limit leaves out first. Messages forwarded
+inside an S/MIME attachment count towards the last two limits like attached
+Outlook messages.
 
 An attached message over the last two limits is left out with
 `msg_embedded_limit_exceeded`. An attachment, attached message or recipient table

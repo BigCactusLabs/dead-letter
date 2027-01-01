@@ -7,6 +7,7 @@ specification only.
 
 from __future__ import annotations
 
+import io
 import struct
 import sys
 from array import array
@@ -14,15 +15,17 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import BinaryIO, Literal
 
 from dead_letter.core.mime import MAX_EMBEDDED_MESSAGE_DEPTH, MAX_EMBEDDED_MESSAGES
 from dead_letter.core.types import DEFAULT_MAX_MESSAGE_BYTES
 
+MAX_COMPOUND_BYTES = DEFAULT_MAX_MESSAGE_BYTES
 MAX_RTF_BYTES = 16 * 1024 * 1024
 MAX_COMPOUND_NODES = 4_096
 
 SIGNATURE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+_READ_CHUNK_BYTES = 1024 * 1024
 _HEADER_BYTES = 512
 _HEADER_DIFAT_ENTRIES = 109
 _MINI_SECTOR_BYTES = 64
@@ -69,11 +72,13 @@ class CompoundBudget:
     """Cumulative limits for one source file, whatever it holds or however deep.
 
     One object is shared by a message and every message embedded in it, so
-    nesting never multiplies a limit. A refused charge is not recorded: a
-    smaller part can still fit after a larger one did not.
+    nesting never multiplies a limit. ``max_total_bytes`` covers the header,
+    allocation tables and directory of the container as well as the streams read
+    from it. A refused charge is not recorded: a smaller part can still fit
+    after a larger one did not.
     """
 
-    max_total_bytes: int = DEFAULT_MAX_MESSAGE_BYTES
+    max_total_bytes: int = MAX_COMPOUND_BYTES
     max_rtf_bytes: int = MAX_RTF_BYTES
     max_nodes: int = MAX_COMPOUND_NODES
     max_depth: int = MAX_EMBEDDED_MESSAGE_DEPTH
@@ -94,7 +99,7 @@ class CompoundBudget:
         return min(self.max_rtf_bytes - self.rtf_bytes, self.remaining_bytes)
 
     def consume_bytes(self, count: int) -> None:
-        """Charge bytes about to be copied out of the source."""
+        """Charge bytes of the source about to be read."""
         if count > self.remaining_bytes:
             raise CompoundBudgetError("bytes")
         self.total_bytes += count
@@ -135,6 +140,22 @@ def is_msg_path(path: Path) -> bool:
     return path.suffix.lower() == ".msg"
 
 
+def read_compound_file(handle: BinaryIO, size: int) -> bytes:
+    """The bytes of an open compound file, refused before more than the limit is held.
+
+    ``size`` is what the file system reports. It can be out of date, so the
+    bytes that arrive are counted as well.
+    """
+    if size > MAX_COMPOUND_BYTES:
+        raise CompoundBudgetError("bytes")
+    buffer = io.BytesIO()
+    while chunk := handle.read(min(_READ_CHUNK_BYTES, MAX_COMPOUND_BYTES + 1 - buffer.tell())):
+        buffer.write(chunk)
+        if buffer.tell() > MAX_COMPOUND_BYTES:
+            raise CompoundBudgetError("bytes")
+    return buffer.getvalue()
+
+
 @dataclass(frozen=True, slots=True)
 class CfbEntry:
     """One storage or stream of the directory tree."""
@@ -150,9 +171,11 @@ class CfbEntry:
 class CfbReader:
     """Read-only access to the storages and streams of a version 3 or 4 compound file.
 
-    Opening reads the allocation tables, which are never larger than the file.
-    Directory entries are parsed, and charged to ``budget``, when their storage
-    is listed; stream bytes are charged before they are copied. Raises
+    Opening reads the header, the allocation tables and the directory, and
+    charges each to ``budget`` before it is copied, as stream bytes are. The
+    stream that holds the mini sectors is read in place, so only the small
+    streams in it are charged. Directory entries are parsed, and charged, when
+    their storage is listed. Raises
     ``MsgFormatError`` with ``msg_invalid_format``, ``msg_truncated`` or, as a
     ``CompoundBudgetError``, ``msg_budget_exceeded``.
     """
@@ -163,15 +186,18 @@ class CfbReader:
         if len(data) < _HEADER_BYTES:
             raise MsgFormatError("msg_truncated")
         major, byte_order, sector_shift, mini_shift = struct.unpack_from("<4H", data, 26)
-        fat_count, first_directory, _transaction, cutoff, first_mini_fat, mini_fat_count, first_difat, difat_count = (
-            struct.unpack_from("<8I", data, 44)
-        )
+        (
+            directory_count, fat_count, first_directory, _transaction, cutoff,
+            first_mini_fat, mini_fat_count, first_difat, difat_count,
+        ) = struct.unpack_from("<9I", data, 40)
         if (
             byte_order != 0xFFFE
             or _SECTOR_SHIFTS.get(major) != sector_shift
             or mini_shift != 6
             or cutoff != _MINI_STREAM_CUTOFF
             or fat_count == 0
+            # Version 3 has no use for the field; version 4 always has a directory sector.
+            or major == 4 and directory_count == 0
         ):
             raise MsgFormatError("msg_invalid_format")
         self._data = data
@@ -179,14 +205,15 @@ class CfbReader:
         self._budget = budget
         self._version = major
         self._sector_bytes = 1 << sector_shift
+        budget.consume_bytes(_HEADER_BYTES)
         # The header takes up sector "-1" whole; a last sector can be cut short.
         self._sector_count = max(0, -(-(len(data) - self._sector_bytes) // self._sector_bytes))
         self._fat = self._load_fat(fat_count, first_difat, difat_count)
-        directory = self._chain(first_directory)
-        self._directory = b"".join(self._table_sector(sector) for sector in directory)
+        self._directory = self._read_table(
+            self._chain(first_directory, self._sectors(directory_count) if major == 4 else None)
+        )
         self._mini_fat = _uint32_table(
-            b"".join(self._table_sector(sector) for sector in self._chain(first_mini_fat, self._sectors(mini_fat_count)))
-            if mini_fat_count else b""
+            self._read_table(self._chain(first_mini_fat, self._sectors(mini_fat_count))) if mini_fat_count else b""
         )
         self._visited = {0}
         self._children: dict[int, dict[str, CfbEntry]] = {}
@@ -265,6 +292,11 @@ class CfbReader:
             raise MsgFormatError("msg_truncated")
         return self._view[start : start + self._sector_bytes]
 
+    def _read_table(self, sectors: list[int]) -> bytes:
+        """The sectors of a table or the directory, charged to the budget first."""
+        self._budget.consume_bytes(len(sectors) * self._sector_bytes)
+        return b"".join(map(self._table_sector, sectors))
+
     def _load_fat(self, fat_count: int, first_difat: int, difat_count: int) -> array[int]:
         self._sectors(fat_count)
         self._sectors(difat_count)
@@ -272,34 +304,48 @@ class CfbReader:
         sectors = [sector for sector in header if sector != _FREE_SECTOR]
         seen: set[int] = set()
         following = first_difat
-        while len(sectors) < fat_count:
-            # Bounded: each pass takes a sector not seen before, at most as many as declared.
-            if following in seen or len(seen) >= difat_count:
+        for _ in range(difat_count):
+            if following in seen:
                 raise MsgFormatError("msg_invalid_format")
             seen.add(following)
-            *entries, following = _uint32_table(self._table_sector(following))
+            *entries, following = _uint32_table(self._read_table([following]))
             sectors += [sector for sector in entries if sector != _FREE_SECTOR]
+        # The last sector ends the chain. Without one, writers also leave the header field free.
+        if following != _END_OF_CHAIN and (difat_count or following != _FREE_SECTOR):
+            raise MsgFormatError("msg_invalid_format")
+        if len(sectors) < fat_count:
+            raise MsgFormatError("msg_invalid_format")
         del sectors[fat_count:]
         if len(set(sectors)) != len(sectors):
             raise MsgFormatError("msg_invalid_format")
-        return _uint32_table(b"".join(map(self._table_sector, sectors)))
+        return _uint32_table(self._read_table(sectors))
 
     def _chain(self, start: int, count: int | None = None) -> list[int]:
-        """The sectors of a FAT chain: the first ``count`` of them, or all."""
+        """The sectors of a FAT chain, which must be ``count`` if that is given."""
         return _walk(self._fat, start, count, self._sector_count)
 
     def _mini_pieces(self, start: int, size: int) -> list[memoryview]:
-        """The mini sectors of a small stream, read in place from the root entry's stream."""
+        """The mini sectors of a small stream, read in place from the root entry's stream.
+
+        That stream ends at the byte its entry declares, also inside a mini sector.
+        """
+        available = self.root.size
+        if size > available:
+            raise MsgFormatError("msg_truncated")
         if self._mini_sectors is None:
-            if self.root.size > len(self._data):
+            if available > len(self._data):
                 raise MsgFormatError("msg_truncated")
-            self._mini_sectors = self._chain(self.root.start, self._sectors_for(self.root.size))
-        limit = -(-self.root.size // _MINI_SECTOR_BYTES)
+            self._mini_sectors = self._chain(self.root.start, self._sectors_for(available))
+        limit = -(-available // _MINI_SECTOR_BYTES)
         pieces: list[memoryview] = []
         for sector in _walk(self._mini_fat, start, -(-size // _MINI_SECTOR_BYTES), limit):
-            index, offset = divmod(sector * _MINI_SECTOR_BYTES, self._sector_bytes)
+            begin = sector * _MINI_SECTOR_BYTES
+            length = min(_MINI_SECTOR_BYTES, size - len(pieces) * _MINI_SECTOR_BYTES)
+            if begin + length > available:
+                raise MsgFormatError("msg_truncated")
+            index, offset = divmod(begin, self._sector_bytes)
             position = self._offset(self._mini_sectors[index]) + offset
-            pieces.append(self._view[position : position + _MINI_SECTOR_BYTES])
+            pieces.append(self._view[position : position + length])
         return pieces
 
     def _entry(self, index: int) -> CfbEntry:
@@ -334,10 +380,10 @@ def _uint32_table(data: bytes | memoryview) -> array[int]:
 
 
 def _walk(table: array[int], start: int, count: int | None, limit: int) -> list[int]:
-    """Follow a sector chain below ``limit``, for ``count`` sectors or to its end.
+    """Follow a sector chain below ``limit`` to its end, which must come after ``count`` sectors if given.
 
-    A cycle is refused: a whole chain cannot be longer than ``limit``, and a part
-    of one cannot hold a sector twice.
+    A chain that goes on, runs into a sector with another use or holds a sector
+    twice is refused.
     """
     chain: list[int] = []
     sector = start
@@ -350,6 +396,6 @@ def _walk(table: array[int], start: int, count: int | None, limit: int) -> list[
             raise MsgFormatError("msg_invalid_format")
         chain.append(sector)
         sector = table[sector]
-    if len(set(chain)) != len(chain):
+    if sector != _END_OF_CHAIN or len(set(chain)) != len(chain):
         raise MsgFormatError("msg_invalid_format")
     return chain
