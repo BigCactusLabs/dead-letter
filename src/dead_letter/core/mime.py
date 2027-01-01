@@ -10,7 +10,7 @@ import hashlib
 import html
 import re
 from collections import Counter, deque
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Container, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -117,6 +117,8 @@ from dead_letter.core.types import (
     PartDefect,
     ReportPart,
     SequentialBodySegment,
+    SequentialFallbackCandidate,
+    SequentialFallbackPart,
 )
 
 _FORWARDED_TYPES = FORWARDED_TYPES
@@ -1536,9 +1538,9 @@ def _shown_branches(
 def _has_empty_html_alternative(
     html_alternatives: Sequence[_HtmlAlternative],
 ) -> bool:
-    """Return True if any chosen multipart/alternative HTML branch is empty while a sibling plain branch is non-empty."""
-    for chosen_html, sibling_plain, _shown, _fallbacks in html_alternatives:
-        if not any(_decode_text_part(part).strip() for part in chosen_html):
+    """Return True if any chosen multipart/alternative HTML branch has no non-empty shown part while a sibling plain branch is non-empty."""
+    for _chosen_html, sibling_plain, shown, _fallbacks in html_alternatives:
+        if not any(_decode_text_part(part).strip() for part in shown):
             if any(_decode_text_part(part).strip() for part in sibling_plain):
                 return True
     return False
@@ -1999,9 +2001,28 @@ def _read_body(
     if text_alternatives:
         # They come first: an alternative around one of them was recorded above.
         shown_ids = {id(part) for part in sequence}
-        html_alternatives[:0] = [
+        kept_text_alts = [
             found for found in text_alternatives if all(id(part) in shown_ids for part in found.shown)
         ]
+        html_alternatives[:0] = kept_text_alts
+        # When an epilogue/clash entity fell back to mail-parser's flat text list,
+        # its unselected plain alternative parts live only in ``text_alternatives``.
+        # Carry them into ``plain_parts`` and ``fallback_plain_parts`` so scoped
+        # text_body accounting and HTML panic recovery see them consistently.
+        known_plain_ids = {id(part) for part in plain_parts}
+        known_fallback_ids = {id(part) for part in fallback_plain_parts}
+        for found in kept_text_alts:
+            for part in found.sibling_plain:
+                if id(part) not in known_plain_ids:
+                    plain_parts.append(part)
+                    known_plain_ids.add(id(part))
+            for plains in reversed(found.fallback_branches):
+                if any(_decode_text_part(part).strip() for part in plains):
+                    for part in plains:
+                        if id(part) not in known_fallback_ids:
+                            fallback_plain_parts.append(part)
+                            known_fallback_ids.add(id(part))
+                    break
     bounded = sum(bounded_header_count(entity.message) for entity in recovered)
     if not scoped:
         return _BodyReading(
@@ -2097,9 +2118,13 @@ def _compose_sequential_body(sequence: list[Message]) -> str | None:
 
 
 def _sequential_body_segments(
-    sequence: list[Message], html_alternatives: Sequence[_HtmlAlternative],
+    sequence: list[Message],
+    html_alternatives: Sequence[_HtmlAlternative],
+    *,
+    text_body_part_ids: Container[int] | None = None,
+    text_body_part_counts: Counter[str] | None = None,
 ) -> tuple[SequentialBodySegment, ...]:
-    """The consecutive body parts as sent, with the plain text each HTML branch replaces.
+    """The consecutive body parts as sent, with enclosing plain fallbacks for each HTML branch.
 
     Empty for a single part or only text/plain. Blank parts are left out, unless
     a plain alternative stands for them. Which parts are visible is only known
@@ -2108,27 +2133,92 @@ def _sequential_body_segments(
     if len(sequence) < 2 or not any(part.get_content_subtype() == "html" for part in sequence):
         return ()
     shown_ids = {id(part) for part in sequence}
-    branches: dict[int, tuple[int, str]] = {}
-    # Inner alternatives come first. An inner fallback already keeps the branch
-    # around it visible, so a part belongs to one alternative at most.
+    part_numbers: dict[int, int] = {}
+    part_in_text_body: dict[int, bool] = {}
+    remaining_counts = Counter(text_body_part_counts) if text_body_part_counts is not None else None
+
+    def register_plain(part: Message, text: str) -> tuple[int, bool]:
+        key = id(part)
+        if key in part_numbers:
+            return part_numbers[key], part_in_text_body[key]
+        number = len(part_numbers)
+        part_numbers[key] = number
+        if text_body_part_ids is not None:
+            present = key in text_body_part_ids
+        elif remaining_counts is not None:
+            if remaining_counts[text] > 0:
+                remaining_counts[text] -= 1
+                present = True
+            else:
+                present = False
+        else:
+            present = True
+        part_in_text_body[key] = present
+        return number, present
+
+    decoded_sequence: list[tuple[Message, str, str]] = [
+        (part, part.get_content_subtype(), _decode_text_part(part)) for part in sequence
+    ]
+    plain_seq_meta: dict[int, tuple[int, bool]] = {}
+    for part, subtype, text in decoded_sequence:
+        if subtype != "html":
+            plain_seq_meta[id(part)] = register_plain(part, text)
+
+    member_alternatives: dict[int, list[int]] = {}
+    member_fallbacks: dict[int, list[SequentialFallbackCandidate]] = {}
+    # Inner alternatives come first; keep every enclosing candidate so the
+    # pipeline resolves bottom-up and falls outward if an inner fallback cleans
+    # to empty.
     for number, alternative in enumerate(html_alternatives):
         members = [id(part) for part in alternative.shown]
-        if any(member not in shown_ids or member in branches for member in members):
+        if any(member not in shown_ids for member in members):
             continue
+        candidate_branches: list[tuple[SequentialFallbackPart, ...]] = []
         for plains in reversed(alternative.fallback_branches):
-            fallback = "\n".join(_decode_text_part(part) for part in plains)
-            if fallback.strip():
-                branches.update((member, (number, fallback)) for member in members)
-                break
+            branch_parts: list[SequentialFallbackPart] = []
+            has_text = False
+            for plain_part in plains:
+                decoded = _decode_text_part(plain_part)
+                if decoded.strip():
+                    has_text = True
+                part_id, in_body = register_plain(plain_part, decoded)
+                branch_parts.append(SequentialFallbackPart(decoded, part_id, in_body))
+            if has_text:
+                candidate_branches.append(tuple(branch_parts))
+        if not candidate_branches:
+            continue
+        candidate = SequentialFallbackCandidate(number, tuple(candidate_branches))
+        for member in members:
+            member_alternatives.setdefault(member, []).append(number)
+            member_fallbacks.setdefault(member, []).append(candidate)
+
     segments: list[SequentialBodySegment] = []
-    for part in sequence:
-        text = _decode_text_part(part)
-        number, fallback = branches.get(id(part), (None, None))
-        if part.get_content_subtype() == "html":
-            if text.strip() or fallback is not None:
-                segments.append(SequentialBodySegment("html", text, fallback, number))
+    for part, subtype, text in decoded_sequence:
+        key = id(part)
+        alts = tuple(member_alternatives.get(key, ()))
+        inner_alt = alts[0] if alts else None
+        if subtype == "html":
+            cands = tuple(member_fallbacks.get(key, ()))
+            fallback_plain = (
+                _join_other_texts([p.text for p in cands[0].branches[0]])
+                if cands
+                else None
+            )
+            if text.strip() or cands:
+                segments.append(
+                    SequentialBodySegment(
+                        "html", text, fallback_plain, inner_alt,
+                        alternatives=alts, fallbacks=cands,
+                    )
+                )
         elif text.strip():
-            segments.append(SequentialBodySegment("plain", text, None, number))
+            part_id, in_body = plain_seq_meta[key]
+            segments.append(
+                SequentialBodySegment(
+                    "plain", text, None, inner_alt,
+                    alternatives=alts, part_id=part_id, in_text_body=in_body,
+                )
+            )
     if len(segments) < 2 or not any(segment.kind == "html" for segment in segments):
         return ()
     return tuple(segments)
@@ -3320,16 +3410,22 @@ def parse_eml_bytes(
     ):
         recovered_texts = _recovered_body_texts(texts)
         scoped_body = recovered_texts is None
+    text_body_part_ids: set[int] | None = None
+    text_body_part_counts: Counter[str] | None = None
     if scoped_body:
         text_body = "\n".join(_decode_text_part(part) for part in plain_parts)
+        text_body_part_ids = {id(part) for part in plain_parts}
         html_bodies = [body for part in html_parts if (body := _decode_text_part(part))]
     elif recovered_texts is not None:
         plain_texts, html_texts, _ = recovered_texts
         html_bodies = [body for body in html_texts if body]
         text_body = "\n".join(plain_texts)
+        text_body_part_counts = Counter(plain_texts)
     else:
         html_bodies = [body for body in (texts.text_html or []) if body]
-        text_body = "\n".join(texts.text_plain or [])
+        plain_list = list(texts.text_plain or ())
+        text_body = "\n".join(plain_list)
+        text_body_part_counts = Counter(plain_list)
     # A late calendar part keeps other text out of the body like any calendar
     # part, but mail-parser's own plain and HTML text is still used.
     other_text_shown = (
@@ -3527,7 +3623,12 @@ def parse_eml_bytes(
         empty_html_alternative=empty_html_alternative,
         empty_html_only=empty_html_only,
         fallback_text_body=fallback_text_body,
-        sequential_body_segments=_sequential_body_segments(body_sequence, reading.html_alternatives),
+        sequential_body_segments=_sequential_body_segments(
+            body_sequence,
+            reading.html_alternatives,
+            text_body_part_ids=text_body_part_ids,
+            text_body_part_counts=text_body_part_counts,
+        ),
         raw_header_metadata=(
             _header_metadata(stdlib_message, strip_hidden_text=clean_header_metadata)
             if include_header_metadata and _embedded_depth == 0 else None

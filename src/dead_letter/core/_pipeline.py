@@ -9,6 +9,7 @@ import re
 import sys
 import shutil
 import stat
+import unicodedata
 from collections import Counter, deque
 from collections.abc import Callable, Container, Generator, Iterator
 from contextlib import contextmanager
@@ -80,6 +81,8 @@ from dead_letter.core.types import (
     RenderedMarkdown,
     ReportPart,
     SequentialBodySegment,
+    SequentialFallbackCandidate,
+    SequentialFallbackPart,
     StrippedImage,
     ThreadedContent,
     ThreadMode,
@@ -1575,7 +1578,7 @@ def _inline_image_embed_skipped_warning(reasons: Counter[str]) -> dict[str, str]
 def _empty_visible_html_fallback_warning() -> dict[str, str]:
     return {
         "code": "empty_visible_html_plain_text_fallback",
-        "message": "selected HTML body produced no visible Markdown; rendered the text/plain alternative instead",
+        "message": "selected HTML body or branch produced no visible Markdown; rendered the text/plain alternative instead",
         "severity": "warning",
     }
 
@@ -1584,7 +1587,7 @@ def _attached_empty_visible_html_fallback_warning(count: int) -> dict[str, str]:
     return {
         "code": "attached_message_empty_visible_html_plain_text_fallback",
         "message": (
-            f"{count} attached message(s) had an HTML body with no visible Markdown "
+            f"{count} attached message(s) had an HTML body or branch with no visible Markdown "
             "and rendered their text/plain alternative instead"
         ),
         "severity": "warning",
@@ -1698,8 +1701,11 @@ class _SequentialBody:
     """Consecutive body parts after filtering, each part cleaned on its own.
 
     ``html`` is ready to render; ``uncleaned_html`` still has the invisible
-    characters of its ``cid:`` references. ``plain_text`` is set when a plain
-    alternative replaced an HTML branch and no visible HTML is left.
+    characters of its ``cid:`` references. ``plain_text`` is set when the
+    resolved body takes the plain-text path (either a plain alternative replaced
+    an HTML branch with no visible HTML left, or no visible HTML remains on a
+    non-HTML-selected body). ``fallback_plain_text`` holds resolved plain text
+    so HTML panic recovery remains available even if ``parsed.text_body`` was empty.
     """
 
     html: str
@@ -1708,17 +1714,37 @@ class _SequentialBody:
     branch_fallback: bool
     stripped_images: list[StrippedImage]
     remaining_cids: set[str]
+    fallback_plain_text: str = ""
 
 
 def _needs_segment_resolution(segments: tuple[SequentialBodySegment, ...], options: ConvertOptions) -> bool:
-    """Whether what is shown of the parts depends on what filtering leaves visible."""
+    """Whether what is shown of the parts depends on filtering each part on its own."""
     if not segments:
         return False
     if options.strip_hidden_text and any(segment.kind == "plain" for segment in segments):
         return True
-    # One alternative around the whole body is the ordinary whole-body fallback.
-    whole_body = segments[0].alternative is not None and len({s.alternative for s in segments}) == 1
-    return not whole_body and any(segment.fallback_plain for segment in segments)
+    return any(segment.fallbacks or segment.fallback_plain for segment in segments)
+
+
+_NON_VISIBLE_UNICODE_CATEGORIES = frozenset({"Cf", "Cc", "Cs", "Zl", "Zp", "Zs"})
+_CODE_IMAGE_DROPPING_TAGS = frozenset({"code", "pre"})
+
+
+def _has_visible_text(text: str) -> bool:
+    """Return True if ``text`` contains any non-whitespace, non-format-control character."""
+    return any(
+        not ch.isspace() and unicodedata.category(ch) not in _NON_VISIBLE_UNICODE_CATEGORIES
+        for ch in text
+    )
+
+
+def _inside_code_or_pre(node: Any) -> bool:
+    parent = node.parent
+    while parent is not None:
+        if parent.tag in _CODE_IMAGE_DROPPING_TAGS:
+            return True
+        parent = parent.parent
+    return False
 
 
 def _visible_html_content(filtered: str, cleaned: str, *, strip_hidden: bool) -> tuple[bool, str, str]:
@@ -1739,8 +1765,10 @@ def _visible_html_content(filtered: str, cleaned: str, *, strip_hidden: bool) ->
             cleaned = _clean_sanitized_html(cleaned, None)
     shown = parse_html(cleaned)
     text = shown.body.text(separator=" ") if shown.body is not None else ""
-    visible = bool(text.strip()) or any(
-        (img.attributes.get(name) or "").strip() for img in shown.css("img") for name in ("src", "alt")
+    visible = _has_visible_text(text) or any(
+        _has_visible_text(img.attributes.get("alt") or "")
+        or (not _inside_code_or_pre(img) and bool((img.attributes.get("src") or "").strip()))
+        for img in shown.css("img")
     )
     return visible, text, source_text
 
@@ -1755,22 +1783,45 @@ def _resolve_sequential_body(
     """Filter each consecutive body part on its own and choose what is shown, in MIME order.
 
     A ``multipart/alternative`` branch with nothing visible left is replaced by
-    its ``text/plain`` alternative. A plain part that repeats the visible text
-    of an HTML part is a mislabelled alternative and is left out.
+    its ``text/plain`` alternative (resolved bottom-up from innermost to
+    outermost). A plain part that repeats the visible text of an HTML part is a
+    mislabelled alternative and is left out.
     """
     segments = parsed.sequential_body_segments
+    counted_parts: set[int] = set()
 
-    def clean_plain(text: str) -> str:
+    def clean_plain(text: str, *, part_id: int | None, in_text_body: bool) -> str:
         if hidden_text_stats is None:
             return text
         found = HiddenTextStats()
         cleaned = clean_text(text, found, context="body")
-        # The caller counts what it removes from ``text_body``, which holds the
-        # plain parts. Only a recovered part missing there is counted here.
-        if found.count and text not in parsed.text_body:
-            hidden_text_stats.count += found.count
-            hidden_text_stats.reasons.update(found.reasons)
+        # The caller counts what it removes from ``text_body``; count only parts
+        # not already present in ``text_body``, and count each part at most once.
+        if found.count and not in_text_body:
+            if part_id is None or part_id not in counted_parts:
+                if part_id is not None:
+                    counted_parts.add(part_id)
+                hidden_text_stats.count += found.count
+                hidden_text_stats.reasons.update(found.reasons)
         return cleaned
+
+    def segment_alternatives(segment: SequentialBodySegment) -> tuple[int, ...]:
+        if segment.alternatives:
+            return segment.alternatives
+        return (segment.alternative,) if segment.alternative is not None else ()
+
+    def segment_candidates(segment: SequentialBodySegment) -> tuple[SequentialFallbackCandidate, ...]:
+        if segment.fallbacks:
+            return segment.fallbacks
+        if segment.fallback_plain:
+            alt_id = segment.alternative if segment.alternative is not None else -1
+            return (
+                SequentialFallbackCandidate(
+                    alt_id,
+                    ((SequentialFallbackPart(segment.fallback_plain, -1, in_text_body=True),),),
+                ),
+            )
+        return ()
 
     stripped_images: list[StrippedImage] = []
     plain_parts: dict[int, str] = {}
@@ -1778,11 +1829,22 @@ def _resolve_sequential_body(
     rendered_texts: set[str] = set()
     source_texts: dict[str, set[str]] = {}
     visible_branches: set[int] = set()
+    candidates_by_alt: dict[int, SequentialFallbackCandidate] = {}
+    enclosing_by_alt: dict[int, set[int]] = {}
+
     for index, segment in enumerate(segments):
+        alts = segment_alternatives(segment)
+        for pos, alt in enumerate(alts):
+            if pos + 1 < len(alts):
+                enclosing_by_alt.setdefault(alt, set()).update(alts[pos + 1:])
+        for candidate in segment_candidates(segment):
+            candidates_by_alt.setdefault(candidate.alternative, candidate)
         if segment.kind == "plain":
-            plain_parts[index] = clean_plain(segment.text)
-            if segment.alternative is not None and plain_parts[index].strip():
-                visible_branches.add(segment.alternative)
+            plain_parts[index] = clean_plain(
+                segment.text, part_id=segment.part_id, in_text_body=segment.in_text_body,
+            )
+            if plain_parts[index].strip():
+                visible_branches.update(alts)
             continue
         if not segment.text.strip():
             html_parts[index] = "", "", False, set()
@@ -1800,8 +1862,32 @@ def _resolve_sequential_body(
         if visible:
             rendered_texts.add(_comparable_text(text))
             source_texts.setdefault(_comparable_text(source_text), set()).add("".join(text.split()).casefold())
-            if segment.alternative is not None:
-                visible_branches.add(segment.alternative)
+            visible_branches.update(alts)
+
+    # Resolve alternatives bottom-up (innermost alternative IDs first), caching
+    # each alternative's cleaned fallback once. A resolved inner fallback keeps
+    # enclosing alternatives visible; an empty-after-clean inner fallback leaves
+    # enclosing alternatives free to substitute.
+    replaced_text: dict[int, str] = {}
+    for alt_id in sorted(candidates_by_alt):
+        if alt_id in visible_branches:
+            continue
+        candidate = candidates_by_alt[alt_id]
+        resolved = ""
+        for branch_parts in candidate.branches:
+            cleaned_parts = [
+                cleaned
+                for part in branch_parts
+                if (cleaned := clean_plain(
+                    part.text, part_id=part.part_id, in_text_body=part.in_text_body,
+                )).strip()
+            ]
+            if cleaned_parts:
+                resolved = _join_other_texts(cleaned_parts)
+                break
+        if resolved.strip():
+            replaced_text[alt_id] = resolved
+            visible_branches.update(enclosing_by_alt.get(alt_id, ()))
 
     def repeats_html(text: str) -> bool:
         comparable = _comparable_text(text)
@@ -1811,9 +1897,16 @@ def _resolve_sequential_body(
     # Each shown part as (kind, text to render, HTML with its cid: references as sent).
     shown: list[tuple[str, str, str]] = []
     remaining_cids: set[str] = set()
-    branch_fallback = False
+    emitted_replacements: set[int] = set()
+    branch_fallback = bool(replaced_text)
     any_visible_html = False
     for index, segment in enumerate(segments):
+        replaced_alt = next((alt for alt in segment_alternatives(segment) if alt in replaced_text), None)
+        if replaced_alt is not None:
+            if replaced_alt not in emitted_replacements:
+                emitted_replacements.add(replaced_alt)
+                shown.append(("plain", replaced_text[replaced_alt], ""))
+            continue
         if segment.kind == "plain":
             text = plain_parts[index]
             if text.strip() and not repeats_html(text):
@@ -1821,31 +1914,29 @@ def _resolve_sequential_body(
             continue
         sanitized, cleaned, visible, cids = html_parts[index]
         any_visible_html = any_visible_html or visible
-        if not visible and segment.fallback_plain and segment.alternative not in visible_branches:
-            text = clean_plain(segment.fallback_plain)
-            if text.strip():
-                if segment.alternative is not None:
-                    visible_branches.add(segment.alternative)
-                branch_fallback = True
-                shown.append(("plain", text, ""))
-                continue
         remaining_cids |= cids
         if cleaned.strip():
             shown.append(("html", cleaned, sanitized))
+
+    shown_plain = _join_other_texts([text for kind, text, _source in shown if kind == "plain"])
+    plain_text: str | None
+    if branch_fallback and not any_visible_html:
+        plain_text = shown_plain
+    elif not any_visible_html and parsed.selected_body_kind != "html":
+        plain_text = shown_plain
+    else:
+        plain_text = None
 
     return _SequentialBody(
         html="\n".join(
             text if kind == "html" else sanitize_html(_plain_text_as_html(text)) for kind, text, _source in shown
         ),
         uncleaned_html="\n".join(source for kind, _text, source in shown if kind == "html"),
-        plain_text=(
-            _join_other_texts([text for kind, text, _source in shown if kind == "plain"])
-            if branch_fallback and not any_visible_html
-            else None
-        ),
+        plain_text=plain_text,
         branch_fallback=branch_fallback,
         stripped_images=stripped_images,
         remaining_cids=remaining_cids,
+        fallback_plain_text=shown_plain,
     )
 
 
@@ -1893,8 +1984,6 @@ def _build_pipeline_snapshot(
         sequential = _resolve_sequential_body(
             parsed, options, hidden_text_stats, preserve_cid_images=preserve_cid_images,
         )
-        if parsed.selected_body_kind != "html" and not sequential.branch_fallback:
-            sequential = None  # every HTML part was blank: an ordinary plain body
     if sequential is not None:
         filtered_html_body = sequential.html
         stripped_images = sequential.stripped_images
@@ -1950,8 +2039,6 @@ def _build_pipeline_snapshot(
         # Filtering removes image occurrences, not necessarily the whole asset.
         # A body image may share a CID with a removed signature image.
         stripped_cids -= remaining_cids
-    if stripped_cids and not preserve_stripped_inline_attachments:
-        parsed = _exclude_stripped_inline_attachments(parsed, stripped_cids=stripped_cids)
 
     # Sanitize the filtered HTML once here; downstream helpers that consume this
     # exact unmodified string pass already_sanitized=True. Reconstructed or
@@ -1962,15 +2049,11 @@ def _build_pipeline_snapshot(
     else:
         sanitized_html_body = sanitize_html(filtered_html_body) if filtered_html_body else filtered_html_body
     if hidden_text_stats is not None:
-        # The HTML pass cleans each ``cid:`` reference with identifier rules;
-        # outer Content-IDs get the same rules so inline images still resolve,
-        # while raw ``cid:`` references in the HTML prevent an unresolved
-        # reference from colliding onto a different part's cleaned Content-ID.
-        # Skip parsing the HTML when neither the HTML nor any outer Content-ID
-        # carries invisible candidates.
-        part_cids = _message_content_ids(parsed)
+        # Clean outer Content-IDs and establish cleaned-ID ambiguity BEFORE
+        # excluding stripped signature attachments so a stripped attachment
+        # cannot hide a collision with another outer part.
         needs_cid_clean = bool(sanitized_html_body and has_invisible_candidates(sanitized_html_body)) or any(
-            has_invisible_candidates(cid) for cid in part_cids
+            has_invisible_candidates(cid) for cid in content_ids
         )
         if needs_cid_clean:
             raw_html_cids = _extract_html_cids(sanitized_html_body or "")
@@ -1979,6 +2062,8 @@ def _build_pipeline_snapshot(
             stripped_cids = {clean_identifier(cid) for cid in stripped_cids} - {
                 clean_identifier(cid) for cid in remaining_cids
             }
+    if stripped_cids and not preserve_stripped_inline_attachments:
+        parsed = _exclude_stripped_inline_attachments(parsed, stripped_cids=stripped_cids)
     if sequential is not None:
         sanitized_html_body = sequential.html
     elif hidden_text_stats is not None and sanitized_html_body:
@@ -2044,7 +2129,8 @@ def _build_pipeline_snapshot(
         path_b_slot_map: dict[str, str] = {}
 
         if sequential_plain_text is not None:
-            diagnostics_selected_body = "html"
+            if branch_fallback:
+                diagnostics_selected_body = "html"
             text_for_threading = sequential_plain_text
             if options.include_raw_html and parsed.selected_body_kind == "html":
                 raw_html = sanitized_html_body
@@ -2112,13 +2198,21 @@ def _build_pipeline_snapshot(
                         diagnostics_warnings.append(_html_repair_warning(original_failure_message))
 
             if html_failure_message is not None:
-                plain_text_available = bool(parsed.text_body.strip())
+                panic_plain_text = parsed.text_body
+                if (
+                    not panic_plain_text.strip()
+                    and sequential is not None
+                    and sequential.fallback_plain_text.strip()
+                ):
+                    panic_plain_text = sequential.fallback_plain_text
+                plain_text_available = bool(panic_plain_text.strip())
                 if not options.allow_fallback_on_html_error or not plain_text_available:
                     raise HtmlMarkdownFailure(
                         html_failure_message,
                         plain_text_fallback_available=plain_text_available,
                         html_repair_available=html_repair_available,
                     )
+                text_for_threading = panic_plain_text
                 raw_html = sanitized_for_fallback if options.include_raw_html else None
                 client_hint = "generic"
                 confidence = "low"

@@ -219,19 +219,49 @@ class PartDefect:
 
 
 @dataclass(frozen=True, slots=True)
+class SequentialFallbackPart:
+    """One ``text/plain`` part inside a fallback branch, with part provenance."""
+
+    text: str
+    part_id: int
+    in_text_body: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class SequentialFallbackCandidate:
+    """One enclosing ``multipart/alternative`` plain fallback group.
+
+    ``alternative`` identifies the alternative shared by all segments of its
+    chosen branch. ``branches`` holds that alternative's non-whitespace plain
+    fallback branches in preference order (last declared first), keeping each
+    MIME part separate so cleaning never lets escape sequences cross part
+    boundaries.
+    """
+
+    alternative: int
+    branches: tuple[tuple[SequentialFallbackPart, ...], ...]
+
+
+@dataclass(frozen=True, slots=True)
 class SequentialBodySegment:
     """One body part of a message whose body is several consecutive parts.
 
-    ``alternative`` numbers the ``multipart/alternative`` whose chosen branch
-    holds the part; the parts of that branch share the number. ``fallback_plain``
-    is the ``text/plain`` representation of the whole branch. It is set on the
-    branch's HTML parts only, and applies when nothing in the branch is visible.
+    ``alternative`` numbers the innermost ``multipart/alternative`` whose chosen
+    branch holds the part, and ``alternatives`` lists all enclosing ones from
+    innermost to outermost. ``fallback_plain`` is the innermost ``text/plain``
+    representation; ``fallbacks`` holds every enclosing alternative's candidates
+    in innermost-to-outermost order so the pipeline can fall outward when an
+    inner fallback cleans to empty.
     """
 
     kind: Literal["plain", "html"]
     text: str
     fallback_plain: str | None = None
     alternative: int | None = None
+    alternatives: tuple[int, ...] = ()
+    fallbacks: tuple[SequentialFallbackCandidate, ...] = ()
+    part_id: int | None = None
+    in_text_body: bool = True
 
 
 @dataclass(slots=True)

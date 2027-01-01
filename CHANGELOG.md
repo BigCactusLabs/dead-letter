@@ -45,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hidden characters of a plain part are counted once. Parts joined as plain text
   after such a replacement are one blank line apart. `ParsedEmail` has a new
   `sequential_body_segments` field holding these parts as sent.
+- Outer `Content-ID` hidden-character cleaning and collision detection now run
+  before stripped signature-image attachment exclusion so a stripped signature
+  attachment cannot mask an ambiguous cleaned `Content-ID` collision with
+  another outer part.
 - Hidden-text HTML pre-check (`may_contain_hidden_html`) now detects negative
   later components in `margin` shorthand declarations (for example
   `margin: 0 -9999px` or `margin: 0 calc(...)`), overlapping color declarations

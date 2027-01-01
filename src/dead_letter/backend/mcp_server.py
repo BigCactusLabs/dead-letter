@@ -229,10 +229,10 @@ _MCP_DIAGNOSTIC_WARNING_MESSAGES: dict[str, str] = {
     "html_markdown_failed": "HTML-to-Markdown conversion failed; the plain-text fallback was used",
     "html_markdown_repaired": "HTML-to-Markdown conversion succeeded after an HTML repair retry",
     "empty_visible_html_plain_text_fallback": (
-        "Selected HTML body produced no visible Markdown; the plain-text alternative was rendered instead"
+        "Selected HTML body or branch produced no visible Markdown; the plain-text alternative was rendered instead"
     ),
     "attached_message_empty_visible_html_plain_text_fallback": (
-        "One or more attached messages had an HTML body with no visible Markdown "
+        "One or more attached messages had an HTML body or branch with no visible Markdown "
         "and rendered their plain-text alternative instead"
     ),
     "inline_image_embed_skipped": (

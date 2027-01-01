@@ -288,3 +288,317 @@ def test_html_failure_keeps_its_own_fallback_and_the_branch_warning(monkeypatch:
     assert diagnostics["fallback_used"] == "html_failure_plain_text_fallback"
     assert diagnostics["confidence"] == "low"
     assert {w["code"] for w in diagnostics["warnings"]} == {"html_markdown_failed", FALLBACK}
+
+
+# --------------------------------------------------------------------------
+# Cross-family review regressions (A01-01 .. A01-11)
+# --------------------------------------------------------------------------
+
+
+def test_top_level_multipart_alternative_isolates_html_parts_in_chosen_branch() -> None:
+    """A01-01: whole-body multi-part HTML branches isolate styles and unclosed comments."""
+    disclosure = _eml(
+        "multipart/alternative",
+        _text("plain", "ALT"),
+        _multipart(
+            "mixed",
+            _text("html", "<style>.x{display:block!important}</style>"),
+            _text("html", '<p class="x" style="display:none">SECRET</p>'),
+            boundary="g",
+        ),
+    )
+    body, diagnostics = _render(disclosure)
+    assert body == "ALT"
+    assert "SECRET" not in body
+    assert diagnostics["fallback_used"] == FALLBACK
+    assert diagnostics["confidence"] == "low"
+    assert diagnostics["stripped_hidden_text"] == {"count": 1, "reasons": ["css_display_none"]}
+
+    suppression = _eml(
+        "multipart/alternative",
+        _text("plain", "ALT"),
+        _multipart(
+            "mixed",
+            _text("html", "<!-- unclosed"),
+            _text("html", "<p>VISIBLE</p>"),
+            boundary="g",
+        ),
+    )
+    body, diagnostics = _render(suppression)
+    assert body == "VISIBLE"
+    assert diagnostics["fallback_used"] is None
+
+
+@pytest.mark.parametrize("tail", ['<a href="cid:photo"></a>', "<hr>"])
+def test_replaced_branch_suppresses_remaining_invisible_members_and_cids(tail: str) -> None:
+    """A01-02: replacing an alternative suppresses every remaining invisible member and its CIDs."""
+    img = (
+        "Content-Type: image/png\nContent-ID: <photo>\n"
+        "Content-Disposition: inline; filename=photo.png\n"
+        "Content-Transfer-Encoding: base64\n\niVBORw0KGgo="
+    )
+    pixel = '<img src="https://t.example/p.gif" width="1" height="1">'
+    raw = _eml(
+        "multipart/mixed",
+        _text("html", "<p>H</p>"),
+        _multipart(
+            "alternative",
+            _text("plain", "ALT"),
+            _multipart("mixed", _text("html", " "), _text("html", pixel), _text("html", tail), boundary="g"),
+            boundary="a",
+        ),
+        img,
+    )
+    body, diagnostics = _render(raw, embed_inline_images=True, strip_tracking_pixels=True)
+    assert body == "H\n\nALT"
+    assert "data:image" not in body and "---" not in body
+    assert diagnostics["fallback_used"] == FALLBACK
+    assert len(diagnostics["stripped_images"]) == 1
+    assert diagnostics["stripped_images"][0]["category"] == "tracking_pixel"
+
+
+def test_multipart_plain_fallback_cleans_each_part_independently_with_blank_lines() -> None:
+    """A01-03: fallback plain parts cannot join escape sequences across MIME boundaries."""
+    raw = _eml(
+        "multipart/mixed",
+        _text("html", "<p>H</p>"),
+        _multipart(
+            "alternative",
+            _multipart("mixed", _text("plain", "A\x1b]x"), _text("plain", "KEEP\x07C"), boundary="g"),
+            _text("html", " "),
+            boundary="a",
+        ),
+    )
+    body, diagnostics = _render(raw)
+    assert "KEEP" in body
+    assert body == "H\n\nAx\n\nKEEPC"
+    assert diagnostics["fallback_used"] == FALLBACK
+
+    separated = _eml(
+        "multipart/mixed",
+        _text("html", "<p>H</p>"),
+        _multipart(
+            "alternative",
+            _multipart("mixed", _text("plain", "First para"), _text("plain", "Second para"), boundary="g"),
+            _text("html", " "),
+            boundary="a",
+        ),
+    )
+    body, _ = _render(separated)
+    assert body == "H\n\nFirst para\n\nSecond para"
+
+
+def test_nested_alternative_falls_outward_when_inner_fallback_cleans_to_empty() -> None:
+    """A01-04: when an inner plain fallback strips to empty, fall outward to enclosing alternatives."""
+    raw = _eml(
+        "multipart/mixed",
+        _text("html", "<p>H</p>"),
+        _multipart(
+            "alternative",
+            _text("plain", "OUTER"),
+            _alt("\U000e0041", HIDDEN, boundary="in"),
+            boundary="a",
+        ),
+    )
+    body, diagnostics = _render(raw)
+    assert body == "H\n\nOUTER"
+    assert diagnostics["fallback_used"] == FALLBACK
+    assert diagnostics["confidence"] == "low"
+    assert diagnostics["stripped_hidden_text"] == {
+        "count": 2,
+        "reasons": ["css_display_none", "unicode_tag_smuggling"],
+    }
+
+
+def test_plain_fallback_hidden_text_counted_by_part_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A01-05: non-contiguous text_body and substring-overlapping epilogue recovery count once per part."""
+    tag = "\U000e0041"
+    non_contiguous = _eml(
+        "multipart/mixed",
+        _text("html", "<p>H</p>"),
+        _multipart(
+            "alternative",
+            _multipart(
+                "mixed",
+                _text("plain", "X" + tag),
+                _multipart("alternative", _text("plain", "OLD"), _text("plain", "Y"), boundary="i"),
+                boundary="g",
+            ),
+            _text("html", " "),
+            boundary="a",
+        ),
+    )
+    body, diagnostics = _render(non_contiguous)
+    assert body == "H\n\nX\n\nY"
+    assert diagnostics["stripped_hidden_text"] == {"count": 1, "reasons": ["unicode_tag_smuggling"]}
+
+    monkeypatch.setattr(mime, "_match_parser_reading", lambda *_args: None)
+    late = _alt("ALT" + tag, HIDDEN, boundary="z" * 2_100)
+    raw = (
+        _eml(
+            "multipart/mixed",
+            _text("plain", "SIBALT" + tag + "Y"),
+            "Content-Type: message/rfc822\n\nFrom: a@example.org\n\nbody",
+        )
+        + f"--b\n{late}--b--\n".encode()
+    )
+    body, diagnostics = _render(raw)
+    assert "SIBALTY" in body and "ALT" in body
+    assert diagnostics["stripped_hidden_text"] == {
+        "count": 3,
+        "reasons": ["css_display_none", "unicode_tag_smuggling"],
+    }
+
+
+def test_rejected_fallback_and_mixed_plain_plus_blank_html_do_not_claim_substitution() -> None:
+    """A01-06: empty-after-clean fallback or visible plain sibling never triggers false fallback diagnostics."""
+    empty_fallback = _eml("multipart/mixed", _text("plain", "SIB"), _alt("\U000e0041", " "))
+    body, diagnostics = _render(empty_fallback)
+    assert body == "SIB"
+    assert diagnostics["fallback_used"] == "plain_text_reply_parser"
+    assert diagnostics["warnings"] == []
+    assert diagnostics["state"] == "normal"
+
+    mixed_visible_plain_top = _eml(
+        "multipart/alternative",
+        _text("plain", "ALT"),
+        _multipart("mixed", _text("plain", "VISIBLE"), _text("html", " "), boundary="g"),
+    )
+    body, diagnostics = _render(mixed_visible_plain_top)
+    assert body == "VISIBLE" and "ALT" not in body
+    assert diagnostics["fallback_used"] == "plain_text_reply_parser"
+    assert diagnostics["warnings"] == []
+
+    mixed_visible_plain_nested = _eml(
+        "multipart/mixed",
+        _text("html", "<p>H</p>"),
+        _multipart(
+            "alternative",
+            _text("plain", "ALT"),
+            _multipart("mixed", _text("plain", "VISIBLE"), _text("html", " "), boundary="g"),
+            boundary="a",
+        ),
+    )
+    body, diagnostics = _render(mixed_visible_plain_nested)
+    assert body == "H\n\nVISIBLE" and "ALT" not in body
+    assert diagnostics["fallback_used"] is None
+    assert diagnostics["warnings"] == []
+
+
+def test_branch_visibility_matches_code_images_and_directional_marks() -> None:
+    """A01-07: alt-less img inside code/pre and format-control-only HTML trigger fallback; visible ones stay."""
+    for invisible_html in (
+        '<code><img src="cid:photo"></code>',
+        '<pre><img src="cid:photo"></pre>',
+        "<p>\u200e</p>",
+        "<p>\u200f\u202a\u202c</p>",
+    ):
+        body, diagnostics = _render(_eml("multipart/mixed", _text("html", "<p>H</p>"), _alt("ALT", invisible_html)))
+        assert body == "H\n\nALT", invisible_html
+        assert diagnostics["fallback_used"] == FALLBACK
+
+    for visible_html, expected in (
+        ('<code><img src="cid:photo" alt="diagram"></code>', "diagram"),
+        ("<p>Hello\u200e</p>", "Hello\u200e"),
+    ):
+        body, diagnostics = _render(_eml("multipart/mixed", _text("html", "<p>H</p>"), _alt("ALT", visible_html)))
+        assert expected in body and "ALT" not in body
+        assert diagnostics["fallback_used"] is None
+
+
+def test_cleaned_cid_ambiguity_is_established_before_signature_attachment_exclusion() -> None:
+    """A01-08: a stripped signature CID cannot hide a cleaned-ID collision with another outer CID."""
+    def img(cid: str) -> str:
+        return (
+            f"Content-Type: image/png\nContent-ID: <{cid}>\n"
+            f"Content-Disposition: inline; filename={cid}.png\n"
+            "Content-Transfer-Encoding: base64\n\niVBORw0KGgo="
+        )
+
+    sig = '<div class="gmail_signature"><img src="cid:photo"></div>'
+    for raw in (
+        _eml(
+            "multipart/mixed",
+            _text("html", '<img src="cid:ph\u200boto">'),
+            _alt("ALT", sig),
+            img("photo"),
+            img("ph\u200boto"),
+        ),
+        _eml(
+            "multipart/related",
+            _text("html", f'<p><img src="cid:ph\u200boto"></p>{sig}'),
+            img("photo"),
+            img("ph\u200boto"),
+        ),
+    ):
+        body, diagnostics = _render(raw, embed_inline_images=True)
+        assert "data:image" not in body
+        assert diagnostics["attachments"] == {"referenced": 2, "retained": 2}
+        assert "inline_image_embed_skipped" in [w["code"] for w in diagnostics["warnings"]]
+
+
+def test_unusable_fallback_is_cleaned_once_regardless_of_blank_member_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A01-09: cleaning an unusable fallback is cached per alternative ID, not repeated per member."""
+    payload = "\U000e0041" * 12
+    calls = 0
+    real_clean = _pipeline.clean_text
+
+    def counted(text: str, *args: Any, **kwargs: Any) -> str:
+        nonlocal calls
+        if text == payload:
+            calls += 1
+        return real_clean(text, *args, **kwargs)
+
+    monkeypatch.setattr(_pipeline, "clean_text", counted)
+    raw = _eml(
+        "multipart/mixed",
+        _text("html", "<p>H</p>"),
+        _multipart(
+            "alternative",
+            _text("plain", payload),
+            _multipart("mixed", *[_text("html", " ") for _ in range(9)], boundary="g"),
+            boundary="a",
+        ),
+    )
+    body, diagnostics = _render(raw)
+    assert body == "H"
+    assert diagnostics["fallback_used"] is None
+    # One call in bottom-up fallback resolution + one call in ordinary text_body cleaning.
+    assert calls == 2
+
+
+def test_recovered_epilogue_alternative_remains_available_on_html_panic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A01-10: epilogue-recovered plain alternative survives into scoped panic recovery."""
+    monkeypatch.setattr(mime, "_match_parser_reading", lambda *_args: None)
+    monkeypatch.setattr(_pipeline, "html_to_markdown", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("panic")))
+    late = _alt("ALT\U000e0041", HIDDEN, boundary="z" * 2_100)
+    raw = (
+        _eml(
+            "multipart/mixed",
+            _text("html", "<p>H</p>"),
+            "Content-Type: message/rfc822\n\nFrom: a@example.org\n\nbody",
+        )
+        + f"--b\n{late}--b--\n".encode()
+    )
+
+    strict = convert_bytes(raw, source_name="t.eml", options=ConvertOptions(allow_fallback_on_html_error=False))
+    assert not strict.success
+    assert strict.error_code == "html_markdown_failed"
+    assert strict.plain_text_fallback_available is True
+
+    recovered = convert_bytes(raw, source_name="t.eml", options=ConvertOptions(allow_fallback_on_html_error=True))
+    assert recovered.success and recovered.markdown is not None and recovered.diagnostics is not None
+    assert "ALT" in recovered.markdown
+    assert recovered.diagnostics["fallback_used"] == "html_failure_plain_text_fallback"
+
+
+def test_partial_branch_fallback_warning_wording_covers_branch_substitution() -> None:
+    """A01-11: warning message wording permits partial branch substitution alongside visible HTML."""
+    _body, diagnostics = _render(_eml("multipart/mixed", _text("html", "<p>H</p>"), _alt("ALT", " ")))
+    messages = [w["message"] for w in diagnostics["warnings"] if w["code"] == FALLBACK]
+    assert len(messages) == 1
+    assert "HTML body or branch" in messages[0]
