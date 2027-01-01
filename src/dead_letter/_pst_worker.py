@@ -138,7 +138,10 @@ def _convert(request: dict[str, Any], workspace: Path) -> dict[str, Any]:
             over_budget = exc.args[:1] == ("pst_budget_exceeded",)
             return {**receipt, "error_code": "pst_budget_exceeded" if over_budget else "pst_message_unreadable"}
         # The list of a folder can lack the class, or have another one than the item.
-        message_class = extracted_message_class(raw)
+        try:
+            message_class = extracted_message_class(raw)
+        except ValueError:
+            return {**receipt, "error_code": "pst_message_unreadable"}
         if not is_mail_message_class(message_class):
             return {**receipt, "skipped_non_mail": message_class[:MAX_CLASS_CHARS]}
         name = f"{index:04d}"

@@ -1,15 +1,13 @@
 //! The structures of a PST file that `outlook-pst` does not give out, or only without a limit.
 //!
-//! `outlook-pst` loads every property of an attachment, whatever its size and
-//! method, before a caller can look at any. So property lists and the data of
-//! nodes are read here: the size of all data comes from the block tree of the
-//! file and is charged to the [`Budget`] before any of it is loaded.
+//! `outlook-pst` loads every property of a store, message, or attachment, whatever its
+//! size and method, before a caller can look at any. So message extraction reads
+//! property lists, tables, and node data directly here: the size of all data comes from
+//! the block tree of the file and is charged to the [`Budget`] before any of it is loaded.
 //!
 //! An attached message is a subnode of its attachment ([MS-PST] 2.3.3.5 and
-//! 2.4.6.2.2). The pinned `outlook-pst` looks for it among the subnodes of the
-//! outer message, where Outlook does not put it. [`Archive`] finds the node, and
-//! [`Archive::view`] gives `outlook-pst` a read-only view of the file in which
-//! that node stands in the place of the outer message.
+//! 2.4.6.2.2). [`Archive`] finds that subnode directly and extracts it through the
+//! same budgeted reader.
 //!
 //! Every walk goes down a fixed number of levels at most, so a cycle in the file
 //! always ends.
@@ -19,7 +17,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs::File,
     io::{self, Read, Seek, SeekFrom},
-    path::{Path, PathBuf},
+    path::Path,
     rc::Rc,
 };
 
@@ -73,7 +71,6 @@ pub struct Node {
 
 /// One file, and where its two B-trees start.
 pub struct Archive {
-    path: PathBuf,
     file: RefCell<File>,
     /// Unicode files have 8-byte ids and offsets, ANSI files 4-byte ones.
     wide: bool,
@@ -84,7 +81,6 @@ pub struct Archive {
 }
 
 struct Entry {
-    page_at: u64,
     page: Rc<Vec<u8>>,
     /// Where the entry starts in `page`.
     start: usize,
@@ -98,7 +94,31 @@ struct Extent {
 }
 
 /// A heap ([MS-PST] 2.3.1), by its blocks.
-struct Heap(Vec<Vec<u8>>);
+pub struct Heap(Vec<Vec<u8>>);
+
+struct Column {
+    prop_type: u16,
+    prop_id: u16,
+    offset: usize,
+    size: usize,
+    bit: usize,
+}
+
+enum TableRows {
+    Empty,
+    Heap(u32),
+    Blocks(Vec<Vec<u8>>),
+}
+
+/// A table context ([MS-PST] 2.3.4) read within a [`Budget`].
+pub struct Table {
+    heap: Heap,
+    subnodes: u64,
+    end_1: usize,
+    row_bytes: usize,
+    columns: Vec<Column>,
+    rows: TableRows,
+}
 
 /// The property list of one node. Only [`Archive::property`] loads a long value.
 pub struct Properties {
@@ -134,7 +154,7 @@ pub fn checksum(data: &[u8]) -> u32 {
 }
 
 /// The value of a property that is stored outside its record.
-fn decode(kind: u16, mut data: Vec<u8>) -> Result<Field> {
+pub(crate) fn decode(kind: u16, mut data: Vec<u8>) -> Result<Field> {
     Ok(match kind {
         kind::STRING8 => {
             data.truncate(data.iter().position(|byte| *byte == 0).unwrap_or(data.len()));
@@ -151,12 +171,12 @@ fn decode(kind: u16, mut data: Vec<u8>) -> Result<Field> {
 }
 
 /// Whether a value of this type is one that [`decode`] takes.
-fn is_stored(kind: u16) -> bool {
+pub(crate) fn is_stored(kind: u16) -> bool {
     matches!(kind, kind::INTEGER64 | kind::TIME | kind::STRING8 | kind::UNICODE | kind::BINARY)
 }
 
 impl Heap {
-    fn item(&self, id: u32) -> Result<&[u8]> {
+    pub(crate) fn item(&self, id: u32) -> Result<&[u8]> {
         // Node type 0 in the low bits, then the position in the block, then the block.
         let (index, block) = ((id >> 5 & 0x7FF) as usize, self.0.get((id >> 16) as usize));
         let block = block.ok_or_else(damaged)?;
@@ -209,7 +229,10 @@ impl Heap {
                 return Err(damaged());
             }
             for record in item.chunks_exact(8) {
-                records.insert(short(record, 0)? as u16, (short(record, 2)? as u16, long(record, 4)?));
+                let id = short(record, 0)? as u16;
+                if records.insert(id, (short(record, 2)? as u16, long(record, 4)?)).is_some() {
+                    return Err(damaged());
+                }
             }
         }
         Ok(records)
@@ -219,6 +242,11 @@ impl Heap {
 impl Properties {
     pub fn node(&self) -> Node {
         self.node
+    }
+
+    /// Whether `id` is present with a non-text property type.
+    pub fn has_non_text(&self, id: u16) -> bool {
+        self.records.get(&id).is_some_and(|(prop_type, _)| !matches!(*prop_type, kind::STRING8 | kind::UNICODE))
     }
 
     /// The node id of the message that an attachment holds.
@@ -238,7 +266,6 @@ impl Properties {
 impl Archive {
     pub fn new(path: &Path, wide: bool, data_blocks: DataBlocks) -> Result<Self> {
         let mut archive = Self {
-            path: path.to_owned(),
             file: RefCell::new(File::open(path)?),
             wide,
             node_tree: 0,
@@ -302,7 +329,7 @@ impl Archive {
                 if integer(&page, start, id)? != key {
                     return Err(damaged());
                 }
-                return Ok(Entry { page_at, page, start });
+                return Ok(Entry { page, start });
             }
             (page_at, above) = (integer(&page, start + 2 * id, id)?, level);
         }
@@ -384,7 +411,7 @@ impl Archive {
         Ok(())
     }
 
-    fn heap(&self, root: u64, budget: &mut Budget) -> Result<Heap> {
+    pub(crate) fn heap(&self, root: u64, budget: &mut Budget) -> Result<Heap> {
         let mut blocks = Vec::new();
         self.load(root, budget, |_total, block| blocks.push(block))?;
         Ok(Heap(blocks))
@@ -490,82 +517,129 @@ impl Archive {
         decode(kind, data).map(Some)
     }
 
-    /// Charge what `outlook-pst` loads when it opens the table `node`: its heap and its rows.
-    pub fn charge_table(&self, node: Node, budget: &mut Budget) -> Result<()> {
+    /// Read a table context ([MS-PST] 2.3.4) within `budget`, charging heap, rows and overhead up front.
+    pub fn table(&self, node: Node, budget: &mut Budget) -> Result<Table> {
         let heap = self.heap(node.data, budget)?;
         // Type, number of columns, four offsets of which the last is the size of a row,
         // the row index, the rows ([MS-PST] 2.3.4.1).
         let info = heap.root(TABLE)?;
-        let (row_bytes, rows) = (short(info, 8)?, long(info, 14)?);
-        if row_bytes == 0 {
+        if info.len() < 22 {
             return Err(damaged());
         }
-        let size = if rows == 0 {
-            0
-        } else if rows & 0x1F == 0 {
-            heap.item(rows)?.len()
-        } else {
-            let rows = self.subnode(node.subnodes, rows)?.ok_or_else(damaged)?;
-            let (_blocks, size) = self.data_tree(rows.data, budget.remaining())?;
-            budget.charge(size)?;
-            size
-        };
-        budget.charge((size / row_bytes).saturating_mul(ROW_OVERHEAD))
-    }
-
-    /// The file, with the node `node_id` of the archive replaced by `node`.
-    pub fn view(&self, node_id: u32, node: Node) -> Result<View> {
-        let (id, entry) = (self.id_bytes(), self.find(self.node_tree, u64::from(node_id))?);
-        let mut page = entry.page.to_vec();
-        for (position, value) in [(1, node.data), (2, node.subnodes)] {
-            let start = entry.start + position * id;
-            page[start..start + id].copy_from_slice(&value.to_le_bytes()[..id]);
+        let col_count = usize::from(info[1]);
+        let (end_4, end_2, end_1, row_bytes) = (short(info, 2)?, short(info, 4)?, short(info, 6)?, short(info, 8)?);
+        let rows_hnid = long(info, 14)?;
+        let bitmap_bytes = col_count.div_ceil(8);
+        if end_4 % 4 != 0
+            || end_2 % 2 != 0
+            || end_4 > end_2
+            || end_2 > end_1
+            || end_1 > row_bytes
+            || row_bytes - end_1 != bitmap_bytes
+            || row_bytes < 4
+            || info.len() < 22 + 8 * col_count
+        {
+            return Err(damaged());
         }
-        // Unicode: type, signature, checksum, id. ANSI: type, signature, id, checksum.
-        let (end, sum_at) = if self.wide { (496, 500) } else { (500, 508) };
-        let sum = checksum(&page[..end]).to_le_bytes();
-        page[sum_at..sum_at + 4].copy_from_slice(&sum);
-        Ok(View { file: File::open(&self.path)?, page_at: entry.page_at, page, position: 0 })
-    }
-}
-
-/// A read-only file in which one page is replaced.
-pub struct View {
-    file: File,
-    page_at: u64,
-    page: Vec<u8>,
-    position: u64,
-}
-
-impl Read for View {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.file.seek(SeekFrom::Start(self.position))?;
-        let count = self.file.read(buffer)?;
-        for (at, byte) in (self.position..).zip(&mut buffer[..count]) {
-            if let Some(index) = at.checked_sub(self.page_at) {
-                if let Some(replaced) = usize::try_from(index).ok().and_then(|index| self.page.get(index)) {
-                    *byte = *replaced;
-                }
+        let mut columns = Vec::with_capacity(col_count);
+        for index in 0..col_count {
+            let base = 22 + 8 * index;
+            let prop_type = short(info, base)? as u16;
+            let prop_id = short(info, base + 2)? as u16;
+            let offset = short(info, base + 4)?;
+            let size = usize::from(info[base + 6]);
+            let bit = usize::from(info[base + 7]);
+            if offset.checked_add(size).is_none_or(|end| end > end_1) || bit >= bitmap_bytes * 8 {
+                return Err(damaged());
             }
+            columns.push(Column { prop_type, prop_id, offset, size, bit });
         }
-        self.position += count as u64;
-        Ok(count)
+        let rows = if rows_hnid == 0 {
+            TableRows::Empty
+        } else if rows_hnid & 0x1F == 0 {
+            let count = heap.item(rows_hnid)?.len() / row_bytes;
+            budget.charge(count.saturating_mul(ROW_OVERHEAD))?;
+            TableRows::Heap(rows_hnid)
+        } else {
+            let sub = self.subnode(node.subnodes, rows_hnid)?.ok_or_else(damaged)?;
+            let (_blocks, size) = self.data_tree(sub.data, budget.remaining())?;
+            budget.charge((size / row_bytes).saturating_mul(ROW_OVERHEAD))?;
+            let mut blocks = Vec::new();
+            self.load(sub.data, budget, |_total, block| blocks.push(block))?;
+            TableRows::Blocks(blocks)
+        };
+        Ok(Table { heap, subnodes: node.subnodes, end_1, row_bytes, columns, rows })
     }
 }
 
-impl Seek for View {
-    fn seek(&mut self, target: SeekFrom) -> io::Result<u64> {
-        if let SeekFrom::Current(offset) = target {
-            self.position = self.position.checked_add_signed(offset).ok_or(io::ErrorKind::InvalidInput)?;
-        } else {
-            self.position = self.file.seek(target)?;
+impl Table {
+    pub fn rows(&self) -> Vec<&[u8]> {
+        match &self.rows {
+            TableRows::Empty => Vec::new(),
+            TableRows::Heap(hnid) => self.heap.item(*hnid).map_or_else(
+                |_| Vec::new(),
+                |bytes| bytes.chunks_exact(self.row_bytes).collect(),
+            ),
+            TableRows::Blocks(blocks) => blocks.iter().flat_map(|b| b.chunks_exact(self.row_bytes)).collect(),
         }
-        Ok(self.position)
+    }
+
+    pub fn row_id(&self, row: &[u8]) -> Result<u32> {
+        long(row, 0)
+    }
+
+    /// One column value of `row`, charging variable-width heap or subnode bytes before copying or decoding.
+    pub fn value(&self, archive: &Archive, row: &[u8], id: u16, budget: &mut Budget) -> Result<Option<Field>> {
+        let Some(col) = self.columns.iter().find(|col| col.prop_id == id) else {
+            return Ok(None);
+        };
+        let bitmap = row.get(self.end_1..self.row_bytes).ok_or_else(damaged)?;
+        if bitmap[col.bit / 8] & (1_u8 << (7 - (col.bit % 8))) == 0 {
+            return Ok(None);
+        }
+        let cell = row.get(col.offset..col.offset + col.size).ok_or_else(damaged)?;
+        match (col.prop_type, col.size) {
+            (kind::INTEGER16, 2) => Ok(Some(Field::Int(i64::from(i16::from_le_bytes([cell[0], cell[1]]))))),
+            (kind::INTEGER32, 4) => Ok(Some(Field::Int(i64::from(i32::from_le_bytes([
+                cell[0], cell[1], cell[2], cell[3],
+            ]))))),
+            (kind::BOOLEAN, 1) => Ok(Some(Field::Bool(cell[0] != 0))),
+            (kind::INTEGER64 | kind::TIME, 8) => Ok(Some(Field::Int(integer(cell, 0, 8)? as i64))),
+            (prop_type, 4) if is_stored(prop_type) => {
+                let hnid = long(cell, 0)?;
+                if hnid == 0 {
+                    return Ok(None);
+                }
+                if hnid & 0x1F != 0 {
+                    return archive.long_value(self.subnodes, hnid, prop_type, budget);
+                }
+                let item = self.heap.item(hnid)?;
+                budget.charge(item.len())?;
+                decode(prop_type, item.to_vec()).map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    pub fn fields(
+        &self,
+        archive: &Archive,
+        row: &[u8],
+        wanted: &[(u16, &'static str)],
+        budget: &mut Budget,
+    ) -> Result<crate::Fields> {
+        let mut fields = crate::Fields::new();
+        for (id, name) in wanted {
+            fields.extend(self.value(archive, row, *id, budget)?.map(|value| (*name, value)));
+        }
+        Ok(fields)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use crate::{
         fixture::{text, Mail, Value, Writer, TOP_FOLDER},
@@ -586,23 +660,12 @@ mod tests {
     }
 
     #[test]
-    fn finds_nodes_and_gives_a_view() {
+    fn finds_nodes() {
         let archive = open(&empty_pst(), true);
         // The message store node, and a node that does not exist.
         let store = archive.node(0x21).unwrap();
         assert_eq!(store, Node { data: 0x108, subnodes: 0 });
         assert!(archive.node(0x20_0004).is_err());
-
-        let replaced = Node { data: 0x1234, subnodes: 0x5678 };
-        let mut seen = Vec::new();
-        archive.view(0x21, replaced).unwrap().read_to_end(&mut seen).unwrap();
-        let original = std::fs::read(empty_pst()).unwrap();
-        assert_eq!(seen.len(), original.len());
-        let changed: Vec<usize> = (0..seen.len()).filter(|at| seen[*at] != original[*at]).collect();
-        let page = changed[0] / PAGE_BYTES * PAGE_BYTES;
-        assert!(changed.iter().all(|at| (page..page + PAGE_BYTES).contains(at)));
-        assert_eq!(checksum(&seen[page..page + 496]).to_le_bytes(), seen[page + 500..page + 504]);
-        assert_eq!(checksum(&original[page..page + 496]).to_le_bytes(), original[page + 500..page + 504]);
     }
 
     #[test]
@@ -769,9 +832,9 @@ mod tests {
         let index = [1, 0, 0x60, 0, 0, 0, 2, 0, 0x80, 0, 0, 0];
         let records = build(1, index).unwrap();
         assert_eq!(records.into_iter().collect::<Vec<_>>(), [(1, (3, 1)), (2, (3, 2))]);
-        // An index that leads to itself doubles with each level, up to a limit.
+        // An index that leads to itself repeats its keys and is rejected.
         let own = [1, 0, 0x40, 0, 0, 0, 2, 0, 0x40, 0, 0, 0];
-        assert_eq!(build(MAX_LEVELS, own).unwrap().len(), 1);
+        assert!(build(MAX_LEVELS, own).is_err());
         assert!(build(MAX_LEVELS + 1, own).is_err() && build(255, own).is_err());
         assert!(build(1, [0xFF; 12]).is_err());
     }
@@ -786,10 +849,10 @@ mod tests {
         let archive = Archive::new(&file, true, blocks).unwrap();
         let table = archive.subnode_of_type(archive.node(node).unwrap().subnodes, 0x12).unwrap().unwrap();
         let mut budget = budget(1 << 20);
-        archive.charge_table(table, &mut budget).unwrap();
+        archive.table(table, &mut budget).unwrap();
         assert!((1 << 20) - budget.remaining() > 50 * ROW_OVERHEAD);
         // A property list is no table, and a table no property list.
-        assert!(archive.charge_table(archive.node(node).unwrap(), &mut budget).is_err());
+        assert!(archive.table(archive.node(node).unwrap(), &mut budget).is_err());
         assert!(archive.properties(table, &mut budget).is_err());
     }
 }

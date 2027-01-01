@@ -6,6 +6,8 @@
 
 use std::{
     collections::BTreeMap,
+    fs::OpenOptions,
+    io::{ErrorKind, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU32, Ordering},
 };
@@ -102,6 +104,7 @@ pub struct File {
     pub row: Values,
     pub own: Values,
     pub message: Option<Mail>,
+    pub keep_duplicates: bool,
 }
 
 #[derive(Clone, Default)]
@@ -118,6 +121,8 @@ pub struct Writer {
     blocks: BTreeMap<u64, (u64, usize)>,
     next_block: u64,
     next_subnode: u32,
+    /// Extra properties written onto the message store node (0x21).
+    pub store_fields: Values,
     /// The folders in each folder, and the rows of its items.
     pub folders: BTreeMap<u32, (String, Vec<u32>, Vec<(u32, Values)>)>,
 }
@@ -131,6 +136,7 @@ impl Writer {
             blocks: BTreeMap::new(),
             next_block: 0x100,
             next_subnode: 0x400,
+            store_fields: Vec::new(),
             folders: BTreeMap::from([(TOP_FOLDER, (String::new(), Vec::new(), Vec::new()))]),
         }
     }
@@ -209,13 +215,29 @@ impl Writer {
         id
     }
 
-    fn properties(&mut self, values: &Values, mut nodes: Nodes) -> (u64, u64) {
-        let (mut heap, mut records) = (Heap::default(), BTreeMap::new());
-        for (id, value) in values {
-            let stored = self.stored(value, &mut heap, &mut nodes);
-            records.insert(*id, [&id.to_le_bytes()[..], &value.kind().to_le_bytes(), &stored.to_le_bytes()].concat());
-        }
-        let root = heap.tree(2, 6, records.into_values().flatten().collect());
+    fn properties(&mut self, values: &Values, nodes: Nodes) -> (u64, u64) {
+        self.properties_raw(values, nodes, false)
+    }
+
+    fn properties_raw(&mut self, values: &Values, mut nodes: Nodes, keep_duplicates: bool) -> (u64, u64) {
+        let mut heap = Heap::default();
+        let flat: Vec<u8> = if keep_duplicates {
+            let mut entries = Vec::new();
+            for (id, value) in values {
+                let stored = self.stored(value, &mut heap, &mut nodes);
+                entries.push((*id, [&id.to_le_bytes()[..], &value.kind().to_le_bytes(), &stored.to_le_bytes()].concat()));
+            }
+            entries.sort_by_key(|(id, _)| *id);
+            entries.into_iter().flat_map(|(_, bytes)| bytes).collect()
+        } else {
+            let mut records = BTreeMap::new();
+            for (id, value) in values {
+                let stored = self.stored(value, &mut heap, &mut nodes);
+                records.insert(*id, [&id.to_le_bytes()[..], &value.kind().to_le_bytes(), &stored.to_le_bytes()].concat());
+            }
+            records.into_values().flatten().collect()
+        };
+        let root = heap.tree(2, 6, flat);
         (self.block(&heap.finish(0xBC, root), false), self.subnodes(&nodes))
     }
 
@@ -282,7 +304,7 @@ impl Writer {
                 own.push((0x3701, Value::Object(id)));
             }
             let id = self.subnode_id(0x05);
-            nodes.insert(id, self.properties(&own, below));
+            nodes.insert(id, self.properties_raw(&own, below, file.keep_duplicates));
             rows.push((id, file.row.clone()));
         }
         if !rows.is_empty() {
@@ -344,7 +366,8 @@ impl Writer {
     pub fn write(&mut self, name: &str) -> Archive {
         let key = vec![7; 16];
         let top = [&[0; 4][..], &key, &TOP_FOLDER.to_le_bytes()].concat();
-        let store = vec![(0x0FF9, Value::Data(key)), (0x3001, text("Store")), (0x35E0, Value::Data(top))];
+        let mut store = vec![(0x0FF9, Value::Data(key)), (0x3001, text("Store")), (0x35E0, Value::Data(top))];
+        store.extend(self.store_fields.clone());
         let store = self.properties(&store, Nodes::new());
         self.nodes.insert(0x21, store);
         for (id, (name, folders, items)) in self.folders.clone() {
@@ -398,10 +421,19 @@ pub struct Archive(PathBuf);
 impl Archive {
     pub fn new(name: &str, data: &[u8]) -> Self {
         static COUNT: AtomicU32 = AtomicU32::new(0);
-        let number = COUNT.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("dead-letter-pst-{}-{number}-{name}", std::process::id()));
-        std::fs::write(&path, data).unwrap();
-        Self(path)
+        let dir = std::env::temp_dir();
+        loop {
+            let number = COUNT.fetch_add(1, Ordering::Relaxed);
+            let path = dir.join(format!("dead-letter-pst-{}-{number}-{name}", std::process::id()));
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut file) => {
+                    file.write_all(data).unwrap();
+                    return Self(path);
+                }
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+                Err(err) => panic!("failed to create test archive {}: {err}", path.display()),
+            }
+        }
     }
 }
 

@@ -25,7 +25,7 @@ import yaml
 from dead_letter import _pst_worker
 from dead_letter.core import ConvertOptions, _mime_source, convert_dir, convert_pst, pst, pst_isolation
 from dead_letter.core._cfb import CompoundBudget
-from dead_letter.core.mbox_isolation import WorkerBudgets
+from dead_letter.core.mbox_isolation import MboxCancelled, WorkerBudgets
 from dead_letter.core.pst import (
     PstBackendUnavailableError, PstError, PstFormatError, PstResult, inspect_pst_header, is_mail_message_class,
     mirrored_folders,
@@ -103,7 +103,10 @@ def trap(root: Path, kind: str, **fields: Any) -> dict[str, Any]:
     (header(version=14)[:512], "ansi"), (header(version=15)[:514], "ansi"),
     (header()[:512], "pst_invalid_format"), (header()[:514], "pst_invalid_format"),
     (header()[:520], "pst_invalid_format"), (header()[:563], "pst_invalid_format"), (header()[:564], "unicode"),
-    (header(crypt=0x10)[:514], "pst_invalid_format"), (header(version=21)[:12], "ost_unsupported"),
+    (header(client=b"SO")[:10], "ost_unsupported"),
+    (header(version=14, crypt=0x10)[:462], "ost_unsupported"),
+    (header(crypt=0x10)[:514], "ost_unsupported"),
+    (header(version=21)[:12], "ost_unsupported"),
 ])
 def test_header(raw: bytes, expected: str, root: Path) -> None:
     path = root / "mail.pst"
@@ -747,7 +750,10 @@ def test_no_space_for_the_listing(root: Path, shim: Path, monkeypatch: pytest.Mo
     assert (result.error_code, result.items) == ("pst_storage_error", []) and not result.output.exists()
 
 
-@pytest.mark.parametrize("error", [OSError(errno.ENOSPC, "mine"), RuntimeError("mine"), KeyboardInterrupt("mine")])
+@pytest.mark.parametrize(
+    "error",
+    [OSError(errno.ENOSPC, "mine"), RuntimeError("mine"), KeyboardInterrupt("mine"), MboxCancelled("mine")],
+)
 def test_what_the_callback_raises_is_raised(
     error: BaseException, root: Path, shim: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1033,3 +1039,56 @@ def test_native_class_of_the_item_itself(root: Path) -> None:
     result = convert_pst(writer.write(root / "mail.pst"))
     assert result.success and result.converted == 1 and result.skipped_non_mail.by_class == {"IPM.Contact": 3}
     assert files(result.output) == ["Deleted Items/no-class-200064.md"]
+
+
+def test_late_non_mail_skip_does_not_consume_max_items(root: Path, shim: Path) -> None:
+    """P-R2-4: late non-mail classification skips without consuming caller max_items."""
+    contact = {**mail("Contact", message_class="IPM.Contact"), "listed_class": None}
+    first_mail = mail("First mail")
+    second_mail = mail("Second mail")
+
+    two = write_archive(root / "two.pst", [([], contact), ([], first_mail)])
+    result = convert_pst(two, output=root / "out-two", max_items=1)
+    assert result.success and result.converted == 1 and not result.truncated
+    assert result.skipped_non_mail.by_class == {"IPM.Contact": 1}
+    assert [item.subject for item in result.items] == ["First mail"]
+
+    three = write_archive(root / "three.pst", [([], contact), ([], first_mail), ([], second_mail)])
+    result = convert_pst(three, output=root / "out-three", max_items=1)
+    assert result.success and result.converted == 1 and result.truncated
+    assert result.skipped_non_mail.by_class == {"IPM.Contact": 1}
+    assert [item.subject for item in result.items] == ["First mail"]
+
+
+def test_malformed_extracted_message_class_is_unreadable(root: Path, shim: Path) -> None:
+    """P-R2-8: non-text message_class from native extraction fails as pst_message_unreadable."""
+    with pytest.raises(ValueError, match="text"):
+        pst.extracted_message_class({"message_class": 7})
+    bad = {**mail("Bad class"), "message_class": 7, "listed_class": ""}
+    archive = write_archive(root / "bad-class.pst", [([], bad)])
+    result = convert_pst(archive, output=root / "out-bad")
+    assert not result.success and result.converted == 0 and result.failed == 1
+    assert [item.error_code for item in result.items] == ["pst_message_unreadable"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX SIGINT delivery test")
+def test_sigint_during_publication_records_published_item(
+    root: Path, shim: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P-R2-6: SIGINT arriving immediately after writing a note still records it in result."""
+    import signal
+
+    real_publish = pst_isolation._publish
+
+    def interrupt_after_publish(*args: Any, **kwargs: Any) -> Path:
+        published = real_publish(*args, **kwargs)
+        os.kill(os.getpid(), signal.SIGINT)
+        return published
+
+    monkeypatch.setattr(pst_isolation, "_publish", interrupt_after_publish)
+    archive = write_archive(root / "sigint.pst", [([], mail("First")), ([], mail("Second"))])
+    with pytest.raises(KeyboardInterrupt), pst_isolation.PstRun(archive, output=root / "out") as run:
+        run.convert()
+    assert run.result.converted == len(run.result.items) == 1
+    assert run.result.items[0].output is not None and run.result.items[0].output.is_file()
+    assert files(root / "out") == ["first-200004.md"]

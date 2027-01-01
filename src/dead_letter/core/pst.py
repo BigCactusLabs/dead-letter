@@ -126,10 +126,15 @@ def source_signature(info: os.stat_result) -> SourceSignature:
 def _header_format(data: bytes) -> PstFormat:
     # [MS-PST] 2.2.2.6: dwMagic, dwCRCPartial, wMagicClient, wVer.
     invalid = PstFormatError("pst_invalid_format", "The file is not an Outlook .pst archive")
-    if data[:4] != b"!BDN" or len(data) < 12:
+    if data[:4] != b"!BDN" or len(data) < 10:
         raise invalid
-    client, version = data[8:10], int.from_bytes(data[10:12], "little")
-    if client == b"SO" or version in (21, 36):
+    client = data[8:10]
+    if client == b"SO":
+        raise PstFormatError("ost_unsupported", _OST_MESSAGE)
+    if len(data) < 12:
+        raise invalid
+    version = int.from_bytes(data[10:12], "little")
+    if version in (21, 36):
         raise PstFormatError("ost_unsupported", _OST_MESSAGE)
     if client != b"SM":
         raise invalid
@@ -139,11 +144,11 @@ def _header_format(data: bytes) -> PstFormat:
         found, size, crypt_offset = "unicode", _UNICODE_HEADER_BYTES, 513
     else:
         raise PstFormatError("pst_unsupported_version", "This version of the .pst format is not supported")
+    if len(data) > crypt_offset and data[crypt_offset] == 0x10:
+        raise PstFormatError("ost_unsupported", _OST_MESSAGE)
     if len(data) < size:
         raise invalid
-    if (crypt_method := data[crypt_offset]) == 0x10:
-        raise PstFormatError("ost_unsupported", _OST_MESSAGE)
-    if crypt_method not in (0, 1, 2):
+    if data[crypt_offset] not in (0, 1, 2):
         raise PstFormatError("pst_unsupported_encryption", "The encryption of this .pst archive is not supported")
     return found
 
@@ -183,10 +188,14 @@ def is_mail_message_class(message_class: str) -> bool:
 
 def extracted_message_class(raw: dict[str, Any]) -> str:
     """The class that an item of ``dead_letter_pst.extract_message`` has itself; empty for none."""
-    value = raw.get("message_class")
+    if "message_class" not in raw or raw["message_class"] is None:
+        return ""
+    value = raw["message_class"]
     if isinstance(value, bytes):
         value = value.decode("latin-1")
-    return value.replace("\x00", "").strip() if isinstance(value, str) else ""
+    if not isinstance(value, str):
+        raise ValueError("PST message class must be text")
+    return value.replace("\x00", "").strip()
 
 
 # --- Results ------------------------------------------------------------------

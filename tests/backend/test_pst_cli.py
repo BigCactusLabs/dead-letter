@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import importlib.util
 import json
 import os
@@ -288,30 +289,36 @@ REPORT = ".dead-letter-report.json"
 
 
 @pytest.mark.parametrize("flags", [["--report"], ["--dry-run", "--report"], ["--report", "--bundle"]])
-@pytest.mark.parametrize("link", ["symlink", "hardlink"])
+@pytest.mark.parametrize("link", ["symlink", "hardlink", "report_symlink"])
 def test_a_report_never_replaces_the_archive(
     link: str, flags: list[str], workdir: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
     box = workdir / "box"
     box.mkdir()
-    (workdir / "inbox.pst").rename(box / REPORT)
-    if link == "symlink":
-        (box / "mail.pst").symlink_to(REPORT)
+    if link == "report_symlink":
+        (workdir / "inbox.pst").rename(box / "mail.pst")
+        (box / REPORT).symlink_to("mail.pst")
+        target = box / "mail.pst"
     else:
-        (box / "mail.pst").hardlink_to(box / REPORT)
-    before, info = (box / REPORT).read_bytes(), (box / REPORT).stat()
+        (workdir / "inbox.pst").rename(box / REPORT)
+        if link == "symlink":
+            (box / "mail.pst").symlink_to(REPORT)
+        else:
+            (box / "mail.pst").hardlink_to(box / REPORT)
+        target = box / REPORT
+    before, info = target.read_bytes(), target.stat()
     assert cli.main(["convert", "box/mail.pst", "--output", "box", "--json", *flags]) == 1
     assert _json(capsys, "err")["error_code"] == "report_write_failed"
     assert cli.main(["convert", "box/mail.pst", "--output", "box", *flags]) == 1
     captured = capsys.readouterr()
     assert captured.out == "" and "mail.pst: report_write_failed: " in captured.err
     # It is refused before anything is converted.
-    after = (box / REPORT).stat()
-    assert sorted(os.listdir(box)) == [REPORT, "mail.pst"] and (box / REPORT).read_bytes() == before
+    after = target.stat()
+    assert sorted(os.listdir(box)) == [REPORT, "mail.pst"] and target.read_bytes() == before
     assert (after.st_ino, after.st_mtime_ns) == (info.st_ino, info.st_mtime_ns)
     # Without a report there is nothing to refuse.
     assert cli.main(["convert", "box/mail.pst", "--output", "box"]) == 0
-    assert (box / REPORT).read_bytes() == before
+    assert target.read_bytes() == before
 
 
 @pytest.mark.parametrize("flags", [[], ["--dry-run"]])
@@ -400,8 +407,12 @@ def test_an_interrupted_listing(ansi: Path, capsys: pytest.CaptureFixture[str], 
 def test_an_interrupted_run_whose_report_fails(
     ansi: Path, workdir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    (workdir / "ansi.markdown" / REPORT).mkdir(parents=True)
     _with_convert(monkeypatch, interrupt_at=1)
+
+    def fail_report(self: Any, report: dict[str, Any]) -> Path:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr("dead_letter.core.pst_isolation.PstRun.write_report", fail_report)
     assert cli.main(["convert", "ansi.pst", "--json", "--report"]) == 130
     captured = capsys.readouterr()
     result = json.loads(captured.out)

@@ -26,12 +26,12 @@ use outlook_pst::{
     ltp::{
         heap::HeapId,
         prop_context::PropertyValue,
+        prop_type::PropertyType,
         table_context::{TableColumnDescriptor, TableContext, TableContextInfo, TableRowColumnValue, TableRowData},
     },
     messaging::{
         folder::Folder as PstFolder,
-        message::{AnsiMessage, Message as PstMessage, UnicodeMessage},
-        store::{AnsiStore, EntryId, Store, UnicodeStore},
+        store::{AnsiStore, Store, UnicodeStore},
     },
     ndb::{
         block_id::{AnsiBlockId, UnicodeBlockId},
@@ -126,11 +126,14 @@ pub fn check_header(header: &[u8]) -> Result<Format, PstError> {
         return Err(PstError::InvalidFormat);
     }
     let client = header.get(8..10).ok_or(PstError::InvalidFormat)?;
+    if client == b"SO" {
+        return Err(PstError::Ost);
+    }
     let version = header
         .get(10..12)
         .map(|raw| u16::from_le_bytes([raw[0], raw[1]]))
         .ok_or(PstError::InvalidFormat)?;
-    if client == b"SO" || matches!(version, 21 | 36) {
+    if matches!(version, 21 | 36) {
         return Err(PstError::Ost);
     }
     if client != b"SM" {
@@ -141,12 +144,14 @@ pub fn check_header(header: &[u8]) -> Result<Format, PstError> {
         23 => (Format::Unicode, UNICODE_HEADER_BYTES, 513),
         _ => return Err(PstError::InvalidFormat),
     };
+    if header.get(crypt_offset) == Some(&0x10) {
+        return Err(PstError::Ost);
+    }
     if header.len() < size {
         return Err(PstError::InvalidFormat);
     }
     match header.get(crypt_offset) {
         Some(0..=2) => Ok(format),
-        Some(0x10) => Err(PstError::Ost),
         _ => Err(PstError::InvalidFormat),
     }
 }
@@ -288,6 +293,11 @@ impl Budget {
         Self::new(Limits { max_bytes: MAX_LISTED_BYTES, max_parts: 0, max_depth: 0, max_embedded: 0 })
     }
 
+    /// For the raw heap of a listed folder's contents table.
+    fn of_listed_table() -> Self {
+        Self::new(Limits { max_bytes: 64 * 1024 * 1024, max_parts: 0, max_depth: 0, max_embedded: 0 })
+    }
+
     fn charge(&mut self, count: usize) -> Result<(), PstError> {
         let total = self.bytes.saturating_add(count);
         if total > self.limits.max_bytes {
@@ -347,12 +357,9 @@ impl Message {
 /// What differs between the Unicode and the ANSI types of `outlook-pst`.
 trait Flavor {
     type Store: Store;
-    type Message: PstMessage + 'static;
     const WIDE: bool;
 
     fn open(reader: Box<dyn PstReader>) -> io::Result<Rc<Self::Store>>;
-    /// Open a message with its tables, but without any property.
-    fn read_message(store: Rc<Self::Store>, entry: &EntryId) -> io::Result<Rc<Self::Message>>;
     /// The data blocks of the archive at `path`.
     fn data_blocks(path: &Path) -> io::Result<DataBlocks>;
 
@@ -362,20 +369,15 @@ trait Flavor {
 }
 
 macro_rules! flavor {
-    ($name:ident, $wide:literal, $file:ty, $store:ty, $message:ty, $id:ty, $integer:ty) => {
+    ($name:ident, $wide:literal, $file:ty, $store:ty, $id:ty, $integer:ty) => {
         struct $name;
 
         impl Flavor for $name {
             type Store = $store;
-            type Message = $message;
             const WIDE: bool = $wide;
 
             fn open(reader: Box<dyn PstReader>) -> io::Result<Rc<Self::Store>> {
                 <$store>::read(Rc::new(<$file>::read_from(reader)?))
-            }
-
-            fn read_message(store: Rc<Self::Store>, entry: &EntryId) -> io::Result<Rc<Self::Message>> {
-                <$message>::read(store, entry, Some(&[]))
             }
 
             fn data_blocks(path: &Path) -> io::Result<DataBlocks> {
@@ -390,8 +392,8 @@ macro_rules! flavor {
     };
 }
 
-flavor!(UnicodeFlavor, true, UnicodePstFile, UnicodeStore, UnicodeMessage, UnicodeBlockId, u64);
-flavor!(AnsiFlavor, false, AnsiPstFile, AnsiStore, AnsiMessage, AnsiBlockId, u32);
+flavor!(UnicodeFlavor, true, UnicodePstFile, UnicodeStore, UnicodeBlockId, u64);
+flavor!(AnsiFlavor, false, AnsiPstFile, AnsiStore, AnsiBlockId, u32);
 
 /// Check the archive at `path`, which is never opened for writing.
 ///
@@ -460,10 +462,12 @@ fn listed_subject(text: Text) -> String {
     }
 }
 
-/// The wanted columns of a table.
+/// The wanted columns of a listed folder's contents table.
 struct Columns<'a> {
     table: &'a dyn TableContext,
     archive: &'a Archive,
+    /// The raw heap of the table, so variable-width heap cells are charged before copying.
+    heap: raw::Heap,
     /// The subnodes of the table, which hold its long values.
     subnodes: u64,
     columns: Vec<(TableColumnDescriptor, TableContextInfo)>,
@@ -475,9 +479,10 @@ impl<'a> Columns<'a> {
     fn new(
         table: &'a dyn TableContext,
         archive: &'a Archive,
-        subnodes: u64,
+        node: Node,
         wanted: &[&[(u16, &str)]],
-    ) -> io::Result<Self> {
+    ) -> Result<Self, PstError> {
+        let heap = archive.heap(node.data, &mut Budget::of_listed_table())?;
         let info = table.context();
         let mut columns = Vec::new();
         for column in info.columns() {
@@ -490,11 +495,12 @@ impl<'a> Columns<'a> {
                     HeapId::default(),
                     None,
                     vec![*column; info.columns().len()],
-                )?;
+                )
+                .map_err(|_| PstError::Unreadable)?;
                 columns.push((*column, only));
             }
         }
-        Ok(Self { table, archive, subnodes, columns })
+        Ok(Self { table, archive, heap, subnodes: node.subnodes, columns })
     }
 
     /// One value of a row; None when the row has none.
@@ -510,26 +516,50 @@ impl<'a> Columns<'a> {
             Some(TableRowColumnValue::Node(node)) => {
                 self.archive.long_value(self.subnodes, u32::from(node), kind as u16, budget)
             }
-            // In the row, or in one block of the heap that is already loaded.
-            Some(value) => {
-                let found = field(&self.table.read_column(&value, kind)?);
-                budget.charge(found.as_ref().map_or(0, Field::len))?;
-                Ok(found)
+            Some(TableRowColumnValue::Heap(item)) => {
+                let bytes = self.heap.item(u32::from(item))?;
+                budget.charge(bytes.len())?;
+                if raw::is_stored(kind as u16) {
+                    raw::decode(kind as u16, bytes.to_vec()).map(Some)
+                } else {
+                    Ok(None)
+                }
             }
+            // Fixed-width scalar in the row itself.
+            Some(value) => Ok(field(&self.table.read_column(&value, kind)?)),
         }
     }
 
-    fn fields(
-        &self,
-        row: &TableRowData,
-        wanted: &[(u16, &'static str)],
-        budget: &mut Budget,
-    ) -> Result<Fields, PstError> {
-        let mut fields = Fields::new();
-        for (id, name) in wanted {
-            fields.extend(self.value(row, *id, budget)?.map(|value| (*name, value)));
+    /// Text column of a row: `Ok(None)` when absent, `Err` when damaged or present with a non-text type.
+    fn text_value(&self, row: &TableRowData, id: u16, budget: &mut Budget) -> Result<Option<Text>, PstError> {
+        let Some((column, only)) = self.columns.iter().find(|(column, _)| column.prop_id() == id) else {
+            return Ok(None);
+        };
+        let kind = column.prop_type();
+        let Some(cell) = row.columns(only)?.into_iter().next().flatten() else {
+            return Ok(None);
+        };
+        if !matches!(kind, PropertyType::String8 | PropertyType::Unicode) {
+            return Err(PstError::Unreadable);
         }
-        Ok(fields)
+        match cell {
+            TableRowColumnValue::Heap(item) if u32::from(item) == 0 => Ok(Some(Text::Unicode(String::new()))),
+            TableRowColumnValue::Node(node) => {
+                match self.archive.long_value(self.subnodes, u32::from(node), kind as u16, budget)? {
+                    Some(Field::Text(text)) => Ok(Some(text)),
+                    _ => Err(PstError::Unreadable),
+                }
+            }
+            TableRowColumnValue::Heap(item) => {
+                let bytes = self.heap.item(u32::from(item))?;
+                budget.charge(bytes.len())?;
+                match raw::decode(kind as u16, bytes.to_vec())? {
+                    Field::Text(text) => Ok(Some(text)),
+                    _ => Err(PstError::Unreadable),
+                }
+            }
+            TableRowColumnValue::Small(_) => Err(PstError::Unreadable),
+        }
     }
 }
 
@@ -643,8 +673,10 @@ fn list_items(
         // A table that cannot be read is absent here, unlike an empty one.
         return if found.folders[index].content_count > 0 { Listed::Partly } else { Listed::All };
     };
-    let node = archive.node(found.folders[index].node_id & !0x1F | CONTENTS_TABLE);
-    let Ok(columns) = Columns::new(table.as_ref(), archive, node.map_or(0, |node| node.subnodes), &[COLUMNS]) else {
+    let Ok(node) = archive.node(found.folders[index].node_id & !0x1F | CONTENTS_TABLE) else {
+        return Listed::Partly;
+    };
+    let Ok(columns) = Columns::new(table.as_ref(), archive, node, &[COLUMNS]) else {
         return Listed::Partly;
     };
     let mut listed = Listed::All;
@@ -659,9 +691,9 @@ fn list_items(
         let value = |id| columns.value(row, id, &mut Budget::of_listed_value());
         // Only the class matters for what is done with the item. Without it, the
         // item itself still tells, so a damaged subject or size is no reason to
-        // lose the class, and a damaged class is not the same as none.
-        let message_class = match value(MESSAGE_CLASS) {
-            Ok(class) => Some(class.and_then(Field::text).map(listed_text).unwrap_or_default()),
+        // lose the class, and a damaged or non-text class is not the same as none.
+        let message_class = match columns.text_value(row, MESSAGE_CLASS, &mut Budget::of_listed_value()) {
+            Ok(class) => Some(class.map(listed_text).unwrap_or_default()),
             Err(_) => {
                 listed = Listed::Partly;
                 None
@@ -695,7 +727,6 @@ pub fn extract(path: &Path, node_id: u32, limits: Limits) -> Result<Message, Pst
 /// The item that is extracted, with everything that is attached to it.
 struct Extraction<F> {
     archive: Rc<Archive>,
-    item: NodeId,
     budget: Budget,
     flavor: PhantomData<F>,
 }
@@ -704,8 +735,8 @@ impl<F: Flavor> Extraction<F> {
     fn run(path: &Path, item: NodeId, limits: Limits) -> Result<Message, PstError> {
         let archive = Rc::new(F::archive(path)?);
         let node = archive.node(u32::from(item))?;
-        let mut extraction = Self { archive, item, budget: Budget::new(limits), flavor: PhantomData };
-        extraction.message(Box::new(File::open(path)?), node, 0)
+        let mut extraction = Self { archive, budget: Budget::new(limits), flavor: PhantomData };
+        extraction.message(node, 0)
     }
 
     /// The `wanted` properties of a list, in that order.
@@ -717,40 +748,24 @@ impl<F: Flavor> Extraction<F> {
         Ok(fields)
     }
 
-    /// Read the message that stands in the place of the item in `reader`; `node` is its node.
-    fn message(
-        &mut self,
-        reader: Box<dyn PstReader>,
-        node: Node,
-        depth: usize,
-    ) -> Result<Message, PstError> {
+    /// Read the message at `node`, with all tables and attachments bounded by `self.budget`.
+    fn message(&mut self, node: Node, depth: usize) -> Result<Message, PstError> {
         let archive = self.archive.clone();
         let list = archive.properties(node, &mut self.budget)?;
+        if list.has_non_text(MESSAGE_CLASS) {
+            return Err(PstError::Unreadable);
+        }
         let mut found = Message { fields: self.fields(&list, MESSAGE_FIELDS)?, ..Default::default() };
         drop(list);
 
-        // `outlook-pst` loads both tables at once, so they are measured before.
-        let mut tables = [None; 2];
-        for (table, node_type) in tables.iter_mut().zip([ATTACHMENT_TABLE, RECIPIENT_TABLE]) {
-            *table = archive.subnode_of_type(node.subnodes, node_type)?;
-            if let Some(table) = table {
-                archive.charge_table(*table, &mut self.budget)?;
-            }
-        }
-        let [attachments, recipients] = tables.map(|table| table.map_or(0, |table| table.subnodes));
-        let store = F::open(reader)?;
-        let entry = store.properties().make_entry_id(self.item)?;
-        let message = F::read_message(store, &entry)?;
-
-        if let Some(table) = message.attachment_table() {
-            const METHOD: &[(u16, &str)] = &[(ATTACH_METHOD, "method")];
-            let columns = Columns::new(table.as_ref(), &archive, attachments, &[ATTACHMENT_FIELDS, METHOD])?;
-            for row in table.rows_matrix() {
+        if let Some(table_node) = archive.subnode_of_type(node.subnodes, ATTACHMENT_TABLE)? {
+            let table = archive.table(table_node, &mut self.budget)?;
+            for row in table.rows() {
                 if !self.budget.take_part() {
                     found.budget_exceeded = true;
                     break;
                 }
-                match self.attachment(node, &columns, row, depth, &mut found) {
+                match self.attachment(node, &table, row, depth, &mut found) {
                     Ok(Some(attachment)) => found.attachments.push(attachment),
                     Ok(None) => {}
                     Err(error) => found.left_out(error),
@@ -759,11 +774,11 @@ impl<F: Flavor> Extraction<F> {
         }
 
         // Last, because the names of the recipients are also in the message itself.
-        if let Some(table) = message.recipient_table() {
-            let columns = Columns::new(table.as_ref(), &archive, recipients, &[RECIPIENT_FIELDS])?;
-            for row in table.rows_matrix() {
+        if let Some(table_node) = archive.subnode_of_type(node.subnodes, RECIPIENT_TABLE)? {
+            let table = archive.table(table_node, &mut self.budget)?;
+            for row in table.rows() {
                 let fields = if self.budget.take_part() {
-                    columns.fields(row, RECIPIENT_FIELDS, &mut self.budget)
+                    table.fields(&archive, row, RECIPIENT_FIELDS, &mut self.budget)
                 } else {
                     Err(PstError::BudgetExceeded)
                 };
@@ -786,18 +801,19 @@ impl<F: Flavor> Extraction<F> {
     fn attachment(
         &mut self,
         node: Node,
-        columns: &Columns,
-        row: &TableRowData,
+        table: &raw::Table,
+        row: &[u8],
         depth: usize,
         found: &mut Message,
     ) -> Result<Option<Attachment>, PstError> {
-        let listed_method = columns.value(row, ATTACH_METHOD, &mut self.budget)?.and_then(|value| value.int());
-        let fields = columns.fields(row, ATTACHMENT_FIELDS, &mut self.budget)?;
+        let archive = self.archive.clone();
+        let listed_method = table.value(&archive, row, ATTACH_METHOD, &mut self.budget)?.and_then(|value| value.int());
+        let fields = table.fields(&archive, row, ATTACHMENT_FIELDS, &mut self.budget)?;
         let mut result = Attachment { fields, ..Default::default() };
 
         // Before anything of the attachment is loaded or followed, the attachment
         // itself has to say how it is stored, and its row must not say otherwise.
-        let (list, method) = match self.attachment_method(node, u32::from(row.id())) {
+        let (list, method) = match self.attachment_method(node, table.row_id(row)?) {
             Ok((list, method)) if listed_method.is_none_or(|listed| listed == method) => (list, method),
             Ok(_) => {
                 found.unreadable_parts = true;
@@ -836,7 +852,7 @@ impl<F: Flavor> Extraction<F> {
 
         // Both sizes, as far as they are there. What is loaded is measured anyway.
         let sizes = [
-            columns.value(row, ATTACH_SIZE, &mut self.budget)?,
+            table.value(&archive, row, ATTACH_SIZE, &mut self.budget)?,
             self.archive.property(&list, ATTACH_SIZE, &mut self.budget)?,
         ];
         let sizes = sizes.iter().flatten().filter_map(Field::int);
@@ -852,8 +868,7 @@ impl<F: Flavor> Extraction<F> {
             }
             self.budget.embedded += 1;
             let inner = self.attached_node(&list, node)?;
-            let view = self.archive.view(u32::from(self.item), inner)?;
-            result.embedded = Some(Box::new(self.message(Box::new(view), inner, depth + 1)?));
+            result.embedded = Some(Box::new(self.message(inner, depth + 1)?));
             return Ok(Some(result));
         }
         let room = self.budget.remaining();
@@ -924,7 +939,12 @@ mod tests {
     /// An attachment whose row and property list declare the methods `row` and `own`.
     fn attached(row: i32, own: i32, mut more: Vec<(u16, Value)>) -> Attached {
         more.push((ATTACH_METHOD, Value::Int(own)));
-        Attached { row: vec![(ATTACH_METHOD, Value::Int(row)), (NAME, text("a.bin"))], own: more, message: None }
+        Attached {
+            row: vec![(ATTACH_METHOD, Value::Int(row)), (NAME, text("a.bin"))],
+            own: more,
+            message: None,
+            keep_duplicates: false,
+        }
     }
 
     fn data(size: usize) -> (u16, Value) {
@@ -960,6 +980,9 @@ mod tests {
             header(b"SM", 23, 0x10),
             header(b"SM", 14, 0x10),
             header(b"SM", 36, 1)[..12].to_vec(),
+            header(b"SO", 23, 1)[..10].to_vec(),
+            header(b"SM", 14, 0x10)[..462].to_vec(),
+            header(b"SM", 23, 0x10)[..514].to_vec(),
         ] {
             assert_eq!(check_header(&data), Err(PstError::Ost));
         }
@@ -1338,5 +1361,81 @@ mod tests {
             (depth, inner) = (depth + 1, next);
         }
         assert!(depth == LIMITS.max_depth && inner.embedded_limit_exceeded);
+    }
+
+    #[test]
+    fn store_properties_do_not_bypass_extraction_budget() {
+        // P-R2-1: oversized store property on NID_MESSAGE_STORE (0x21) is never loaded by extract().
+        let mut writer = Writer::new(true);
+        writer.store_fields.push((0x3004, Value::Data(vec![b's'; 200_000])));
+        let node = writer.mail(TOP_FOLDER, Vec::new(), &mail(Vec::new()));
+        let archive = writer.write("big-store.pst");
+        let found = extract(&archive, node, Limits { max_bytes: 4_000, ..LIMITS }).unwrap();
+        assert_eq!(value("subject", &found.fields).as_deref(), Some("Hi"));
+    }
+
+    #[test]
+    fn table_heap_column_is_charged_before_decoding() {
+        // P-R2-1: heap-backed recipient table string is charged against the remaining budget before decoding.
+        let long_name = "R".repeat(400);
+        let msg = Mail {
+            fields: vec![(CLASS, text("IPM.Note")), (0x0037, text("Hi"))],
+            recipients: vec![vec![(0x3001, text(&long_name)), (0x39FE, text(&long_name))]],
+            files: Vec::new(),
+        };
+        let mut writer = Writer::new(true);
+        let node = writer.mail(TOP_FOLDER, Vec::new(), &msg);
+        let archive = writer.write("heap-col.pst");
+        let ok = extract(&archive, node, LIMITS).unwrap();
+        assert!(!ok.budget_exceeded && ok.recipients.len() == 1);
+        let mut saw_budget = false;
+        for cap in (500..4_000).step_by(50) {
+            if let Ok(found) = extract(&archive, node, Limits { max_bytes: cap, ..LIMITS }) {
+                if found.budget_exceeded && found.recipients.is_empty() {
+                    saw_budget = true;
+                    break;
+                }
+            }
+        }
+        assert!(saw_budget);
+    }
+
+    #[test]
+    fn duplicate_attachment_methods_are_refused() {
+        // P-R2-2: duplicate PidTagAttachMethod records (6 then 1) fail property-context parsing.
+        let mut file = Attached {
+            row: vec![(ATTACH_METHOD, Value::Int(1)), (NAME, text("trap.bin"))],
+            own: vec![
+                (ATTACH_METHOD, Value::Int(6)),
+                (ATTACH_METHOD, Value::Int(1)),
+                data(16),
+            ],
+            message: None,
+            keep_duplicates: true,
+        };
+        let found = read(true, &mail(vec![file.clone()]), LIMITS).unwrap();
+        assert!(found.unreadable_parts && found.attachments[0].data.is_none());
+        file.own = vec![(ATTACH_METHOD, Value::Int(6)), (ATTACH_METHOD, Value::Int(5))];
+        file.row = vec![(ATTACH_METHOD, Value::Int(5)), (NAME, text("msg.msg"))];
+        file.message = Some(mail(Vec::new()));
+        let found = read(true, &mail(vec![file]), LIMITS).unwrap();
+        assert!(found.unreadable_parts && found.attachments[0].embedded.is_none());
+    }
+
+    #[test]
+    fn malformed_message_class_is_unreadable() {
+        // P-R2-8: present non-text PidTagMessageClass is unreadable in both listing and extraction.
+        let mut writer = Writer::new(true);
+        let node = writer.mail(
+            TOP_FOLDER,
+            vec![(CLASS, Value::Int(7)), (0x0037, text("Bad"))],
+            &Mail { fields: vec![(CLASS, Value::Int(7)), (0x0037, text("Bad"))], ..Default::default() },
+        );
+        let archive = writer.write("bad-class.pst");
+        let listed = inspect(&archive, 10, 10).unwrap();
+        assert_eq!(listed.unreadable_folders, 1);
+        assert_eq!(listed.items.len(), 1);
+        assert_eq!(listed.items[0].message_class, None);
+        assert_eq!(extract(&archive, node, LIMITS).unwrap_err(), PstError::Unreadable);
     }
 }

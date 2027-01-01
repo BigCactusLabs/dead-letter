@@ -675,8 +675,8 @@ class PstRun:
         self._output.__exit__()
 
     def check_report(self) -> None:
-        """Refuse a report that would replace the archive; any refusal is an OSError."""
-        self._output.refuse_source_at()
+        """Refuse a report that would replace the archive or a non-regular entry; any refusal is an OSError."""
+        self._output.require_replaceable()
 
     def write_report(self, report: dict[str, Any]) -> Path:
         """Write the report to the output directory; any refusal is an OSError."""
@@ -685,29 +685,39 @@ class PstRun:
     def convert(self, on_item: Callable[[PstItemResult], None] | None = None) -> PstResult:
         """Convert the archive, once. What ``on_item`` raises ends the run and is raised here."""
         result = self.result
-        try:
-            with closing(_convert_items(
-                self._archive, self._output, result, self._workers, self._max_items, self._batch_size,
-                self._cancel_requested,
-            )) as items:
-                for item in items:
-                    if on_item is not None:
-                        on_item(item)
-        except MboxCancelled:
-            result.error_code, result.error = "pst_cancelled", _MESSAGES["pst_cancelled"]
-        except _ArchiveFailure as exc:
-            result.error_code, result.error = exc.code, exc.message
+        with closing(_convert_items(
+            self._archive, self._output, result, self._workers, self._max_items, self._batch_size,
+            self._cancel_requested,
+        )) as items:
+            while True:
+                try:
+                    item = next(items)
+                except StopIteration:
+                    break
+                except MboxCancelled:
+                    result.error_code, result.error = "pst_cancelled", _MESSAGES["pst_cancelled"]
+                    break
+                except _ArchiveFailure as exc:
+                    result.error_code, result.error = exc.code, exc.message
+                    break
+                if on_item is not None:
+                    on_item(item)
         return result
 
 
-def _record(result: PstResult, item: PstItemResult) -> None:
-    # As one step: after Ctrl-C the numbers still have to match the items.
+def _finish_and_record(
+    archive: _Archive, output: PstOutput, result: PstResult, outcome: _Outcome,
+    parts: tuple[str, ...], reserved: set[str],
+) -> PstItemResult:
+    # As one step: after Ctrl-C a published file must appear in items and counts.
     with _signals_held():
+        item = _finish(archive, output, outcome, parts, reserved)
         result.items.append(item)
         if item.success:
             result.converted += 1
         else:
             result.failed += 1
+        return item
 
 
 def _convert_items(
@@ -723,15 +733,21 @@ def _convert_items(
     archive.require_unchanged()
     result.format, result.store_name = manifest.format, manifest.store_name
     result.skipped_non_mail, result.unreadable_folders = manifest.skipped, manifest.unreadable_folders
-    mail = manifest.mail if max_items is None else manifest.mail[:max_items]
-    result.truncated = manifest.truncated or len(mail) < len(manifest.mail)
+    result.truncated = manifest.truncated
     reserved = _folder_names(manifest.directories)
 
-    batches = [mail[start:start + batch_size] for start in range(0, len(mail), batch_size)]
-    for start in range(0, len(batches), workers):
+    cursor, admitted_mail = 0, 0
+    total_candidates = len(manifest.mail)
+    while cursor < total_candidates and (max_items is None or admitted_mail < max_items):
         _raise_if_cancelled(cancel_requested)
         archive.require_unchanged()
-        runs = _convert_round(archive, list(batches[start:start + workers]), cancel_requested)
+        round_limit = workers * batch_size
+        if max_items is not None:
+            round_limit = min(round_limit, max_items - admitted_mail)
+        chunk = manifest.mail[cursor:cursor + round_limit]
+        cursor += len(chunk)
+        batches: list[_Batch] = [chunk[start:start + batch_size] for start in range(0, len(chunk), batch_size)]
+        runs = _convert_round(archive, batches, cancel_requested)
         try:
             for run in runs:
                 for outcome in run.outcomes:
@@ -741,12 +757,18 @@ def _convert_items(
                         result.skipped_non_mail.add(outcome.skipped_non_mail)
                         continue
                     parts = manifest.directories[outcome.directory]
-                    item = _finish(archive, output, outcome, parts, reserved.get(_directory_key(parts), set()))
-                    _record(result, item)
+                    item = _finish_and_record(
+                        archive, output, result, outcome, parts, reserved.get(_directory_key(parts), set()),
+                    )
+                    admitted_mail += 1
+                    if max_items is not None and admitted_mail == max_items and cursor < total_candidates:
+                        result.truncated = True
                     yield item
                 run.workspace.close()
         finally:
             _discard(runs)
+    if cursor < total_candidates:
+        result.truncated = True
     archive.require_unchanged()
 
 

@@ -578,7 +578,7 @@ class StoreOutput:
             raise StoreOutputError(f"The report would replace the {self.label}")
         return info
 
-    def _require_replaceable(self, filename: str) -> None:
+    def require_replaceable(self, filename: str = ".dead-letter-report.json") -> None:
         """Refuse to replace anything but a regular file, or the source."""
         info = self.refuse_source_at(filename)
         if info is not None and (not stat.S_ISREG(info.st_mode) or (self.root / filename).is_junction()):
@@ -590,7 +590,7 @@ class StoreOutput:
             raise ValueError("report filename must be a basename")
         try:
             self.pin()
-            self._require_replaceable(filename)
+            self.require_replaceable(filename)
             temporary = self.root / f".{filename}.{uuid.uuid4().hex}.tmp"
             by_fd = self._root_fd is not None
             self._check_root()
@@ -602,7 +602,7 @@ class StoreOutput:
                     handle.flush()
                     os.fsync(handle.fileno())
                 self._check_root()
-                self._require_replaceable(filename)
+                self.require_replaceable(filename)
                 if by_fd:
                     os.replace(temporary.name, filename, src_dir_fd=self._root_fd, dst_dir_fd=self._root_fd)
                 else:
