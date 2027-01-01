@@ -34,6 +34,14 @@ _ENVELOPE = re.compile(
     rb"(?:[ \t]+remote from [^\r\n]++)?[ \t]*(?:\r?\n)?\Z"
 )
 _RD_QUOTE = re.compile(rb"^>+From ")
+_RD_QUOTES = re.compile(rb"^>(?=>*From )", re.MULTILINE)
+# Body bytes are framed in reads of this size rather than line by line. A chunk
+# never exceeds max_line_bytes (smaller line limits keep the line-by-line path),
+# so no complete line inside one can be over-long.
+_BODY_CHUNK_BYTES = 64 * 1024
+# Each record starts small and doubles, so archives of tiny messages do not
+# re-read a full chunk per message.
+_FIRST_CHUNK_BYTES = 4 * 1024
 
 
 class _ContentLength:
@@ -263,6 +271,45 @@ def _stored_line(fragment: bytes, in_headers: bool, line_start: bool, unescape: 
     return fragment
 
 
+def _stored_lines(lines: bytes, unescape: UnescapeMode) -> bytes:
+    """``_stored_line`` applied to every line of a run of whole body lines."""
+    # A one-byte search is far cheaper, and rules out base64 attachments.
+    if b" " not in lines or b">From " not in lines:
+        return lines
+    if unescape == "mboxrd":
+        return _RD_QUOTES.sub(b"", lines)
+    if unescape in ("mboxo", "mboxcl"):
+        return lines[lines.startswith(b">From "):].replace(b"\n>From ", b"\nFrom ")
+    return lines
+
+
+def _read_whole_lines(stream: BinaryIO, start: int, size: int) -> bytes:
+    """Read at most ``size`` bytes from ``start``, keeping only complete lines.
+
+    The stream is left just after the returned bytes, which are empty when no
+    line ends within the read.
+    """
+    chunk = stream.read(size)
+    end = chunk.rfind(b"\n") + 1
+    if end != len(chunk):
+        stream.seek(start + end)
+        chunk = chunk[:end]
+    return chunk
+
+
+def _find_envelope(lines: bytes) -> int:
+    """Offset of the first valid postmark in a run of whole lines, or -1."""
+    if b" " not in lines:  # Cheaply rules out base64 attachments.
+        return -1
+    start = 0 if lines.startswith(b"From ") else lines.find(b"\nFrom ") + 1 or -1
+    while start >= 0:
+        end = lines.find(b"\n", start) + 1
+        if _ENVELOPE.fullmatch(lines, start, end):
+            return start
+        start = lines.find(b"\nFrom ", end - 1) + 1 or -1
+    return -1
+
+
 def _frame_mbox(
     path: str | Path,
     *,
@@ -322,6 +369,10 @@ def _frame_mbox(
         # Validated end of a length-framed record; its body is never scanned.
         record_end: int | None = None
         deferred = False
+        unquotes = unescape in ("mboxrd", "mboxo", "mboxcl")
+        chunk_limit = _BODY_CHUNK_BYTES if limits.max_line_bytes >= _BODY_CHUNK_BYTES else 0
+        # Size of the next body chunk; 0 reads the rest of the record by line.
+        chunk_size = 0
         # Identifies the record a materialize() call may still stage.
         current = 0
         with staged.open("wb") as output:
@@ -342,6 +393,19 @@ def _frame_mbox(
                     position, headers = begin, True
                     while position < end:
                         _raise_if_cancelled(cancel_requested)
+                        if chunk_limit and not headers:
+                            # Admitted, so limits and postmarks need no second
+                            # look; only unquoting depends on line boundaries.
+                            wanted = min(chunk_limit, end - position)
+                            chunk = (
+                                _read_whole_lines(stream, position, wanted) if unquotes
+                                else stream.read(wanted)
+                            )
+                            if chunk:
+                                position += len(chunk)
+                                hasher.update(chunk)
+                                output.write(_stored_lines(chunk, unescape) if unquotes else chunk)
+                                continue
                         # An admitted record has only complete lines within the
                         # line limit, so these reads repeat the framing reads.
                         line = stream.readline(min(limits.max_line_bytes + 1, end - position))
@@ -349,7 +413,7 @@ def _frame_mbox(
                             raise MboxFormatError("MBOX changed during import; use an immutable export and rerun")
                         position += len(line)
                         hasher.update(line)
-                        output.write(_stored_line(line, headers, True, unescape))
+                        output.write(_stored_line(line, headers, True, unescape) if unquotes else line)
                         if headers and line in {b"\n", b"\r\n"}:
                             headers = False
                     if hasher.hexdigest() != expected:
@@ -367,12 +431,36 @@ def _frame_mbox(
                 remaining = initial.st_size - offset
                 if record_end is not None and start < record_end:
                     remaining = record_end - start
+                if chunk_size and remaining and line_start and not in_headers and start != record_end:
+                    lines = _read_whole_lines(stream, start, min(chunk_size, remaining))
+                    _raise_if_cancelled(cancel_requested)
+                    chunk_size = min(chunk_size * 2, chunk_limit)
+                    # A validated length-framed body is never scanned.
+                    found = _find_envelope(lines) if record_end is None else -1
+                    if found >= 0:
+                        # The line path below owns record boundaries.
+                        stream.seek(start + found)
+                        lines = lines[:found]
+                        chunk_size = 0
+                    if lines:
+                        offset += len(lines)
+                        digest.update(lines)
+                        size += len(lines)
+                        # No line here can be over-long, so this is the only
+                        # limit the chunk can be first to exceed.
+                        if size > limits.max_message_bytes:
+                            error = error or "mbox_message_too_large"
+                        if error is None and not deferred:
+                            output.write(_stored_lines(lines, unescape) if unquotes else lines)
+                        continue
+                    # A postmark, or a line that does not end within the chunk.
                 fragment = stream.readline(min(limits.max_line_bytes + 1, remaining)) if remaining else b""
                 _raise_if_cancelled(cancel_requested)
                 offset += len(fragment)
                 complete_line = fragment.endswith(b"\n")
                 envelope = (
-                    line_start and len(fragment) <= limits.max_line_bytes
+                    line_start and fragment.startswith(b"From ")
+                    and len(fragment) <= limits.max_line_bytes
                     and bool(_ENVELOPE.fullmatch(fragment))
                     and (record_end is None or start == record_end)
                 )
@@ -418,6 +506,7 @@ def _frame_mbox(
                     lengths = _ContentLength()
                     framing = None
                     deferred = defer is not None and bool(defer(index))
+                    chunk_size = min(_FIRST_CHUNK_BYTES, chunk_limit)
                     continue
                 if not index:
                     raise MboxFormatError("Non-empty MBOX must begin with a supported From postmark")
@@ -428,7 +517,14 @@ def _frame_mbox(
                     error = error or "mbox_message_too_large"
                 if len(fragment) > limits.max_line_bytes or not line_start:
                     error = error or "mbox_line_too_long"
-                if in_headers and line_start and not fragment.startswith((b" ", b"\t")):
+                if not in_headers:
+                    if error is None and not deferred:
+                        output.write(
+                            _stored_line(fragment, False, line_start, unescape) if unquotes else fragment
+                        )
+                    line_start = complete_line
+                    continue
+                if line_start and not fragment.startswith((b" ", b"\t")):
                     # RFC 5322 section 2.2.3: WSP starts a continuation, not a new field.
                     # Header names are ASCII and case-insensitive. Do not trust a
                     # Content-Length received from a sender or silently ignore it.
@@ -444,12 +540,12 @@ def _frame_mbox(
                         if field:
                             lengths.open()
                             lengths.feed(value)
-                elif in_headers and framed:
+                elif framed:
                     # A folded continuation, or the rest of an over-long line.
                     lengths.feed(fragment)
                 if error is None and not deferred:
-                    output.write(_stored_line(fragment, in_headers, line_start, unescape))
-                if in_headers and fragment in {b"\n", b"\r\n"} and line_start:
+                    output.write(fragment)
+                if fragment in {b"\n", b"\r\n"} and line_start:
                     in_headers = False
                     if framed:
                         length = lengths.result()
