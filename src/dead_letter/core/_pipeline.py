@@ -2089,7 +2089,7 @@ def _leaf_is_visible(leaf: OutlineLeaf, options: ConvertOptions, *, preserve_cid
 
 
 def _shows_html(
-    html: str, options: ConvertOptions, *, preserve_cid_images: bool,
+    html: str, options: ConvertOptions, *, preserve_cid_images: bool, standalone: bool = False,
 ) -> tuple[bool, list[StrippedImage], set[str]]:
     """Whether a reader sees anything of an HTML body with these options, and what the image filter found."""
     if not html.strip():
@@ -2099,7 +2099,13 @@ def _shows_html(
     cleaned = sanitize_html(filtered)
     if stats is not None:
         cleaned = _clean_sanitized_html(cleaned, None)
-    return _visible_html_content(filtered, cleaned, strip_hidden=stats is not None)[0], stripped, remaining
+    visible = _visible_html_content(filtered, cleaned, strip_hidden=stats is not None)[0]
+    if not visible and standalone and "<hr" in cleaned.lower():
+        try:
+            visible = bool(html_to_markdown(cleaned, already_sanitized=True).markdown.strip())
+        except RuntimeError:
+            visible = False
+    return visible, stripped, remaining
 
 
 def _with_rendered_security(
@@ -2186,7 +2192,7 @@ def security_as_rendered(parsed: ParsedEmail) -> None:
         stripped_images, remaining = sequential.stripped_images, sequential.remaining_cids
     elif parsed.selected_body_kind == "html":
         html_visible, stripped_images, remaining = _shows_html(
-            parsed.html_body or "", options, preserve_cid_images=False,
+            parsed.html_body or "", options, preserve_cid_images=False, standalone=True,
         )
         plain_parts = () if html_visible else fallback_parts
     elif parsed.empty_html_alternative:

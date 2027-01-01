@@ -23,7 +23,7 @@ from email.policy import default as _DEFAULT_POLICY
 from email.utils import collapse_rfc2231_value
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 from unicodedata import normalize
 from urllib.parse import quote
 
@@ -49,6 +49,7 @@ from dead_letter.core._mime_epilogue import (
 )
 from dead_letter.core._mime_security import (
     AMP_TYPE,
+    AmpMark,
     SecurityView,
     content_id,
     content_positions,
@@ -131,6 +132,7 @@ from dead_letter.core.types import (
     AmpInfo,
     AttachmentPart,
     AttachmentRef,
+    OmissionNotice,
     OutlineAmp,
     OutlineCover,
     OutlineLeaf,
@@ -138,6 +140,7 @@ from dead_letter.core.types import (
     PartDefect,
     ReportPart,
     SecurityOutline,
+    SecurityPart,
     SequentialBodySegment,
     SequentialFallbackCandidate,
     SequentialFallbackPart,
@@ -3347,7 +3350,7 @@ def _stubbed(
 class _Unmanaged(NamedTuple):
     """A security or AMP part that no attachment was made of, and the places of its notice and cover."""
 
-    part: Message
+    part: Message | None
     notice: int
     cover: int | None
 
@@ -3414,6 +3417,31 @@ def _withheld_parts(
     is reported, never shown, and kept whatever refers to its Content-ID.
     """
     late = [candidate.part for candidate in candidates if candidate.late]
+    # Collect protected CIDs and recovered signed containers before checking leaf omissions
+    # so recovered signatures are never removed by signature-image filtering (F2).
+    recovered_cids: set[str] = set()
+    recovered_signed: list[SecurityPart] = []
+    for root in (
+        *(reading for entity in recovered for reading in entity.readings()),
+        *((parser_message,) if parser_message is not None else ()),
+    ):
+        recovered_cids |= security_content_ids(root)
+    for entity in recovered:
+        stack = [entity.readings()[0]]
+        while stack:
+            node = stack.pop()
+            kind = node.get_content_type()
+            if node.is_multipart() and kind == "multipart/signed":
+                proto = str(node.get_param("protocol") or "").strip().lower()
+                scheme: Literal["smime", "openpgp", "unknown"] = (
+                    "smime" if "pkcs7" in proto else "openpgp" if "pgp" in proto else "unknown"
+                )
+                micalg = str(node.get_param("micalg") or "").strip() or None
+                recovered_signed.append(SecurityPart(scheme, "signed", "part", micalg=micalg))
+            if node.is_multipart() and not is_isolated_type(kind):
+                payload = node.get_payload()
+                if isinstance(payload, list):
+                    stack.extend(reversed([child for child in payload if isinstance(child, Message)]))
     left = [part for part in late if is_special_leaf_type(part.get_content_type())]
     # A multipart that was not split is in no list of attachments.
     left += [
@@ -3426,26 +3454,54 @@ def _withheld_parts(
         other = special_leaves(parser_message)
         left += [part for part in other if _raw_leaf(part) not in held]
         withheld = bool(left) or any(not _declared_filename(part) for part in other)
-    found = [(part, *unmanaged_notice(part)) for part in left]
+    found: list[tuple[Message | None, SecurityPart | None, OmissionNotice]] = []
+    for part in left:
+        if part.get_content_type() == "application/pgp-encrypted" and not holds_only_armor(part):
+            # Pair recovered OpenPGP control part with its sibling ciphertext rather
+            # than naming the Version: 1 control file as preserved ciphertext (F9).
+            paired_cipher: Message | None = None
+            try:
+                pos = late.index(part)
+            except ValueError:
+                pos = -1
+            if pos >= 0 and pos + 1 < len(late):
+                nxt = late[pos + 1]
+                if nxt.get_content_type() == "application/octet-stream" or holds_only_armor(nxt):
+                    paired_cipher = nxt
+            found.append((paired_cipher, *unmanaged_ciphertext()))
+        else:
+            found.append((part, *unmanaged_notice(part)))
     if body_is_empty and not found and (armored := [part for part in late if holds_only_armor(part)]):
-        found, withheld = [(armored[0], *unmanaged_ciphertext())], True
-    if not found:
+        found.append((armored[0], *unmanaged_ciphertext()))
+        withheld = True
+    if not found and not recovered_cids and not recovered_signed:
         return view, withheld, []
     view = SecurityView(b"", contents=content_positions(message)) if view is None else view
-    content_ids = {cid for part, _security, _notice in found if (cid := content_id(part))}
-    for root in (*(entity.message for entity in recovered), *((parser_message,) if parser_message is not None else ())):
-        content_ids |= security_content_ids(root)
+    content_ids = set(recovered_cids) | {
+        cid for part, _security, _notice in found if part is not None and (cid := content_id(part))
+    }
     view.protected_cids |= content_ids
+    for signed_part in recovered_signed:
+        view.security_parts.append(signed_part)
+        view.covers.append(OutlineCover(0, 0))
     unmanaged = []
+    node_count = sum(1 for _ in message.walk())
     for part, security, notice in found:
         cover = None
+        notice_index = len(view.omission_notices)
         if security is not None:
             cover = len(view.covers)
             view.security_parts.append(security)
             view.covers.append(OutlineCover(0, 0))
-        elif view.amp_info is None:
-            view.amp_info = AmpInfo("none", None)
-        unmanaged.append(_Unmanaged(part, len(view.omission_notices), cover))
+        else:
+            if view.amp_info is None:
+                view.amp_info = AmpInfo("none", None)
+            if notice.kind == "amp_only":
+                view.amp_marks.append(AmpMark(0, node_count, True, notice_index))
+        if part is not None:
+            unmanaged.append(_Unmanaged(part, notice_index, cover))
+        elif cover is not None:
+            unmanaged.append(_Unmanaged(None, notice_index, cover))
         view.omission_notices.append(notice)
     return view, withheld, unmanaged
 
@@ -3468,6 +3524,8 @@ def _with_listed_names(
         if ref is not None and names and ref.filename in names:
             names.remove(ref.filename)
     for part, index, _cover in unmanaged:
+        if part is None:
+            continue
         digest = decoded_digest(part)
         names = listed.get((part.get_content_type(), digest)) if digest is not None else None
         if names and digest is not None:
@@ -3819,7 +3877,7 @@ def parse_eml_bytes(
         outline = _outlined(security, stdlib_message, reading, unmanaged)
         if unmanaged:
             outline = _with_listed_names(outline, unmanaged, raw_attachments)
-            if security.amp_info is not None and not outline.amp:
+            if security.amp_info is not None and security.amp_info.attachment is None:
                 kept = (notice.attachment for notice in outline.notices if notice.kind == "amp_only")
                 security.amp_info = replace(security.amp_info, attachment=next(kept, None))
 
@@ -3925,7 +3983,17 @@ def parse_eml_bytes(
         security_outline=outline,
         _source_resolved=True,
     )
-    if outline is not None or any(map(is_inline_pgp_message, (text_body or "", *text_body_parts_list))):
+    plain_candidates = (
+        text_body or "",
+        *text_body_parts_list,
+        fallback_text_body or "",
+        *fallback_text_body_parts_list,
+    )
+    if outline is not None or any(
+        is_inline_pgp_message(candidate)
+        or (candidate.count("-") >= 10 and "-----BEGIN PGP MESSAGE" in clean_header_value("Subject", candidate))
+        for candidate in plain_candidates
+    ):
         # What is shown decides them, so the rules for that are those of the pipeline.
         from dead_letter.core._pipeline import security_as_rendered
 

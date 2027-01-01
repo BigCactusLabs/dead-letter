@@ -96,7 +96,14 @@ _PGP_MESSAGE_LINE_RE = re.compile(r"^-----BEGIN PGP MESSAGE(?:, PART [0-9/]+)?--
 _ARMOR_HEADER_RE = re.compile(r"-----BEGIN (PGP MESSAGE(?:, PART [0-9]+(?:/[0-9]+)?)?)-----[ \t]*")
 _LINE_BREAK_RE = re.compile(r"\r\n|\r|\n")
 # In a text that is decoded for its role, before its declared charset.
-_BYTE_ORDER_MARKS = ((b"\xef\xbb\xbf", "utf-8"), (b"\xff\xfe", "utf-16-le"), (b"\xfe\xff", "utf-16-be"))
+# Check 4-byte UTF-32 BOMs before 2-byte UTF-16LE (whose 2-byte prefix matches UTF-32LE).
+_BYTE_ORDER_MARKS = (
+    (b"\xef\xbb\xbf", "utf-8"),
+    (b"\xff\xfe\x00\x00", "utf-32-le"),
+    (b"\x00\x00\xfe\xff", "utf-32-be"),
+    (b"\xff\xfe", "utf-16-le"),
+    (b"\xfe\xff", "utf-16-be"),
+)
 # Structural repairs of one message, each of which parses it again.
 _MAX_REPAIRS = 8
 # The limits mail-parser sets for the parts it reads from a root epilogue.
@@ -106,8 +113,17 @@ _MAX_EPILOGUE_CHARACTERS = 8 * 1024**2
 _SPECIAL_SUBTYPE_RE = re.compile(rb"pkcs7-mime|pgp-encrypted|x-amp-html|signed|encrypted", re.IGNORECASE)
 # A part that is never body text, declared inside a multipart that was not split.
 _HELD_TYPE_RE = re.compile(
-    r"^content-type[ \t]*:\s*(?:(?P<amp>text/x-amp-html)|(?P<smime>application/(?:x-)?pkcs7-mime)"
-    r"|(?P<openpgp>application/pgp-encrypted|multipart/encrypted))\b",
+    r"^content-type[ \t]*:\s*(?:"
+    r"(?P<amp>text/x-amp-html)"
+    r"|(?P<smime>application/(?:x-)?pkcs7-mime)"
+    r"|(?P<openpgp_encrypted>multipart/encrypted)"
+    r"|(?P<openpgp_control>application/pgp-encrypted)"
+    r"|(?P<signature>application/(?:x-)?pkcs7-signature|application/pgp-signature|multipart/signed)"
+    r")\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+_OCTET_STREAM_HEADER_RE = re.compile(
+    r"^content-type[ \t]*:\s*application/octet-stream\b",
     re.IGNORECASE | re.MULTILINE,
 )
 # Marks a part that was kept whole for the next reading. Its value is never the sender's.
@@ -326,12 +342,21 @@ class _Stubs:
 
     def _locate(self) -> list[tuple[int, int]]:
         self._spans = self._find()
+        prev = 0
+        for start, end in self._spans:
+            if not (prev <= start <= end <= len(self._raw)):
+                raise _Stubbed
+            prev = end
         kept = len(self._raw) - sum(end - start for start, end in self._spans)
         size, rest = divmod(len(self._stubbed) - kept, max(len(self._spans), 1))
         places: list[tuple[int, int]] = []
         shift = 0
         for start, end in self._spans:
-            places.append((start + shift, start + shift + size))
+            place_start = start + shift
+            place_end = place_start + size
+            if not (0 <= place_start <= place_end <= len(self._stubbed)):
+                raise _Stubbed
+            places.append((place_start, place_end))
             shift += size - (end - start)
         if rest or size < 0 or self._put_back(self._stubbed, places) != self._raw:
             raise _Stubbed
@@ -395,14 +420,38 @@ def _own_parts(message: Message) -> Iterator[Message]:
             stack.extend(reversed(_children(node)))
 
 
+def _held_types_in_bytes(node: Message, data: bytes) -> tuple[str, ...]:
+    """Which parts that are never body text appear inside raw multipart bytes ``data``."""
+    if not data:
+        return ()
+    text = _LINE_BREAK_RE.sub("\n", _role_text(node, data))
+    raw_groups = list(dict.fromkeys(match.lastgroup or "" for match in _HELD_TYPE_RE.finditer(text)))
+    if not raw_groups:
+        return ()
+    has_ciphertext = (
+        _PGP_MESSAGE_LINE_RE.search(text) is not None
+        or _OCTET_STREAM_HEADER_RE.search(text) is not None
+    )
+    resolved: list[str] = []
+    for group in raw_groups:
+        if group in {"openpgp_encrypted", "openpgp_control"}:
+            mapped = "openpgp" if has_ciphertext else "openpgp_control"
+        else:
+            mapped = group
+        if mapped not in resolved:
+            resolved.append(mapped)
+    return tuple(resolved)
+
+
 def _held_types(node: Message) -> tuple[str, ...]:
-    """Which parts that are never body text an unsplit multipart holds: ``amp``, ``smime``, ``openpgp``."""
+    """Which parts that are never body text an unsplit multipart holds."""
     if node.get_content_maintype() != "multipart" or node.is_multipart():
         return ()
-    payload = getattr(node, "_payload", None)
-    if not isinstance(payload, str):
-        return ()
-    return tuple(dict.fromkeys(match.lastgroup or "" for match in _HELD_TYPE_RE.finditer(payload)))
+    data = _decoded(node)
+    if data is None:
+        raw_payload = getattr(node, "_payload", None)
+        data = raw_payload.encode("latin-1", "replace") if isinstance(raw_payload, str) else b""
+    return _held_types_in_bytes(node, data)
 
 
 def has_special_part(message: Message) -> bool:
@@ -470,6 +519,11 @@ def unmanaged_notice(part: Message) -> tuple[SecurityPart | None, OmissionNotice
             SecurityPart("smime", "indeterminate", "part", readable=False, malformed=True),
             OmissionNotice("smime_unreadable"),
         )
+    if held[:1] == ("signature",):
+        return (
+            SecurityPart("unknown", "signed", "part", malformed=True),
+            OmissionNotice("smime_unreadable"),
+        )
     if kind not in _PKCS7_MIME_TYPES:
         return unmanaged_ciphertext()
     package = _pkcs7_kind(inspect_cms(_decoded(part) or b""), _param(part, "smime-type").lower())
@@ -506,7 +560,7 @@ def inspect_security(
     """
     def inspected(data: bytes, message: Message, stubs: _Stubs | None) -> SecurityView | None:
         repair = _repaired(data, message, parse_lenient, stubs) if parse_lenient is not None else None
-        if repair is not None:
+        if repair is not None and not repair.exhausted:
             repaired = parse(repair.raw)
             if any(map(repair.is_inside, special_leaves(repaired))):
                 repair = None  # Not complete, and what is kept whole is kept as it was sent.
@@ -803,6 +857,7 @@ class _Repair:
         # Boundaries of the multiparts that broke their standard.
         self.boundaries: set[str] = set()
         self.messages: dict[str, None] = {}
+        self.exhausted: bool = False
         self._digest = hashlib.sha256(raw).hexdigest()[:40]
         self._splices: dict[tuple[int, int], bytes] = {}
         self._count = 0
@@ -897,25 +952,76 @@ class _Repair:
         ]
 
     def _separate_clash(self, message: Message, spans: _Spans) -> bool:
-        """Split a multipart whose own boundary ``B--`` closed the multipart ``B`` around it."""
-        if (found := _clashing(message, ())) is not None:
-            part, around = found
+        """Split multiparts whose own boundary ``B--`` closed the multipart ``B`` around them."""
+        applied = False
+        occupied: list[tuple[int, int]] = []
+        outer_scopes: dict[int, tuple[Message, bytes, int, int]] = {}
+
+        def try_split(part: Message, around: list[bytes], start: int, end: int, stop: int) -> bool:
+            nonlocal applied
+            if any(not (end <= lo or start >= hi) for lo, hi in occupied):
+                return False
+            before = dict(self._splices)
+            if not self._split_clash(part, around, start, end, stop):
+                return False
+            new_keys = [k for k in self._splices if k not in before]
+            lo = min((k[0] for k in new_keys), default=start)
+            hi = max((k[1] for k in new_keys), default=end)
+            if any(not (hi <= o_lo or lo >= o_hi) for o_lo, o_hi in occupied):
+                self._splices = before
+                return False
+            occupied.append((lo, hi))
+            applied = True
+            return True
+
+        clashes = _all_clashing(message, ())
+        for part, around in clashes:
             span, outer_span = spans.of(part), spans.of(around[0][1])
-            return span is not None and outer_span is not None and self._split_clash(
-                part, [boundary for boundary, _multipart in around], span.start, span.end, outer_span.end,
-            )
-        # One in a part after the end of the message hides the parts that follow it.
-        for start, end in self._epilogue(message)[2][-1:]:
-            entity = self._parse(self.raw[start:end])
-            if (found := _clashing(entity, ((_boundary(message), message),))) is None:
+            if span is None or outer_span is None:
                 continue
-            part, around = found
-            span = _Spans(self.raw[start:end], entity).of(part)
-            return span is not None and self._split_clash(
-                part, [boundary for boundary, _multipart in around], start + span.start, start + span.end,
-                len(self.raw) if around[0][1] is message else end,
+            outer_scopes.setdefault(
+                id(around[0][1]), (around[0][1], around[0][0], outer_span.start, outer_span.end),
             )
-        return False
+            try_split(part, [boundary for boundary, _multipart in around], span.start, span.end, outer_span.end)
+
+        # Also batch disjoint clashing siblings hidden after an early closing delimiter
+        # of ``message`` or any affected outer multipart (F4).
+        root_boundary = _boundary(message)
+        if message.is_multipart() and message.get_content_maintype() == "multipart" and root_boundary:
+            outer_scopes.setdefault(id(message), (message, root_boundary, 0, len(self.raw)))
+        for outer_part, outer_boundary, outer_start, outer_stop in outer_scopes.values():
+            body_start = _header_end(self.raw, outer_start, outer_stop)
+            delimiters = _delimiters(self.raw, outer_boundary, body_start, outer_stop)
+            closing = next((index for index, line in enumerate(delimiters) if line[2]), None)
+            if closing is None:
+                continue
+            scanned = 0
+            for index in range(closing + 1, len(delimiters)):
+                if delimiters[index][2]:
+                    continue
+                scanned += 1
+                if scanned > _MAX_EPILOGUE_PARTS:
+                    break
+                seg_start = delimiters[index][1]
+                seg_end = delimiters[index + 1][0] if index + 1 < len(delimiters) else outer_stop
+                entity = self._parse(self.raw[seg_start:seg_end])
+                epilogue_clashes = _all_clashing(entity, ((outer_boundary, outer_part),))
+                if not epilogue_clashes:
+                    continue
+                entity_spans = _Spans(self.raw[seg_start:seg_end], entity)
+                for part, around in epilogue_clashes:
+                    span = entity_spans.of(part)
+                    if span is None:
+                        continue
+                    stop = outer_stop if around[0][1] is outer_part else seg_end
+                    try_split(
+                        part,
+                        [boundary for boundary, _multipart in around],
+                        seg_start + span.start,
+                        seg_start + span.end,
+                        stop,
+                    )
+        return applied
 
     def _split_clash(self, part: Message, around: list[bytes], start: int, end: int, stop: int) -> bool:
         """Give the multipart from ``start`` to ``end`` its own boundary; see ``_clashing_delimiters``."""
@@ -1019,9 +1125,13 @@ class _Repair:
         signed = layer.get_content_type() == "multipart/signed"
         protocol = _param(layer, "protocol").lower()
 
-        def roles(part: Message) -> set[str]:
+        def roles(part: Message, index: int) -> set[str]:
             if signed:
-                is_signature = _is_signature(part, _decoded(part) or b"", protocol)
+                kind = part.get_content_type()
+                is_signature = (
+                    kind in _SIGNATURE_TYPES
+                    or (index > 0 and _is_signature(part, _decoded(part) or b"", protocol))
+                )
                 return {"signature" if is_signature else "content"}
             if part.is_multipart():
                 return set()
@@ -1035,8 +1145,8 @@ class _Repair:
             return {"ciphertext"} if _is_ciphertext(part, data) else set()
 
         missing = {"content", "signature"} if signed else {"control", "ciphertext"}
-        for part in _children(layer) if signed else _layer_parts(layer)[0]:
-            missing -= roles(part)
+        for index, part in enumerate(_children(layer) if signed else _layer_parts(layer)[0]):
+            missing -= roles(part, index)
         if not signed and protocol not in {"", _PGP_CONTROL_TYPE} and len(_children(layer)) > 1:
             missing = set()  # A scheme unknown here, with both of its parts.
         needed = 0
@@ -1046,20 +1156,17 @@ class _Repair:
             part = self._parse(entity)
             if signed and part.get_content_type() == "application/octet-stream":
                 continue  # A file, whatever the layer declares.
-            if missing & (found := roles(part)):
+            if missing & (found := roles(part, number)):
                 missing -= found
                 needed = number
         return needed
 
 
-def _clashing(
+def _all_clashing(
     message: Message, around: tuple[tuple[bytes, Message], ...],
-) -> tuple[Message, tuple[tuple[bytes, Message], ...]] | None:
-    """The last multipart that was not split because its boundary is ``B--`` in a multipart ``B``.
-
-    Returned with the multiparts around it, and the boundary of each, from ``B`` on.
-    """
-    found = None
+) -> list[tuple[Message, tuple[tuple[bytes, Message], ...]]]:
+    """All multiparts not split because their boundary is ``B--`` in a multipart ``B``."""
+    found: list[tuple[Message, tuple[tuple[bytes, Message], ...]]] = []
     stack = [(message, around)]
     while stack:
         part, around = stack.pop()
@@ -1071,7 +1178,8 @@ def _clashing(
                 outer = next(
                     (index for index in range(len(around) - 1, -1, -1) if around[index][0] + b"--" == boundary), None,
                 )
-                found = (part, around[outer:]) if outer is not None else found
+                if outer is not None:
+                    found.append((part, around[outer:]))
             continue
         if len(around) < 32:
             stack.extend((child, (*around, (boundary, part))) for child in reversed(_children(part)))
@@ -1142,8 +1250,10 @@ def _repaired(
     accepted = None
     found = parse_lenient(raw)
     known = _recognized(found, raw)
+    converged = False
     for _ in range(_MAX_REPAIRS):
         if not repair.step(found):
+            converged = True
             break
         found = parse_lenient(repair.raw)
         now = _recognized(found, repair.raw)
@@ -1152,6 +1262,17 @@ def _repaired(
         known = now
         if has_special_part(found):
             accepted = repair.copy()
+    if not converged:
+        # Guard against silently dropping trailing parts when clashing boundaries
+        # still remain unresolved at _MAX_REPAIRS (F4).
+        probe = repair.copy()
+        if _all_clashing(found, ()) or probe._separate_clash(found, _Spans(repair.raw, found)):
+            if not message.is_multipart():
+                return None
+            exhausted = _Repair(raw, parse_lenient, stubs.copy() if stubs is not None else None)
+            exhausted.exhausted = True
+            exhausted.messages["the boundary of a multipart closes the one around it"] = None
+            return exhausted
     return accepted
 
 
@@ -1214,8 +1335,11 @@ class _Inspector:
                 return None
             if not self._edits:
                 return self._view(root_headers)
-            if root_headers is None and not message.is_multipart() and (root := self._spans.of(message)):
-                root_headers = self._raw[:root.body]
+            if root_headers is None and (
+                not message.is_multipart() or (self._repair is not None and self._repair.exhausted)
+            ) and (root := self._spans.of(message)):
+                root_end = _header_end(self._raw, root.start, root.end) if message.is_multipart() else root.body
+                root_headers = self._raw[:root_end]
             raw = _rewritten(
                 self._raw, ((edit.span.start, edit.span.end, edit.entity()) for edit in self._edits), self._stubs,
             )
@@ -1305,7 +1429,8 @@ class _Inspector:
         span = self._spans.of(part)
         if span is None:
             return ref, None
-        header = self._raw[span.start:span.body]
+        body_pos = _header_end(self._raw, span.start, span.end) if part.is_multipart() else span.body
+        header = self._raw[span.start:body_pos]
         newline = b"\r\n" if b"\r\n" in header else b"\n"
         dropped = {
             name for name, drop in (
@@ -1390,7 +1515,21 @@ class _Inspector:
     def _data(self, part: Message) -> bytes | None:
         """``_decoded(part)``, decoded once per pass: ciphertext can be most of the message."""
         if id(part) not in self._payloads:
-            data = _decoded(part)
+            if (
+                part.get_content_maintype() == "multipart"
+                and (
+                    not part.is_multipart()
+                    or (self._repair is not None and self._repair.exhausted and part is self._nodes[0])
+                )
+                and _transfer_encoding(part) not in {"base64", "quoted-printable"}
+                and (span := self._spans.of(part)) is not None
+            ):
+                # Use the corrected wire span so a nested unsplit multipart does
+                # not carry the line break belonging to its enclosing delimiter.
+                body_pos = _header_end(self._raw, span.start, span.end) if part.is_multipart() else span.body
+                data: bytes | None = self._raw[body_pos:span.end]
+            else:
+                data = _decoded(part)
             if self._stubs is not None and data is not None and (data == b"\0" or data.startswith(_STUB_PREFIX)):
                 raise _Stubbed
             self._payloads[id(part)] = data
@@ -1462,6 +1601,14 @@ class _Inspector:
         """What a multipart that could not be split holds that is never body text, if anything."""
         if self._whole and (held := self._whole.get(str(part.get(_WHOLE_FIELD) or "").strip())):
             return held
+        if (
+            self._repair is not None
+            and self._repair.exhausted
+            and self._nodes
+            and part is self._nodes[0]
+            and part.get_content_maintype() == "multipart"
+        ):
+            return _held_types_in_bytes(part, self._data(part) or b"")
         openpgp = part.get_content_type() == "multipart/encrypted" and (
             _param(part, "protocol").lower() in {"", _PGP_CONTROL_TYPE}
         )
@@ -1486,6 +1633,12 @@ class _Inspector:
                     "smime", "indeterminate", "message", readable=False, malformed=True,
                 ), [part])
                 self._notices.append(OmissionNotice("smime_unreadable", ref))
+            elif kind == "openpgp_control":
+                self._add_encrypted(None, [part], openpgp=True, malformed=True)
+            elif kind == "unknown_encrypted":
+                self._add_encrypted(ref, [part], openpgp=False, malformed=True)
+            elif kind == "signature":
+                self._add(SecurityPart("unknown", "signed", "message", malformed=True), [part])
             else:
                 self._add_encrypted(ref, [part], openpgp=True, malformed=True)
 
@@ -1499,7 +1652,11 @@ class _Inspector:
             if child.get_content_type() == _PGP_CONTROL_TYPE and not child.is_multipart():
                 # Some gateways turn multipart/encrypted into multipart/mixed.
                 ciphertext = children[index + 1] if index + 1 < len(children) else None
-                if ciphertext is not None and not _is_ciphertext(ciphertext, self._data(ciphertext) or b""):
+                if ciphertext is not None and (
+                    ciphertext.get_content_type() in _SPECIAL_TYPES
+                    or self._held(ciphertext)
+                    or not _is_ciphertext(ciphertext, self._data(ciphertext) or b"")
+                ):
                     ciphertext = None
                 taken.add(id(ciphertext))
                 self._stray_openpgp(child, ciphertext)
@@ -1521,7 +1678,12 @@ class _Inspector:
             kind = child.get_content_type()
             if kind in _SIGNATURE_TYPES or (index and kind == unknown):
                 signatures.append(child)
-            elif index and child.get_content_maintype() == "text" and _is_signature(child, self._data(child) or b""):
+            elif (
+                index
+                and child.get_content_maintype() == "text"
+                and kind not in _SPECIAL_TYPES
+                and _is_signature(child, self._data(child) or b"")
+            ):
                 signatures.append(child)
                 mislabelled = True
         found: tuple[Literal["smime", "openpgp"], str] | None = None
@@ -1562,9 +1724,12 @@ class _Inspector:
             # Without a boundary the parser keeps the whole content as one text. It is
             # kept under a type that the next pass recognizes and every reader can list.
             openpgp = protocol in {"", _PGP_CONTROL_TYPE}
-            ref = self._keep(part, "encrypted.asc", hide=True, content_type=_PGP_CONTROL_TYPE) if openpgp else None
-            self._represented.add(self._index[id(part)])
-            self._add_encrypted(ref, [part], openpgp=openpgp, malformed=True)
+            if openpgp:
+                ref = self._keep(part, "encrypted.asc", hide=True, content_type=_PGP_CONTROL_TYPE)
+                self._represented.add(self._index[id(part)])
+                self._add_encrypted(ref, [part], openpgp=True, malformed=True)
+            else:
+                self._kept_whole(part, ("unknown_encrypted",), alternative)
             return
         leaves, nested = _layer_parts(part, lambda node: bool(self._held(node)) or (
             node.is_multipart() and (node.get_boundary() or "") in self._layers
