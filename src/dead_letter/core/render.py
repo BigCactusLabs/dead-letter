@@ -6,7 +6,8 @@ import codecs
 import html
 import re
 from bisect import bisect_left
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from dataclasses import replace
 from html.entities import html5
 from typing import cast
 
@@ -25,7 +26,9 @@ from dead_letter.core.plain_fences import (
     fenced_spans,
 )
 from dead_letter.core.types import (
+    AttachmentRef,
     ConvertOptions,
+    OmissionNotice,
     ParsedEmail,
     RenderedMarkdown,
     ReportPart,
@@ -62,8 +65,19 @@ def render_markdown(
     include_raw_html: bool = False,
     raw_html: str | None = None,
     options: ConvertOptions | None = None,
+    attachment_name: Callable[[AttachmentRef], str | None] | None = None,
 ) -> RenderedMarkdown:
-    """Build front matter and markdown body from normalized pipeline outputs."""
+    """Build front matter and markdown body from normalized pipeline outputs.
+
+    ``attachment_name`` gives the name an attachment is kept under, for the
+    ``amp`` field and the omission notices, or None when it is not kept. The
+    default is its listed name.
+    """
+    def name_of(ref: AttachmentRef | None) -> str | None:
+        if ref is None:
+            return None
+        return ref.filename if attachment_name is None else attachment_name(ref)
+
     opts = options or ConvertOptions()
     front_matter: dict[str, object] = {
         # Basename only: the source .eml lives alongside the .md (sibling convert
@@ -84,6 +98,15 @@ def render_markdown(
 
     if calendar_events:
         front_matter["calendar_events"] = [dict(event) for event in calendar_events]
+
+    if parsed.security_parts:
+        front_matter["security"] = [part.front_matter() for part in parsed.security_parts]
+
+    if parsed.amp_info is not None:
+        kept_as = name_of(parsed.amp_info.attachment)
+        # A name is given only for an attachment that is kept.
+        amp_info = parsed.amp_info if kept_as is not None else replace(parsed.amp_info, attachment=None)
+        front_matter["amp"] = amp_info.front_matter(kept_as)
 
     if include_all_headers:
         front_matter["headers"] = dict(parsed.headers)
@@ -117,6 +140,10 @@ def render_markdown(
                 head_lines.append(_render_zone_content(zone, content))
 
     body = "\n\n".join(head_lines).strip()
+    notices = [
+        render_omission_notice(notice, name_of(notice.attachment))
+        for notice in parsed.omission_notices
+    ]
 
     if opts.thread_mode is ThreadMode.STRUCTURED and not used_quoted_fallback:
         forward_sections = _build_forward_sections(threaded)
@@ -130,9 +157,38 @@ def render_markdown(
         sections = [*forward_sections, *_build_thread_sections(threaded, opts)]
         if sections:
             front_matter["thread_messages"] = len(sections)
-            body = "\n\n".join([body, *sections]).strip()
+            # The notices are about the message itself, so they come before the older ones.
+            body = "\n\n".join([body, *notices, *sections]).strip()
+            notices = []
+
+    if notices:
+        body = "\n\n".join([body, *notices]).strip()
 
     return RenderedMarkdown(front_matter=front_matter, body=body)
+
+
+# The text of each notice, and what its attachment holds.
+_OMISSION_TEXTS = {
+    "smime_encrypted": ("Encrypted S/MIME content omitted", "original ciphertext"),
+    "smime_compressed": ("Compressed S/MIME content omitted (not decompressed)", "original bytes"),
+    "smime_unreadable": ("Unreadable S/MIME package omitted", "original bytes"),
+    "openpgp_encrypted": ("Encrypted OpenPGP/MIME content omitted", "original ciphertext"),
+    "unknown_encrypted": ("Encrypted content omitted", "original ciphertext"),
+    "amp_only": ("Dynamic AMP HTML body omitted (no static fallback)", "original AMP content"),
+}
+
+
+def render_omission_notice(notice: OmissionNotice, attachment_name: str | None = None) -> str:
+    """The fixed sentence shown where content was left out of the body.
+
+    The only text from the message is the attachment name, as a code span.
+    """
+    if notice.kind == "openpgp_inline":
+        return "*[Inline OpenPGP message not decrypted; the armored ciphertext is shown as received]*"
+    omitted, kept = _OMISSION_TEXTS[notice.kind]
+    if attachment_name is None:
+        return f"*[{omitted}]*"
+    return f"*[{omitted}; {kept} preserved in attachment {_code_span(attachment_name)}]*"
 
 
 def _build_thread_sections(threaded: ThreadedContent, opts: ConvertOptions) -> list[str]:

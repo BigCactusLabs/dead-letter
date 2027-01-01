@@ -1190,6 +1190,11 @@ CORE_WARNING_CODES = (
     "empty_visible_html_plain_text_fallback",
     "attached_message_empty_visible_html_plain_text_fallback",
     "inline_image_embed_skipped",
+    "encrypted_body_unreadable",
+    "smime_opaque_unreadable",
+    "smime_compressed_unreadable",
+    "amp_only_no_static_fallback",
+    "inline_pgp_encrypted",
 )
 
 BASE_DIAGNOSTICS = {
@@ -1299,6 +1304,104 @@ def test_redaction_projects_only_allowlisted_fields_without_changing_the_input()
 
 def test_redaction_omits_absent_conditional_keys():
     assert mcp_server._redact_mcp_diagnostics(BASE_DIAGNOSTICS) == BASE_DIAGNOSTICS
+
+
+_SECRET_NAME = '; name="SECRET-NAME.bin"\n\n'
+
+
+@pytest.mark.parametrize("tool_name", ["get_diagnostics", "convert_eml_to_bundle"])
+@pytest.mark.parametrize(
+    ("part", "expected_codes"),
+    [
+        (
+            "Content-Type: application/pkcs7-mime; smime-type=enveloped-data" + _SECRET_NAME + "SECRET",
+            ["encrypted_body_unreadable"],
+        ),
+        ("Content-Type: application/pkcs7-mime" + _SECRET_NAME + "SECRET", ["smime_opaque_unreadable"]),
+        (
+            "Content-Type: application/pkcs7-mime; smime-type=compressed-data" + _SECRET_NAME + "SECRET",
+            ["smime_compressed_unreadable"],
+        ),
+        ("Content-Type: text/x-amp-html" + _SECRET_NAME + "SECRET", ["amp_only_no_static_fallback"]),
+        (
+            "Content-Type: text/plain\n\n-----BEGIN PGP MESSAGE-----\n\nSECRET\n-----END PGP MESSAGE-----\n",
+            ["inline_pgp_encrypted"],
+        ),
+        (
+            'Content-Type: multipart/encrypted; protocol="SECRET/x"; boundary=SECRET\n\n--SECRET\n'
+            "Content-Type: application/pgp-encrypted" + _SECRET_NAME + "Version: 1\n--SECRET--\n",
+            ["encrypted_body_unreadable", "mime_defect"],
+        ),
+    ],
+)
+def test_mcp_diagnostics_redact_security_and_amp_warnings(
+    tmp_path: Path, tool_name: str, part: str, expected_codes: list[str],
+):
+    eml_path = tmp_path / "secured.eml"
+    eml_path.write_text(
+        f"From: a@example.com\nTo: b@example.com\nSubject: Review\nMIME-Version: 1.0\n{part}", encoding="utf-8",
+    )
+    if tool_name == "get_diagnostics":
+        diagnostics = json.loads(mcp_server.get_diagnostics(str(eml_path)))
+    else:
+        text = mcp_server.convert_eml_to_bundle(str(eml_path), str(tmp_path / "cabinet"))
+        diagnostics = json.loads(text)["diagnostics"]
+
+    assert "SECRET" not in json.dumps(diagnostics)
+    assert (diagnostics["state"], diagnostics["confidence"]) == ("review_recommended", "low")
+    assert set(diagnostics) <= {*BASE_DIAGNOSTICS, "attachments"}
+    assert sorted(w["code"] for w in diagnostics["warnings"]) == expected_codes
+    for warning in diagnostics["warnings"]:
+        assert warning["message"] == mcp_server._MCP_DIAGNOSTIC_WARNING_MESSAGES[warning["code"]]
+
+
+@pytest.mark.parametrize("tool_name", ["get_diagnostics", "convert_eml_to_bundle"])
+@pytest.mark.parametrize(
+    ("headers", "code", "message"),
+    [
+        (
+            "Content-Type: application/pkcs7-mime; smime-type=enveloped-data", "encrypted_body_unreadable",
+            "One or more encrypted parts were not decrypted; "
+            "when recoverable, the original ciphertext is kept as an attachment",
+        ),
+        (
+            "Content-Type: application/pkcs7-mime", "smime_opaque_unreadable",
+            "One or more S/MIME packages could not be read as a signed message; "
+            "when recoverable, the original bytes are kept as an attachment",
+        ),
+        (
+            "Content-Type: application/pkcs7-mime; smime-type=compressed-data", "smime_compressed_unreadable",
+            "One or more compressed S/MIME parts were not decompressed; "
+            "when recoverable, the original bytes are kept as an attachment",
+        ),
+        (
+            "Content-Type: text/x-amp-html", "amp_only_no_static_fallback",
+            "One or more AMP HTML parts had no static body to show; "
+            "when recoverable, the original AMP is kept as an attachment",
+        ),
+    ],
+)
+def test_mcp_warning_does_not_claim_that_undecodable_content_is_kept(
+    tmp_path: Path, tool_name: str, headers: str, code: str, message: str,
+):
+    eml_path = tmp_path / "broken.eml"
+    # One base64 character holds no byte.
+    eml_path.write_text(
+        f"From: a@example.com\nTo: b@example.com\nSubject: Review\nMIME-Version: 1.0\n{headers}\n"
+        "Content-Transfer-Encoding: base64\n\nA\n",
+        encoding="utf-8",
+    )
+    if tool_name == "get_diagnostics":
+        diagnostics = json.loads(mcp_server.get_diagnostics(str(eml_path)))
+    else:
+        text = mcp_server.convert_eml_to_bundle(str(eml_path), str(tmp_path / "cabinet"))
+        diagnostics = json.loads(text)["diagnostics"]
+        assert not list(tmp_path.glob("cabinet/*/attachments/*"))
+        [note] = tmp_path.glob("cabinet/*/message.md")
+        assert "preserved in attachment" not in note.read_text(encoding="utf-8")
+    messages = {warning["code"]: warning["message"] for warning in diagnostics["warnings"]}
+    assert set(messages) == {code, "mime_defect"}
+    assert messages[code] == message
 
 
 @pytest.mark.parametrize("tool_name", ["get_diagnostics", "convert_eml_to_bundle"])

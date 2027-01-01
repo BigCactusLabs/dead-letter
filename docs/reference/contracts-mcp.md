@@ -330,7 +330,12 @@ boundary:
   fixed, reviewed text for that code. The core message can quote parser errors
   or attachment filenames. A code the server does not recognize becomes
   `diagnostic_warning` with a generic message. `severity` is `info`, `warning`
-  or `error`; anything else becomes `warning`.
+  or `error`; anything else becomes `warning`. This includes the warnings for
+  [encrypted, opaque S/MIME and AMP content](contracts-core.md#signed-encrypted-and-amp-messages):
+  their fixed text says that the original is kept as an attachment when it is
+  recoverable, and the omission notice in the Markdown names the attachment if
+  there is one. The front matter `security` and `amp` values are never in the
+  diagnostics, but are part of the converted Markdown.
 - `stripped_images[]` entries contain only `category` and `reason`. The core's
   `reference` (an image URL, which can carry a tracking token, or a `cid:`) is
   dropped.

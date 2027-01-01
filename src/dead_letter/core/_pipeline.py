@@ -11,7 +11,7 @@ import shutil
 import stat
 import unicodedata
 from collections import Counter, deque
-from collections.abc import Callable, Collection, Container, Generator, Iterator
+from collections.abc import Callable, Collection, Container, Generator, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
@@ -23,6 +23,7 @@ from urllib.parse import unquote
 from dead_letter.core._emlx import EmlxFormatError, is_emlx_path, is_partial_emlx_path, unwrap_emlx
 from dead_letter.core._hidden_stats import HiddenTextStats
 from dead_letter.core._html_parser import drop_foreign_raw_text, parse_html
+from dead_letter.core._mime_security import is_inline_pgp_message, resolved_amp, resolved_scopes
 from dead_letter.core._paths import resolve_path
 from dead_letter.core.attachments import (
     MAX_EMBEDDED_INLINE_IMAGE_BYTES,
@@ -85,9 +86,12 @@ from dead_letter.core.types import (
     ConvertOptions,
     ConvertResult,
     EmailMetadata,
+    OmissionNotice,
+    OutlineLeaf,
     ParsedEmail,
     RenderedMarkdown,
     ReportPart,
+    SecurityPart,
     SequentialBodySegment,
     SequentialFallbackCandidate,
     SequentialFallbackPart,
@@ -1043,12 +1047,40 @@ def _rewrite_threaded_cids(
     return ThreadedContent(zones=final_zones), (budget.skipped_reasons if budget is not None else Counter())
 
 
+def _removable_cids(parsed: ParsedEmail, stripped_cids: set[str]) -> set[str]:
+    """The Content-IDs among those of stripped images whose attachments are removed with them."""
+    return stripped_cids - parsed.ambiguous_inline_cids - parsed.protected_cids
+
+
+def _stripped_content_ids(
+    parsed: ParsedEmail, stripped_images: Sequence[StrippedImage], remaining_targets: set[str],
+) -> tuple[set[str], set[str]]:
+    """The Content-IDs of the parts that stripped images name, and of those that images left in the body name.
+
+    A part can be in both: filtering removes occurrences of an image, not necessarily
+    the whole asset.
+    """
+    content_ids = _message_content_ids(parsed)
+    remaining = {
+        resolved
+        for target in remaining_targets
+        if (resolved := _content_id_for(target, content_ids)) in content_ids
+    }
+    stripped = {
+        resolved
+        for s in stripped_images
+        if (target := cid_url_target(s.reference)) is not None
+        and (resolved := _content_id_for(target, content_ids)) in content_ids
+    }
+    return stripped, remaining
+
+
 def _exclude_stripped_inline_attachments(
     parsed: ParsedEmail,
     *,
     stripped_cids: set[str],
 ) -> ParsedEmail:
-    removable_cids = stripped_cids - parsed.ambiguous_inline_cids
+    removable_cids = _removable_cids(parsed, stripped_cids)
     if not removable_cids:
         return parsed
 
@@ -1194,6 +1226,7 @@ def _clean_content_ids(
             cleaned_skip_reasons[cleaned] = "ambiguous_content_id"
     return replace(
         parsed,
+        protected_cids=frozenset(map(clean_identifier, parsed.protected_cids)),
         attachment_parts=parts,
         inline_cid_to_filename={
             cleaned_part_map[cid]: name
@@ -1788,6 +1821,8 @@ class _SequentialBody:
     an HTML branch with no visible HTML left, or no visible HTML remains on a
     non-HTML-selected body). ``fallback_plain_text`` holds resolved plain text
     so HTML panic recovery remains available even if ``parsed.text_body`` was empty.
+    ``plain_parts`` holds each plain part shown, and ``visible_html`` tells whether
+    any HTML beside them is.
     """
 
     html: str
@@ -1797,6 +1832,8 @@ class _SequentialBody:
     stripped_images: list[StrippedImage]
     remaining_cids: set[str]
     fallback_plain_text: str = ""
+    plain_parts: tuple[str, ...] = ()
+    visible_html: bool = False
 
 
 def _needs_segment_resolution(segments: tuple[SequentialBodySegment, ...], options: ConvertOptions) -> bool:
@@ -1951,11 +1988,13 @@ def _resolve_sequential_body(
     # enclosing alternatives visible; an empty-after-clean inner fallback leaves
     # enclosing alternatives free to substitute.
     replaced_text: dict[int, str] = {}
+    replaced_parts: dict[int, list[str]] = {}
     for alt_id in sorted(candidates_by_alt):
         if alt_id in visible_branches:
             continue
         candidate = candidates_by_alt[alt_id]
         resolved = ""
+        cleaned_parts: list[str] = []
         for branch_parts in candidate.branches:
             cleaned_parts = [
                 cleaned
@@ -1969,6 +2008,7 @@ def _resolve_sequential_body(
                 break
         if _has_visible_text(resolved):
             replaced_text[alt_id] = resolved
+            replaced_parts[alt_id] = cleaned_parts
             visible_branches.update(enclosing_by_alt.get(alt_id, ()))
 
     def repeats_html(text: str) -> bool:
@@ -1982,17 +2022,20 @@ def _resolve_sequential_body(
     emitted_replacements: set[int] = set()
     branch_fallback = bool(replaced_text)
     any_visible_html = False
+    shown_plain_parts: list[str] = []
     for index, segment in enumerate(segments):
         replaced_alt = next((alt for alt in segment_alternatives(segment) if alt in replaced_text), None)
         if replaced_alt is not None:
             if replaced_alt not in emitted_replacements:
                 emitted_replacements.add(replaced_alt)
                 shown.append(("plain", replaced_text[replaced_alt], ""))
+                shown_plain_parts.extend(replaced_parts[replaced_alt])
             continue
         if segment.kind == "plain":
             text = plain_parts[index]
             if text.strip() and not repeats_html(text):
                 shown.append(("plain", text, ""))
+                shown_plain_parts.append(text)
             continue
         sanitized, cleaned, visible, cids = html_parts[index]
         any_visible_html = any_visible_html or visible
@@ -2019,7 +2062,188 @@ def _resolve_sequential_body(
         stripped_images=stripped_images,
         remaining_cids=remaining_cids,
         fallback_plain_text=shown_plain,
+        plain_parts=tuple(shown_plain_parts),
+        visible_html=any_visible_html,
     )
+
+
+# The warning for each kind of omission notice.
+_OMISSION_WARNINGS = {
+    "smime_encrypted": "encrypted_body_unreadable",
+    "openpgp_encrypted": "encrypted_body_unreadable",
+    "unknown_encrypted": "encrypted_body_unreadable",
+    "smime_compressed": "smime_compressed_unreadable",
+    "smime_unreadable": "smime_opaque_unreadable",
+    "openpgp_inline": "inline_pgp_encrypted",
+    "amp_only": "amp_only_no_static_fallback",
+}
+_OMISSION_MESSAGES = {
+    "encrypted_body_unreadable": (
+        "encrypted part(s) were not decrypted; "
+        "when recoverable, the original ciphertext is kept as an attachment"
+    ),
+    "smime_opaque_unreadable": (
+        "S/MIME package(s) could not be read as a signed message; "
+        "when recoverable, the original bytes are kept as an attachment"
+    ),
+    "smime_compressed_unreadable": (
+        "compressed S/MIME part(s) were not decompressed; "
+        "when recoverable, the original bytes are kept as an attachment"
+    ),
+    "amp_only_no_static_fallback": (
+        "AMP HTML part(s) had no static HTML or plain-text body to show; "
+        "when recoverable, the original AMP is kept as an attachment"
+    ),
+    "inline_pgp_encrypted": "plain-text body part(s) hold only an inline OpenPGP message, which was not decrypted",
+}
+
+
+def _leaf_is_visible(leaf: OutlineLeaf, options: ConvertOptions, *, preserve_cid_images: bool) -> bool:
+    """Whether anything of a piece of content is shown with these options, were it shown on its own."""
+    if leaf.kind == "other":
+        return True
+    if leaf.kind == "plain":
+        return _has_visible_text(clean_text(leaf.text, context="body") if options.strip_hidden_text else leaf.text)
+    return _shows_html(leaf.text, options, preserve_cid_images=preserve_cid_images)[0]
+
+
+def _shows_html(
+    html: str, options: ConvertOptions, *, preserve_cid_images: bool, standalone: bool = False,
+) -> tuple[bool, list[StrippedImage], set[str]]:
+    """Whether a reader sees anything of an HTML body with these options, and what the image filter found."""
+    if not html.strip():
+        return False, [], set()
+    stats = HiddenTextStats() if options.strip_hidden_text else None  # Counted where the body is filtered.
+    filtered, stripped, remaining = _filter_body_html(html, options, stats, preserve_cid_images=preserve_cid_images)
+    cleaned = sanitize_html(filtered)
+    if stats is not None:
+        cleaned = _clean_sanitized_html(cleaned, None)
+    visible = _visible_html_content(filtered, cleaned, strip_hidden=stats is not None)[0]
+    if not visible and standalone and "<hr" in cleaned.lower():
+        try:
+            visible = bool(html_to_markdown(cleaned, already_sanitized=True).markdown.strip())
+        except RuntimeError:
+            visible = False
+    return visible, stripped, remaining
+
+
+def _with_rendered_security(
+    parsed: ParsedEmail,
+    options: ConvertOptions,
+    *,
+    html_visible: bool,
+    plain_parts: Sequence[str],
+    preserve_cid_images: bool,
+    removed_cids: Collection[str] = (),
+) -> ParsedEmail:
+    """``parsed`` with the scopes, AMP fallback and notices that match the body as rendered.
+
+    ``plain_parts`` holds each plain-text part in the rendered body, and
+    ``html_visible`` tells whether it also shows HTML. The attachments with one of
+    ``removed_cids`` were removed with the images that named them.
+    """
+    visible_plain = [part for part in plain_parts if _has_visible_text(part)]
+    armored = sum(
+        is_inline_pgp_message(clean_text(part, context="body") if options.strip_hidden_text else part)
+        for part in visible_plain
+    )
+    outline = parsed.security_outline
+    if outline is None and not armored and not parsed.security_parts:
+        return parsed
+    amp_info = parsed.amp_info
+    # Inline armor is found again below, in the text that was rendered.
+    security = [part for part in parsed.security_parts if part.wrapper != "inline_armor"]
+    notices = [notice for notice in parsed.omission_notices if notice.kind != "openpgp_inline"]
+    if outline is not None:
+        leaves = outline.leaves
+        seen: dict[int, bool] = {}
+
+        def is_removed(leaf: OutlineLeaf) -> bool:
+            return bool(removed_cids and leaf.content_id) and (
+                clean_identifier(leaf.content_id) if options.strip_hidden_text else leaf.content_id
+            ) in removed_cids
+
+        def visible(index: int) -> bool:
+            if index not in seen:
+                leaf = leaves[index]
+                seen[index] = not is_removed(leaf) and _leaf_is_visible(
+                    leaf, options, preserve_cid_images=preserve_cid_images,
+                )
+            return seen[index]
+
+        scopes = resolved_scopes(outline.covers, len(leaves), visible)
+        security = [replace(part, scope=scope) for part, scope in zip(security, scopes, strict=True)]
+        notices, fallbacks = resolved_amp(
+            outline, visible, "html" if html_visible else "plain" if visible_plain else "none",
+        )
+        if amp_info is not None and fallbacks:
+            amp_info = replace(amp_info, fallback=fallbacks[0])
+        other_content = any(leaf.kind == "other" and visible(index) for index, leaf in enumerate(leaves))
+    else:
+        other_content = bool(parsed.attachments)
+    sole = len(visible_plain) == 1 and not html_visible and not other_content
+    for _ in range(armored):
+        security.append(SecurityPart(
+            "openpgp", "encrypted", "message" if sole else "part", wrapper="inline_armor", readable=False,
+        ))
+        notices.append(OmissionNotice("openpgp_inline"))
+    return replace(
+        parsed, security_parts=security, amp_info=amp_info, omission_notices=notices, _source_resolved=True,
+    )
+
+
+def security_as_rendered(parsed: ParsedEmail) -> None:
+    """Fill in the security, AMP and omission fields of ``parsed`` as the default options render it.
+
+    A conversion finds them again for its own options. Nothing is rendered here.
+    """
+    options = ConvertOptions()
+    all_plain_parts: Sequence[str] = parsed.text_body_parts or (parsed.text_body,)
+    fallback_parts: Sequence[str] = all_plain_parts
+    if parsed.fallback_text_body is not None:
+        fallback_parts = parsed.fallback_text_body_parts or (parsed.fallback_text_body,)
+    html_visible = False
+    stripped_images: list[StrippedImage] = []
+    remaining: set[str] = set()
+    if _needs_segment_resolution(parsed.sequential_body_segments, options):
+        sequential = _resolve_sequential_body(parsed, options, HiddenTextStats(), preserve_cid_images=False)
+        html_visible, plain_parts = sequential.visible_html, sequential.plain_parts
+        stripped_images, remaining = sequential.stripped_images, sequential.remaining_cids
+    elif parsed.selected_body_kind == "html":
+        html_visible, stripped_images, remaining = _shows_html(
+            parsed.html_body or "", options, preserve_cid_images=False, standalone=True,
+        )
+        plain_parts = () if html_visible else fallback_parts
+    elif parsed.empty_html_alternative:
+        plain_parts = fallback_parts
+    else:
+        plain_parts = all_plain_parts
+    plain_parts = [clean_text(part, context="body") for part in plain_parts]
+    stripped_cids, remaining_cids = _stripped_content_ids(parsed, stripped_images, remaining)
+    stripped_cids = {clean_identifier(cid) for cid in stripped_cids - remaining_cids}
+    as_cleaned = _clean_content_ids(parsed) if stripped_cids else parsed
+    if stripped_cids:
+        as_cleaned = _exclude_stripped_inline_attachments(as_cleaned, stripped_cids=stripped_cids)
+    rendered = _with_rendered_security(
+        as_cleaned, options, html_visible=html_visible, plain_parts=plain_parts, preserve_cid_images=False,
+        removed_cids=_removable_cids(as_cleaned, stripped_cids),
+    )
+    parsed.security_parts = rendered.security_parts
+    parsed.amp_info = rendered.amp_info
+    parsed.omission_notices = rendered.omission_notices
+
+
+def _omission_codes(parsed: ParsedEmail) -> Counter[str]:
+    return Counter(_OMISSION_WARNINGS[notice.kind] for notice in parsed.omission_notices)
+
+
+def _omission_warnings(codes: Counter[str], *, attached: bool = False) -> list[dict[str, str]]:
+    """One warning per code, counting the omissions of the message or of its attached messages."""
+    where = "in attached messages: " if attached else ""
+    return [
+        {"code": code, "message": f"{where}{count} {_OMISSION_MESSAGES[code]}", "severity": "warning"}
+        for code, count in codes.items()
+    ]
 
 
 def _build_pipeline_snapshot(
@@ -2126,6 +2350,16 @@ def _build_pipeline_snapshot(
                 sender=cleaned_sender,
                 _source_resolved=True,
             )
+        if any(part.micalg for part in parsed.security_parts):
+            parsed = replace(
+                parsed,
+                security_parts=[
+                    replace(part, micalg=clean_text(part.micalg, hidden_text_stats, context="header"))
+                    if part.micalg else part
+                    for part in parsed.security_parts
+                ],
+                _source_resolved=True,
+            )
         if parsed.source_metadata:
             parsed = replace(
                 parsed,
@@ -2139,19 +2373,8 @@ def _build_pipeline_snapshot(
     # the right part while unresolved stripped references never acquire a match
     # after identifier cleaning.
     content_ids = _message_content_ids(parsed)
-    remaining_cids = {
-        resolved
-        for target in remaining_cids
-        if (resolved := _content_id_for(target, content_ids)) in content_ids
-    }
-    stripped_cids = {
-        resolved
-        for s in stripped_images
-        if (target := cid_url_target(s.reference)) is not None
-        and (resolved := _content_id_for(target, content_ids)) in content_ids
-    }
+    stripped_cids, remaining_cids = _stripped_content_ids(parsed, stripped_images, remaining_cids)
     if stripped_cids and filtered_html_body:
-        # Filtering removes image occurrences, not necessarily the whole asset.
         # A body image may share a CID with a removed signature image.
         stripped_cids -= remaining_cids
 
@@ -2177,7 +2400,9 @@ def _build_pipeline_snapshot(
             stripped_cids = {clean_identifier(cid) for cid in stripped_cids} - {
                 clean_identifier(cid) for cid in remaining_cids
             }
+    removed_cids: set[str] = set()
     if stripped_cids and not preserve_stripped_inline_attachments:
+        removed_cids = _removable_cids(parsed, stripped_cids)
         parsed = _exclude_stripped_inline_attachments(parsed, stripped_cids=stripped_cids)
     if sequential is not None:
         sanitized_html_body = sequential.html
@@ -2198,6 +2423,26 @@ def _build_pipeline_snapshot(
     # A body that is only one pre of text is a plain-text message in an HTML
     # wrapper: it takes the plain-text path below, given the pre text.
     render_html_body = parsed.selected_body_kind == "html" and sequential_plain_text is None
+    # Each plain-text part in the rendered body, and whether that shows HTML too.
+    all_plain_parts = parsed.text_body_parts or (parsed.text_body,)
+    plain_parts: Sequence[str] = ()
+    if sequential is not None:
+        plain_parts = sequential.plain_parts
+    elif render_html_body:
+        plain_parts = [segment.text for segment in parsed.sequential_body_segments if segment.kind == "plain"]
+    else:
+        plain_parts = all_plain_parts
+    html_visible = sequential.visible_html if sequential is not None else render_html_body
+    if html_visible and sequential is None and plain_parts and (
+        parsed.security_outline is not None or any(map(is_inline_pgp_message, plain_parts))
+    ):
+        # The body was composed of HTML and plain parts, and the plain ones alone may be left of it.
+        html_visible = any(
+            segment.kind == "html" and _shows_html(
+                segment.text, options, preserve_cid_images=preserve_cid_images,
+            )[0]
+            for segment in parsed.sequential_body_segments
+        )
     pre_text = pre_only_text(sanitized_html_body or "") if render_html_body else None
 
     if render_html_body and pre_text is None:
@@ -2229,6 +2474,10 @@ def _build_pipeline_snapshot(
         quote_patterns: set[str] = set()
         fallback_plain_text = (
             parsed.fallback_text_body if parsed.fallback_text_body is not None else parsed.text_body
+        )
+        fallback_plain_parts = (
+            parsed.fallback_text_body_parts or (parsed.fallback_text_body,)
+            if parsed.fallback_text_body is not None else all_plain_parts
         )
         text_for_threading = parsed.text_body
         threading_source_kind = "plain"
@@ -2328,6 +2577,9 @@ def _build_pipeline_snapshot(
                         html_repair_available=html_repair_available,
                     )
                 text_for_threading = panic_plain_text
+                html_visible = False
+                if panic_plain_text == parsed.text_body:
+                    plain_parts = all_plain_parts
                 raw_html = sanitized_for_fallback if options.include_raw_html else None
                 client_hint = "generic"
                 confidence = "low"
@@ -2361,6 +2613,7 @@ def _build_pipeline_snapshot(
                     # exists. Preserve fallback compatibility while explicitly
                     # reporting the rendered-source substitution.
                     text_for_threading = fallback_plain_text
+                    html_visible, plain_parts = False, fallback_plain_parts
                     threading_source_kind = "plain"
                     segmentation_path = "plain_fallback"
                     client_hint = "generic"
@@ -2379,6 +2632,7 @@ def _build_pipeline_snapshot(
             # only text/html part; render only the selected branch's plain
             # fallback (never an unselected alternative branch).
             diagnostics_selected_body = "html"
+            plain_parts = fallback_plain_parts
             if fallback_plain_text.strip():
                 text_for_threading = fallback_plain_text
                 segmentation_path = "plain_fallback"
@@ -2447,11 +2701,25 @@ def _build_pipeline_snapshot(
                 selected_body=diagnostics_selected_body,
             )
 
+    if html_visible and not any(_has_visible_text(zone.content) for zone in threaded.zones):
+        html_visible = False
+    parsed = _with_rendered_security(
+        parsed, options, html_visible=html_visible, plain_parts=plain_parts, preserve_cid_images=preserve_cid_images,
+        removed_cids=removed_cids,
+    )
+
     calendar = CalendarExtraction()
     if not options.no_calendar_summary:
         calendar = extract_calendar_events(parsed.calendar_parts, hidden_text_stats=hidden_text_stats)
         calendar.oversized_parts += parsed.oversized_calendar_parts
 
+    # The attachments are final here, so the names a rendered text refers to are too.
+    is_outer = _reports is None
+    if _reports is None:
+        names = _AttachmentNames(
+            parsed.attachment_parts if include_attachment_payloads else None, listed=parsed.attachments,
+        )
+        _reports = _ReportContext(ReportBudget(), names)
     rendered = render_markdown(
         parsed,
         threaded,
@@ -2461,9 +2729,12 @@ def _build_pipeline_snapshot(
         include_raw_html=options.include_raw_html,
         raw_html=raw_html,
         options=options,
+        attachment_name=_kept_name_reader(_reports, hidden_text_stats),
     )
     calendar_sections, calendar_section_cut = render_calendar_sections(calendar.events, rendered.body)
-    added_warnings: list[dict[str, str]] = []
+    added_warnings: list[dict[str, str]] = _omission_warnings(_omission_codes(parsed))
+    if parsed.omission_notices and diagnostics is not None:
+        diagnostics["confidence"] = "low"
     if calendar.oversized_parts:
         added_warnings.append(_calendar_summary_skipped_warning(calendar.oversized_parts))
     if calendar.unreadable_dates:
@@ -2485,11 +2756,7 @@ def _build_pipeline_snapshot(
 
     # Event descriptions, attached messages and report parts render after
     # everything derived from the outer body, so their text never takes part in the outer message's
-    # attachment retention or reference checks. The attachments are final here.
-    is_outer = _reports is None
-    if _reports is None:
-        names = _AttachmentNames(parsed.attachment_parts if include_attachment_payloads else None)
-        _reports = _ReportContext(ReportBudget(), names)
+    # attachment retention or reference checks.
     if _source_display_name is not None:
         rendered.front_matter["source"] = _source_display_name or "message"
     attached_sections = _attached_message_sections(source, options, parsed, hidden_text_stats, _reports)
@@ -2500,6 +2767,15 @@ def _build_pipeline_snapshot(
         summary_warnings.append(
             _attached_empty_visible_html_fallback_warning(_reports.attached_empty_html_fallbacks[0])
         )
+        diagnostics["warnings"] = summary_warnings
+        diagnostics["confidence"] = "low"
+        diagnostics["state"] = _quality_state(confidence="low", warnings=summary_warnings)
+
+    if is_outer and diagnostics is not None and _reports.attached_omissions:
+        summary_warnings = [
+            *(diagnostics.get("warnings") or []),
+            *_omission_warnings(_reports.attached_omissions, attached=True),
+        ]
         diagnostics["warnings"] = summary_warnings
         diagnostics["confidence"] = "low"
         diagnostics["state"] = _quality_state(confidence="low", warnings=summary_warnings)
@@ -2543,28 +2819,39 @@ def _build_pipeline_snapshot(
 class _AttachmentNames:
     """The name under which each attachment of the outer message is kept.
 
-    In a bundle (``parts`` given) that is the file ``_write_attachment_parts``
-    writes for the part, collision suffix included; otherwise the listed name.
-    An entry is matched by type, name and content, each one used once.
+    With ``parts`` given, that is the file ``_write_attachment_parts`` writes for
+    the part in a bundle, collision suffix included, or None when none of them is
+    the attachment; otherwise the name among those ``listed``. An entry is matched
+    by type, name and content, each one used once.
     """
 
-    def __init__(self, parts: list[AttachmentPart] | None) -> None:
+    def __init__(self, parts: list[AttachmentPart] | None, *, listed: Sequence[str] = ()) -> None:
         self._parts = parts
         self._files = _planned_attachment_names([part.filename for part in parts]) if parts else []
+        self._kept = frozenset(listed if parts is None else self._files)
+        self._by_name: dict[tuple[str, str], list[int]] | None = None
         self._unused: dict[tuple[str, str], dict[bytes, deque[int]]] = {}
 
-    def __call__(self, ref: AttachmentRef) -> str:
-        if not self._parts:
+    def is_kept(self, name: str) -> bool:
+        """Whether an attachment of this name is kept, whichever it is."""
+        return name in self._kept
+
+    def __call__(self, ref: AttachmentRef) -> str | None:
+        if self._parts is None:
             return ref.filename
+        if self._by_name is None:
+            self._by_name = {}
+            for index, part in enumerate(self._parts):
+                self._by_name.setdefault((part.content_type, part.filename), []).append(index)
         key = (ref.content_type, ref.filename)
         unused = self._unused.get(key)
         if unused is None:
+            # Only the parts that can be meant are hashed.
             unused = self._unused[key] = {}
-            for index, part in enumerate(self._parts):
-                if (part.content_type, part.filename) == key:
-                    unused.setdefault(hashlib.sha256(part.payload).digest(), deque()).append(index)
+            for index in self._by_name.get(key, ()):
+                unused.setdefault(hashlib.sha256(self._parts[index].payload).digest(), deque()).append(index)
         indexes = unused.get(ref.digest)
-        return self._files[indexes.popleft()] if indexes else ref.filename
+        return self._files[indexes.popleft()] if indexes else None
 
 
 @dataclass(slots=True)
@@ -2579,6 +2866,32 @@ class _ReportContext:
     names: _AttachmentNames
     enclosing: str | None = None
     attached_empty_html_fallbacks: list[int] = field(default_factory=lambda: [0])
+    # Warning codes of what the attached messages shown did not show.
+    attached_omissions: Counter[str] = field(default_factory=Counter)
+
+
+def _kept_name_reader(
+    reports: _ReportContext, hidden_text_stats: HiddenTextStats | None,
+) -> Callable[[AttachmentRef], str | None]:
+    """Reads the name an attachment is kept under, once for each of them, without hidden text.
+
+    Inside an attached message that is the attachment holding the whole message.
+    None when it is not kept, or when its name without hidden text is that of
+    another file.
+    """
+    known: dict[int, str | None] = {}
+
+    def kept_name(ref: AttachmentRef) -> str | None:
+        if id(ref) not in known:
+            name = reports.enclosing or reports.names(ref)
+            if hidden_text_stats is not None and name is not None:
+                cleaned = clean_text(name, hidden_text_stats, context="header")
+                if cleaned != name:
+                    name = None if not cleaned or reports.names.is_kept(cleaned) else cleaned
+            known[id(ref)] = name
+        return known[id(ref)]
+
+    return kept_name
 
 
 def _attached_message_sections(
@@ -2606,7 +2919,7 @@ def _attached_message_sections(
         for part in by_position.get(position, ()):
             if not reports.budget.has_room():
                 break
-            name = reports.enclosing or reports.names(part.attachment_ref())
+            name = reports.enclosing or reports.names(part.attachment_ref()) or part.filename
             report = render_report_section(
                 part, reports.budget, hidden_text_stats=hidden_text_stats, attachment_name=name,
             )
@@ -2617,7 +2930,7 @@ def _attached_message_sections(
         embedded = embedded_messages[position]
         enclosing = reports.enclosing
         if enclosing is None:
-            enclosing = reports.names(embedded.attachment_ref) if embedded.attachment_ref else ""
+            enclosing = reports.names(embedded.attachment_ref) if embedded.attachment_ref else None
         section = _attached_message_section(
             source, options, embedded, hidden_text_stats, replace(reports, enclosing=enclosing or None),
         )
@@ -2636,6 +2949,7 @@ def _attached_message_section(
     budget = reports.budget
     left = budget.sections, budget.text_bytes
     prev_fallbacks = reports.attached_empty_html_fallbacks[0]
+    prev_omissions = reports.attached_omissions.copy()
     try:
         _result, inner, rendered, diagnostics, _threaded = _build_pipeline_snapshot(
             source,
@@ -2656,7 +2970,10 @@ def _attached_message_section(
         # Report text and fallback counts of a message that is not shown are not charged.
         budget.sections, budget.text_bytes = left
         reports.attached_empty_html_fallbacks[0] = prev_fallbacks
+        reports.attached_omissions.clear()
+        reports.attached_omissions.update(prev_omissions)
         return None
+    reports.attached_omissions.update(_omission_codes(inner))
     if diagnostics is not None:
         # An HTML failure can take over fallback_used; the warning still says so.
         code = "empty_visible_html_plain_text_fallback"

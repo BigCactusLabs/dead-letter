@@ -117,7 +117,7 @@ Rules:
 - Retained extracted attachments and calendar files are written under `attachments/` when present. Inline signature/tracking assets stripped from the rendered output are omitted; other inline assets are written even when the body does not reference them.
 - Attachment filenames come from the declared filename with its RFC 2047 encoded words, alone or beside other text, or its RFC 2231 encoding decoded once, for every kind of part; decoded text that itself looks like an encoded word is kept as text.
 - Attachment filenames are normalized to safe basenames before writing, on every platform: directory segments and a drive prefix (`D:`) are stripped; `<>:"|?*`, control characters, line and paragraph separators (U+2028, U+2029) and bidirectional controls (U+061C, U+200E, U+200F, U+202A–U+202E, U+2066–U+2069) and Unicode Tag characters (U+E0000–U+E007F) become `_` whatever `strip_hidden_text` is set to; variation-selector smuggling characters (VS1–VS15 `U+FE00–U+FE0E`, VS17–VS256 `U+E0100–U+E01EF`, Mongolian FVS `U+180B–U+180D`, `U+180F`) and zero-width/default-ignorable format controls (`U+200B`, `U+2060–U+2064`, `U+FEFF`, `U+FFF9–U+FFFB`, etc.) are stripped while emoji `ZWJ` (`U+200D`), emoji `VS16` (`U+FE0F`), `ZWNJ` (`U+200C`), and soft hyphen (`U+00AD`) are preserved; leading spaces and trailing dots and spaces are removed; a reserved Windows device name (`CON`, `NUL.txt`, `COM1`, `CONIN$`, …) gets a `_` prefix; a name with nothing usable left becomes `attachment`. A normalized name, including any `_` device prefix, is at most 240 UTF-8 bytes: a longer one is shortened at a character boundary, retaining the final extension and leaving room for collision suffixes such as `-2`; if the extension alone cannot fit beside one stem character, the extension is also shortened. The same name is used in front matter, the inline-image CID map and the written file. At write time, a name that is not a single plain path component under both native and Windows rules (drive, root, separator, `:`, `.` or `..`) is written as `attachment` with the usual collision suffix.
-- Every unnamed `text/*` part other than `text/plain` and `text/html` (no filename, no Content-ID, no `attachment` disposition) ends in one place. When the message has no plain or HTML text, the part is rendered as the body, and several such parts are separated by one blank line. When it is a direct child of a `multipart/alternative` that also shows a body, it is another rendition of that body and is not listed, whatever its subtype. The alternative shows a body when every `text/html` body part in it has something to show or, without a `text/html` body part, when at least one `text/plain` body part does. White space, comments, `head`, `style`, `script` and hidden HTML text (whatever `strip_hidden_text` is set to) do not count as something to show; an image does. In every other case it is an attachment. An unnamed part of another type, such as `application/json`, is listed as an attachment, and without plain or HTML text it is also rendered as the body when it is readable text: its bytes decode without error in the declared charset (UTF-8 when none is declared or it is unknown) and hold no control characters other than tab, line feed, carriage return and form feed. Otherwise it is left out of the body, which can then be empty. Some other parts keep a message from using these parts as its body at all, such as a calendar part, a `message/*` part or a named inline `text/plain` or `text/html` part: the body is then empty and they are only attachments. An unreadable part is still rendered when no attachment is listed for it, when its payload cannot be decoded, or when the parsers disagree on the message structure. No attachment is listed for a part of an attached message that is base64-encoded or found only after the closing boundary, or for a part found only after the closing boundary of an attached message. Parts recovered after the closing boundary of the message itself follow the same rules as the parts before it; so do those recovered from a multipart whose own boundary closed the one around it, except that such a text part, when not the body, is always an attachment. When the two parsers read a recovered multipart differently, a part that only one of them finds is kept too, unless a part with the same type, name, Content-ID and bytes is already listed for that recovered multipart. The parts of an attached message follow the same rule there, and those not rendered in its section are listed for the outer message too, unless the attached message is base64-encoded or no attachment is listed for them as above. These unnamed parts are then kept in the saved file of the attached message. A part of an attached message sent as quoted-printable can be both rendered there and listed. `text/calendar` parts are always listed, and an unnamed `text/rtf` part is always an attachment.
+- Every unnamed `text/*` part other than `text/plain` and `text/html` (no filename, no Content-ID, no `attachment` disposition) ends in one place. When the message has no plain or HTML text, the part is rendered as the body, and several such parts are separated by one blank line. When it is a direct child of a `multipart/alternative` that also shows a body, it is another rendition of that body and is not listed, whatever its subtype, except `text/x-amp-html`, which is always [an attachment](#signed-encrypted-and-amp-messages) and never the body. The alternative shows a body when every `text/html` body part in it has something to show or, without a `text/html` body part, when at least one `text/plain` body part does. White space, comments, `head`, `style`, `script` and hidden HTML text (whatever `strip_hidden_text` is set to) do not count as something to show; an image does. In every other case it is an attachment. An unnamed part of another type, such as `application/json`, is listed as an attachment, and without plain or HTML text it is also rendered as the body when it is readable text: its bytes decode without error in the declared charset (UTF-8 when none is declared or it is unknown) and hold no control characters other than tab, line feed, carriage return and form feed. Otherwise it is left out of the body, which can then be empty. Some other parts keep a message from using these parts as its body at all, such as a calendar part, a `message/*` part or a named inline `text/plain` or `text/html` part: the body is then empty and they are only attachments. An unreadable part is still rendered when no attachment is listed for it, when its payload cannot be decoded, or when the parsers disagree on the message structure. No attachment is listed for a part of an attached message that is base64-encoded or found only after the closing boundary, or for a part found only after the closing boundary of an attached message. Parts recovered after the closing boundary of the message itself follow the same rules as the parts before it; so do those recovered from a multipart whose own boundary closed the one around it, except that such a text part, when not the body, is always an attachment. When the two parsers read a recovered multipart differently, a part that only one of them finds is kept too, unless a part with the same type, name, Content-ID and bytes is already listed for that recovered multipart. The parts of an attached message follow the same rule there, and those not rendered in its section are listed for the outer message too, unless the attached message is base64-encoded or no attachment is listed for them as above. These unnamed parts are then kept in the saved file of the attached message. A part of an attached message sent as quoted-printable can be both rendered there and listed. `text/calendar` parts are always listed, and an unnamed `text/rtf` part is always an attachment.
 - Ordinary attachments without filenames use `attachment-N.ext`. An unnamed inline part, or an unnamed Content-ID part with no disposition, uses `inline-N.ext`. Attachments follow MIME order when the parsers agree; otherwise they keep mail-parser's attachment order and additional recovered files are appended. N is the one-based position in the MIME tree, counting the root and multipart containers, or the one-based position in the fallback attachment list when the trees disagree or tree metadata is unavailable. Extensions come from a fixed content-type table, with `.bin` for unknown types. Forwarded messages, report parts, returned headers and other `message/*` parts use the naming rules below.
 - A named attachment with an empty payload is written as a zero-byte file. A metadata-only part with no payload creates no file. A text attachment whose declared charset cannot encode it (unknown, non-text, `punycode`, `idna`, `undefined`) is written as UTF-8. Recoverable base64 attachments are written even when padding is missing. Separately padded base64 chunks are decoded in sequence. If non-whitespace data after a terminator cannot be decoded as another complete padded chunk, the bundle keeps the decoded prefix and reports a `mime_defect` for that attachment. When an attachment payload cannot be recovered, bundle diagnostics report a `mime_defect` and count it as referenced but omit it from the retained count and attachment files. A successful bundle with `source_handling="delete"` also reports `attachment_discarded_with_source_deleted` in this case.
 - An embedded `message/rfc822` or `message/global` part (e.g. Outlook/Apple Mail "Forward as Attachment") is recorded as an attachment with its declared MIME type; its filename is the part's own filename if present, else the embedded message's slugified `Subject` plus `.eml`, else `forwarded-message.eml`. Delivery, disposition and feedback reports (`message/delivery-status`, `message/global-delivery-status`, `message/disposition-notification`, `message/global-disposition-notification`, `message/feedback-report`), returned headers (`text/rfc822-headers`, `message/global-headers`), fragments (`message/partial`), external-body descriptors (`message/external-body`, never fetched or resolved) and any other `message/*` parts are also recorded as attachments with their declared MIME types and decoded original wire bytes; without a declared filename they use `delivery-status.txt`, `disposition-notification.txt`, `feedback-report.txt`, `original-headers.txt`, `message-fragment.txt`, `external-body.txt`, or `message-part.txt`. Base64 and quoted-printable transfer encodings are decoded before writing, so payloads are not double-encoded copies. None of these isolated parts ever replaces or leaks into the outer body, including inside `multipart/digest` or recovered malformed boundaries.
@@ -134,6 +134,111 @@ Rules:
 - In `dry_run=True`, planned bundle paths are returned but no bundle directory, attachments, markdown, or source moves/copies/deletes are performed.
 - If bundle creation fails after filesystem work has started, any partial bundle directory is removed.
 - If the source file is missing at conversion time, conversion returns a failed `BundleResult` instead of raising.
+
+### Signed, encrypted and AMP messages
+
+S/MIME (RFC 8551), OpenPGP/MIME (RFC 3156) and AMP for Email parts are
+recognized from the MIME structure and, for S/MIME, from the CMS content type
+inside the package. **No signature is ever verified, and nothing is decrypted or
+decompressed.** The front matter `verification` value is always `not_performed`;
+it says nothing about whether a signature is good. Treat signed mail as untrusted
+like any other.
+
+| Part | Body | `security` / `amp` | Attachment (exact decoded bytes) |
+| --- | --- | --- | --- |
+| `multipart/signed` | the signed part, as usual | `kind: signed`, with `micalg` when declared | the signature, `smime.p7s` or `signature.asc` |
+| `application/pkcs7-mime` opaque signature (`signed-data`) | the MIME message inside it, as usual | `kind: signed`, `wrapper: opaque_cms` | the package, and the attachments inside it |
+| the same, unreadable or detached from its content | omission notice | as above with `readable: false` | the package |
+| S/MIME `enveloped-data` or `authEnveloped-data` | omission notice | `kind: encrypted`, `readable: false` | the package |
+| S/MIME `compressed-data` | omission notice | `kind: compressed`, `readable: false` | the package |
+| S/MIME certificates only | unchanged | `kind: certs_only` | the package |
+| S/MIME package of unknown type | omission notice | `kind: indeterminate`, `readable: false` | the package |
+| `multipart/encrypted` (OpenPGP) | omission notice; never the control part or the armor | `kind: encrypted`, `readable: false` | `pgp-version.txt` (control part) and `encrypted.asc` (ciphertext) |
+| `text/plain` that is one armored OpenPGP message | the armor as received, and a notice | `kind: encrypted`, `wrapper: inline_armor`, `readable: false` | none |
+| `text/x-amp-html` with a static body | the static HTML or plain-text body | `amp`: `fallback: html` or `plain` | `amp-message.amp.html` |
+| `text/x-amp-html` without one | omission notice | `amp`: `fallback: none` | `amp-message.amp.html` |
+
+- Front matter `security` is a list with one entry per layer, outermost first.
+  `scheme` is `smime`, `openpgp` or `unknown`. `scope` is `message` when the layer
+  covers the whole content of the message, and `part` when it is one part among
+  others, such as a signed part followed by a mailing-list footer, an attachment or
+  another encrypted part, also one whose ciphertext is missing: content outside the
+  part is then not covered. Body text counts only when the options in use leave
+  something of it to show, so a footer that is hidden HTML changes the scope only
+  with `strip_hidden_text=False`. An attachment removed with a signature image does
+  not count.
+  `malformed: true` marks a structure that breaks its standard, such as a
+  `multipart/signed` or `multipart/encrypted` without the required `protocol`
+  parameter. Security and AMP parts inside a malformed one are classified on their
+  own. An unknown `protocol` is well formed when the second part has that type; the
+  part is then kept as an attachment, `signature.bin` when unnamed, and never shown.
+  A `protocol` that names body text, a multipart, a message, a calendar or another
+  type of this table is malformed, and the second part is read like any other.
+  Messages without such parts have no `security` key.
+- `amp` is a mapping with `present`, `fallback` and `attachment`. `fallback` is the
+  kind of static body that was rendered: `plain` also when the HTML had nothing
+  visible and the plain-text alternative took its place, and `none` when nothing
+  visible was left. Only the `multipart/alternative` around the AMP part counts, if
+  there is one, so a footer beside it is no fallback. `attachment` is null when no
+  attachment holds the part.
+- The file names above are used only when a part declares none. In a bundle,
+  notices and `amp.attachment` give the name of the written file, collision suffix
+  included. Characters that `strip_hidden_text` removes from header values, such as
+  a soft hyphen, are always removed from the name of a security or AMP part; if that
+  makes it the name of another attachment, it gets a suffix such as `-2`.
+- Removing a signature image never removes the attachment of a security or AMP
+  part, even when the image refers to its Content-ID.
+- An omission notice is fixed text on its own paragraph after the body, such as
+  ``*[Encrypted S/MIME content omitted; original ciphertext preserved in attachment `smime.p7m`]*``.
+  Cleartext beside the part is kept. The only text in it from the message is the
+  attachment name, as a code span. A notice names an attachment only when that
+  attachment holds the ciphertext, package or AMP itself. Otherwise it is the first
+  clause alone, such as `*[Encrypted OpenPGP/MIME content omitted]*`: for a part
+  whose base64 cannot be decoded (also a `mime_defect`), or for an OpenPGP control
+  part without ciphertext.
+- The content type inside an S/MIME package wins over its `smime-type` parameter.
+  A contradiction is a `mime_defect`. The parameter is used only when the package
+  cannot be parsed.
+- An opaque signature is unwrapped only from a complete CMS `SignedData` (RFC 5652,
+  section 5.1) holding a MIME message of at most 64 MiB, at most 3 deep. Missing,
+  repeated or extra fields make it unreadable, and so do a `version` other than 1, 3,
+  4 or 5 and a `digestAlgorithms` or `signerInfos` that is not a set of complete
+  sequences. Only that framing is checked, never a signature. A signed file, such as
+  `contract.pdf.p7m`, is not a message: it stays an attachment, with a notice. A
+  `SignedData` without content is `certs_only` only when it also has no
+  `signerInfos`; with any, it is the detached signature of content it does not hold,
+  and is unreadable.
+- OpenPGP ciphertext is recognized by its type and place: `application/octet-stream`
+  in `multipart/encrypted` or directly after an `application/pgp-encrypted` part. A
+  part of another type counts only when all of its text is one armored message, and
+  a text part is a control part only when it holds `Version: 1` and nothing but
+  blank or `Comment:` lines. A text part is a signature only when it is one armored
+  signature block, from its first line to its last. Such text is read in its declared
+  charset, with or without a byte order mark, and the attachment keeps the bytes as
+  sent. Text that mentions any of these is shown as usual.
+- An armored `text/plain` part is also reported when it is shown in place of HTML
+  without anything visible, and not when another alternative is shown instead.
+- Parts found after the closing boundary of the message, or in a multipart whose
+  boundary is not ASCII or closes the multipart around it, are classified by the same
+  rules, with a `mime_defect`. The bytes of the parts beside it never change. A signed
+  or encrypted multipart that had to be put together this way is `malformed`. It takes
+  in only what it lacks: all parts after a complete one are outside of it. A
+  security or AMP part in a structure that cannot be repaired is never body text
+  either. A multipart that cannot be split at all and holds such parts is kept whole
+  as the attachment `unreadable-part.txt`, which the notices then name.
+- An attached `message/rfc822` is read on its own. Its notices appear in its own
+  section and name the attachment that holds the whole attached message, and its
+  layers are never in the outer `security`. Attachments inside an opaque signature
+  of an attached message stay in the saved package.
+- With `strip_hidden_text=True`, hidden characters are removed from `micalg` and
+  from the name of an attached message in the notices, and counted in
+  `stripped_hidden_text`. If the name is then that of another attachment, the notice
+  names none.
+- `ParsedEmail.security_parts`, `ParsedEmail.amp_info` and
+  `ParsedEmail.omission_notices` hold the same information, as the default options
+  render the message.
+
+Warnings are listed in [Quality Diagnostics](quality-diagnostics.md#warning-categories).
 
 ### Apple Mail `.emlx` files
 

@@ -530,7 +530,7 @@ def _text_part(subtype: str, payload: bytes, extra: bytes = b"") -> bytes:
         ("vcard", b"", "attachment-3.vcf"),
         ("x-vcard", b"", "attachment-3.vcf"),
         ("markdown", b"", "attachment-3.md"),
-        ("x-amp-html", b"", "attachment-3.bin"),
+        ("x-amp-html", b"", "amp-message.amp.html"),
         ("x-unknown-subtype", b"", "attachment-3.bin"),
     ],
 )
@@ -555,7 +555,7 @@ def test_unnamed_text_part_is_written_as_decoded_bytes(tmp_path, encoding):
     assert [p.read_bytes() for p in result.attachments] == [_CSV]
 
 
-@pytest.mark.parametrize("subtype", ["x-amp-html", "watch-html", "enriched", "markdown", "csv", "x-new"])
+@pytest.mark.parametrize("subtype", ["x-rendition", "watch-html", "enriched", "markdown", "csv", "x-new"])
 @pytest.mark.parametrize("nested", [False, True])
 def test_text_rendition_of_a_shown_body_stays_unlisted(tmp_path, subtype, nested):
     body_part = b"Content-Type: text/html\r\n\r\n<p>Cover note.</p>"
@@ -1133,7 +1133,9 @@ _HTML_EMPTY = _html(b"<!-- empty -->")
         ((_CSV_TEXT, _HTML_EMPTY, _HTML_FIRST), True),
         ((_plain(b"PLAIN"), _HTML_EMPTY, _CSV_TEXT), True),
         ((_HTML_FIRST, _HTML_FIRST, _CSV_TEXT), False),
-        ((_plain(b" "), _text_part("x-amp-html", b"AMP"), _HTML_FIRST), False),
+        ((_plain(b" "), _text_part("x-rendition", b"OTHER"), _HTML_FIRST), False),
+        # AMP is never shown, so it is always kept.
+        ((_plain(b" "), _text_part("x-amp-html", b"AMP"), _HTML_FIRST), True),
         ((_plain(b" "), _plain(b"PLAIN"), _CSV_TEXT), False),
         # Hidden text is removed from the body before it is shown.
         ((_html(b"<p hidden>x</p>"), _CSV_TEXT), True),

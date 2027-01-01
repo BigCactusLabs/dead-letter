@@ -92,6 +92,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   worker, so memory and temporary space grow with the count. Reports record it in
   `mbox_options.workers`. See
   [Parallel workers](docs/reference/mbox-workers.md#parallel-workers).
+- S/MIME, OpenPGP/MIME and AMP for Email parts are now recognized and reported in
+  new front matter fields, `security` and `amp`. Opaque S/MIME signatures
+  (`smime.p7m`) show the message inside them instead of an empty body. Encrypted
+  and compressed content is replaced by a visible notice, next to any cleartext in
+  the message. When the original bytes are recoverable, the notice names the
+  attachment holding them. Detached signatures sent as `smime.p7m`, incomplete
+  packages, missing `protocol` parameters, and such parts behind a closing or
+  non-ASCII boundary are reported too, never shown as text. Messages
+  with a notice get `confidence="low"`, `state="review_recommended"` and one of the new warnings
+  `encrypted_body_unreadable`, `smime_opaque_unreadable`,
+  `smime_compressed_unreadable`, `inline_pgp_encrypted` and
+  `amp_only_no_static_fallback`. Signatures are never verified, and nothing is
+  decrypted or decompressed. See
+  [Signed, encrypted and AMP messages](docs/reference/contracts-core.md#signed-encrypted-and-amp-messages).
 
 ### Fixed
 
@@ -141,6 +155,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   calendar parts.
 - With hidden-text stripping, invisible characters are now also removed from and
   counted in the calendar properties that are newly extracted.
+- `text/x-amp-html` is always kept as an attachment, `amp-message.amp.html` when
+  unnamed, and never shown as the body. It used to be dropped beside a static body
+  and shown as source text without one. Unnamed signatures and OpenPGP/MIME parts
+  are named `smime.p7s`, `smime.p7m`, `signature.asc`, `signature.bin`,
+  `pgp-version.txt` and `encrypted.asc` instead of `attachment-N.bin`. A multipart
+  that holds such parts and cannot be split is kept as `unreadable-part.txt`
+  instead of being shown as source text.
 - Performance optimizations across MBOX and MIME processing (no public API or
   output-format changes): chunked body framing and replay in `_frame_mbox`,
   doubling-window header splitting and single-pass strict base64 validation in
