@@ -14,7 +14,8 @@ from collections import Counter, deque
 from collections.abc import Callable, Container, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta, timezone
 from email.errors import InvalidHeaderDefect
 from email.message import EmailMessage, Message
 from email.parser import BytesParser
@@ -29,7 +30,7 @@ from urllib.parse import quote
 
 import mailparser
 from mailparser.exceptions import MailParserRecursionError
-from mailparser.utils import decode_header_part
+from mailparser.utils import decode_header_part, get_addresses, receiveds_parsing
 
 from dead_letter.core._flowed import decode_flowed_part, is_flowed, keep_literal_quotes
 from dead_letter.core._hidden_stats import HiddenTextStats
@@ -3393,6 +3394,398 @@ def read_with_mailparser(raw: bytes, message: Message) -> mailparser.MailParser:
     return mailparser.MailParser(parser.parsebytes(raw))
 
 
+# ---------------------------------------------------------------------------
+# Clean messages: mail-parser's reading, built from the stdlib parse
+# ---------------------------------------------------------------------------
+
+# Most messages have nothing for mail-parser to recover, and its reading of them
+# follows from the stdlib tree that is parsed in any case. Everything below
+# accepts only what both parsers read the same way, and gives up on the rest:
+# a message that is not known to be clean goes to mail-parser.
+# ``tests/core/test_mime_parity.py`` compares the two readings.
+_STDLIB_FAST_PATH_ENABLED = True
+_MAX_CLEAN_DEPTH = 16
+_MAX_CLEAN_MIME_FIELD = 1_000  # Also bounds what the caches below keep.
+_CLEAN_MULTIPARTS = frozenset({"multipart/mixed", "multipart/alternative", "multipart/related"})
+_CLEAN_ENCODINGS = frozenset({"7bit", "8bit", "binary", "quoted-printable", "base64"})
+_IDENTITY_ENCODINGS = frozenset({"7bit", "8bit", "binary"})
+_CLEAN_CODECS = frozenset({
+    "ascii", "utf-8", "iso8859-1", "iso8859-2", "iso8859-3", "iso8859-4", "iso8859-5", "iso8859-6", "iso8859-7",
+    "iso8859-8", "iso8859-9", "iso8859-10", "iso8859-13", "iso8859-14", "iso8859-15", "iso8859-16",
+    "cp1250", "cp1251", "cp1252", "cp1253", "cp1254", "cp1255", "cp1256", "cp1257", "cp1258", "koi8-r", "koi8-u",
+    "gb2312", "gbk", "gb18030", "big5", "euc_jp", "shift_jis", "iso2022_jp", "euc_kr",
+})
+_CLEAN_CHARSET_RE = re.compile(r"[A-Za-z0-9_-]{1,40}")
+_ADDRESS_FIELDS = frozenset({"bcc", "cc", "delivered-to", "from", "reply-to", "to"})
+_MIME_FIELDS = frozenset({"content-type", "content-disposition", "content-transfer-encoding", "content-id"})
+# A strict subset of RFC 2045: one value, then "; name=value" pairs of ASCII text,
+# without comments, escapes, RFC 2231 sections or a fold inside a value.
+_CLEAN_FOLD = r"(?:(?:\r?\n)?[ \t])*+"
+_CLEAN_TOKEN = r"[A-Za-z0-9!#$&+.^_`{|}~-]++"
+_CLEAN_PARAMETER_RE = re.compile(
+    rf';{_CLEAN_FOLD}(?P<name>{_CLEAN_TOKEN})=(?:(?P<token>{_CLEAN_TOKEN})|"(?P<quoted>[ !#-;=?-\[\]-~]*+)")'
+)
+_CLEAN_LEAD_RE = re.compile(rf"{_CLEAN_TOKEN}(?:/{_CLEAN_TOKEN})?")
+_CLEAN_TAIL_RE = re.compile(rf";?{_CLEAN_FOLD}")
+_CLEAN_BOUNDARY_RE = re.compile(r"[0-9A-Za-z'+_,./:=?-]{1,70}")
+_CLEAN_CONTENT_ID_RE = re.compile(r"<[!-;=?-~]+>|[!-;=?-~]+")
+_SUBJECT_FOLD_RE = re.compile(r"\r?\n(?=[ \t])")
+_UUENCODE_BLOCK_RE = re.compile(r"(?:^|\r)begin [0-7]{3,4} ", re.MULTILINE)
+# The everyday forms of an address: a bare one, or one in angle brackets after a
+# name of plain words or a quoted one. mail-parser's own function reads the rest.
+_CLEAN_ADDR_SPEC = r"[A-Za-z0-9_+-]++(?:\.[A-Za-z0-9_+-]++)*+@[A-Za-z0-9-]++(?:\.[A-Za-z0-9-]++)*+"
+_CLEAN_ADDRESS_RE = re.compile(
+    r"(?:(?P<words>[A-Za-z0-9]++(?: [A-Za-z0-9]++)*+) "
+    r"|\"(?P<quoted>[A-Za-z0-9,.'_-]++(?: [A-Za-z0-9,.'_-]++)*+)\" )"
+    rf"<(?P<named>{_CLEAN_ADDR_SPEC})>|(?P<bare>{_CLEAN_ADDR_SPEC})"
+)
+_CLEAN_ADDRESS_BREAK_RE = re.compile(r",(?:\r?\n)?[ \t]")
+_WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_CLEAN_DATE_RE = re.compile(
+    rf"(?:(?P<weekday>{'|'.join(_WEEKDAYS)}), )?(?P<day>[0-9]{{1,2}}) (?P<month>{'|'.join(_MONTHS)}) "
+    r"(?P<year>[0-9]{4}) (?P<hour>[0-9]{2}):(?P<minute>[0-9]{2}):(?P<second>[0-9]{2}) "
+    r"(?:(?P<sign>[+-])(?P<hours>[0-9]{2})(?P<minutes>[0-5][0-9])|GMT|UTC)(?: \([A-Za-z0-9 :+-]*\))?"
+)
+
+# A caller that replaced a part of mail-parser wants that reading.
+_PARSE_FROM_BYTES = mailparser.parse_from_bytes
+_PARSER_MEMBER_NAMES = tuple(dict.fromkeys(
+    name for name in (*vars(mailparser.MailParser), "__getattribute__", "__new__")
+    if not name.startswith("__") or name in {"__init__", "__getattr__", "__getattribute__", "__new__"}
+))
+
+
+def _parser_members() -> tuple[object, ...]:
+    return tuple(map(vars(mailparser.MailParser).get, _PARSER_MEMBER_NAMES))
+
+
+_PARSER_MEMBERS = _parser_members()
+
+
+def _stdlib_fast_path_allowed() -> bool:
+    """Whether clean input may be read without mail-parser, which must be as it was imported."""
+    return (
+        _STDLIB_FAST_PATH_ENABLED
+        and mailparser.parse_from_bytes is _PARSE_FROM_BYTES
+        and _parser_members() == _PARSER_MEMBERS
+    )
+
+
+@dataclass(slots=True)
+class _StdlibReading:
+    """What mail-parser reads from a clean message: the attributes of its ``MailParser`` used here."""
+
+    message: Message
+    headers: dict[str, Any]
+    from_: list[tuple[str, str]]
+    date: datetime | None
+    attachments: list[dict[str, Any]] = field(default_factory=list)
+    text_plain: list[str] = field(default_factory=list)
+    text_html: list[str] = field(default_factory=list)
+    text_not_managed: list[str] = field(default_factory=list)
+    mime_tree: list[dict[str, Any]] = field(default_factory=list)
+    defects: list[dict[str, Any]] = field(default_factory=list)
+    defects_categories: frozenset[str] = frozenset()
+
+
+@functools.lru_cache(maxsize=256)
+def _clean_parameters(value: str) -> tuple[str, Mapping[str, str]] | None:
+    """The lowercased first value and the parameters of a strictly formed MIME field, else ``None``."""
+    lead = _CLEAN_LEAD_RE.match(value)
+    if lead is None:
+        return None
+    parameters: dict[str, str] = {}
+    position = lead.end()
+    while found := _CLEAN_PARAMETER_RE.match(value, position):
+        name = found["name"].lower()
+        if name in parameters:
+            return None
+        parameters[name] = found["token"] if found["token"] is not None else found["quoted"]
+        position = found.end()
+    if not _CLEAN_TAIL_RE.fullmatch(value, position):
+        return None
+    return lead[0].lower(), MappingProxyType(parameters)
+
+
+@functools.lru_cache(maxsize=64)
+def _is_clean_charset(label: str) -> bool:
+    """Whether a charset label names a codec that both parsers read text with."""
+    if not _CLEAN_CHARSET_RE.fullmatch(label):
+        return False
+    try:
+        return codecs.lookup(label).name in _CLEAN_CODECS
+    except (LookupError, ValueError):
+        return False
+
+
+def _clean_header_text(name: str, value: str) -> str | None:
+    """A raw header value as mail-parser decodes it, or ``None`` when it would record a defect."""
+    if value.isascii() and "=?" not in value:
+        return (_SUBJECT_FOLD_RE.sub("", value) if name == "subject" else value).strip()
+    defects: list[Any] = []
+    try:
+        text = decode_header_part(_SUBJECT_FOLD_RE.sub("", value) if name == "subject" else value, defects=defects)
+    except Exception:  # mail-parser records any failure of its own as a defect.
+        return None
+    return None if defects else text
+
+
+def _clean_addresses(value: str) -> list[tuple[str, str]] | None:
+    """The names and addresses mail-parser lists for an address header without a defect, else ``None``."""
+    addresses = []
+    position = 0
+    while found := _CLEAN_ADDRESS_RE.match(value, position):
+        addresses.append((found["words"] or found["quoted"] or "", found["named"] or found["bare"]))
+        if found.end() == len(value):
+            return addresses
+        separator = _CLEAN_ADDRESS_BREAK_RE.match(value, found.end())
+        if separator is None:
+            break
+        position = separator.end()
+    defects: list[Any] = []
+    try:
+        parsed = get_addresses(value, defects=defects, decode_names=True)
+    except Exception:  # mail-parser records any failure of its own as a defect.
+        return None
+    if defects:
+        return None
+    return [("" if name == address else name, address) for name, address in parsed if address]
+
+
+def _clean_date(value: str) -> datetime | None:
+    """The UTC time of a strictly formed RFC 5322 date, else ``None``."""
+    found = _CLEAN_DATE_RE.fullmatch(value)
+    if found is None or int(found["year"]) < 1900:
+        return None
+    try:
+        moment = datetime(
+            int(found["year"]), _MONTHS.index(found["month"]) + 1, int(found["day"]),
+            int(found["hour"]), int(found["minute"]), int(found["second"]), tzinfo=timezone.utc,
+        )
+        if found["weekday"] and _WEEKDAYS[moment.weekday()] != found["weekday"]:
+            return None
+        if found["sign"]:
+            offset = timedelta(hours=int(found["hours"]), minutes=int(found["minutes"]))
+            moment = moment + offset if found["sign"] == "-" else moment - offset
+    except (OverflowError, ValueError):
+        return None
+    return moment
+
+
+def _received_is_clean(values: list[str]) -> bool:
+    """Whether mail-parser reads the trace headers without a defect. It is asked itself."""
+    defects: list[Any] = []
+    try:
+        receiveds_parsing(values, defects=defects, date_defects=defects, on_error=defects.append)
+    except Exception:  # mail-parser records any failure of its own as a defect.
+        return False
+    return not defects
+
+
+def _clean_root_headers(message: Message) -> _StdlibReading | None:
+    """A reading with the header values of ``message``, or ``None`` when mail-parser must read them."""
+    spellings: dict[str, str] = {}
+    values: dict[str, list[Any]] = {}
+    received: list[str] = []
+    sent: datetime | None = None
+    for name, value in message.raw_items():
+        if type(value) is not str:
+            return None  # A value shortened to the limits.
+        key = name.lower()
+        repeated = key in values
+        spellings.setdefault(key, name)
+        if key in _ADDRESS_FIELDS:
+            addresses = _clean_addresses(value)
+            if addresses is None:
+                return None
+            if not repeated:
+                values[key] = [addresses]
+            continue
+        if key in {"date", "resent-date"}:
+            moment = _clean_date(value)
+            if moment is None or repeated:
+                return None
+            if key == "date":
+                sent = moment
+        elif key == "received":
+            received.append(value)
+        text = _clean_header_text(key, value)
+        if text is None:
+            return None
+        values.setdefault(key, []).append(text)
+    if received and not _received_is_clean(received):
+        return None
+    return _StdlibReading(
+        message=message,
+        headers={name: found[0] if len(found := values[key]) == 1 else found for key, name in spellings.items()},
+        from_=values.get("from", [[]])[0],
+        date=sent,
+    )
+
+
+def _clean_part_fields(part: Message, *, is_root: bool) -> dict[str, str] | None:
+    """The MIME header fields of a part, by lowercased name, when no field of it can give a defect."""
+    fields: dict[str, str] = {}
+    for name, value in part.raw_items():
+        key = name.lower()
+        if key in _MIME_FIELDS:
+            if key in fields or len(value) > _MAX_CLEAN_MIME_FIELD:
+                return None
+            fields[key] = value
+        # The values of the root were read before.
+        if not is_root and key not in _ADDRESS_FIELDS and (
+            type(value) is not str or _clean_header_text(key, value) is None
+        ):
+            return None
+    return fields
+
+
+def _clean_stdlib_reading(message: Message) -> _StdlibReading | None:
+    """mail-parser's reading of ``message``, or ``None`` unless the message is known to be clean.
+
+    ``message`` is its parse with ``MAIL_POLICY``. Nothing is changed in it.
+    """
+    if message.defects:
+        return None
+    reading = _clean_root_headers(message)
+    if reading is None:
+        return None
+    boundaries: set[str] = set()
+    stack: list[tuple[Message, int | None, int]] = [(message, None, 0)]
+    while stack:
+        part, parent, depth = stack.pop()
+        fields = _clean_part_fields(part, is_root=parent is None)
+        if part.defects or fields is None or depth > _MAX_CLEAN_DEPTH:
+            return None
+        declared = fields.get("content-type")
+        if declared is None:
+            kind, parameters = "text/plain", cast(Mapping[str, str], {})
+        elif "(" in declared or (found := _clean_parameters(declared)) is None or "/" not in found[0]:
+            return None
+        else:
+            kind, parameters = found
+        charset = parameters.get("charset")
+        if charset is not None and not _is_clean_charset(charset):
+            return None
+        index = len(reading.mime_tree)
+        entry = {
+            "index": index, "parent": parent, "depth": depth, "content_type": kind, "content_type_raw": declared,
+            "charset": charset.lower() if charset is not None else None, "content_disposition": None,
+            "filename": None, "content_id": None, "boundary": None, "roles": ["container"], "attachment": None,
+            "defects": [], "recovered": False,
+        }
+        reading.mime_tree.append(entry)
+        if not part.is_multipart():
+            if not _read_clean_leaf(reading, part, entry, fields, parameters):
+                return None
+            continue
+        boundary = parameters.get("boundary", "")
+        if (
+            kind not in _CLEAN_MULTIPARTS
+            or not _CLEAN_BOUNDARY_RE.fullmatch(boundary) or "=?" in boundary
+            or "name" in parameters or "content-disposition" in fields or "content-id" in fields
+            or fields.get("content-transfer-encoding", "7bit").lower() not in _IDENTITY_ENCODINGS
+            or (part.epilogue or "").strip()
+            # A delimiter of one multipart must not be one of another.
+            or not boundaries.isdisjoint({boundary, boundary + "--", boundary.removesuffix("--")})
+        ):
+            return None
+        boundaries.add(boundary)
+        entry["boundary"] = boundary
+        stack.extend((child, index, depth + 1) for child in reversed(_child_parts(part)))
+    return reading
+
+
+def _read_clean_leaf(
+    reading: _StdlibReading, part: Message, entry: dict[str, Any], fields: Mapping[str, str], parameters: Mapping[str, str],
+) -> bool:
+    """Add the attachment and the body text of a leaf to ``reading``; whether the leaf is clean."""
+    kind = entry["content_type"]
+    encoding = fields.get("content-transfer-encoding")
+    if kind.startswith("multipart/") or is_isolated_type(kind):
+        return False
+    if encoding is not None and encoding.lower() not in _CLEAN_ENCODINGS:
+        return False
+    encoding = (encoding or "").lower()
+    content_id = fields.get("content-id", "")
+    if content_id and ("=?" in content_id or not _CLEAN_CONTENT_ID_RE.fullmatch(content_id)):
+        return False
+    disposition = None
+    name = parameters.get("name")
+    if (declared := fields.get("content-disposition")) is not None:
+        found = _clean_parameters(declared)
+        if found is None or found[0] not in {"inline", "attachment"}:
+            return False
+        disposition = found[0]
+        name = found[1].get("filename", name)
+    is_text = kind in {"text/plain", "text/html"}
+    filename = None
+    if name is not None:
+        filename = _clean_header_text("", name)
+        if (
+            not filename or filename != _declared_filename(part)
+            or may_be_tnef(kind, _sanitize_attachment_filename(filename))
+        ):
+            return False
+    elif not is_text or disposition == "attachment":
+        return False  # mail-parser makes a name up, or reads the part as text of another type.
+    if may_be_tnef(kind, ""):
+        return False
+    entry.update(content_disposition=disposition, filename=filename, content_id=content_id or None, roles=[])
+
+    if filename is not None:
+        if encoding == "base64":
+            payload = part.get_payload()
+            if not isinstance(payload, str) or not payload.isascii():
+                return False
+        else:
+            octets = part.get_payload(decode=True)
+            if not isinstance(octets, bytes):
+                return False
+            payload = base64.b64encode(octets).decode("ascii")
+        entry["roles"].append("attachment")
+        entry["attachment"] = len(reading.attachments)
+        reading.attachments.append({
+            "filename": filename,
+            "payload": payload,
+            "binary": True,
+            "mail_content_type": kind,
+            "content-id": content_id,
+            "content-disposition": declared or "",
+            "charset": entry["charset"],
+            "content_transfer_encoding": "base64",
+        })
+        if not (is_text and disposition == "inline"):
+            return True
+
+    # Named inline text has both a body and an attachment view.
+    known = len(part.defects)
+    octets = part.get_payload(decode=True)
+    if not isinstance(octets, bytes) or part.defects:
+        del part.defects[known:]
+        return False
+    if octets.isascii() and encoding in {"", "7bit", "8bit"}:
+        text = octets.decode("ascii")
+    else:
+        try:
+            text = octets.decode(entry["charset"] or "utf-8")
+            text.encode("utf-8")
+        except (LookupError, ValueError):
+            return False
+    if "begin " in text and _UUENCODE_BLOCK_RE.search(text):
+        return False
+    if text:
+        entry["roles"].append("body")
+        (reading.text_html if kind == "text/html" else reading.text_plain).append(text)
+    return True
+
+
+def _is_clean_stdlib_eligible(message: Message, security: SecurityView | None) -> bool:
+    """Whether the stdlib parse of a message gives what mail-parser reads from it."""
+    return security is None and _clean_stdlib_reading(message) is not None
+
+
 def _parsed_message(raw: bytes) -> Message:
     return BytesParser(policy=MAIL_POLICY).parsebytes(raw)
 
@@ -3938,7 +4331,13 @@ def parse_eml_bytes(
             stdlib_message = _parsed_message(parse_raw)
             if (root_headers := security.root_headers) is not None:
                 sent_headers = read_with_mailparser(root_headers, _parsed_message(root_headers)).headers
-        parsed = _read_by_mailparser(parse_raw, stdlib_message)
+        clean = (
+            _clean_stdlib_reading(stdlib_message) if security is None and _stdlib_fast_path_allowed() else None
+        )
+        # The readers below take from either one only what both have.
+        parsed = (
+            _read_by_mailparser(parse_raw, stdlib_message) if clean is None else cast(mailparser.MailParser, clean)
+        )
     except (MailParserRecursionError, RecursionError) as exc:
         # mail-parser wraps the email package's RecursionError in an Exception
         # subclass. Restore the RecursionError (a RuntimeError) that conversion
@@ -3959,7 +4358,7 @@ def parse_eml_bytes(
     if not isinstance(parser_message, Message):
         parser_message = None
     # No reader below takes a body text from ``parsed``, whose texts are normalized.
-    texts = _with_texts_as_sent(parsed)
+    texts = _with_texts_as_sent(parsed) if clean is None else parsed
     reading = _read_body(parse_raw, parsed, texts, stdlib_message, parser_message)
     candidates = _collect_stdlib_attachment_candidates(stdlib_message, reading.recovered)
     plain_parts, html_parts, body_sequence = reading.plain_parts, reading.html_parts, reading.sequence

@@ -213,7 +213,7 @@ def test_core02_parse_eml_bytes_calls_stdlib_parsebytes_at_most_once(
         include_inline_data_uris=False,
     )
     assert stdlib_parse_calls == 1
-    assert total_parse_calls == 2
+    assert total_parse_calls == (2 if stdlib_wins else 1)
     assert len(parsed.attachments) == attachment_count
 
 

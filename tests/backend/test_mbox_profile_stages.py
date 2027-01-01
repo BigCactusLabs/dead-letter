@@ -334,7 +334,9 @@ def test_direct_mode(tmp_path: Path, bundles: bool, preset: str) -> None:
     assert document["exclusive_stages"]["resume_journal"]["wall_seconds"] == 0
 
     mime, html = document["substages"]["mime_parse"], document["substages"]["html_and_hidden"]
-    assert mime["file_read"]["calls"] == mime["mail_parser"]["calls"] == mime["parse_eml_bytes"]["calls"] == 6
+    assert mime["file_read"]["calls"] == mime["parse_eml_bytes"]["calls"] == 6
+    # Only the invitation, whose calendar part has no name, needs mail-parser.
+    assert mime["mail_parser"]["calls"] == mime["body_texts_as_sent"]["calls"] == 1
     assert mime["stdlib_bytes_parser"]["calls"] >= 6
     assert mime["collect_attachment_parts"]["calls"] == (6 if bundles else 0)
     # Four of six shapes have an HTML body, each sanitized at least once.

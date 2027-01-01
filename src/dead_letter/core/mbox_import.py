@@ -29,7 +29,9 @@ from dead_letter.core.mbox import (
     MboxFormatError, MboxLimits, MboxRecord, UnescapeMode, _open_bound_source,
     _raise_if_cancelled, iter_mbox,
 )
-from dead_letter.core.mime import _normalize_header_value, read_with_mailparser
+from dead_letter.core.mime import (
+    _clean_header_text, _normalize_header_value, _stdlib_fast_path_allowed, read_with_mailparser,
+)
 from dead_letter.core.render import serialize_markdown
 from dead_letter.core.types import ConvertOptions
 
@@ -131,6 +133,28 @@ def _takeout_header_values(
     }
 
 
+def _clean_first_values(block: bytes) -> dict[str, str] | None:
+    """First value of each Takeout header in a header block without defects, as mail-parser decodes it.
+
+    ``None`` when the block must be read by mail-parser itself.
+    """
+    message = BytesParser(policy=MAIL_POLICY).parsebytes(block, headersonly=True)
+    if message.defects:
+        return None
+    values: dict[str, str] = {}
+    for name, value in message.raw_items():
+        if type(value) is not str:
+            return None  # A value shortened to the limits.
+        header = name.lower()
+        if header not in _TAKEOUT_HEADER_NAMES or header in values:
+            continue
+        text = _clean_header_text(header, value)
+        if text is None:
+            return None
+        values[header] = text
+    return values
+
+
 def _first_header_values(block: bytes, *, strip_hidden_text: bool) -> dict[str, str]:
     """Parse ``block`` with the same mail-parser decoding as the message itself
     and return the first occurrence of each Takeout header in it.
@@ -139,6 +163,13 @@ def _first_header_values(block: bytes, *, strip_hidden_text: bool) -> dict[str, 
     other header value; ``message-id`` gets the identifier rules of the
     message's own Message-ID header, so both clean to the same key.
     """
+    first = _clean_first_values(block) if _stdlib_fast_path_allowed() else None
+    if first is not None:
+        return {
+            field: clean_header_value(header, first[header]) if strip_hidden_text else first[header]
+            for header, field in _TAKEOUT_HEADER_FIELDS
+            if header in first
+        }
     parsed = read_with_mailparser(block, BytesParser(policy=MAIL_POLICY).parsebytes(block))
     headers = {key.lower(): value for key, value in (parsed.headers or {}).items()}
     values: dict[str, str] = {}
