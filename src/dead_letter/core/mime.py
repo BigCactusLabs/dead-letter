@@ -22,7 +22,7 @@ from email.policy import default as _DEFAULT_POLICY
 from email.utils import collapse_rfc2231_value
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, NamedTuple, cast
+from typing import Any, Literal, NamedTuple, cast
 from unicodedata import normalize
 from urllib.parse import quote
 
@@ -46,6 +46,7 @@ from dead_letter.core._mime_epilogue import (
     _text_part as _text_part,
     _with_boundary as _with_boundary,
 )
+from dead_letter.core._mime_security import AMP_TYPE, PGP_MESSAGE_MARK, SecurityView, inspect_security, is_inline_pgp_message
 from dead_letter.core._mime_source import (
     APPLEDOUBLE_MAGIC as APPLEDOUBLE_MAGIC,
     CandidateChangedError as CandidateChangedError,
@@ -113,9 +114,11 @@ from dead_letter.core.types import (
     AddressEntry,
     AttachmentPart,
     AttachmentRef,
+    OmissionNotice,
     ParsedEmail,
     PartDefect,
     ReportPart,
+    SecurityPart,
     SequentialBodySegment,
     SequentialFallbackCandidate,
     SequentialFallbackPart,
@@ -3286,6 +3289,81 @@ def read_with_mailparser(raw: bytes, message: Message) -> mailparser.MailParser:
     return mailparser.MailParser(parser.parsebytes(raw))
 
 
+def _visible_body_kind(part: Message) -> Literal["html", "plain"] | None:
+    """Whether a part is HTML or plain body text with anything to show."""
+    if not _is_body_text_part(part) or not _has_visible_content(part):
+        return None
+    return "html" if part.get_content_subtype() == "html" else "plain"
+
+
+def _parsed_message(raw: bytes) -> Message:
+    return BytesParser(policy=MAIL_POLICY).parsebytes(raw)
+
+
+def _stubbed(
+    raw: bytes, *, include_attachment_payloads: bool, include_inline_data_uris: bool, include_calendar_parts: bool,
+) -> tuple[bytes, dict[bytes, tuple[int, int]]]:
+    """``raw`` to parse, a large one without its large attachments, and the spans of those."""
+    if len(raw) < LARGE_MESSAGE_THRESHOLD:
+        return raw, {}
+    if include_attachment_payloads:
+        return stub_large_binary_attachments_with_spans(
+            raw,
+            include_inline_data_uris=include_inline_data_uris,
+            include_calendar_parts=include_calendar_parts,
+        )
+    return stub_large_binary_attachments(
+        raw,
+        include_inline_data_uris=include_inline_data_uris,
+        include_calendar_parts=include_calendar_parts,
+    ), {}
+
+
+def _with_inline_pgp(view: SecurityView | None, shown: list[Message]) -> SecurityView | None:
+    """``view`` with each shown plain text part that is only an armored OpenPGP message.
+
+    The text stays in the body: unlike the ciphertext of OpenPGP/MIME it is in
+    no attachment.
+    """
+    armored = [
+        part for part in shown
+        if part.get_content_subtype() == "plain" and is_inline_pgp_message(_decode_text_part(part))
+    ]
+    if not armored:
+        return view
+    whole = sum(1 for part in shown if _decode_text_part(part).strip()) == 1
+    if view is None:
+        view = SecurityView(b"")
+    for _part in armored:
+        view.security_parts.append(SecurityPart(
+            "openpgp", "encrypted", "message" if whole else "part", wrapper="inline_armor", readable=False,
+        ))
+        view.omission_notices.append(OmissionNotice("openpgp_inline"))
+    return view
+
+
+def _withheld_late_parts(
+    view: SecurityView | None, candidates: list[_StdlibAttachmentCandidate],
+) -> SecurityView | None:
+    """``view`` with a notice for AMP or OpenPGP ciphertext recovered from an epilogue, or None without any.
+
+    Those parts are in no message tree, so they were not made attachments before
+    the body was read. Without other text they would be shown as the body.
+    """
+    late = [candidate.part for candidate in candidates if candidate.late]
+    amp = any(part.get_content_type() == AMP_TYPE for part in late)
+    ciphertext = any(PGP_MESSAGE_MARK in (_attachment_bytes(part) or b"") for part in late)
+    if not (amp or ciphertext):
+        return None
+    view = SecurityView(b"") if view is None else view
+    if amp:
+        view.omission_notices.append(OmissionNotice("amp_only"))
+    if ciphertext and not any(notice.kind == "openpgp_encrypted" for notice in view.omission_notices):
+        view.security_parts.append(SecurityPart("openpgp", "encrypted", "message", readable=False, malformed=True))
+        view.omission_notices.append(OmissionNotice("openpgp_encrypted"))
+    return view
+
+
 def _bounded_headers_defect(count: int) -> PartDefect:
     return PartDefect(
         part_id="root",
@@ -3352,24 +3430,31 @@ def parse_eml_bytes(
     if type(raw) is not bytes:
         raise TypeError("expected_eml_bytes")
     source = (source if isinstance(source, Path) else Path(source)) if _source_resolved else Path(source).resolve()
-    stub_spans: dict[bytes, tuple[int, int]] = {}
-    if len(raw) >= LARGE_MESSAGE_THRESHOLD:
-        if include_attachment_payloads:
-            parse_raw, stub_spans = stub_large_binary_attachments_with_spans(
-                raw,
-                include_inline_data_uris=include_inline_data_uris,
-                include_calendar_parts=include_calendar_parts,
-            )
-        else:
-            parse_raw = stub_large_binary_attachments(
-                raw,
-                include_inline_data_uris=include_inline_data_uris,
-                include_calendar_parts=include_calendar_parts,
-            )
-    else:
-        parse_raw = raw
+    stub_options = {
+        "include_attachment_payloads": include_attachment_payloads,
+        "include_inline_data_uris": include_inline_data_uris,
+        "include_calendar_parts": include_calendar_parts,
+    }
+    parse_raw, stub_spans = _stubbed(raw, **stub_options)
+    sent_headers: Mapping[str, Any] | None = None
     try:
-        stdlib_message = BytesParser(policy=MAIL_POLICY).parsebytes(parse_raw)
+        stdlib_message = _parsed_message(parse_raw)
+        security = inspect_security(
+            raw,
+            stdlib_message,
+            parse=_parsed_message,
+            declared_filename=_declared_filename,
+            visible_body_kind=_visible_body_kind,
+            stubbed=parse_raw is not raw,
+            max_depth=MAX_EMBEDDED_MESSAGE_DEPTH,
+        )
+        if security is not None and security.raw is not raw:
+            # From here on the rewritten message is the message, except for its headers.
+            raw = security.raw
+            parse_raw, stub_spans = _stubbed(raw, **stub_options)
+            stdlib_message = _parsed_message(parse_raw)
+            if (root_headers := security.root_headers) is not None:
+                sent_headers = read_with_mailparser(root_headers, _parsed_message(root_headers)).headers
         parsed = read_with_mailparser(parse_raw, stdlib_message)
     except (MailParserRecursionError, RecursionError) as exc:
         # mail-parser wraps the email package's RecursionError in an Exception
@@ -3445,6 +3530,8 @@ def parse_eml_bytes(
         not scoped_body and not text_body and not html_bodies
         and not any(c.late and c.part.get_content_type() in CALENDAR_TYPES for c in candidates)
     )
+    if other_text_shown and (withheld := _withheld_late_parts(security, candidates)) is not None:
+        security, other_text_shown = withheld, False
     if other_text_shown:
         text_body = _other_body_text(texts, stdlib_message, candidates, _listed_parts)
     shown_texts = (
@@ -3469,7 +3556,10 @@ def parse_eml_bytes(
                 for part in selected_html_parts
                 if (body := _decode_text_part(part)).strip()
             ]
+    security = _with_inline_pgp(security, body_sequence)
     defects = _extract_part_defects(parsed)
+    if security is not None:
+        defects.extend(security.defects)
     if bounded := bounded_header_count(stdlib_message) + reading.bounded_epilogue:
         defects.append(_bounded_headers_defect(bounded))
     mime_model = build_mime_model(text_body=text_body, html_bodies=html_bodies, defects=defects)
@@ -3614,7 +3704,7 @@ def parse_eml_bytes(
         date=date_value,
         text_body=text_body or "",
         html_body=html_body,
-        headers=_normalize_headers(parsed.headers or {}),
+        headers=_normalize_headers(dict(parsed.headers or {} if sent_headers is None else sent_headers)),
         attachments=collect_attachment_names(raw_attachments),
         attachment_parts=attachment_parts,
         inline_cid_to_filename=collect_inline_cid_map(
@@ -3650,5 +3740,8 @@ def parse_eml_bytes(
             _header_metadata(stdlib_message, strip_hidden_text=clean_header_metadata)
             if include_header_metadata and _embedded_depth == 0 else None
         ),
+        security_parts=security.security_parts if security is not None else [],
+        amp_info=security.amp_info if security is not None else None,
+        omission_notices=security.omission_notices if security is not None else [],
         _source_resolved=True,
     )

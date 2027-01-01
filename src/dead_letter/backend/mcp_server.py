@@ -242,6 +242,20 @@ _MCP_DIAGNOSTIC_WARNING_MESSAGES: dict[str, str] = {
         "One or more attached messages had an HTML body or branch with no visible Markdown "
         "and rendered their plain-text alternative instead"
     ),
+    "encrypted_body_unreadable": (
+        "One or more encrypted parts were not decrypted; the original ciphertext is kept as an attachment"
+    ),
+    "smime_opaque_unreadable": (
+        "One or more S/MIME packages could not be read as a signed message; "
+        "the original bytes are kept as an attachment"
+    ),
+    "smime_compressed_unreadable": (
+        "One or more compressed S/MIME parts were not decompressed; the original bytes are kept as an attachment"
+    ),
+    "amp_only_no_static_fallback": (
+        "One or more AMP HTML parts had no static body to show; the original AMP is kept as an attachment"
+    ),
+    "inline_pgp_encrypted": "One or more plain-text bodies hold only an inline OpenPGP message that was not decrypted",
     "inline_image_embed_skipped": (
         "One or more inline cid: references were not embedded as data URIs; cid: references remain unchanged"
     ),

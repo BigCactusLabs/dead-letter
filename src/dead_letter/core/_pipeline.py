@@ -2003,6 +2003,46 @@ def _resolve_sequential_body(
     )
 
 
+# The warning for each kind of omission notice.
+_OMISSION_WARNINGS = {
+    "smime_encrypted": "encrypted_body_unreadable",
+    "openpgp_encrypted": "encrypted_body_unreadable",
+    "unknown_encrypted": "encrypted_body_unreadable",
+    "smime_compressed": "smime_compressed_unreadable",
+    "smime_unreadable": "smime_opaque_unreadable",
+    "openpgp_inline": "inline_pgp_encrypted",
+    "amp_only": "amp_only_no_static_fallback",
+}
+_OMISSION_MESSAGES = {
+    "encrypted_body_unreadable": (
+        "encrypted part(s) were not decrypted; the original ciphertext is kept as an attachment"
+    ),
+    "smime_opaque_unreadable": (
+        "S/MIME package(s) could not be read as a signed message; the original bytes are kept as an attachment"
+    ),
+    "smime_compressed_unreadable": (
+        "compressed S/MIME part(s) were not decompressed; the original bytes are kept as an attachment"
+    ),
+    "amp_only_no_static_fallback": (
+        "AMP HTML part(s) had no static HTML or plain-text body to show; the original AMP is kept as an attachment"
+    ),
+    "inline_pgp_encrypted": "plain-text body part(s) hold only an inline OpenPGP message, which was not decrypted",
+}
+
+
+def _omission_codes(parsed: ParsedEmail) -> Counter[str]:
+    return Counter(_OMISSION_WARNINGS[notice.kind] for notice in parsed.omission_notices)
+
+
+def _omission_warnings(codes: Counter[str], *, attached: bool = False) -> list[dict[str, str]]:
+    """One warning per code, counting the omissions of the message or of its attached messages."""
+    where = "in attached messages: " if attached else ""
+    return [
+        {"code": code, "message": f"{where}{count} {_OMISSION_MESSAGES[code]}", "severity": "warning"}
+        for code, count in codes.items()
+    ]
+
+
 def _build_pipeline_snapshot(
     source: Path,
     options: ConvertOptions,
@@ -2105,6 +2145,16 @@ def _build_pipeline_snapshot(
                 headers=cleaned_headers,
                 subject=cleaned_subject,
                 sender=cleaned_sender,
+                _source_resolved=True,
+            )
+        if any(part.micalg for part in parsed.security_parts):
+            parsed = replace(
+                parsed,
+                security_parts=[
+                    replace(part, micalg=clean_text(part.micalg, hidden_text_stats, context="header"))
+                    if part.micalg else part
+                    for part in parsed.security_parts
+                ],
                 _source_resolved=True,
             )
         if parsed.source_metadata:
@@ -2436,6 +2486,11 @@ def _build_pipeline_snapshot(
             summarize_calendar_parts_with_skips(parsed.calendar_parts, hidden_text_stats=hidden_text_stats)
         )
 
+    # The attachments are final here, so the names a rendered text refers to are too.
+    is_outer = _reports is None
+    if _reports is None:
+        names = _AttachmentNames(parsed.attachment_parts if include_attachment_payloads else None)
+        _reports = _ReportContext(ReportBudget(), names)
     rendered = render_markdown(
         parsed,
         threaded,
@@ -2444,8 +2499,11 @@ def _build_pipeline_snapshot(
         include_raw_html=options.include_raw_html,
         raw_html=raw_html,
         options=options,
+        attachment_name=_kept_name_reader(_reports, hidden_text_stats),
     )
-    added_warnings: list[dict[str, str]] = []
+    added_warnings: list[dict[str, str]] = _omission_warnings(_omission_codes(parsed))
+    if parsed.omission_notices and diagnostics is not None:
+        diagnostics["confidence"] = "low"
     if oversized_calendar_parts:
         added_warnings.append(_calendar_summary_skipped_warning(oversized_calendar_parts))
     if unreadable_calendar_dates:
@@ -2465,11 +2523,7 @@ def _build_pipeline_snapshot(
 
     # Attached messages and report parts render after everything derived from
     # the outer body, so their text never takes part in the outer message's
-    # attachment retention or reference checks. The attachments are final here.
-    is_outer = _reports is None
-    if _reports is None:
-        names = _AttachmentNames(parsed.attachment_parts if include_attachment_payloads else None)
-        _reports = _ReportContext(ReportBudget(), names)
+    # attachment retention or reference checks.
     if _source_display_name is not None:
         rendered.front_matter["source"] = _source_display_name or "message"
     attached_sections = _attached_message_sections(source, options, parsed, hidden_text_stats, _reports)
@@ -2480,6 +2534,15 @@ def _build_pipeline_snapshot(
         summary_warnings.append(
             _attached_empty_visible_html_fallback_warning(_reports.attached_empty_html_fallbacks[0])
         )
+        diagnostics["warnings"] = summary_warnings
+        diagnostics["confidence"] = "low"
+        diagnostics["state"] = _quality_state(confidence="low", warnings=summary_warnings)
+
+    if is_outer and diagnostics is not None and _reports.attached_omissions:
+        summary_warnings = [
+            *(diagnostics.get("warnings") or []),
+            *_omission_warnings(_reports.attached_omissions, attached=True),
+        ]
         diagnostics["warnings"] = summary_warnings
         diagnostics["confidence"] = "low"
         diagnostics["state"] = _quality_state(confidence="low", warnings=summary_warnings)
@@ -2559,6 +2622,28 @@ class _ReportContext:
     names: _AttachmentNames
     enclosing: str | None = None
     attached_empty_html_fallbacks: list[int] = field(default_factory=lambda: [0])
+    # Warning codes of what the attached messages shown did not show.
+    attached_omissions: Counter[str] = field(default_factory=Counter)
+
+
+def _kept_name_reader(
+    reports: _ReportContext, hidden_text_stats: HiddenTextStats | None,
+) -> Callable[[AttachmentRef], str]:
+    """Reads the name an attachment is kept under, once for each of them, without hidden text.
+
+    Inside an attached message that is the attachment holding the whole message.
+    """
+    known: dict[int, str] = {}
+
+    def kept_name(ref: AttachmentRef) -> str:
+        if id(ref) not in known:
+            name = reports.enclosing or reports.names(ref)
+            if hidden_text_stats is not None:
+                name = clean_text(name, hidden_text_stats, context="header")
+            known[id(ref)] = name
+        return known[id(ref)]
+
+    return kept_name
 
 
 def _attached_message_sections(
@@ -2616,6 +2701,7 @@ def _attached_message_section(
     budget = reports.budget
     left = budget.sections, budget.text_bytes
     prev_fallbacks = reports.attached_empty_html_fallbacks[0]
+    prev_omissions = reports.attached_omissions.copy()
     try:
         _result, inner, rendered, diagnostics, _threaded = _build_pipeline_snapshot(
             source,
@@ -2636,7 +2722,10 @@ def _attached_message_section(
         # Report text and fallback counts of a message that is not shown are not charged.
         budget.sections, budget.text_bytes = left
         reports.attached_empty_html_fallbacks[0] = prev_fallbacks
+        reports.attached_omissions.clear()
+        reports.attached_omissions.update(prev_omissions)
         return None
+    reports.attached_omissions.update(_omission_codes(embedded))
     if diagnostics is not None:
         # An HTML failure can take over fallback_used; the warning still says so.
         code = "empty_visible_html_plain_text_fallback"

@@ -208,6 +208,64 @@ class ReportPart:
         return AttachmentRef(self.content_type, self.filename, hashlib.sha256(self.payload).digest())
 
 
+@dataclass(slots=True, frozen=True)
+class SecurityPart:
+    """One S/MIME or OpenPGP layer of a message, as found in its MIME structure.
+
+    Nothing here is a cryptographic result: a signature is never checked and
+    nothing is ever decrypted. ``scope`` is ``message`` when the layer covers
+    the whole content of the message and ``part`` when it covers only a part.
+    """
+
+    scheme: Literal["smime", "openpgp", "unknown"]
+    kind: Literal["signed", "encrypted", "certs_only", "compressed", "indeterminate"]
+    scope: Literal["message", "part"]
+    wrapper: Literal["opaque_cms", "inline_armor"] | None = None
+    micalg: str | None = None
+    readable: bool = True
+    malformed: bool = False
+
+    def front_matter(self) -> dict[str, Any]:
+        """The entry of the ``security`` front matter list."""
+        entry: dict[str, Any] = {"scheme": self.scheme, "kind": self.kind}
+        if self.wrapper is not None:
+            entry["wrapper"] = self.wrapper
+        entry["scope"] = self.scope
+        if self.kind == "signed":
+            # Fixed text. Never "verified" or "unverified": no check was made.
+            entry["verification"] = "not_performed"
+        if self.micalg:
+            entry["micalg"] = self.micalg
+        if not self.readable:
+            entry["readable"] = False
+        if self.malformed:
+            entry["malformed"] = True
+        return entry
+
+
+@dataclass(slots=True, frozen=True)
+class AmpInfo:
+    """The ``text/x-amp-html`` part of a message and the static body shown instead of it."""
+
+    fallback: Literal["html", "plain", "none"]
+    attachment: AttachmentRef
+
+    def front_matter(self, attachment_name: str | None = None) -> dict[str, Any]:
+        """The ``amp`` front matter value; ``attachment_name`` is the name the part is kept under."""
+        return {"present": True, "fallback": self.fallback, "attachment": attachment_name or self.attachment.filename}
+
+
+@dataclass(slots=True, frozen=True)
+class OmissionNotice:
+    """Content that is not shown in the body, and the attachment that holds its original bytes."""
+
+    kind: Literal[
+        "smime_encrypted", "smime_compressed", "smime_unreadable",
+        "openpgp_encrypted", "openpgp_inline", "unknown_encrypted", "amp_only",
+    ]
+    attachment: AttachmentRef | None = None
+
+
 @dataclass(slots=True)
 class PartDefect:
     """A defect detected while parsing or selecting MIME content."""
@@ -321,6 +379,12 @@ class ParsedEmail:
     # Front matter of the container the message came in, such as ``source_emlx``:
     # untrusted, and never mixed with the message's own headers.
     source_metadata: dict[str, Any] | None = field(default=None, kw_only=True)
+    # S/MIME and OpenPGP layers of this message in document order. Those of an
+    # attached message are on its own entry of ``embedded_messages`` only.
+    security_parts: list[SecurityPart] = field(default_factory=list, kw_only=True)
+    amp_info: AmpInfo | None = field(default=None, kw_only=True)
+    # What the body does not show, in document order.
+    omission_notices: list[OmissionNotice] = field(default_factory=list, kw_only=True)
     _source_resolved: InitVar[bool] = False
 
     def __post_init__(self, _source_resolved: bool) -> None:
@@ -339,6 +403,8 @@ class ParsedEmail:
         self.defects = list(self.defects)
         self.embedded_messages = list(self.embedded_messages)
         self.report_parts = list(self.report_parts)
+        self.security_parts = list(self.security_parts)
+        self.omission_notices = list(self.omission_notices)
         if self.source_metadata is not None:
             self.source_metadata = clone_metadata_value(self.source_metadata)
 

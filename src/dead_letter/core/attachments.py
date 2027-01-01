@@ -24,6 +24,9 @@ _ATTACHMENT_EXTENSIONS = {
     "text/csv": ".csv", "text/html": ".html", "text/markdown": ".md",
     "text/plain": ".txt", "text/rtf": ".rtf", "text/vcard": ".vcf",
     "text/x-vcard": ".vcf", "video/mp4": ".mp4",
+    "application/pkcs7-mime": ".p7m", "application/x-pkcs7-mime": ".p7m",
+    "application/pkcs7-signature": ".p7s", "application/x-pkcs7-signature": ".p7s",
+    "application/pgp-signature": ".asc", "text/x-amp-html": ".amp.html",
 }
 
 
