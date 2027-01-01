@@ -206,6 +206,8 @@ class _Component:
                     self.attendees.append(line)
                     if cut:
                         self.cut.add(name)
+            elif cut and self.attendee_count < MAX_CALENDAR_ATTENDEES:
+                self.lost.add(name)
             return
         if name == "METHOD":
             method = line.value.strip()
@@ -296,7 +298,7 @@ def _parse_calendars(text: str, *, max_events: int, strip_hidden: bool) -> list[
                 stack[-1].add(parsed, cut)
                 if removed is not None:
                     _add_stats(stack[-1].stats, removed)
-            elif cut:
+            elif cut and (name != "ATTENDEE" or stack[-1].attendee_count < MAX_CALENDAR_ATTENDEES):
                 stack[-1].lost.add(name)
             continue
         parsed = parse_content_line(line)
@@ -370,7 +372,12 @@ def _add_zone(component: _Component, strip_hidden: bool) -> None:
         label = _single_line(unescape_text(observance.value("TZNAME")), cleaned)
         if label:
             zone[f"{prefix}_name"] = label[:MAX_CALENDAR_TZID_CHARS].rstrip()
-        cut = cut or len(label) > MAX_CALENDAR_TZID_CHARS or "TZNAME" in observance.cut
+        cut = (
+            cut
+            or len(label) > MAX_CALENDAR_TZID_CHARS
+            or "TZNAME" in observance.cut
+            or "TZNAME" in observance.lost
+        )
     zones[tzid] = zone
     if cut:
         component.calendar.cut_zones.add(tzid)

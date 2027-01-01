@@ -873,6 +873,7 @@ def _markup(text: str) -> set[str]:
     "[a]: http://evil.example\n\n[a]", "`code`", "\\`code`", "```\nfence\n```", "~~~\nfence\n~~~", "- ```\n  x\n  ```",
     "> quote", "Hi\n\n    code", "Hi\n\n\tcode", "Hi\r\r  \t code", "- a\n\n        code", "-      code", "1.\t\tcode",
     "x | y\n---|---\n1 | 2", "| x | y |\n| --- | :-: |", "x | y\n:---", "- x | y\n  ---:",
+    "- x | y\n---", "- x | y\n  ---", "  - x | y\n    ---",
 ])
 def test_description_markup_is_text(tmp_path: Path, text: str) -> None:
     escaped = text.replace("\\", "\\\\").replace("\n", "\\n")
@@ -1181,7 +1182,8 @@ def test_html_body_link_does_not_hide_a_description() -> None:
 
 @pytest.mark.parametrize("summary", [
     "[Join](https://example.org)", "\\[Join](https://example.org)", "[Join]", "![Join](https://example.org)",
-    "`Join`", "\\`Join`", "~~~Join~~~", "~Join~", "<b>Join</b>", "<join@example.org>", "<https://example.org/Join>",
+    "`Join`", "\\`Join`", "~~~Join~~~", "~Join~", "**urgent**", "*Join*", "__urgent__", "_x_",
+    "<b>Join</b>", "<join@example.org>", "<https://example.org/Join>",
     "Join #", "Join \\", "# Join ##",
 ])
 def test_event_heading_is_text(tmp_path: Path, summary: str) -> None:
@@ -1309,3 +1311,45 @@ def test_equal_descriptions_are_looked_up_once() -> None:
     (sections, _), many = reference_seconds(lambda: render_calendar_sections([event] * 250, body))
     assert len(sections) == 1
     assert many < 3 * one + 0.1
+
+
+def test_long_emphasis_opener_stays_linear() -> None:
+    from dead_letter.core.render import _MarkdownText
+
+    text = "*" * 100_000 + "a" + "* a" * 100_000
+    _, seconds = reference_seconds(lambda: _MarkdownText(text))
+    assert seconds < 1.5
+
+
+def test_nested_link_destinations_and_list_reference_definitions_do_not_hide_descriptions() -> None:
+    assert _sections("approved", '[x](https://a/(a(b(c))) "approved")')
+    assert _sections("approved", "[x][approved]\n\n- [approved]: /url")
+    assert _sections("approved", "[x][approved]\n\n> [approved]: /url")
+
+
+def test_supplementary_plane_urls_do_not_collide_in_deduplication() -> None:
+    from dead_letter.core.render import _ShownText
+
+    shown = _ShownText("https://a/\U00020061")
+    assert not shown.holds("https://a/a")
+    assert shown.holds("https://a/\U00020061")
+
+
+def test_count_oversized_calendar_parts_handles_high_expansion_codecs() -> None:
+    from dead_letter.core.attachments import count_oversized_calendar_parts, extract_calendar_parts
+
+    parts = [dict(payload="😀" * 220_000, charset="unicode_escape", mail_content_type="text/calendar")]
+    assert extract_calendar_parts(parts) == []
+    assert count_oversized_calendar_parts(parts) == 1
+
+
+def test_cut_at_attendee_colon_and_observance_parameter_are_reported() -> None:
+    prefix = "ATTENDEE;X-FOO="
+    line = prefix + "A" * (calendar_module.MAX_CALENDAR_LINE_CHARS - 1 - len(prefix)) + ":mailto:x@example.org"
+    assert _extract(line).text_truncated
+    zone = (
+        "BEGIN:VTIMEZONE", "TZID:Z", "BEGIN:STANDARD",
+        "TZNAME;X-FOO=" + "A" * calendar_module.MAX_CALENDAR_LINE_CHARS + ":Name",
+        "END:STANDARD", "END:VTIMEZONE",
+    )
+    assert _extract("DTSTART;TZID=Z:20240101T120000", calendar=zone).text_truncated

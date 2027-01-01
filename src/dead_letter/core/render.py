@@ -282,13 +282,13 @@ _CALENDAR_TRUNCATION_NOTE = "Description truncated. The calendar attachment hold
 # and a backslash that would take the escape before one of them.
 _DESCRIPTION_MARKUP_RE = re.compile(r"\\(?=[!-/:-@\[-`{-~])|[`\[\]|]|~(?=~)|(?<=~)~")
 # The same for the one line of a heading, where a single tilde can strike text
-# out too, and a last run of "#" that would close the heading.
-_HEADING_MARKUP_RE = re.compile(r"\\(?=[!-/:-@\[-`{-~])|[`\[\]~]|(?<= )#(?=#*\Z)")
+# out too, emphasis markers can style text, and a last run of "#" closes the heading.
+_HEADING_MARKUP_RE = re.compile(r"\\(?=[!-/:-@\[-`{-~])|[`\[\]~*_]|(?<= )#(?=#*\Z)")
 # The white space and the list markers that a line starts with.
 _LINE_LEAD_RE = re.compile(r"(?P<indent>[ \t]*+)(?P<markers>(?:(?:[-+*]|[0-9]{1,9}[.)])[ \t]++)*+)")
 _MARKER_SPACE_RE = re.compile(r"[ \t]{5,}+|[ ]*+\t[ \t]*+")
-# The second line of a one-column table, which needs no "|".
-_TABLE_RULE_RE = re.compile(r"(?=[-:]*:):?-+:?[ \t]*\Z")
+# The second line of a one-column table (or setext underline), which needs no "|".
+_TABLE_RULE_RE = re.compile(r":?-+:?[ \t]*\Z")
 
 
 def _escape_description_line(line: str) -> str:
@@ -327,18 +327,15 @@ def _calendar_header(summary: str) -> str:
 _ENTITY = r"&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});"
 _ENTITY_RE = re.compile(_ENTITY)
 _LINK_SPACE = r"[ \t]*+(?:\n[ \t]*+)?+"
+_LINK_SPACE_RE = re.compile(_LINK_SPACE)
 _LINK_TITLE = "(?:" + "|".join(
     rf"{start}(?:[^{start}{end}\\\n]|\\.?+|\n(?![ \t]*+\n))*+{end}" for start, end in ('""', "''", (r"\(", r"\)"))
 ) + ")"
-_LINK_CHAR = r"[^\s()\\]|\\.?+"
-# A link destination without "<>" can hold pairs of parentheses.
-_LINK_TARGET = rf"(?:<[^<>\n]*+>|(?!<)(?:{_LINK_CHAR}|\((?:{_LINK_CHAR}|\((?:{_LINK_CHAR})*+\))*+\))++)"
+_LINK_TITLE_RE = re.compile(_LINK_TITLE)
+_DEF_PREFIX = r"^[ \t]*+(?:(?:>|[-+*]|[0-9]{1,9}[.)])[ \t]*+)*+"
 _LINK_LABEL = r"\[((?:[^\[\]\\]|\\.?+){1,999}+)\]"
-_DEFINITION = rf"^ {{0,3}}{_LINK_LABEL}:{_LINK_SPACE}(?:<[^<>\n]*+>|[^\s<]\S*+)(?:{_LINK_SPACE}{_LINK_TITLE})?(?=[ \t]*+$)"
+_DEFINITION = rf"{_DEF_PREFIX}{_LINK_LABEL}:{_LINK_SPACE}(?:<[^<>\n]*+>|[^\s<]\S*+)(?:{_LINK_SPACE}{_LINK_TITLE})?(?=[ \t]*+$)"
 _DEFINITION_RE = re.compile(_DEFINITION, re.MULTILINE)
-_LINK_TAIL_RE = re.compile(
-    rf"\({_LINK_SPACE}(?:{_LINK_TARGET}(?:(?=\s){_LINK_SPACE}{_LINK_TITLE})?{_LINK_SPACE})?\)"
-)
 # After "](" that starts no link: what another reader could take as one.
 _LINK_GUESS_RE = re.compile(r"\((?:(?!\]\()[^\s<])*+")
 _LINK_REFERENCE_RE = re.compile(_LINK_LABEL)
@@ -356,24 +353,28 @@ _MARKDOWN_TOKEN_RE = re.compile(
     re.MULTILINE,
 )
 _BREAK_TAG_RE = re.compile(r"<br\b", re.IGNORECASE)
+# Sentinels in Plane 15 PUA keep hidden markup and whole atoms (URLs, entities)
+# separate from visible text without discarding any Unicode code-point bits.
+_HIDDEN_MARK = "\U000f0000"
+_ATOM_OPEN = "\U000f0001"
+_ATOM_CLOSE = "\U000f0002"
+_ATOM_MISS = "\U000f0003"
+_SENTINEL_ESC = "\U000f0004"
+_SENTINEL_RE = re.compile(r"[\U000f0000-\U000f0004]")
 # A URL, and text that still reads as an entity, are not made of words: each one
 # matches only as a whole. The text is in lower case here.
-_URL_CHAR = r"\s<>\[\]`\U000f0000-\U000fffff"
+_URL_CHAR = r"\s<>\[\]`\U000f0000-\U000f0004"
 _ATOM_RE = re.compile(
     rf"{_ENTITY}|(?:(?:https?|ftp)://|www\.)[^{_URL_CHAR}]*[^{_URL_CHAR}.,;:!?)'\"*_~]"
 )
 # Occurrences of texts in one body that are looked at; after that, no text counts as shown.
 _MAX_OCCURRENCES = 10_000
+_MAX_LINK_PAREN_DEPTH = 32
 
 
-class _PrivateUse(dict[int, int]):
-    """Maps characters to private-use ones, for text that only the same hidden text matches."""
-
-    def __missing__(self, code: int) -> int:
-        return 0xF0000 + (code & 0xFFFF)
-
-
-_PRIVATE_USE = _PrivateUse({code: 0xF0000 + code for code in range(128)})
+def _escape_sentinels(text: str) -> str:
+    """Escape literal PUA sentinel code points in input so internal marks never collide."""
+    return _SENTINEL_RE.sub(f"{_SENTINEL_ESC}\\g<0>", text) if _SENTINEL_RE.search(text) else text
 
 
 def _collapsed(text: str) -> str:
@@ -381,17 +382,88 @@ def _collapsed(text: str) -> str:
 
 
 def _hidden(text: str) -> str:
-    """Markup that a reader does not see, in a form that matches no visible text."""
-    return _collapsed(text).translate(_PRIVATE_USE)
-
-
-def _comparable(text: str) -> str:
-    return _ATOM_RE.sub(lambda match: match[0].translate(_PRIVATE_USE), _collapsed(text))
+    """Markup that a reader does not see, replaced by one non-matching word separator."""
+    return _HIDDEN_MARK if text else ""
 
 
 def _decode_entity(match: re.Match[str]) -> str:
     text = match[0]
     return html.unescape(text) if text[1] == "#" or text[1:] in html5 else text
+
+
+def _match_link_tail(text: str, pos: int, max_scan: int) -> tuple[int | None, int]:
+    """Scan a CommonMark inline link tail ``(destination [title])`` starting at ``pos``.
+
+    Returns ``(end_pos_or_none, chars_scanned)``. Supports arbitrarily balanced
+    parentheses up to ``_MAX_LINK_PAREN_DEPTH`` in linear time.
+    """
+    n = len(text)
+    if pos >= n or text[pos] != "(" or max_scan <= 0:
+        return None, 0
+    limit = min(n, pos + max_scan)
+    i = pos + 1
+    space = _LINK_SPACE_RE.match(text, i, limit)
+    if space is not None:
+        i = space.end()
+    if i >= limit:
+        return None, i - pos
+    if text[i] == ")":
+        return i + 1, i + 1 - pos
+    if text[i] == "<":
+        i += 1
+        while i < limit:
+            ch = text[i]
+            if ch == "\\" and i + 1 < limit and text[i + 1] != "\n":
+                i += 2
+                continue
+            if ch == ">":
+                i += 1
+                break
+            if ch in ("<", "\n"):
+                return None, i - pos
+            i += 1
+        else:
+            return None, i - pos
+    else:
+        depth = 0
+        while i < limit:
+            ch = text[i]
+            if ch == "\\" and i + 1 < limit and text[i + 1] != "\n":
+                i += 2
+                continue
+            if ch == "(":
+                depth += 1
+                if depth > _MAX_LINK_PAREN_DEPTH:
+                    return None, i - pos
+                i += 1
+                continue
+            if ch == ")":
+                if depth == 0:
+                    break
+                depth -= 1
+                i += 1
+                continue
+            if ch <= " " or ch == "\x7f":
+                break
+            i += 1
+        if depth != 0:
+            return None, i - pos
+    after_dest = i
+    space = _LINK_SPACE_RE.match(text, i, limit)
+    if space is not None:
+        i = space.end()
+    if i < limit and text[i] == ")":
+        return i + 1, i + 1 - pos
+    if i > after_dest and i < limit and text[i] in ('"', "'", "("):
+        title = _LINK_TITLE_RE.match(text, i, limit)
+        if title is not None:
+            i = title.end()
+            space = _LINK_SPACE_RE.match(text, i, limit)
+            if space is not None:
+                i = space.end()
+            if i < limit and text[i] == ")":
+                return i + 1, i + 1 - pos
+    return None, i - pos
 
 
 class _MarkdownText:
@@ -404,12 +476,13 @@ class _MarkdownText:
     Markup that is not certain to be markup stays in both. The time is linear.
     """
 
-    __slots__ = ("_labels", "source", "visible")
+    __slots__ = ("_labels", "_link_fail_budget", "source", "visible")
 
     def __init__(self, markdown: str) -> None:
         self.visible: list[str] = []
         self.source: list[str] = []
-        text = markdown.replace("\r\n", "\n").replace("\r", "\n")
+        text = _escape_sentinels(markdown.replace("\r\n", "\n").replace("\r", "\n"))
+        self._link_fail_budget = max(4_096, len(text))
         self._labels = {_collapsed(match[1]) for match in _DEFINITION_RE.finditer(text)} if "]:" in text else set()
         position = 0
         for start, end in fenced_spans(text):
@@ -424,6 +497,13 @@ class _MarkdownText:
     def _add(self, visible: str, source: str | None = None) -> None:
         self.visible.append(visible)
         self.source.append(visible if source is None else source)
+
+    def _flush_emphasis(self, emphasis: dict[str, list[list[int]]]) -> None:
+        """Materialize remaining unmatched emphasis runs once, keeping processing linear."""
+        for marker, opened in emphasis.items():
+            for index, count in opened:
+                self.visible[index] = marker * count
+            opened.clear()
 
     def _read(self, text: str) -> None:
         runs = _TickRuns(text)
@@ -443,8 +523,7 @@ class _MarkdownText:
                 case "blank":
                     self._add("\n")
                     brackets.clear()
-                    for opened in emphasis.values():
-                        opened.clear()
+                    self._flush_emphasis(emphasis)
                 case "hard_break":
                     self._add("", written)
                 case "escaped":
@@ -475,6 +554,7 @@ class _MarkdownText:
                     if end < 0:
                         self._add(written)
                         self._add(_hidden(text[position:]))
+                        self._flush_emphasis(emphasis)
                         return
                     position = end + 3
                     self._add("", _hidden(text[token.start():position]))
@@ -483,30 +563,37 @@ class _MarkdownText:
                 case _:
                     self._emphasis(text, token, emphasis[written[0]])
         self._add(text[position:])
+        self._flush_emphasis(emphasis)
 
     def _close(self, text: str, position: int, opened: tuple[int, int] | None) -> int:
         """Read a "]" that ends at ``position`` and what belongs to it; return the end of that."""
-        link = _LINK_TAIL_RE.match(text, position)
-        if link is None:
-            if text.startswith("(", position):
-                link, opened = _LINK_GUESS_RE.match(text, position), None
-            elif self._labels:
-                reference = _LINK_REFERENCE_RE.match(text, position)
-                if reference is not None and _collapsed(reference[1]) in self._labels:
-                    link = reference
-                elif opened is None or position - opened[1] > 1_000 or (
-                    _collapsed(text[opened[1]:position - 1]) not in self._labels
-                ):
-                    opened = None
+        link_end: int | None = None
+        if text.startswith("(", position):
+            tail_end, scanned = _match_link_tail(text, position, self._link_fail_budget)
+            if tail_end is not None:
+                link_end = tail_end
             else:
+                self._link_fail_budget = max(0, self._link_fail_budget - scanned)
+                guess = _LINK_GUESS_RE.match(text, position)
+                link_end = guess.end() if guess is not None else None
                 opened = None
-        hidden = _hidden(link[0]) if link is not None else ""
+        elif self._labels:
+            reference = _LINK_REFERENCE_RE.match(text, position)
+            if reference is not None and _collapsed(reference[1]) in self._labels:
+                link_end = reference.end()
+            elif opened is None or position - opened[1] > 1_000 or (
+                _collapsed(text[opened[1]:position - 1]) not in self._labels
+            ):
+                opened = None
+        else:
+            opened = None
+        hidden = _hidden(text[position:link_end]) if link_end is not None else ""
         if opened is None:
             self._add("]" + hidden)
         else:
             self.visible[opened[0]] = ""
             self._add("", "]" + hidden)
-        return position if link is None else link.end()
+        return position if link_end is None else link_end
 
     def _emphasis(self, text: str, token: re.Match[str], opened: list[list[int]]) -> None:
         """Drop the characters of an emphasis run that pair with an earlier one."""
@@ -520,43 +607,57 @@ class _MarkdownText:
             opens, closes = opens and not word_before, closes and not word_after
         left = len(run)
         while closes and left and opened:
-            index, count = opened[-1]
+            _index, count = opened[-1]
             paired = min(left, count)
             left -= paired
-            self.visible[index] = run[0] * (count - paired)
             if count == paired:
                 opened.pop()
             else:
                 opened[-1][1] = count - paired
         if opens and left:
             opened.append([len(self.visible), left])
-        self._add(run[0] * left, run)
+            self._add("", run)
+        else:
+            self._add(run[0] * left, run)
 
 
 def _is_word(char: str) -> bool:
-    return char.isalnum() or char >= "\U000f0000"
+    return char.isalnum() or char in {_HIDDEN_MARK, _ATOM_OPEN, _ATOM_CLOSE}
 
 
 class _ShownText:
     """What a rendered body shows, to ask whether it holds a description. Each text is looked up once."""
 
-    __slots__ = ("_found", "_length", "_looks", "_source", "_visible")
+    __slots__ = ("_atoms", "_found", "_length", "_looks", "_source", "_visible")
 
     def __init__(self, body: str) -> None:
+        self._atoms: dict[str, str] = {}
         read = _MarkdownText(body)
-        self._visible = _comparable("".join(read.visible))
-        self._source = _comparable("".join(read.source))
+        self._visible = self._encode_atoms("".join(read.visible), register=True)
+        self._source = self._encode_atoms("".join(read.source), register=True)
         self._length = len(_collapsed(body))
         self._looks = _MAX_OCCURRENCES
         self._found: dict[str, bool] = {}
+
+    def _encode_atoms(self, text: str, *, register: bool) -> str:
+        collapsed = _collapsed(text)
+        if register:
+            return _ATOM_RE.sub(
+                lambda match: self._atoms.setdefault(match[0], f"{_ATOM_OPEN}{len(self._atoms)}{_ATOM_CLOSE}"),
+                collapsed,
+            )
+        return _ATOM_RE.sub(lambda match: self._atoms.get(match[0], _ATOM_MISS), collapsed)
 
     def holds(self, text: str) -> bool:
         words = _collapsed(text)
         found = self._found.get(words)
         if found is None:
             # Escapes only add to a text, so one longer than the body is not in it.
+            escaped = _escape_sentinels(text)
+            written = self._as_written(text)
             found = self._found[words] = len(words) <= self._length and (
-                self._in(self._visible, _comparable(text)) or self._in(self._source, self._as_written(text))
+                self._in(self._visible, self._encode_atoms(escaped, register=False))
+                or (bool(written) and self._in(self._source, self._encode_atoms(written, register=False)))
             )
         return found
 
@@ -581,7 +682,7 @@ class _ShownText:
         """
         read = _MarkdownText(_escape_plain_text_markdown_html(escape_plain_text(text)))
         source = "".join(read.source)
-        return "" if source == "".join(read.visible) else _comparable(source)
+        return "" if source == "".join(read.visible) else source
 
 
 def render_calendar_sections(events: list[CalendarEvent], body: str) -> tuple[list[str], bool]:

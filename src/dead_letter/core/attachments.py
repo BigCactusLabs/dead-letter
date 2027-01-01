@@ -576,9 +576,16 @@ def count_oversized_calendar_parts(raw_attachments: list[dict[str, Any]]) -> int
     """How many calendar parts ``extract_calendar_parts`` leaves out for their decoded size."""
     count = 0
     for part in raw_attachments:
-        # No charset writes more than eight bytes for a character, and base64
-        # text is longer than its bytes: a short payload is not decoded again.
-        if not _is_own_calendar(part) or len(str(part.get("payload") or "")) * 8 <= MAX_CALENDAR_PARSE_BYTES:
+        if not _is_own_calendar(part):
+            continue
+        payload = str(part.get("payload") or "")
+        # Base64 text is longer than its decoded bytes, so a short base64 payload
+        # never exceeds the cap. Text codecs such as unicode_escape can expand
+        # past 8 bytes per character, so measure non-base64 payloads directly.
+        if (
+            str(part.get("content_transfer_encoding") or "").lower() == "base64"
+            and len(payload) <= MAX_CALENDAR_PARSE_BYTES
+        ):
             continue
         data = _calendar_bytes(part)
         count += data is not None and len(data) > MAX_CALENDAR_PARSE_BYTES
