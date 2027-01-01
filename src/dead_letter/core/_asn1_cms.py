@@ -2,7 +2,8 @@
 
 Reads the outer ``ContentInfo`` and, for ``SignedData``, its structure and the
 encapsulated content. Nothing is decrypted, decompressed or verified, and
-certificates and signatures are skipped over, never read. Every length is checked against the
+certificates and signatures are skipped over, never read. Of the digest algorithms
+and the signers only the framing is checked. Every length is checked against the
 input before it is used, indefinite lengths are followed without recursion, and
 the number of elements visited and the size of the content are limited.
 """
@@ -31,6 +32,8 @@ _TAG_SEQUENCE = 0x30
 _TAG_SET = 0x31
 _TAG_CONTEXT_0 = 0xA0
 _TAG_CONTEXT_1 = 0xA1
+# The CMSVersion values of a SignedData (RFC 5652, section 5.1), each in its only encoding.
+_SIGNED_DATA_VERSIONS = frozenset({b"\x01", b"\x03", b"\x04", b"\x05"})
 
 
 def _oid(dotted: str) -> bytes:
@@ -177,6 +180,18 @@ class _Reader:
             raise _BerError("unexpected_structure")
         return self.data[element.start:element.end], element.end
 
+    def sequences(self, element: _Element, limit: int) -> tuple[bool, int]:
+        """Whether a set of sequences has any member, and the position after it.
+
+        Only the framing of the members is read, and it must fill the set exactly.
+        """
+        bound = limit if element.end is None else element.end
+        pos, found = element.start, False
+        while (after := self.at_end(pos, element, bound)) is None:
+            pos = self.skip(self.expect(pos, bound, _TAG_SEQUENCE), bound)
+            found = True
+        return found, after
+
     def octets(self, element: _Element, limit: int, max_bytes: int) -> tuple[bytes, int]:
         """The content of an octet string, primitive or in segments, and the position after it."""
         if element.tag == _TAG_OCTET_STRING:
@@ -268,10 +283,11 @@ def _signed_content(
     signed = reader.expect(explicit.start, explicit_limit, _TAG_SEQUENCE)
     signed_limit = explicit_limit if signed.end is None else signed.end
     version = reader.expect(signed.start, signed_limit, _TAG_INTEGER)
-    if version.end == version.start:
+    if reader.data[version.start:version.end] not in _SIGNED_DATA_VERSIONS:
         raise _BerError("unexpected_structure")
     digests = reader.expect(reader.skip(version, signed_limit), signed_limit, _TAG_SET)
-    encapsulated = reader.expect(reader.skip(digests, signed_limit), signed_limit, _TAG_SEQUENCE)
+    _has_digests, after_digests = reader.sequences(digests, signed_limit)
+    encapsulated = reader.expect(after_digests, signed_limit, _TAG_SEQUENCE)
     encapsulated_limit = signed_limit if encapsulated.end is None else encapsulated.end
     inner_type, pos = reader.oid(encapsulated.start, encapsulated_limit)
     content: bytes | None = None
@@ -289,9 +305,8 @@ def _signed_content(
             element = reader.element(reader.skip(element, signed_limit), signed_limit)
     if element.tag != _TAG_SET:
         raise _BerError("unexpected_structure")
-    signers_limit = signed_limit if element.end is None else element.end
-    has_signers = reader.at_end(element.start, element, signers_limit) is None
-    after = reader.close(reader.skip(element, signed_limit), signed, signed_limit)
+    has_signers, after = reader.sequences(element, signed_limit)
+    after = reader.close(after, signed, signed_limit)
     after = reader.close(after, explicit, explicit_limit)
     reader.close(after, outer, limit)
     if content and inner_type != _ID_DATA:

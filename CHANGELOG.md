@@ -133,8 +133,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `text/x-amp-html` is always kept as an attachment, `amp-message.amp.html` when
   unnamed, and never shown as the body. It used to be dropped beside a static body
   and shown as source text without one. Unnamed signatures and OpenPGP/MIME parts
-  are named `smime.p7s`, `smime.p7m`, `signature.asc`, `pgp-version.txt` and
-  `encrypted.asc` instead of `attachment-N.bin`.
+  are named `smime.p7s`, `smime.p7m`, `signature.asc`, `signature.bin`,
+  `pgp-version.txt` and `encrypted.asc` instead of `attachment-N.bin`. A multipart
+  that holds such parts and cannot be split is kept as `unreadable-part.txt`
+  instead of being shown as source text.
 - Performance optimizations across MBOX and MIME processing (no public API or
   output-format changes): chunked body framing and replay in `_frame_mbox`,
   doubling-window header splitting and single-pass strict base64 validation in

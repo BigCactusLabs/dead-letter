@@ -162,12 +162,19 @@ like any other.
   `scheme` is `smime`, `openpgp` or `unknown`. `scope` is `message` when the layer
   covers the whole content of the message, and `part` when it is one part among
   others, such as a signed part followed by a mailing-list footer, an attachment or
-  another encrypted part: content outside the part is then not covered. Body text
-  counts only when the options in use leave something of it to show, so a footer
-  that is hidden HTML changes the scope only with `strip_hidden_text=False`.
+  another encrypted part, also one whose ciphertext is missing: content outside the
+  part is then not covered. Body text counts only when the options in use leave
+  something of it to show, so a footer that is hidden HTML changes the scope only
+  with `strip_hidden_text=False`. An attachment removed with a signature image does
+  not count.
   `malformed: true` marks a structure that breaks its standard, such as a
   `multipart/signed` or `multipart/encrypted` without the required `protocol`
-  parameter. Messages without such parts have no `security` key.
+  parameter. Security and AMP parts inside a malformed one are classified on their
+  own. An unknown `protocol` is well formed when the second part has that type; the
+  part is then kept as an attachment, `signature.bin` when unnamed, and never shown.
+  A `protocol` that names body text, a multipart, a message, a calendar or another
+  type of this table is malformed, and the second part is read like any other.
+  Messages without such parts have no `security` key.
 - `amp` is a mapping with `present`, `fallback` and `attachment`. `fallback` is the
   kind of static body that was rendered: `plain` also when the HTML had nothing
   visible and the plain-text alternative took its place, and `none` when nothing
@@ -194,7 +201,9 @@ like any other.
   cannot be parsed.
 - An opaque signature is unwrapped only from a complete CMS `SignedData` (RFC 5652,
   section 5.1) holding a MIME message of at most 64 MiB, at most 3 deep. Missing,
-  repeated or extra fields make it unreadable. A signed file, such as
+  repeated or extra fields make it unreadable, and so do a `version` other than 1, 3,
+  4 or 5 and a `digestAlgorithms` or `signerInfos` that is not a set of complete
+  sequences. Only that framing is checked, never a signature. A signed file, such as
   `contract.pdf.p7m`, is not a message: it stays an attachment, with a notice. A
   `SignedData` without content is `certs_only` only when it also has no
   `signerInfos`; with any, it is the detached signature of content it does not hold,
@@ -203,15 +212,20 @@ like any other.
   in `multipart/encrypted` or directly after an `application/pgp-encrypted` part. A
   part of another type counts only when all of its text is one armored message, and
   a text part is a control part only when it holds `Version: 1` and nothing but
-  blank or `Comment:` lines. Text that mentions either is shown as usual.
+  blank or `Comment:` lines. A text part is a signature only when it is one armored
+  signature block, from its first line to its last. Such text is read in its declared
+  charset, with or without a byte order mark, and the attachment keeps the bytes as
+  sent. Text that mentions any of these is shown as usual.
 - An armored `text/plain` part is also reported when it is shown in place of HTML
   without anything visible, and not when another alternative is shown instead.
 - Parts found after the closing boundary of the message, or in a multipart whose
   boundary is not ASCII or closes the multipart around it, are classified by the same
-  rules, with a `mime_defect`. A signed or encrypted multipart that had to be put
-  together this way is `malformed`; further parts after a complete one are outside of
-  it. A security or AMP part in a structure that cannot be repaired is never body
-  text either.
+  rules, with a `mime_defect`. The bytes of the parts beside it never change. A signed
+  or encrypted multipart that had to be put together this way is `malformed`. It takes
+  in only what it lacks: all parts after a complete one are outside of it. A
+  security or AMP part in a structure that cannot be repaired is never body text
+  either. A multipart that cannot be split at all and holds such parts is kept whole
+  as the attachment `unreadable-part.txt`, which the notices then name.
 - An attached `message/rfc822` is read on its own. Its notices appear in its own
   section and name the attachment that holds the whole attached message, and its
   layers are never in the outer `security`. Attachments inside an opaque signature

@@ -7,7 +7,9 @@ real key, certificate, signature or ciphertext.
 from __future__ import annotations
 
 import base64
+import hashlib
 import logging
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -16,10 +18,11 @@ from dead_letter.core import ConvertOptions, convert, convert_bytes, convert_to_
 from dead_letter.core import _asn1_cms, _mime_security
 from dead_letter.core import mime as mime_module
 from dead_letter.core._asn1_cms import inspect_cms
-from dead_letter.core._mime_security import is_inline_pgp_message
+from dead_letter.core._mime_security import AMP_TYPE, is_inline_pgp_message
+from dead_letter.core._pipeline import _AttachmentNames
 from dead_letter.core.mime import parse_eml_bytes
 from dead_letter.core.render import render_omission_notice
-from dead_letter.core.types import AmpInfo, AttachmentRef, OmissionNotice, ThreadMode
+from dead_letter.core.types import AmpInfo, AttachmentPart, AttachmentRef, OmissionNotice, ThreadMode
 from tests.timing import reference_seconds
 
 ID_DATA = "1.2.840.113549.1.7.1"
@@ -1472,3 +1475,565 @@ def test_genuine_defects_beside_attached_security_parts_are_reported():
     assert "mime_defect" in inside.codes
     outside = Converted(multi("mixed", broken, attached(p7m(ENVELOPE))))
     assert "mime_defect" in outside.codes
+
+
+# Repairs that change nothing else (R1, R2, R4, R5).
+
+
+FILE = part("application/octet-stream", b"ORIGINAL", "Content-Disposition: attachment; filename=a.bin")
+CLASHING = with_boundary(multi("mixed", AMP), b"cut--")
+UNCLOSED = CLASHING.replace(b"--cut----\r\n", b"")
+LONG_BOUNDARY = b"b" * 2_100  # Over the header limits, so only mail-parser reads it.
+
+
+def unreadable(*parts: bytes) -> bytes:
+    """A multipart that cannot be split where it is, but can be after the end of the message."""
+    return with_boundary(multi("mixed", *parts), LONG_BOUNDARY)
+
+
+@pytest.mark.parametrize("boundary", [b"cut", b"b\xe9"])
+@pytest.mark.parametrize(("entity", "body"), [
+    (with_boundary(multi("mixed", CLASHING, FILE), b"cut"), AMP_OMITTED),
+    (with_boundary(multi("mixed", UNCLOSED, FILE), b"cut"), AMP_OMITTED),
+    (with_boundary(multi("mixed", FILE, UNCLOSED), b"cut"), AMP_OMITTED),
+    # The next delimiter line is that of a multipart between the two that clash.
+    (with_boundary(multi("mixed", multi("mixed", UNCLOSED, FILE), text(b"After")), b"cut"), "After"),
+    # An end of the message before its last parts.
+    (epilogue("multipart/mixed", [CLASHING], [text(b"After"), FILE]), "After"),
+    (epilogue("multipart/mixed", [UNCLOSED], [text(b"After"), FILE]), "After"),
+    (epilogue("multipart/mixed", [text(b"Before")], [CLASHING, text(b"After"), FILE]), "Before\nAfter"),
+    (epilogue("multipart/mixed", [text(b"Before")], [UNCLOSED, text(b"After"), FILE]), "Before\nAfter"),
+])
+def test_clashing_boundary_never_changes_a_sibling(boundary, entity, body):
+    found = Converted(entity.replace(b"cut", boundary))
+    assert found.body == body
+    assert found.files.keys() == {"amp-message.amp.html", "a.bin"}
+    assert found.files["a.bin"] == b"ORIGINAL"
+    assert found.files["amp-message.amp.html"].rstrip(b"\r\n") == AMP_BYTES
+    assert "mime_defect" in found.codes
+
+
+def test_unclosed_clash_keeps_exact_bytes_on_both_sides():
+    inner = part('multipart/mixed; boundary="cut--"', b"--cut--\r\n" + AMP)
+    found = Converted(with_boundary(multi("mixed", inner, FILE), b"cut"))
+    assert found.files == {"amp-message.amp.html": AMP_BYTES, "a.bin": b"ORIGINAL"}
+
+
+def test_repeated_clashing_boundaries_are_told_apart():
+    second = part("text/x-amp-html; name=second.html", b"SECOND")
+    other = with_boundary(multi("mixed", second), b"cut--").replace(b"--cut----\r\n", b"")
+    for first in (CLASHING, UNCLOSED):
+        found = Converted(with_boundary(multi("mixed", first, other, FILE), b"cut"))
+        assert {name: data.rstrip(b"\r\n") for name, data in found.files.items()} == {
+            "amp-message.amp.html": AMP_BYTES, "second.html": b"SECOND", "a.bin": b"ORIGINAL",
+        }
+
+
+def test_part_after_an_empty_end_of_a_clashing_multipart_is_not_lost():
+    # The second ``--cut--`` can only end the inner multipart: the outer one goes on.
+    inner = CLASHING.replace(b"--cut----\r\n", b"--cut--\r\n")
+    for outer in ("mixed", "alternative"):
+        found = Converted(multi(outer, with_boundary(multi("mixed", inner, FILE, text(b"After")), b"cut")))
+        assert found.body == "After"
+        assert found.files == {"amp-message.amp.html": AMP_BYTES, "a.bin": b"ORIGINAL"}
+
+
+def test_message_kept_whole_after_too_many_repairs_is_kept_as_sent():
+    entity = with_boundary(multi("mixed", *[CLASHING] * 12, FILE), b"cut").replace(b"cut", b"b\xe9")
+    found = Converted(entity)
+    assert list(found.files) == ["unreadable-part.txt"]
+    assert found.files["unreadable-part.txt"] == entity.split(b"\r\n\r\n", 1)[1]
+    assert "DYNAMIC" not in found.body and "mime_defect" in found.codes
+
+
+@pytest.mark.parametrize("boundary", [b"b\xe9", b"b\xc3\xa9"])
+def test_parts_after_the_end_of_a_message_survive_a_boundary_that_is_not_ascii(boundary):
+    amp_last = Converted(epilogue("multipart/mixed", [text(b"cover")], [AMP]).replace(b"cut", boundary))
+    assert amp_last.body == "cover"
+    assert amp_last.front["amp"] == {"present": True, "fallback": "plain", "attachment": "amp-message.amp.html"}
+    text_last = Converted(epilogue("multipart/mixed", [AMP], [text(b"footer"), FILE]).replace(b"cut", boundary))
+    assert text_last.body == "footer"
+    assert text_last.files == {"amp-message.amp.html": AMP_BYTES, "a.bin": b"ORIGINAL"}
+
+
+def test_parts_after_a_second_end_of_a_message_are_read():
+    line, end = b"\r\n--cut\r\n", b"\r\n--cut--"
+    found = Converted(part("multipart/mixed; boundary=cut", b"".join((
+        line, text(b"One"), end, line, AMP, end, line, text(b"Two"), line, FILE, end, b"\r\n",
+    ))))
+    assert found.body == "One\nTwo"
+    assert found.files == {"amp-message.amp.html": AMP_BYTES, "a.bin": b"ORIGINAL"}
+
+
+def test_repair_that_loses_a_recovered_part_is_not_made():
+    found = Converted(epilogue("multipart/mixed", [AMP], [unreadable(AMP, p7m(ENVELOPE))]))
+    assert "DYNAMIC" not in found.body and base64.b64encode(ENVELOPE).decode() not in found.body
+    assert sorted(found.files.values()) == sorted([AMP_BYTES, AMP_BYTES, ENVELOPE])
+    assert found.front["amp"] == {"present": True, "fallback": "none", "attachment": "amp-message.amp.html"}
+    assert found.front["security"] == [smime("encrypted", "part", readable=False)]
+    assert {"amp_only_no_static_fallback", "encrypted_body_unreadable"} <= set(found.codes)
+    # Each notice names the attachment that holds its own part.
+    assert all(found.body.count(f"`{name}`") == 1 for name in found.files)
+    assert found.body.count("*[") == 3
+
+
+def test_repair_that_loses_an_ordinary_recovered_part_is_not_made():
+    found = Converted(epilogue("multipart/mixed", [AMP], [unreadable(text(b"Recovered"), PDF_PART)]))
+    assert found.body == "Recovered"
+    assert found.files == {"amp-message.amp.html": AMP_BYTES, "report.pdf": b"%PDF-1.4\n"}
+
+
+@pytest.mark.parametrize("entity", [
+    multi("mixed", text(b"Cover"), unreadable(AMP, p7m(ENVELOPE))),
+    multi("mixed", AMP, unreadable(AMP, p7m(ENVELOPE))),
+    unreadable(AMP, p7m(ENVELOPE)),
+    part("multipart/mixed", b"--x\r\n" + AMP + b"\r\n--x\r\n" + p7m(ENVELOPE) + b"\r\n--x--\r\n"),
+    part("multipart/signed", b"--x\r\n" + AMP + b"\r\n--x\r\n" + p7m(ENVELOPE) + b"\r\n--x--\r\n"),
+])
+def test_multipart_that_cannot_be_split_is_kept_whole(entity):
+    found = Converted(entity)
+    assert "DYNAMIC" not in found.body and base64.b64encode(ENVELOPE).decode() not in found.body
+    whole = found.files["unreadable-part.txt"]
+    assert AMP_BYTES in whole and base64.b64encode(ENVELOPE) in whole
+    assert found.front["amp"]["present"] is True
+    assert [(item["kind"], item["malformed"]) for item in found.front["security"]] == [("indeterminate", True)]
+    assert "original bytes preserved in attachment `unreadable-part.txt`" in found.body
+    assert {"mime_defect", "smime_opaque_unreadable"} <= set(found.codes)
+    assert "X-Dead-Letter" not in found.markdown
+
+
+def test_mark_of_a_part_kept_whole_cannot_be_forged():
+    forged = part("application/octet-stream", b"data", "X-Dead-Letter-Whole: 0", "Content-Disposition: attachment")
+    whole = b"X-Dead-Letter-Whole: 0\r\n" + unreadable(AMP)
+    found = Converted(multi("mixed", text(b"Cover"), forged, whole))
+    assert found.body == "Cover"
+    assert found.front["amp"]["attachment"] == "unreadable-part.txt"
+    assert b"data" in found.files.values()
+
+
+def test_file_after_a_complete_encrypted_layer_is_outside_of_it():
+    file = part("application/octet-stream", b"FILE")
+    found = Converted(epilogue(ENCRYPTED_PARAMS, [PGP_CONTROL, PGP_CIPHERTEXT], [file]))
+    assert found.front["security"] == [openpgp("encrypted", "part", readable=False)]
+    # Without other text, an unnamed file that holds text is shown, as in any message.
+    assert found.body == f"FILE\n\n{PGP_OMITTED}"
+    assert len(found.files) == 3
+    assert found.files["pgp-version.txt"] == b"Version: 1\r\n"
+    assert found.files["encrypted.asc"] == ARMOR
+    assert b"FILE" in found.files.values()
+
+
+def test_two_complete_encrypted_pairs_stay_two_layers():
+    other = part("application/octet-stream", ARMOR.replace(b"xyz", b"abc"))
+    found = Converted(epilogue(ENCRYPTED_PARAMS, [PGP_CONTROL, PGP_CIPHERTEXT], [PGP_CONTROL, other]))
+    assert found.front["security"] == [
+        openpgp("encrypted", "part", readable=False), openpgp("encrypted", "part", readable=False, malformed=True),
+    ]
+    assert found.names == ["pgp-version.txt", "encrypted.asc"] * 2
+    assert found.body.count("original ciphertext preserved") == 2
+
+
+@pytest.mark.parametrize(("entity", "kind", "files"), [
+    # Only the missing part is taken in.
+    (
+        epilogue(ENCRYPTED_PARAMS, [PGP_CONTROL], [PGP_CIPHERTEXT, FILE]), "encrypted",
+        {"pgp-version.txt": b"Version: 1\r\n", "encrypted.asc": ARMOR, "a.bin": b"ORIGINAL"},
+    ),
+    (
+        epilogue(SIGNED_PARAMS, [text(b"Signed")], [PGP_SIG_PART, FILE]), "signed",
+        {"signature.asc": PGP_SIGNATURE, "a.bin": b"ORIGINAL"},
+    ),
+    # A file is no signature.
+    (epilogue(SIGNED_PARAMS, [text(b"Signed")], [FILE]), "signed", {"a.bin": b"ORIGINAL"}),
+    (epilogue(SIGNED_PARAMS, [text(b"Signed"), PGP_SIG_PART], [FILE]), "signed", None),
+])
+def test_incomplete_layer_takes_in_only_what_it_lacks(entity, kind, files):
+    found = Converted(entity)
+    [security] = found.front["security"]
+    assert (security["kind"], security["scope"]) == (kind, "part")
+    assert security.get("malformed", False) is (files is not None)
+    assert found.files == (files or {"signature.asc": PGP_SIGNATURE, "a.bin": b"ORIGINAL"})
+
+
+# Recovered parts and signature images (R3).
+
+
+SIGNATURE_IMAGE = html(b'<p>Hi</p><div class="gmail_signature"><img src="cid:sig@x"></div>')
+
+
+@pytest.mark.parametrize(("hidden", "payload"), [
+    (p7m(ENVELOPE, None, CID), ENVELOPE),
+    (part("text/x-amp-html", AMP_BYTES, CID), AMP_BYTES),
+    (p7m(ENVELOPE, None, "Content-ID: <si\u00adg@x>"), ENVELOPE),
+])
+def test_signature_image_reference_never_removes_a_recovered_security_part(tmp_path, hidden, payload):
+    entity = epilogue("multipart/mixed", [SIGNATURE_IMAGE], [unreadable(hidden)])
+    parsed = parse_eml_bytes(HEAD + entity, source="mail.eml")
+    assert parsed.protected_cids
+    found = Converted(entity)
+    assert list(found.files.values()) == [payload]
+    assert found.names == parsed.attachments
+    source = tmp_path / "mail.eml"
+    source.write_bytes(HEAD + entity)
+    result = convert_to_bundle(source, bundle_root=tmp_path / "out", source_handling="copy")
+    assert [path.read_bytes() for path in result.attachments] == [payload]
+
+
+# CMS framing (R6).
+
+
+@pytest.mark.parametrize("version", [b"", b"\xff", b"\x00\x01", b"\x00", b"\x02", b"\x06", b"\x01\x00", b"\x00\x00\x03"])
+def test_cms_version_must_be_a_known_one(version):
+    package = raw_signed_data(tlv(0x02, version), DIGESTS, ENCAPSULATED, SIGNERS)
+    assert inspect_cms(package) == _asn1_cms.CmsInspection("signed", problem="unexpected_structure")
+    assert Converted(p7m(package)).body == SMIME_UNREADABLE
+
+
+@pytest.mark.parametrize("version", [b"\x01", b"\x03", b"\x04", b"\x05"])
+def test_cms_known_versions_are_read(version):
+    assert inspect_cms(raw_signed_data(tlv(0x02, version), DIGESTS, ENCAPSULATED, SIGNERS)).content == CONTENT
+
+
+@pytest.mark.parametrize("form", [tlv, indefinite])
+@pytest.mark.parametrize("members", [
+    b"\x30", b"\x30\x05\x02", tlv(0x30) + b"\x30", tlv(0x30) + b"\x01", tlv(0x31), tlv(0x02, b"\1"),
+    tlv(0x30) + tlv(0x04, b"x"), b"\x30\x80",
+])
+def test_cms_sets_hold_whole_sequences_only(form, members):
+    for package in (
+        raw_signed_data(VERSION, DIGESTS, ENCAPSULATED, form(0x31, members)),
+        raw_signed_data(VERSION, form(0x31, members), ENCAPSULATED, SIGNERS),
+    ):
+        found = inspect_cms(package)
+        assert (found.kind, found.content) == ("signed", None)
+        assert found.problem in {"truncated", "unexpected_structure"}
+
+
+def test_cms_set_members_are_counted_in_bounded_linear_time():
+    many = tlv(0x31, tlv(0x30) * 100_000)
+    assert inspect_cms(raw_signed_data(VERSION, many, ENCAPSULATED, SIGNERS)).content == CONTENT
+    package = raw_signed_data(VERSION, DIGESTS, ENCAPSULATED, tlv(0x31, tlv(0x30) * 2_000_000))
+    found, seconds = reference_seconds(lambda: inspect_cms(package))
+    assert found == _asn1_cms.CmsInspection("signed", problem="too_many_elements")
+    assert seconds < 2
+
+
+# What is visible, parsed and rendered (R7).
+
+
+@pytest.mark.parametrize("strip", [True, False])
+def test_html_that_shows_nothing_beside_plain_text_is_no_html_fallback(strip):
+    options = ConvertOptions(strip_hidden_text=strip)
+    found = Converted(multi("mixed", AMP, html(PIXEL), text(b"plain")), options=options)
+    assert (found.body, found.front["amp"]["fallback"]) == ("plain", "plain")
+    beside = Converted(multi("mixed", AMP, html(b"<p>Rich</p>"), html(PIXEL), text(b"plain")), options=options)
+    assert beside.front["amp"]["fallback"] == "html"
+
+
+@pytest.mark.parametrize("entity", [
+    multi("alternative", AMP, html(PIXEL)),
+    multi("alternative", text(b"Plain"), AMP, html(PIXEL)),
+    multi("alternative", text(ARMOR), html(PIXEL)),
+    multi("alternative", text(ARMOR), html(b"<!-- empty -->")),
+    multi("alternative", text(ARMOR), html(b"<p>Readable</p>")),
+    multi("mixed", html(b"<p>Top</p>"), multi("alternative", text(ARMOR), html(PIXEL))),
+    multi("mixed", AMP, html(PIXEL), text(b"plain")),
+    multi("mixed", SIGNED_TEXT, html(PIXEL)),
+    multi("mixed", SIGNED_TEXT, HIDDEN),
+    multi("mixed", text(ARMOR), PDF_PART),
+    smime_signed(multi("alternative", text(ARMOR), html(PIXEL)), SMIME_SIG_PART),
+    part("text/markdown", ARMOR),
+])
+def test_parsed_fields_agree_with_the_default_conversion(entity):
+    found = Converted(entity)
+    parsed = parse_eml_bytes(HEAD + entity, source="mail.eml")
+    assert [part.front_matter() for part in parsed.security_parts] == found.front.get("security", [])
+    fallback = parsed.amp_info.fallback if parsed.amp_info is not None else None
+    assert fallback == found.front.get("amp", {}).get("fallback")
+    noted = {"openpgp_inline": "inline_pgp_encrypted", "amp_only": "amp_only_no_static_fallback"}
+    assert {noted[item.kind] for item in parsed.omission_notices} == set(found.codes) & set(noted.values())
+
+
+def test_tracking_pixel_is_no_visible_html_when_parsed():
+    amp = parse_eml_bytes(HEAD + multi("alternative", AMP, html(PIXEL)), source="m.eml")
+    assert amp.amp_info is not None and amp.amp_info.fallback == "none"
+    assert [item.kind for item in amp.omission_notices] == ["amp_only"]
+    armored = parse_eml_bytes(HEAD + multi("alternative", text(ARMOR), html(PIXEL)), source="m.eml")
+    assert [(item.wrapper, item.scope) for item in armored.security_parts] == [("inline_armor", "message")]
+    assert [item.kind for item in armored.omission_notices] == ["openpgp_inline"]
+
+
+# Roles of text parts (R8).
+
+
+@pytest.mark.parametrize(("body", "expected"), [
+    (PGP_SIGNATURE, True),
+    (b"\r\n" + PGP_SIGNATURE.replace(b"\r\n", b"\n"), True),
+    (PGP_SIGNATURE.replace(b"SIGNATURE-----\r\n\r\n", b"SIGNATURE----- \t\r\n\r\n"), True),
+    (b"-----BEGIN PGP SIGNATURE----- and -----END PGP SIGNATURE-----", False),
+    (b"-----BEGIN PGP SIGNATURE----------END PGP SIGNATURE-----", False),
+    (b"-----BEGIN PGP SIGNATURE-----\r\nx and -----END PGP SIGNATURE-----", False),
+    (PGP_SIGNATURE.replace(b"iQEzBAEB", b"-----iQEzBAEB"), False),
+    (PGP_SIGNATURE + b"Regards", False),
+])
+def test_armored_signature_is_recognized_line_by_line(body, expected):
+    assert _mime_security._is_pgp_signature(body) is expected
+    found = Converted(pgp_signed(text(b"Signed"), PGP_SIG_PART, text(body)))
+    assert (found.body == "Signed") is expected
+    assert found.body.startswith("Signed")
+
+
+BOM = "\ufeff"
+VERSION_TEXT = "Version: 1\r\n"
+
+
+@pytest.mark.parametrize(("charset", "prefix"), [
+    ("utf-8", BOM), ("utf-16-le", BOM), ("utf-16-be", BOM), ("utf-16-le", ""), ("utf-16", ""), ("latin-1", ""),
+])
+@pytest.mark.parametrize("encoded", [True, False])
+def test_openpgp_text_is_read_in_its_charset_and_kept_as_sent(charset, prefix, encoded):
+    def sent(content: str) -> bytes:
+        data = (prefix + content).encode(charset)
+        if encoded:
+            return b64(f"text/plain; charset={charset}", data)
+        return part(f"text/plain; charset={charset}", data, "Content-Transfer-Encoding: binary")
+
+    armor, control, signature = ARMOR.decode(), VERSION_TEXT, PGP_SIGNATURE.decode()
+    if not encoded:  # A binary part cannot hold line breaks of another charset.
+        armor, control, signature = armor.strip(), control.strip(), signature.strip()
+    found = Converted(pgp_encrypted(sent(control), sent(armor)))
+    assert found.body == PGP_OMITTED
+    assert found.front["security"] == [openpgp("encrypted", readable=False, malformed=True)]
+    assert found.files == {
+        "pgp-version.txt": (prefix + control).encode(charset), "encrypted.asc": (prefix + armor).encode(charset),
+    }
+    signed = Converted(pgp_signed(text(b"Signed"), sent(signature)))
+    assert signed.body == "Signed"
+    assert signed.files == {"signature.asc": (prefix + signature).encode(charset)}
+
+
+def test_control_part_with_a_byte_order_mark_is_well_formed():
+    control = part("application/pgp-encrypted", b"\xef\xbb\xbfVersion: 1\r\n")
+    assert Converted(pgp_encrypted(control, PGP_CIPHERTEXT)).front["security"] == [
+        openpgp("encrypted", readable=False),
+    ]
+
+
+# Signatures of an unknown scheme (R9).
+
+
+def unknown_signed(protocol: str, *parts: bytes) -> bytes:
+    return multi("signed", *parts, params=f'; protocol="{protocol}"')
+
+
+def test_body_text_is_no_signature_of_an_unknown_scheme():
+    for protocol, second in (("text/plain", text(b"Outside")), ("text/html", html(b"<p>Outside</p>"))):
+        found = Converted(unknown_signed(protocol, text(b"Signed"), second))
+        assert found.body.split() == ["Signed", "Outside"]
+        [security] = found.front["security"]
+        assert (security["scheme"], security["scope"], security["malformed"]) == ("unknown", "part", True)
+        assert found.codes == ["mime_defect"]
+
+
+def test_special_part_is_no_signature_of_an_unknown_scheme():
+    amp = Converted(unknown_signed("text/x-amp-html", text(b"Signed"), AMP))
+    assert amp.front["amp"] == {"present": True, "fallback": "plain", "attachment": "amp-message.amp.html"}
+    assert amp.front["security"][0]["malformed"] is True and amp.body == "Signed"
+    package = Converted(unknown_signed("application/pkcs7-mime", text(b"Signed"), p7m(ENVELOPE)))
+    assert package.body == f"Signed\n\n{SMIME_ENCRYPTED}"
+    nested = Converted(unknown_signed("multipart/mixed", text(b"Signed"), multi("mixed", AMP)))
+    assert nested.front["amp"]["present"] is True
+    message = Converted(unknown_signed("message/rfc822", text(b"Signed"), attached(text(b"Inner"))))
+    assert message.front["security"][0]["malformed"] is True and message.body.endswith("Inner")
+
+
+@pytest.mark.parametrize("kind", ["application/x-custom-sig", "text/x-custom-sig"])
+def test_signature_of_an_unknown_scheme_is_kept_and_never_shown(kind):
+    for content, body in ((text(b"Signed"), "Signed"), (text(b""), "")):
+        found = Converted(unknown_signed(kind, content, part(kind, b"SIGNATURE")))
+        assert found.body == body
+        assert found.files == {"signature.bin": b"SIGNATURE"}
+        assert found.front["security"] == [
+            {"scheme": "unknown", "kind": "signed", "scope": "message", **NOT_PERFORMED},
+        ]
+        found.assert_normal()
+    footer = Converted(unknown_signed(kind, text(b"Signed"), part(kind, b"SIGNATURE"), text(b"Footer")))
+    assert footer.body == "Signed\nFooter" and footer.files == {"signature.bin": b"SIGNATURE"}
+    assert footer.front["security"][0]["malformed"] is True
+
+
+# Nested layers and what a scope covers (R10).
+
+
+def test_layers_inside_a_malformed_encrypted_one_are_reported():
+    found = Converted(pgp_encrypted(PGP_CONTROL, PGP_CIPHERTEXT, SIGNED_TEXT))
+    assert found.front["security"] == [
+        openpgp("encrypted", "part", readable=False, malformed=True),
+        smime("signed", "part", **NOT_PERFORMED, micalg="sha-256"),
+    ]
+    assert found.files == {
+        "pgp-version.txt": b"Version: 1\r\n", "encrypted.asc": ARMOR, "smime.p7s": SMIME_SIGNATURE,
+    }
+    inner = Converted(pgp_encrypted(PGP_CONTROL, multi("mixed", PGP_CIPHERTEXT, pgp_encrypted(), AMP, p7m(ENVELOPE))))
+    assert [(item["scheme"], item["kind"], item.get("malformed", False)) for item in inner.front["security"]] == [
+        ("openpgp", "encrypted", True), ("openpgp", "encrypted", False), ("smime", "encrypted", False),
+    ]
+    assert inner.front["amp"]["present"] is True
+    opaque = Converted(pgp_encrypted(PGP_CONTROL, PGP_CIPHERTEXT, p7m(signed_data(CONTENT))))
+    assert opaque.body.startswith("Signed body")
+    assert [item["kind"] for item in opaque.front["security"]] == ["encrypted", "signed"]
+
+
+@pytest.mark.parametrize("missing", [
+    pgp_encrypted(PGP_CONTROL), multi("mixed", PGP_CONTROL), pgp_encrypted(ZERO_WIDTH),
+    part("application/pkcs7-mime; smime-type=enveloped-data", b"A", BASE64),
+])
+def test_missing_ciphertext_is_content_outside_the_layer_beside_it(missing):
+    found = Converted(multi("mixed", SIGNED_TEXT, missing))
+    assert [item["scope"] for item in found.front["security"]] == ["part", "part"]
+    assert [item["scope"] for item in Converted(missing).front["security"]] == ["message"]
+
+
+def test_recovered_part_is_content_outside_the_layer_beside_it():
+    found = Converted(epilogue("multipart/mixed", [SIGNED_TEXT], [unreadable(p7m(ENVELOPE))]))
+    assert [(item["kind"], item["scope"]) for item in found.front["security"]] == [
+        ("signed", "part"), ("encrypted", "part"),
+    ]
+
+
+def test_image_removed_with_a_signature_does_not_limit_a_scope():
+    logo = b64("image/png; name=logo.png", b"\x89PNG\r\n\x1a\nlogo", CID, "Content-Disposition: inline")
+    entity = multi("mixed", smime_signed(SIGNATURE_IMAGE, SMIME_SIG_PART), logo)
+    removed = Converted(entity)
+    assert removed.names == ["smime.p7s"]
+    assert removed.front["security"][0]["scope"] == "message"
+    parsed = parse_eml_bytes(HEAD + entity, source="mail.eml")
+    assert [item.scope for item in parsed.security_parts] == ["message"]
+    kept = Converted(entity, options=ConvertOptions(strip_signature_images=False))
+    assert set(kept.names) == {"smime.p7s", "logo.png"}
+    assert kept.front["security"][0]["scope"] == "part"
+    # An attachment nothing refers to stays.
+    assert Converted(multi("mixed", entity, PDF_PART)).front["security"][0]["scope"] == "part"
+
+
+# Names of kept files (R11).
+
+
+def test_cleaned_name_never_points_to_another_listed_attachment():
+    inner = part("message/rfc822; name*=utf-8''in%C2%ADner.eml", HEAD + p7m(ENVELOPE))
+    other = b64("application/octet-stream; name=inner.eml", b"other", "Content-Disposition: attachment")
+    for payloads in (True, False):
+        found = convert_bytes(HEAD + multi("mixed", inner, other), include_attachment_payloads=payloads)
+        assert found.markdown is not None
+        body = found.markdown.split("---\n", 2)[2]
+        assert "*[Encrypted S/MIME content omitted]*" in body and "inner.eml" not in body
+        alone = convert_bytes(HEAD + multi("mixed", inner), include_attachment_payloads=payloads)
+        assert alone.markdown is not None
+        assert "preserved in attachment `inner.eml`" in alone.markdown.split("---\n", 2)[2]
+
+
+# Work (R12, R13).
+
+
+def test_outline_of_many_amp_parts_is_made_in_linear_time():
+    count = 20_000
+    message = mime_module._parsed_message(b"Content-Type: multipart/mixed; boundary=b\n\n" + b"--b\n\nx\n" * count + b"--b--\n")
+    nodes = list(message.walk())
+    assert len(nodes) == count + 1
+    view = _mime_security.SecurityView(
+        b"", contents=list(range(1, count + 1)),
+        amp_marks=[_mime_security.AmpMark(index % 2, count + 1, index % 2 == 0, 0) for index in range(count)],
+        omission_notices=[OmissionNotice("amp_only")],
+    )
+    reading = SimpleNamespace(sequence=nodes[1:], fallback_plain_parts=[], html_alternatives=[])
+    outline, seconds = reference_seconds(lambda: mime_module._outlined(view, message, reading), repeats=1)  # type: ignore[arg-type]
+    assert len(outline.amp) == count and all(mark.whole for mark in outline.amp)
+    assert seconds < 3
+
+
+def test_outline_tells_whether_all_shown_text_is_beside_an_amp_part():
+    def whole(entity: bytes) -> list[bool]:
+        parsed = parse_eml_bytes(HEAD + entity, source="mail.eml")
+        assert parsed.security_outline is not None
+        return [mark.whole for mark in parsed.security_outline.amp]
+
+    alternative = multi("alternative", text(b"Plain"), AMP)
+    assert whole(multi("mixed", alternative)) == [True]
+    assert whole(multi("mixed", alternative, text(b"Footer"))) == [False]
+    assert whole(multi("mixed", text(b"Top"), alternative)) == [False]
+    assert whole(multi("mixed", multi("alternative", AMP), text(b"Footer"))) == [False]
+    assert whole(multi("mixed", AMP, text(b"Footer"))) == [True]
+
+
+def test_names_of_many_attachments_are_found_in_linear_time():
+    count = 20_000
+    parts = [
+        AttachmentPart(filename=f"{index}.html", content_type=AMP_TYPE, payload=b"%d" % index)
+        for index in range(count)
+    ]
+    refs = [AttachmentRef(AMP_TYPE, part.filename, hashlib.sha256(part.payload).digest()) for part in parts]
+
+    def look_up() -> list[str | None]:
+        names = _AttachmentNames(parts)
+        assert all(names.is_kept(part.filename) for part in parts)
+        return [names(ref) for ref in refs]
+
+    found, seconds = reference_seconds(look_up, repeats=1)
+    assert found == [part.filename for part in parts]
+    assert seconds < 2
+
+
+@pytest.mark.parametrize("payloads", [True, False])
+@pytest.mark.parametrize(("build", "texts"), [
+    (lambda big: multi("mixed", text(b"Cover"), big, AMP), ["Cover"]),
+    (lambda big: multi("mixed", AMP, big, p7m(signed_data(CONTENT)), big, text(b"After")), ["Signed body", "After"]),
+    (lambda big: epilogue("multipart/mixed", [text(b"Cover"), big], [AMP]), ["Cover"]),
+])
+def test_rewrite_beside_a_large_attachment_parses_only_the_rest(monkeypatch, payloads, build, texts):
+    filler = bytes(range(256)) * 2_048  # 512 KiB.
+    raw = HEAD + build(b64("application/octet-stream", filler, "Content-Disposition: attachment; filename=big.bin"))
+    sizes: list[int] = []
+    for name in ("_parsed_message", "_leniently_parsed_message"):
+        parse = getattr(mime_module, name)
+        monkeypatch.setattr(
+            mime_module, name, lambda data, parse=parse: sizes.append(len(data)) or parse(data),
+        )
+    parsed = parse_eml_bytes(raw, source="large.eml", include_attachment_payloads=payloads)
+    assert sizes and max(sizes) < 8_192
+    assert parsed.amp_info is not None and parsed.amp_info.attachment is not None
+    assert parsed.amp_info.attachment.filename == "amp-message.amp.html"
+    assert parsed.text_body.split() == " ".join(texts).split()
+    assert parsed.attachments.count("big.bin") == raw.count(b"big.bin")
+    if payloads:
+        kept = [item.payload for item in parsed.attachment_parts if item.filename == "big.bin"]
+        assert kept == [filler] * len(kept) and len(kept) == raw.count(b"big.bin")
+        assert AMP_BYTES in [item.payload for item in parsed.attachment_parts]
+
+
+def test_rewrite_falls_back_to_the_whole_message_for_a_large_special_part(monkeypatch):
+    package = content_info(ENVELOPED, tlv(0x04, bytes(range(256)) * 2_048))
+    large = b64("application/pkcs7-mime; name=smime.p7m", package, "Content-Disposition: attachment")
+    raw = HEAD + multi("mixed", AMP, large)
+    parse = mime_module._parsed_message
+    sizes: list[int] = []
+    monkeypatch.setattr(mime_module, "_parsed_message", lambda data: sizes.append(len(data)) or parse(data))
+    parsed = parse_eml_bytes(raw, source="large.eml")
+    assert max(sizes) > len(package)
+    assert [item.kind for item in parsed.security_parts] == ["encrypted"]
+    assert {item.filename: item.payload for item in parsed.attachment_parts} == {
+        "amp-message.amp.html": AMP_BYTES, "smime.p7m": package,
+    }
+
+
+def test_left_out_attachments_are_put_back_exactly():
+    raw, stubbed = b"aaBIG1bbBIG2BIG2cc", b"aa..bb..cc"
+    spans = [(2, 6), (8, 16)]
+    stubs = _mime_security._Stubs(raw, stubbed, lambda: spans)
+    assert stubs.restored(stubbed) is raw
+    edited = _mime_security._rewritten(stubbed, [(0, 1, b"XYZ"), (4, 6, b""), (10, 10, b"!")], stubs)
+    edited = _mime_security._rewritten(edited, [(3, 4, b"?")], stubs)
+    assert stubs.restored(edited) == b"XYZ?BIG1BIG2BIG2cc!"
+    with pytest.raises(_mime_security._Stubbed):
+        _mime_security._rewritten(stubbed, [(1, 3, b"")], _mime_security._Stubs(raw, stubbed, lambda: spans))
+    with pytest.raises(_mime_security._Stubbed):  # Not the spans the copy was made with.
+        _mime_security._rewritten(stubbed, [(0, 1, b"")], _mime_security._Stubs(raw, stubbed, lambda: [(0, 12)]))

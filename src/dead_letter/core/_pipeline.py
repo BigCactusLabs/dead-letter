@@ -1040,12 +1040,40 @@ def _rewrite_threaded_cids(
     return ThreadedContent(zones=final_zones), (budget.skipped_reasons if budget is not None else Counter())
 
 
+def _removable_cids(parsed: ParsedEmail, stripped_cids: set[str]) -> set[str]:
+    """The Content-IDs among those of stripped images whose attachments are removed with them."""
+    return stripped_cids - parsed.ambiguous_inline_cids - parsed.protected_cids
+
+
+def _stripped_content_ids(
+    parsed: ParsedEmail, stripped_images: Sequence[StrippedImage], remaining_targets: set[str],
+) -> tuple[set[str], set[str]]:
+    """The Content-IDs of the parts that stripped images name, and of those that images left in the body name.
+
+    A part can be in both: filtering removes occurrences of an image, not necessarily
+    the whole asset.
+    """
+    content_ids = _message_content_ids(parsed)
+    remaining = {
+        resolved
+        for target in remaining_targets
+        if (resolved := _content_id_for(target, content_ids)) in content_ids
+    }
+    stripped = {
+        resolved
+        for s in stripped_images
+        if (target := cid_url_target(s.reference)) is not None
+        and (resolved := _content_id_for(target, content_ids)) in content_ids
+    }
+    return stripped, remaining
+
+
 def _exclude_stripped_inline_attachments(
     parsed: ParsedEmail,
     *,
     stripped_cids: set[str],
 ) -> ParsedEmail:
-    removable_cids = stripped_cids - parsed.ambiguous_inline_cids - parsed.protected_cids
+    removable_cids = _removable_cids(parsed, stripped_cids)
     if not removable_cids:
         return parsed
 
@@ -2057,16 +2085,21 @@ def _leaf_is_visible(leaf: OutlineLeaf, options: ConvertOptions, *, preserve_cid
         return True
     if leaf.kind == "plain":
         return _has_visible_text(clean_text(leaf.text, context="body") if options.strip_hidden_text else leaf.text)
-    if not leaf.text.strip():
-        return False
+    return _shows_html(leaf.text, options, preserve_cid_images=preserve_cid_images)[0]
+
+
+def _shows_html(
+    html: str, options: ConvertOptions, *, preserve_cid_images: bool,
+) -> tuple[bool, list[StrippedImage], set[str]]:
+    """Whether a reader sees anything of an HTML body with these options, and what the image filter found."""
+    if not html.strip():
+        return False, [], set()
     stats = HiddenTextStats() if options.strip_hidden_text else None  # Counted where the body is filtered.
-    filtered, _stripped, _cids = _filter_body_html(
-        leaf.text, options, stats, preserve_cid_images=preserve_cid_images,
-    )
+    filtered, stripped, remaining = _filter_body_html(html, options, stats, preserve_cid_images=preserve_cid_images)
     cleaned = sanitize_html(filtered)
     if stats is not None:
         cleaned = _clean_sanitized_html(cleaned, None)
-    return _visible_html_content(filtered, cleaned, strip_hidden=stats is not None)[0]
+    return _visible_html_content(filtered, cleaned, strip_hidden=stats is not None)[0], stripped, remaining
 
 
 def _with_rendered_security(
@@ -2076,11 +2109,13 @@ def _with_rendered_security(
     html_visible: bool,
     plain_parts: Sequence[str],
     preserve_cid_images: bool,
+    removed_cids: Collection[str] = (),
 ) -> ParsedEmail:
     """``parsed`` with the scopes, AMP fallback and notices that match the body as rendered.
 
     ``plain_parts`` holds each plain-text part in the rendered body, and
-    ``html_visible`` tells whether it also shows HTML.
+    ``html_visible`` tells whether it also shows HTML. The attachments with one of
+    ``removed_cids`` were removed with the images that named them.
     """
     visible_plain = [part for part in plain_parts if _has_visible_text(part)]
     armored = sum(
@@ -2098,9 +2133,17 @@ def _with_rendered_security(
         leaves = outline.leaves
         seen: dict[int, bool] = {}
 
+        def is_removed(leaf: OutlineLeaf) -> bool:
+            return bool(removed_cids and leaf.content_id) and (
+                clean_identifier(leaf.content_id) if options.strip_hidden_text else leaf.content_id
+            ) in removed_cids
+
         def visible(index: int) -> bool:
             if index not in seen:
-                seen[index] = _leaf_is_visible(leaves[index], options, preserve_cid_images=preserve_cid_images)
+                leaf = leaves[index]
+                seen[index] = not is_removed(leaf) and _leaf_is_visible(
+                    leaf, options, preserve_cid_images=preserve_cid_images,
+                )
             return seen[index]
 
         scopes = resolved_scopes(outline.covers, len(leaves), visible)
@@ -2110,7 +2153,7 @@ def _with_rendered_security(
         )
         if amp_info is not None and fallbacks:
             amp_info = replace(amp_info, fallback=fallbacks[0])
-        other_content = any(leaf.kind == "other" for leaf in leaves)
+        other_content = any(leaf.kind == "other" and visible(index) for index, leaf in enumerate(leaves))
     else:
         other_content = bool(parsed.attachments)
     sole = len(visible_plain) == 1 and not html_visible and not other_content
@@ -2122,6 +2165,47 @@ def _with_rendered_security(
     return replace(
         parsed, security_parts=security, amp_info=amp_info, omission_notices=notices, _source_resolved=True,
     )
+
+
+def security_as_rendered(parsed: ParsedEmail) -> None:
+    """Fill in the security, AMP and omission fields of ``parsed`` as the default options render it.
+
+    A conversion finds them again for its own options. Nothing is rendered here.
+    """
+    options = ConvertOptions()
+    all_plain_parts: Sequence[str] = parsed.text_body_parts or (parsed.text_body,)
+    fallback_parts: Sequence[str] = all_plain_parts
+    if parsed.fallback_text_body is not None:
+        fallback_parts = parsed.fallback_text_body_parts or (parsed.fallback_text_body,)
+    html_visible = False
+    stripped_images: list[StrippedImage] = []
+    remaining: set[str] = set()
+    if _needs_segment_resolution(parsed.sequential_body_segments, options):
+        sequential = _resolve_sequential_body(parsed, options, HiddenTextStats(), preserve_cid_images=False)
+        html_visible, plain_parts = sequential.visible_html, sequential.plain_parts
+        stripped_images, remaining = sequential.stripped_images, sequential.remaining_cids
+    elif parsed.selected_body_kind == "html":
+        html_visible, stripped_images, remaining = _shows_html(
+            parsed.html_body or "", options, preserve_cid_images=False,
+        )
+        plain_parts = () if html_visible else fallback_parts
+    elif parsed.empty_html_alternative:
+        plain_parts = fallback_parts
+    else:
+        plain_parts = all_plain_parts
+    plain_parts = [clean_text(part, context="body") for part in plain_parts]
+    stripped_cids, remaining_cids = _stripped_content_ids(parsed, stripped_images, remaining)
+    stripped_cids = {clean_identifier(cid) for cid in stripped_cids - remaining_cids}
+    as_cleaned = _clean_content_ids(parsed) if stripped_cids else parsed
+    if stripped_cids:
+        as_cleaned = _exclude_stripped_inline_attachments(as_cleaned, stripped_cids=stripped_cids)
+    rendered = _with_rendered_security(
+        as_cleaned, options, html_visible=html_visible, plain_parts=plain_parts, preserve_cid_images=False,
+        removed_cids=_removable_cids(as_cleaned, stripped_cids),
+    )
+    parsed.security_parts = rendered.security_parts
+    parsed.amp_info = rendered.amp_info
+    parsed.omission_notices = rendered.omission_notices
 
 
 def _omission_codes(parsed: ParsedEmail) -> Counter[str]:
@@ -2264,19 +2348,8 @@ def _build_pipeline_snapshot(
     # the right part while unresolved stripped references never acquire a match
     # after identifier cleaning.
     content_ids = _message_content_ids(parsed)
-    remaining_cids = {
-        resolved
-        for target in remaining_cids
-        if (resolved := _content_id_for(target, content_ids)) in content_ids
-    }
-    stripped_cids = {
-        resolved
-        for s in stripped_images
-        if (target := cid_url_target(s.reference)) is not None
-        and (resolved := _content_id_for(target, content_ids)) in content_ids
-    }
+    stripped_cids, remaining_cids = _stripped_content_ids(parsed, stripped_images, remaining_cids)
     if stripped_cids and filtered_html_body:
-        # Filtering removes image occurrences, not necessarily the whole asset.
         # A body image may share a CID with a removed signature image.
         stripped_cids -= remaining_cids
 
@@ -2302,7 +2375,9 @@ def _build_pipeline_snapshot(
             stripped_cids = {clean_identifier(cid) for cid in stripped_cids} - {
                 clean_identifier(cid) for cid in remaining_cids
             }
+    removed_cids: set[str] = set()
     if stripped_cids and not preserve_stripped_inline_attachments:
+        removed_cids = _removable_cids(parsed, stripped_cids)
         parsed = _exclude_stripped_inline_attachments(parsed, stripped_cids=stripped_cids)
     if sequential is not None:
         sanitized_html_body = sequential.html
@@ -2333,6 +2408,16 @@ def _build_pipeline_snapshot(
     else:
         plain_parts = all_plain_parts
     html_visible = sequential.visible_html if sequential is not None else render_html_body
+    if html_visible and sequential is None and plain_parts and (
+        parsed.security_outline is not None or any(map(is_inline_pgp_message, plain_parts))
+    ):
+        # The body was composed of HTML and plain parts, and the plain ones alone may be left of it.
+        html_visible = any(
+            segment.kind == "html" and _shows_html(
+                segment.text, options, preserve_cid_images=preserve_cid_images,
+            )[0]
+            for segment in parsed.sequential_body_segments
+        )
     pre_text = pre_only_text(sanitized_html_body or "") if render_html_body else None
 
     if render_html_body and pre_text is None:
@@ -2595,6 +2680,7 @@ def _build_pipeline_snapshot(
         html_visible = False
     parsed = _with_rendered_security(
         parsed, options, html_visible=html_visible, plain_parts=plain_parts, preserve_cid_images=preserve_cid_images,
+        removed_cids=removed_cids,
     )
 
     calendar_summaries: list[str] = []
@@ -2608,7 +2694,9 @@ def _build_pipeline_snapshot(
     # The attachments are final here, so the names a rendered text refers to are too.
     is_outer = _reports is None
     if _reports is None:
-        names = _AttachmentNames(parsed.attachment_parts if include_attachment_payloads else None)
+        names = _AttachmentNames(
+            parsed.attachment_parts if include_attachment_payloads else None, listed=parsed.attachments,
+        )
         _reports = _ReportContext(ReportBudget(), names)
     rendered = render_markdown(
         parsed,
@@ -2707,29 +2795,35 @@ class _AttachmentNames:
 
     With ``parts`` given, that is the file ``_write_attachment_parts`` writes for
     the part in a bundle, collision suffix included, or None when none of them is
-    the attachment; otherwise the listed name. An entry is matched by type, name
-    and content, each one used once.
+    the attachment; otherwise the name among those ``listed``. An entry is matched
+    by type, name and content, each one used once.
     """
 
-    def __init__(self, parts: list[AttachmentPart] | None) -> None:
+    def __init__(self, parts: list[AttachmentPart] | None, *, listed: Sequence[str] = ()) -> None:
         self._parts = parts
         self._files = _planned_attachment_names([part.filename for part in parts]) if parts else []
+        self._kept = frozenset(listed if parts is None else self._files)
+        self._by_name: dict[tuple[str, str], list[int]] | None = None
         self._unused: dict[tuple[str, str], dict[bytes, deque[int]]] = {}
 
     def is_kept(self, name: str) -> bool:
-        """Whether a file of this name is written, for any attachment."""
-        return name in self._files
+        """Whether an attachment of this name is kept, whichever it is."""
+        return name in self._kept
 
     def __call__(self, ref: AttachmentRef) -> str | None:
         if self._parts is None:
             return ref.filename
+        if self._by_name is None:
+            self._by_name = {}
+            for index, part in enumerate(self._parts):
+                self._by_name.setdefault((part.content_type, part.filename), []).append(index)
         key = (ref.content_type, ref.filename)
         unused = self._unused.get(key)
         if unused is None:
+            # Only the parts that can be meant are hashed.
             unused = self._unused[key] = {}
-            for index, part in enumerate(self._parts):
-                if (part.content_type, part.filename) == key:
-                    unused.setdefault(hashlib.sha256(part.payload).digest(), deque()).append(index)
+            for index in self._by_name.get(key, ()):
+                unused.setdefault(hashlib.sha256(self._parts[index].payload).digest(), deque()).append(index)
         indexes = unused.get(ref.digest)
         return self._files[indexes.popleft()] if indexes else None
 

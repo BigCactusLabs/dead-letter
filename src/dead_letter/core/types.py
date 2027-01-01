@@ -280,13 +280,15 @@ class OutlineLeaf:
     ``other`` is anything but plain or HTML body text, and always counts as
     content. Whether body text has anything to show depends on the options.
     ``shown`` marks the body text a reader is shown, and ``fallback`` the plain
-    text that can take the place of HTML with nothing visible in it.
+    text that can take the place of HTML with nothing visible in it. An attachment
+    with a ``content_id`` is no content once the image filter removed it.
     """
 
     kind: Literal["html", "plain", "other"]
     text: str = ""
     shown: bool = False
     fallback: bool = False
+    content_id: str = ""
 
 
 @dataclass(slots=True, frozen=True)
