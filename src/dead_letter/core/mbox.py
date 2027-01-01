@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import os
@@ -157,6 +158,17 @@ class MboxFormatError(ValueError):
     """Archive-level framing failure; earlier yielded messages remain usable."""
 
 
+class _BoundSourceChangedError(MboxFormatError):
+    """The source was replaced, removed or modified after it was admitted."""
+
+
+_SOURCE_CHANGED = "MBOX changed during import; use an immutable export and rerun"
+# What opening or inspecting a missing, replaced or linked source reports.
+_REPLACED_ERRNOS = frozenset(
+    getattr(errno, name) for name in ("ENOENT", "ENOTDIR", "ELOOP", "EMLINK") if hasattr(errno, name)
+)
+
+
 class MboxCancelled(Exception):
     """Cooperative cancellation; already yielded results remain usable."""
 
@@ -226,7 +238,57 @@ def _check_source(
     except OSError:
         unchanged = False
     if not unchanged:
-        raise MboxFormatError("MBOX changed during import; use an immutable export and rerun")
+        raise _BoundSourceChangedError(_SOURCE_CHANGED)
+
+
+def _require_named_file(source: Path, opened: os.stat_result | None = None) -> None:
+    """Refuse a link, junction, special file or missing entry at ``source``.
+
+    Checked by path, so it also holds where ``O_NOFOLLOW`` does not exist. With
+    ``opened``, the entry must be that file too, where inode numbers can tell.
+    """
+    try:
+        named = os.lstat(source)
+        unchanged = (
+            stat.S_ISREG(named.st_mode) and not source.is_junction() and resolve_path(source) == source
+            and (opened is None or not opened.st_ino or os.path.samestat(named, opened))
+        )
+    except OSError as exc:
+        if exc.errno not in _REPLACED_ERRNOS:
+            raise
+        unchanged = False
+    if not unchanged:
+        raise _BoundSourceChangedError(_SOURCE_CHANGED)
+
+
+def _open_bound_source(source: Path, expected_signature: tuple[int, int, int, int]) -> BinaryIO:
+    """Open an already admitted source, or refuse whatever replaced it.
+
+    ``source`` must be a resolved path. Never follows a link swapped in since
+    and never blocks on a FIFO. The (st_dev, st_ino, st_size, st_mtime_ns)
+    identity must match before any byte is read.
+    """
+    _require_named_file(source)
+    flags = os.O_RDONLY
+    for name in ("O_NOFOLLOW", "O_NONBLOCK", "O_CLOEXEC", "O_BINARY"):
+        flags |= getattr(os, name, 0)
+    try:
+        fd = os.open(source, flags)
+    except OSError as exc:
+        if exc.errno in _REPLACED_ERRNOS:
+            raise _BoundSourceChangedError(_SOURCE_CHANGED) from exc
+        raise
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode) or expected_signature != (
+            opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns,
+        ):
+            raise _BoundSourceChangedError(_SOURCE_CHANGED)
+        _require_named_file(source, opened)
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def iter_mbox(
@@ -332,7 +394,8 @@ def _frame_mbox(
     the staged path exactly as an eager record would carry it. Otherwise
     ``materialize`` is None and the record is the one ``iter_mbox`` yields.
     ``expected_signature`` (st_dev, st_ino, st_size, st_mtime_ns) must match
-    the opened descriptor before any byte is framed.
+    the opened descriptor before any byte is framed. ``path`` must then be
+    resolved already; a link or special file in its place is refused.
 
     By default every record reuses one staged file. With ``unique_staging`` each
     admitted record gets its own closed ``message-<index>.eml`` that advancing
@@ -347,25 +410,33 @@ def _frame_mbox(
     if unescape not in {"preserve", "mboxrd", "mboxo", "mboxcl", "mboxcl2"}:
         raise ValueError(f"Unsupported MBOX unescape mode: {unescape}")
     limits = limits or MboxLimits()
-    source = resolve_path(Path(path).expanduser())
-    if not source.is_file():
-        raise ValueError(f"Expected a regular exported MBOX file: {source}")
+    if expected_signature is None:
+        source = resolve_path(Path(path).expanduser())
+        if not source.is_file():
+            raise ValueError(f"Expected a regular exported MBOX file: {source}")
+    else:
+        # Already resolved at admission. Resolving again would follow a link
+        # that has replaced the source since.
+        source = Path(path)
 
-    with source.open("rb") as stream, (
+    with (
+        source.open("rb") if expected_signature is None else _open_bound_source(source, expected_signature)
+    ) as stream, (
         TemporaryDirectory(prefix="dead-letter-mbox-") if staging_dir is None else nullcontext(str(staging_dir))
     ) as temp:
         fd = stream.fileno()
         initial = os.fstat(fd)
         # Keep independent baselines: Windows stat/fstat can expose different
         # ctime semantics. Compare identity across APIs, timestamps within each.
-        initial_path = source.stat()
+        try:
+            initial_path = source.stat()
+        except OSError as exc:
+            if expected_signature is None or exc.errno not in _REPLACED_ERRNOS:
+                raise
+            raise _BoundSourceChangedError(_SOURCE_CHANGED) from exc
         if not stat.S_ISREG(initial.st_mode):
             raise MboxFormatError("Expected a regular exported MBOX file")
         _check_source(fd, source, initial, initial_path)
-        if expected_signature is not None and expected_signature != (
-            initial.st_dev, initial.st_ino, initial.st_size, initial.st_mtime_ns,
-        ):
-            raise MboxFormatError("MBOX changed during import; use an immutable export and rerun")
         staged = Path(temp) / "message.eml"
 
         def unique_path(token: int) -> Path:
@@ -458,14 +529,14 @@ def _frame_mbox(
                         line = stream.readline(min(limits.max_line_bytes + 1, end - position))
                         _raise_if_cancelled(cancel_requested)
                         if not line:
-                            raise MboxFormatError("MBOX changed during import; use an immutable export and rerun")
+                            raise _BoundSourceChangedError(_SOURCE_CHANGED)
                         position += len(line)
                         hasher.update(line)
                         sink.write(_stored_line(line, headers, True, unescape) if unquotes else line)
                         if headers and line in {b"\n", b"\r\n"}:
                             headers = False
                     if hasher.hexdigest() != expected:
-                        raise MboxFormatError("MBOX changed during import; use an immutable export and rerun")
+                        raise _BoundSourceChangedError(_SOURCE_CHANGED)
                     sink.flush()
                 finally:
                     stream.seek(resume_at)
@@ -513,12 +584,12 @@ def _frame_mbox(
                 )
                 if record_end is not None and start == record_end:
                     if fragment and not envelope:
-                        raise MboxFormatError("MBOX changed during import; use an immutable export and rerun")
+                        raise _BoundSourceChangedError(_SOURCE_CHANGED)
                     record_end = None
                 if envelope or not fragment:
                     _check_source(fd, source, initial, initial_path)
                     if not fragment and offset != initial.st_size:
-                        raise MboxFormatError("MBOX ended before its original size")
+                        raise _BoundSourceChangedError("MBOX ended before its original size")
                     if index and framed and in_headers:
                         # No header-ending blank line, so no declared body start.
                         framing = _length_fallback(unescape, index, envelope_offset)

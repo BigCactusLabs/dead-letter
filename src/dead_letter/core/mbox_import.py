@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 import re
 import shutil
 from collections import Counter
 from collections.abc import Callable, Generator
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import dataclass, replace
 from email.parser import BytesParser
 from pathlib import Path
@@ -25,13 +26,15 @@ from dead_letter.core._pipeline import (
 from dead_letter.core._unicode_hidden import clean_header_value
 from dead_letter.core.charset_labels import MAIL_POLICY
 from dead_letter.core.mbox import (
-    MboxFormatError, MboxLimits, MboxRecord, UnescapeMode, _raise_if_cancelled, iter_mbox,
+    MboxFormatError, MboxLimits, MboxRecord, UnescapeMode, _open_bound_source,
+    _raise_if_cancelled, iter_mbox,
 )
 from dead_letter.core.mime import _normalize_header_value, read_with_mailparser
 from dead_letter.core.render import serialize_markdown
 from dead_letter.core.types import ConvertOptions
 
 if TYPE_CHECKING:
+    from dead_letter.core.apple_mail import PinnedBundle, StoreOutput
     from dead_letter.core.mbox_isolation import WorkerBudgets, _BatchItem, _WorkerRunResult
 
 
@@ -172,13 +175,19 @@ def _convert_record(
     bundles: bool,
     unescape: UnescapeMode,
     archive: dict[str, Any] | None = None,
+    package: str | None = None,
     reraise: tuple[type[BaseException], ...] = (),
+    pinned_output: StoreOutput | None = None,
 ) -> MboxConversion:
+    # With pinned_output, root is that directory or one below it, and every
+    # file is created through it.
     locator = f"{source.name}#message-{record.index:08d}"
     provenance = {**record.provenance(source), "unescape": unescape}
     if archive is not None:
         provenance["archive"] = archive["container_basename"]
         provenance["container"] = dict(archive)
+    if package is not None:
+        provenance["package"] = package
     if record.path is None:
         return MboxConversion(
             locator, None, False, provenance,
@@ -205,6 +214,23 @@ def _convert_record(
         )
         if options.dry_run:
             return MboxConversion(locator, None, True, provenance, diagnostics)
+        if pinned_output is not None:
+            if bundles:
+                stored = record.path
+
+                def fill(pinned: PinnedBundle) -> None:
+                    names = pinned.write_attachments(parsed.attachment_parts)
+                    if names:
+                        rendered.front_matter["attachment_files"] = names
+                    pinned.copy(stored, "source.eml")
+                    pinned.write("message.md", serialize_markdown(rendered).encode("utf-8"))
+
+                output = pinned_output.publish_bundle(stem, fill, directory=root) / "message.md"
+            else:
+                output = pinned_output.publish_note(
+                    f"{stem}.md", lambda handle: handle.write(serialize_markdown(rendered)), directory=root,
+                )
+            return MboxConversion(locator, output, True, provenance, diagnostics)
         if bundles:
             bundle = _collision_safe_bundle_dir(root / stem)
             attachments = _write_attachment_parts(parsed.attachment_parts, bundle / "attachments")
@@ -272,6 +298,13 @@ def convert_mbox(
     message. Otherwise failures are isolated to that record. Consume results as
     an iterator, not ``list(convert_mbox(...))``, to keep memory bounded. Close
     the iterator with ``contextlib.closing`` when cancelling/ending early.
+
+    ``path`` may also be an Apple Mail ``.mbox`` export package, a directory
+    whose mail is an inner file named ``mbox``. Records are then attributed to
+    the package, and output inside it is refused. Either the given path or the
+    directory it resolves to must be named ``*.mbox``. A directory of ``.emlx``
+    files is refused; use ``convert_dir`` with an output outside it.
+
     A positive ``timeout_seconds`` opts into a fresh subprocess per admitted
     message, including dry runs. This is a worker wall-time budget, not a memory
     limit, security sandbox, or deadline for framing/final output publication.
@@ -339,35 +372,41 @@ def _convert_parallel(
     source: Path, label: Path, root: Path, options: ConvertOptions, *, limits: MboxLimits | None,
     unescape: UnescapeMode, bundles: bool, timeout: float, budgets: WorkerBudgets | None,
     workers: int, archive: dict[str, Any] | None, cancel_requested: Callable[[], bool] | None,
+    package: str | None = None, expected_signature: tuple[int, int, int, int] | None = None,
+    pinned_output: StoreOutput | None = None,
 ) -> Generator[MboxConversion, None, None]:
     """The non-resume import loop for more than one worker."""
-    import os
     import stat
     from dead_letter.core.mbox import _check_source, _frame_mbox
     from dead_letter.core.mbox_isolation import (
         _BatchItem, _WorkerJob, _convert_in_batches, _private_workspace, _publish_worker_result,
     )
 
-    if not source.is_file():
+    if expected_signature is None and not source.is_file():
         raise ValueError(f"Expected a regular exported MBOX file: {source}")
 
     def plan(record: MboxRecord, _materialize: Any, _first: bool, fits: bool) -> _BatchItem | None:
         if record.path is None:
             return _BatchItem(lambda _run: _convert_record(
                 record, label, root, options, bundles=bundles, unescape=unescape, archive=archive,
+                package=package,
             ))
         if not fits:
             return None
 
         def finish(run: _WorkerRunResult | None) -> MboxConversion:
             assert run is not None
-            return _publish_worker_result(run, root, cancel_requested=cancel_requested)
+            return _publish_worker_result(run, root, cancel_requested=cancel_requested, pinned_output=pinned_output)
 
-        return _BatchItem(finish, _WorkerJob(record, label, options, bundles, unescape, timeout, budgets, archive))
+        return _BatchItem(finish, _WorkerJob(
+            record, label, options, bundles, unescape, timeout, budgets, archive, package,
+        ))
 
     # Keep the source descriptor bound across publication so source mutations
     # are still caught even after the framer exhausts the last short batch.
-    with source.open("rb") as monitor:
+    with (
+        source.open("rb") if expected_signature is None else _open_bound_source(source, expected_signature)
+    ) as monitor:
         fd = monitor.fileno()
         initial = os.fstat(fd)
         initial_path = source.stat()
@@ -388,6 +427,17 @@ def _convert_parallel(
             yield from results
 
 
+def _bound_records(
+    source: Path, expected_signature: tuple[int, int, int, int], **options: Any,
+) -> Generator[MboxRecord, None, None]:
+    """``iter_mbox`` for a source whose admitted file identity must still match."""
+    from dead_letter.core.mbox import _frame_mbox
+
+    with closing(_frame_mbox(source, expected_signature=expected_signature, **options)) as frames:
+        for record, _materialize in frames:
+            yield record
+
+
 def _convert_mbox(
     path: str | Path,
     *,
@@ -406,9 +456,22 @@ def _convert_mbox(
     cancel_requested: Callable[[], bool] | None = None,
     container: Path | None = None,
     staged: Any = None,
+    _label: Path | None = None,
+    _default_root: Path | None = None,
+    _package: str | None = None,
+    _expected_signature: tuple[int, int, int, int] | None = None,
+    _package_root: Path | None = None,
+    _allow_apple_mail_package: bool = True,
+    _root_identity: tuple[int, int] | None = None,
+    _pinned_output: StoreOutput | None = None,
 ) -> Generator[MboxConversion, None, None]:
     # Both public importers use this pipeline; only the provenance differs.
     # staged is archive staging's internal StagedDigest, used only by resume.
+    # The underscored parameters describe an Apple Mail package: source is then
+    # its inner mbox, but names, default output and provenance use the package.
+    # A caller that admitted the source itself passes its _expected_signature
+    # with a resolved path, and every open must then find that same file.
+    # A package's output goes through one StoreOutput, the caller's or our own.
     from dead_letter.core.mbox_isolation import MboxBudgetError
 
     if cancel_requested is not None and not callable(cancel_requested):
@@ -419,17 +482,52 @@ def _convert_mbox(
     )
     if budgets is not None:
         from dead_letter.core.mbox_isolation import convert_record_isolated
-    source = resolve_path(Path(path).expanduser())
+    supplied = Path(path).expanduser()
+    # Resolving an admitted path again would follow a link that replaced it.
+    source = resolve_path(supplied) if _expected_signature is None else supplied
+    if (
+        archive is None and _package is None
+        and ".mbox" in (supplied.suffix.lower(), source.suffix.lower()) and os.path.isdir(source)
+    ):
+        if not _allow_apple_mail_package:
+            raise ValueError("Expected a regular exported MBOX file, not a directory")
+        from dead_letter.core.apple_mail import AppleMailMboxError, classify_apple_mail_mbox
+        found = classify_apple_mail_mbox(supplied)
+        if found.kind == "ambiguous":
+            raise AppleMailMboxError(
+                "apple_mail_ambiguous",
+                "Directory contains both an inner mbox file and .emlx files; pass the desired inner path explicitly",
+            )
+        if found.kind == "mail_store":
+            raise ValueError(
+                "Apple Mail .mbox directory contains .emlx files, not an exported mbox stream; "
+                "use convert_dir(..., output=...) with an output directory outside the store"
+            )
+        if found.inner_mbox is None:
+            raise ValueError(f"Expected a regular exported MBOX file or Apple Mail .mbox export package: {source}")
+        source, _label, _default_root = found.inner_mbox, found.label, found.default_output
+        _package, _expected_signature, _package_root = "apple_mail", found.inner_signature, found.package_root
+        _root_identity = found.root_identity
     opts = options or ConvertOptions()
     if opts.delete_eml:
         raise ValueError("--delete-eml is not supported for MBOX; the archive is always preserved")
     if unescape not in {"preserve", "mboxrd", "mboxo", "mboxcl", "mboxcl2"}:
         raise ValueError(f"Unsupported MBOX unescape mode: {unescape}")
-    root = resolve_path(Path(output).expanduser()) if output is not None else source.with_suffix(".markdown")
+    if output is not None:
+        root = resolve_path(Path(output).expanduser())
+    else:
+        root = _default_root or source.with_suffix(".markdown")
+    if _pinned_output is not None:
+        root = _pinned_output.root  # Resolving again would follow a link that replaced it.
+    elif _package_root is not None:
+        from dead_letter.core.apple_mail import ensure_output_outside_package
+        root = ensure_output_outside_package(_package_root, root)
     if root == source or root.suffix.lower() == ".md" or (root.exists() and not root.is_dir()):
         raise ValueError("MBOX output must be a directory distinct from the source")
-    label = Path(archive["member_name"]) if archive is not None else source
+    label = _label or (Path(archive["member_name"]) if archive is not None else source)
     provenance_options: dict[str, Any] = {"archive": archive} if archive is not None else {}
+    if _package is not None:
+        provenance_options["package"] = _package
     opts = replace(opts, delete_eml=False)
     if type(resume) is not bool:
         raise ValueError("MBOX resume must be a boolean")
@@ -438,47 +536,64 @@ def _convert_mbox(
             raise ValueError("MBOX resume bundles must be a boolean")
         if opts.dry_run:
             raise ValueError("MBOX resume does not support dry runs")
-        if source.suffix.lower() != ".mbox" or not source.is_file():
+        # A package's inner file was admitted already; resume reports a replaced one.
+        if _package != "apple_mail" and (source.suffix.lower() != ".mbox" or not source.is_file()):
             raise ValueError("MBOX resume requires an existing flat .mbox file")
-        from dead_letter.core.mbox_resume import convert_mbox_resumable
-        yield from convert_mbox_resumable(
-            source, root, opts, limits or MboxLimits(), unescape=unescape,
-            timeout_seconds=timeout_seconds, budgets=budgets, bundles=bundles, workers=worker_count,
-            archive=archive, container=container, cancel_requested=cancel_requested, staged=staged,
-        )
-        return
-    try:
-        if timeout_seconds is not None and worker_count > 1:
-            yield from _convert_parallel(
-                source, label, root, opts, limits=limits, unescape=unescape, bundles=bundles,
-                timeout=timeout_seconds, budgets=budgets, workers=worker_count, archive=archive,
-                cancel_requested=cancel_requested,
+    pinned_context: Any = nullcontext(_pinned_output)
+    if _pinned_output is None and _package_root is not None:
+        from dead_letter.core.apple_mail import package_output
+        pinned_context = package_output(_package_root, root, expected_identity=_root_identity)
+    with pinned_context as pinned:
+        pinned_options: dict[str, Any] = {} if pinned is None else {"pinned_output": pinned}
+        if resume:
+            from dead_letter.core.mbox_resume import convert_mbox_resumable
+            yield from convert_mbox_resumable(
+                source, root, opts, limits or MboxLimits(), unescape=unescape,
+                timeout_seconds=timeout_seconds, budgets=budgets, bundles=bundles, workers=worker_count,
+                archive=archive, container=container, cancel_requested=cancel_requested, staged=staged,
+                label=_label, package=_package, expected_signature=_expected_signature, **pinned_options,
             )
             return
-        cancel_options: dict[str, Any] = {"cancel_requested": cancel_requested} if cancel_requested is not None else {}
-        with closing(iter_mbox(source, limits=limits, unescape=unescape, **cancel_options)) as records:
-            for record in records:
-                _raise_if_cancelled(cancel_requested)
-                if timeout_seconds is not None and record.path is not None:
-                    yield convert_record_isolated(  # pyright: ignore[reportPossiblyUnboundVariable]  # A timeout implies worker budgets.
-                        record, label, root, opts, bundles=bundles,
-                        unescape=unescape, timeout=timeout_seconds, budgets=budgets,
-                        **provenance_options, **cancel_options,
-                    )
-                else:
-                    yield _convert_record(record, label, root, opts, bundles=bundles, unescape=unescape, **provenance_options)
-    except MboxBudgetError as exc:
-        # A worker could not apply a requested budget: abort the whole import.
-        yield MboxConversion(
-            label.name, None, False,
-            error={"code": exc.code, "stage": "worker", "message": exc.message},
-        )
-    except (MboxFormatError, OSError, ValueError) as exc:
-        message = str(exc).replace(str(source), label.name)
-        if archive is not None:
-            message = json.dumps(message[:512], ensure_ascii=True)
-        yield MboxConversion(
-            label.name, None, False,
-            error={"code": "mbox_archive_error", "stage": "mbox",
-                   "message": message},
-        )
+        try:
+            if timeout_seconds is not None and worker_count > 1:
+                yield from _convert_parallel(
+                    source, label, root, opts, limits=limits, unescape=unescape, bundles=bundles,
+                    timeout=timeout_seconds, budgets=budgets, workers=worker_count, archive=archive,
+                    cancel_requested=cancel_requested, package=_package, expected_signature=_expected_signature,
+                    **pinned_options,
+                )
+                return
+            cancel_options: dict[str, Any] = {"cancel_requested": cancel_requested} if cancel_requested is not None else {}
+            with closing(
+                iter_mbox(source, limits=limits, unescape=unescape, **cancel_options)
+                if _expected_signature is None
+                else _bound_records(source, _expected_signature, limits=limits, unescape=unescape, **cancel_options)
+            ) as records:
+                for record in records:
+                    _raise_if_cancelled(cancel_requested)
+                    if timeout_seconds is not None and record.path is not None:
+                        yield convert_record_isolated(  # pyright: ignore[reportPossiblyUnboundVariable]  # A timeout implies worker budgets.
+                            record, label, root, opts, bundles=bundles,
+                            unescape=unescape, timeout=timeout_seconds, budgets=budgets,
+                            **provenance_options, **cancel_options, **pinned_options,
+                        )
+                    else:
+                        yield _convert_record(
+                            record, label, root, opts, bundles=bundles, unescape=unescape,
+                            **provenance_options, **pinned_options,
+                        )
+        except MboxBudgetError as exc:
+            # A worker could not apply a requested budget: abort the whole import.
+            yield MboxConversion(
+                label.name, None, False,
+                error={"code": exc.code, "stage": "worker", "message": exc.message},
+            )
+        except (MboxFormatError, OSError, ValueError) as exc:
+            message = str(exc).replace(str(source), label.name)
+            if archive is not None:
+                message = json.dumps(message[:512], ensure_ascii=True)
+            yield MboxConversion(
+                label.name, None, False,
+                error={"code": "mbox_archive_error", "stage": "mbox",
+                       "message": message},
+            )

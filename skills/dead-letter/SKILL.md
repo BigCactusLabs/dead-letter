@@ -39,8 +39,14 @@ parsing MIME by hand whenever a task starts from exported email.
   [Takeout guide](https://github.com/BigCactusLabs/dead-letter/blob/main/docs/reference/gmail-takeout.md#compressed-input).
   The MCP server never accepts them (`convert_mbox` takes one flat `.mbox`
   only).
-- Not supported by any path: `.pst`, `.ost`, `.msg`, `.olm`, an Apple Mail
-  `.mbox` *directory* (as opposed to a flat `.mbox` file), plain `.tar`,
+- An Apple Mail `.mbox` *directory* (as opposed to a flat `.mbox` file): in
+  versions after `0.6.0`, the CLI and Python API convert an exported one
+  (`dead-letter convert Work.mbox`), and the CLI converts one that holds `.emlx`
+  files with `--output DIR` outside it, never deleting from it. `0.6.0` and
+  earlier reject both, so check `dead-letter --version` first. The MCP server
+  rejects both in every version, because `convert_mbox` requires a flat `.mbox`
+  file.
+- Not supported by any path: `.pst`, `.ost`, `.msg`, `.olm`, plain `.tar`,
   single-file `.gz`, `.bz2`, `.xz`, `.7z`, RAR, or live
   mailboxes/IMAP/Graph/Gmail APIs. If the user has one of
   these, say so and stop. Do not try to split or convert the container yourself

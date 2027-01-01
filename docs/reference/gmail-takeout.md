@@ -9,18 +9,19 @@ Install any CLI/Python route from the
 installed, run the commands below without a `uv run` prefix. Keep `uv run` only
 when working from a development checkout.
 
-The CLI and Python read a flat `.mbox` or a compressed Takeout ZIP/TGZ. The
-MCP server has a bounded [`convert_mbox` tool](#mcp-bounded-convert_mbox) for
-one small flat `.mbox`. `dead-letter watch` and recursive directory conversion
-are EML-only. No Google login, API key, or hosted email processing is needed.
+The CLI and Python read a flat `.mbox` file, a compressed Takeout ZIP/TGZ, or an
+[Apple Mail `.mbox` export package](#apple-mail-export-packages), which is a
+directory. The MCP server has a bounded [`convert_mbox` tool](#mcp-bounded-convert_mbox) for
+one small flat `.mbox` file and accepts neither of the others. Recursive directory
+conversion reads `.eml` and `.emlx` files, and `dead-letter watch` reads `.eml`
+files only. No Google login, API key, or hosted email processing is needed.
 
 ## Convert an export
 
 Export Mail from [Google Takeout](https://takeout.google.com/) and download it.
 The CLI/Python importer can read the ZIP/TGZ directly; see
 [compressed input](#compressed-input). As an alternative, extract
-the download locally and select an actual **flat `.mbox` file**, not an Apple
-Mail `.mbox` directory. Work on an
+the download locally and select the **flat `.mbox` file** in it. Work on an
 immutable export, never an actively written system mailbox. Google documents
 that exports include messages, headers, attachments and label information in
 [its Gmail export guide](https://support.google.com/mail/answer/10016932?hl=en).
@@ -44,10 +45,30 @@ Attachments are listed as metadata in this mode; they are not extracted.
 Conversion does not embed/index messages, group separate archive records into
 conversations, interpret historical messages as current tasks, or upload data.
 
+### Apple Mail export packages
+
+Apple Mail's **Mailbox > Export Mailbox…** writes a directory named `<Name>.mbox`
+with the mail in an inner file named `mbox`. Pass the directory itself:
+
+```bash
+dead-letter convert "Work.mbox" --report
+```
+
+Everything in this guide about a flat `.mbox` applies to the inner file. Results
+name the package: `source_mbox.archive` is `Work.mbox` and `source_mbox.package`
+is `apple_mail`. Output goes to `Work.markdown/` beside the package unless
+`--output` names another directory; a destination inside the package is refused.
+The package is only read, and its `table_of_contents` and property lists are
+never opened. Every directory in the package must be readable.
+
+A mailbox directory from `~/Library/Mail` is not an export. It holds `.emlx`
+files and converts in directory mode, with a required `--output` outside it. See
+[Apple Mail `.mbox` directories](contracts-cli.md#apple-mail-mbox-directories).
+
 ## CLI options
 
 These flags apply when `dead-letter convert` gets a `.mbox`, `.zip`, `.tgz` or
-`.tar.gz` file. This table is the reference for MBOX flag names and defaults;
+`.tar.gz` file, or an Apple Mail `.mbox` export package. This table is the reference for MBOX flag names and defaults;
 the linked sections and pages own the details.
 
 | Flag | Default | Effect |
@@ -57,7 +78,7 @@ the linked sections and pages own the details.
 | `--mbox-bundles` | off | One Cabinet-style bundle per message ([bundles](#preserve-source-messages-and-attachment-bytes)). |
 | `--mbox-unescape MODE` | `preserve` | `preserve`, `mboxrd`, `mboxo`, `mboxcl` or `mboxcl2` ([dialects](#dialects-do-not-guess-away-quoting)). |
 | `--max-message-mib N` | `64` | Stored-byte limit per message; the 1 MiB line limit is fixed ([limits](#large-archives-and-failures)). |
-| `--mbox-resume` | off | Journal the import so a rerun continues it; flat `.mbox` only, not with `--dry-run` ([resume](#resume-an-interrupted-flat-export)). |
+| `--mbox-resume` | off | Journal the import so a rerun continues it; flat `.mbox` or Apple Mail export package only, not with `--dry-run` ([resume](#resume-an-interrupted-flat-export)). |
 | `--mbox-member NAME` | automatic | ZIP/TGZ only: the exact `.mbox` member to import ([compressed input](#compressed-input)). |
 | `--mbox-staging-dir DIR` | system temporary directory | ZIP/TGZ only: existing parent directory for private member staging. |
 | `--mbox-timeout SECONDS` | none (in-process) | Convert each message in a fresh worker process with this time budget ([workers](#optional-timed-message-workers)). |
@@ -85,8 +106,8 @@ dead-letter convert "Takeout/Mail/All mail.mbox" --output Cabinet/ \
 
 A rerun verifies completed outputs, finishes or retries incomplete records, and
 stops on modified or conflicting outputs instead of overwriting them. Timed
-workers and bundles are supported. The CLI resumes a flat `.mbox` only, so
-extract it from a ZIP/TGZ first; Python resumes compressed input with
+workers and bundles are supported. The CLI resumes a flat `.mbox` or
+an Apple Mail export package, so extract a ZIP/TGZ first; Python resumes compressed input with
 `convert_mbox_archive(..., resume=True)`. Dry runs and MCP have no resume.
 Keep the same converter, options and output layout across runs. The
 [resume contract](mbox-resume.md) covers source binding, recovery statuses,
@@ -274,7 +295,8 @@ Alongside subject, sender, date and attachments, output contains:
   (U+E0000–U+E007F) are removed from these three values, as from every other
   header value; with it off they are kept.
 - `source_mbox`: archive basename, one-based index, envelope/message/end byte
-  offsets, stored size, full SHA-256 and the selected unescape policy.
+  offsets, stored size, full SHA-256 and the selected unescape policy, plus
+  `package: apple_mail` for an [Apple Mail export package](#apple-mail-export-packages).
 
 The byte range `[message_offset, end_offset)` excludes the outer `From `
 envelope but includes any stored trailing blank lines. Its hash covers those

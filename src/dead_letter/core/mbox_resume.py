@@ -21,8 +21,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator, cast
 
 from dead_letter.core._rename import NoReplaceRenameUnavailable, rename_noreplace
+from dead_letter.core.mbox import _REPLACED_ERRNOS
 
 if TYPE_CHECKING:
+    from dead_letter.core.apple_mail import StoreOutput
     from dead_letter.core.mbox import UnescapeMode
     from dead_letter.core.mbox_isolation import _BatchItem, _WorkerRunResult
 
@@ -32,6 +34,7 @@ _HEX = re.compile(r"[0-9a-f]{64}\Z")
 _NO_LINK_ERRNOS = frozenset(
     getattr(errno, name) for name in ("EPERM", "ENOTSUP", "EOPNOTSUPP", "EXDEV") if hasattr(errno, name)
 )
+_STATE_NAME = ".dead-letter-resume"
 
 
 class MboxResumeError(ValueError):
@@ -117,6 +120,7 @@ def _sync_directory(path: Path) -> None:
 
 def _digest(
     path: Path, *, sync: bool = False, check: Callable[[], None] | None = None,
+    expected_signature: tuple[int, int, int, int] | None = None,
 ) -> tuple[int, str]:
     flags = (os.O_RDWR if sync else os.O_RDONLY) | getattr(os, "O_NOFOLLOW", 0)
     flags |= getattr(os, "O_NONBLOCK", 0)
@@ -140,6 +144,8 @@ def _digest(
             )
         if not _same_file_identity(before, opened):
             raise _conflict("Resume artifact changed while opening")
+        if expected_signature is not None and _signature(opened) != expected_signature:
+            raise _conflict("MBOX changed before fingerprinting")
         if check is None:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         else:
@@ -365,21 +371,45 @@ def _unique_json_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-class ResumeJournal:
-    """One record in memory, SQLite receipts on disk, one active writer per root."""
+@contextmanager
+def _replaced_output_is_a_conflict() -> Iterator[None]:
+    """Report a replaced or linked output directory as a conflict, other errors as they are."""
+    from dead_letter.core.apple_mail import AppleMailMboxError
 
-    def __init__(self, root: Path, contract: dict[str, Any], *, bundles: bool = False) -> None:
+    try:
+        yield
+    except (AppleMailMboxError, OSError) as exc:
+        if isinstance(exc, OSError) and exc.errno is not None and exc.errno not in _REPLACED_ERRNOS:
+            raise
+        raise _conflict("The output directory was replaced or leads through a link; nothing was written there") from exc
+
+
+class ResumeJournal:
+    """One record in memory, SQLite receipts on disk, one active writer per root.
+
+    With ``pinned_output``, which pins ``root``, every change below ``root``
+    first checks that the path still leads there, and a publication checks again.
+    """
+
+    def __init__(
+        self, root: Path, contract: dict[str, Any], *, bundles: bool = False,
+        pinned_output: StoreOutput | None = None,
+    ) -> None:
         self.root = root
-        self.state = root / ".dead-letter-resume"
+        self.pinned = pinned_output
+        self.state = root / _STATE_NAME
         self.bundles = bundles
         self.contract = _json({**contract, "bundles": bundles})
         self._stack = ExitStack()
 
     def __enter__(self) -> ResumeJournal:
         try:
-            self.root.mkdir(parents=True, exist_ok=True)
-            _directory(self.root)
-            self.state.mkdir(mode=0o700, exist_ok=True)
+            if self.pinned is None:
+                self.root.mkdir(parents=True, exist_ok=True)
+                _directory(self.root)
+                self.state.mkdir(mode=0o700, exist_ok=True)
+            else:
+                self._pin_state(self.pinned)
             _directory(self.state)
             self._stack.enter_context(_lock(self.state / "lock"))
             if self.bundles:
@@ -425,6 +455,19 @@ class ResumeJournal:
     def __exit__(self, *args: object) -> None:
         self._stack.close()
 
+    def _pin_state(self, pinned: StoreOutput) -> None:
+        with _replaced_output_is_a_conflict():
+            pinned.pin()
+            entered = pinned.open_directory((_STATE_NAME,), create=True, mode=0o700)
+            if entered is not None:
+                os.close(entered)
+
+    def check_output(self) -> None:
+        """Refuse a pinned output or state directory that was replaced meanwhile."""
+        if self.pinned is not None:
+            with _replaced_output_is_a_conflict():
+                self.pinned.check_directory((_STATE_NAME,), None)
+
     def name(self, identity: dict[str, Any]) -> str:
         index, digest = identity.get("index"), identity.get("sha256")
         if type(index) is not int or not 1 <= index < 2**63 or not isinstance(digest, str) or not _HEX.fullmatch(digest):
@@ -469,6 +512,7 @@ class ResumeJournal:
         return dict(phase=phase, attempt=attempt, receipt=receipt, size=size, digest=digest)
 
     def _cleanup(self, identity: dict[str, Any]) -> None:
+        self.check_output()
         stage = self.stage(identity)
         if not stage.exists() and not stage.is_symlink():
             return
@@ -530,6 +574,7 @@ class ResumeJournal:
         return {"code": "mbox_resume_receipt_limit", "message": message, "stage": "resume"}
 
     def start(self, identity: dict[str, Any]) -> int:
+        self.check_output()
         previous = self.load(identity)
         target = self.root / self.name(identity)
         if os.path.lexists(target):
@@ -545,11 +590,13 @@ class ResumeJournal:
                 "INSERT OR REPLACE INTO records VALUES (?, ?, 'started', ?, NULL, NULL, NULL)",
                 (identity["index"], _json(identity), attempt),
             )
+        self.check_output()
         self.stage(identity).mkdir(mode=0o700)
         _sync_directory(self.state)
         return attempt
 
     def failed(self, identity: dict[str, Any], error: dict[str, str] | None) -> None:
+        self.check_output()
         with self.db:
             self.db.execute(
                 "UPDATE records SET phase='failed', receipt=? WHERE id=?", (_json(error), identity["index"]),
@@ -557,6 +604,7 @@ class ResumeJournal:
         self._cleanup(identity)
 
     def prepare(self, identity: dict[str, Any], diagnostics: dict[str, Any] | None) -> None:
+        self.check_output()
         if self.bundles:
             self._prepare_bundle(identity, diagnostics)
             return
@@ -590,6 +638,7 @@ class ResumeJournal:
         at while earlier ones are still converting. None means not complete, or
         the output is wholly missing, or needs_recovery().
         """
+        self.check_output()
         row = self.load(identity)
         target = self.root / self.name(identity)
         if (
@@ -615,6 +664,7 @@ class ResumeJournal:
         )
 
     def recover(self, identity: dict[str, Any]) -> tuple[Path, dict[str, Any], str, int] | None:
+        self.check_output()
         row = self.load(identity)
         if row is None or row["phase"] not in {"prepared", "complete"}:
             return None
@@ -640,6 +690,7 @@ class ResumeJournal:
                 return None
             if _digest(pending) != expected:
                 raise _conflict("Prepared resume artifact was modified")
+            self.check_output()
             try:
                 # Atomic no-replace publication on the same filesystem. Never
                 # fall back to rename/replace or a partially visible copy.
@@ -653,6 +704,7 @@ class ResumeJournal:
                         "mbox_resume_io_error", "Output filesystem does not support hard links required for resume",
                     ) from exc
                 raise
+        self.check_output()
         _sync_directory(self.root)
         with self.db:
             self.db.execute("UPDATE records SET phase='complete' WHERE id=?", (identity["index"],))
@@ -708,11 +760,13 @@ class ResumeJournal:
             # Verified and already durable: no directory sync or journal write.
             return target / "message.md", row["receipt"], "reused", row["attempt"]
         if not present:
+            self.check_output()
             try:
                 self._publish_bundle(candidate, target)
             except FileExistsError as exc:
                 # Even an identical foreign bundle is not the staged directory.
                 raise _conflict(f"Output for record {identity['index']} appeared during bundle publication") from exc
+        self.check_output()
         _sync_directory(self.root)
         if os.path.lexists(stage):
             _directory(stage)
@@ -744,6 +798,7 @@ def _convert_parallel(
     archive: dict[str, Any] | None, provenance: Callable[[Any], dict[str, Any]],
     cancel_requested: Callable[[], bool] | None,
     expected_signature: tuple[int, int, int, int] | None,
+    package: str | None = None,
 ) -> Iterator[Any]:
     """The resumable import loop for more than one worker.
 
@@ -759,6 +814,7 @@ def _convert_parallel(
     )
 
     bundles = journal.bundles
+    pinned_options: dict[str, Any] = {} if journal.pinned is None else {"pinned_output": journal.pinned}
 
     def plan(record: Any, materialize: Callable[[], Path] | None, first: bool, fits: bool) -> _BatchItem | None:
         identity = record.provenance(source)
@@ -787,17 +843,20 @@ def _convert_parallel(
         if retained is not None:
             _unlink_staged(record.path)
         elif record.path is not None:
-            job = _WorkerJob(record, label, options, bundles, unescape, timeout, budgets, archive)
+            job = _WorkerJob(record, label, options, bundles, unescape, timeout, budgets, archive, package)
         attempts: list[int] = []
 
         def finish(run: _WorkerRunResult | None) -> Any:
             if run is not None:
-                result = _publish_worker_result(run, journal.stage(identity), cancel_requested=cancel_requested)
+                result = _publish_worker_result(
+                    run, journal.stage(identity), cancel_requested=cancel_requested, **pinned_options,
+                )
             elif retained is not None:
                 result = MboxConversion(locator, None, False, provenance(record), error=retained)
             else:  # Rejected while framing; nothing is converted.
                 result = _convert_record(
                     record, label, journal.stage(identity), options, bundles=bundles, unescape=unescape, archive=archive,
+                    package=package, **pinned_options,
                 )
             if result.success:
                 expected = journal.stage(identity) / journal.name(identity)
@@ -842,7 +901,8 @@ def convert_mbox_resumable(
     timeout_seconds: float | None, budgets: Any, bundles: bool = False,
     archive: dict[str, Any] | None = None, container: Path | None = None,
     cancel_requested: Callable[[], bool] | None = None, staged: StagedDigest | None = None,
-    workers: int = 1,
+    workers: int = 1, label: Path | None = None, package: str | None = None,
+    expected_signature: tuple[int, int, int, int] | None = None, pinned_output: StoreOutput | None = None,
 ) -> Iterator[Any]:
     """Implementation behind convert_mbox(resume=True); immutable MBOX only.
 
@@ -860,39 +920,77 @@ def convert_mbox_resumable(
 
     ``workers`` changes only how many messages convert at once, never an output,
     so it is not part of the contract and may differ between runs.
+
+    For an Apple Mail package ``source`` is the inner ``mbox``, whose path and
+    bytes the contract binds. ``label`` is the package that names the records,
+    ``package`` marks their provenance, and both are bound too, so a package
+    never shares a journal with a flat import of the same file.
+    ``expected_signature`` is the file identity admitted at classification, and
+    ``pinned_output`` pins ``root``: once it is replaced, the import ends with
+    ``mbox_resume_conflict``.
     """
-    from dead_letter.core.mbox import MboxFormatError, _frame_mbox, _raise_if_cancelled
+    from dead_letter.core.mbox import (
+        MboxFormatError, _BoundSourceChangedError, _frame_mbox, _raise_if_cancelled,
+    )
     from dead_letter.core.mbox_import import MboxConversion, _convert_record
     from dead_letter.core.mbox_isolation import MboxBudgetError, convert_record_isolated
 
     if (archive is None) != (container is None):
         raise ValueError("MBOX resume archive metadata and container must be given together")
     mode = cast("UnescapeMode", unescape)
-    label = Path(archive["member_name"]) if archive is not None else source
-    archive_options: dict[str, Any] = {"archive": archive} if archive is not None else {}
+    label_path = label or (Path(archive["member_name"]) if archive is not None else source)
+    provenance_options: dict[str, Any] = {"archive": archive} if archive is not None else {}
+    if package is not None:
+        provenance_options["package"] = package
     cancel_options: dict[str, Any] = {"cancel_requested": cancel_requested} if cancel_requested is not None else {}
+    pinned_options: dict[str, Any] = {} if pinned_output is None else {"pinned_output": pinned_output}
 
     def provenance(record: Any) -> dict[str, Any]:
         # Same provenance as a non-resumed import of this source or member.
-        value = {**record.provenance(label), "unescape": unescape}
+        value = {**record.provenance(label_path), "unescape": unescape}
         if archive is not None:
             value["archive"] = archive["container_basename"]
             value["container"] = dict(archive)
+        if package is not None:
+            value["package"] = package
         return value
+
+    admitted = expected_signature is not None
+
+    def source_signature() -> tuple[int, ...]:
+        if not admitted:
+            return _signature(source.stat())
+        try:
+            info = source.lstat()
+        except OSError as exc:
+            if exc.errno in _REPLACED_ERRNOS:
+                raise _conflict("MBOX was removed or replaced since it was admitted") from exc
+            raise
+        if not stat.S_ISREG(info.st_mode) or source.is_junction():
+            raise _conflict("MBOX was replaced by a link or special file")
+        return _signature(info)
 
     try:
         _raise_if_cancelled(cancel_requested)
-        before = _signature(source.stat())
+        before = source_signature()
+        if expected_signature is not None and before != expected_signature:
+            raise _conflict("MBOX changed before fingerprinting")
         reused = None
         if staged is not None and archive is not None and staged.signature == before:
             reused = _staged_digest(source, staged)
         if reused is None:
-            size, digest = _digest(source, check=lambda: _raise_if_cancelled(cancel_requested))
-            expected_signature = None
+            try:
+                size, digest = _digest(
+                    source, check=lambda: _raise_if_cancelled(cancel_requested), expected_signature=expected_signature,
+                )
+            except OSError as exc:
+                if admitted and exc.errno in _REPLACED_ERRNOS:
+                    raise _conflict("MBOX changed while fingerprinting") from exc
+                raise
         else:
             size, digest = reused
             expected_signature = cast(StagedDigest, staged).signature
-        if _signature(source.stat()) != before:
+        if source_signature() != before:
             raise _conflict("MBOX changed while fingerprinting")
         conversion = asdict(options)
         conversion.pop("report", None)  # A report can be added/rebuilt without reconversion.
@@ -902,14 +1000,17 @@ def convert_mbox_resumable(
                         engine=_engine_fingerprint())
         if archive is not None:
             contract["archive"] = dict(archive)
-        with ResumeJournal(root, contract, bundles=bundles) as journal:
-            if _signature(source.stat()) != before:
+        if package is not None:
+            contract["package"] = package
+            contract["package_label"] = label_path.name
+        with ResumeJournal(root, contract, bundles=bundles, pinned_output=pinned_output) as journal:
+            if source_signature() != before:
                 raise _conflict("MBOX changed before framing")
             if timeout_seconds is not None and workers > 1:
                 yield from _convert_parallel(
-                    journal, source, label, options, limits, unescape=mode, timeout=timeout_seconds,
+                    journal, source, label_path, options, limits, unescape=mode, timeout=timeout_seconds,
                     budgets=budgets, workers=workers, archive=archive, provenance=provenance,
-                    cancel_requested=cancel_requested, expected_signature=expected_signature,
+                    cancel_requested=cancel_requested, expected_signature=expected_signature, package=package,
                 )
             else:
                 with closing(_frame_mbox(
@@ -921,7 +1022,7 @@ def convert_mbox_resumable(
                         # The staged member name is fixed, so the journal identity
                         # is stable across reruns that stage it again.
                         identity = record.provenance(source)
-                        locator = f"{label.name}#message-{record.index:08d}"
+                        locator = f"{label_path.name}#message-{record.index:08d}"
                         cached = journal.recover(identity)
                         if cached is not None:
                             output, receipt, outcome, attempt = cached
@@ -942,14 +1043,14 @@ def convert_mbox_resumable(
                                 )
                             elif timeout_seconds is not None and record.path is not None:
                                 result = convert_record_isolated(
-                                    record, label, journal.stage(identity), options, bundles=bundles,
+                                    record, label_path, journal.stage(identity), options, bundles=bundles,
                                     unescape=mode, timeout=timeout_seconds, budgets=budgets,
-                                    **archive_options, **cancel_options,
+                                    **provenance_options, **cancel_options, **pinned_options,
                                 )
                             else:
                                 result = _convert_record(
-                                    record, label, journal.stage(identity), options,
-                                    bundles=bundles, unescape=mode, **archive_options,
+                                    record, label_path, journal.stage(identity), options,
+                                    bundles=bundles, unescape=mode, **provenance_options, **pinned_options,
                                 )
                             if result.success:
                                 expected = journal.stage(identity) / journal.name(identity)
@@ -975,18 +1076,23 @@ def convert_mbox_resumable(
                                 journal.failed(identity, result.error)
                         result.recovery = {"status": outcome, "attempt": attempt}
                         yield result
-            if _signature(source.stat()) != before:
+            if source_signature() != before:
                 raise _conflict("MBOX changed during resumed import")
     except (MboxResumeError, MboxBudgetError) as exc:
-        yield MboxConversion(label.name, None, False, error={
+        yield MboxConversion(label_path.name, None, False, error={
             "code": exc.code, "message": exc.message, "stage": "resume",
         })
     except MboxFormatError as exc:
+        if admitted and isinstance(exc, _BoundSourceChangedError):
+            yield MboxConversion(label_path.name, None, False, error={
+                "code": "mbox_resume_conflict", "message": str(exc), "stage": "resume",
+            })
+            return
         # Fixed framing text, reported as the non-resume path does.
-        message = str(exc).replace(str(source), label.name)
+        message = str(exc).replace(str(source), label_path.name)
         if archive is not None:
             message = json.dumps(message[:512], ensure_ascii=True)
-        yield MboxConversion(label.name, None, False, error={
+        yield MboxConversion(label_path.name, None, False, error={
             "code": "mbox_archive_error", "message": message, "stage": "mbox",
         })
     except (OSError, sqlite3.Error) as exc:
@@ -998,7 +1104,7 @@ def convert_mbox_resumable(
             name = getattr(exc, "sqlite_errorname", None)
             reason = name if isinstance(name, str) and re.fullmatch(r"SQLITE_[A-Z_]+", name) else None
         detail = f" ({reason})" if reason else ""
-        yield MboxConversion(label.name, None, False, error={
+        yield MboxConversion(label_path.name, None, False, error={
             "code": "mbox_resume_io_error", "message": f"Resume import failed{detail}; journal and outputs retained",
             "stage": "resume",
         })

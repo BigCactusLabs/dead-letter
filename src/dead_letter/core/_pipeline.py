@@ -3052,7 +3052,7 @@ def _write_attachment_parts(
 
 
 def _iter_tree_entries(root: Path) -> Generator[Path, None, None]:
-    """Yield every entry below ``root`` lazily, without following directory symlinks.
+    """Yield every entry below ``root`` lazily, without following directory symlinks or junctions.
 
     Each directory's entries are read one at a time from an open
     ``os.scandir`` iterator, so a consumer that stops early does not read
@@ -3079,12 +3079,57 @@ def _iter_tree_entries(root: Path) -> Generator[Path, None, None]:
                     break
                 path = directory / entry.name
                 try:
-                    if entry.is_dir(follow_symlinks=False):
+                    # A Windows junction is a directory link that is_dir() reports as a directory.
+                    if entry.is_dir(follow_symlinks=False) and not entry.is_junction():
                         subdirectories.append(path)
                 except OSError:
                     pass
                 yield path
         pending.extend(reversed(subdirectories))
+
+
+def _resolve_within_root(path: Path, root: Path, *, max_links: int = 40) -> Path | None:
+    """Resolve ``path``, below the resolved directory ``root``, without leaving ``root``.
+
+    Returns None as soon as a link leads anywhere else, or after more than
+    ``max_links`` links. Nothing outside ``root`` is ever inspected, which
+    ``Path.resolve()`` and ``os.path.realpath()`` would do. ``..`` is applied to
+    the resolved directory, as the operating system does, not to the spelling of
+    the link. A missing component raises FileNotFoundError.
+    """
+    current = root
+    pending = deque(path.relative_to(root).parts)
+    while pending:
+        part = pending.popleft()
+        if part == os.pardir:
+            current = current.parent
+            continue
+        current /= part
+        if not current.is_relative_to(root):
+            # Above the root only its own ancestors, known to be real, may be passed.
+            if root.is_relative_to(current):
+                continue
+            return None
+        if current == root:
+            continue
+        info = os.lstat(current)
+        if stat.S_ISLNK(info.st_mode) or current.is_junction():
+            max_links -= 1
+            if max_links < 0:
+                return None
+            target = os.readlink(current)
+            if os.name == "nt":  # readlink() returns extended-length absolute targets.
+                if target.startswith("\\\\?\\UNC\\"):
+                    target = "\\\\" + target[8:]
+                elif target.startswith("\\\\?\\"):
+                    target = target[4:]
+            link = Path(target)
+            # An absolute target replaces everything walked so far.
+            current = Path(link.anchor) if link.is_absolute() else current.parent
+            pending.extendleft(reversed(link.parts[1:] if link.is_absolute() else link.parts))
+        elif pending and not stat.S_ISDIR(info.st_mode):
+            raise NotADirectoryError(errno.ENOTDIR, os.strerror(errno.ENOTDIR), str(current))
+    return current if current.is_relative_to(root) else None
 
 
 def _scan_eml_paths(
@@ -3113,12 +3158,13 @@ def _scan_eml_paths(
             if candidate.suffix.lower() not in suffixes:
                 continue
             try:
-                # Follows links. DirEntry.stat() reports st_ino 0 on Windows.
-                info = os.stat(candidate)
-                if not stat.S_ISREG(info.st_mode):
+                # A link out of the tree is skipped without a look at its target.
+                resolved_candidate = _resolve_within_root(candidate, source_dir)
+                if resolved_candidate is None:
                     continue
-                resolved_candidate = candidate.resolve()
-                if not resolved_candidate.is_relative_to(source_dir):
+                # DirEntry.stat() reports st_ino 0 on Windows.
+                info = os.stat(resolved_candidate, follow_symlinks=False)
+                if not stat.S_ISREG(info.st_mode):
                     continue
             except (OSError, RuntimeError):
                 continue
@@ -3587,17 +3633,25 @@ def _convert_with_markdown(
     if opts.dry_run and opts.delete_eml:
         opts = replace(opts, delete_eml=False)
     created_target: Path | None = None
+    created_identity: tuple[int, int] | None = None
     writing_output = False
 
     def _cleanup_created() -> None:
-        if created_target is not None:
-            try:
-                if output_dir_fd is None:
-                    created_target.unlink(missing_ok=True)
-                else:
-                    os.unlink(created_target.name, dir_fd=output_dir_fd)
-            except OSError:
-                pass
+        if created_target is None:
+            return
+        try:
+            if output_dir_fd is not None:
+                os.unlink(created_target.name, dir_fd=output_dir_fd)
+                return
+            # By path, the name may lead to someone else's file by now. Leave a
+            # partial note behind rather than remove a file that is not ours.
+            if before_commit is not None:
+                before_commit()
+            info = created_target.lstat()
+            if stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == created_identity:
+                created_target.unlink(missing_ok=True)
+        except Exception:
+            pass
 
     try:
         rendered = _render_source(source, opts, admission, preserve_cid_images=preserve_cid_images)
@@ -3618,6 +3672,9 @@ def _convert_with_markdown(
             else:
                 handle, created_target = _open_collision_safe_output(target, dir_fd=output_dir_fd)
             with handle:
+                if output_dir_fd is None:
+                    created = os.fstat(handle.fileno())
+                    created_identity = created.st_dev, created.st_ino
                 handle.write(markdown_document)
             writing_output = False
             if before_commit is not None:

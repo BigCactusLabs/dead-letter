@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Literal, cast
 
 from dead_letter import __version__
 from dead_letter.backend.filesystem import (
+    expand_user_path,
     path_exists,
     path_is_dir,
     path_is_file,
@@ -30,6 +31,7 @@ from dead_letter.core.report import ReportEntry, build_report, write_report
 from dead_letter.core.types import BundleResult, ConversionOutput, ConvertOptions, ConvertResult, ThreadMode, ThreadOrder
 
 if TYPE_CHECKING:
+    from dead_letter.core.apple_mail import AppleMailMboxClassification, StoreOutput
     from dead_letter.core.maildir import PinnedOutput
 
 SUBCOMMANDS = frozenset({"convert", "watch", "doctor", "diagnostics"})
@@ -461,8 +463,12 @@ def _write_cli_report(
     results: list[ConvertResult],
     duration_ms: int,
     pinned_output: PinnedOutput | None = None,
+    store_output: StoreOutput | None = None,
 ) -> Path:
-    if pinned_output is not None:
+    if store_output is not None:
+        # Always the validated directory itself, also when its name ends in .md.
+        report_dir = store_output.root
+    elif pinned_output is not None:
         # Always the notes directory of a Maildir, also when it is named like a .md file.
         report_dir = pinned_output.path
     else:
@@ -494,6 +500,8 @@ def _write_cli_report(
         input_mode=mode,
         total=len(results),
     )
+    if store_output is not None:
+        return store_output.write_report(report)
     if pinned_output is not None:
         return _write_pinned_report(report, pinned_output)
     return write_report(report, report_dir)
@@ -704,6 +712,67 @@ def _is_archive_input(path: Path) -> bool:
     """
     archive_suffix = path.suffix.lower() in {".zip", ".tgz", ".gz", ".tar", ".bz2", ".xz", ".7z", ".rar"}
     return archive_suffix and (path_is_file(path) or not path_exists(path))
+
+
+# Fixed hints for a refused Apple Mail .mbox directory, by error code.
+_APPLE_MAIL_HINTS = {
+    "apple_mail_ambiguous": (
+        "Convert a copy of the inner mbox file renamed to *.mbox, or pass the Messages/ subdirectory "
+        "with --output outside the store."
+    ),
+    "apple_mail_unsafe_package": (
+        "Ensure the inner mbox entry is a regular file inside the package, not a symlink or special file."
+    ),
+    "apple_mail_output_required": "Pass --output DIR pointing outside the Apple Mail .mbox store.",
+    "apple_mail_output_inside_source": "Choose an --output directory outside the Apple Mail .mbox package.",
+}
+_STORE_OUTPUT_HINT = (
+    "Choose an --output directory outside the Apple Mail .mbox store, without links at the mirrored subdirectories."
+)
+
+
+def _is_store_output_error(exc: Exception) -> bool:
+    from dead_letter.core.apple_mail import AppleMailMboxError, StoreOutputError
+
+    return isinstance(exc, (AppleMailMboxError, StoreOutputError))
+
+
+def _refuse_mail_store(args: argparse.Namespace, store: Path) -> int | None:
+    """Refuse options that could write into or delete from a store of .emlx files."""
+    from dead_letter.core.apple_mail import AppleMailMboxError, ensure_output_outside_package, mirrors_into_store
+
+    if _given_mbox_flags(args):
+        return _print_refusal(
+            args, "MBOX-specific options are not supported for an Apple Mail .mbox store of .emlx files",
+            code="mbox_options_unsupported",
+            hint="Remove MBOX options; this Apple Mail .mbox directory stores .emlx files and converts in "
+                 "directory mode.",
+        )
+    if args.delete_eml:
+        return _print_refusal(
+            args, "--delete-eml is not supported for an Apple Mail .mbox store; the mailbox is always preserved",
+            code="delete_eml_unsupported",
+            hint="Remove --delete-eml; Apple Mail .mbox stores are always preserved.",
+        )
+    if args.output is None:
+        return _print_refusal(
+            args, "--output is required for an Apple Mail .mbox store and must point outside the store",
+            code="apple_mail_output_required", hint=_APPLE_MAIL_HINTS["apple_mail_output_required"],
+        )
+    try:
+        output = ensure_output_outside_package(
+            store, resolve_path(Path(args.output).expanduser()), label="Apple Mail .mbox store",
+        )
+        if mirrors_into_store(store, output):
+            # Output mirrors the store's subdirectories. One that repeats the path
+            # from --output to the store would be written back into the store.
+            raise AppleMailMboxError(
+                "apple_mail_output_inside_source",
+                "--output would place mirrored files inside the Apple Mail .mbox store",
+            )
+    except AppleMailMboxError as exc:
+        return _print_refusal(args, str(exc), code=exc.code, hint=_STORE_OUTPUT_HINT)
+    return None
 
 
 def _run_convert(args: argparse.Namespace) -> int:
@@ -1019,6 +1088,7 @@ def _discard_stdout() -> None:
 def _convert_input(args: argparse.Namespace) -> int:
     label = "input path"
     try:
+        supplied = expand_user_path(args.input_path, label=label)
         input_path = resolve_user_path(args.input_path, label=label)
         # Later steps expand and resolve these again; check them before any conversion starts.
         for value, label in ((args.output, "--output"), (args.mbox_staging_dir, "--mbox-staging-dir")):
@@ -1045,7 +1115,8 @@ def _convert_input(args: argparse.Namespace) -> int:
             args, input_path.name, f"cannot inspect the input directory: {exc.strerror or exc}", code="input_unusable",
             hint="Make the input directory and its cur/ and new/ readable, then run again.",
         )
-    mbox_name = input_path.suffix.lower() == ".mbox"
+    # A link named *.mbox gets the same protections whatever its target is called.
+    mbox_named = ".mbox" in (supplied.suffix.lower(), input_path.suffix.lower())
     if not directory_input:
         # A directory that could not be inspected before was not checked for a Maildir.
         # End here: an output directory created for it could land in the mailbox.
@@ -1055,11 +1126,64 @@ def _convert_input(args: argparse.Namespace) -> int:
                 unusable = f"Cannot verify the input directory: {input_path}"
         except OSError as exc:
             # An MBOX import reports an unreadable input itself.
-            unusable = None if mbox_name or archive_input else str(exc)
+            unusable = None if mbox_named or archive_input else str(exc)
         if unusable is not None:
             return _print_failure(args, input_path.name, unusable, code="input_unusable", hint=_INPUT_HINT)
-    directory_format = maildir_input or (directory_input and args.input_format is not None)
-    if (mbox_name and not directory_format) or archive_input:
+
+    mbox_input = (input_path.suffix.lower() == ".mbox" and not maildir_input) or archive_input
+    found: AppleMailMboxClassification | None = None
+    if mbox_named and not archive_input and not maildir_input and directory_input:
+        from dead_letter.core.apple_mail import (
+            AppleMailMboxError, SourceReplacedError, StoreOutput, StoreOutputError, classify_apple_mail_mbox,
+            ensure_output_outside_package,
+        )
+        try:
+            found = classify_apple_mail_mbox(supplied)
+            # From here on, only the directory that was classified.
+            input_path = found.package_root
+            if found.kind == "ambiguous":
+                raise AppleMailMboxError(
+                    "apple_mail_ambiguous",
+                    "Apple Mail .mbox directory contains both an inner mbox file and .emlx files",
+                )
+            if found.kind == "export_package":
+                if args.input_format is not None:
+                    return _refuse_input_format(args)
+                ensure_output_outside_package(
+                    input_path, found.default_output if args.output is None else Path(args.output).expanduser(),
+                )
+        except AppleMailMboxError as exc:
+            return _print_refusal(args, str(exc), code=exc.code, hint=_APPLE_MAIL_HINTS[exc.code])
+        except (OSError, ValueError) as exc:
+            return _print_failure(
+                args, input_path.name, str(exc), code="input_unusable",
+                hint="Make the .mbox directory and everything in it readable, or pass a copy of it.",
+            )
+        if found.kind == "mail_store":
+            if (refused := _refuse_mail_store(args, input_path)) is not None:
+                return refused
+            assert args.output is not None  # Refused above.
+            try:
+                with StoreOutput(
+                    input_path, args.output, expected_store_identity=found.root_identity,
+                ) as store_output:
+                    return _convert_messages(args, input_path, options, started_at, store_output=store_output)
+            except AppleMailMboxError as exc:
+                return _print_refusal(args, str(exc), code=exc.code, hint=_STORE_OUTPUT_HINT)
+            except SourceReplacedError as exc:
+                return _print_failure(
+                    args, input_path.name, str(exc), code="input_unusable",
+                    hint="Make the .mbox directory and everything in it readable, or pass a copy of it.",
+                )
+            except StoreOutputError as exc:
+                return _print_failure(
+                    args, input_path.name, f"--output cannot be used as a directory: {exc.strerror or exc}",
+                    code="output_unusable", hint="Choose an --output directory that exists or can be created.",
+                )
+        # Only an export package is one MBOX stream. An ordinary directory that
+        # happens to end in .mbox converts in directory mode.
+        mbox_input = found.kind == "export_package"
+    if mbox_input:
         if args.input_format is not None:
             return _refuse_input_format(args)
         if not archive_input and (args.mbox_member is not None or args.mbox_staging_dir is not None):
@@ -1082,7 +1206,7 @@ def _convert_input(args: argparse.Namespace) -> int:
             memory_limit_mib=args.mbox_memory_mib, cpu_seconds=args.mbox_cpu_seconds,
             max_output_mib=args.mbox_max_output_mib,
             workers=1 if args.mbox_workers is None else args.mbox_workers, resume=args.mbox_resume,
-            json_output=args.json, preset=args.preset,
+            json_output=args.json, preset=args.preset, apple_mail_package=found,
         )
     if _given_mbox_flags(args):
         return _print_refusal(
@@ -1104,7 +1228,6 @@ def _convert_input(args: argparse.Namespace) -> int:
         if refused is not None:
             return refused
 
-    mode = "maildir" if maildir_input else "file"
     if args.delete_eml:
         from dead_letter.core._emlx import is_partial_emlx_path
         if is_partial_emlx_path(input_path) and not path_is_dir(input_path):
@@ -1114,8 +1237,31 @@ def _convert_input(args: argparse.Namespace) -> int:
                 hint="Remove --delete-eml; .partial.emlx files may be incomplete and are always preserved.",
             )
 
+    return _convert_messages(
+        args, input_path, options, started_at,
+        maildir_input=maildir_input, directory_input=directory_input, output=output,
+        plain_directory=found, file_only=mbox_named and found is None and not maildir_input,
+    )
+
+
+def _convert_messages(
+    args: argparse.Namespace, input_path: Path, options: ConvertOptions, started_at: float, *,
+    maildir_input: bool = False, directory_input: bool = True, output: str | Path | None = None,
+    plain_directory: AppleMailMboxClassification | None = None, file_only: bool = False,
+    store_output: StoreOutput | None = None,
+) -> int:
+    """Convert one message file, Maildir or directory and report the results.
+
+    ``store_output`` is the pinned destination of an Apple Mail store, which is
+    never written to or deleted from. ``plain_directory`` is a directory named
+    *.mbox that was classified as an ordinary one; only that directory is
+    converted, whatever its path leads to by now. With ``file_only`` the input
+    was no directory when it was due to be classified, so none is accepted.
+    """
+    if output is None and not maildir_input:
+        output = args.output
     pinned_output: PinnedOutput | None = None
-    if output is not None and (options.report or maildir_input):
+    if output is not None and store_output is None and (options.report or maildir_input):
         # The report goes to the output directory; create it now so an unusable
         # destination is one error line before conversion, not after it.
         try:
@@ -1132,20 +1278,35 @@ def _convert_input(args: argparse.Namespace) -> int:
                 code="output_unusable", hint="Choose an --output directory that exists or can be created.",
             )
 
+    mode = "maildir" if maildir_input else "file"
     try:
-        if maildir_input:
+        if store_output is not None:
+            from dead_letter.core.apple_mail import convert_mail_store
+            mode = "directory"
+            results = convert_mail_store(store_output, options=options)
+        elif maildir_input:
             results = core_convert_maildir(
                 input_path, output=output, options=options, pinned_output=pinned_output,
             )
-        elif input_path.is_dir():
+        elif plain_directory is not None:
+            from dead_letter.core.apple_mail import convert_plain_directory
+            mode = "directory"
+            results = convert_plain_directory(
+                plain_directory.package_root, output=args.output, options=options,
+                expected_identity=plain_directory.root_identity,
+            )
+        elif not file_only and input_path.is_dir():
             if not directory_input:
                 # It could not be inspected before, so it was not checked for a Maildir.
                 raise OSError(f"Cannot verify the input directory: {input_path}")
             mode = "directory"
             results = core_convert_dir(input_path, output=args.output, options=options)
         else:
+            mode = "file"
             results = [core_convert(input_path, output=args.output, options=options)]
     except (OSError, ValueError) as exc:
+        if store_output is not None and _is_store_output_error(exc):
+            raise  # The caller reports an unusable --output.
         return _print_failure(
             args, input_path.name, str(exc), code="input_unusable", hint=_INPUT_HINT,
         )
@@ -1170,6 +1331,7 @@ def _convert_input(args: argparse.Namespace) -> int:
                 results=results,
                 duration_ms=int((monotonic() - started_at) * 1000),
                 pinned_output=pinned_output,
+                store_output=store_output,
             )
         except OSError as exc:
             return _print_failure(

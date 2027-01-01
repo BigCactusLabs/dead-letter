@@ -4,7 +4,8 @@ Opt-in CLI/Python resume supports one immutable, flat `.mbox` export with
 either Markdown files or Cabinet-style bundles. Ordinary conversion keeps its
 existing behavior. Python resume also accepts cooperative cancellation and
 compressed `.zip`/`.tgz`/`.tar.gz` input through `convert_mbox_archive(...,
-resume=True)`. The CLI's `--mbox-resume` takes a flat `.mbox` only.
+resume=True)`. The CLI's `--mbox-resume` takes a flat `.mbox` or an Apple Mail
+`.mbox` [export package](#apple-mail-export-packages), not compressed input.
 Dry runs and MCP resume are not supported. Other flags are listed in the
 [MBOX CLI options](gmail-takeout.md#cli-options).
 
@@ -90,6 +91,22 @@ filesystem that persistently reports inode `0`.
 A different member, or the
 same archive renamed or moved, is `mbox_resume_mismatch`. Provenance and output
 bytes match a non-resumed import of the same member.
+
+### Apple Mail export packages
+
+`convert_mbox("Work.mbox", resume=True)` and `--mbox-resume` also accept an
+[Apple Mail `.mbox` export package](contracts-core.md#apple-mail-mbox-directories).
+The journal binds the resolved path of the inner `mbox` file, its size and its
+SHA-256, plus the package kind and name. Exporting the mailbox again with other
+contents, renaming the package, or importing the inner file under another name
+into the same output is `mbox_resume_mismatch`. An inner file that is replaced,
+removed or turned into a link, a link loop or a special file after the package was
+classified is `mbox_resume_conflict`, also while it is being fingerprinted or
+framed; the replacement's SHA-256 never enters the journal. So is an output or
+`.dead-letter-resume` directory that is replaced or turned into a link during the
+import: nothing is written through it, and the journal and finished outputs stay in
+the original directory. An inner file that is not a valid
+MBOX stream is still `mbox_archive_error`.
 
 ## Source and conversion identity
 

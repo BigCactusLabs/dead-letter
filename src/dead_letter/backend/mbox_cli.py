@@ -12,21 +12,25 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from time import monotonic
-from typing import Any, Literal, ParamSpec
+from typing import TYPE_CHECKING, Any, Literal, ParamSpec
 
 from dead_letter.backend._report_publish import (
     RECOVERY_INDEX as _RECOVERY_INDEX,
     RECOVERY_STATUSES as _RECOVERY_STATUSES,
     publish_collision_safe_report,
 )
-from dead_letter.backend.cli import _format_json, _print_json_error, _printable_line, _suppress_json_logging
+from dead_letter.backend.cli import _APPLE_MAIL_HINTS, _format_json, _print_json_error, _printable_line, _suppress_json_logging
 from dead_letter.backend.filesystem import resolve_path
+from dead_letter.core.apple_mail import AppleMailMboxError, SourceReplacedError, StoreOutput, package_output
 from dead_letter.core.mbox import MboxLimits, UnescapeMode
-from dead_letter.core.mbox_import import convert_mbox
+from dead_letter.core.mbox_import import _convert_mbox, convert_mbox
 from dead_letter.core.mbox_archive import _convert_mbox_archive
 from dead_letter.core.mbox_isolation import MboxBudgetError, resolve_workers
 from dead_letter.core.stream_report import StreamingReport
 from dead_letter.core.types import ConvertOptions
+
+if TYPE_CHECKING:
+    from dead_letter.core.apple_mail import AppleMailMboxClassification
 
 P = ParamSpec("P")
 
@@ -37,7 +41,11 @@ CLI_MAX_MBOX_JSON_FAILURES = 20
 _DEFER_TERMINATION_SIGNAL = False
 
 
-def _finish_report(report: StreamingReport, root: Path, *, resume: bool, **kwargs) -> Path:
+def _finish_report(
+    report: StreamingReport, root: Path, *, resume: bool, pinned_output: StoreOutput | None = None, **kwargs,
+) -> Path:
+    if pinned_output is not None:
+        return report.finish(root, pinned_output=pinned_output, collision_safe=resume, **kwargs)
     if not resume:
         return report.finish(root, **kwargs)
     return publish_collision_safe_report(report, root, **kwargs)
@@ -133,7 +141,9 @@ def run_mbox(
     resume: bool = False,
     json_output: bool = False,
     preset: str | None = None,
+    apple_mail_package: AppleMailMboxClassification | None = None,
 ) -> int:
+    """Run one import. ``apple_mail_package`` is the export package the caller admitted."""
     if resume and (archive_input or options.dry_run):
         if json_output:
             _print_json_error(
@@ -143,10 +153,40 @@ def run_mbox(
         else:
             print("MBOX resume does not support dry runs or compressed input", file=sys.stderr)
         return 1
-    root = (
-        resolve_path(Path(output).expanduser()) if output is not None
-        else resolve_path(Path(source).expanduser()).with_suffix(".markdown")
+    if output is not None:
+        root = resolve_path(Path(output).expanduser())
+    elif apple_mail_package is not None:
+        root = resolve_path(apple_mail_package.default_output)
+    else:
+        root = resolve_path(resolve_path(Path(source).expanduser()).with_suffix(".markdown"))
+    package_root = (
+        apple_mail_package.package_root if apple_mail_package is not None
+        else resolve_path(Path(source).expanduser())
     )
+    pinned_output: StoreOutput | None = None
+    if apple_mail_package is not None or (not archive_input and os.path.isdir(package_root)):
+        # Before the report and interrupt handling below, which writes to root.
+        try:
+            pinned_output = package_output(
+                package_root, root,
+                expected_identity=None if apple_mail_package is None else apple_mail_package.root_identity,
+            )
+            root = pinned_output.root
+        except (AppleMailMboxError, OSError) as exc:
+            if not json_output:
+                print(f"MBOX import failed: {_printable_line(str(exc), stream=sys.stderr)}", file=sys.stderr)
+            elif isinstance(exc, AppleMailMboxError):
+                _print_json_error(exc.code, _APPLE_MAIL_HINTS[exc.code])
+            elif isinstance(exc, SourceReplacedError):
+                _print_json_error(
+                    "input_unusable", "Make the .mbox directory and everything in it readable, or pass a copy of it.",
+                )
+            else:
+                _print_json_error(
+                    "mbox_import_failed",
+                    "Check --output and the MBOX limits; run again without --json to see the details.",
+                )
+            return 1
     started = monotonic()
     # Single immutable state tuple committed in one assignment per record so an
     # async KeyboardInterrupt never splits counts, samples, and recovery totals:
@@ -205,6 +245,8 @@ def run_mbox(
         return True
 
     with ExitStack() as stack:
+        if pinned_output is not None:
+            stack.enter_context(pinned_output)
         if json_output:
             stack.enter_context(_suppress_json_logging())
         stack.push(keep_interrupt)
@@ -232,12 +274,22 @@ def run_mbox(
             worker_count = resolve_workers(workers, worker_mode=timeout_seconds is not None)
             convert = _convert_mbox_archive if archive_input else convert_mbox
             archive_options: dict[str, Any] = dict(member=member, staging_dir=staging_dir, archive_summary=archive_summary) if archive_input else {}
+            import_path = source
+            if apple_mail_package is not None and apple_mail_package.inner_mbox is not None:
+                # Classified once: every open must find the file admitted then.
+                convert, import_path = _convert_mbox, apple_mail_package.inner_mbox
+                archive_options.update(
+                    _label=apple_mail_package.label, _default_root=apple_mail_package.default_output,
+                    _package="apple_mail", _expected_signature=apple_mail_package.inner_signature,
+                    _package_root=apple_mail_package.package_root, _allow_apple_mail_package=False,
+                    _root_identity=apple_mail_package.root_identity, _pinned_output=pinned_output,
+                )
             if resume:
                 archive_options["resume"] = True
             # Finish importer cleanup (and release the resume lock) before the
             # report claims success, including when Ctrl-C closes the iterator.
             with closing(convert(
-                source, output=root, options=options, limits=limits,
+                import_path, output=root, options=options, limits=limits,
                 unescape=unescape, bundles=bundles, timeout_seconds=timeout_seconds,
                 memory_limit_mib=memory_limit_mib, cpu_seconds=cpu_seconds, max_output_mib=max_output_mib,
                 workers=worker_count, **archive_options,
@@ -308,6 +360,9 @@ def run_mbox(
         except (OSError, ValueError, RuntimeError) as exc:
             # RuntimeError: the archive importer re-raises an archive parser
             # failure it does not recognize.
+            if json_output and isinstance(exc, AppleMailMboxError):
+                _print_json_error(exc.code, _APPLE_MAIL_HINTS[exc.code])
+                return 1
             if json_output:
                 _print_json_error(
                     exc.code if isinstance(exc, MboxBudgetError) else "mbox_import_failed",
@@ -333,8 +388,9 @@ def run_mbox(
                                   "workers": worker_count if timeout_seconds is not None else None}
                 if resume:
                     import_options.update(resume=True, recovery_counts=recovery_dict(state[5]))
+                pinned_options: dict[str, Any] = {} if pinned_output is None else {"pinned_output": pinned_output}
                 report_path = _finish_report(
-                    report, root, resume=resume, options=options, input_path=str(source),
+                    report, root, resume=resume, options=options, input_path=str(source), **pinned_options,
                     duration_ms=int((monotonic() - started) * 1000),
                     status="interrupted" if interrupted else "failed" if state[3] else None,
                     archive_summary=archive_summary, import_options=import_options,

@@ -1027,3 +1027,50 @@ async def test_send_mcp_progress_rejects_already_cancelled_scope():
                 RecordingContext(), 2.0, 5.0,  # type: ignore[arg-type]
             )
     assert called is False
+
+
+@pytest.mark.parametrize("inode", ["usable", "zero"])
+@pytest.mark.parametrize("cached", [False, True])
+def test_package_swapped_in_after_admission_is_never_converted(tmp_path, monkeypatch, cached, inode):
+    """A flat file replaced by an Apple Mail export package before the import starts."""
+    source = tmp_path / "mail.mbox"
+    write_mbox(source, 2)
+    out = tmp_path / "out"
+    # Any earlier access to the lazy attribute leaves the public importer there.
+    monkeypatch.delitem(vars(mcp_server), "_convert_mbox_records", raising=False)
+    if cached:
+        from dead_letter.core import mbox_import
+
+        monkeypatch.setitem(vars(mcp_server), "_convert_mbox_records", mbox_import.convert_mbox)
+    real = mcp_server._run_mcp_mbox
+
+    def swapped(path, admitted, *args, **kwargs):
+        source.unlink()
+        source.mkdir()
+        write_mbox(source / "mbox", 2)
+        if inode == "zero":
+            admitted = os.stat_result((admitted.st_mode, 0, *admitted[2:]))
+        return real(path, admitted, *args, **kwargs)
+
+    monkeypatch.setattr(mcp_server, "_run_mcp_mbox", swapped)
+    with pytest.raises(ToolError, match="MBOX conversion failed"):
+        convert_mbox(path=str(source), output_directory=str(out))
+    assert not out.exists()
+
+
+def test_flat_file_swapped_in_after_admission_writes_no_message(tmp_path, monkeypatch):
+    source = tmp_path / "mail.mbox"
+    write_mbox(source, 2)
+    out = tmp_path / "out"
+    monkeypatch.delitem(vars(mcp_server), "_convert_mbox_records", raising=False)
+    real = mcp_server._run_mcp_mbox
+
+    def swapped(*args, **kwargs):
+        write_mbox(tmp_path / "other", 3)
+        os.replace(tmp_path / "other", source)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(mcp_server, "_run_mcp_mbox", swapped)
+    with pytest.raises(ToolError, match="MBOX changed during MCP conversion"):
+        convert_mbox(path=str(source), output_directory=str(out))
+    assert not list(out.glob("*.md"))

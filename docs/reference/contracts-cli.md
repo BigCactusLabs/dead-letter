@@ -36,7 +36,8 @@ be an `.mbox`, `.zip`, `.tgz` or `.tar.gz` archive; the archive options
 `--mbox-member`, `--mbox-staging-dir`, `--mbox-timeout`, `--mbox-memory-mib`,
 `--mbox-cpu-seconds`, `--mbox-max-output-mib`, `--mbox-workers`) are listed with their defaults in
 [Gmail Takeout / MBOX](gmail-takeout.md#cli-options) and specified there, [resumable imports](mbox-resume.md)
-and [MBOX Workers](mbox-workers.md).
+and [MBOX Workers](mbox-workers.md). A directory whose name ends in `.mbox` is
+handled as described in [Apple Mail `.mbox` directories](#apple-mail-mbox-directories).
 
 Options:
 
@@ -91,14 +92,17 @@ A path that starts with `-` needs the explicit subcommand and the `--` separator
 A directory with real `cur/` and `new/` subdirectories is converted as a
 [Maildir or Maildir++](contracts-core.md#maildir--maildir) mailbox, subfolders
 included. Everything else in it is ignored, including `.eml` files outside
-`cur/` and `new/`.
+`cur/` and `new/`. A directory named `*.mbox` that holds real `cur/` and `new/`
+subdirectories is converted as a Maildir unless `--input-format eml` is given.
 
 - `--input-format maildir` requires a Maildir: another directory fails with
   `input_unusable`. So does a directory that cannot be inspected well enough to
   tell whether it is a Maildir; it is never converted as a plain directory
   instead. `--input-format eml` converts the `.eml` and `.emlx` files of
-  the directory instead. With `--stdout` the option exits `2`. With an input that
-  is not a directory it is refused with `input_format_unsupported`, exit `1`.
+  the directory instead (or classifies a `*.mbox` directory under the Apple Mail
+  rules below). With `--stdout` the option exits `2`. With an input that
+  is not a directory, or with an Apple Mail `.mbox` export package, it is
+  refused with `input_format_unsupported`, exit `1`.
 - Notes go to `--output`, always a directory, or to `<dir>.markdown` beside the
   Maildir. `--report` writes its file there too, never into the mailbox. If that
   directory was replaced during the run, or the report name is not a regular
@@ -112,6 +116,55 @@ included. Everything else in it is ignored, including `.eml` files outside
 - Results and reports name each message by its path in the Maildir, such as
   `.Work/new/1700000001.host`, and have the mode `maildir`.
 - A message stored compressed fails with `maildir_compressed_message`.
+
+#### Apple Mail `.mbox` directories
+
+A directory (other than a Maildir, unless `--input-format eml` is given) is
+classified before any conversion when its name, or the name of the
+symlink given for it, ends in `.mbox`, by
+[the rules of the core contract](contracts-core.md#apple-mail-mbox-directories).
+It is classified once, and the run is bound to that result and to that directory.
+One that is replaced before its messages are listed ends the run with
+`input_unusable`, and nothing is deleted from the replacement:
+
+| Contents | Result |
+| --- | --- |
+| A regular file named `mbox`, no `.emlx` files (an export package) | Converted like a flat `.mbox` file, with every MBOX option except `--mbox-member` and `--mbox-staging-dir`. The default output is `<Name>.markdown` beside the package. JSON `mode` is `mbox` |
+| `.emlx` files, no inner `mbox` file (a live or archived mail store) | Converted in directory mode, mirroring the store's subdirectories under `--output`. JSON `mode` is `directory` |
+| Both | Refused with `apple_mail_ambiguous` |
+| Neither | An ordinary directory conversion that reads, and with `--delete-eml` deletes, `.eml` files only; MBOX options are refused |
+| Any directory in it that cannot be read | Refused with `input_unusable` |
+
+The source directory is never written to or deleted from:
+
+- `--output` equal to or inside a package or store is refused with
+  `apple_mail_output_inside_source`, also as the default destination of a package
+  and by another spelling of the path. For a store this includes an `--output`
+  above it from which the mirrored subdirectories would lead back into the store.
+- For a store, `--output` may itself be a symlink to a directory outside it, but
+  an existing mirrored subdirectory below it that is a symlink or junction is
+  refused with `apple_mail_output_inside_source`, wherever it leads.
+- A store's `--output` is created before the first message and stays bound to that
+  directory; one that is not a usable directory ends the run with
+  `output_unusable`. If it, or a subdirectory, is replaced during the run, the
+  messages concerned fail and nothing is written through the replacement, even if
+  that is another ordinary directory.
+- A package's output directory is bound in the same way, for notes, bundles and
+  timed workers. With `--mbox-resume` a replaced one ends the import with
+  `mbox_resume_conflict`.
+- A store's report always goes into the `--output` directory itself, also when its
+  name ends in `.md`. For a store or a package, if that directory was replaced, or
+  the report's name belongs to a link or anything else but a regular file, no
+  report is written there and the run ends with `report_write_failed`.
+- A store requires `--output` (`apple_mail_output_required`), because directory
+  mode would otherwise write beside each message.
+- `--delete-eml` is refused with `delete_eml_unsupported` for both.
+- MBOX options with a store are refused with `mbox_options_unsupported`.
+- An inner `mbox` entry that is a symlink or special file is refused with
+  `apple_mail_unsafe_package`.
+
+These refusals also apply with `--dry-run`. `--stdout` and `diagnostics` refuse
+every directory.
 
 #### Presets
 
@@ -313,15 +366,19 @@ The error object is one line:
 | `error_code` | Meaning |
 | --- | --- |
 | `invalid_path` | A path argument is invalid or names an unknown home directory |
-| `mbox_options_unsupported` | MBOX or archive option with `.eml`, `.emlx` or directory input |
-| `archive_options_unsupported` | `--mbox-member` or `--mbox-staging-dir` with a flat `.mbox` |
-| `input_format_unsupported` | `--input-format` with an input that is not a directory |
-| `delete_eml_unsupported` | `--delete-eml` with an `.mbox`, archive or Maildir |
+| `mbox_options_unsupported` | MBOX or archive option with `.eml`, `.emlx` or directory input, including a Maildir or an Apple Mail `.mbox` store |
+| `archive_options_unsupported` | `--mbox-member` or `--mbox-staging-dir` with a flat `.mbox` or an Apple Mail export package |
+| `input_format_unsupported` | `--input-format` with an input that is not a directory, or with an Apple Mail export package |
+| `delete_eml_unsupported` | `--delete-eml` with an `.mbox`, an archive, a Maildir or an Apple Mail `.mbox` store |
+| `apple_mail_ambiguous` | An Apple Mail `.mbox` directory holds both an inner `mbox` file and `.emlx` files |
+| `apple_mail_unsafe_package` | The inner `mbox` entry is a symlink or special file, or changed while it was opened |
+| `apple_mail_output_required` | An Apple Mail `.mbox` store without `--output` |
+| `apple_mail_output_inside_source` | `--output` is equal to, inside or mirrored back into the Apple Mail `.mbox` directory, or a store's mirrored subdirectory below it is a link |
 | `delete_partial_emlx_unsupported` | `--delete-eml` with a `.partial.emlx` file as the input |
 | `mbox_resume_unsupported` | `--mbox-resume` with `--dry-run` or compressed input |
 | `output_inside_source` | `--output` is the source Maildir or a path inside it |
-| `output_unusable` | `--output` cannot hold the requested report, or is not a directory with a Maildir input |
-| `input_unusable` | The input is not a readable `.eml` or `.emlx` file or directory, or not a Maildir with `--input-format maildir` |
+| `output_unusable` | `--output` cannot hold the requested report, is not a directory with a Maildir input, or cannot hold the messages of an Apple Mail `.mbox` store |
+| `input_unusable` | The input is not a readable `.eml` or `.emlx` file or directory, not a Maildir with `--input-format maildir`, or an Apple Mail `.mbox` directory was replaced, or it, a directory in it or its inner file cannot be read |
 | `mbox_import_failed` | The import could not run, for example because of an invalid limit (including numeric worker limits, and `--mbox-workers` out of range or above 1 without `--mbox-timeout`), invalid `--output`, or unrecognized archive failure |
 | `mbox_budget_unsupported` | A requested [worker limit](mbox-workers.md) is not supported on this platform |
 | `report_write_failed` | The report could not be written; converted files are kept |

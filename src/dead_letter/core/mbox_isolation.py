@@ -33,6 +33,7 @@ from dead_letter._mbox_worker import (
 from dead_letter.core.mbox import MboxCancelled, _raise_if_cancelled
 
 if TYPE_CHECKING:
+    from dead_letter.core.apple_mail import PinnedBundle, StoreOutput
     from dead_letter.core.mbox import MboxRecord, UnescapeMode
     from dead_letter.core.mbox_import import MboxConversion
     from dead_letter.core.types import ConvertOptions
@@ -442,7 +443,7 @@ def _read_receipt(path: Path, record: MboxRecord) -> dict[str, Any]:
     return data
 
 
-def _publish(staged: Path, root: Path, *, bundles: bool) -> Path:
+def _publish(staged: Path, root: Path, *, bundles: bool, pinned_output: StoreOutput | None = None) -> Path:
     from dead_letter.core._pipeline import _collision_safe_bundle_dir, _open_collision_safe_output
 
     # Never use a path supplied in a receipt. Validate the bounded-depth bundle
@@ -461,6 +462,20 @@ def _publish(staged: Path, root: Path, *, bundles: bool) -> Path:
                 _regular(attachment)
     else:
         _regular(staged)
+    if pinned_output is not None:
+        if not bundles:
+            with staged.open("r", encoding="utf-8") as source:
+                return pinned_output.publish_note(
+                    staged.name, lambda handle: shutil.copyfileobj(source, handle, length=64 * 1024), directory=root,
+                )
+
+        def fill(bundle: PinnedBundle) -> None:
+            for name in ("message.md", "source.eml"):
+                bundle.copy(staged / name, name)
+            for attachment in attachments:
+                bundle.copy_attachment(attachment)
+
+        return pinned_output.publish_bundle(staged.name, fill, directory=root) / "message.md"
     created: Path | None = None
     try:
         if bundles:
@@ -560,6 +575,7 @@ class _WorkerJob:
     timeout: float
     budgets: WorkerBudgets | None = None
     archive: dict[str, Any] | None = None
+    package: str | None = None
 
 
 @dataclass(slots=True)
@@ -593,6 +609,8 @@ def _prepare_and_run_worker(
     if archive is not None:
         provenance["archive"] = archive["container_basename"]
         provenance["container"] = dict(archive)
+    if job.package is not None:
+        provenance["package"] = job.package
 
     budgets = job.budgets or WorkerBudgets()
 
@@ -609,6 +627,7 @@ def _prepare_and_run_worker(
         request.write_text(json.dumps({
             "record": record_data, "archive_name": source.name, "archive": archive,
             "options": asdict(job.options), "bundles": job.bundles, "unescape": job.unescape,
+            **({} if job.package is None else {"package": job.package}),
         }, ensure_ascii=True), encoding="utf-8")
         try:
             # Without budgets, pass no budget arguments or nonce.
@@ -658,10 +677,12 @@ def _prepare_and_run_worker(
 
 def _publish_worker_result(
     result: _WorkerRunResult, root: Path, *, cancel_requested: Callable[[], bool] | None = None,
+    pinned_output: StoreOutput | None = None,
 ) -> MboxConversion:
     """Publish a validated success below ``root`` and remove its workspace.
 
-    Failed records pass through. Runs on the thread that consumes the import.
+    With ``pinned_output``, ``root`` is that directory or one below it, and is
+    only written through it. Failed records pass through. Runs on the thread that consumes the import.
     """
     conversion, staged = result.conversion, result.staged_artifact_path
     assert conversion is not None
@@ -675,7 +696,8 @@ def _publish_worker_result(
         if not result.job.options.dry_run:
             try:
                 _directory(staged.parent)
-                conversion.output = _publish(staged, root, bundles=result.job.bundles)
+                pinned: dict[str, Any] = {} if pinned_output is None else {"pinned_output": pinned_output}
+                conversion.output = _publish(staged, root, bundles=result.job.bundles, **pinned)
             except (OSError, ValueError, RuntimeError):
                 conversion.success, conversion.diagnostics = False, None
                 conversion.error = {
@@ -688,12 +710,13 @@ def _publish_worker_result(
 def convert_record_isolated(
     record: MboxRecord, source: Path, root: Path, options: ConvertOptions, *,
     bundles: bool, unescape: UnescapeMode, timeout: float, budgets: WorkerBudgets | None = None,
-    archive: dict[str, Any] | None = None,
-    cancel_requested: Callable[[], bool] | None = None,
+    archive: dict[str, Any] | None = None, package: str | None = None,
+    cancel_requested: Callable[[], bool] | None = None, pinned_output: StoreOutput | None = None,
 ) -> MboxConversion:
-    job = _WorkerJob(record, source, options, bundles, unescape, timeout, budgets, archive)
+    job = _WorkerJob(record, source, options, bundles, unescape, timeout, budgets, archive, package)
     return _publish_worker_result(
         _prepare_and_run_worker(job, cancel_requested=cancel_requested), root, cancel_requested=cancel_requested,
+        pinned_output=pinned_output,
     )
 
 

@@ -745,12 +745,19 @@ def _run_mcp_mbox(
         try:
             # Close the importer inside the failure/report boundary. In
             # particular, early-stop cleanup must finish before success is saved.
+            from dead_letter.core import mbox_import
             convert_mbox_records = globals().get("_convert_mbox_records")
-            if convert_mbox_records is None:
-                from dead_letter.core.mbox_import import convert_mbox as convert_mbox_records
+            flat_only: dict[str, Any] = {}
+            if convert_mbox_records is None or convert_mbox_records is mbox_import.convert_mbox:
+                # Only the flat file admitted above, never a directory or
+                # another file that has taken its place since.
+                convert_mbox_records = mbox_import._convert_mbox
+                flat_only["_allow_apple_mail_package"] = False
+                if admitted.st_ino:
+                    flat_only["_expected_signature"] = _stat_identity(admitted)
             with closing(convert_mbox_records(
                 source, output=root, options=options, limits=limits, bundles=bundles,
-                cancel_requested=call.cancel_requested,
+                cancel_requested=call.cancel_requested, **flat_only,
             )) as results:
                 for item in results:
                     processed += 1
