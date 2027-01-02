@@ -1,42 +1,42 @@
 {
   "corpus_sha256": "11b3fe480f36535aa59d68e05d9d05effde932b7c1326b20882cbd552bc35029",
   "engine": "dead-letter-library",
-  "engine_version": "0.5.0+source",
+  "engine_version": "0.6.0+source",
   "latency_ms": {
-    "eml::mailatlas_founder_forward": 1.022,
-    "eml::mailatlas_inline_chart": 1.745,
-    "eml::mailatlas_market_map": 0.838,
-    "eml::quotequail_apple_forward": 1.512,
-    "eml::quotequail_apple_reply": 1.347,
-    "eml::quotequail_gmail_forward": 1.317,
-    "eml::quotequail_gmail_reply": 1.486,
-    "eml::quotequail_ios_mail_reply": 1.131,
-    "eml::quotequail_mailru_forward": 1.279,
-    "eml::quotequail_outlook_forward": 2.007,
-    "eml::quotequail_thunderbird_forward": 1.989,
-    "eml::quotequail_yahoo_reply": 1.421,
-    "eml::stalwart_alternative_related_image": 1.111,
-    "eml::stalwart_decoding_accessors": 0.723,
-    "eml::stalwart_fold_after_parameter_equals": 0.601,
-    "eml::stalwart_mixed_message": 0.927,
-    "eml::stalwart_mixed_pdf": 0.622,
-    "eml::stalwart_mixed_text_image_html": 0.941,
-    "eml::stalwart_multipart_basic": 0.834,
-    "eml::stalwart_nested_encoded_message": 1.016,
-    "eml::stalwart_nested_inline_message": 1.038,
-    "eml::stalwart_related_cid_inline_image": 1.154,
-    "eml::stalwart_unstructured_fields": 0.504,
-    "eml::talon_gmail": 1.414,
-    "eml::talon_hotmail": 1.583,
-    "eml::talon_mail_ru": 1.579,
-    "eml::talon_ms_outlook_2003": 2.347,
-    "eml::talon_ms_outlook_2007": 1.994,
-    "eml::talon_ms_outlook_2010": 1.863,
-    "eml::talon_thunderbird": 1.355,
-    "eml::talon_windows_mail": 2.316,
-    "eml::talon_yahoo": 1.446,
-    "eml::talon_yandex_ru": 1.262,
-    "mbox_native::mailatlas_demo": 4.795
+    "eml::mailatlas_founder_forward": 0.755,
+    "eml::mailatlas_inline_chart": 1.412,
+    "eml::mailatlas_market_map": 0.788,
+    "eml::quotequail_apple_forward": 1.348,
+    "eml::quotequail_apple_reply": 0.891,
+    "eml::quotequail_gmail_forward": 0.937,
+    "eml::quotequail_gmail_reply": 1.25,
+    "eml::quotequail_ios_mail_reply": 0.875,
+    "eml::quotequail_mailru_forward": 0.888,
+    "eml::quotequail_outlook_forward": 1.695,
+    "eml::quotequail_thunderbird_forward": 1.366,
+    "eml::quotequail_yahoo_reply": 1.412,
+    "eml::stalwart_alternative_related_image": 1.302,
+    "eml::stalwart_decoding_accessors": 0.834,
+    "eml::stalwart_fold_after_parameter_equals": 0.883,
+    "eml::stalwart_mixed_message": 1.029,
+    "eml::stalwart_mixed_pdf": 0.83,
+    "eml::stalwart_mixed_text_image_html": 1.053,
+    "eml::stalwart_multipart_basic": 0.938,
+    "eml::stalwart_nested_encoded_message": 0.985,
+    "eml::stalwart_nested_inline_message": 0.98,
+    "eml::stalwart_related_cid_inline_image": 0.827,
+    "eml::stalwart_unstructured_fields": 0.592,
+    "eml::talon_gmail": 1.303,
+    "eml::talon_hotmail": 1.366,
+    "eml::talon_mail_ru": 1.496,
+    "eml::talon_ms_outlook_2003": 2.498,
+    "eml::talon_ms_outlook_2007": 2.115,
+    "eml::talon_ms_outlook_2010": 1.951,
+    "eml::talon_thunderbird": 1.216,
+    "eml::talon_windows_mail": 1.907,
+    "eml::talon_yahoo": 1.057,
+    "eml::talon_yandex_ru": 0.888,
+    "mbox_native::mailatlas_demo": 5.573
   },
   "outputs": {
     "eml::mailatlas_founder_forward": {
@@ -62,7 +62,7 @@
     "eml::quotequail_apple_reply": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: quotequail_apple_reply.eml\nsubject: External Quote Fixture quotequail_apple_reply\nsender: sender@external-bench.example\ndate: '2024-01-01T12:00:00+00:00'\nattachments: []\nthread_messages: 1\n---\n\nFoo\n\nBar\n\n## Earlier message\n\nOn 2016-03-25, at 23:01, John Doe <<john@doe.example>> wrote:\n\n\n\n\nSome **important** email\n"
+      "output": "---\nsource: quotequail_apple_reply.eml\nsubject: External Quote Fixture quotequail_apple_reply\nsender: sender@external-bench.example\ndate: '2024-01-01T12:00:00+00:00'\nattachments: []\nthread_messages: 1\n---\n\nFoo\n\nBar\n\n## Earlier message\n\nOn 2016-03-25, at 23:01, John Doe <<john@doe.example>> wrote:\n\nSome **important** email\n"
     },
     "eml::quotequail_gmail_forward": {
       "error": null,
@@ -77,7 +77,7 @@
     "eml::quotequail_ios_mail_reply": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: quotequail_ios_mail_reply.eml\nsubject: External Quote Fixture quotequail_ios_mail_reply\nsender: sender@external-bench.example\ndate: '2024-01-01T12:00:00+00:00'\nattachments: []\nthread_messages: 1\n---\n\nSounds good, I'll be there at 2.\n\nSent from my iPhone\n\n## From Jane Roe (Sep 4, 2025, at 11:30 AM)\n\nHey - can we reschedule our 1pm to 2pm tomorrow?\n\n\nThanks,  \nJane\n"
+      "output": "---\nsource: quotequail_ios_mail_reply.eml\nsubject: External Quote Fixture quotequail_ios_mail_reply\nsender: sender@external-bench.example\ndate: '2024-01-01T12:00:00+00:00'\nattachments: []\nthread_messages: 1\n---\n\nSounds good, I'll be there at 2.\n\nSent from my iPhone\n\n## From Jane Roe (Sep 4, 2025, at 11:30 AM)\n\nHey - can we reschedule our 1pm to 2pm tomorrow?\n\nThanks,\nJane\n"
     },
     "eml::quotequail_mailru_forward": {
       "error": null,
@@ -187,7 +187,7 @@
     "eml::talon_thunderbird": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: talon_thunderbird.eml\nsubject: External Quote Fixture talon_thunderbird\nsender: sender@external-bench.example\ndate: '2024-01-01T12:00:00+00:00'\nattachments: []\nthread_messages: 1\n---\n\nHi. I am fine.  \n\nThanks,  \nAlex\n\n## Earlier message\n\nOn 26.06.2014 14:41, Alexander L\nwrote:  \nHello! How are you?\n\n\nThanks,\n\nSasha.\n"
+      "output": "---\nsource: talon_thunderbird.eml\nsubject: External Quote Fixture talon_thunderbird\nsender: sender@external-bench.example\ndate: '2024-01-01T12:00:00+00:00'\nattachments: []\nthread_messages: 1\n---\n\nHi. I am fine.  \n\nThanks,  \nAlex\n\n## Earlier message\n\nOn 26.06.2014 14:41, Alexander L\nwrote:\n\nHello! How are you?\n\nThanks,\n\nSasha.\n"
     },
     "eml::talon_windows_mail": {
       "error": null,
@@ -222,10 +222,10 @@
     "mailatlas_inline_chart": 93,
     "mailatlas_market_map": 174,
     "quotequail_apple_forward": 121,
-    "quotequail_apple_reply": 104,
+    "quotequail_apple_reply": 103,
     "quotequail_gmail_forward": 115,
     "quotequail_gmail_reply": 108,
-    "quotequail_ios_mail_reply": 120,
+    "quotequail_ios_mail_reply": 119,
     "quotequail_mailru_forward": 136,
     "quotequail_outlook_forward": 103,
     "quotequail_thunderbird_forward": 170,
@@ -247,7 +247,7 @@
     "talon_ms_outlook_2003": 120,
     "talon_ms_outlook_2007": 119,
     "talon_ms_outlook_2010": 123,
-    "talon_thunderbird": 108,
+    "talon_thunderbird": 107,
     "talon_windows_mail": 146,
     "talon_yahoo": 109,
     "talon_yandex_ru": 112

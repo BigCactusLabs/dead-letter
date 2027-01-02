@@ -1,7 +1,7 @@
 {
   "corpus_sha256": "a2cb68efe920d53f3fc98f2b25fef3d73db9b402a1dd836f2dcd14847f05a570",
   "engine": "dead-letter-latest",
-  "engine_version": "0.5.0+source",
+  "engine_version": "0.6.0+source",
   "outputs": {
     "eml::apple_01_nested_reply": {
       "error": null,
@@ -11,7 +11,7 @@
     "eml::apple_02_forwarded_message": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: apple_02_forwarded_message.eml\nsubject: 'Fwd: Main hall quote'\nsender: maya@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments: []\n---\n\nForwarding venue quote AP-202 for budget approval.\n\n> Begin forwarded message:\n>\n>\n>\n>\n> **From:** Rita Gomez <rita@venue.example>  \n>\n> **Subject:** **Main hall quote**  \n>\n> **Date:** March 2, 2026 at 9:00:00 AM UTC  \n>\n> **To:** Maya Lin <maya@northwind.example>  \n>\n>\n>\n>\n> Venue quote AP-201 holds the main hall for April 14 at $6,800.\n"
+      "output": "---\nsource: apple_02_forwarded_message.eml\nsubject: 'Fwd: Main hall quote'\nsender: maya@northwind.example\ndate: '2026-03-02T13:00:00+00:00'\nattachments: []\n---\n\nForwarding venue quote AP-202 for budget approval.\n\nBegin forwarded message:\n\n**From:** Rita Gomez <rita@venue.example>  \n\n**Subject:** **Main hall quote**  \n\n**Date:** March 2, 2026 at 9:00:00 AM UTC  \n\n**To:** Maya Lin <maya@northwind.example>  \n\nVenue quote AP-201 holds the main hall for April 14 at $6,800.\n"
     },
     "eml::attach_01_pdf_and_csv": {
       "error": null,
@@ -46,17 +46,17 @@
     "eml::cal_01_architecture_review": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: cal_01_architecture_review.eml\nsubject: 'Invitation: Q2 Architecture Design Review'\nsender: maya@northwind.example\ndate: '2026-03-02T10:00:00+00:00'\nattachments:\n- invite.ics\ncalendar:\n- Q2 Architecture Design Review (2026-04-15T14:00:00+00:00 -> 2026-04-15T15:00:00+00:00)\n---\n\nMeeting CAL-101 scheduled for 2026-04-15 14:00Z in Conf Room Oak (Organizer: Maya Lin).\n"
+      "output": "---\nsource: cal_01_architecture_review.eml\nsubject: 'Invitation: Q2 Architecture Design Review'\nsender: maya@northwind.example\ndate: '2026-03-02T10:00:00+00:00'\nattachments:\n- invite.ics\ncalendar:\n- Q2 Architecture Design Review (2026-04-15T14:00:00+00:00 -> 2026-04-15T15:00:00+00:00)\ncalendar_events:\n- summary: Q2 Architecture Design Review\n  start: '2026-04-15T14:00:00+00:00'\n  end: '2026-04-15T15:00:00+00:00'\n  method: REQUEST\n  organizer: Maya Lin <maya@northwind.example>\n  location: Conf Room Oak\n---\n\nMeeting CAL-101 scheduled for 2026-04-15 14:00Z in Conf Room Oak (Organizer: Maya Lin).\n"
     },
     "eml::cal_02_vendor_sync_ics_attach": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: cal_02_vendor_sync_ics_attach.eml\nsubject: Vendor Security Invitation\nsender: samir@northwind.example\ndate: '2026-03-02T11:00:00+00:00'\nattachments:\n- vendor-sync.ics\ncalendar:\n- Quarterly Vendor Security Sync (2026-04-22T16:30:00+00:00 -> 2026-04-22T17:15:00+00:00)\n---\n\nSync invite CAL-202 attached for review.\n"
+      "output": "---\nsource: cal_02_vendor_sync_ics_attach.eml\nsubject: Vendor Security Invitation\nsender: samir@northwind.example\ndate: '2026-03-02T11:00:00+00:00'\nattachments:\n- vendor-sync.ics\ncalendar:\n- Quarterly Vendor Security Sync (2026-04-22T16:30:00+00:00 -> 2026-04-22T17:15:00+00:00)\ncalendar_events:\n- summary: Quarterly Vendor Security Sync\n  start: '2026-04-22T16:30:00+00:00'\n  end: '2026-04-22T17:15:00+00:00'\n  method: REQUEST\n  organizer: Samir Rao <samir@northwind.example>\n  location: Bridge Line 9\n---\n\nSync invite CAL-202 attached for review.\n"
     },
     "eml::cal_03_all_day_offsite": {
       "error": null,
       "ok": true,
-      "output": "---\nsource: cal_03_all_day_offsite.eml\nsubject: Engineering Planning Offsite\nsender: nora@northwind.example\ndate: '2026-03-02T12:00:00+00:00'\nattachments:\n- invite.ics\ncalendar:\n- Engineering Planning Offsite (2026-05-20 -> 2026-05-21)\n---\n\nAll-day offsite CAL-303 on 2026-05-20 at Portland Hub (Organizer: Nora Park).\n"
+      "output": "---\nsource: cal_03_all_day_offsite.eml\nsubject: Engineering Planning Offsite\nsender: nora@northwind.example\ndate: '2026-03-02T12:00:00+00:00'\nattachments:\n- invite.ics\ncalendar:\n- Engineering Planning Offsite (2026-05-20 -> 2026-05-21)\ncalendar_events:\n- summary: Engineering Planning Offsite\n  start: '2026-05-20'\n  end: '2026-05-21'\n  method: REQUEST\n  organizer: Nora Park <nora@northwind.example>\n  location: Portland Hub\n---\n\nAll-day offsite CAL-303 on 2026-05-20 at Portland Hub (Organizer: Nora Park).\n"
     },
     "eml::gmail_01_two_turn_sync": {
       "error": null,

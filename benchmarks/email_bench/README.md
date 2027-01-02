@@ -120,8 +120,8 @@ _Cells show the corpus-mean Thread score and, in parentheses, the row's equal-we
 
 | Engine | Version | License | Options the adapter passes | Run date (UTC) | Python |
 | --- | --- | --- | --- | --- | --- |
-| dead-letter (library defaults, full thread) | `0.5.0+source` | Apache-2.0 | thread_mode=structured (the library default is latest); every other option at its ConvertOptions default | 2026-12-29 | 3.14.9 |
-| dead-letter (MCP preset) | `0.5.0+source` | Apache-2.0 | MCP default preset: strip_signatures=True, strip_tracking_pixels=True, strip_signature_images=True, allow_fallback_on_html_error=True, allow_html_repair_on_panic=True; thread_mode=structured | 2026-12-29 | 3.14.9 |
+| dead-letter (library defaults, full thread) | `0.6.0+source` | Apache-2.0 | thread_mode=structured (the library default is latest); every other option at its ConvertOptions default | 2027-01-02 | 3.12.12 |
+| dead-letter (MCP preset) | `0.6.0+source` | Apache-2.0 | MCP default preset: strip_signatures=True, strip_tracking_pixels=True, strip_signature_images=True, allow_fallback_on_html_error=True, allow_html_repair_on_panic=True; thread_mode=structured | 2027-01-02 | 3.12.12 |
 | ezmd | `0.1.1` | Apache-2.0 | defaults | 2026-12-14 | 3.12.12 |
 | Docling | `2.157.0` | MIT | defaults | 2026-12-14 | 3.12.12 |
 | OpenDocKit | `0.4.1` | MIT | defaults | 2026-12-14 | 3.12.12 |
@@ -130,14 +130,14 @@ _Cells show the corpus-mean Thread score and, in parentheses, the row's equal-we
 | stdlib + html2text | `2025.4.15` | GPL-3.0-or-later | body_width=0 | 2026-12-14 | 3.12.12 |
 | Unstructured | `0.27.39` | Apache-2.0 | partition_email(include_headers=True); output via elements_to_md | 2026-12-14 | 3.12.12 |
 | MarkItDown | `0.1.10` | MIT | defaults | 2026-12-14 | 3.12.12 |
-| dead-letter (latest, MCP preset) | `0.5.0+source` | Apache-2.0 | MCP default preset: strip_signatures=True, strip_tracking_pixels=True, strip_signature_images=True, allow_fallback_on_html_error=True, allow_html_repair_on_panic=True; thread_mode=latest (library default) | 2026-12-29 | 3.14.9 |
+| dead-letter (latest, MCP preset) | `0.6.0+source` | Apache-2.0 | MCP default preset: strip_signatures=True, strip_tracking_pixels=True, strip_signature_images=True, allow_fallback_on_html_error=True, allow_html_repair_on_panic=True; thread_mode=latest (library default) | 2027-01-02 | 3.12.12 |
 
 ### Safety Breakdown, MBOX, Tables & Token Efficiency
 
 | Engine | Hidden Blocked | Benign Kept | Table Fidelity | MBOX Native | MBOX Splitter | Median Tokens (`o200k`) | Tok/Fact | Median ms (median of 5 timed runs after a warm-up) | Failed |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| dead-letter (library defaults, full thread) | 100.0% | 100.0% | 1.00 | 1.00 | — | 118 | 75.5 | 0.9 | 0 |
-| dead-letter (MCP preset) | 100.0% | 100.0% | 1.00 | 1.00 | — | 118 | 75.5 | 0.9 | 0 |
+| dead-letter (library defaults, full thread) | 100.0% | 100.0% | 1.00 | 1.00 | — | 119 | 77.9 | 1.5 | 0 |
+| dead-letter (MCP preset) | 100.0% | 100.0% | 1.00 | 1.00 | — | 119 | 77.9 | 2.0 | 0 |
 | ezmd | 77.8% | 80.0% | 1.00 | 1.00 | — | 523 | 393.1 | 4.1 | 0 |
 | Docling | 25.9% | 86.7% | 0.33 | unsupported | 0.98 | 118 | 92.4 | 0.9 | 0 |
 | OpenDocKit | 37.0% | 100.0% | 1.00 | 1.00 | — | 101 | 74.1 | 0.5 | 0 |
@@ -146,7 +146,7 @@ _Cells show the corpus-mean Thread score and, in parentheses, the row's equal-we
 | stdlib + html2text | 7.4% | 100.0% | 1.00 | unsupported | 0.98 | 78 | 61.0 | 0.5 | 0 |
 | Unstructured | 11.1% | 100.0% | 0.00 | unsupported | 0.93 | 57 | 57.9 | 1.6 | 0 |
 | MarkItDown | 0.0% | 0.0% | 0.00 | unsupported | 0.00 | 360 | 1579.3 | 1.6 | 0 |
-| dead-letter (latest, MCP preset) | 100.0% | 100.0% | 1.00 | 1.00 | — | 77 | 56.2 | 1.0 | 0 |
+| dead-letter (latest, MCP preset) | 100.0% | 100.0% | 1.00 | 1.00 | — | 77 | 58.4 | 1.6 | 0 |
 
 ### Best Value On Each Measure (Full-Thread Rows)
 
@@ -165,7 +165,7 @@ _Cells show the corpus-mean Thread score and, in parentheses, the row's equal-we
 | Tokens per recalled fact (fewest) | 57.9 | Unstructured |
 | Median latency in ms (lowest) | 0.4 | Xberg |
 
-_Generated from `results/*.json`: 56 `.eml` + 3 `.mbox`, corpus `sha256:a2cb68efe920…`; tokenizer o200k_base; platform macOS-27.2.1-arm64-arm-64bit, macOS-27.2.1-arm64-arm-64bit-Mach-O, macOS-27.3.1-arm64-arm-64bit-Mach-O._
+_Generated from `results/*.json`: 56 `.eml` + 3 `.mbox`, corpus `sha256:a2cb68efe920…`; tokenizer o200k_base; platform macOS-27.2.1-arm64-arm-64bit, macOS-27.2.1-arm64-arm-64bit-Mach-O, macOS-27.3.1-arm64-arm-64bit._
 <!-- SCORECARD:END -->
 
 ## How To Read The Results
@@ -190,13 +190,13 @@ What remains a limit:
 - **Synthetic mail.** Every scorecard fixture comes from [`corpus.py`](corpus.py). Real mail is messier, and no engine was tested on real mail here. The [external corpus](external/README.md) adds fixtures written by other projects, but they are also small test inputs, not real mail.
 - **Small sample.** 56 messages and 3 archives. Noise Suppression rests on 6 fixtures, Safety on 19 and Thread on 22.
 - **String matching.** Scores check whether planted strings are present, absent or in order. How well a downstream model answers questions from the converted text is measured only by the optional [downstream QA track](qa/README.md), which is reported separately and does not change any score here.
-- **Scope.** Docling, Unstructured, MarkItDown, Xberg, OpenDocKit and ezmd convert PDF, DOCX, PPTX and spreadsheets in one library; dead-letter converts `.eml` and `.mbox` only. This benchmark covers email alone.
+- **Scope.** Docling, Unstructured, MarkItDown, Xberg, OpenDocKit and ezmd convert PDF, DOCX, PPTX and spreadsheets in one library; dead-letter converts email formats only. This benchmark covers email alone.
 - **Licensing is not scored.** The engines are MIT, Apache-2.0, PSF or GPL licensed. The *Engines As Tested* table lists each license.
 - **One platform.** The committed run is from one macOS arm64 machine.
 
 Rank stability under other weightings (the *Rank Stability* tables and the `sensitivity` command), the redesigned Thread axis (scorer version `2`), the Windows byte-exact checkout check, the [external corpus track](external/README.md) of independently authored fixtures, and the optional [downstream QA track](#optional-downstream-qa-track) described below came from [#343](https://github.com/BigCactusLabs/dead-letter/issues/343). The external track scores the same 11 engine rows (built-ins and all 7 pinned comparators) on 34 third-party fixtures (MailAtlas, Stalwart `mail-parser`, Quotequail and Talon), with labels derived from those projects' test assertions, expected parses, manifests and fixture content, and reports per-axis scores only; it does not feed the scorecard above.
 
-The committed `dead-letter` rows report version `0.5.0+source`: they were run from `main` after unifying the library cleanup defaults (`strip_signatures`, `strip_tracking_pixels`, `strip_signature_images`, and `strip_hidden_text` all on, with HTML recovery separate and opt-in; see the [changelog](https://github.com/BigCactusLabs/dead-letter/blob/main/CHANGELOG.md)). The 7 comparators ran in one session from their pinned environments in [`constraints/`](constraints/) and were not rerun with the later `dead-letter` rows. With the unified cleanup defaults, all three `dead-letter` rows lose no credit on this corpus. That is a statement about 56 synthetic fixtures the project wrote itself, not about mail in general; the [external corpus track](external/README.md) is the independent check. The composite is rounded exactly half-to-even from the 4-decimal axis values.
+The committed `dead-letter` rows report version `0.6.0+source`: they were run from `main` ahead of `0.7.0` (including built-in RFC 5545 `.ics` extraction, native Apple Mail `<blockquote type="cite">` segmentation, and 9-language parity; see the [changelog](https://github.com/BigCactusLabs/dead-letter/blob/main/CHANGELOG.md)). The 7 comparators ran in one session from their pinned environments in [`constraints/`](constraints/) and were not rerun with the later `dead-letter` rows. All three `dead-letter` rows lose no credit on this corpus. That is a statement about 56 synthetic fixtures the project wrote itself, not about mail in general; the [external corpus track](external/README.md) is the independent check. The composite is rounded exactly half-to-even from the 4-decimal axis values.
 
 Corrections are welcome, especially an adapter that should pass different options to an engine: open a pull request against [`adapters.py`](adapters.py).
 
