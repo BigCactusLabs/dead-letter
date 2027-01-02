@@ -24,7 +24,7 @@ does not install the portable skill.
 From package `0.5.0`, an MCP server you add directly also serves the portable
 skill to clients that support the `io.modelcontextprotocol/skills` extension;
 see [Skills over MCP](agent-discovery.md#skills-over-mcp). The Claude plugin
-(`plugin-v0.4.18` and later; `plugin-v0.5.1` pins `dead-letter[mcp]==0.6.0`)
+(`plugin-v0.4.18` and later; `plugin-v0.6.0` pins `dead-letter[mcp]==0.7.0`)
 sets `DEAD_LETTER_MCP_DISABLE_SKILLS=1` for its server, so the plugin neither
 exposes the portable skill nor bypasses the gating of its slash commands.
 
@@ -41,8 +41,8 @@ imports.
 
 Converting an Outlook `.pst` archive needs one more package, `dead-letter-pst`.
 It is a native (Rust) companion in `packages/dead-letter-pst`, not part of
-`dead-letter`: the `dead-letter` wheel stays pure Python (`py3-none-any`) with the
-same dependencies, and finds the companion at run time.
+`dead-letter`: the `dead-letter` wheel stays pure Python (`py3-none-any`) with no
+added dependencies, and finds the companion at run time.
 
 `dead-letter-pst` is not published on PyPI and is not an extra, a dependency or a
 workspace member of `dead-letter`. Build it from a source checkout, with a Rust
