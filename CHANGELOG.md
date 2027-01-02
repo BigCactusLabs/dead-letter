@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Claude plugin 0.6.0 pins package 0.7.0 (`dead-letter[mcp]==0.7.0`), retains
+  the `--frozen --isolated` launcher with `DEAD_LETTER_MCP_DISABLE_SKILLS=1`
+  (no `UV_PROJECT_ENVIRONMENT`), and relocks `plugin/uv.lock` (dropping
+  `icalendar`, `python-dateutil`, and `tzdata` from the locked runtime). Plugin
+  users get the 0.7.0 MCP and core improvements: TNEF (`winmail.dat`)
+  extraction, S/MIME/OpenPGP/AMP visibility, richer built-in `.ics` calendar
+  summaries, 9-language reply/cleanup parity, RFC 3676 `format=flowed`
+  unwrapping (with a warning for unmapped parts), native Apple Mail
+  `<blockquote type="cite">` segmentation, hidden-text pre-check and
+  sequential-fallback fixes, and the parity-gated MIME fast path and in-memory
+  `convert_eml` output return.
+
 ## [0.7.0] - 2027-01-01
 
 ### Added
