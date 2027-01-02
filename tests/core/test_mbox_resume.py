@@ -424,6 +424,7 @@ def test_enospc_at_any_flush_is_recoverable(tmp_path, monkeypatch):
     assert failing > 10
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows denies renaming a directory with open journal files")
 @pytest.mark.parametrize("ending", ["conflict", "last-record"])
 def test_replaced_output_keeps_the_other_directorys_wal(tmp_path, ending):
     package = tmp_path / "Work.mbox"

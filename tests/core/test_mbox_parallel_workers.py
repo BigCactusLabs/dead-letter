@@ -756,8 +756,17 @@ def test_peek_is_read_only(tmp_path, fakes):
     assert not any("workers" in key for key in contract)
     contract.pop("bundles")
 
+    lock_file = root / ".dead-letter-resume" / "lock"
+    lock_before = lock_file.read_bytes()
+
     def state():
-        return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+        # Skip the active lock file: Windows mandatory byte-range locking blocks
+        # reading byte 0 through a second handle while the journal holds the lock.
+        return {
+            p.relative_to(root).as_posix(): p.read_bytes()
+            for p in root.rglob("*")
+            if p.is_file() and p != lock_file
+        }
 
     with mbox_resume.ResumeJournal(root, contract) as journal:
         before = state()
@@ -771,6 +780,7 @@ def test_peek_is_read_only(tmp_path, fakes):
             journal.peek_reusable(identities[0])
         (root / got[0][1]).write_bytes(before[got[0][1]])
         assert state() == before
+    assert lock_file.read_bytes() == lock_before
 
 
 # --------------------------------------------------------------------------
