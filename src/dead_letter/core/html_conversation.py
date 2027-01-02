@@ -6,7 +6,7 @@ import functools
 import re
 import sys
 import unicodedata
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from html import escape
 from typing import TYPE_CHECKING, cast
@@ -271,9 +271,11 @@ class _Wrapper:
     line: _Line | None = None
     kind: str = "body"
     quotes: list[LexborNode] = field(default_factory=list)
+    marker_nodes: list[LexborNode] = field(default_factory=list)
+    continuation_nodes: list[LexborNode] = field(default_factory=list)
 
 
-def _wrapper_match(node, classes: set[str]) -> tuple[str, str] | None:
+def _wrapper_match(node, classes: set[str], *, inside_wrapper: bool = False) -> tuple[str, str] | None:
     # OWA adds one ``x_`` per quoting hop to ids as well as classes.
     if _OWA_PREFIX_RE.sub("", node.attributes.get("id", "") or "") == "divRplyFwdMsg":
         return "outlook", "outlook_divRplyFwdMsg"
@@ -289,6 +291,12 @@ def _wrapper_match(node, classes: set[str]) -> tuple[str, str] | None:
         node.attributes.get("id", "") or ""
     ).startswith("yahoo_quoted_"):
         return "yahoo", "yahoo_quoted"
+    if (
+        not inside_wrapper
+        and node.tag == "blockquote"
+        and (node.attributes.get("type") or "").strip().lower() == "cite"
+    ):
+        return "apple_mail", "apple_mail_blockquote_cite"
     return None
 
 
@@ -312,10 +320,11 @@ def _classify_tree(root: LexborNode) -> tuple[dict[int, _Wrapper], _Lines]:
     wrappers: dict[int, _Wrapper] = {}
     lines = _Lines()
     first, last = lines.first, lines.last
+    content_orders: list[int] = []
     line = _Line()
-    stack: list[tuple[LexborNode, bool, LexborNode | None, LexborNode]] = [(root, False, None, root)]
+    stack: list[tuple[LexborNode, bool, LexborNode | None, LexborNode, bool]] = [(root, False, None, root, False)]
     while stack:
-        node, exiting, attr, container = stack.pop()
+        node, exiting, attr, container, inside_wrapper = stack.pop()
         if exiting:
             lines.end[node.mem_id] = len(lines.order)
             if node.tag in _BLOCK_TAGS and line.nodes:
@@ -326,9 +335,10 @@ def _classify_tree(root: LexborNode) -> tuple[dict[int, _Wrapper], _Lines]:
                 first.setdefault(node.parent.mem_id, child_line)
                 last[node.parent.mem_id] = last[node.mem_id]
             continue
-        lines.order[node.mem_id] = len(lines.order)
+        order = len(lines.order)
+        lines.order[node.mem_id] = order
         if node.mem_id != root.mem_id and node.next is not None:
-            stack.append((node.next, False, attr, container))
+            stack.append((node.next, False, attr, container, inside_wrapper))
         if (node.tag in _BLOCK_TAGS or node.tag == "br") and line.nodes:
             line.finish()
             line = _Line()
@@ -337,6 +347,7 @@ def _classify_tree(root: LexborNode) -> tuple[dict[int, _Wrapper], _Lines]:
             # Source newlines are whitespace; rendered block/br boundaries
             # end lines. Format-only text must not mask a later attribution.
             if raw.strip():
+                content_orders.append(order)
                 if not line.nodes:
                     line.attr, line.container = attr, container
                     if attr is not None:
@@ -352,19 +363,21 @@ def _classify_tree(root: LexborNode) -> tuple[dict[int, _Wrapper], _Lines]:
             elif line.nodes:
                 line.parts.append(" ")
             continue
+        if node.tag == "img":
+            content_orders.append(order)
         if node.tag == "blockquote" and node.parent is not None:
             parent_wrapper = wrappers.get(node.parent.mem_id)
             if parent_wrapper is not None:
                 parent_wrapper.quotes.append(node)
         classes = _class_tokens(node)
-        match = _wrapper_match(node, classes)
+        match = _wrapper_match(node, classes, inside_wrapper=inside_wrapper)
         if match is not None:
             wrappers[node.mem_id] = _Wrapper(node, *match)
-        stack.append((node, True, attr, container))
+        stack.append((node, True, attr, container, inside_wrapper))
         if node.child is not None:
             child_attr = node if node.tag == "div" and "gmail_attr" in classes else attr
             child_container = node if node.tag in _BLOCK_TAGS else container
-            stack.append((node.child, False, child_attr, child_container))
+            stack.append((node.child, False, child_attr, child_container, inside_wrapper or match is not None))
     line.finish()
     attr_replies: dict[int, bool] = {}
     for wrapper in wrappers.values():
@@ -379,6 +392,7 @@ def _classify_tree(root: LexborNode) -> tuple[dict[int, _Wrapper], _Lines]:
             wrapper.kind = "reply"
         elif wrapper.line is not None:
             wrapper.kind = wrapper.line.kind
+    _resolve_apple_mail_wrappers(wrappers, lines, content_orders)
     return wrappers, lines
 
 
@@ -526,6 +540,139 @@ def _preceding_label(
         return []
     taken = {node.mem_id for node in label}
     return label + [node for node in reversed(gap) if node.mem_id not in taken]
+
+
+def _preceding_forward_marker(
+    quote, parent, wrappers: dict[int, _Wrapper], lines: _Lines, wrapper_orders: list[int]
+) -> list:
+    """Take an adjacent forward-marker line/block directly before an Apple Mail quote."""
+    if parent is None:
+        return []
+    previous = quote.prev
+    while previous is not None and previous.mem_id not in wrappers and _blank_gap(previous):
+        previous = previous.prev
+    if previous is None or previous.mem_id in wrappers or previous.tag == "blockquote":
+        return []
+    marker = lines.last.get(previous.mem_id)
+    if marker is None or not is_forward_marker_line(marker.text):
+        return []
+    container = cast("LexborNode", marker.container)
+    direct = container.mem_id == parent.mem_id
+    child_block = (
+        container.parent is not None
+        and container.parent.mem_id == parent.mem_id
+        and container.mem_id not in wrappers
+    )
+    if not (direct or child_block):
+        return []
+    if child_block and lines.first.get(container.mem_id) is marker:
+        if _holds_wrapper(container, lines, wrapper_orders):
+            return []
+        return [container]
+    return _line_span(marker, lines, wrapper_orders)
+
+
+def _resolve_apple_mail_wrappers(
+    wrappers: dict[int, _Wrapper], lines: _Lines, content_orders: list[int]
+) -> None:
+    """Classify top-level ``<blockquote type="cite">`` nodes as Apple Mail forwards or trailing replies.
+
+    Apple Mail/iOS Mail splits forwarded emails into a ``Begin forwarded message:``
+    marker followed by a header blockquote and a body blockquote, and splits replies
+    into an attribution blockquote followed by a body blockquote. Interleaved
+    inline replies (where authored content follows the quote) and unattributed
+    blockquotes are left for the normal body / interleaved-reply path.
+    """
+    apple_wrappers = sorted(
+        (w for w in wrappers.values() if w.hint == "apple_mail"),
+        key=lambda w: lines.order[w.node.mem_id],
+    )
+    if not apple_wrappers:
+        return
+
+    wrapper_orders = sorted(lines.order[mid] for mid in wrappers)
+
+    # Pass A: Apple Mail / iOS Mail forwards (always preserved, never stripped as replies).
+    for wrapper in apple_wrappers:
+        if wrapper.node.mem_id not in wrappers:
+            continue
+        if wrapper.kind == "forward":
+            continue
+        marker_nodes = _preceding_forward_marker(
+            wrapper.node, wrapper.node.parent, wrappers, lines, wrapper_orders
+        )
+        if not marker_nodes:
+            continue
+        wrapper.kind = "forward"
+        wrapper.marker_nodes = marker_nodes
+        # iOS Mail puts forwarded headers in the first blockquote and the forwarded
+        # body in an immediately following sibling blockquote.
+        nxt = wrapper.node.next
+        while nxt is not None and nxt.mem_id not in wrappers and _blank_gap(nxt):
+            nxt = nxt.next
+        if nxt is not None and nxt.mem_id in wrappers:
+            cont = wrappers[nxt.mem_id]
+            if (
+                cont.hint == "apple_mail"
+                and cont.kind != "forward"
+                and not (cont.line is not None and _recognized_attribution(cont.line.text))
+            ):
+                wrapper.continuation_nodes.append(nxt)
+                del wrappers[nxt.mem_id]
+
+    # Pass B: trailing top-posted Apple Mail replies (only when no non-blank
+    # authored content or trailer follows outside remaining wrappers).
+    apple_replies = [
+        w for w in apple_wrappers
+        if w.node.mem_id in wrappers and w.kind != "forward"
+    ]
+    if not apple_replies:
+        return
+
+    wrapper_orders = sorted(lines.order[mid] for mid in wrappers)
+    covered: list[tuple[int, int]] = []
+    for w in wrappers.values():
+        covered.append((lines.order[w.node.mem_id], lines.end[w.node.mem_id]))
+        for extra in (*w.marker_nodes, *w.continuation_nodes):
+            covered.append((lines.order[extra.mem_id], lines.end[extra.mem_id]))
+    covered.sort()
+    merged: list[tuple[int, int]] = []
+    for start, end in covered:
+        if merged and start <= merged[-1][1]:
+            if end > merged[-1][1]:
+                merged[-1] = (merged[-1][0], end)
+        else:
+            merged.append((start, end))
+    merged_starts = [s for s, _ in merged]
+
+    def _has_uncovered_content_after(end_order: int) -> bool:
+        pos = bisect_left(content_orders, end_order)
+        while pos < len(content_orders):
+            order = content_orders[pos]
+            idx = bisect_right(merged_starts, order) - 1
+            if idx < 0 or order >= merged[idx][1]:
+                return True
+            pos += 1
+        return False
+
+    tail_index: int | None = None
+    for idx, wrapper in enumerate(apple_replies):
+        attributed = (
+            (wrapper.line is not None and _recognized_attribution(wrapper.line.text))
+            or bool(
+                wrapper.node.parent is not None
+                and _preceding_attribution(
+                    wrapper.node, wrapper.node.parent, wrappers, lines, wrapper_orders
+                )
+            )
+        )
+        if attributed and not _has_uncovered_content_after(lines.end[wrapper.node.mem_id]):
+            tail_index = idx
+            break
+
+    drop = apple_replies if tail_index is None else apple_replies[:tail_index]
+    for wrapper in drop:
+        wrappers.pop(wrapper.node.mem_id, None)
 
 
 def _reply_parts(
@@ -864,6 +1011,29 @@ def _extract_quote_html(
     return quoted_content or None
 
 
+def _extract_unwrapped_quote_html(quote_node) -> str | None:
+    """Extract a quote wrapper's inner HTML as a block ``<div>`` without ``<blockquote>``."""
+    parts: list[str] = []
+    child = quote_node.child
+    while child is not None:
+        if child.tag == "-text":
+            frag = child.html if child.html is not None else escape(child.text_content or "", quote=False)
+        else:
+            frag = _node_html(child)
+        if frag:
+            parts.append(frag)
+        child = child.next
+    if _needs_quote_boundary(quote_node):
+        if _inside_pre(quote_node):
+            quote_node.replace_with("\n")
+        else:
+            quote_node.replace_with(quote_node.parser.create_node("br"))
+    else:
+        quote_node.decompose()
+    inner = "".join(parts)
+    return f"<div>{inner}</div>" if inner else None
+
+
 def _extract_scoped_history(boundary, scope) -> str:
     """Remove a nested Outlook boundary and what follows it inside ``scope``.
 
@@ -949,12 +1119,41 @@ def segment_html_conversation(
 
     forwarded = []
     for wrapper in reversed(forwards):
-        forwarded.append(_extract_quote_html(wrapper.node) or "")
+        if wrapper.hint == "apple_mail":
+            # Extract continuation nodes, body blockquote, and preceding forward marker
+            # without outer <blockquote type="cite"> tags so forwarded content is not
+            # rendered as quoted lines.
+            cont_frags = [
+                _extract_unwrapped_quote_html(node) or ""
+                for node in reversed(wrapper.continuation_nodes)
+            ]
+            cont_frags.reverse()
+            main_frag = _extract_unwrapped_quote_html(wrapper.node) or ""
+            marker_frags = [
+                _extract_quote_html(node) or ""
+                for node in reversed(wrapper.marker_nodes)
+            ]
+            marker_frags.reverse()
+            forwarded.append("".join([*marker_frags, main_frag, *cont_frags]))
+        else:
+            forwarded.append(_extract_quote_html(wrapper.node) or "")
     forwarded.reverse()
 
     for wrapper, selected in replies:
         order = lines.order[selected[0].mem_id]
         bare_quote = wrapper.node.tag == "blockquote"
+        if wrapper.hint == "apple_mail":
+            parts = [
+                (
+                    _extract_unwrapped_quote_html(node)
+                    if node.mem_id == wrapper.node.mem_id
+                    else _extract_quote_html(node)
+                )
+                or ""
+                for node in selected
+            ]
+            quoted.append((order, "".join(parts)))
+            continue
         if len(selected) == 1 and selected[0].mem_id == wrapper.node.mem_id:
             quoted.append((order, _extract_quote_html(wrapper.node) or ""))
             continue

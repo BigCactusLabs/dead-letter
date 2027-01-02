@@ -1260,7 +1260,10 @@ def test_output_that_must_not_change_is_byte_identical(key: str, tmp_path: Path)
     when calendar parts got their own parser; their bodies did not change.
     Safe plain-text autolinks such as ``<a@example.com>`` were
     later unescaped from ``&lt;...&gt;``; that was the only change to the
-    other entries' bytes.
+    other entries' bytes. The ``apple_mail_forward.eml`` latest-mode entries
+    were updated when Apple Mail ``<blockquote type="cite">`` forwards gained
+    native HTML segmentation (removing outer ``> `` quoting from the forwarded
+    content).
 
     Covers every fixture without a forward (including reply markup that must
     not be mistaken for a forward, and separators inside reply history or

@@ -378,6 +378,10 @@ def test_a_reference_in_a_destination_is_not_decoded_into_a_scheme(url: str) -> 
     ("Dave &lt;d@a.example&gt; wrote:", "Dave <d@a.example> wrote:"),
     ('<a href="https://a.example">&lt;d@a.example&gt;</a>', "[\\<d@a.example>](https://a.example)"),
     ('<a href="https://a.example"><img src="cid:logo@x" alt="A" title="t"></a>', '[![A](cid:logo@x "t")](https://a.example)'),
+    (
+        '<a href="https://a.example"><span><img src="https://cdn.a.example/i.png"></span><span>Folder</span></a>',
+        "[![](https://cdn.a.example/i.png) Folder](https://a.example)",
+    ),
     ('<img src="cid:a b(1)">', "![](cid:a%20b%281%29)"),
 ])
 def test_links_and_images(html: str, markdown: str) -> None:

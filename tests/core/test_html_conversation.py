@@ -304,3 +304,95 @@ def test_segment_html_conversation_handles_boolean_html_attributes() -> None:
     result = segment_html_conversation(html, client_hint="outlook")
     assert result.zones[0].kind is ZoneKind.BODY
     assert "Top reply" in result.zones[0].content
+
+
+def test_apple_mail_ios_split_reply_segments_with_high_confidence() -> None:
+    from dead_letter.core._pipeline import convert_bytes
+    from dead_letter.core.types import ConvertOptions, ThreadMode
+
+    html = (
+        "<html><body>"
+        "<div>Thanks, approved.</div>"
+        '<div><br><blockquote type="cite">On May 8, 2026, at 10:33 AM, Bob &lt;bob@example.com&gt; wrote:<br><br></blockquote></div>'
+        '<blockquote type="cite"><div>Hi Alice, please review the April invoice.</div></blockquote>'
+        "</body></html>"
+    )
+    raw = (
+        "From: alice@example.com\r\nSubject: Re: Invoice\r\nMIME-Version: 1.0\r\n"
+        f"Content-Type: text/html; charset=utf-8\r\n\r\n{html}"
+    ).encode()
+
+    latest = convert_bytes(raw, options=ConvertOptions(thread_mode=ThreadMode.LATEST))
+    structured = convert_bytes(raw, options=ConvertOptions(thread_mode=ThreadMode.STRUCTURED))
+    assert latest.success and structured.success
+    assert latest.diagnostics is not None
+    assert latest.diagnostics["client_hint"] == "apple_mail"
+    assert latest.diagnostics["confidence"] == "high"
+    assert latest.diagnostics["segmentation_path"] == "html"
+    assert latest.markdown is not None
+    assert "Thanks, approved." in latest.markdown
+    assert "please review the April invoice" not in latest.markdown
+    assert structured.markdown is not None
+    assert "## From Bob <bob@example.com> (May 8, 2026, at 10:33 AM)" in structured.markdown
+    assert "please review the April invoice" in structured.markdown
+
+
+def test_apple_mail_ios_split_forward_preserves_body_in_latest_and_structured() -> None:
+    from dead_letter.core._pipeline import convert_bytes
+    from dead_letter.core.types import ConvertOptions, ThreadMode
+
+    html = (
+        "<html><body>"
+        "<div>FYI below.</div>"
+        "<div><br>Begin forwarded message:<br><br></div>"
+        '<blockquote type="cite"><div><b>From:</b> Carol &lt;carol@example.com&gt;<br>'
+        "<b>Date:</b> May 8, 2026 at 1:00:00 PM PDT<br>"
+        "<b>To:</b> Alice &lt;alice@example.com&gt;<br>"
+        "<b>Subject:</b> <b>Quarterly Budget</b><br><br></div></blockquote>"
+        '<blockquote type="cite"><div>The Q2 budget is approved at $45,000.</div></blockquote>'
+        "</body></html>"
+    )
+    raw = (
+        "From: alice@example.com\r\nSubject: Fwd: Quarterly Budget\r\nMIME-Version: 1.0\r\n"
+        f"Content-Type: text/html; charset=utf-8\r\n\r\n{html}"
+    ).encode()
+
+    latest = convert_bytes(raw, options=ConvertOptions(thread_mode=ThreadMode.LATEST))
+    structured = convert_bytes(raw, options=ConvertOptions(thread_mode=ThreadMode.STRUCTURED))
+    assert latest.success and structured.success
+    assert latest.diagnostics is not None
+    assert latest.diagnostics["client_hint"] == "apple_mail"
+    assert latest.diagnostics["confidence"] == "high"
+    assert latest.markdown is not None
+    assert "FYI below." in latest.markdown
+    assert "The Q2 budget is approved at $45,000." in latest.markdown
+    assert "> The Q2 budget" not in latest.markdown
+    assert structured.markdown is not None
+    assert "## Forwarded from Carol <carol@example.com>" in structured.markdown
+    assert "The Q2 budget is approved at $45,000." in structured.markdown
+
+
+def test_apple_mail_multilingual_forward_marker_before_cite_blockquote() -> None:
+    html = (
+        "<html><body>"
+        "<div>Siehe unten.</div>"
+        "<div>Anfang der weitergeleiteten Nachricht:</div>"
+        '<blockquote type="cite"><div><b>Von:</b> Hans &lt;hans@example.de&gt;</div></blockquote>'
+        '<blockquote type="cite"><div>Vertrag liegt bei.</div></blockquote>'
+        "</body></html>"
+    )
+    result = segment_html_conversation(html)
+    assert result.client_hint == "apple_mail"
+    forwarded = [z.content for z in result.zones if z.kind is ZoneKind.FORWARDED_BODY]
+    assert len(forwarded) == 1
+    assert "Anfang der weitergeleiteten Nachricht:" in forwarded[0]
+    assert "Vertrag liegt bei." in forwarded[0]
+    assert "Anfang der weitergeleiteten Nachricht:" not in result.zones[0].content
+
+
+def test_apple_mail_unattributed_blockquote_cite_stays_in_body() -> None:
+    html = '<html><body><div>Intro.</div><blockquote type="cite">Important contract clause.</blockquote></body></html>'
+    result = segment_html_conversation(html)
+    assert result.rules_triggered == []
+    assert [z.kind for z in result.zones] == [ZoneKind.BODY]
+    assert "Important contract clause." in result.zones[0].content

@@ -335,8 +335,9 @@ def test_direct_mode(tmp_path: Path, bundles: bool, preset: str) -> None:
 
     mime, html = document["substages"]["mime_parse"], document["substages"]["html_and_hidden"]
     assert mime["file_read"]["calls"] == mime["parse_eml_bytes"]["calls"] == 6
-    # Only the invitation, whose calendar part has no name, needs mail-parser.
-    assert mime["mail_parser"]["calls"] == mime["body_texts_as_sent"]["calls"] == 1
+    # All six message-dense shapes, including the unnamed text/calendar invite,
+    # stay on the stdlib fast path without falling back to mail-parser.
+    assert mime["mail_parser"]["calls"] == mime["body_texts_as_sent"]["calls"] == 0
     assert mime["stdlib_bytes_parser"]["calls"] >= 6
     assert mime["collect_attachment_parts"]["calls"] == (6 if bundles else 0)
     # Four of six shapes have an HTML body, each sanitized at least once.
@@ -347,6 +348,21 @@ def test_direct_mode(tmp_path: Path, bundles: bool, preset: str) -> None:
     assert html["strip_hidden_html"]["calls"] == (0 if preset == "default" else 4)
     for stage in ("framing_and_staging", *bench.CONVERSION_STAGES, "takeout_headers", "output_write"):
         assert document["exclusive_stages"][stage]["wall_seconds"] > 0
+
+
+def test_direct_mode_profiles_mail_parser_fallback(tmp_path: Path) -> None:
+    archive = tmp_path / "fallback.mbox"
+    archive.write_bytes(
+        bench.POSTMARK
+        + b"From: alice@example.test\nTo: bob@example.test\nSubject: Fallback probe\n"
+        + b"Date: Mon, 02 Feb 2026 10:00:00 +0000\n"
+        + b"Content-Type: text/plain; charset=utf-8 (comment)\n\n"
+        + b"Hello via mail-parser fallback.\n"
+    )
+    document = _profile(tmp_path, "--archive", str(archive))
+    mime = document["substages"]["mime_parse"]
+    assert mime["parse_eml_bytes"]["calls"] == 1
+    assert mime["mail_parser"]["calls"] == mime["body_texts_as_sent"]["calls"] == 1
 
 
 @pytest.mark.parametrize("messages", [1, 4])

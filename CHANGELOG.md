@@ -178,6 +178,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Apple Mail and iOS Mail `<blockquote type="cite">` replies and forwards
+  (including macOS single-blockquote forwards and iOS split
+  marker + header-blockquote + body-blockquote forwards across all 9 supported
+  languages) are now segmented natively in `html_conversation.py` with
+  `client_hint="apple_mail"`, preserving forwarded bodies in default `latest`
+  mode without outer `> ` quoting and keeping interleaved inline answers and
+  unattributed blockquotes intact.
 - Calendar text folded inside a multi-byte character no longer shows U+FFFD
   replacement characters.
 - A calendar part with a stray line, several `VCALENDAR` objects or a missing
@@ -214,12 +221,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Parity-gated clean-message stdlib fast path in `mime.py` and `mbox_import.py`
-  skips duplicate `mail-parser` parses on clean MIME messages and Gmail Takeout
-  headers while falling back to `mail-parser` for defects, RFC comments,
-  non-standard charsets/encodings, security wrappers, embedded messages, or
-  ambiguous headers, backed by differential parity tests
-  (`tests/core/test_mime_parity.py`); `mail-parser` remains a core dependency
-  pending real-mail corpus validation.
+  skips duplicate `mail-parser` parses on clean MIME messages (including
+  unnamed `text/calendar` invites without `Content-ID`, interior spaces in
+  quoted RFC 2046 boundaries, and parentheses inside quoted `Content-Type`
+  parameter values) and Gmail Takeout headers while falling back to
+  `mail-parser` for defects, RFC comments, non-standard charsets/encodings,
+  security wrappers, embedded messages, or ambiguous headers, backed by
+  differential parity tests (`tests/core/test_mime_parity.py`); `mail-parser`
+  remains a core dependency pending real-mail corpus validation.
 - Resumable MBOX imports (`mbox_resume.py`) now use SQLite `WAL` mode with
   `PRAGMA locking_mode=EXCLUSIVE` and `PRAGMA synchronous=FULL` (falling back to
   `DELETE` + `EXTRA` if WAL is unavailable), eliminating `-shm` creation and

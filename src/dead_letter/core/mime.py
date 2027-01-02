@@ -3430,7 +3430,9 @@ _CLEAN_PARAMETER_RE = re.compile(
 )
 _CLEAN_LEAD_RE = re.compile(rf"{_CLEAN_TOKEN}(?:/{_CLEAN_TOKEN})?")
 _CLEAN_TAIL_RE = re.compile(rf";?{_CLEAN_FOLD}")
-_CLEAN_BOUNDARY_RE = re.compile(r"[0-9A-Za-z'+_,./:=?-]{1,70}")
+_CLEAN_BOUNDARY_RE = re.compile(
+    r"[0-9A-Za-z'+_,./:=?-](?:[0-9A-Za-z'+_,./:=? -]{0,68}[0-9A-Za-z'+_,./:=?-])?"
+)
 _CLEAN_CONTENT_ID_RE = re.compile(r"<[!-;=?-~]+>|[!-;=?-~]+")
 _SUBJECT_FOLD_RE = re.compile(r"\r?\n(?=[ \t])")
 _UUENCODE_BLOCK_RE = re.compile(r"(?:^|\r)begin [0-7]{3,4} ", re.MULTILINE)
@@ -3664,7 +3666,7 @@ def _clean_stdlib_reading(message: Message) -> _StdlibReading | None:
         declared = fields.get("content-type")
         if declared is None:
             kind, parameters = "text/plain", cast(Mapping[str, str], {})
-        elif "(" in declared or (found := _clean_parameters(declared)) is None or "/" not in found[0]:
+        elif (found := _clean_parameters(declared)) is None or "/" not in found[0]:
             return None
         else:
             kind, parameters = found
@@ -3723,6 +3725,7 @@ def _read_clean_leaf(
         disposition = found[0]
         name = found[1].get("filename", name)
     is_text = kind in {"text/plain", "text/html"}
+    is_unnamed_calendar = kind == "text/calendar" and name is None and disposition != "attachment" and not content_id
     filename = None
     if name is not None:
         filename = _clean_header_text("", name)
@@ -3731,7 +3734,7 @@ def _read_clean_leaf(
             or may_be_tnef(kind, _sanitize_attachment_filename(filename))
         ):
             return False
-    elif not is_text or disposition == "attachment":
+    elif not is_unnamed_calendar and (not is_text or disposition == "attachment"):
         return False  # mail-parser makes a name up, or reads the part as text of another type.
     if may_be_tnef(kind, ""):
         return False
@@ -3780,7 +3783,12 @@ def _read_clean_leaf(
         return False
     if text:
         entry["roles"].append("body")
-        (reading.text_html if kind == "text/html" else reading.text_plain).append(text)
+        target = (
+            reading.text_not_managed if is_unnamed_calendar
+            else reading.text_html if kind == "text/html"
+            else reading.text_plain
+        )
+        target.append(text)
     return True
 
 

@@ -681,6 +681,8 @@ def _inline(pieces: list[_Piece], *, single: bool = False, cell: bool = False) -
                 continue
             alt = _collapsed(alt)
             out.append(f"![{_escaped(alt, glued=_has_open_pair(alt), cell=cell, label=True)}]({dest}{_title_part(_collapsed(title))})")
+            if link is not None and following is not None and following[2] is link and following[0] != _BR and not following[4]:
+                out.append(" ")
         elif style & _CODE:
             if out and out[-1].endswith("`") and not out[-1].endswith("\\`"):
                 out.append(" ")
