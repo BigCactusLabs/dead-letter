@@ -21,6 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sequential-fallback fixes, and the parity-gated MIME fast path and in-memory
   `convert_eml` output return.
 
+### Fixed
+
+- Gmail short-form reply attributions with a comma after the time or `AM`/`PM`
+  (for example, `On Wed, Mar 16, 2016 at 12:49 AM, Foo Bar <foo@bar.example> wrote:`)
+  no longer backtrack into the time group and capture `AM,` / `PM,` at the start
+  of the sender name (`#460`).
+
 ## [0.7.0] - 2027-01-01
 
 ### Added

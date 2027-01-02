@@ -697,7 +697,7 @@ def test_substituted_plain_alternative_keeps_its_quoted_section() -> None:
     )
     assert output.markdown == reference.markdown
     assert output.markdown is not None
-    head, quoted = output.markdown.split("## Earlier message")
+    head, quoted = output.markdown.split("## From Bob <b@example.test> (Mon, Mar 2, 2026)")
     assert "SIB" in head and "Reply" in head and "Quoted line" in quoted
     assert output.markdown is not None and output.diagnostics is not None
     _assert_branch_fallback(output.diagnostics)

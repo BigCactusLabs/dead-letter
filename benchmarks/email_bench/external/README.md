@@ -23,9 +23,9 @@ License texts are in [`LICENSES/`](LICENSES/) and attributions in [`NOTICE`](NOT
 
 | Engine | Version | MIME clean | Header recall | Body recall | Attachment recall | Failed |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| dead-letter (MCP preset) | `0.6.0+source` | 1.000 (n=14) | 1.000 (n=5) | 1.000 (n=13) | 1.000 (n=3) | 0 |
-| dead-letter (library defaults, full thread) | `0.6.0+source` | 1.000 (n=14) | 1.000 (n=5) | 1.000 (n=13) | 1.000 (n=3) | 0 |
-| dead-letter (latest, MCP preset) | `0.6.0+source` | 1.000 (n=14) | 1.000 (n=5) | 1.000 (n=13) | 1.000 (n=3) | 0 |
+| dead-letter (MCP preset) | `0.7.0+source` | 1.000 (n=14) | 1.000 (n=5) | 1.000 (n=13) | 1.000 (n=3) | 0 |
+| dead-letter (library defaults, full thread) | `0.7.0+source` | 1.000 (n=14) | 1.000 (n=5) | 1.000 (n=13) | 1.000 (n=3) | 0 |
+| dead-letter (latest, MCP preset) | `0.7.0+source` | 1.000 (n=14) | 1.000 (n=5) | 1.000 (n=13) | 1.000 (n=3) | 0 |
 | stdlib email | `3.14.9` | 1.000 (n=14) | 1.000 (n=5) | 0.808 (n=13) | 0.000 (n=3) | 0 |
 | Docling | `2.157.0` | 1.000 (n=14) | 1.000 (n=5) | 0.885 (n=13) | 0.000 (n=3) | 0 |
 | ezmd | `0.1.1` | 0.929 (n=14) | 1.000 (n=5) | 0.846 (n=13) | 1.000 (n=3) | 1 |
@@ -244,9 +244,9 @@ Every fixture on which an engine lost credit on any axis, with the upstream-deri
 
 Committed runs:
 
-- dead-letter (MCP preset) (`dead-letter-structured` `0.6.0+source`, Python 3.12.12, macOS-27.3.1-arm64-arm-64bit, 2027-01-02T03:09:14Z)
-- dead-letter (library defaults, full thread) (`dead-letter-library` `0.6.0+source`, Python 3.12.12, macOS-27.3.1-arm64-arm-64bit, 2027-01-02T03:09:14Z)
-- dead-letter (latest, MCP preset) (`dead-letter-latest` `0.6.0+source`, Python 3.12.12, macOS-27.3.1-arm64-arm-64bit, 2027-01-02T03:09:14Z)
+- dead-letter (MCP preset) (`dead-letter-structured` `0.7.0+source`, Python 3.12.12, macOS-27.3.1-arm64-arm-64bit, 2027-01-02T04:50:22Z)
+- dead-letter (library defaults, full thread) (`dead-letter-library` `0.7.0+source`, Python 3.12.12, macOS-27.3.1-arm64-arm-64bit, 2027-01-02T04:50:21Z)
+- dead-letter (latest, MCP preset) (`dead-letter-latest` `0.7.0+source`, Python 3.12.12, macOS-27.3.1-arm64-arm-64bit, 2027-01-02T04:50:21Z)
 - stdlib email (`stdlib-email` `3.14.9`, Python 3.14.9, macOS-27.2.1-arm64-arm-64bit-Mach-O, 2026-12-14T16:44:42Z)
 - Docling (`docling` `2.157.0`, Python 3.12.12, macOS-27.2.1-arm64-arm-64bit, 2026-12-14T16:44:50Z)
 - ezmd (`ezmd` `0.1.1`, Python 3.12.12, macOS-27.2.1-arm64-arm-64bit, 2026-12-14T16:45:04Z)

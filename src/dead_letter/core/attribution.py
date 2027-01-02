@@ -58,9 +58,11 @@ _LINKED_ADDRESS_RE = re.compile(_LINKED_ADDRESS)
 
 # Gmail short + line-wrapped:
 # "On Thu, Mar 5, 2026 at 10:23 AM Alice <alice@example.com> wrote:"
+# "On Wed, Mar 16, 2016 at 12:49 AM, Foo Bar <foo@bar.example> wrote:"
 # Allows the sender to span a newline (Gmail line-wraps long names).
 _GMAIL_SHORT = re.compile(
-    r"^On (?P<date>[A-Za-z]{3},?\s+[A-Za-z]{3}\s+\d{1,2},?\s+\d{4}(?:\s+at\s+[\d:]+\s*(?:AM|PM)?)?)\s+"
+    r"^On (?P<date>[A-Za-z]{3},?\s++[A-Za-z]{3}\s++\d{1,2},?\s++\d{4}"
+    r"(?:,?\s++at\s++[\d:]++(?:\s*+(?:AM|PM|am|pm)\b)?+)?+),?\s++"
     rf"(?P<from_>[^<]*?(?:{_LINKED_ADDRESS}|<[^>]+>)?)\s+wrote[:：]\s*$",
     re.MULTILINE,
 )

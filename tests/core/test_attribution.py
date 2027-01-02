@@ -11,6 +11,7 @@ import time
 import pytest
 
 from dead_letter.core.attribution import (
+    attribution_lead_lines,
     parse_attribution_line,
 )
 
@@ -61,6 +62,105 @@ def test_parses_gmail_short_form() -> None:
     assert result.metadata.date == "Thu, Mar 5, 2026 at 10:23 AM"
     assert result.metadata.subject is None
     assert text[result.consumed_end:] == "> body\n"
+
+
+@pytest.mark.parametrize(
+    ("header", "expected_from", "expected_date"),
+    [
+        (
+            "On Wed, Mar 16, 2016 at 12:49 AM, Foo Bar <foo@bar.example> wrote:",
+            "Foo Bar <foo@bar.example>",
+            "Wed, Mar 16, 2016 at 12:49 AM",
+        ),
+        (
+            "On Thu, Jun 26, 2014 at 2:14 PM, Alexander L &lt;[a@example.com](mailto:abc@example.com)&gt; wrote:",
+            "Alexander L &lt;[a@example.com](mailto:abc@example.com)&gt;",
+            "Thu, Jun 26, 2014 at 2:14 PM",
+        ),
+        (
+            "On Wed, Mar 16, 2016 at 12:49\u202fAM, Foo Bar <foo@bar.example> wrote:",
+            "Foo Bar <foo@bar.example>",
+            "Wed, Mar 16, 2016 at 12:49 AM",
+        ),
+        (
+            "On Wed, Mar 16, 2016 at 12:49 pm, Foo Bar <foo@bar.example> wrote:",
+            "Foo Bar <foo@bar.example>",
+            "Wed, Mar 16, 2016 at 12:49 pm",
+        ),
+        (
+            "On Wed, Mar 16, 2016, at 12:49 AM, Foo Bar <foo@bar.example> wrote:",
+            "Foo Bar <foo@bar.example>",
+            "Wed, Mar 16, 2016, at 12:49 AM",
+        ),
+        (
+            "On Wed, Mar 16, 2016 at 14:49, Foo Bar <foo@bar.example> wrote:",
+            "Foo Bar <foo@bar.example>",
+            "Wed, Mar 16, 2016 at 14:49",
+        ),
+        (
+            "On Wed, Mar 16, 2016 at 14:30 Amanda <amanda@example.com> wrote:",
+            "Amanda <amanda@example.com>",
+            "Wed, Mar 16, 2016 at 14:30",
+        ),
+        (
+            "On Wed, Mar 16, 2016, Foo Bar <foo@bar.example> wrote:",
+            "Foo Bar <foo@bar.example>",
+            "Wed, Mar 16, 2016",
+        ),
+        (
+            "On Wed, Mar 16, 2016 at 12:49 AM,\nFoo Bar <foo@bar.example> wrote:",
+            "Foo Bar <foo@bar.example>",
+            "Wed, Mar 16, 2016 at 12:49 AM",
+        ),
+    ],
+)
+def test_parses_gmail_short_comma_and_time_variants(
+    header: str,
+    expected_from: str,
+    expected_date: str,
+) -> None:
+    text = f"{header}\n> body\n"
+
+    result = parse_attribution_line(text)
+
+    assert result is not None
+    assert result.metadata.from_ == expected_from
+    assert result.metadata.date == expected_date
+    assert result.metadata.subject is None
+    assert text[result.consumed_end:] == "> body\n"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "On Thu, Mar 5, 2026 at 10:23 AM wrote:\n> body\n",
+        "On Thu, Mar 5, 2026 at 10:23 AM, wrote:\n> body\n",
+        "On Thu, Mar 5, 2026 at 10:23 AM  wrote:\n> body\n",
+    ],
+)
+def test_rejects_gmail_short_without_sender(text: str) -> None:
+    assert parse_attribution_line(text) is None
+
+
+def test_gmail_short_comma_attribution_lead_lines_and_structured_zone() -> None:
+    assert attribution_lead_lines([
+        "On Wed, Mar 16, 2016 at 12:49 AM, Foo Bar <foo@bar.example> wrote:",
+        "> Hi,",
+    ]) == 1
+    assert attribution_lead_lines([
+        "On Wed, Mar 16, 2016 at 12:49 AM,",
+        "Foo Bar <foo@bar.example> wrote:",
+        "> Hi,",
+    ]) == 2
+
+    zones = [
+        _body("foo"),
+        _quoted("On Wed, Mar 16, 2016 at 12:49 AM, Foo Bar <foo@bar.example> wrote:\n> Hi,\n"),
+    ]
+    out = annotate_quoted_zones(zones, ConvertOptions(thread_mode=ThreadMode.STRUCTURED))
+    assert out[1].metadata["attribution_from"] == "Foo Bar <foo@bar.example>"
+    assert out[1].metadata["attribution_date"] == "Wed, Mar 16, 2016 at 12:49 AM"
+    assert out[1].content == "Hi,\n"
 
 
 def test_parses_gmail_line_wrapped() -> None:
