@@ -40,19 +40,26 @@ parsing MIME by hand whenever a task starts from exported email.
   The MCP server never accepts them (`convert_mbox` takes one flat `.mbox`
   only).
 - An Apple Mail `.mbox` *directory* (as opposed to a flat `.mbox` file): in
-  versions after `0.6.0`, the CLI and Python API convert an exported one
+  `0.7.0+`, the CLI and Python API convert an exported one
   (`dead-letter convert Work.mbox`), and the CLI converts one that holds `.emlx`
   files with `--output DIR` outside it, never deleting from it. `0.6.0` and
   earlier reject both, so check `dead-letter --version` first. The MCP server
   rejects both in every version, because `convert_mbox` requires a flat `.mbox`
   file.
-- Outlook `.msg` files: in versions after `0.6.0`, the CLI (`dead-letter convert`
+- Apple Mail `.emlx` files and Maildir/Maildir++ mailboxes: in `0.7.0+`, the
+  CLI (`dead-letter convert` and `dead-letter diagnostics` for `.emlx`;
+  `dead-letter convert` auto-detects Maildir directories with `cur/` and `new/`)
+  and Python API convert them directly (`convert_maildir()`, `iter_convert_maildir()`
+  for Maildir; Maildir is never modified and `--delete-eml` is refused). `0.6.0`
+  and earlier do not support `.emlx` or Maildir. The MCP server, `dead-letter watch`,
+  stdin, `convert_bytes()`, and `convert_stream()` accept `.eml` only.
+- Outlook `.msg` files: in `0.7.0+`, the CLI (`dead-letter convert`
   and `dead-letter diagnostics`) and Python API (`convert()`, `convert_dir()`,
   `convert_to_bundle()`) convert them directly without deleting them
   (`--delete-eml` is refused). `0.6.0` and earlier reject `.msg`, so check
   `dead-letter --version` first. The MCP server, `dead-letter watch`, stdin,
   `convert_bytes()`, and `convert_stream()` accept `.eml` only.
-- Outlook `.pst` archives: in versions after `0.6.0`, the CLI
+- Outlook `.pst` archives: in `0.7.0+`, the CLI
   (`dead-letter convert archive.pst`) and Python API (`convert_pst()`) convert
   them in isolated worker processes when the optional native companion
   `dead-letter-pst` is built and installed from a source checkout; they are

@@ -42,7 +42,7 @@ __all__ = [
     "frame_untrusted_attachment_text",
     "iter_convert_dir",
 ]
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 
 def __getattr__(name: str) -> Any:

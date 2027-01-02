@@ -2,7 +2,7 @@
 title: dead-letter Framework Integrations
 doc_type: reference
 status: canonical
-last_updated: 2026-12-31
+last_updated: 2027-01-01
 audience:
   - users
   - contributors
@@ -11,11 +11,6 @@ scope:
 ---
 
 # Framework integrations
-
-> **Status: implemented on `main`, unreleased.** `dead_letter.integrations` and
-> the `markitdown.plugin` entry point are not included in the published
-> `0.6.0` package. Installing `dead-letter` 0.6.0 from PyPI does not provide
-> anything described on this page.
 
 `dead_letter.integrations` contains adapters that pass email converted by
 dead-letter to MarkItDown, LangChain, and LlamaIndex:
@@ -37,13 +32,6 @@ extra to request. Install the framework yourself, next to dead-letter:
 pip install dead-letter markitdown
 pip install dead-letter langchain-core
 pip install dead-letter llama-index-core
-```
-
-These commands provide the adapters only once a release contains them. Until
-then, install dead-letter from `main`, for example:
-
-```bash
-pip install "dead-letter @ git+https://github.com/BigCactusLabs/dead-letter@main" markitdown
 ```
 
 dead-letter needs Python 3.12 or later. `markitdown` 0.1.10 declares
