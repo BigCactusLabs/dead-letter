@@ -176,11 +176,10 @@ advance pointers or publish merely because a docs/development PR is ready.
 ## Scope Guidance
 
 dead-letter converts `.eml` files and flat `.mbox` / Gmail Takeout archives
-(including ZIP and TGZ downloads) to Markdown with YAML front matter; on `main`
-(post-`0.6.0`, unreleased), it also supports Apple Mail `.emlx`/`.mbox`
-directories, Maildir, Outlook `.msg` files, TNEF (`winmail.dat`), S/MIME /
-OpenPGP/MIME / AMP visibility, and Outlook `.pst` archives via the optional
-native companion in `packages/dead-letter-pst`.
+(including ZIP and TGZ downloads) to Markdown with YAML front matter; it also
+supports Apple Mail `.emlx`/`.mbox` directories, Maildir, Outlook `.msg` files,
+TNEF (`winmail.dat`), S/MIME / OpenPGP/MIME / AMP visibility, and Outlook `.pst`
+archives via the optional native companion in `packages/dead-letter-pst`.
 Useful contributions improve MIME parsing, sanitization, rendering, attachment
 retention, calendars, threading, CLI/agent workflows, performance, tests,
 and docs. Keep private email out of public fixtures and treat embedded

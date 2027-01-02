@@ -9,7 +9,7 @@ invariants and verification commands, see [AGENTS.md](../../AGENTS.md).
 - `src/dead_letter/_mbox_worker.py`, `_pst_worker.py` — scripts of the worker processes. `_pst_worker.py` is the only module that imports the native `dead_letter_pst`.
 - `packages/dead-letter-pst/` — optional native companion (Rust, PyO3, maturin) around `outlook-pst`, with its own `Cargo.lock`. It is not a dependency, extra or uv workspace member of the root package, and is not published.
 - `src/dead_letter/backend/` — CLI (`mbox_cli.py` for MBOX, `pst_cli.py` for Outlook `.pst`), directory watching (`watch.py`, `watch_cli.py`), MCP (`mcp_cli.py` launcher, `mcp_server.py`), doctor.
-- `src/dead_letter/integrations/` — MarkItDown, LangChain, and LlamaIndex adapters over the core API, plus the `markitdown.plugin` entry point; implemented on `main` (unreleased; not in published `0.6.0`). The frameworks are never core dependencies. Contract: [Framework integrations](integrations.md).
+- `src/dead_letter/integrations/` — MarkItDown, LangChain, and LlamaIndex adapters over the core API, plus the `markitdown.plugin` entry point. The frameworks are never core dependencies. Contract: [Framework integrations](integrations.md).
 
 ## Distribution, packaging, and discovery
 

@@ -33,9 +33,8 @@ content matters, first retain its bytes with the [Cabinet recipe](durable-cabine
 then pass that file through an appropriate downstream parser and indexer.
 
 To load email directly as MarkItDown, LangChain, or LlamaIndex documents, see
-[Framework integrations](../reference/integrations.md). Those adapters are
-implemented on `main` and unreleased: published `0.6.0` does not include them.
-The command above works with the published package.
+[Framework integrations](../reference/integrations.md) (`dead-letter` 0.7.0+
+ships those adapters with no added core dependencies).
 
 ## Packing subsets for source-capped workspaces
 

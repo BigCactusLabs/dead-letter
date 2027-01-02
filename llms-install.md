@@ -12,10 +12,14 @@ YAML front matter. Bundle workflows additionally retain decoded attachments.
 Five local stdio MCP tools expose conversion and diagnostics.
 
 Supported input is `.eml` files, folders of `.eml` files, and flat `.mbox`
-archives such as a Gmail Takeout export. The CLI also reads `.zip`, `.tgz` and
-`.tar.gz` Takeout downloads; the MCP server takes one flat `.mbox` within fixed
-limits. PST, MSG and OLM are not supported. It does not connect to a live
-mailbox. Conversion
+archives such as a Gmail Takeout export. The CLI and Python API also read
+`.zip`, `.tgz` and `.tar.gz` Takeout downloads, and (in `0.7.0+`) Apple Mail
+`.emlx` / `.mbox` directories, Maildir/Maildir++, Outlook `.msg` files, TNEF
+(`winmail.dat`) parts, and `.pst` archives when the optional source-built
+`dead-letter-pst` package is installed. The MCP server accepts `.eml` files and
+one flat `.mbox` within fixed limits (no `.emlx`, Maildir, `.msg`, `.pst`, or
+compressed archives). `.ost` and `.olm` are not supported, and dead-letter does
+not connect to a live mailbox. Conversion
 requires no account, API key, or hosted dead-letter service. An AI client may
 send tool results to its model provider: local conversion does not make the
 whole agent workflow offline.
@@ -191,9 +195,10 @@ The dedicated plugin adds commands and Claude-specific safety guidance:
 ```
 
 Follow the [plugin's setup/update instructions](plugin/README.md), including
-its sandbox conventions. From plugin 0.4.16, the plugin's MCP launcher keeps
-its Python environment in Claude's plugin data directory
-(`${CLAUDE_PLUGIN_DATA}`) and needs Claude Code 2.1.78 or later. Code and
+its sandbox conventions. From plugin 0.5.1, the plugin's MCP launcher runs
+`uv run --frozen --isolated` against its shipped `uv.lock` without
+`${CLAUDE_PLUGIN_DATA}` (plugins 0.4.16–0.5.0 used `${CLAUDE_PLUGIN_DATA}` and
+needed Claude Code 2.1.78 or later). Code and
 Cowork retain separate installed copies.
 Do not describe the Claude-specific skill as a portable skill for other hosts.
 The separate [portable skill](docs/reference/agent-discovery.md) can teach an
